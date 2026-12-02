@@ -1,0 +1,1 @@
+Interactive `gti add` can approve the resolved build scripts requested by a registry dependency in one step, including scripts several dependencies away. The approval is saved in the project manifest and checked against the exact locked sources. Rerun `gti add` in a terminal to review a changed request.

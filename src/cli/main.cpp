@@ -4902,9 +4902,9 @@ int main(int argc, char *argv[]) {
     }
     const auto result =
         command == "add"
-            ? lang::driver::addRegistryDependency(*directory, options.package,
-                                                  options.requirement,
-                                                  options.registry)
+            ? lang::driver::addRegistryDependency(
+                  *directory, options.package, options.requirement,
+                  options.registry, lang::cli::interactiveBuildScriptReview())
             : lang::driver::publishRegistryPackage(*directory, options.registry,
                                                    options.package,
                                                    options.dryRun);

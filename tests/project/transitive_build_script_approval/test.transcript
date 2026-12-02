@@ -1,0 +1,2 @@
+// Registry build-script approvals follow an exact dependency closure and persist across clones.
+$ python3 registry_fixture.py $GTI

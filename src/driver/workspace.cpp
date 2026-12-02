@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -143,6 +144,45 @@ ProjectWorkspace::buildViewFor(const ResolvedProjectPackage &selected) const {
       packages.push_back(package);
   return ProjectWorkspace(workspaceRoot, std::move(packages),
                           selected.identity(), explicitWorkspace);
+}
+
+std::optional<LockedBuildScriptRequest>
+lockedBuildScriptRequest(const ProjectWorkspace &workspace,
+                         const ResolvedProjectDependency &dependency) {
+  const auto *root = workspace.findPackage(dependency.targetIdentity);
+  if (!root || !root->registrySource)
+    return std::nullopt;
+  LockedBuildScriptRequest request{
+      .approval = {
+          .dependency = dependency.alias,
+          .resolved = {root->identity() + " " + *root->sourceIdentity()}}};
+  std::set<std::string> seen;
+  std::map<std::string, std::string> scripts;
+  std::vector<const ResolvedProjectPackage *> pending{root};
+  while (!pending.empty()) {
+    const auto *package = pending.back();
+    pending.pop_back();
+    if (!package->registrySource)
+      return std::nullopt;
+    if (!seen.insert(package->identity()).second)
+      continue;
+    if (package->manifest.package().buildScript) {
+      scripts.emplace(package->identity(), *package->sourceIdentity());
+    }
+    for (const auto &edge : package->dependencies) {
+      const auto *child = workspace.findPackage(edge.targetIdentity);
+      if (!child)
+        return std::nullopt;
+      pending.push_back(child);
+    }
+  }
+  if (scripts.empty())
+    return std::nullopt;
+  for (const auto &[identity, source] : scripts) {
+    request.approval.resolved.push_back(identity + " " + source);
+    request.scriptPackages.push_back(identity);
+  }
+  return request;
 }
 
 std::vector<PackageSourceRoot> ProjectWorkspace::packageSourceRoots() const {

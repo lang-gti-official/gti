@@ -2099,11 +2099,28 @@ dependency cannot approve itself:
 allow-build-scripts = ["gti-glfw@0.1.0"]
 ```
 
-The identity is the dependency's manifest `name@version`; a pinned Git
-dependency's exact source revision and checksum remain enforced independently
-by `gti.lock`. Missing approval is `GTI-B2002` during project resolution, before
-any process starts. A selected root package may run its own script without a
-self-entry because selecting that package is already an explicit trust action.
+Each `allow-build-scripts` entry directly authorizes the script owned by
+that manifest `name@version`. Source pinning remains enforced independently
+by `gti.lock`. A selected root package may run its own script because selecting
+that package is already an explicit trust action.
+
+For a registry dependency, `gti add` can record a separate
+`[build].allow-transitive-build-scripts` approval in the selected project's
+manifest as an array of inline tables. One prompt lists the script owners across the direct dependency's
+resolved closure, including its own script if it has one. GTI records the
+dependency alias, the requesting package's exact source and the scripts'
+exact sources. These include the registry package names, versions, archive
+checksums and metadata checksums verified against `gti.lock`. The approval
+is valid only while the entire request matches. It never applies to new
+scripts or changed pins introduced by a lock update.
+
+Commit the updated `gti.toml` and `gti.lock` together to carry the approval
+to other checkouts of the project. Declining the prompt or adding from a
+noninteractive session still records the dependency and lock. A build
+with unapproved dependency scripts reports `GTI-B2002` before running any
+package script. Rerun `gti add <package>` in a terminal to review its current
+locked request. If an earlier approval differs, GTI lists the previous
+and current pins before asking again.
 
 Exactly one of `source` and `command` is required. A source path must name a
 contained `.gti` file and is automatically part of the content cache inputs.
@@ -2400,8 +2417,9 @@ was already transitively locked, then inserts a caret requirement such as
 `libc = "^0.1.0"` in `gti.toml`, preserves
 unrelated bytes/comments, and publishes the exact closure to the workspace's
 `gti.lock`. `gti add libc@=0.1.0` requests an exact requirement. An already
-matching declaration is a no-op; another source/requirement requires an explicit
-manifest edit. Hyphens in registry names become underscores in default dependency
+matching declaration can be used to review current locked build-script approvals
+in a terminal. Changing an existing declaration's source or requirement requires
+an explicit manifest edit. Hyphens in registry names become underscores in default dependency
 aliases. The table form allows separate identity and alias:
 
 ```toml

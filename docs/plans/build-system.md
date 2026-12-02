@@ -245,8 +245,10 @@ re-resolve versions; offline mode acquires nothing. Registry `gti add` is also
 an explicit manifest/lock writer. Branch/tag Git selectors remain rejected. Registry requirements
 now resolve through a backend-independent source-package protocol, with
 `gti add`, locked/offline fetch, immutable checksummed archives, and Gitea Generic
-Packages as the configured official backend; see the current architecture
-document for its explicit bounded format and security policy.
+Packages as the configured official backend. Interactive `gti add` can record
+one approval for the exact registry scripts requested by a direct dependency,
+including transitive scripts. See the current architecture document for the
+approval, lock and source verification rules.
 
 Declared native sources, include and library search
 directories, content-complete exact link files, and resolvable `-l` names
@@ -1137,9 +1139,9 @@ manifest and validates it on cache reuse. Explicit output remains validated.
 GTI programs use the ordinary
 compiler and the source-defined `<std/build>` context, exact-command, and
 structured-output API; external commands remain compatible. Dependency scripts
-require an exact `name@version` entry in
-the selected package's `[build].allow-build-scripts`; resolution, metadata,
-fetch, and check do not execute code. The implementation currently provides:
+require either a direct `name@version` approval or an exact registry script
+request approved through `gti add` in the selected package's manifest.
+Resolution, metadata, fetch, and check do not execute scripts. The implementation currently provides:
 
 - declared input paths and validated contained output paths;
 - deterministic cache identity over inputs, command, toolchains, and target;

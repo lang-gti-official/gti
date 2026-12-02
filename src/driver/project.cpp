@@ -467,6 +467,27 @@ composeBuildScriptPlans(const ProjectWorkspace &workspace,
 
   const std::vector<std::string> &allowed =
       selected.manifest.build().allowedBuildScripts;
+  std::set<std::string> delegated;
+  std::map<std::string, std::string> reviewAliases;
+  const auto &approvals =
+      selected.manifest.build().transitiveBuildScriptApprovals;
+  if (std::any_of(ordered.begin(), ordered.end(), [&](const auto *package) {
+        return package != &selected && package->manifest.package().buildScript;
+      })) {
+    for (const auto &dependency : selected.dependencies) {
+      const auto request = lockedBuildScriptRequest(workspace, dependency);
+      if (!request)
+        continue;
+      if (std::find(approvals.begin(), approvals.end(), request->approval) !=
+          approvals.end()) {
+        delegated.insert(request->scriptPackages.begin(),
+                         request->scriptPackages.end());
+      } else {
+        for (const auto &script : request->scriptPackages)
+          reviewAliases.try_emplace(script, dependency.alias);
+      }
+    }
+  }
   std::vector<BuildScriptPlan> plans;
   bool valid = true;
   for (const ResolvedProjectPackage *package : ordered) {
@@ -476,8 +497,9 @@ composeBuildScriptPlans(const ProjectWorkspace &workspace,
       continue;
     }
     const bool isSelected = package->identity() == selected.identity();
-    if (!isSelected && std::find(allowed.begin(), allowed.end(),
-                                 package->identity()) == allowed.end()) {
+    if (!isSelected && !delegated.contains(package->identity()) &&
+        std::find(allowed.begin(), allowed.end(), package->identity()) ==
+            allowed.end()) {
       Diagnostic diagnostic = projectDiagnostic(
           "GTI-B2002", script->declaration,
           "Dependency package '" + package->identity() +
@@ -487,6 +509,22 @@ composeBuildScriptPlans(const ProjectWorkspace &workspace,
           "Add '" + package->identity() +
           "' to [build].allow-build-scripts after reviewing the pinned "
           "dependency and its build command.");
+      if (const auto review = reviewAliases.find(package->identity());
+          review != reviewAliases.end()) {
+        const auto declared =
+            std::find_if(selected.manifest.dependencies().begin(),
+                         selected.manifest.dependencies().end(),
+                         [&](const auto &dependency) {
+                           return dependency.alias == review->second;
+                         });
+        if (declared != selected.manifest.dependencies().end() &&
+            declared->registry)
+          diagnostic.hints.push_back(
+              "In a terminal, rerun `gti add " + declared->registry->package +
+              " --registry " + declared->registry->registry +
+              "` to review the currently resolved scripts requested through '" +
+              review->second + "'.");
+      }
       diagnostics.push_back(std::move(diagnostic));
       valid = false;
       continue;

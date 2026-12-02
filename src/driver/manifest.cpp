@@ -2572,8 +2572,53 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
           buildDiagnostic("GTI-B1004", build.declaration,
                           "Manifest field 'build' must be a table."));
     } else {
-      validateFields(*buildTable, {"defines", "allow-build-scripts"}, "build",
-                     sourceName, source, result.diagnostics);
+      validateFields(
+          *buildTable,
+          {"defines", "allow-build-scripts", "allow-transitive-build-scripts"},
+          "build", sourceName, source, result.diagnostics);
+      if (const auto *approvals =
+              buildTable->get("allow-transitive-build-scripts")) {
+        const auto *array = approvals->as_array();
+        std::set<std::string> seen;
+        if (array == nullptr) {
+          result.diagnostics.push_back(buildDiagnostic(
+              "GTI-B1004", sourceSpan(sourceName, source, *approvals),
+              "Build field 'allow-transitive-build-scripts' must be an "
+              "array of tables."));
+        } else {
+          for (const auto &row : *array) {
+            const auto *entry = row.as_table();
+            if (entry == nullptr) {
+              result.diagnostics.push_back(buildDiagnostic(
+                  "GTI-B1004", sourceSpan(sourceName, source, row),
+                  "A transitive build-script approval must be a table."));
+              continue;
+            }
+            validateFields(*entry, {"dependency", "resolved"},
+                           "transitive build-script approval", sourceName,
+                           source, result.diagnostics);
+            auto alias = requiredString(*entry, "dependency",
+                                        "transitive build-script approval",
+                                        sourceName, source, result.diagnostics);
+            auto resolved = stringArray(*entry, "resolved",
+                                        "Transitive build-script approval",
+                                        sourceName, source, result.diagnostics);
+            if (!alias)
+              continue;
+            if (alias->empty() || resolved.size() < 2 ||
+                !seen.insert(*alias).second) {
+              result.diagnostics.push_back(buildDiagnostic(
+                  "GTI-B1005", sourceSpan(sourceName, source, row),
+                  "A transitive build-script approval requires a unique "
+                  "dependency alias and resolved dependency and script "
+                  "sources."));
+              continue;
+            }
+            build.transitiveBuildScriptApprovals.push_back(
+                {std::move(*alias), std::move(resolved)});
+          }
+        }
+      }
       build.defines = parseConfigurationDefines(
           *buildTable, "Build", sourceName, source, result.diagnostics,
           build.defineDeclarations);

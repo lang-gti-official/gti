@@ -266,6 +266,16 @@ struct ProjectProfile {
   std::optional<BackendKind> backend;
 };
 
+struct TransitiveBuildScriptApproval {
+  std::string dependency;
+  // The direct dependency's exact source, followed by the sorted sources of
+  // every script-owning package reachable through that dependency.
+  std::vector<std::string> resolved;
+
+  friend bool operator==(const TransitiveBuildScriptApproval &,
+                         const TransitiveBuildScriptApproval &) = default;
+};
+
 struct ProjectBuildSettings {
   ConfigurationFlags defines;
   std::vector<SourceSpan> defineDeclarations;
@@ -274,6 +284,7 @@ struct ProjectBuildSettings {
   // is consulted when plans are assembled.
   std::vector<std::string> allowedBuildScripts;
   std::vector<SourceSpan> allowedBuildScriptDeclarations;
+  std::vector<TransitiveBuildScriptApproval> transitiveBuildScriptApprovals;
   SourceSpan declaration;
 };
 
