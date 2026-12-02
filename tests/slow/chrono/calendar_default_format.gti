@@ -1,4 +1,6 @@
 // Default temporal format is deterministic, fraction-preserving and zone-explicit.
+//@ slow
+//@ reason: Compiling and running all four temporal formatters exceeded 10 CPU seconds on the Linux measurement runners.
 //@ run-pass
 import std.chrono;
 import std.format;
