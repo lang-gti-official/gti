@@ -113,6 +113,67 @@ std::string addText(std::string text, std::string_view alias,
   // an existing table and leave every unrelated byte/comment untouched.
   return "dependencies." + entry + "\n" + text;
 }
+std::string approvalText(std::string text,
+                         const TransitiveBuildScriptApproval &approval) {
+  constexpr std::string_view key = "allow-transitive-build-scripts";
+  auto parsed = toml::parse(text);
+  if (!parsed)
+    throw RegistryError("GTI-B1000", "Cannot edit an invalid manifest.");
+
+  toml::array resolved;
+  for (const auto &source : approval.resolved)
+    resolved.push_back(source);
+  toml::table row{{"dependency", approval.dependency},
+                  {"resolved", std::move(resolved)}};
+  row.is_inline(true);
+  std::ostringstream output;
+  output << row;
+  const auto entry = output.str();
+  const auto *build = parsed.table()["build"].as_table();
+  if (const auto *previous = build ? (*build)[key].as_array() : nullptr) {
+    const auto begin = offset(text, previous->source().begin);
+    if (begin >= text.size() || text[begin] != '[' ||
+        std::any_of(previous->begin(), previous->end(), [](const auto &node) {
+          return !node.as_table() || !node.as_table()->is_inline();
+        }))
+      throw RegistryError("GTI-B1723",
+                          "Write transitive build-script approvals as an "
+                          "array of inline tables before updating them.");
+    for (const auto &node : *previous) {
+      if ((*node.as_table())["dependency"].value<std::string>() !=
+          approval.dependency)
+        continue;
+      const auto start = offset(text, node.source().begin);
+      text.replace(start, offset(text, node.source().end) - start, entry);
+      return text;
+    }
+    text.insert(begin + 1, entry + (previous->empty() ? "" : ", "));
+    return text;
+  }
+  const std::string assignment = std::string(key) + " = [" + entry + "]";
+  if (build && build->is_inline()) {
+    const auto end = offset(text, build->source().end);
+    if (end == 0 || text[end - 1] != '}')
+      throw RegistryError("GTI-B1723",
+                          "Cannot safely edit the inline build table.");
+    text.insert(end - 1, (build->empty() ? " " : ", ") + assignment + " ");
+    return text;
+  }
+  if (build) {
+    const auto begin = offset(text, build->source().begin);
+    const auto end = text.find('\n', begin);
+    auto header = toml::parse(text.substr(begin, end - begin));
+    if (header && header.table().size() == 1) {
+      if (const auto *row = header.table()["build"].as_table();
+          row && row->empty() && !row->is_inline()) {
+        text.insert(end == text.npos ? text.size() : end, "\n" + assignment);
+        return text;
+      }
+    }
+  }
+  return "build." + assignment + "\n" + text;
+}
+
 std::vector<PackageArchiveEntry>
 trackedFiles(const std::filesystem::path &root) {
   const auto process = invokeProcess(
@@ -171,10 +232,11 @@ trackedFiles(const std::filesystem::path &root) {
 }
 } // namespace
 
-RegistryCommandResult addRegistryDependency(const std::filesystem::path &start,
-                                            std::string_view package,
-                                            std::string_view requirement,
-                                            std::string_view registry) {
+RegistryCommandResult
+addRegistryDependency(const std::filesystem::path &start,
+                      std::string_view package, std::string_view requirement,
+                      std::string_view registry,
+                      const ReviewBuildScripts &reviewBuildScripts) {
   RegistryCommandResult result;
   auto discovery = discoverProjectManifest(start);
   if (!discovery.succeeded()) {
@@ -190,7 +252,8 @@ RegistryCommandResult addRegistryDependency(const std::filesystem::path &start,
                           "Use a portable lowercase registry package name and "
                           "a valid SemVer requirement.");
     }
-    auto loaded = loadProjectManifest(path);
+    const auto original = read(path);
+    auto loaded = loadProjectManifest(path, original);
     result.sources = loaded.sources;
     if (!loaded.succeeded()) {
       result.diagnostics = std::move(loaded.diagnostics);
@@ -202,35 +265,56 @@ RegistryCommandResult addRegistryDependency(const std::filesystem::path &start,
       throw RegistryError("GTI-B1710",
                           "The dependency alias 'std' is reserved.");
     }
-    for (const auto &existing : loaded.manifest->dependencies()) {
-      if (existing.alias != alias) {
-        continue;
-      }
-      if (existing.registry && existing.registry->package == package &&
-          existing.registry->registry == registry &&
-          (requirement.empty() ||
-           existing.registry->requirement == requirement)) {
-        result.summary =
-            "Dependency '" + alias +
-            "' is already declared; use `gti fetch` to materialize it.";
-        return result;
-      }
-      throw RegistryError(
-          "GTI-B1723",
-          "Dependency alias already exists with another source or requirement; "
-          "edit it explicitly rather than silently broadening it.");
+    const auto &dependencies = loaded.manifest->dependencies();
+    const auto matchesSource = [&](const ProjectDependency &dependency) {
+      return dependency.registry && dependency.registry->package == package &&
+             dependency.registry->registry == registry;
+    };
+    auto existing = std::find_if(
+        dependencies.begin(), dependencies.end(),
+        [&](const auto &dependency) { return dependency.alias == alias; });
+    if (reviewBuildScripts && existing == dependencies.end()) {
+      existing =
+          std::find_if(dependencies.begin(), dependencies.end(), matchesSource);
+      if (existing != dependencies.end() &&
+          std::find_if(std::next(existing), dependencies.end(),
+                       matchesSource) != dependencies.end())
+        throw RegistryError("GTI-B1723",
+                            "Multiple dependency aliases name this registry "
+                            "package; review the manifest before proceeding.");
     }
-    const auto original = read(path);
+    const bool alreadyDeclared = existing != dependencies.end();
+    if (alreadyDeclared) {
+      if (!matchesSource(*existing) ||
+          (!requirement.empty() &&
+           existing->registry->requirement != requirement))
+        throw RegistryError(
+            "GTI-B1723",
+            "Dependency alias already exists with another source or "
+            "requirement; edit it explicitly rather than silently broadening "
+            "it.");
+      alias = existing->alias;
+      result.summary =
+          "Dependency '" + alias +
+          "' is already declared; use `gti fetch` to materialize it.";
+      if (!reviewBuildScripts)
+        return result;
+    }
     const auto proposed =
-        addText(original, alias, package,
-                requirement.empty() ? "*" : requirement, registry);
+        alreadyDeclared
+            ? original
+            : addText(original, alias, package,
+                      requirement.empty() ? "*" : requirement, registry);
     auto workspace = resolveProjectWorkspace(
         start, std::nullopt,
-        {.requireLock = false,
+        {.requireLock = alreadyDeclared,
          .acquireRegistry = true,
          .materializeRegistry = true,
          .preferLatestRegistryPackage =
-             RegistryPackageKey{std::string(registry), std::string(package)}},
+             alreadyDeclared
+                 ? std::nullopt
+                 : std::optional{RegistryPackageKey{std::string(registry),
+                                                    std::string(package)}}},
         WorkspaceManifestOverlay{path, proposed});
     if (!workspace.succeeded()) {
       result.sources = std::move(workspace.sources);
@@ -245,7 +329,64 @@ RegistryCommandResult addRegistryDependency(const std::filesystem::path &start,
     }
     const auto finalRange =
         requirement.empty() ? "^" + chosen->version : std::string(requirement);
-    const auto final = addText(original, alias, package, finalRange, registry);
+    auto final = alreadyDeclared
+                     ? original
+                     : addText(original, alias, package, finalRange, registry);
+    const auto &selected = workspace.workspace->selectedPackage();
+    const auto edge = std::find_if(
+        selected.dependencies.begin(), selected.dependencies.end(),
+        [&](const auto &dependency) { return dependency.alias == alias; });
+    if (selected.manifest.path() != path || edge == selected.dependencies.end())
+      throw RegistryError(
+          "GTI-B1716",
+          "The selected package does not own the proposed dependency.");
+    const auto destination = dependencyLockPath(workspace.workspace->root());
+    const auto request = lockedBuildScriptRequest(*workspace.workspace, *edge);
+    const auto &build = loaded.manifest->build();
+    const auto previous = std::find_if(
+        build.transitiveBuildScriptApprovals.begin(),
+        build.transitiveBuildScriptApprovals.end(),
+        [&](const auto &entry) { return entry.dependency == alias; });
+    const bool needsApproval =
+        request &&
+        (previous == build.transitiveBuildScriptApprovals.end() ||
+         *previous != request->approval) &&
+        std::any_of(request->scriptPackages.begin(),
+                    request->scriptPackages.end(), [&](const auto &script) {
+                      return std::find(build.allowedBuildScripts.begin(),
+                                       build.allowedBuildScripts.end(),
+                                       script) ==
+                             build.allowedBuildScripts.end();
+                    });
+    // Snapshot the existing lock while the user reviews the resolved graph.
+    // Re-approval must still refer to the lock the resolver verified.
+    std::optional<std::string> originalLock;
+    if (std::filesystem::exists(std::filesystem::symlink_status(destination)))
+      originalLock = read(destination);
+    if (alreadyDeclared && needsApproval) {
+      const auto current = loadDependencyLock(workspace.workspace->root());
+      if (!originalLock || !current.succeeded() ||
+          renderDependencyLock(current.lock) != renderDependencyLock(lock))
+        throw RegistryError("GTI-B1723",
+                            "gti.lock changed during resolution; retry the "
+                            "build-script review.");
+    }
+    const bool approved =
+        needsApproval && reviewBuildScripts &&
+        reviewBuildScripts(request->approval,
+                           previous ==
+                                   build.transitiveBuildScriptApprovals.end()
+                               ? nullptr
+                               : &*previous);
+    if (approved)
+      final = approvalText(std::move(final), request->approval);
+    if (alreadyDeclared && !approved) {
+      if (needsApproval)
+        result.summary = "Dependency '" + alias +
+                         "' is already declared. Its resolved scripts still "
+                         "require approval.";
+      return result;
+    }
     const auto validation = loadProjectManifest(path, final);
     if (!validation.succeeded()) {
       result.sources = validation.sources;
@@ -257,7 +398,23 @@ RegistryCommandResult addRegistryDependency(const std::filesystem::path &start,
                           "gti.toml changed during resolution; no manifest "
                           "edit was applied. Retry after other edits finish.");
     }
-    const auto destination = dependencyLockPath(workspace.workspace->root());
+    if ((originalLock && read(destination) != *originalLock) ||
+        (!originalLock &&
+         std::filesystem::exists(std::filesystem::symlink_status(destination))))
+      throw RegistryError("GTI-B1723",
+                          "gti.lock changed during resolution or review; "
+                          "retry the package addition.");
+    if (alreadyDeclared) {
+      const auto stage = stagedArtifactPath(path);
+      TemporaryArtifact cleanup(stage, true);
+      write(stage, final);
+      if (!publishArtifact(stage, path).succeeded())
+        throw RegistryError("GTI-B1722",
+                            "Cannot publish the build-script approval.");
+      result.summary =
+          "Approved the resolved scripts requested through '" + alias + "'.";
+      return result;
+    }
     const auto manifestStage = stagedArtifactPath(path),
                lockStage = stagedArtifactPath(destination);
     TemporaryArtifact manifestCleanup(manifestStage, true),
@@ -286,6 +443,13 @@ RegistryCommandResult addRegistryDependency(const std::filesystem::path &start,
     }
     result.summary = "Added " + alias + " " + finalRange + " from " +
                      std::string(registry) + "; updated gti.toml and gti.lock.";
+    if (approved)
+      result.summary += " Approved its resolved build scripts.";
+    else if (needsApproval)
+      result.summary += " Build scripts require approval. Rerun `gti add " +
+                        std::string(package) + " --registry " +
+                        std::string(registry) +
+                        "` in a terminal to review them.";
   } catch (const RegistryError &error) {
     fail(result, path, error);
   } catch (const std::filesystem::filesystem_error &) {

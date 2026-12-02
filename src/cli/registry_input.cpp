@@ -1,10 +1,13 @@
 #include "registry_input.h"
-#include "gti/driver/registry.h"
+#include "gti/driver/manifest.h"
 
 #include <array>
 #include <cerrno>
+#include <cstdio>
 #include <iostream>
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <io.h>
+#else
 #include <csignal>
 #include <termios.h>
 #include <unistd.h>
@@ -135,5 +138,44 @@ std::string readRegistryToken(bool tokenStdin) {
   }
   driver::validateRegistryCredential({.secret = token});
   return token;
+}
+driver::ReviewBuildScripts interactiveBuildScriptReview() {
+#if defined(_WIN32)
+  if (!_isatty(_fileno(stdin)) || !_isatty(_fileno(stderr)))
+    return {};
+#else
+  if (!isatty(STDIN_FILENO) || !isatty(STDERR_FILENO))
+    return {};
+#endif
+  return [](const driver::TransitiveBuildScriptApproval &request,
+            const driver::TransitiveBuildScriptApproval *previous) {
+    const auto printSource = [](std::string_view source) {
+      for (const unsigned char byte : source)
+        std::cerr.put(byte >= 32 && byte < 127 ? static_cast<char>(byte) : '?');
+      std::cerr << '\n';
+    };
+    if (previous) {
+      std::cerr << "The recorded build-script approval no longer matches.\n"
+                << "Previously approved dependency and scripts:\n";
+      for (const auto &source : previous->resolved) {
+        std::cerr << "  ";
+        printSource(source);
+      }
+    }
+    printSource(request.resolved.front());
+    std::cerr << "Requests permission to run these resolved build scripts:\n";
+    for (std::size_t index = 1; index < request.resolved.size(); ++index) {
+      std::cerr << "  ";
+      printSource(request.resolved[index]);
+    }
+    std::cerr << "Approve for this project? [y/N] " << std::flush;
+    // Accept only a complete affirmative line from the terminal.
+    std::array<char, 16> answer{};
+    if (!std::cin.getline(answer.data(), answer.size()) || std::cin.eof())
+      return false;
+    const std::string_view reply(
+        answer.data(), static_cast<std::size_t>(std::cin.gcount() - 1));
+    return reply == "y" || reply == "Y" || reply == "yes" || reply == "YES";
+  };
 }
 } // namespace lang::cli

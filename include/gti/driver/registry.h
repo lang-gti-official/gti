@@ -5,6 +5,7 @@
 #include "gti/driver/semver.h"
 
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -142,9 +143,15 @@ struct RegistryCommandResult {
   std::string summary;
   [[nodiscard]] bool succeeded() const { return diagnostics.empty(); }
 };
+struct TransitiveBuildScriptApproval;
+using ReviewBuildScripts =
+    std::function<bool(const TransitiveBuildScriptApproval &requested,
+                       const TransitiveBuildScriptApproval *previous)>;
+
 [[nodiscard]] RegistryCommandResult addRegistryDependency(
     const std::filesystem::path &start, std::string_view package,
-    std::string_view requirement = {}, std::string_view registry = "official");
+    std::string_view requirement = {}, std::string_view registry = "official",
+    const ReviewBuildScripts &reviewBuildScripts = {});
 [[nodiscard]] RegistryCommandResult
 publishRegistryPackage(const std::filesystem::path &start,
                        std::string_view registry = "official",

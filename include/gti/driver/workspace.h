@@ -124,6 +124,17 @@ private:
   bool explicitWorkspace = false;
 };
 
+struct LockedBuildScriptRequest {
+  TransitiveBuildScriptApproval approval;
+  std::vector<std::string> scriptPackages;
+};
+
+// Uses only verified registry identities in the resolved graph. An empty
+// result grants no authority, including when the dependency has no scripts.
+[[nodiscard]] std::optional<LockedBuildScriptRequest>
+lockedBuildScriptRequest(const ProjectWorkspace &workspace,
+                         const ResolvedProjectDependency &dependency);
+
 enum class WorkspaceResolutionStatus {
   Success,
   DiscoveryFailure,
