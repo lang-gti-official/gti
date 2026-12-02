@@ -385,7 +385,9 @@ gti_thread_spawn_status_v1
 startManagedWorker(gti_thread_state_v1 &state) noexcept {
   try {
     const int error = state.worker.start(runManagedTask, &state);
-    return error == 0 ? GTI_THREAD_SPAWN_OK_V1 : spawnFailureStatus(error);
+    if (error != 0)
+      return spawnFailureStatus(error);
+    return GTI_THREAD_SPAWN_OK_V1;
   } catch (const std::system_error &error) {
     return spawnStatus(error);
   } catch (...) {
