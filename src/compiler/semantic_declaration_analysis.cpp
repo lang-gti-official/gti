@@ -291,8 +291,9 @@ auto SemanticVisitor::Impl::predeclaredGlobalBorrowPlace(
 
 auto SemanticVisitor::Impl::sourceUnitFor(const Token &token) const
     -> SourceUnitId {
-  return sourceGraph == nullptr ? 0
-                                : sourceGraph->sourceUnitForPath(token.source);
+  return sourceGraph == nullptr
+             ? 0
+             : sourceGraph->sourceUnitForPath(token.source.text());
 }
 
 DeclarationOwner
@@ -352,13 +353,14 @@ bool SemanticVisitor::Impl::reportAmbiguousName(const Token &use,
   std::unordered_set<std::string> locations;
   std::erase_if(declarations, [&](const Token &declaration) {
     return !locations
-                .insert(declaration.source + ":" +
+                .insert(declaration.source.text() + ":" +
                         std::to_string(declaration.position))
                 .second;
   });
   if (declarations.size() < 2)
     return false;
-  const std::string key = use.source + ":" + std::to_string(use.position);
+  const std::string key =
+      use.source.text() + ":" + std::to_string(use.position);
   if (!catalog.ambiguousPublications.insert(key).second)
     return true;
   auto diagnostic = makeDiagnostic(
@@ -543,7 +545,7 @@ auto SemanticVisitor::Impl::reportCompilerPrivateAccess(const Token &location,
                                                         std::string name)
     -> void {
   const std::string key =
-      location.source + ':' + std::to_string(location.position);
+      location.source.text() + ':' + std::to_string(location.position);
   if (reportedCompilerPrivateAccess.insert(key).second) {
     Diagnostic diagnostic =
         makeDiagnostic("GTI-S2058", DiagnosticPhase::Semantics, location,
@@ -565,7 +567,8 @@ auto SemanticVisitor::Impl::reportCompilerPrivateAccess(const Token &location,
 
 auto SemanticVisitor::Impl::reportCompilerPrivateDeclaration(const Token &name)
     -> void {
-  const std::string key = name.source + ':' + std::to_string(name.position);
+  const std::string key =
+      name.source.text() + ':' + std::to_string(name.position);
   if (!reportedCompilerPrivateAccess.insert(key).second) {
     return;
   }

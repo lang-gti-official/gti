@@ -382,7 +382,7 @@ private:
     if (!origin.first)
       origin.first = site;
     if (site && !trustedSources.contains(site->source) &&
-        trustedSources.contains(declaration.source))
+        trustedSources.contains(declaration.source.text()))
       origin.libraryCall = site;
     return {discoveryDepth + 1, std::move(origin)};
   }
@@ -5290,7 +5290,7 @@ private:
 
   [[nodiscard]] SourceLocationLiteral
   sourceLocationAt(const Token &token) const {
-    return {.file = token.source,
+    return {.file = token.source.text(),
             .function = currentSourceFunctionName,
             .line = static_cast<std::uint32_t>(std::max(token.line, 0)),
             // Token offsets are retained, but HIR does not own source text or

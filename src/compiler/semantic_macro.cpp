@@ -244,7 +244,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     part(call.capturedArguments()->text);
     for (const auto &token : call.capturedArguments()->tokens) {
       throwIfCancelled();
-      part(token.source);
+      part(token.source.text());
       part(std::to_string(token.position));
       part(std::to_string(token.line));
       part(std::to_string(token.sourceLength));
@@ -256,7 +256,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     for (const auto &scope : scopes) {
       std::vector<std::string> bindings;
       for (const auto &[name, symbol] : scope)
-        bindings.push_back(name + ":" + symbol.declaration.source + ":" +
+        bindings.push_back(name + ":" + symbol.declaration.source.text() + ":" +
                            std::to_string(symbol.declaration.position) + ":" +
                            std::to_string(symbol.declaration.expansion) + ":" +
                            std::to_string(reinterpret_cast<std::uintptr_t>(

@@ -3353,7 +3353,7 @@ private:
     NestingGuard namedBody(namedBodyDepth);
     const Token opening = consume(TokenKind::LEFT_BRACE, message);
     auto body = std::make_unique<BlockStmt>(blockItems());
-    body->setExtent({opening.source, opening.position,
+    body->setExtent({opening.source.text(), opening.position,
                      previous().position + previous().lexeme.size(),
                      opening.line});
     return body;
@@ -3404,7 +3404,7 @@ private:
     if (end <= start.position) {
       return;
     }
-    statement->setExtent(SourceSpan{.source = start.source,
+    statement->setExtent(SourceSpan{.source = start.source.text(),
                                     .start = start.position,
                                     .end = end,
                                     .line = start.line});
@@ -4008,11 +4008,11 @@ private:
           initializerEnd.source == initializerStart.source &&
           initializerEnd.position + initializerEnd.lexeme.size() >
               initializerStart.position)
-        initializer->setExtent(SourceSpan{.source = initializerStart.source,
-                                          .start = initializerStart.position,
-                                          .end = initializerEnd.position +
-                                                 initializerEnd.lexeme.size(),
-                                          .line = initializerStart.line});
+        initializer->setExtent(SourceSpan{
+            .source = initializerStart.source.text(),
+            .start = initializerStart.position,
+            .end = initializerEnd.position + initializerEnd.lexeme.size(),
+            .line = initializerStart.line});
       return range;
     }
 
@@ -4202,9 +4202,10 @@ private:
 
   ExprPtr writtenExpression(ExprPtr value, const Token &first) {
     const Token &last = previous();
-    if (value && !first.generated && !last.generated && !first.source.empty() &&
-        first.source == last.source && first.position <= last.position) {
-      value->setWrittenOrigin({.source = first.source,
+    if (value && !first.generated && !last.generated &&
+        !first.source.text().empty() && first.source == last.source &&
+        first.position <= last.position) {
+      value->setWrittenOrigin({.source = first.source.text(),
                                .start = first.position,
                                .end = last.position + last.lexeme.size(),
                                .line = first.line});
@@ -5098,7 +5099,7 @@ private:
         std::move(arrow), std::move(returnType), blockItems());
     if (interfaceLambda)
       lambda->setInterfaceBodySpan(std::make_shared<const SourceSpan>(
-          SourceSpan{open.source, open.position,
+          SourceSpan{open.source.text(), open.position,
                      previous().position + previous().lexeme.size(),
                      open.line}));
     return lambda;
@@ -5778,10 +5779,10 @@ private:
     const Token &token = peek();
     if (current > 0 && previous().source != token.source) {
       const Token &last = previous();
-      return {last.source, last.position + last.lexeme.size(),
+      return {last.source.text(), last.position + last.lexeme.size(),
               last.position + last.lexeme.size(), last.line};
     }
-    return {token.source, token.position, token.position, token.line};
+    return {token.source.text(), token.position, token.position, token.line};
   }
 
   [[nodiscard]] static std::optional<std::string_view>

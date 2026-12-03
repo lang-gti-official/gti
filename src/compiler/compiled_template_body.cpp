@@ -399,8 +399,8 @@ void writeMacroCapture(Output &out, const Call &call) {
   if (capture.tokens.empty())
     invalid("empty macro capture");
   const auto &start = capture.tokens.front();
-  auto expected =
-      lexicalCapture(capture.text, capture.start, start.line, start.source);
+  auto expected = lexicalCapture(capture.text, capture.start, start.line,
+                                 start.source.text());
   if (expected.origins != capture.origins ||
       expected.textRanges != capture.textRanges ||
       expected.tokens.size() != capture.tokens.size())
@@ -1269,14 +1269,15 @@ LifetimeNames
 compiledTemplateLifetimeNames(const CompiledTemplateModule &module,
                               std::string_view path) {
   auto names = module.lifetimeNames;
+  const TokenSourceName source{std::string(path)};
   for (auto &binder : names.binders)
-    binder.source = path;
+    binder.source = source;
   for (auto &use : names.uses) {
-    use.name.source = path;
-    use.binder.source = path;
+    use.name.source = source;
+    use.binder.source = source;
   }
   for (auto &unknown : names.unknown)
-    unknown.source = path;
+    unknown.source = source;
   return names;
 }
 CompiledTemplateModule decodeTemplateModule(std::string_view bytes) {

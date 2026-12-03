@@ -16,7 +16,8 @@ missingSwitchCasesFix(const SwitchStmt &stmt, const SourceManager *sources,
                       const std::vector<std::string> &variants) {
   const Token &close = stmt.closingBrace();
   const Token &keyword = stmt.keyword();
-  const std::string *source = sources ? sources->find(close.source) : nullptr;
+  const std::string *source =
+      sources ? sources->find(close.source.text()) : nullptr;
   if (!source || variants.empty() || close.kind != TokenKind::RIGHT_BRACE ||
       close.generated || keyword.generated || close.expansion != 0 ||
       keyword.expansion != 0 || close.source != keyword.source ||
@@ -6828,8 +6829,8 @@ auto SemanticVisitor::Impl::analyzeSwitchStatement(const SwitchStmt &stmt)
     if (!macroExpansionDepth && !instanceAnalysisActive &&
         declarationVisible(owner.sourceUnit, owner.name) &&
         !missingVariants.empty()) {
-      const auto expression =
-          parseRepairExpression(missingVariants.front(), stmt.keyword().source);
+      const auto expression = parseRepairExpression(
+          missingVariants.front(), stmt.keyword().source.text());
       const auto *qualified = exprAs<QualifiedName>(expression.get());
       const auto resolved =
           qualified ? resolveEnumerator(*qualified) : std::nullopt;
@@ -8596,10 +8597,10 @@ auto SemanticVisitor::Impl::analyzeEmbedBytes(const Call &call,
 
   // The source graph confers the file-input authority. A fabricated macro
   // token or a different path at the same origin cannot read the host.
-  const auto *unit = sourceGraph
-                         ? sourceGraph->findUnit(
-                               sourceGraph->sourceUnitForPath(keyword.source))
-                         : nullptr;
+  const auto *unit =
+      sourceGraph ? sourceGraph->findUnit(
+                        sourceGraph->sourceUnitForPath(keyword.source.text()))
+                  : nullptr;
   const EmbeddedFile *file = nullptr;
   if (unit) {
     const auto found = std::lower_bound(
@@ -11660,7 +11661,7 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   const auto sourceExpansion = context && context->callableSourceExpansion
                                    ? *context->callableSourceExpansion
                                    : expr.bracket().expansion;
-  const auto sourceKey = std::tuple{expr.bracket().source,
+  const auto sourceKey = std::tuple{expr.bracket().source.text(),
                                     expr.bracket().position, sourceExpansion};
   auto [sourceIdentity, inserted] =
       requestSession.sourceLambdaIdentities.try_emplace(sourceKey);
@@ -17024,7 +17025,7 @@ auto SemanticVisitor::Impl::staticAssertConditionSpan(
   const Token &start = declaration.conditionStart();
   const Token &delimiter =
       declaration.comma() ? *declaration.comma() : declaration.rightParen();
-  return {.source = start.source,
+  return {.source = start.source.text(),
           .start = start.position,
           .end = std::max(start.position, delimiter.position),
           .line = start.line};

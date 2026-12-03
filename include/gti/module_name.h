@@ -72,7 +72,7 @@ parseModuleHeader(std::span<const Token> tokens) {
   Token declaration = tokens[first];
   declaration.lexeme = std::move(name);
   return ModuleHeader{std::move(declaration),
-                      {tokens[first].source, tokens[first].position,
+                      {tokens[first].source.text(), tokens[first].position,
                        tokens[at - 1].position + tokens[at - 1].lexeme.size(),
                        tokens[first].line},
                       interface,

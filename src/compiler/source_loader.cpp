@@ -1359,9 +1359,9 @@ SourceLoader::resolveImport(const std::vector<Token> &tokens, std::size_t index,
       current > index + 1 ? tokenEnd(tokens[current - 1]) : nameStart;
   SourceImport sourceImport{
       .requester = graph.sourceUnitForPath(includingFile.string()),
-      .declaration = {keyword.source, begin.position, tokenEnd(tokens[end]),
-                      begin.line},
-      .name = {keyword.source, nameStart, nameEnd,
+      .declaration = {keyword.source.text(), begin.position,
+                      tokenEnd(tokens[end]), begin.line},
+      .name = {keyword.source.text(), nameStart, nameEnd,
                current > index + 1 ? tokens[index + 1].line : keyword.line},
       .spelling = result.includeSpelling,
       .segments = names,

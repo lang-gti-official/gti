@@ -117,7 +117,7 @@ private:
 
   std::size_t errorLimit = 0;
   std::string source;
-  std::string sourceName;
+  TokenSourceName sourceName;
   std::vector<Token> tokens;
   std::vector<LexDiagnostic> diagnostics;
   // Half-open editor exclusion ranges, including unterminated trivia/literals.

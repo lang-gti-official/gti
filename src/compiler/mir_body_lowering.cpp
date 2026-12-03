@@ -14707,7 +14707,7 @@ private:
                       return projection.kind == MirProjectionKind::Index;
                     });
     const bool floating = semanticFloatFormat(value.info.type).has_value();
-    const SemanticType arithmeticType = value.info.updateArithmeticType;
+    const SemanticType arithmeticType = value.info.updateArithmeticType.type();
     if (place == nullptr || calledSubscript ||
         (!fixedWidthIntegerType(value.info.type) && !floating) ||
         (!fixedWidthIntegerType(arithmeticType) && !floating) ||
