@@ -2001,6 +2001,8 @@ struct ParsedDocument {
 };
 
 struct AnalysisSnapshot {
+  std::uint64_t lastUse = 0;
+  bool evicted = false;
   std::uint64_t generation = 0;
   std::string rootPath;
   // Released as soon as the root's generation advances; see
@@ -2871,9 +2873,11 @@ private:
       if (currentSnapshot != analysisSnapshots.end() &&
           currentSnapshot->second.generation == generation &&
           currentSnapshot->second.frontend != nullptr) {
+        currentSnapshot->second.lastUse = ++snapshotUse;
         snapshot = currentSnapshot->second;
         hasCurrentSnapshot = true;
-      } else if (id != nullptr && documents.contains(uri)) {
+      } else if (!cached && id != nullptr && documents.contains(uri)) {
+        restoreEvictedSnapshotLocked(uri);
         pendingSemanticRequests.push_back(
             {.id = *id,
              .params =
@@ -3014,6 +3018,7 @@ private:
           snapshot->second.indexHoverSource(document->second);
         else
           access.source = document->second;
+        snapshot->second.lastUse = ++snapshotUse;
         access.snapshot = snapshot->second;
         access.current = true;
       } else if (id != nullptr && document != documents.end() &&
@@ -3025,6 +3030,7 @@ private:
             return access;
           }
         }
+        restoreEvictedSnapshotLocked(uri);
         pendingSemanticRequests.push_back({.id = *id,
                                            .params = params != nullptr
                                                          ? JsonValue(*params)
@@ -3613,7 +3619,7 @@ private:
           generation != analysisGenerations.end() &&
           snapshot != analysisSnapshots.end() &&
           snapshot->second.generation == generation->second &&
-          snapshot->second.frontend != nullptr;
+          (snapshot->second.frontend || snapshot->second.evicted);
       if (document != documents.end() &&
           generation != analysisGenerations.end()) {
         const auto currentRepair =
@@ -3625,7 +3631,7 @@ private:
           const auto ownerGeneration = analysisGenerations.find(root);
           const bool fullOwner =
               fullCurrent && owner != analysisSnapshots.end() &&
-              owner->second.frontend &&
+              (owner->second.frontend || owner->second.evicted) &&
               ownerGeneration != analysisGenerations.end() &&
               owner->second.generation == ownerGeneration->second;
           if (!fullOwner && root != uri)
@@ -4891,6 +4897,7 @@ private:
       {
         const std::lock_guard lock(stateMutex);
         activeAnalysisUris.erase(request.uri);
+        trimSnapshotsLocked();
         activeIncludeSuggestionUris.erase(request.uri);
         activeAnalysisCancellations.erase(request.uri);
         // A stopped analysis's partial duration says nothing about the
@@ -5456,6 +5463,7 @@ private:
         const bool includeSuggestionsRequested =
             analysis.frontend && analysis.frontend->includeSuggestionsRequested;
         analysisSnapshots[request.uri] = {
+            .lastUse = ++snapshotUse,
             .generation = request.generation,
             .rootPath = std::move(analysis.rootPath),
             .frontend = std::move(analysis.frontend),
@@ -5858,6 +5866,48 @@ private:
     if (reclamationWorker.joinable()) {
       reclamationWorker.join();
     }
+  }
+
+  // Keep full query graphs for the two most recently used documents. A
+  // publication in progress still needs its graph to dispatch waiting reads.
+  void trimSnapshotsLocked() {
+    constexpr std::size_t maximumRetained = 2;
+    for (auto count = retainedFrontendCountLocked(); count > maximumRetained;
+         --count) {
+      auto oldest = analysisSnapshots.end();
+      for (auto it = analysisSnapshots.begin(); it != analysisSnapshots.end();
+           ++it) {
+        if (it->second.frontend && !activeAnalysisUris.contains(it->first) &&
+            (oldest == analysisSnapshots.end() ||
+             it->second.lastUse < oldest->second.lastUse))
+          oldest = it;
+      }
+      if (oldest == analysisSnapshots.end())
+        break;
+      retireSnapshotLocked(std::move(oldest->second.frontend));
+      oldest->second.hoverSource.reset();
+      oldest->second.evicted = true;
+    }
+  }
+
+  // Eviction preserves published diagnostics and their generation. Rebuild
+  // only when a reader actually needs the graph, using current overlays.
+  void restoreEvictedSnapshotLocked(const std::string &uri) {
+    const auto found = analysisSnapshots.find(uri);
+    if (found == analysisSnapshots.end() || !found->second.evicted ||
+        found->second.generation != analysisGenerations.at(uri) ||
+        pendingAnalyses.contains(uri) || activeAnalysisUris.contains(uri))
+      return;
+    const auto version = documentVersions.find(uri);
+    auto request = makeAnalysisRequestLocked(
+        uri,
+        version == documentVersions.end()
+            ? std::nullopt
+            : std::optional<std::int64_t>(version->second),
+        found->second.generation, AnalysisTrigger::ProjectChanged);
+    request.scheduledAt = SteadyClock::now();
+    analysisOrder.push_back(uri);
+    pendingAnalyses.emplace(uri, std::move(request));
   }
 
   [[nodiscard]] std::size_t retainedFrontendCountLocked() const {
@@ -6382,6 +6432,7 @@ private:
   std::string completionEntryPath;
   std::uint64_t completionInputGeneration = 0;
   std::uint64_t includeDiscoveryGeneration = 0;
+  std::uint64_t snapshotUse = 0;
   std::unordered_map<std::string, AnalysisSnapshot> analysisSnapshots;
   std::unordered_map<std::string, CachedSemanticTokens> semanticTokenCache;
   std::unordered_map<std::string, AnalysisRequest> pendingAnalyses;

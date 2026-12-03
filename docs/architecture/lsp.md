@@ -858,6 +858,12 @@ compiler work.
   diagnostic aggregation and dependency invalidation. Before this, a
   shared-dependency edit held a stale and a new whole-program result for
   every dependant at once.
+- Once analysis workers finish, the server retains full query snapshots for
+  the two most recently used documents. It keeps diagnostics, their source
+  identities, and cached semantic tokens for the other open documents. A
+  query needing an evicted graph schedules analysis against the current
+  overlays. In-flight work, shared compiler caches, and the incremental
+  body-checking baseline have independent lifetimes.
 - Each published analysis records, for every dependency it loaded, the
   digest of the exact text it read (`lang::sourceTextDigest`, the identity the
   frontend cache already uses for loaded text). Opening a document is not a

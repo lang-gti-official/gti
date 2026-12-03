@@ -909,8 +909,6 @@ def test_dependency_chain_reanalysis_count(executable, root):
         deadline = time.monotonic() + 60
         while len(analyses()) < 2 * len(paths) and time.monotonic() < deadline:
             time.sleep(0.01)
-        session.close()
-        closed = True
         reanalyzed = analyses()[len(paths):]
         assert sorted(reanalyzed) == sorted(path.name for path in paths), reanalyzed
         assert reanalyzed.index(paths[-1].name) <= 1, reanalyzed
@@ -921,7 +919,19 @@ def test_dependency_chain_reanalysis_count(executable, root):
             record["retainedFrontends"]
             for record in analysis_records()[len(paths):]
         ]
-        assert retained == list(range(len(paths))), retained
+        assert retained == [min(index, 2) for index in range(len(paths))], retained
+        # The first root analysed in the wave has since been evicted.
+        # Its symbols must still be available without another editor change.
+        cold = next(index for index, path in enumerate(paths) if path.name == reanalyzed[0])
+        session.send({
+            "jsonrpc": "2.0", "id": 3, "method": "textDocument/documentSymbol",
+            "params": {"textDocument": {"uri": uris[cold]}},
+        })
+        response = session.receive_until(lambda message: message.get("id") == 3)
+        assert any(symbol["name"] == f"chain_{cold}" for symbol in response["result"]), response
+        assert analyses()[-1] == paths[cold].name
+        session.close()
+        closed = True
     finally:
         if not closed:
             session.close()
