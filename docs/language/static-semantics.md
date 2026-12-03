@@ -383,7 +383,24 @@ ordinary namespace, not a namespace alias. Alias declarations retain a single
 declared name (`namespace short_name = outer::inner;`). An exported shorthand
 namespace exports its nested declarations under the ordinary module rules.
 [The namespaces example](../../examples/006-namespaces.gti) demonstrates the
-shorthand, qualification, and alias spelling. Namespace- and class-scoped
+shorthand, qualification, and alias spelling.
+
+A selective declaration such as `using ui::button;` makes a visible direct
+namespace member available to unqualified lookup. It may appear at source-unit
+scope, in a namespace body, or in a compound block. `using namespace ui;` may
+appear only in a compound block, where it makes the target namespace's visible
+direct members available. The directives apply after their declaration, stay
+within the enclosing lexical scope and source unit, and cannot be exported.
+The target namespace and its members use the normal module visibility rules.
+
+Ordinary declarations take precedence. When using lookup is needed, the
+innermost contributing scope wins. Multiple directives that name the same
+target share its declaration identity and overload set. Distinct namespaces
+that supply the same unqualified name in a scope are ambiguous. A qualified
+name selects its ordinary target. Using declarations introduce no executable
+initialization, storage, or new runtime symbols.
+
+Namespace- and class-scoped
 `using Name = Type;` aliases are declaration-order independent within their
 direct declaring scope after cycle validation. Every class-like body (`class`,
 `struct`, `interface`, and `union`) admits aliases as type members. An alias

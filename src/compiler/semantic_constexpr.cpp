@@ -523,6 +523,7 @@ auto SemanticVisitor::Impl::SemanticCatalog::clone(CallableCopy mode) const
   copy.ambiguousPublications = ambiguousPublications;
   copy.namespaceToolingSymbols = namespaceToolingSymbols;
   copy.namespaceAliases = namespaceAliases;
+  copy.namespaceUsingDeclarations = namespaceUsingDeclarations;
   copy.compilerPrivateNamespaceSymbol = compilerPrivateNamespaceSymbol;
   copy.typeAliasIds = typeAliasIds;
   copy.typeAliases = typeAliases;

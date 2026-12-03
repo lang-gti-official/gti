@@ -72,6 +72,10 @@
         "named": true
       },
       {
+        "type": "using_declaration",
+        "named": true
+      },
+      {
         "type": "variable_declaration",
         "named": true
       }
@@ -837,6 +841,14 @@
           "named": true
         },
         {
+          "type": "using_declaration",
+          "named": true
+        },
+        {
+          "type": "using_directive",
+          "named": true
+        },
+        {
           "type": "variable_declaration",
           "named": true
         }
@@ -1541,6 +1553,14 @@
         },
         {
           "type": "structured_binding_declaration",
+          "named": true
+        },
+        {
+          "type": "using_declaration",
+          "named": true
+        },
+        {
+          "type": "using_directive",
           "named": true
         },
         {
@@ -6115,6 +6135,14 @@
           "named": true
         },
         {
+          "type": "using_declaration",
+          "named": true
+        },
+        {
+          "type": "using_directive",
+          "named": true
+        },
+        {
           "type": "variable_declaration",
           "named": true
         }
@@ -6562,6 +6590,42 @@
       },
       "name": {
         "multiple": true,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "scoped_identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "using_declaration",
+    "named": true,
+    "fields": {
+      "target": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "scoped_identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "using_directive",
+    "named": true,
+    "fields": {
+      "target": {
+        "multiple": false,
         "required": true,
         "types": [
           {

@@ -1,0 +1,4 @@
+// A wildcard namespace directive belongs in a compound block.
+//@ parse-fail
+namespace view {}
+using namespace view;  //~ ERROR GTI-P0001 only allowed inside a block

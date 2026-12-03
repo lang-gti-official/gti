@@ -5853,6 +5853,76 @@ auto SemanticVisitor::Impl::visitMutableFieldGroupDecl(
   analyze(stmt.members());
 }
 
+auto SemanticVisitor::Impl::visitUsingDecl(const UsingDecl &stmt) -> void {
+  const auto &target = stmt.target();
+  const bool local =
+      functionDepth != 0 || lambdaDepth != 0 || stmt.opensNamespace();
+  std::optional<UsingBinding> localBinding;
+  const UsingBinding *binding = nullptr;
+  if (local) {
+    localBinding = resolveUsingDeclaration(stmt, currentNamespace);
+    if (localBinding)
+      binding = &*localBinding;
+  } else if (const auto found =
+                 catalog.namespaceUsingDeclarations.find(currentSourceUnit);
+             found != catalog.namespaceUsingDeclarations.end()) {
+    for (const auto &entry : found->second) {
+      if (entry.declaration == &stmt) {
+        binding = &entry;
+        break;
+      }
+    }
+  }
+  if (binding == nullptr)
+    return;
+  if (!stmt.opensNamespace() &&
+      !visibleUsingMember(binding->targetNamespace +
+                              "::" + target.last().lexeme,
+                          target.last())) {
+    report(target.last(), "Unknown or unavailable name in using declaration.",
+           "GTI-S2001");
+    return;
+  }
+  const auto key = binding->targetNamespace + "::" + target.last().lexeme;
+  const bool namespaceTarget = stmt.opensNamespace() ||
+                               namespaceIsVisible(key) ||
+                               findNamespaceAlias(key) != nullptr;
+  recordQualifiedPathUses(target, namespaceTarget);
+  if (!namespaceTarget) {
+    const auto record = [&](SymbolId id) {
+      if (id != 0)
+        semanticModel.recordOccurrence({.sourceUnit = currentSourceUnit,
+                                        .span = tokenSpan(target.last()),
+                                        .kind = SemanticOccurrenceKind::Symbol,
+                                        .symbol = id,
+                                        .roles = OccurrenceRole::Reference,
+                                        .name = target.last().lexeme});
+    };
+    if (const auto *symbol = resolveQualified(target)) {
+      if (symbol->overloads.empty())
+        record(symbol->toolingSymbol);
+      else
+        for (const auto &overload : symbol->overloads)
+          if (overload.declaration)
+            record(symbolForDeclaration(overload.declaration->name()));
+    } else if (const auto alias =
+                   resolveTypeAliasPath(target, currentNamespace)) {
+      record(symbolForDeclaration(alias->declaration->name()));
+    } else if (const auto enumeration =
+                   resolveEnumPath(target, currentNamespace)) {
+      record(symbolForDeclaration(enums[*enumeration - 1].name));
+    } else if (const auto id = resolveConceptPath(target, currentNamespace)) {
+      record(symbolForDeclaration(concepts[*id - 1].declaration->name()));
+    }
+  }
+  if (localBinding) {
+    auto &usingScopes = scopes.back().usingScopes;
+    if (usingScopes.empty())
+      usingScopes.emplace_back();
+    usingScopes.back().push_back(std::move(*localBinding));
+  }
+}
+
 auto SemanticVisitor::Impl::visitNamespaceAliasDecl(
     const NamespaceAliasDecl &stmt) -> void {
   if (compilerPrivatePathDenied(stmt.target())) {
@@ -11948,6 +12018,12 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   const std::optional<ContextualCallableResult> enclosingCallableResult =
       contextualCallableResult;
   std::optional<ResultUse> enclosingResultUse = contextualResultUse;
+  for (const auto &outer : enclosingScopes)
+    captureScope.usingScopes.insert(captureScope.usingScopes.end(),
+                                    outer.usingScopes.begin(),
+                                    outer.usingScopes.end());
+  if (!captureScope.usingScopes.empty())
+    captureScope.usingScopes.emplace_back();
   scopes.clear();
   scopes.push_back(std::move(captureScope));
   beginSourceDebugBody(SourceDebugBodyKind::Lambda, &expr,
@@ -16530,7 +16606,8 @@ auto SemanticVisitor::Impl::executeConstexprStatement(
     return branch == nullptr ? ConstexprStatementEvaluation{}
                              : executeConstexprStatements(*branch, context);
   }
-  if (stmtAs<EmptyStmt>(statement) != nullptr) {
+  if (stmtAs<EmptyStmt>(statement) != nullptr ||
+      stmtAs<UsingDecl>(statement) != nullptr) {
     return {};
   }
   if (stmtAs<StaticAssertDecl>(statement) != nullptr) {

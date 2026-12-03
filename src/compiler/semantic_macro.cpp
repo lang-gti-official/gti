@@ -709,6 +709,8 @@ auto SemanticVisitor::Impl::validMacroBody(const Stmt &statement,
     (void)cloneExpr(expression, 0, inspection);
     return allowed;
   };
+  if (stmtAs<UsingDecl>(&statement))
+    return true;
   if (const auto *block = stmtAs<BlockStmt>(&statement))
     return !block->isUnsafe() &&
            std::all_of(block->statements().begin(), block->statements().end(),

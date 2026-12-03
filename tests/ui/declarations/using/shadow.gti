@@ -1,0 +1,7 @@
+// Ordinary local names win over names found through using declarations.
+namespace view { int size() { return 42; } }
+int main() {
+  using namespace view;
+  int size = 5;
+  return size - 5;
+}

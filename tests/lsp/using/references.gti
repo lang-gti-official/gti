@@ -1,0 +1,15 @@
+// Selective and wildcard calls navigate to the original declarations.
+//@ definition @selective: @div
+//@ definition @opened: @button
+//@ definition @introduced: @div
+namespace glazier {
+  int /*@div*/div() { return 1; }
+  int /*@button*/button() { return 2; }
+}
+
+using glazier::/*@introduced*/div;
+int first() { return /*@selective*/div(); }
+int main() {
+  using namespace glazier;
+  return first() + /*@opened*/button() - 3;
+}

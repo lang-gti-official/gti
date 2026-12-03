@@ -768,6 +768,11 @@ void writeStmt(Output &out, const Stmt &s) {
   }
   if (auto *control = stmtAs<LoopControlStmt>(&s))
     return put(out, control->keyword());
+  if (auto *usingDecl = stmtAs<UsingDecl>(&s)) {
+    fields(out, usingDecl->keyword(), usingDecl->target());
+    out.number(usingDecl->opensNamespace());
+    return;
+  }
   if (auto *empty = stmtAs<EmptyStmt>(&s))
     return put(out, empty->semicolon());
   if (auto *choice = stmtAs<SwitchStmt>(&s)) {
@@ -868,6 +873,17 @@ StmtPtr readStmt(Input &in) {
     if (keyword.kind != TokenKind::BREAK && keyword.kind != TokenKind::CONTINUE)
       invalid("invalid loop control");
     stmt = std::make_shared<LoopControlStmt>(std::move(keyword));
+    break;
+  }
+  case static_cast<unsigned>(StmtKind::UsingDecl): {
+    auto keyword = get<Token>(in);
+    auto target = get<NamePath>(in);
+    const auto opens = in.flag();
+    if (keyword.kind != TokenKind::USING || target.segments.empty() ||
+        (!opens && target.segments.size() < 2))
+      invalid("invalid using declaration");
+    stmt = std::make_shared<UsingDecl>(std::move(keyword), std::move(target),
+                                       opens);
     break;
   }
   case static_cast<unsigned>(StmtKind::EmptyStmt):
@@ -1057,6 +1073,7 @@ void walkDeclarations(std::span<const StmtPtr> declarations, Visit &visit,
                !stmtAs<EnumDecl>(decl.get()) &&
                !stmtAs<ConceptDecl>(decl.get()) &&
                !stmtAs<NamespaceAliasDecl>(decl.get()) &&
+               !stmtAs<UsingDecl>(decl.get()) &&
                !stmtAs<StaticAssertDecl>(decl.get()) &&
                !stmtAs<CompileErrorDirective>(decl.get()) &&
                !stmtAs<EmptyStmt>(decl.get()))

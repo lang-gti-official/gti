@@ -1,0 +1,10 @@
+// A using directive has no effect when a constexpr body executes.
+namespace view {
+constexpr int width() { return 42; }
+}
+constexpr int size() {
+  using namespace view;
+  return width();
+}
+static_assert(size() == 42);
+int main() { return 0; }

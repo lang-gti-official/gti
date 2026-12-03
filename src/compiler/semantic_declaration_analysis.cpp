@@ -246,6 +246,8 @@ auto SemanticVisitor::Impl::resolveGlobalBorrowStorage(
         return storage;
       }
     }
+    if (const auto key = usingQualifiedName(variable->name(), currentNamespace))
+      return findGlobalBorrowStorage(*key);
     return nullptr;
   }
   const auto *qualified = exprAs<QualifiedName>(expression.get());
@@ -304,6 +306,20 @@ SemanticVisitor::Impl::declarationOwner(SourceUnitId unit) const {
 
 bool SemanticVisitor::Impl::reportAmbiguousName(const Token &use,
                                                 const std::string &name) {
+  if (name == use.lexeme) {
+    bool ambiguous = false;
+    static_cast<void>(usingQualifiedName(use, currentNamespace, &ambiguous));
+    if (ambiguous) {
+      const auto key = use.source.text() + ":" + std::to_string(use.position);
+      if (catalog.ambiguousPublications.insert(key).second)
+        report(use,
+               "Name '" + name +
+                   "' is ambiguous between using declarations. "
+                   "Qualify the name to select a declaration.",
+               "GTI-S2006");
+      return true;
+    }
+  }
   std::vector<Token> declarations;
   const auto append = [&](const auto &index, const std::string &qualified,
                           const auto &location) {
@@ -924,6 +940,11 @@ auto SemanticVisitor::Impl::registerNamespaceAliases(
       info.symbol = symbol;
       namespaceAliases.emplace(name, info, declarationOwner());
       publishNamespaceAlias(name, info, alias->name());
+    } else if (const auto *use = stmtAs<UsingDecl>(statement.get())) {
+      currentSourceUnit = sourceUnitFor(use->keyword());
+      if (auto binding = resolveUsingDeclaration(*use, scope))
+        catalog.namespaceUsingDeclarations[currentSourceUnit].push_back(
+            std::move(*binding));
     } else if (const auto *namespaceDecl =
                    stmtAs<NamespaceDecl>(statement.get())) {
       currentSourceUnit = sourceUnitFor(namespaceDecl->name());

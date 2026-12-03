@@ -1,0 +1,9 @@
+// Using cannot expose names which the current module could not qualify.
+// --- main.gti
+import "library.gti";
+using view::hidden;  //~ ERROR GTI-S2001 unavailable name
+int main() { return 0; }
+// --- library.gti
+export module library;
+export namespace view { int size() { return 42; } }
+namespace view { int hidden() { return 7; } }

@@ -1,0 +1,10 @@
+// A block-local using declaration exposes just the selected function.
+namespace view {
+int size() { return 42; }
+int hidden() { return 1; }
+}
+int main() {
+  using view::size;
+  int value = size();
+  return hidden() + value;  //~ ERROR GTI-S2001
+}

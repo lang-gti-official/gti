@@ -1,0 +1,8 @@
+// Completion offers the selected name from its using declaration.
+//@ completion @partial: div !discarded
+namespace glazier {
+  int div() { return 1; }
+  int discarded() { return 1; }
+}
+using glazier::div;
+int main() { return di/*^partial*/(); }  //~ ERROR GTI-S2001

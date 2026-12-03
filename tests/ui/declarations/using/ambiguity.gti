@@ -1,0 +1,8 @@
+// Opening different namespaces with the same name requires qualification.
+namespace left { int size() { return 1; } }
+namespace right { int size() { return 2; } }
+int main() {
+  using namespace left;
+  using namespace right;
+  return size();  //~ ERROR GTI-S2006 ambiguous between using declarations
+}

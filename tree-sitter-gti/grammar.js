@@ -90,6 +90,7 @@ module.exports = grammar({
         $.extern_c_declaration,
         $.namespace_declaration,
         $.namespace_alias_declaration,
+        $.using_declaration,
         $.concept_declaration,
         $.conformance_declaration,
         $.type_alias_declaration,
@@ -255,6 +256,12 @@ module.exports = grammar({
         field("target", $._qualified_identifier),
         ";",
       ),
+
+    using_declaration: ($) =>
+      seq("using", field("target", $.scoped_identifier), ";"),
+
+    using_directive: ($) =>
+      seq("using", "namespace", field("target", $._qualified_identifier), ";"),
 
     type_alias_declaration: ($) =>
       prec(
@@ -1069,6 +1076,8 @@ module.exports = grammar({
         $.conditional_block_items,
         $.configuration_directive,
         $.compile_error_directive,
+        $.using_declaration,
+        $.using_directive,
         $.static_assert_declaration,
         $.structured_binding_declaration,
         $.variable_declaration,
