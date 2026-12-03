@@ -1,5 +1,12 @@
 # Semantic Analysis
 
+Selective using declarations and block namespace directives supply fallback
+names to semantic lookup. Namespace-scope declarations are indexed by source
+unit in the declaration catalog. Block bindings travel with the lexical scope
+snapshots. Lookup reuses visibility and returns the original declarations and
+overload sets. Resolved expression identities lower normally, and block using
+statements have no runtime effects.
+
 Status: Current implementation.
 
 `[[unsafe_owned]]` is class-declaration semantic metadata. Exact owned callable

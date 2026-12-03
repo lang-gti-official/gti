@@ -1,0 +1,5 @@
+// A source-level using declaration applies only after it is written.
+namespace view { int size() { return 42; } }
+int before() { return size(); }  //~ ERROR GTI-S2001
+using view::size;
+int after() { return size(); }

@@ -2538,6 +2538,9 @@ auto SemanticVisitor::Impl::statementSourceUnit(const Stmt &statement) const
   if (const auto *alias = stmtAs<NamespaceAliasDecl>(&statement)) {
     return lookupUnit(alias->name());
   }
+  if (const auto *usingDecl = stmtAs<UsingDecl>(&statement)) {
+    return lookupUnit(usingDecl->keyword());
+  }
   if (const auto *namespaceDecl = stmtAs<NamespaceDecl>(&statement)) {
     return lookupUnit(namespaceDecl->name());
   }
@@ -6402,6 +6405,29 @@ auto SemanticVisitor::Impl::captureUnqualifiedCompletion(
     }
     appendNamespaceChildren(context.candidates, parent, distance, &seen);
   }
+  std::unordered_set<std::string> usingNamespaces;
+  for (const auto &local : scopes)
+    for (const auto &usingScope : local.usingScopes)
+      for (const auto &binding : usingScope)
+        usingNamespaces.insert(binding.targetNamespace);
+  if (const auto found =
+          catalog.namespaceUsingDeclarations.find(currentSourceUnit);
+      found != catalog.namespaceUsingDeclarations.end())
+    for (const auto &binding : found->second)
+      usingNamespaces.insert(binding.targetNamespace);
+  for (const auto &space : usingNamespaces) {
+    std::vector<SemanticCompletionCandidateRecord> members;
+    appendNamespaceChildren(members, space, distance);
+    for (auto &candidate : members) {
+      if (seen.contains(candidate.name) ||
+          !candidate.name.starts_with(completion.lexeme))
+        continue;
+      Token use = completion;
+      use.lexeme = candidate.name;
+      if (usingQualifiedName(use, currentNamespace) == candidate.qualifiedName)
+        context.candidates.push_back(std::move(candidate));
+    }
+  }
   std::erase_if(context.candidates, [&](const auto &candidate) {
     for (ClassId id = candidate.classType; id != 0;
          id = classInfo(id).enclosingClass) {
@@ -6881,6 +6907,111 @@ auto SemanticVisitor::Impl::suggestVisibleLocalName(
       diagnostic, "Similar visible binding declared here.");
 }
 
+auto SemanticVisitor::Impl::resolveUsingDeclaration(
+    const UsingDecl &declaration, const std::vector<std::string> &scope)
+    -> std::optional<UsingBinding> {
+  if (declaration.exportKeyword() ||
+      reportCompilerPrivatePath(declaration.target()))
+    return std::nullopt;
+  NamePath namespacePath(declaration.target());
+  if (!declaration.opensNamespace())
+    namespacePath.segments.pop_back();
+  const auto resolved = resolveNamespacePath(namespacePath, scope);
+  if (!resolved) {
+    report(namespacePath.last(), "Unknown namespace in using declaration.",
+           "GTI-S2001");
+    return std::nullopt;
+  }
+  return UsingBinding{&declaration, *resolved, scope};
+}
+
+bool SemanticVisitor::Impl::visibleUsingMember(const std::string &key,
+                                               const Token &use) const {
+  const auto &symbols = currentNamespaceSymbols();
+  const auto symbol = symbols.find(key);
+  return (symbol != symbols.end() && symbolVisibleAt(symbol->second, use)) ||
+         symbols.ambiguousCandidates(key) || currentClassIds().contains(key) ||
+         currentEnumIds().contains(key) ||
+         currentTypeAliasIds().contains(key) ||
+         currentConceptIds().contains(key) || namespaceIsVisible(key) ||
+         findNamespaceAlias(key) != nullptr;
+}
+
+auto SemanticVisitor::Impl::usingQualifiedName(
+    const Token &use, const std::vector<std::string> &scope,
+    bool *ambiguous) const -> std::optional<std::string> {
+  const auto *macro = macroContext(use);
+  // A generated name cannot borrow imports from an unrelated lookup unit.
+  if (macro &&
+      (macro->localBindingIdentity || macro->sourceUnit != currentSourceUnit))
+    return std::nullopt;
+  const auto namespaceBindings =
+      catalog.namespaceUsingDeclarations.find(currentSourceUnit);
+  if (namespaceBindings == catalog.namespaceUsingDeclarations.end() &&
+      std::none_of(scopes.begin(), scopes.end(), [](const Scope &local) {
+        return !local.usingScopes.empty();
+      }))
+    return std::nullopt;
+
+  const auto localScopes = macroLocalScopeRange(use);
+  // Ordinary declarations win across declaration categories.
+  for (std::size_t depth = scope.size() + 1; depth > 0; --depth)
+    if (visibleUsingMember(qualifiedName(scope, depth - 1, use.lexeme), use))
+      return std::nullopt;
+  for (std::size_t index = scopes.size(); index > 0; --index)
+    if (localScopes.contains(index - 1, scopes[index - 1]) &&
+        scopes[index - 1].contains(localSymbolKey(use)))
+      return std::nullopt;
+
+  std::optional<std::string> found;
+  bool conflict = false;
+  const auto consider = [&](const UsingBinding &binding) {
+    const auto &decl = *binding.declaration;
+    const auto declarationEnd =
+        decl.extent() ? decl.extent()->end : decl.target().last().position;
+    if (decl.keyword().source != use.source || use.position < declarationEnd ||
+        (!decl.opensNamespace() && decl.target().last().lexeme != use.lexeme))
+      return;
+    const auto key = binding.targetNamespace + "::" + use.lexeme;
+    if (!visibleUsingMember(key, use))
+      return;
+    if (found && *found != key)
+      conflict = true;
+    else
+      found = key;
+  };
+  const auto result = [&]() -> std::optional<std::string> {
+    if (ambiguous)
+      *ambiguous = conflict;
+    return conflict ? std::nullopt : found;
+  };
+
+  for (std::size_t index = scopes.size(); index > 0; --index) {
+    if (!localScopes.contains(index - 1, scopes[index - 1]))
+      continue;
+    const auto &usingScopes = scopes[index - 1].usingScopes;
+    for (auto group = usingScopes.rbegin(); group != usingScopes.rend();
+         ++group) {
+      for (const auto &binding : *group)
+        consider(binding);
+      if (found)
+        return result();
+    }
+  }
+  if (namespaceBindings != catalog.namespaceUsingDeclarations.end()) {
+    for (std::size_t depth = scope.size() + 1; depth > 0; --depth) {
+      for (const auto &binding : namespaceBindings->second)
+        if (binding.declarationScope.size() == depth - 1 &&
+            std::equal(binding.declarationScope.begin(),
+                       binding.declarationScope.end(), scope.begin()))
+          consider(binding);
+      if (found)
+        return result();
+    }
+  }
+  return std::nullopt;
+}
+
 auto SemanticVisitor::Impl::resolve(const Token &name) const -> const Symbol * {
   if (const Symbol *test = resolveGeneratedTestReference(NamePath(name)))
     return test;
@@ -6926,6 +7057,11 @@ auto SemanticVisitor::Impl::resolve(const Token &name) const -> const Symbol * {
       return &found->second;
     }
   }
+  if (const auto key = usingQualifiedName(name, lookup)) {
+    const auto found = symbols.find(*key);
+    if (found != symbols.end() && symbolVisibleAt(found->second, name))
+      return &found->second;
+  }
   return nullptr;
 }
 
@@ -6967,6 +7103,11 @@ auto SemanticVisitor::Impl::resolvePlaceSymbol(const Token &name) -> Symbol * {
       return &found->second;
     }
   }
+  if (const auto key = usingQualifiedName(name, lookup)) {
+    const auto found = symbols->find(*key);
+    if (found != symbols->end() && symbolVisibleAt(found->second, name))
+      return &found->second;
+  }
   return nullptr;
 }
 
@@ -6991,7 +7132,14 @@ auto SemanticVisitor::Impl::resolveNamespaceSegments(
     }
   }
   if (result.empty()) {
-    return result;
+    if (const auto key = usingQualifiedName(path.first(), fromScope)) {
+      if (const auto *alias = findNamespaceAlias(*key))
+        result.push_back({.declaration = *key, .target = alias->target});
+      else if (namespaceIsVisible(*key))
+        result.push_back({.declaration = *key, .target = *key});
+    }
+    if (result.empty())
+      return result;
   }
 
   for (std::size_t index = 1; index < path.segments.size(); ++index) {
@@ -7387,6 +7535,11 @@ auto SemanticVisitor::Impl::resolveTypeAliasPath(
         return direct(found->second);
       }
     }
+    if (const auto key = usingQualifiedName(path.last(), fromScope)) {
+      if (const auto found = visibleAliases.find(*key);
+          found != visibleAliases.end())
+        return direct(found->second);
+    }
     return std::nullopt;
   }
 
@@ -7507,6 +7660,11 @@ auto SemanticVisitor::Impl::resolveConceptPath(
         return found->second;
       }
     }
+    if (const auto key = usingQualifiedName(path.last(), fromScope)) {
+      if (const auto found = visibleConcepts.find(*key);
+          found != visibleConcepts.end())
+        return found->second;
+    }
     return std::nullopt;
   }
 
@@ -7578,6 +7736,11 @@ auto SemanticVisitor::Impl::resolveClassPath(
       return found->second;
   }
   if (path.segments.size() == 1) {
+    if (const auto key = usingQualifiedName(path.last(), fromScope)) {
+      if (const auto found = visibleClasses.find(*key);
+          found != visibleClasses.end())
+        return found->second;
+    }
     return std::nullopt;
   }
 
@@ -7668,6 +7831,12 @@ auto SemanticVisitor::Impl::resolveEnumPath(
       if (const std::optional<EnumId> alias = enumFromAlias(qualified)) {
         return alias;
       }
+    }
+    if (const auto key = usingQualifiedName(path.last(), fromScope)) {
+      if (const auto found = visibleEnums.find(*key);
+          found != visibleEnums.end())
+        return found->second;
+      return enumFromAlias(*key);
     }
     return std::nullopt;
   }
@@ -12213,7 +12382,8 @@ auto SemanticVisitor::Impl::rawWritesAreLinear(const StmtList &statements)
           return false;
       } else
         return false;
-    } else if (!stmtAs<EmptyStmt>(statement.get()))
+    } else if (!stmtAs<EmptyStmt>(statement.get()) &&
+               !stmtAs<UsingDecl>(statement.get()))
       return false;
   }
   return true;

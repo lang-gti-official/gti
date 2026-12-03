@@ -1,0 +1,10 @@
+// Concrete generic reanalysis retains lexical using lookup.
+namespace view {
+T make<T>(T value) { return value; }
+}
+using view::make;
+T build<T>(T value) {
+  using namespace view;
+  return make<T>(value);
+}
+int main() { return build<int>(42) - 42; }

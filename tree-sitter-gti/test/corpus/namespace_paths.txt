@@ -37,3 +37,40 @@ export namespace public_api::nested {}
       (identifier)
       (identifier)
       (namespace_body))))
+
+==================
+Scoped using names
+==================
+
+using ui::div;
+int main() {
+  using namespace ui;
+  using ui::button;
+  return div();
+}
+
+---
+
+(source_file
+  (using_declaration
+    (scoped_identifier
+      (identifier)
+      (identifier)))
+  (function_declaration
+    (type
+      (primitive_type))
+    (identifier)
+    (parameter_clause)
+    (block
+      (using_directive
+        (identifier))
+      (using_declaration
+        (scoped_identifier
+          (identifier)
+          (identifier)))
+      (return_statement
+        (initializer_expression
+          (call_expression
+            (primary_expression
+              (identifier))
+            (argument_list)))))))

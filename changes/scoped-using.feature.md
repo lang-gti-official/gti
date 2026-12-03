@@ -1,0 +1,1 @@
+GTI supports selective using declarations such as using glazier::div and block-scoped namespace directives such as using namespace glazier. Both respect existing module visibility and preserve the selected declaration's identity.

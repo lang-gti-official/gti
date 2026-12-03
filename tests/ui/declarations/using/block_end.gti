@@ -1,0 +1,9 @@
+// Opening a namespace has no effect beyond the enclosing block.
+namespace view { int size() { return 42; } }
+int main() {
+  {
+    using namespace view;
+    int value = size();
+  }
+  return size();  //~ ERROR GTI-S2001
+}

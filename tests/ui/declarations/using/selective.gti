@@ -1,0 +1,25 @@
+// Selective using exposes a named type and overload set to following code.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+using glazier::Widget;
+using glazier::make;
+
+Widget view() {
+  return make(42);
+}
+
+int main() {
+  auto widget = view();
+  return widget.value - make().value - 1;
+}
+// --- library.gti
+export module library;
+export namespace glazier {
+struct Widget {
+  int value;
+  Widget(int value) : value(value) {}
+};
+Widget make() { return Widget(41); }
+Widget make(int value) { return Widget(value); }
+}

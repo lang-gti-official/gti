@@ -883,6 +883,7 @@ public:
   void visitMutableFieldGroupDecl(const MutableFieldGroupDecl &stmt) override;
 
   void visitNamespaceAliasDecl(const NamespaceAliasDecl &stmt) override;
+  void visitUsingDecl(const UsingDecl &stmt) override;
 
   void visitNamespaceDecl(const NamespaceDecl &stmt) override;
 
@@ -1630,6 +1631,12 @@ private:
     const Symbol *symbol = nullptr;
   };
 
+  struct UsingBinding {
+    const UsingDecl *declaration = nullptr;
+    std::string targetNamespace;
+    std::vector<std::string> declarationScope;
+  };
+
   struct ScopeIdentity {};
   struct Scope : std::unordered_map<std::string, Symbol> {
     // Value state so existing scope snapshots and transactions retain exact
@@ -1641,6 +1648,9 @@ private:
     // Only isolated query frames need an identity. Ordinary lexical frames
     // remain allocation-free; snapshots retain the same lexical identity.
     std::shared_ptr<const ScopeIdentity> identity;
+    // A lambda frame can carry multiple enclosing lexical using scopes
+    // without exposing those scopes' automatic variables to its body.
+    std::vector<std::vector<UsingBinding>> usingScopes;
   };
   using ScopeStack = std::vector<Scope>;
 
@@ -6560,6 +6570,15 @@ private:
                                const SemanticType &objectType,
                                bool mutableReceiver);
 
+  [[nodiscard]] std::optional<UsingBinding>
+  resolveUsingDeclaration(const UsingDecl &declaration,
+                          const std::vector<std::string> &scope);
+  [[nodiscard]] bool visibleUsingMember(const std::string &key,
+                                        const Token &use) const;
+  [[nodiscard]] std::optional<std::string>
+  usingQualifiedName(const Token &use, const std::vector<std::string> &scope,
+                     bool *ambiguous = nullptr) const;
+
   [[nodiscard]] const Symbol *resolve(const Token &name) const;
   void suggestVisibleLocalName(const Token &name, Diagnostic &diagnostic) const;
   [[nodiscard]] const Symbol *
@@ -7302,6 +7321,8 @@ private:
     std::unordered_set<std::string> ambiguousPublications;
     std::unordered_map<std::string, SymbolId> namespaceToolingSymbols;
     DeclarationIndex<NamespaceAliasInfo> namespaceAliases;
+    std::unordered_map<SourceUnitId, std::vector<UsingBinding>>
+        namespaceUsingDeclarations;
     SymbolId compilerPrivateNamespaceSymbol = 0;
     DeclarationIndex<TypeAliasId> typeAliasIds;
     std::vector<RegisteredTypeAlias> typeAliases;
@@ -7438,6 +7459,7 @@ private:
               namespaces.size(),
               namespaceToolingSymbols.size(),
               namespaceAliases.size(),
+              namespaceUsingDeclarations.size(),
               compilerPrivateNamespaceSymbol,
               typeAliasIds.size(),
               typeAliases.size(),

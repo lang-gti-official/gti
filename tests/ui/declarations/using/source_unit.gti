@@ -1,0 +1,9 @@
+// A module's using declarations do not add unqualified names to its importer.
+// --- main.gti
+import "library.gti";
+int main() { return size(); }  //~ ERROR GTI-S2001
+// --- library.gti
+export module library;
+export namespace view { int size() { return 42; } }
+using view::size;
+export int measure() { return size(); }

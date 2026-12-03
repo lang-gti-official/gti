@@ -1113,6 +1113,9 @@ private:
       row.name = declaration->name().lexeme;
       row.source = tokenSpan(declaration->name());
       row.generic = !declaration->typeParameters().empty();
+    } else if (const auto *declaration = stmtAs<UsingDecl>(&statement)) {
+      row.kind = LoweredDeclarationKind::Empty;
+      row.source = tokenSpan(declaration->keyword());
     } else if (const auto *declaration = stmtAs<EmptyStmt>(&statement)) {
       row.kind = LoweredDeclarationKind::Empty;
       row.source = tokenSpan(declaration->semicolon());

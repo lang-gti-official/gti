@@ -386,7 +386,10 @@ private:
       return conceptDeclaration(previous());
     }
     if (match({TokenKind::USING})) {
-      return typeAliasDeclaration(previous());
+      Token keyword = previous();
+      if (check(TokenKind::NAMESPACE) || peekAt(1).kind == TokenKind::SCOPE)
+        return usingDeclaration(std::move(keyword), false);
+      return typeAliasDeclaration(std::move(keyword));
     }
     if (match({TokenKind::ENUM})) {
       return enumDeclaration(previous());
@@ -643,6 +646,19 @@ private:
     }
     consume(TokenKind::RIGHT_BRACE, "Expect '}' after namespace body.");
     return std::make_shared<NamespaceDecl>(name, std::move(declarations));
+  }
+
+  StmtPtr usingDeclaration(Token keyword, bool insideBlock) {
+    const bool opensNamespace = match({TokenKind::NAMESPACE});
+    if (opensNamespace && !insideBlock)
+      throw error(keyword, "'using namespace' is only allowed inside a block.");
+    NamePath target = parseNamePath();
+    if (!opensNamespace && target.segments.size() < 2)
+      throw error(target.last(),
+                  "A using declaration requires a qualified name.");
+    consume(TokenKind::SEMICOLON, "Expect ';' after using declaration.");
+    return std::make_shared<UsingDecl>(std::move(keyword), std::move(target),
+                                       opensNamespace);
   }
 
   StmtPtr typeAliasDeclaration(Token keyword) {
@@ -3426,6 +3442,9 @@ private:
       if (context == ItemContext::ClassMember) {
         return typeAliasDeclaration(previous());
       }
+      if (context == ItemContext::Block &&
+          (check(TokenKind::NAMESPACE) || peekAt(1).kind == TokenKind::SCOPE))
+        return usingDeclaration(previous(), true);
       throw error(previous(),
                   "Type aliases are limited to namespace or class scope.");
     }

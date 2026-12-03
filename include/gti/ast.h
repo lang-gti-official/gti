@@ -719,6 +719,7 @@ class FunctionDecl;
 class IfStmt;
 class LoopControlStmt;
 class NamespaceAliasDecl;
+class UsingDecl;
 class NamespaceDecl;
 class RangeForStmt;
 class ReturnStmt;
@@ -934,6 +935,7 @@ public:
   virtual void
   visitMutableFieldGroupDecl(const MutableFieldGroupDecl &stmt) = 0;
   virtual void visitNamespaceAliasDecl(const NamespaceAliasDecl &stmt) = 0;
+  virtual void visitUsingDecl(const UsingDecl &stmt) = 0;
   virtual void visitNamespaceDecl(const NamespaceDecl &stmt) = 0;
   virtual void visitRangeForStmt(const RangeForStmt &stmt) = 0;
   virtual void visitReturnStmt(const ReturnStmt &stmt) = 0;
@@ -977,6 +979,7 @@ enum class StmtKind : std::uint8_t {
   TypeAliasDecl,
   VariableDecl,
   WhileStmt,
+  UsingDecl,
 };
 
 class Stmt {
@@ -2886,6 +2889,25 @@ public:
 
 private:
   Token keyword_;
+};
+
+class UsingDecl final : public StmtOfKind<StmtKind::UsingDecl> {
+public:
+  UsingDecl(Token keyword, NamePath target, bool opensNamespace)
+      : keyword_(std::move(keyword)), target_(std::move(target)),
+        opensNamespace_(opensNamespace) {}
+
+  void accept(StmtVisitor &visitor) const override {
+    visitor.visitUsingDecl(*this);
+  }
+  [[nodiscard]] const Token &keyword() const { return keyword_; }
+  [[nodiscard]] const NamePath &target() const { return target_; }
+  [[nodiscard]] bool opensNamespace() const { return opensNamespace_; }
+
+private:
+  Token keyword_;
+  NamePath target_;
+  bool opensNamespace_;
 };
 
 class NamespaceAliasDecl final

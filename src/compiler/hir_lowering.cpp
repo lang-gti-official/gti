@@ -4628,7 +4628,8 @@ private:
                                   classArguments, classValueArguments, body)},
           body);
     }
-    if (stmtAs<EmptyStmt>(statement) != nullptr) {
+    if (stmtAs<EmptyStmt>(statement) != nullptr ||
+        stmtAs<UsingDecl>(statement) != nullptr) {
       return appendStatement(
           {.kind = HirStatementKind::Empty, .source = statement}, body);
     }
