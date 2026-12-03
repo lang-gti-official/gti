@@ -1,0 +1,27 @@
+// Propagation borrows the owned temporary returned by a lambda, then consumes
+// it on exactly one branch. The callback must run once on each path.
+//@ run-pass
+
+enum class Error { Stopped };
+
+expected<void, Error> invoke<F>(F& callback, mut int& count)
+    requires requires(F& call, mut int& value) { { call(value) } -> expected<void, Error>; } {
+    ?callback(count);
+    count += 10;
+    return;
+}
+
+int main() {
+    int limit = 12;
+    auto callback = [limit](mut int& value) -> expected<void, Error> {
+        value++;
+        if (value == limit) return unexpected(Error::Stopped);
+        return;
+    };
+    mut int count = 0;
+    auto first = invoke(callback, count);
+    if (!first or count != 11) return 1;
+    auto second = invoke(callback, count);
+    if (second or count != 12) return 2;
+    return second.error() == Error::Stopped ? 0 : 3;
+}
