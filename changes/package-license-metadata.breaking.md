@@ -1,0 +1,1 @@
+Add optional `description`, `license` and `license-file` fields to `[package]` and expose them in `gti metadata`. Publishing now requires a non-blank description and either a valid SPDX license expression or an included license file; existing registry packages remain consumable.

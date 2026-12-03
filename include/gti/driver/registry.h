@@ -37,6 +37,9 @@ struct RegistryPackageMetadata {
   std::string archive = "source.gtipkg";
   std::string checksum;
   std::vector<RegistryDependency> dependencies;
+  std::optional<std::string> description;
+  std::optional<std::string> license;
+  std::optional<std::string> licenseFile;
 };
 
 // Stable driver diagnostic codes accompany all registry failures. Host-specific

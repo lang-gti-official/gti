@@ -1,6 +1,7 @@
 #include "registry_cache.h"
 #include "gti/driver/artifact.h"
 #include "gti/driver/manifest.h"
+#include "package_license.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -131,10 +132,24 @@ void validateRegistryManifest(const std::filesystem::path &root,
   const auto loaded = loadProjectManifest(root / "gti.toml");
   if (!loaded.succeeded() || loaded.manifest->workspace() ||
       loaded.manifest->package().name != metadata.name ||
-      loaded.manifest->package().version != metadata.version) {
+      loaded.manifest->package().version != metadata.version ||
+      loaded.manifest->package().description != metadata.description ||
+      loaded.manifest->package().license != metadata.license ||
+      loaded.manifest->package().licenseFile != metadata.licenseFile) {
     throw RegistryError("GTI-B1714",
                         "Archive manifest is invalid after relocation or "
                         "differs from registry metadata.");
+  }
+  if (metadata.licenseFile) {
+    std::error_code error;
+    if (!validPackageLicenseFile(*metadata.licenseFile) ||
+        !std::filesystem::is_regular_file(std::filesystem::symlink_status(
+            root / *metadata.licenseFile, error)) ||
+        error) {
+      throw RegistryError("GTI-B1714",
+                          "Archive license-file is not a regular file inside "
+                          "the package.");
+    }
   }
   std::vector<RegistryDependency> declared;
   std::error_code error;

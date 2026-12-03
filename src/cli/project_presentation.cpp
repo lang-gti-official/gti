@@ -257,6 +257,24 @@ std::string_view cppStandardName(CppStandard standard) {
   return standard == CppStandard::Cpp23 ? "c++23" : "c++20";
 }
 
+static void
+writePackagePublicationMetadata(std::ostream &stream,
+                                const driver::ProjectPackage &package) {
+  for (const auto &[name, value] :
+       {std::pair{"description", &package.description},
+        std::pair{"license", &package.license},
+        std::pair{"licenseFile", &package.licenseFile}}) {
+    stream << ", ";
+    writeJsonString(stream, name);
+    stream << ": ";
+    if (*value) {
+      writeJsonString(stream, **value);
+    } else {
+      stream << "null";
+    }
+  }
+}
+
 void writeProjectMetadata(std::ostream &stream,
                           const driver::ProjectMetadata &metadata) {
   const driver::ProjectManifest &manifest = metadata.manifest();
@@ -269,6 +287,7 @@ void writeProjectMetadata(std::ostream &stream,
   writeJsonString(stream, manifest.package().name);
   stream << ",\n    \"version\": ";
   writeJsonString(stream, manifest.package().version);
+  writePackagePublicationMetadata(stream, manifest.package());
   stream << ",\n    \"root\": ";
   writeJsonString(stream, manifest.packageRoot().string());
   stream << ",\n    \"sourceRoot\": ";
@@ -293,6 +312,7 @@ void writeProjectMetadata(std::ostream &stream,
     writeJsonString(stream, package.manifest.package().name);
     stream << ", \"version\": ";
     writeJsonString(stream, package.manifest.package().version);
+    writePackagePublicationMetadata(stream, package.manifest.package());
     stream << ", \"identity\": ";
     writeJsonString(stream, package.identity());
     stream << ", \"membership\": ";

@@ -1,0 +1,3 @@
+// Package publication requires licensing metadata without burdening local projects.
+$ python3 exercise.py $GTI
+stdout: package publication metadata checks passed
