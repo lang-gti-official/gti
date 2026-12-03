@@ -4319,7 +4319,9 @@ semantic identity: per-element pack coverage is the exact entry-loan count.
 A range loop's loans are the loans its hidden bindings carry: the range loan
 is the one loan the range carrier holds (a consuming range owns its range and
 has none), and the element and element-owner loans are the loans those
-bindings carry.
+bindings carry. A reference bound to a yielded element keeps its exact runtime
+address for subsequent field projections, even when its physical loan protects
+the whole range.
 
 A lifetime error that MIR finds in source code is a user diagnostic. It
 carries the source span of the HIR value or statement involved and uses the
