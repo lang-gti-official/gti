@@ -1,0 +1,14 @@
+// Reversed and out-of-bounds decoded ranges both fail.
+// --- main.gti
+import "library.gti";
+int reversed() { return inspect!({"a"}); }  //~ ERROR GTI-S2124 range is out of bounds
+int oversized() { return inspect!({"ab"}); }  //~ ERROR GTI-S2124 range is out of bounds
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr inspect(std::syntax::tokens input) {
+  auto literal = std::syntax::read_string_literal(input, 1u64);
+  if (std::syntax::string_value(literal).size() == 1u64)
+    return std::syntax::fail(std::syntax::source_span(literal, 1u64, 0u64), "unexpected");
+  return std::syntax::fail(std::syntax::source_span(literal, 0u64, 3u64), "unexpected");
+}

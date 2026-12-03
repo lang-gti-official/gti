@@ -14,7 +14,8 @@ struct MirProceduralRequest {
   SyntaxArena &arena;
   SyntaxTokens input;
   // Trusted declaration identities in SyntaxCategory order.
-  std::array<SemanticType, 4> types;
+  std::array<SemanticType, static_cast<std::size_t>(SyntaxCategory::Count)>
+      types;
   std::function<bool()> cancelled;
 };
 

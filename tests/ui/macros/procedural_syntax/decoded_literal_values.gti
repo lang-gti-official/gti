@@ -1,0 +1,22 @@
+// Literal reads yield the ordinary decoded bytes, including raw strings and invalid UTF-8 byte escapes.
+// --- main.gti
+import "library.gti";
+int main() {
+  return inspect!({"plain" "plain"})
+       + inspect!({"h-8\tbg-blu-500" "h-8\x09bg-blu-500"})
+       + inspect!({"\u00E9\U0001F642" "é🙂"})
+       + inspect!({"A\0\xFF" "\x41\0\xFF"})
+       + inspect!({R"gt(\t🙂)gt" "\\t🙂"});
+}
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr inspect(std::syntax::tokens input) {
+  auto literal = std::syntax::read_string_literal(input, 1u64);
+  auto origin = std::syntax::location(input, 1u64, 2u64);
+  auto expected = std::syntax::read_string_literal(input, 2u64);
+  if (std::syntax::string_value(literal).size() == 0u64 ||
+      std::syntax::string_value(literal) != std::syntax::string_value(expected))
+    return std::syntax::fail(origin, "Decoded string mismatch");
+  return std::syntax::parse(std::syntax::literal("0", origin));
+}

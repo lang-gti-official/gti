@@ -602,8 +602,29 @@ void Lexer::character() {
   addToken(TokenKind::CHARACTER_LITERAL, CharacterLiteral{decoded});
 }
 
-void Lexer::decodeLiteralBody(std::string_view body, std::size_t bodyStart,
-                              std::string &value) {
+std::optional<std::size_t> Lexer::mapStringLiteral(
+    std::string_view spelling,
+    const std::function<void(StringLiteralEscapeEnd)> &onEscape) {
+  if (spelling.starts_with("R\"")) {
+    const auto raw = scanRawStringLiteral(spelling, 0);
+    if (raw.problem != RawStringScan::Problem::None ||
+        raw.end != spelling.size())
+      return std::nullopt;
+    return raw.delimiterEnd + 1;
+  }
+  if (spelling.size() < 2 || spelling.front() != '"' || spelling.back() != '"')
+    return std::nullopt;
+  Lexer lexer;
+  lexer.source = spelling;
+  std::string decoded;
+  lexer.decodeLiteralBody(spelling.substr(1, spelling.size() - 2), 1, decoded,
+                          onEscape);
+  return lexer.hadError() ? std::nullopt : std::optional<std::size_t>{1};
+}
+
+void Lexer::decodeLiteralBody(
+    std::string_view body, std::size_t bodyStart, std::string &value,
+    const std::function<void(StringLiteralEscapeEnd)> &onEscape) {
   value.reserve(value.size() + body.size());
   std::size_t index = 0;
   while (index < body.size() && !errorLimitReached(diagnostics, errorLimit)) {
@@ -616,6 +637,8 @@ void Lexer::decodeLiteralBody(std::string_view body, std::size_t bodyStart,
     index = escape;
     decodeEscape(body, index, bodyStart, value);
     ++index;
+    if (onEscape)
+      onEscape({.decoded = value.size(), .written = index});
   }
 }
 

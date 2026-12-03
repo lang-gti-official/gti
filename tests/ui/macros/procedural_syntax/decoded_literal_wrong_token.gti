@@ -1,0 +1,12 @@
+// Only string-literal syntax tokens can be read as a decoded string.
+// --- main.gti
+import "library.gti";
+int main() { return inspect!({42}); }  //~ ERROR GTI-S2124 Expected a string literal syntax token
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr inspect(std::syntax::tokens input) {
+  auto literal = std::syntax::read_string_literal(input, 1u64);
+  auto origin = std::syntax::location(input, 1u64, 2u64);
+  return std::syntax::parse(std::syntax::string_literal(std::syntax::string_value(literal), origin));
+}

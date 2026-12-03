@@ -1,0 +1,11 @@
+// Non-UTF-8 decoded values cannot be mapped to text subspans.
+// --- main.gti
+import "library.gti";
+int main() { return inspect!({"\xFF"}); }  //~ ERROR GTI-S2124 not valid UTF-8
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr inspect(std::syntax::tokens input) {
+  auto literal = std::syntax::read_string_literal(input, 1u64);
+  return std::syntax::fail(std::syntax::source_span(literal, 0u64, 1u64), "unexpected");
+}

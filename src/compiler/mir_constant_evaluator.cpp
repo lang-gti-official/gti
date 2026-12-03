@@ -4036,8 +4036,8 @@ private:
     return found == slots->second.end() ? 0 : found->second;
   }
 
-  using SyntaxValue =
-      std::variant<SyntaxTokens, SyntaxExpression, SyntaxSpan, SyntaxBinding>;
+  using SyntaxValue = std::variant<SyntaxTokens, SyntaxExpression, SyntaxSpan,
+                                   SyntaxBinding, SyntaxDecodedString>;
   bool syntaxType(const SemanticType &type) const {
     return procedural &&
            std::find(procedural->types.begin(), procedural->types.end(),
@@ -4068,7 +4068,8 @@ private:
     auto &arena = procedural->arena;
     const auto &types = procedural->types;
     const SemanticType tokensType = types[0], exprType = types[1],
-                       spanType = types[2], bindingType = types[3];
+                       spanType = types[2], bindingType = types[3],
+                       decodedStringType = types[4];
     const SemanticType indexType = SemanticType::UInt64;
     std::vector<SemanticType> parameters;
     SemanticType resultType = SemanticType::Unknown;
@@ -4137,6 +4138,18 @@ private:
       parameters = {spanType, SemanticType::StringView, spanType};
       resultType = exprType;
       break;
+    case IntrinsicKind::SyntaxReadStringLiteral:
+      parameters = {tokensType, indexType};
+      resultType = decodedStringType;
+      break;
+    case IntrinsicKind::SyntaxStringValue:
+      parameters = {decodedStringType};
+      resultType = SemanticType::StringView;
+      break;
+    case IntrinsicKind::SyntaxSourceSpan:
+      parameters = {decodedStringType, indexType, indexType};
+      resultType = spanType;
+      break;
     default:
       throw SyntaxError("Unknown procedural operation.");
     }
@@ -4158,6 +4171,9 @@ private:
     };
     const auto span = [&](std::size_t i) {
       return syntaxHandle<SyntaxSpan>(argument(i));
+    };
+    const auto decodedString = [&](std::size_t i) {
+      return syntaxHandle<SyntaxDecodedString>(argument(i));
     };
     const auto text = [&](std::size_t i) -> const std::string & {
       const auto *value = std::get_if<std::string>(&argument(i));
@@ -4224,6 +4240,18 @@ private:
     case IntrinsicKind::SyntaxSplice:
       return {.value = syntaxValue(
                   arena.splice(syntaxHandle<SyntaxExpression>(argument(0))))};
+    case IntrinsicKind::SyntaxReadStringLiteral:
+      return {.value =
+                  syntaxValue(arena.readStringLiteral(tokens(0), index(1)))};
+    case IntrinsicKind::SyntaxStringValue: {
+      auto value = arena.stringValue(decodedString(0));
+      if (!charge(value.size()))
+        return {.failure = ConstantEvaluationFailure::ResourceLimit};
+      return {.value = std::string(value)};
+    }
+    case IntrinsicKind::SyntaxSourceSpan:
+      return {.value = syntaxValue(
+                  arena.sourceSpan(decodedString(0), index(1), index(2)))};
     case IntrinsicKind::SyntaxFail:
       syntaxDiagnostic = arena.failure(span(0), text(1));
       throw SyntaxError(syntaxDiagnostic->message);

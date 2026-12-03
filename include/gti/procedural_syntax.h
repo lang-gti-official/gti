@@ -16,7 +16,14 @@ namespace lang {
 // Compiler-side capability boundary for the verified-MIR procedural
 // profile. These are NOT ordinary ConstantValue payloads or runtime objects.
 class SyntaxArena;
-enum class SyntaxCategory { Tokens, Expression, Span, Binding };
+enum class SyntaxCategory {
+  Tokens,
+  Expression,
+  Span,
+  Binding,
+  DecodedString,
+  Count
+};
 template <SyntaxCategory Category> class SyntaxHandle {
 public:
   SyntaxHandle() = default;
@@ -33,6 +40,7 @@ using SyntaxTokens = SyntaxHandle<SyntaxCategory::Tokens>;
 using SyntaxExpression = SyntaxHandle<SyntaxCategory::Expression>;
 using SyntaxSpan = SyntaxHandle<SyntaxCategory::Span>;
 using SyntaxBinding = SyntaxHandle<SyntaxCategory::Binding>;
+using SyntaxDecodedString = SyntaxHandle<SyntaxCategory::DecodedString>;
 
 struct SyntaxLimits {
   std::size_t nodes = 65536;
@@ -87,6 +95,10 @@ public:
   SyntaxTokens group(SyntaxTokens input, std::size_t opening);
   [[nodiscard]] bool adjacent(SyntaxTokens input, std::size_t left) const;
   SyntaxSpan span(SyntaxTokens input, std::size_t begin, std::size_t end);
+  SyntaxDecodedString readStringLiteral(SyntaxTokens input, std::size_t index);
+  [[nodiscard]] std::string_view stringValue(SyntaxDecodedString input) const;
+  SyntaxSpan sourceSpan(SyntaxDecodedString input, std::size_t begin,
+                        std::size_t end);
   SyntaxTokens literal(std::string spelling, SyntaxSpan origin);
   SyntaxTokens stringLiteral(std::string_view value, SyntaxSpan origin);
   SyntaxTokens punctuation(std::string spelling, SyntaxSpan origin);

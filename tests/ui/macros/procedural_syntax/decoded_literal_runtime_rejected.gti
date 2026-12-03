@@ -1,0 +1,6 @@
+// Decoded string handles cannot be constructed by runtime code.
+import std.syntax;
+int main() {
+  auto value = std::syntax::decoded_string();  //~ ERROR GTI-S2124
+  return 0;
+}

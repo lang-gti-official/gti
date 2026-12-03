@@ -7788,6 +7788,9 @@ auto SemanticVisitor::Impl::trustedIntrinsicKind(
         {"splice", IntrinsicKind::SyntaxSplice},
         {"fail", IntrinsicKind::SyntaxFail},
         {"fail_related", IntrinsicKind::SyntaxFailRelated},
+        {"read_string_literal", IntrinsicKind::SyntaxReadStringLiteral},
+        {"string_value", IntrinsicKind::SyntaxStringValue},
+        {"source_span", IntrinsicKind::SyntaxSourceSpan},
     };
     for (const auto &[spelling, intrinsic] : operations)
       if (name == spelling)

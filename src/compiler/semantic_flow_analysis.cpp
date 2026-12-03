@@ -3606,6 +3606,9 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
         case IntrinsicKind::SyntaxSplice:
         case IntrinsicKind::SyntaxFail:
         case IntrinsicKind::SyntaxFailRelated:
+        case IntrinsicKind::SyntaxReadStringLiteral:
+        case IntrinsicKind::SyntaxStringValue:
+        case IntrinsicKind::SyntaxSourceSpan:
         case IntrinsicKind::StringViewSize:
         case IntrinsicKind::StringViewEmpty:
         case IntrinsicKind::ArrayRangeBegin:
