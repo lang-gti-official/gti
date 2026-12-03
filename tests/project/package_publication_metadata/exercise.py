@@ -10,7 +10,7 @@ ROOT = Path.cwd()
 PACKAGE = ROOT / 'producer'
 PACKAGE.mkdir()
 (PACKAGE / 'src').mkdir()
-(PACKAGE / 'src/lib.gti').write_text('export module fixture;\n')
+(PACKAGE / 'src/lib.gti').write_text('export module fixture;\nexport namespace fixture { int value() { return 1; } }\n')
 BASE = 'manifest-version = 1\n[package]\nname = "fixture"\nversion = "1.0.0"\n'
 GOOD = {'description': 'Publication fixture', 'license': 'MIT'}
 ENV = dict(os.environ, GTI_REGISTRY_CONFIG=str(ROOT / 'must-not-read.toml'))
