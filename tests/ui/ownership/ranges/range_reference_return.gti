@@ -1,0 +1,16 @@
+// A receiver-owned range lends each element and its derived references for one iteration.
+import std.vector;
+
+struct Node {
+  int id = 0;
+  std::vector<Node> children{};
+
+  Node& find(int key) {
+    for (auto& child : this.children) {
+      if (child.id == key) return child;  //~ ERROR GTI-S2017
+      auto& found = child.find(key);
+      if (found.id == key) return found;  //~ ERROR GTI-S2017
+    }
+    return this;
+  }
+};

@@ -234,6 +234,8 @@ Every derived borrow, including a body-local cleanup guard's borrow, must end
 before advancement or any loop exit. Ordinary cleanup destroys the independent
 value after its borrowers. Assigning through the read-only reference or
 storing, capturing, or returning it beyond the iteration is ill-formed.
+This also applies when the range belongs to the receiver and a method called
+on the element returns a reference into that element.
 This range-local materialization does not permit ordinary reference binding to
 temporaries elsewhere, or mutable element access to a value-yielding range.
 
