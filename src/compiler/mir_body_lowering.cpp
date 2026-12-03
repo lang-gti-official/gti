@@ -750,6 +750,7 @@ public:
         auto cleanup = shareCleanupSuffixes(false);
         emitPlannedFailureCleanup(cleanup);
       }
+      resolveFullExpressionObligations();
       mirEnds = loanEndsFromMir();
       return std::move(output);
     }
@@ -3772,8 +3773,22 @@ private:
       }
   }
 
+  void resolveFullExpressionObligations() {
+    // Most obligations are created before their cleanup boundary is
+    // published. Pair those up once instead of walking every obligation at
+    // every boundary.
+    for (auto &drop : output.dropObligations) {
+      if (drop.fullExpression != 0 || drop.hirFullExpression == 0)
+        continue;
+      if (const auto found = fullExpressionIds.find(drop.hirFullExpression);
+          found != fullExpressionIds.end())
+        drop.fullExpression = found->second;
+    }
+  }
+
   void finishBodyVerification() {
     canonicalizeFullExpressions();
+    resolveFullExpressionObligations();
     rebuildMirReachability(output);
     valid = rebuildMirValueUses(output) && valid;
     valid = validateSourceProvenance() && valid;
@@ -4751,12 +4766,63 @@ private:
          .constructorInitializer = expression.constructorInitializer,
          .roots = expression.roots});
     fullExpressionIds.emplace(expression.id, id);
-    for (MirDropObligation &obligation : output.dropObligations) {
-      if (obligation.hirFullExpression == expression.id) {
-        obligation.fullExpression = id;
+    return id;
+  }
+
+  using BoundaryLookup =
+      std::unordered_multimap<std::size_t, const HirFullExpression *>;
+  struct FullExpressionBoundaries {
+    BoundaryLookup expressions;
+    BoundaryLookup statements;
+    BoundaryLookup initializers;
+  };
+
+  const HirFullExpression *
+  findCleanupBoundary(HirValueId hirValue, HirStatementId hirStatement,
+                      std::size_t constructorInitializer, bool earlyExit) {
+    if (constructorInitializer == 0 &&
+        (hirValue == 0 || (!earlyExit && hirStatement == 0)))
+      return nullptr;
+    if (!fullExpressionBoundaries) {
+      auto &boundaries = fullExpressionBoundaries.emplace();
+      for (const auto &expression : source.fullExpressions) {
+        boundaries.expressions.emplace(expression.id, &expression);
+        if (expression.statement != 0)
+          boundaries.statements.emplace(expression.statement, &expression);
+        if (expression.constructorInitializer != 0)
+          boundaries.initializers.emplace(expression.constructorInitializer,
+                                          &expression);
       }
     }
-    return id;
+    const auto &boundaries = *fullExpressionBoundaries;
+    const auto unique = [&](const BoundaryLookup &lookup, std::size_t key,
+                            bool matchRoot =
+                                false) -> const HirFullExpression * {
+      const HirFullExpression *match = nullptr;
+      const auto [first, last] = lookup.equal_range(key);
+      for (auto candidate = first; candidate != last; ++candidate) {
+        const auto *expression = candidate->second;
+        if (matchRoot &&
+            std::find(expression->roots.begin(), expression->roots.end(),
+                      hirValue) == expression->roots.end())
+          continue;
+        if (match != nullptr) {
+          valid = false;
+          return nullptr;
+        }
+        match = expression;
+      }
+      return match;
+    };
+    if (constructorInitializer != 0)
+      return unique(boundaries.initializers, constructorInitializer);
+    if (earlyExit) {
+      const auto *exit = findValue(hirValue);
+      return exit && exit->fullExpression != 0
+                 ? unique(boundaries.expressions, exit->fullExpression)
+                 : nullptr;
+    }
+    return unique(boundaries.statements, hirStatement, true);
   }
 
   void emitTemporaryDrops(const std::vector<TemporaryDrop> &baseline,
@@ -4805,44 +4871,10 @@ private:
     }
     endUncarriedLifecycleLoans();
     temporaryDrops = baseline;
-    const auto boundary = std::find_if(
-        source.fullExpressions.begin(), source.fullExpressions.end(),
-        [&](const HirFullExpression &expression) {
-          if (constructorInitializer != 0) {
-            return expression.constructorInitializer == constructorInitializer;
-          }
-          if (earlyExit) {
-            const HirValue *exit = findValue(hirValue);
-            return exit != nullptr && exit->fullExpression != 0 &&
-                   expression.id == exit->fullExpression;
-          }
-          return hirStatement != 0 && expression.statement == hirStatement &&
-                 hirValue != 0 &&
-                 std::find(expression.roots.begin(), expression.roots.end(),
-                           hirValue) != expression.roots.end();
-        });
-    if (boundary == source.fullExpressions.end()) {
+    const auto *boundary = findCleanupBoundary(
+        hirValue, hirStatement, constructorInitializer, earlyExit);
+    if (boundary == nullptr)
       return;
-    }
-    const bool ambiguous = std::any_of(
-        std::next(boundary), source.fullExpressions.end(),
-        [&](const HirFullExpression &expression) {
-          if (constructorInitializer != 0) {
-            return expression.constructorInitializer == constructorInitializer;
-          }
-          if (earlyExit) {
-            const HirValue *exit = findValue(hirValue);
-            return exit != nullptr && exit->fullExpression != 0 &&
-                   expression.id == exit->fullExpression;
-          }
-          return expression.statement == hirStatement &&
-                 std::find(expression.roots.begin(), expression.roots.end(),
-                           hirValue) != expression.roots.end();
-        });
-    if (ambiguous) {
-      valid = false;
-      return;
-    }
     const HirFullExpressionId boundaryId = publishFullExpression(*boundary);
     if (boundaryId == 0) {
       return;
@@ -21701,6 +21733,7 @@ private:
   const HirBody &source;
   // Every root of the source body's full expressions, gathered on first use.
   mutable std::optional<std::unordered_set<HirValueId>> fullExpressionRoots;
+  std::optional<FullExpressionBoundaries> fullExpressionBoundaries;
   std::unordered_set<HirValueId> borrowedTemporaryTransfers;
   MirLoanId pendingReturnLoan = 0;
   MirDropObligationId pendingReturnDrop = 0;

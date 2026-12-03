@@ -10936,6 +10936,12 @@ and MIR/optimizer consumers retain branch joins, reservation, parking, cleanup
 and forged-MIR rejection coverage. These acceleration indexes never replace
 those proofs or change the serialized MIR contract.
 
+MIR lowering indexes each body's cleanup boundaries by HIR expression,
+statement and constructor initializer. It matches statement boundaries to the
+same root and still rejects ambiguity. After canonicalizing the boundary IDs,
+it resolves unpublished drop-obligation links in one pass. The verifier checks
+the resulting cleanup links as before.
+
 ## Post-Cutover MIR Corpus Gates
 
 ### Native LLVM Admission Gates
