@@ -33,6 +33,12 @@ enum class SpaceBeforeParensStyle {
 
 enum class PackConstructorInitializersStyle { BinPack, Never };
 enum class BreakConstructorInitializersStyle { BeforeColon, AfterColon };
+enum class BreakMethodChainsStyle {
+  Preserve,
+  Compact,
+  OnePerLine,
+  OnePerLineIncludingFirst,
+};
 
 struct FormatOptions {
   std::size_t indentWidth = 2;
@@ -54,6 +60,7 @@ struct FormatOptions {
   BreakConstructorInitializersStyle breakConstructorInitializers =
       BreakConstructorInitializersStyle::BeforeColon;
   std::size_t constructorInitializerIndentWidth = 4;
+  BreakMethodChainsStyle breakMethodChains = BreakMethodChainsStyle::Preserve;
 };
 
 class Formatter {
