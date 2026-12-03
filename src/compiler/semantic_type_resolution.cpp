@@ -5938,6 +5938,84 @@ auto SemanticVisitor::Impl::validateReferenceReturn(
   if (!regionValid) {
     return;
   }
+  // A range element may alias caller-owned storage, but the cursor only
+  // lends the element for this iteration. Follow reference bindings and
+  // selected call suppliers before their owner is normalized to the range.
+  const auto contract = currentReturnBorrowContract();
+  if (loopDepth != 0 && contract &&
+      contract->origin != BorrowOriginKind::None) {
+    std::unordered_set<const Expr *> seen;
+    std::function<const VariableDecl *(const Expr *)> rangeElement =
+        [&](const Expr *source) -> const VariableDecl * {
+      if (!source || !seen.insert(source).second)
+        return nullptr;
+      if (const auto *alias = semanticModel.findExpressionAlias(*source))
+        return rangeElement(alias);
+      if (const auto *group = exprAs<Grouping>(source))
+        return rangeElement(group->expression().get());
+      if (const auto *comma = exprAs<Binary>(source);
+          comma && comma->oper().kind == TokenKind::COMMA)
+        return rangeElement(comma->right().get());
+      if (const auto *conditional = exprAs<ConditionalExpr>(source)) {
+        if (const auto *binding =
+                rangeElement(conditional->thenExpression().get()))
+          return binding;
+        return rangeElement(conditional->elseExpression().get());
+      }
+      if (const auto *variable = exprAs<Variable>(source)) {
+        const Symbol *symbol = resolvedBorrowVariable(*variable);
+        if (!symbol || symbol->type.kind != SemanticType::Reference ||
+            !symbol->variableDeclaration)
+          return nullptr;
+        const auto *binding = symbol->variableDeclaration;
+        return binding->isRangeBinding()
+                   ? binding
+                   : rangeElement(binding->initializer().get());
+      }
+      if (const auto *member = exprAs<Get>(source)) {
+        const MemberInfo *field =
+            findMember(memberAccessObjectType(*member), member->name());
+        if (member->access().kind == TokenKind::ARROW ||
+            (field && field->symbol.type.kind == SemanticType::Reference))
+          return nullptr;
+        return rangeElement(member->object().get());
+      }
+      if (const auto *call = exprAs<Call>(source)) {
+        const auto *resolved = semanticModel.findCall(*call);
+        if (resolved && resolved->borrowFields.empty()) {
+          if (resolved->borrowOrigin == BorrowOriginKind::Receiver)
+            if (const auto *receiver = exprAs<Get>(call->callee().get()))
+              if (const auto *bounded = rangeElement(receiver->object().get()))
+                return bounded;
+          for (const auto position : resolved->borrowArguments)
+            if (const auto *arg =
+                    resolvedCallArgument(*call, resolved, position))
+              if (const auto *bounded = rangeElement(arg->get()))
+                return bounded;
+        } else if (resolved) {
+          // A mapped result borrows an external referent stored by the carrier.
+          return nullptr;
+        }
+      }
+      if (const auto *supplier = storedBorrowSource(source))
+        return rangeElement(supplier->get());
+      if (const auto *index = exprAs<Index>(source);
+          index && !semanticModel.findOperator(*source))
+        return rangeElement(index->object().get());
+      return nullptr;
+    };
+    if (const auto *binding = rangeElement(value.get())) {
+      Diagnostic diagnostic = makeDiagnostic(
+          "GTI-S2017", DiagnosticPhase::Semantics, expressionToken(value),
+          "A reference derived from range element '" + binding->name().lexeme +
+              "' cannot escape its iteration.");
+      diagnostic.related.push_back(
+          {tokenSpan(binding->name()),
+           "This binding borrows the element for one iteration."});
+      diagnostics.emplace_back(std::move(diagnostic));
+      return;
+    }
+  }
   if (isBorrowedCarrierReference(reference)) {
     const std::optional<ReturnBorrowContract> contract =
         currentReturnBorrowContract();
