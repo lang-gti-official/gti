@@ -4908,11 +4908,30 @@ verifyMirLoanFlow(const MirBody &body, std::size_t owner,
               append(dependency.source, dependency.access,
                      dependency.designatedFields);
           };
+          // An owned-content entry witnesses opaque storage owned through a
+          // formal and has no field path, so on its own it names the whole
+          // formal. Reached from a loan whose source lies inside that formal,
+          // it certifies only that source's content, which the dependent loan
+          // already records for this input. Widening it to the whole formal
+          // would falsely overlap a mutable borrow of a sibling field.
+          const auto narrowedByDependent = [&](const MirLoan &entry,
+                                               const MirLoan *dependent) {
+            if (dependent == nullptr || !entry.designatedFields.empty() ||
+                !abstractStoredEntry(body, entry) ||
+                !mir_detail::ownedContentEntry(body, entry))
+              return false;
+            return canonicalPlaceContains(
+                canonicalPlace(body, entry.source, bindingLoans, active),
+                canonicalPlace(body, dependent->source, bindingLoans, active));
+          };
           bool writable = mutableInput;
+          const MirLoan *dependent = nullptr;
           const MirLoan *record = &loan;
           while (record != nullptr) {
-            appendSources(*record, writable);
+            if (!narrowedByDependent(*record, dependent))
+              appendSources(*record, writable);
             writable = writable && record->access == AccessMode::Mutable;
+            dependent = record;
             record = record->storedDependency == 0
                          ? nullptr
                          : &body.loans[record->storedDependency - 1];

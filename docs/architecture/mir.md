@@ -924,6 +924,14 @@ requires the exact text-reference formal, independently checks every local
 publication, and rejects missing, substituted or prematurely retired owner
 dependencies. An empty field list is not evidence for an arbitrary carrier or
 permission to omit the external dependency.
+The call-overlap check reads an owned-content entry (the read-only witness for
+opaque storage owned through a `this` or reference formal, such as a vector's
+elements) through the loan that depends on it. When that loan's source lies
+inside the entry's formal, the entry contributes no place of its own for that
+call input: the dependent source, already recorded, is the exact owner whose
+content it certifies. So `this.backend.inspect(this.entries[i].field)` does not
+conflict with the mutable receiver `this.backend`. Reached any other way, the
+entry still protects the whole formal.
 Reference-returning helpers preserve the physical view address and its stored
 owner separately, including when their result is immediately used to construct
 a cursor or another source-defined adapter. A retained adapter keeps the exact

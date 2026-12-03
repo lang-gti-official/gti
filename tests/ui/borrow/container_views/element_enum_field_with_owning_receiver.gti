@@ -1,0 +1,25 @@
+// A mutating call on a field still may not borrow an enum field of that field's own vector element.
+import std.vector;
+
+enum class Source { Path(int32_t id), Empty };
+
+struct Entry {
+  mut Source source = Source::Empty;
+  Entry() = default;
+};
+
+struct Store {
+  mut std::vector<Entry> entries{};
+  Store() = default;
+  int32_t take(Source& source) mut { return 1; }
+};
+
+struct Registry {
+  mut Store store{};
+  Registry() = default;
+  int32_t take_first() mut {
+    return this.store.take(this.store.entries[uint64_t(0)].source);  //~ ERROR GTI-S2017
+  }
+};
+
+int main() { return 0; }
