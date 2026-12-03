@@ -2579,7 +2579,7 @@ verifyHirProgramPlans(const SemanticModel &semantics,
           (value.kind == HirValueKind::Call &&
            intrinsicTerminalFailureOutcome(value.intrinsic)) ||
           (contractTarget != nullptr && contractTarget->neverReturns) ||
-          value.noNormalBorrowResultProof.has_value();
+          value.noNormalBorrowResultProof != nullptr;
       if (const auto &proof = value.noNormalBorrowResultProof; proof) {
         const auto &selected = proof->call();
         if (value.kind != HirValueKind::Call ||

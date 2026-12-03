@@ -3856,7 +3856,7 @@ private:
             output.program.findFunctionInstance(*value.functionTarget);
         if (callee != nullptr) {
           value.neverReturns = callee->neverReturns ||
-                               value.noNormalBorrowResultProof.has_value();
+                               value.noNormalBorrowResultProof != nullptr;
           value.tracksCaller = callee->tracksCaller;
         }
       }
@@ -4344,11 +4344,13 @@ private:
         range.comparison = valueFor(rangeFor->coreLoop()->condition());
         range.increment = valueFor(rangeFor->coreLoop()->increment());
       }
-      return appendStatement({.kind = HirStatementKind::RangeFor,
-                              .source = statement,
-                              .body = loweredBody,
-                              .rangeIteration = std::move(range)},
-                             body);
+      return appendStatement(
+          {.kind = HirStatementKind::RangeFor,
+           .source = statement,
+           .body = loweredBody,
+           .rangeIteration =
+               std::make_shared<const HirRangeIteration>(std::move(range))},
+          body);
     }
     if (const auto *loop = stmtAs<ConstexprForStmt>(statement)) {
       // Each expanded element is an ordinary block; the sequence expression
@@ -7186,8 +7188,10 @@ private:
         value.neverReturns = resolved->neverReturns;
         value.intrinsicCallContractProof =
             model.intrinsicCallContractProof(*call);
-        value.noNormalBorrowResultProof =
-            model.noNormalBorrowResultProof(*call);
+        if (auto proof = model.noNormalBorrowResultProof(*call))
+          value.noNormalBorrowResultProof =
+              std::make_shared<const SemanticNoNormalBorrowResultProof>(
+                  std::move(*proof));
         value.tracksCaller = resolved->tracksCaller;
         if (sourceLocationIntrinsic(value.intrinsic)) {
           value.sourceLocation = activeDefaultSourceLocation

@@ -230,7 +230,8 @@ struct HirValue {
   // Checked source control-flow contracts, retained independently of the
   // backend's private status-returning failure convention.
   bool neverReturns = false;
-  std::optional<SemanticNoNormalBorrowResultProof> noNormalBorrowResultProof;
+  std::shared_ptr<const SemanticNoNormalBorrowResultProof>
+      noNormalBorrowResultProof;
   bool tracksCaller = false;
   std::optional<CallerLocationOrigin> callerLocation;
   std::optional<SemanticCallerLocationProof> callerLocationProof;
@@ -390,7 +391,7 @@ struct HirStatement {
   bool exhaustiveSwitch = false;
   bool conditionalPattern = false;
   std::vector<HirStructuredBindingElement> structuredBindings;
-  std::optional<HirRangeIteration> rangeIteration;
+  std::shared_ptr<const HirRangeIteration> rangeIteration;
 };
 
 // Non-executing source wrappers share their producer's value and lifetime.

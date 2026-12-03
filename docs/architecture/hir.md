@@ -38,6 +38,8 @@ returns tied to `this`, retain the concrete body-domain receiver place key.
 Debug availability and ordinary ownership analysis therefore consume the same
 receiver identity as explicit source `this` expressions.
 
+HIR values retain the complete no-normal-borrow-result proof through an immutable shared object when a call requires it. Range-for statements own their iteration plans the same way. Ordinary values and statements reserve only a handle for each optional record.
+
 ## Inputs And Outputs
 
 Expression-valued assignments retain their complete written target in the AST

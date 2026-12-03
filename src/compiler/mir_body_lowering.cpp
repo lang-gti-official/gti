@@ -10601,7 +10601,7 @@ private:
                 : std::nullopt,
         .objectLayoutType = value.objectLayoutType,
         .neverReturns = value.neverReturns,
-        .noNormalBorrowResult = value.noNormalBorrowResultProof.has_value(),
+        .noNormalBorrowResult = value.noNormalBorrowResultProof != nullptr,
         .tracksCaller = value.tracksCaller,
         .callerLocation = value.callerLocation,
         .forwardsCallerLocation =
