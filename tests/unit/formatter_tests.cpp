@@ -733,11 +733,81 @@ bool compare(uint64_t left, uint64_t right, uint64_t limit) {
          "from its assignment token");
 }
 
+void testMethodChains() {
+  struct Example {
+    std::string_view config;
+    std::string_view input;
+    std::string_view expected;
+  };
+  const std::string_view glazier =
+      R"gti(auto page(){return glazier::div().style(tw!({"h-8"  /* keep */}))
+  .child(glazier::div().style(tw!({"w-2"}))).child(glazier::div().style(tw!({"w-4"})));})gti";
+  const Example examples[] = {
+      {"", glazier, R"gti(auto page() {
+  return glazier::div().style(tw!({"h-8"  /* keep */}))
+    .child(glazier::div().style(tw!({"w-2"}))).child(glazier::div().style(tw!({"w-4"})));
+}
+)gti"},
+      {"BreakMethodChains: OnePerLine", glazier, R"gti(auto page() {
+  return glazier::div().style(tw!({"h-8"  /* keep */}))
+    .child(glazier::div().style(tw!({"w-2"})))
+    .child(glazier::div().style(tw!({"w-4"})));
+}
+)gti"},
+      {"BreakMethodChains: OnePerLineIncludingFirst", glazier,
+       R"gti(auto page() {
+  return glazier::div()
+    .style(tw!({"h-8"  /* keep */}))
+    .child(glazier::div().style(tw!({"w-2"})))
+    .child(glazier::div().style(tw!({"w-4"})));
+}
+)gti"},
+      {"BreakMethodChains: Compact", glazier, R"gti(auto page() {
+  return glazier::div().style(tw!({"h-8"  /* keep */})).child(glazier::div().style(tw!({"w-2"}))).child(glazier::div().style(tw!({"w-4"})));
+}
+)gti"},
+      {"BreakMethodChains: Preserve",
+       "auto f(){return make().first().\nsecond() // second stays here\n"
+       "// The last step.\n.last();}",
+       "auto f() {\n  return make().first().\n    second() // second stays "
+       "here\n"
+       "    // The last step.\n    .last();\n}\n"},
+      {"BreakMethodChains: OnePerLine",
+       "auto f(){return "
+       "build().start().child(make().first().last()).map([](){return 7;});}",
+       "auto f() {\n  return build().start()\n    .child(make().first()\n"
+       "      .last())\n    .map([]() {\n      return 7;\n    });\n}\n"},
+      {"BreakMethodChains: OnePerLine",
+       "auto f(){auto x=make().first<int>().last();return x.data.get();}",
+       "auto f() {\n  auto x = make().first<int>()\n    .last();\n  return "
+       "x.data.get();\n}\n"},
+  };
+  for (const auto &example : examples) {
+    const auto config = lang::parseFormatConfig(example.config);
+    const auto formatter = lang::Formatter(config.options);
+    const auto actual = formatter.format(example.input);
+    const std::string style =
+        example.config.empty() ? "default" : std::string(example.config);
+    expect(config.issues.empty(), "method chains should accept " + style);
+    expect(actual == example.expected, "method chains should apply " + style +
+                                           "\nFormatted text:\n" + actual);
+    expect(formatter.format(actual) == actual,
+           "method chains should be idempotent for " + style);
+  }
+  const auto invalid = lang::parseFormatConfig("BreakMethodChains: Unknown");
+  expect(invalid.issues.size() == 1 &&
+             invalid.options.breakMethodChains ==
+                 lang::BreakMethodChainsStyle::Preserve,
+         "unknown method-chain styles should report an issue and preserve the "
+         "default");
+}
+
 } // namespace
 
 GTI_UNIT_TEST(formatter) {
   testFormatting();
   testDirectiveMarkerSeparation();
   testOperatorAndLiteralSpellings();
+  testMethodChains();
   return failures == 0 ? 0 : 1;
 }

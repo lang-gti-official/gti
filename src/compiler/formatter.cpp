@@ -56,14 +56,23 @@ public:
     const std::vector<Lexeme> lexemes = scan(normalizedSource);
     const std::vector<bool> multilineBraces =
         multilineInitializerBraces(lexemes);
+    const auto delimiters = layoutDelimiters(lexemes);
     const std::vector<ConstructorLayout> constructorLayout =
-        constructorInitializerLayout(lexemes);
+        constructorInitializerLayout(lexemes, delimiters);
+    const auto methodLayout = methodChainLayout(lexemes, delimiters.closes);
     const std::unordered_set<std::string> declaredTypes =
         collectDeclaredTypes(lexemes);
     State state(options);
 
     for (std::size_t index = 0; index < lexemes.size(); ++index) {
       const Lexeme &lexeme = lexemes[index];
+      const auto layout = methodLayout[index];
+      if (layout.beginContinuation) {
+        ++state.methodChainIndentLevels;
+      }
+      if (layout.breakBefore) {
+        state.newline();
+      }
       if (constructorLayout[index] == ConstructorLayout::Body) {
         state.endConstructorInitializers();
       }
@@ -492,6 +501,9 @@ public:
       case Kind::Newline:
         break;
       }
+      if (layout.endContinuation) {
+        --state.methodChainIndentLevels;
+      }
     }
 
     state.trimSpaces();
@@ -548,6 +560,12 @@ private:
 
   enum class ConstructorLayout { None, Colon, Separator, Body };
 
+  struct MethodLayout {
+    bool beginContinuation = false;
+    bool breakBefore = false;
+    bool endContinuation = false;
+  };
+
   struct State {
     struct Initializer {
       bool multiline;
@@ -585,12 +603,16 @@ private:
       output.append(columns % options.indentWidth, ' ');
     }
 
+    [[nodiscard]] std::size_t indentationColumns() const {
+      return (indentLevel + methodChainIndentLevels) * options.indentWidth +
+             constructorIndentColumns;
+    }
+
     void writeIndent() {
       if (!atLineStart) {
         return;
       }
-      writeIndentColumns(indentLevel * options.indentWidth +
-                         constructorIndentColumns);
+      writeIndentColumns(indentationColumns());
       atLineStart = false;
     }
 
@@ -610,9 +632,8 @@ private:
 
     void appendOutdented(std::string_view text) {
       if (atLineStart) {
-        const std::size_t level = indentLevel == 0 ? 0 : indentLevel - 1;
-        writeIndentColumns(level * options.indentWidth +
-                           constructorIndentColumns);
+        writeIndentColumns(indentationColumns() -
+                           (indentLevel == 0 ? 0 : options.indentWidth));
         atLineStart = false;
       }
       beforeAppend();
@@ -622,10 +643,10 @@ private:
 
     void appendAccessModifier(std::string_view text) {
       if (atLineStart) {
-        const std::size_t baseColumns =
-            indentLevel * options.indentWidth + constructorIndentColumns;
+        const std::size_t baseColumns = indentationColumns();
         std::size_t columns =
-            indentLevel == 0 ? 0 : baseColumns - options.indentWidth;
+            indentLevel == 0 ? methodChainIndentLevels * options.indentWidth
+                             : baseColumns - options.indentWidth;
         if (options.accessModifierOffset) {
           const long long adjusted =
               static_cast<long long>(baseColumns) +
@@ -873,6 +894,7 @@ private:
     FormatOptions options;
     std::string output;
     std::size_t indentLevel = 0;
+    std::size_t methodChainIndentLevels = 0;
     std::size_t parenthesisDepth = 0;
     std::size_t bracketDepth = 0;
     std::vector<Initializer> initializers;
@@ -890,20 +912,14 @@ private:
     std::vector<std::size_t> constructorIndents;
   };
 
-  // Annotate legal constructor-list boundaries before emitting whitespace.
-  // No width heuristic: Never requests mandatory breaks; BinPack preserves
-  // the existing layout. Balanced argument subtrees are opaque here, so their
-  // commas, colons, lambdas and collection braces cannot become list breaks.
-  std::vector<ConstructorLayout>
-  constructorInitializerLayout(const std::vector<Lexeme> &lexemes) const {
-    std::vector<ConstructorLayout> layout(lexemes.size(),
-                                          ConstructorLayout::None);
-    if (options.packConstructorInitializers !=
-        PackConstructorInitializersStyle::Never) {
-      return layout;
-    }
+  struct LayoutDelimiters {
     std::vector<std::size_t> significant;
-    std::vector<std::size_t> closes(lexemes.size(), lexemes.size());
+    std::vector<std::size_t> closes;
+  };
+
+  static LayoutDelimiters layoutDelimiters(const std::vector<Lexeme> &lexemes) {
+    LayoutDelimiters result;
+    result.closes.resize(lexemes.size(), lexemes.size());
     std::vector<std::size_t> openings;
     bool directive = false;
     for (std::size_t i = 0; i < lexemes.size(); ++i) {
@@ -918,7 +934,7 @@ private:
         continue;
       }
       if (kind != Kind::Newline && !isComment(kind)) {
-        significant.push_back(i);
+        result.significant.push_back(i);
       }
       if (kind == Kind::LeftParen || kind == Kind::LeftBracket ||
           kind == Kind::LeftBrace) {
@@ -932,13 +948,119 @@ private:
         if ((open == Kind::LeftParen && kind == Kind::RightParen) ||
             (open == Kind::LeftBracket && kind == Kind::RightBracket) ||
             (open == Kind::LeftBrace && kind == Kind::RightBrace)) {
-          closes[openings.back()] = i;
+          result.closes[openings.back()] = i;
           openings.pop_back();
         } else {
           openings.clear();
         }
       }
     }
+    return result;
+  }
+
+  // A method segment is a dot selector followed by a balanced call. The
+  // receiver ends in a previous method call only if its immediate closing
+  // parenthesis was marked here. Nested calls keep their own chain.
+  std::vector<MethodLayout>
+  methodChainLayout(const std::vector<Lexeme> &lexemes,
+                    const std::vector<std::size_t> &closes) const {
+    std::vector<MethodLayout> layout(lexemes.size());
+    if (options.breakMethodChains == BreakMethodChainsStyle::Compact) {
+      return layout;
+    }
+    const bool preserve =
+        options.breakMethodChains == BreakMethodChainsStyle::Preserve;
+    const bool includingFirst =
+        options.breakMethodChains ==
+        BreakMethodChainsStyle::OnePerLineIncludingFirst;
+    std::vector<std::size_t> methodCloses(lexemes.size(), lexemes.size());
+    const auto lineBreakBetween = [&](std::size_t left, std::size_t right) {
+      while (++left < right) {
+        if (lexemes[left].kind == Kind::Newline) {
+          return left;
+        }
+      }
+      return lexemes.size();
+    };
+    const auto beginContinuation = [&](std::size_t start, std::size_t close) {
+      layout[start].beginContinuation = true;
+      layout[start].breakBefore = true;
+      layout[close].endContinuation = true;
+    };
+    const auto selectorBreak = [&](std::size_t receiver, std::size_t dot) {
+      return std::min(lineBreakBetween(receiver, dot), dot);
+    };
+    for (std::size_t dot = 0; dot < lexemes.size(); ++dot) {
+      const auto &token = lexemes[dot];
+      if (token.kind != Kind::Dot || token.text != ".") {
+        continue;
+      }
+      const auto *receiver = previousSyntaxLexeme(lexemes, dot);
+      const auto *member = nextSyntaxLexeme(lexemes, dot);
+      if (!canEndExpression(receiver) || member == nullptr ||
+          member->kind != Kind::Word) {
+        continue;
+      }
+      const auto receiverEnd =
+          static_cast<std::size_t>(receiver - lexemes.data());
+      const auto memberIndex =
+          static_cast<std::size_t>(member - lexemes.data());
+      const auto *arguments = nextSyntaxLexeme(lexemes, memberIndex);
+      if (arguments != nullptr && arguments->kind == Kind::Less) {
+        const auto angle = static_cast<std::size_t>(arguments - lexemes.data());
+        const auto genericEnd = matchingGenericClose(lexemes, angle);
+        arguments =
+            genericEnd ? nextSyntaxLexeme(lexemes, *genericEnd) : nullptr;
+      }
+      if (arguments == nullptr || arguments->kind != Kind::LeftParen) {
+        continue;
+      }
+      const auto close =
+          closes[static_cast<std::size_t>(arguments - lexemes.data())];
+      if (close == lexemes.size()) {
+        continue;
+      }
+      methodCloses[close] = dot;
+
+      if (preserve) {
+        const auto leading = lineBreakBetween(receiverEnd, dot);
+        const auto trailing = lineBreakBetween(dot, memberIndex);
+        const auto start = std::min(leading, trailing);
+        if (start != lexemes.size()) {
+          beginContinuation(start, close);
+        }
+        if (trailing != lexemes.size()) {
+          layout[trailing].breakBefore = true;
+        }
+      } else if (const auto previousDot = methodCloses[receiverEnd];
+                 previousDot != lexemes.size()) {
+        beginContinuation(selectorBreak(receiverEnd, dot), close);
+        if (includingFirst && !layout[receiverEnd].endContinuation) {
+          const auto *firstReceiver =
+              previousSyntaxLexeme(lexemes, previousDot);
+          beginContinuation(selectorBreak(static_cast<std::size_t>(
+                                              firstReceiver - lexemes.data()),
+                                          previousDot),
+                            receiverEnd);
+        }
+      }
+    }
+    return layout;
+  }
+
+  // Annotate legal constructor-list boundaries before emitting whitespace.
+  // Balanced argument subtrees are opaque so their separators cannot become
+  // initializer breaks.
+  std::vector<ConstructorLayout>
+  constructorInitializerLayout(const std::vector<Lexeme> &lexemes,
+                               const LayoutDelimiters &delimiters) const {
+    std::vector<ConstructorLayout> layout(lexemes.size(),
+                                          ConstructorLayout::None);
+    if (options.packConstructorInitializers !=
+        PackConstructorInitializersStyle::Never) {
+      return layout;
+    }
+    const auto &[significant, closes] = delimiters;
     const auto positionAfter = [&](std::size_t token) {
       return static_cast<std::size_t>(
           std::upper_bound(significant.begin(), significant.end(), token) -

@@ -50,6 +50,7 @@ issues to non-LSP callers.
 | `IndentWidth` | integer `1` through `16` | `2` | Columns per structural indentation level |
 | `UseTab` | `Never`, `ForIndentation`, `Always` | `Never` | Use spaces or tabs for indentation |
 | `BreakBeforeBraces` | `Attach`, `Allman` | `Attach` | Keep block braces attached or place them on their own line |
+| `BreakMethodChains` | `Preserve`, `Compact`, `OnePerLine`, `OnePerLineIncludingFirst` | `Preserve` | Keep written chain breaks or choose a uniform layout |
 | `PackConstructorInitializers` | `BinPack`, `Never` | `BinPack` | Keep initializer lists compact, or unconditionally put each initializer on its own line |
 | `BreakConstructorInitializers` | `BeforeColon`, `AfterColon` | `BeforeColon` | Where an unpacked constructor list starts; applies when packing is `Never` |
 | `ConstructorInitializerIndentWidth` | integer `0` through `16` | `4` | Extra columns beyond the constructor declaration for an unpacked initializer list |
@@ -80,6 +81,7 @@ BasedOnStyle: GTI
 IndentWidth: 4
 UseTab: Never
 BreakBeforeBraces: Allman
+BreakMethodChains: OnePerLine
 SpaceBeforeParens: ControlStatements
 IndentCaseLabels: true
 AccessModifierOffset: -4
@@ -292,6 +294,51 @@ whitespace and comments, because that text belongs to the macro's grammar.
 The surrounding delimiters use compact spacing: `name!({ ... });`. Lexical
 boundary checks treat the brace-delimited capture as opaque even when the
 small lookbehind window does not include the preceding `!(`.
+
+## Dot method chains
+
+Set `BreakMethodChains` in `.gti-format` to choose a layout for consecutive
+dot method calls. A continuation is indented one `IndentWidth` beyond its
+enclosing expression. A nested call chain has its own layout.
+
+With `Preserve` (the default), the formatter keeps line breaks before or
+after a method dot and normalizes indentation. Inline portions stay together.
+
+```gti
+return view().style(base)
+  .child(header).child(body);
+```
+
+With `Compact`, the formatter joins method calls where comments and ordinary
+block or blank-line rules allow.
+
+```gti
+return view().style(base).child(header).child(body);
+```
+
+With `OnePerLine`, the first method stays with the receiver and each
+following method starts on a continuation line.
+
+```gti
+return view().style(base)
+  .child(header)
+  .child(body);
+```
+
+With `OnePerLineIncludingFirst`, every method in a chain of two or more
+calls starts on a continuation line.
+
+```gti
+return view()
+  .style(base)
+  .child(header)
+  .child(body);
+```
+
+The formatter recognizes balanced method-call segments. Field selection and
+qualified names keep their ordinary spacing rules. Macro arguments keep their
+opaque contents, and comments retain their source attachment. These policies
+apply independently of line width.
 
 ## Constructor initializer layout
 

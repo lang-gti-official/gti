@@ -173,6 +173,24 @@ void applyEntry(const Entry &entry, FormatConfigResult &result) {
     }
     return;
   }
+  if (key == "BreakMethodChains") {
+    if (value == "Preserve") {
+      options.breakMethodChains = BreakMethodChainsStyle::Preserve;
+    } else if (value == "OnePerLine") {
+      options.breakMethodChains = BreakMethodChainsStyle::OnePerLine;
+    } else if (value == "OnePerLineIncludingFirst") {
+      options.breakMethodChains =
+          BreakMethodChainsStyle::OnePerLineIncludingFirst;
+    } else if (value == "Compact") {
+      options.breakMethodChains = BreakMethodChainsStyle::Compact;
+    } else {
+      issue(result, entry.line,
+            "BreakMethodChains must be Preserve, Compact, OnePerLine, or "
+            "OnePerLineIncludingFirst");
+    }
+    return;
+  }
+
   if (key == "PackConstructorInitializers") {
     if (value == "BinPack") {
       options.packConstructorInitializers =
@@ -301,6 +319,7 @@ std::string_view defaultFormatConfig() {
 IndentWidth: 2
 UseTab: Never
 BreakBeforeBraces: Attach
+BreakMethodChains: Preserve
 PackConstructorInitializers: BinPack
 BreakConstructorInitializers: BeforeColon
 ConstructorInitializerIndentWidth: 4

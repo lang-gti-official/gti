@@ -1,0 +1,24 @@
+// The editor honors each method-chain style from the nearest .gti-format.
+{"send": {"jsonrpc": "2.0", "method": "initialize", "params": {"capabilities": {}}, "id": 1}}
+{"expect": {"id": 1, "result": "$ANY"}}
+{"send": {"jsonrpc": "2.0", "method": "initialized", "params": {}}}
+{"file": {"name": "main.gti", "text": "auto page() {\n  return glazier::div().style(tw!({\"h-8\"  /* keep */}))\n.child(glazier::div().style(tw!({\"w-2\"}))).child(glazier::div().style(tw!({\"w-4\"})));\n}\n"}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "$URI", "languageId": "gti", "version": 1, "text": "auto page() {\n  return glazier::div().style(tw!({\"h-8\"  /* keep */}))\n.child(glazier::div().style(tw!({\"w-2\"}))).child(glazier::div().style(tw!({\"w-4\"})));\n}\n"}}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/formatting", "params": {"textDocument": {"uri": "$URI"}, "options": {"tabSize": 2, "insertSpaces": true}}, "id": 2}}
+{"expect": {"id": 2, "result": [{"range": "$ANY", "newText": "auto page() {\n  return glazier::div().style(tw!({\"h-8\"  /* keep */}))\n    .child(glazier::div().style(tw!({\"w-2\"}))).child(glazier::div().style(tw!({\"w-4\"})));\n}\n"}]}}
+{"file": {"name": ".gti-format", "text": "BreakMethodChains: OnePerLine\n"}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/formatting", "params": {"textDocument": {"uri": "$URI"}, "options": {"tabSize": 2, "insertSpaces": true}}, "id": 3}}
+{"expect": {"id": 3, "result": [{"range": "$ANY", "newText": "auto page() {\n  return glazier::div().style(tw!({\"h-8\"  /* keep */}))\n    .child(glazier::div().style(tw!({\"w-2\"})))\n    .child(glazier::div().style(tw!({\"w-4\"})));\n}\n"}]}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 2}, "contentChanges": [{"text": "auto page() {\n  return glazier::div().style(tw!({\"h-8\"  /* keep */}))\n    .child(glazier::div().style(tw!({\"w-2\"})))\n    .child(glazier::div().style(tw!({\"w-4\"})));\n}\n"}]}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/formatting", "params": {"textDocument": {"uri": "$URI"}, "options": {"tabSize": 2, "insertSpaces": true}}, "id": 4}}
+{"expect": {"id": 4, "result": []}}
+{"file": {"name": ".gti-format", "text": "BreakMethodChains: OnePerLineIncludingFirst\n"}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/formatting", "params": {"textDocument": {"uri": "$URI"}, "options": {"tabSize": 2, "insertSpaces": true}}, "id": 5}}
+{"expect": {"id": 5, "result": [{"range": "$ANY", "newText": "auto page() {\n  return glazier::div()\n    .style(tw!({\"h-8\"  /* keep */}))\n    .child(glazier::div().style(tw!({\"w-2\"})))\n    .child(glazier::div().style(tw!({\"w-4\"})));\n}\n"}]}}
+{"file": {"name": ".gti-format", "text": "BreakMethodChains: Compact\n"}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/formatting", "params": {"textDocument": {"uri": "$URI"}, "options": {"tabSize": 2, "insertSpaces": true}}, "id": 6}}
+{"expect": {"id": 6, "result": [{"range": "$ANY", "newText": "auto page() {\n  return glazier::div().style(tw!({\"h-8\"  /* keep */})).child(glazier::div().style(tw!({\"w-2\"}))).child(glazier::div().style(tw!({\"w-4\"})));\n}\n"}]}}
+{"send": {"jsonrpc": "2.0", "method": "shutdown", "params": {}, "id": 7}}
+{"expect": {"id": 7, "result": null}}
+{"send": {"jsonrpc": "2.0", "method": "exit", "params": {}}}
+{"exit": 0}
