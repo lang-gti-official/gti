@@ -1,0 +1,44 @@
+// A mutating call on one field may borrow an enum field of a vector element stored in a sibling field.
+import std.vector;
+
+enum class Source { Path(int32_t id), Empty };
+
+struct Entry {
+  mut Source source = Source::Empty;
+  Entry() = default;
+};
+
+struct Backend {
+  Backend() = default;
+  int32_t inspect(Source& source) mut {
+    switch (source) {
+    case Source::Path(id): return id;
+    case Source::Empty: return 0;
+    }
+  }
+};
+
+class Registry {
+  mut Backend backend_{};
+  mut std::vector<Entry> entries_{};
+
+public:
+  Registry() = default;
+
+  void add(Source source) mut {
+    mut Entry entry{};
+    entry.source = source;
+    this.entries_.push_back(entry);
+  }
+
+  int32_t inspect(uint64_t index) mut {
+    Entry& entry = this.entries_[index];
+    return this.backend_.inspect(entry.source);
+  }
+};
+
+int main() {
+  mut Registry registry{};
+  registry.add(Source::Path(7));
+  return registry.inspect(0) == 7 ? 0 : 1;
+}
