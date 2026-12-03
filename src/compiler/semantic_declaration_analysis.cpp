@@ -310,7 +310,7 @@ bool SemanticVisitor::Impl::reportAmbiguousName(const Token &use,
     bool ambiguous = false;
     static_cast<void>(usingQualifiedName(use, currentNamespace, &ambiguous));
     if (ambiguous) {
-      const auto key = use.source + ":" + std::to_string(use.position);
+      const auto key = use.source.text() + ":" + std::to_string(use.position);
       if (catalog.ambiguousPublications.insert(key).second)
         report(use,
                "Name '" + name +
