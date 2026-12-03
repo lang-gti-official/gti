@@ -13708,13 +13708,13 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
       const bool generatedDefault =
           producer != nullptr &&
           mir_detail::generatedDefaultConstruction(*producer);
-      // A consuming method records its receiver capability as a callable
-      // invocation; with an exact function target it is still an ordinary
-      // call whose result is a fresh value.
+      // A source function or lambda can produce the exact by-value temporary.
+      // Its call instruction separately proves the target and receiver.
       const bool ordinaryCall =
           producer != nullptr && producer->kind == MirInstructionKind::Call &&
-          producer->functionTarget && !producer->constructorTarget &&
-          !producer->lambdaTarget && !producer->bodyTarget &&
+          (producer->functionTarget.has_value() !=
+           producer->lambdaTarget.has_value()) &&
+          !producer->constructorTarget && !producer->bodyTarget &&
           producer->intrinsic == IntrinsicKind::None;
       const bool payloadConstruction =
           producer != nullptr && referent.kind == SemanticType::Enum &&

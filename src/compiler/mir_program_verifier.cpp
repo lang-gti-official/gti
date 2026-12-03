@@ -2544,8 +2544,16 @@ mirFieldTypeThroughBases(const MirProgram &program,
               (isPassiveScalarValueType(argumentPlace->type) ||
                (argumentPlace->type.kind == SemanticType::Enum &&
                 program.findPayloadEnum(argumentPlace->type) == nullptr));
+          const auto *lambda = producer->lambdaTarget
+                                   ? program.findLambda(*producer->lambdaTarget)
+                                   : nullptr;
+          const bool ownedLambdaResult =
+              lambda && argumentPlace &&
+              lambda->returnType == argumentPlace->type &&
+              lambda->returnBorrowOrigin == BorrowOriginKind::None &&
+              !producer->info.traits.containsBorrowedState;
           exactProducer =
-              scalarResult ||
+              scalarResult || ownedLambdaResult ||
               (target != nullptr && argumentPlace != nullptr &&
                target->returnType == argumentPlace->type &&
                (target->returnBorrowOrigin == BorrowOriginKind::None ||
