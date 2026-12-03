@@ -1,0 +1,19 @@
+// A mutable range binding can read through an owner field and update its sibling.
+//@ run-pass
+import std.memory;
+import std.vector;
+
+struct Row {
+    mut std::shared_ptr<int> source{};
+    mut int observed = 0;
+    Row() = default;
+};
+
+int main() {
+    mut std::vector<Row> rows{};
+    mut Row first{};
+    first.source = std::make_shared<int>(42);
+    rows.push_back(std::move(first));
+    for (mut auto& row : rows) row.observed = *row.source;
+    return rows[0].observed == 42 ? 0 : 1;
+}

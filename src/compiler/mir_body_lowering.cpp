@@ -9691,6 +9691,17 @@ private:
                });
   }
 
+  // A reference bound to a yielded element stores its actual address. Its
+  // loan can instead be anchored at the cursor or the protected range.
+  [[nodiscard]] bool isBorrowedRangeElement(HirBindingId binding) const {
+    return std::any_of(source.statements.begin(), source.statements.end(),
+                       [&](const HirStatement &statement) {
+                         const auto &range = statement.rangeIteration;
+                         return range && !range->materializesElementValue &&
+                                range->element == binding;
+                       });
+  }
+
   // A non-materializing range's staged element owner or element alias. Its
   // physical loan is the element access call's, below the range's loan.
   [[nodiscard]] bool isStagedRangeElementBinding(HirBindingId binding) const {
@@ -19035,7 +19046,8 @@ private:
         retainedLoan = reference.loan;
         const auto *address = output.findPlace(reference.place);
         if (address != nullptr &&
-            ((!address->projections.empty() &&
+            (isBorrowedRangeElement(*statement.binding) ||
+             (!address->projections.empty() &&
               address->type == reference.type) ||
              (address->root == MirPlaceRootKind::Loan &&
               ((address->loan == retainedLoan &&
