@@ -5,7 +5,9 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <iosfwd>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -41,6 +43,13 @@ struct RawStringScan {
 [[nodiscard]] RawStringScan scanRawStringLiteral(std::string_view source,
                                                  std::size_t start);
 
+// Each escape changes the correspondence between decoded and written byte
+// boundaries. Offsets exclude the literal delimiters.
+struct StringLiteralEscapeEnd {
+  std::size_t decoded;
+  std::size_t written;
+};
+
 class Lexer {
 public:
   Lexer() = default;
@@ -66,6 +75,11 @@ public:
   [[nodiscard]] bool hadError() const;
   [[nodiscard]] const std::vector<LexDiagnostic> &errors() const;
   [[nodiscard]] const std::string &sourceText() const;
+  // Replay the ordinary decoder for a single, already-lexed string token.
+  // Returns the written offset of its body, or no offset for invalid syntax.
+  [[nodiscard]] static std::optional<std::size_t>
+  mapStringLiteral(std::string_view spelling,
+                   const std::function<void(StringLiteralEscapeEnd)> &onEscape);
 
 private:
   void reset(std::string sourceName = {});
@@ -82,8 +96,9 @@ private:
   void directive();
   void string();
   void character();
-  void decodeLiteralBody(std::string_view body, std::size_t bodyStart,
-                         std::string &value);
+  void decodeLiteralBody(
+      std::string_view body, std::size_t bodyStart, std::string &value,
+      const std::function<void(StringLiteralEscapeEnd)> &onEscape = {});
   void decodeEscape(std::string_view body, std::size_t &index,
                     std::size_t bodyStart, std::string &value);
   [[nodiscard]] static bool isNumber(char value);

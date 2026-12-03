@@ -1,0 +1,12 @@
+// Reading a nonexistent literal token produces a procedural diagnostic.
+// --- main.gti
+import "library.gti";
+int main() { return inspect!({"a"}); }  //~ ERROR GTI-S2124 Syntax token index is out of range
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr inspect(std::syntax::tokens input) {
+  auto literal = std::syntax::read_string_literal(input, 3u64);
+  auto origin = std::syntax::location(input, 1u64, 2u64);
+  return std::syntax::parse(std::syntax::string_literal(std::syntax::string_value(literal), origin));
+}

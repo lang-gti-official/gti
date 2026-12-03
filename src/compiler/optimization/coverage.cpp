@@ -200,6 +200,9 @@ MirOptimizationCoverage optimizationCoverage(IntrinsicKind intrinsic) {
   case IntrinsicKind::SyntaxSplice:
   case IntrinsicKind::SyntaxFail:
   case IntrinsicKind::SyntaxFailRelated:
+  case IntrinsicKind::SyntaxReadStringLiteral:
+  case IntrinsicKind::SyntaxStringValue:
+  case IntrinsicKind::SyntaxSourceSpan:
     return inapplicable(
         "procedural staging only; invalid in executable runtime MIR");
   case IntrinsicKind::SourceExpressionText:

@@ -1,0 +1,12 @@
+// A source span cannot split a UTF-8 scalar, including one spelled with byte escapes.
+// --- main.gti
+import "library.gti";
+int written() { return inspect!({"é"}); }  //~ ERROR GTI-S2124 splits a UTF-8 code point
+int escaped() { return inspect!({"\xC3\xA9"}); }  //~ ERROR GTI-S2124 splits a UTF-8 code point
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr inspect(std::syntax::tokens input) {
+  auto literal = std::syntax::read_string_literal(input, 1u64);
+  return std::syntax::fail(std::syntax::source_span(literal, 0u64, 1u64), "unexpected");
+}

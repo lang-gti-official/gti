@@ -2,9 +2,11 @@
 
 #include "gti/lexer.h"
 #include "gti/parser.h"
+#include "source_text.h"
 
 #include <algorithm>
 #include <atomic>
+#include <iterator>
 #include <limits>
 
 namespace lang {
@@ -20,12 +22,30 @@ struct SyntaxDepth {
     delta += next.delta;
   }
 };
+
+struct LiteralSourceMap {
+  std::size_t bodyStart = 0;
+  std::vector<StringLiteralEscapeEnd> escapes;
+  std::vector<std::size_t> lineBreaks;
+};
+
+struct DecodedLiteral {
+  std::shared_ptr<const SyntaxCapture> capture;
+  std::size_t index;
+  std::optional<LiteralSourceMap> map;
+
+  const Token &token() const { return capture->tokens[index]; }
+  const std::string &value() const {
+    return std::get<std::string>(token().literal);
+  }
+};
 } // namespace
 struct SyntaxArena::Node {
   SyntaxCategory category = SyntaxCategory::Tokens;
   mutable std::shared_ptr<const SyntaxCapture> syntax;
   std::shared_ptr<const Expr> expression;
   SourceSpan sourceSpan;
+  std::unique_ptr<DecodedLiteral> decodedLiteral;
   // Arena-local backwards edges form an immutable DAG, never a raw exported
   // capability. Captures and parsed/sealed expressions own flat source tables.
   std::vector<std::size_t> parts;
@@ -206,6 +226,102 @@ SyntaxSpan SyntaxArena::span(SyntaxTokens input, std::size_t begin,
       put({.category = SyntaxCategory::Span,
            .sourceSpan = {first.source, first.start, last.end, first.line}})};
 }
+SyntaxDecodedString SyntaxArena::readStringLiteral(SyntaxTokens input,
+                                                   std::size_t index) {
+  auto capture = materialize(get(input));
+  if (index >= capture->tokens.size())
+    throw SyntaxError("Syntax token index is out of range.");
+  const auto &token = capture->tokens[index];
+  if (token.kind != TokenKind::STRING_LITERAL ||
+      !std::holds_alternative<std::string>(token.literal))
+    throw SyntaxError("Expected a string literal syntax token.");
+  return {
+      session_, generation_,
+      put({.category = SyntaxCategory::DecodedString,
+           .decodedLiteral = std::make_unique<DecodedLiteral>(DecodedLiteral{
+               .capture = std::move(capture), .index = index})})};
+}
+
+std::string_view SyntaxArena::stringValue(SyntaxDecodedString input) const {
+  return get(input).decodedLiteral->value();
+}
+
+SyntaxSpan SyntaxArena::sourceSpan(SyntaxDecodedString input, std::size_t begin,
+                                   std::size_t end) {
+  auto &literal = *get(input).decodedLiteral;
+  const auto &value = literal.value();
+  if (begin > end || end > value.size())
+    throw SyntaxError("Decoded string literal range is out of bounds.");
+  const auto &token = literal.token();
+  const auto &origin = literal.capture->origins[literal.index];
+  if (token.generated || origin.source != token.source ||
+      origin.start != token.position || origin.end < origin.start ||
+      origin.end - origin.start != token.lexeme.size())
+    throw SyntaxError("String literal has no written source for a subspan.");
+
+  if (!literal.map) {
+    charge(token.lexeme.size() + value.size());
+    if (source_text::firstInvalidUtf8(value))
+      throw SyntaxError("Decoded string literal is not valid UTF-8.");
+    LiteralSourceMap map;
+    const auto reserveEntry = [&](std::size_t bytes) {
+      if (bytes > limits_.bytes - budget_->bytes)
+        throw SyntaxLimitError(&CompileLimits::syntaxBytes,
+                               "Procedural syntax-bytes limit exceeded.");
+      charge(1);
+      budget_->bytes += bytes;
+    };
+    const auto body = Lexer::mapStringLiteral(token.lexeme, [&](auto escape) {
+      reserveEntry(sizeof(escape));
+      map.escapes.push_back(escape);
+    });
+    if (!body)
+      throw SyntaxError("String literal has no written source for a subspan.");
+    map.bodyStart = *body;
+    for (auto offset = token.lexeme.find('\n'); offset != std::string::npos;
+         offset = token.lexeme.find('\n', offset + 1)) {
+      reserveEntry(sizeof(offset));
+      map.lineBreaks.push_back(offset);
+    }
+    literal.map = std::move(map);
+  }
+
+  const auto boundary = [&](std::size_t offset) {
+    return offset == value.size() ||
+           (static_cast<unsigned char>(value[offset]) & 0xc0) != 0x80;
+  };
+  if (!boundary(begin) || !boundary(end))
+    throw SyntaxError(
+        "Decoded string literal range splits a UTF-8 code point.");
+
+  const auto &map = *literal.map;
+  const auto writtenOffset = [&](std::size_t offset) {
+    auto next =
+        std::upper_bound(map.escapes.begin(), map.escapes.end(), offset,
+                         [](std::size_t byte, StringLiteralEscapeEnd point) {
+                           return byte < point.decoded;
+                         });
+    if (next != map.escapes.begin()) {
+      const auto &previous = *std::prev(next);
+      offset += previous.written - previous.decoded;
+    }
+    return map.bodyStart + offset;
+  };
+  const auto start = writtenOffset(begin);
+  const auto finish = writtenOffset(end);
+  // The lexer records raw literals on their opening line and ordinary quoted
+  // literals on their closing line. This span starts on the mapped line.
+  const auto before =
+      std::lower_bound(map.lineBreaks.begin(), map.lineBreaks.end(), start);
+  const auto base =
+      map.bodyStart == 1 ? map.lineBreaks.end() : map.lineBreaks.begin();
+  const auto line = origin.line + static_cast<int>(before - base);
+  return {session_, generation_,
+          put({.category = SyntaxCategory::Span,
+               .sourceSpan = {origin.source, origin.start + start,
+                              origin.start + finish, line}})};
+}
+
 SyntaxTokens SyntaxArena::constructed(std::string spelling, SyntaxSpan origin,
                                       SyntaxCategory category,
                                       std::uint32_t context) {

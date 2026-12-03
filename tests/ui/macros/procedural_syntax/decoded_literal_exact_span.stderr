@@ -1,0 +1,12 @@
+main.gti:2:37: error[GTI-S2124]: Unknown utility
+ 2 | int main() { return inspect!({"h-8\tbg-blu-500"}); }  //~ ERROR GTI-S2124 Unknown utility
+   |                                     ^~~~~~~~~~
+main.gti:2:49: note: While expanding this procedural invocation.
+ 2 | int main() { return inspect!({"h-8\tbg-blu-500"}); }  //~ ERROR GTI-S2124 Unknown utility
+   |                                                 ^
+library.gti:3:39: note: The procedural definition is here.
+ 3 | export #macro(proc) std::syntax::expr inspect(std::syntax::tokens input) {
+   |                                       ^~~~~~~
+library.gti:5:93: note: Evaluation stopped here.
+ 5 |   return std::syntax::fail(std::syntax::source_span(literal, 4u64, 14u64), "Unknown utility");
+   |                                                                                             ^

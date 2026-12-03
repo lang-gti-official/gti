@@ -82,7 +82,10 @@ UTF-16 conversion rules.
 Procedural interpolation queries use the retained caller spans in the checked
 expansion: hover, definition, rename and incomplete member completion share the
 ordinary language-query path. Markup failures retain library-authored primary
-and related locations with the same codes/messages as CLI diagnostics. A
+and related locations with the same codes/messages as CLI diagnostics.
+A procedural macro's decoded string subspan arrives as a compiler source-byte
+range. The diagnostic adapter converts it with the same UTF-16 position index
+used for any written source range. A
 `didChange` version that is not newer than the open document's accepted version
 is ignored before mutating text or invalidating its snapshot. Cancellation and
 generation checks still protect in-flight work.

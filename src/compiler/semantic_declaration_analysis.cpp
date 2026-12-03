@@ -3496,6 +3496,8 @@ auto SemanticVisitor::Impl::compilerTypeKind(std::string_view binding)
     return CompilerTypeKind::SyntaxSpan;
   if (binding == "syntax_binding")
     return CompilerTypeKind::SyntaxBinding;
+  if (binding == "syntax_decoded_string")
+    return CompilerTypeKind::SyntaxDecodedString;
   if (binding == "meta_list") {
     return CompilerTypeKind::MetaList;
   }

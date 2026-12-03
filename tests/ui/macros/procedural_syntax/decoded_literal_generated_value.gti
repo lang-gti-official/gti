@@ -1,0 +1,15 @@
+// A generated literal has readable decoded bytes and a whole-token location.
+// --- main.gti
+import "library.gti";
+int main() { return inspect!({0}); }
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr inspect(std::syntax::tokens input) {
+  auto origin = std::syntax::location(input, 1u64, 2u64);
+  auto generated = std::syntax::string_literal("generated\tvalue", origin);
+  auto literal = std::syntax::read_string_literal(generated, 0u64);
+  if (std::syntax::string_value(literal) != "generated\tvalue")
+    return std::syntax::fail(std::syntax::location(generated, 0u64, 1u64), "Generated value mismatch");
+  return std::syntax::parse(std::syntax::literal("0", origin));
+}

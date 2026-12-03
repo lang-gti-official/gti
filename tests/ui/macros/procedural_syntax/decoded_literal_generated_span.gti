@@ -1,0 +1,13 @@
+// A generated string cannot claim precise substrings of its attached source origin.
+// --- main.gti
+import "library.gti";
+int main() { return inspect!({0}); }  //~ ERROR GTI-S2124 no written source for a subspan
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr inspect(std::syntax::tokens input) {
+  auto origin = std::syntax::location(input, 1u64, 2u64);
+  auto generated = std::syntax::string_literal("generated\tvalue", origin);
+  auto literal = std::syntax::read_string_literal(generated, 0u64);
+  return std::syntax::fail(std::syntax::source_span(literal, 0u64, 1u64), "unexpected");
+}

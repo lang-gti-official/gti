@@ -1764,6 +1764,7 @@ private:
     SyntaxExpression,
     SyntaxSpan,
     SyntaxBinding,
+    SyntaxDecodedString,
   };
 
   struct ClassInfo {

@@ -340,6 +340,9 @@ enum class IntrinsicKind {
   SyntaxSplice,
   SyntaxFail,
   SyntaxFailRelated,
+  SyntaxReadStringLiteral,
+  SyntaxStringValue,
+  SyntaxSourceSpan,
 
   NumericTypeParameterConversion,
   NumericAliasConversion,
@@ -539,7 +542,7 @@ enum class IntrinsicKind {
 // Terminal failure identity is separate from message capture and owner policy.
 [[nodiscard]] constexpr bool syntaxIntrinsic(IntrinsicKind kind) {
   return kind >= IntrinsicKind::SyntaxSize &&
-         kind <= IntrinsicKind::SyntaxFailRelated;
+         kind <= IntrinsicKind::SyntaxSourceSpan;
 }
 
 [[nodiscard]] inline bool intrinsicTracksCaller(IntrinsicKind intrinsic) {

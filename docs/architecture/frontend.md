@@ -9,6 +9,11 @@ calls spell `name<T>!(...)`, while ordinary functions keep `name(...)`.
 `SyntaxCapture` retains immutable tokens, exact input text, source spans and
 text-relative token ranges. Brackets, braces and parentheses balance using GTI
 lexical rules; embedded-language structure is not a frontend grammar.
+Procedural string reads use the decoded token payload. The syntax arena
+maps substrings lazily using escape boundaries from the ordinary lexer decoder
+and the captured token's written source origin. Generated tokens carry only an
+attached origin and have no substring mapping. The existing diagnostic pipeline
+carries the resulting source byte range to the editor.
 
 Before directive processing or processed-unit replay, the source loader rejects
 directives/imports inside any explicit macro invocation (`GTI-I0015`). A

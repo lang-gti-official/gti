@@ -1,0 +1,12 @@
+// Mapping decoded offsets underlines only the invalid utility after an escape.
+//@ snapshot: diagnostics
+// --- main.gti
+import "library.gti";
+int main() { return inspect!({"h-8\tbg-blu-500"}); }  //~ ERROR GTI-S2124 Unknown utility
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr inspect(std::syntax::tokens input) {
+  auto literal = std::syntax::read_string_literal(input, 1u64);
+  return std::syntax::fail(std::syntax::source_span(literal, 4u64, 14u64), "Unknown utility");
+}

@@ -249,6 +249,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       part(std::to_string(token.line));
       part(std::to_string(token.sourceLength));
       part(std::to_string(token.expansion));
+      part(token.generated ? "generated" : "written");
       part(std::to_string(static_cast<unsigned>(token.kind)));
       part(token.lexeme);
     }

@@ -8691,11 +8691,14 @@
         "std::syntax::location",
         "std::syntax::parse",
         "std::syntax::punctuation",
+        "std::syntax::read_string_literal",
         "std::syntax::reference",
         "std::syntax::size",
         "std::syntax::slice",
+        "std::syntax::source_span",
         "std::syntax::splice",
-        "std::syntax::string_literal"
+        "std::syntax::string_literal",
+        "std::syntax::string_value"
       ],
       "case_ids": [
         "procedural-syntax",
@@ -8704,6 +8707,7 @@
       "required_instantiations": [
         "caller expression",
         "fresh generated local",
+        "decoded literal and mapped source range",
         "move-only destructor-bearing expression"
       ],
       "evidence": [

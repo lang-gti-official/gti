@@ -96,7 +96,25 @@ generics, member/operator forms and same-module invocation are not supported.
 
 The completed body and constexpr helpers execute through the bounded MIR
 constant engine. `std::syntax` provides inspection, token construction,
-parse/splice, source locations and diagnostics. Generated identifiers resolve in
+parse/splice, source locations and diagnostics.
+
+For string-literal input, `std::syntax::read_string_literal(input, index)`
+returns a request-local `decoded_string` handle. `string_value(handle)` returns the
+same counted bytes as an ordinary string literal expression, including embedded
+NULs, byte escapes, and raw string contents. `source_span(handle, begin, end)`
+maps a half-open decoded byte range to its written source for `fail` or
+`fail_related`. A covered escape contributes its entire spelling. For example,
+`[3, 4)` in `"h-8	bg-blu-500"` selects the two written bytes of `	`, and
+`[4, 14)` selects `bg-blu-500`. A range with equal endpoints selects a cursor
+position.
+
+An invalid token index, a non-string token, or a reversed or out-of-bounds byte
+range fails macro evaluation with a diagnostic. Span mapping also fails for a
+non-UTF-8 value, a range boundary inside a code point, or a generated token.
+Generated literals and non-UTF-8 values can still be read, and `location` can
+provide the whole-token diagnostic origin.
+
+Generated identifiers resolve in
 the definition context; spliced caller tokens preserve caller lookup. `fresh`
 and `reference` create a binding independent of similarly spelled caller names.
 Syntax capabilities cannot be constructed or stored at runtime. Directives and

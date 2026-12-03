@@ -8,6 +8,7 @@ export @compiler_type("syntax_tokens") struct tokens {};
 export @compiler_type("syntax_expr") struct expr {};
 export @compiler_type("syntax_span") struct span {};
 export @compiler_type("syntax_binding") struct binding {};
+export @compiler_type("syntax_decoded_string") struct decoded_string {};
 
 export uint64_t size(tokens input);
 export std::string_view text(tokens input);
@@ -16,6 +17,10 @@ export bool adjacent(tokens input, uint64_t left);
 export tokens slice(tokens input, uint64_t begin, uint64_t end);
 export tokens group(tokens input, uint64_t opening);
 export span location(tokens input, uint64_t begin, uint64_t end);
+export decoded_string read_string_literal(tokens input, uint64_t index);
+export std::string_view string_value(decoded_string input);
+// Half-open decoded byte range. Both ends must be UTF-8 scalar boundaries.
+export span source_span(decoded_string input, uint64_t begin, uint64_t end);
 export tokens literal(std::string_view spelling, span origin);
 // Quote a text value as one literal, without treating its contents as source.
 export tokens string_literal(std::string_view value, span origin);
