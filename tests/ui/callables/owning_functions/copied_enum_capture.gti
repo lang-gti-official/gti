@@ -1,0 +1,15 @@
+// A stored callback owns a copy of the section selected by its creator.
+//@ run-pass
+import std.functional;
+
+enum class Section : uint64_t { Top, Grid };
+
+std::move_only_function<Section()> select(Section target) {
+  return std::move_only_function<Section()>([target]() -> Section { return target; });
+}
+
+int main() {
+  auto first = select(Section::Grid);
+  auto second = select(Section::Top);
+  return first() == Section::Grid && second() == Section::Top ? 0 : 1;
+}
