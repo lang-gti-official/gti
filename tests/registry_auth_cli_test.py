@@ -341,7 +341,7 @@ def main():
                     run(["add", "secure"], stored_env, second)
                     publisher = root / "publisher"
                     publisher.mkdir()
-                    (publisher / "gti.toml").write_text('manifest-version = 1\n[package]\nname = "password-package"\nversion = "1.0.0"\n')
+                    (publisher / "gti.toml").write_text('manifest-version = 1\n[package]\nname = "password-package"\nversion = "1.0.0"\ndescription = "Registry auth fixture"\nlicense = "MIT"\n')
                     (publisher / "src").mkdir()
                     (publisher / "src/unit.gti").write_text('namespace fixture { int value() { return 1; } }\n')
                     subprocess.run(["git", "init", "-q", str(publisher)], check=True, capture_output=True)

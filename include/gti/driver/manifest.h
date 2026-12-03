@@ -75,6 +75,9 @@ struct ProjectBuildScript {
 struct ProjectPackage {
   std::string name;
   std::string version;
+  std::optional<std::string> description;
+  std::optional<std::string> license;
+  std::optional<std::string> licenseFile;
   std::filesystem::path sourceRoot;
   SourceSpan sourceRootDeclaration;
   ProjectNativeSettings native;

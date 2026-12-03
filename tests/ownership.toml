@@ -1228,6 +1228,9 @@ area = "driver-registry"
 paths = [
   "src/driver/registry_*",
   "src/driver/package_archive.cpp",
+  "src/driver/package_license.h",
+  "src/driver/spdx_ids.h",
+  "scripts/generate_spdx_ids.py",
   "src/driver/semver.cpp",
   "src/driver/dependencies.cpp",
   "src/driver/sha256.h",

@@ -72,7 +72,8 @@ RegistryPackageMetadata parseRegistryMetadata(std::string_view text,
   };
   for (const auto &[field, value] : *package) {
     if (field.str() != "name" && field.str() != "version" &&
-        field.str() != "registry-name") {
+        field.str() != "registry-name" && field.str() != "description" &&
+        field.str() != "license" && field.str() != "license-file") {
       fail();
     }
   }
@@ -83,6 +84,16 @@ RegistryPackageMetadata parseRegistryMetadata(std::string_view text,
   }
   result.name = string(*package, "name");
   result.version = string(*package, "version");
+  // Optional for existing registry publications. New publication requirements
+  // are enforced by the command before it acquires credentials or uploads.
+  for (const auto &[field, destination] :
+       {std::pair{"description", &result.description},
+        std::pair{"license", &result.license},
+        std::pair{"license-file", &result.licenseFile}}) {
+    if (package->get(field)) {
+      *destination = string(*package, field);
+    }
+  }
   result.archive = string(*archive, "file");
   result.checksum = string(*archive, "checksum");
   if (string(*package, "registry-name") != key.package ||
@@ -150,6 +161,16 @@ std::string renderRegistryMetadata(const RegistryPackageMetadata &metadata) {
   doc.insert("package", toml::table{{"name", metadata.name},
                                     {"registry-name", metadata.key.package},
                                     {"version", metadata.version}});
+  auto &package = *doc["package"].as_table();
+  if (metadata.description) {
+    package.insert("description", *metadata.description);
+  }
+  if (metadata.license) {
+    package.insert("license", *metadata.license);
+  }
+  if (metadata.licenseFile) {
+    package.insert("license-file", *metadata.licenseFile);
+  }
   doc.insert("archive", toml::table{{"file", metadata.archive},
                                     {"checksum", metadata.checksum}});
   toml::table deps;

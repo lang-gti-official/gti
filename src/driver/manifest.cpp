@@ -2110,10 +2110,25 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
                         result.diagnostics)) {
     validateFields(*packageTable,
                    {"name", "version", "source-root", "native", "build-script",
-                    "default-library"},
+                    "default-library", "description", "license",
+                    "license-file"},
                    "package", sourceName, source, result.diagnostics);
     package.sourceRootDeclaration =
         sourceSpan(sourceName, source, *packageTable);
+    for (const auto &[field, destination] :
+         {std::pair{"description", &package.description},
+          std::pair{"license", &package.license},
+          std::pair{"license-file", &package.licenseFile}}) {
+      if (const auto *node = packageTable->get(field)) {
+        if (auto value = node->value<std::string>()) {
+          *destination = std::move(*value);
+        } else {
+          result.diagnostics.push_back(buildDiagnostic(
+              "GTI-B1004", sourceSpan(sourceName, source, *node),
+              "Package field '" + std::string(field) + "' must be a string."));
+        }
+      }
+    }
     if (const auto *field = packageTable->get("default-library")) {
       if (auto name = field->value<std::string>();
           name && isPortableProjectName(*name))

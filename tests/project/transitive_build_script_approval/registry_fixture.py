@@ -145,6 +145,8 @@ def publish(env, name, version, dependency=None, script_suffix=None):
 [package]
 name = "{name}"
 version = "{version}"
+description = "Build script approval fixture"
+license = "MIT"
 [modules]
 unit = "src/unit.gti"
 """

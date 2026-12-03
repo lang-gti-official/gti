@@ -2567,6 +2567,45 @@ before publishing metadata. Administrator deletion/replacement is outside this
 immutability contract and cannot be made safe by client-side checksums alone.
 See [Gitea's Generic Package API](https://docs.gitea.com/usage/packages/generic/).
 
+Package manifests may declare publication metadata:
+
+```toml
+[package]
+name = "example"
+version = "1.0.0"
+description = "A short explanation of what the package does"
+license = "MIT OR Apache-2.0"
+license-file = "LICENSE" # Optional with license; required instead for custom terms.
+```
+
+These three fields are optional strings for local builds, checks, tests and
+metadata queries. `gti publish` (including `--dry-run`) requires a non-blank
+`description` and at least one of `license` or `license-file`, before any
+credential access or upload. A supplied `license` must be a valid SPDX
+expression: identifiers and exceptions from the pinned SPDX License List
+3.29.0 (including deprecated identifiers), `AND`, `OR`, `WITH`, parentheses,
+and the adjacent `+` suffix are supported. Identifiers are case-insensitive;
+operators are uppercase. Expressions are limited to 4,096 bytes and 32 nested
+parentheses. Validation is offline; `scripts/generate_spdx_ids.py` regenerates
+the identifier catalog from that release's two JSON index files.
+
+Custom terms may use `license-file` alone, or a `LicenseRef-<id>` expression
+with `license-file` containing those terms. External `DocumentRef` references
+are unsupported because the package does not supply an SPDX document mapping.
+When both fields are present both are validated. `license-file` is an exact,
+package-relative portable archive path, with `/` separators and no `.` or `..`
+components. It must name a non-blank Git-tracked regular file included in the
+archive; directories, symlinks and files outside the package are rejected.
+GTI validates the declaration and presence, not legal compatibility or whether
+the text accurately describes the author's licensing intent.
+
+Normalized registry metadata preserves these fields and archive validation
+requires them to match the packaged manifest. Older publications without these
+fields remain consumable; new fields require an updated GTI client.
+`gti metadata` exposes nullable `description`, `license`, and `licenseFile` on
+the selected package and workspace package entries. This does not extend
+`std.package` or the build-script context beyond their existing name/version.
+
 `gti publish` inventories Git-tracked regular files without running repository
 code. The archive contains current working-tree bytes, not machine-local build
 outputs, with executable bits from the Git index. Symlinks, submodules, merge

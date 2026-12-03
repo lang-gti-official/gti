@@ -106,6 +106,7 @@ def run(args, cwd, env, success=True, fragment=None):
 
 def package(root, name, version, source, dependencies="", native=False):
     manifest = f'manifest-version = 1\n[package]\nname = "gti-{name}"\nversion = "{version}"\n'
+    manifest += 'description = "Registry test fixture"\nlicense = "MIT"\n'
     manifest += '[modules]\nunit = "src/unit.gti"\n'
     if native:
         manifest += '[package.native]\nc-standard = "c17"\nc-sources = ["native/account.c"]\n'

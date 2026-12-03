@@ -4,6 +4,7 @@
 #include "gti/driver/registry.h"
 #include "gti/driver/workspace.h"
 #include "manifest_source.h"
+#include "package_license.h"
 #include "registry_cache.h"
 #define TOML_EXCEPTIONS 0
 #include "toml.hpp"
@@ -489,9 +490,39 @@ RegistryCommandResult publishRegistryPackage(const std::filesystem::path &start,
           "Publish one package with a portable lowercase registry name and a "
           "complete SemVer version (not a workspace root).");
     }
+    const auto &package = manifest.package();
+    if (!package.description ||
+        !detail::nonblankPackageText(*package.description)) {
+      throw RegistryError(
+          "GTI-B1710",
+          "Publishing requires a non-empty [package] description.");
+    }
+    if (!package.license && !package.licenseFile) {
+      throw RegistryError("GTI-B1710",
+                          "Publishing requires [package] license (an SPDX "
+                          "expression) or license-file.");
+    }
+    if (package.licenseFile &&
+        !detail::validPackageLicenseFile(*package.licenseFile)) {
+      throw RegistryError(
+          "GTI-B1710", "Package license-file must be a relative file path "
+                       "inside the package, without '.' or '..' components.");
+    }
+    if (package.license &&
+        !detail::PackageLicenseParser(*package.license,
+                                      package.licenseFile.has_value())
+             .valid()) {
+      throw RegistryError("GTI-B1710",
+                          "Package license must be a valid SPDX expression "
+                          "using SPDX License List 3.29.0 identifiers; custom "
+                          "LicenseRef identifiers also require license-file.");
+    }
     RegistryPackageMetadata metadata{.key = {std::string(registry), name},
                                      .name = manifest.package().name,
-                                     .version = manifest.package().version};
+                                     .version = manifest.package().version,
+                                     .description = package.description,
+                                     .license = package.license,
+                                     .licenseFile = package.licenseFile};
     for (const auto &dep : manifest.dependencies()) {
       if (!dep.registry) {
         throw RegistryError(
@@ -505,6 +536,15 @@ RegistryCommandResult publishRegistryPackage(const std::filesystem::path &start,
            dep.registry->requirement});
     }
     const auto entries = trackedFiles(manifest.packageRoot());
+    if (package.licenseFile &&
+        std::none_of(entries.begin(), entries.end(), [&](const auto &entry) {
+          return entry.path == *package.licenseFile &&
+                 detail::nonblankPackageText(entry.contents);
+        })) {
+      throw RegistryError("GTI-B1710",
+                          "Package license-file must name a non-empty "
+                          "Git-tracked regular file included in the archive.");
+    }
     const auto archive = encodePackageArchive(entries);
     detail::validateRegistryArchive(archive, metadata);
     metadata.checksum = packageChecksum(archive);
