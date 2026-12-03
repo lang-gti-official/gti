@@ -7467,7 +7467,8 @@ auto SemanticVisitor::Impl::applyGenericDefaults(
 auto SemanticVisitor::Impl::makeGenericParameters(
     const std::vector<GenericParameter> &parameters,
     const Token &declarationName, const std::vector<std::string> &fromScope,
-    bool resolveDefaults) -> std::vector<GenericParameterInfo> {
+    bool resolveDefaults, bool deferInlineConcepts)
+    -> std::vector<GenericParameterInfo> {
   std::vector<GenericParameterInfo> result;
   result.reserve(parameters.size());
   std::unordered_set<std::string> names;
@@ -7500,6 +7501,7 @@ auto SemanticVisitor::Impl::makeGenericParameters(
     }
     GenericConstraintSet constraints = 0;
     ConceptId constraintConcept = 0;
+    bool deferConstraint = false;
     if (parameter.constraint) {
       if (reportCompilerPrivatePath(*parameter.constraint)) {
         constraints = constraintBit(GenericConstraintKind::Invalid);
@@ -7542,28 +7544,15 @@ auto SemanticVisitor::Impl::makeGenericParameters(
                      "public concept instead.",
                  "GTI-S2049");
           constraints = constraintBit(GenericConstraintKind::Invalid);
+        } else if (deferInlineConcepts) {
+          // Class and enum parameters register before type aliases and the
+          // remaining classes. Resolving the concept now would read its
+          // requirement types too early, so it waits for
+          // resolveDeferredInlineConceptConstraints.
+          deferConstraint = true;
         } else {
-          (void)resolveConcept(*resolved, &parameter.constraint->last());
-          if (conceptInfo.declaration->typeParameters().size() != 1) {
-            report(parameter.constraint->last(),
-                   "Inline generic constraints require a unary concept; "
-                   "use a trailing requires clause for relational "
-                   "concepts.",
-                   "GTI-S2029");
-            constraints = constraintBit(GenericConstraintKind::Invalid);
-          } else if (conceptInfo.protocol) {
-            // Satisfaction needs a conformance block, which an inline
-            // constraint's atomic facts cannot express.
-            report(parameter.constraint->last(),
-                   "A concept with a body must be written in a trailing "
-                   "requires clause.",
-                   "GTI-S2029");
-            constraints = constraintBit(GenericConstraintKind::Invalid);
-          } else {
-            constraints = conceptInfo.parameterConstraints.empty()
-                              ? constraintBit(GenericConstraintKind::Invalid)
-                              : conceptInfo.parameterConstraints.front();
-          }
+          constraints =
+              inlineConceptConstraints(*resolved, parameter.constraint->last());
         }
       } else {
         const std::optional<ConceptId> global =
@@ -7591,6 +7580,12 @@ auto SemanticVisitor::Impl::makeGenericParameters(
     if (constraintConcept != 0) {
       genericConstraintConcepts.insert_or_assign(id, constraintConcept);
     }
+    if (deferConstraint) {
+      deferredInlineConceptConstraints.push_back(
+          {.parameter = id,
+           .conceptId = constraintConcept,
+           .site = &parameter.constraint->last()});
+    }
     result.push_back(
         GenericParameterInfo{.id = id,
                              .name = parameter.name,
@@ -7617,6 +7612,58 @@ auto SemanticVisitor::Impl::makeGenericParameters(
   if (resolveDefaults)
     resolveGenericParameterDefaults(parameters, result, fromScope);
   return result;
+}
+
+auto SemanticVisitor::Impl::inlineConceptConstraints(ConceptId id,
+                                                     const Token &site)
+    -> GenericConstraintSet {
+  (void)resolveConcept(id, &site);
+  const RegisteredConcept &conceptInfo = concepts[id - 1];
+  if (conceptInfo.declaration->typeParameters().size() != 1) {
+    report(site,
+           "Inline generic constraints require a unary concept; "
+           "use a trailing requires clause for relational "
+           "concepts.",
+           "GTI-S2029");
+    return constraintBit(GenericConstraintKind::Invalid);
+  }
+  if (conceptInfo.protocol) {
+    // Satisfaction needs a conformance block, which an inline
+    // constraint's atomic facts cannot express.
+    report(site,
+           "A concept with a body must be written in a trailing "
+           "requires clause.",
+           "GTI-S2029");
+    return constraintBit(GenericConstraintKind::Invalid);
+  }
+  return conceptInfo.parameterConstraints.empty()
+             ? constraintBit(GenericConstraintKind::Invalid)
+             : conceptInfo.parameterConstraints.front();
+}
+
+auto SemanticVisitor::Impl::resolveDeferredInlineConceptConstraints() -> void {
+  if (deferredInlineConceptConstraints.empty())
+    return;
+  std::unordered_map<GenericParameterId, GenericConstraintSet> resolved;
+  for (const DeferredInlineConceptConstraint &deferred :
+       deferredInlineConceptConstraints) {
+    const GenericConstraintSet constraints =
+        inlineConceptConstraints(deferred.conceptId, *deferred.site);
+    genericConstraints.insert_or_assign(deferred.parameter, constraints);
+    resolved.insert_or_assign(deferred.parameter, constraints);
+  }
+  deferredInlineConceptConstraints.clear();
+  const auto update = [&](std::vector<GenericParameterInfo> &parameters) {
+    for (GenericParameterInfo &parameter : parameters) {
+      if (const auto found = resolved.find(parameter.id);
+          found != resolved.end())
+        parameter.constraints = found->second;
+    }
+  };
+  for (ClassInfo &info : registering(classes, registrationFloor.classes))
+    update(info.genericParameters);
+  for (EnumInfo &info : registering(enums, registrationFloor.enums))
+    update(info.genericParameters);
 }
 
 auto SemanticVisitor::Impl::resolveGenericParameterDefaults(

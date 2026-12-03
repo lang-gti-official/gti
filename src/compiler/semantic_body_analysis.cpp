@@ -377,6 +377,11 @@ auto SemanticVisitor::Impl::registerDeclarations(const StmtList &declarations)
   throwIfCancelled();
   resolveConcepts();
   throwIfCancelled();
+  // Class and enum generic parameters register before type aliases resolve
+  // and before later classes exist, so their inline concept constraints
+  // resolve only now.
+  resolveDeferredInlineConceptConstraints();
+  throwIfCancelled();
   registerConformances(declarations, {});
   throwIfCancelled();
   refreshTypeAliasProjections();

@@ -4800,11 +4800,15 @@ private:
   hasStableBorrowStorage(const Expr *expression,
                          std::unordered_set<const Expr *> &visiting) const;
 
-  std::vector<GenericParameterInfo>
-  makeGenericParameters(const std::vector<GenericParameter> &parameters,
-                        const Token &declarationName,
-                        const std::vector<std::string> &fromScope,
-                        bool resolveDefaults = true);
+  std::vector<GenericParameterInfo> makeGenericParameters(
+      const std::vector<GenericParameter> &parameters,
+      const Token &declarationName, const std::vector<std::string> &fromScope,
+      bool resolveDefaults = true, bool deferInlineConcepts = false);
+  // Resolves an inline constraint's concept and returns the atomic facts it
+  // gives its parameter, reporting a relational or protocol concept.
+  GenericConstraintSet inlineConceptConstraints(ConceptId id,
+                                                const Token &site);
+  void resolveDeferredInlineConceptConstraints();
   void resolveGenericParameterDefaults(
       const std::vector<GenericParameter> &parameters,
       std::vector<GenericParameterInfo> &result,
@@ -7619,6 +7623,14 @@ private:
     }
   };
 
+  // A class or enum generic parameter's inline concept, waiting for every
+  // type alias, class and concept to be registered (makeGenericParameters).
+  struct DeferredInlineConceptConstraint {
+    GenericParameterId parameter = 0;
+    ConceptId conceptId = 0;
+    const Token *site = nullptr;
+  };
+
   // One public check() owns one complete request session. The references below
   // are a migration seam that keeps the analyzer algorithms readable while
   // R-STRUCT-02 moves catalog and flow algorithms behind narrower services.
@@ -7851,6 +7863,8 @@ private:
     bool allowPackTypeReference = false;
     bool resolvingGenericTypeDefault = false;
     bool deferringTypeAliasConstraints = false;
+    std::vector<DeferredInlineConceptConstraint>
+        deferredInlineConceptConstraints;
     LoanFlowState loanFlow;
     BodyFlowState bodyFlow;
     bool instanceClassContextActive = false;
@@ -8462,6 +8476,9 @@ private:
       requestSession.resolvingGenericTypeDefault;
   bool &deferringTypeAliasConstraints =
       requestSession.deferringTypeAliasConstraints;
+  std::vector<DeferredInlineConceptConstraint>
+      &deferredInlineConceptConstraints =
+          requestSession.deferredInlineConceptConstraints;
   LoanFlowState &loanFlow = requestSession.loanFlow;
   BodyFlowState &bodyFlow = requestSession.bodyFlow;
   std::vector<ValueControlFlowContext> &valueControlFlow =

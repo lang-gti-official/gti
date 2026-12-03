@@ -1,0 +1,30 @@
+// A class's inline concept constraint accepts a requirement parameter named by a type alias.
+struct Payload {
+  int32_t size = 3;
+  Payload() = default;
+};
+
+using Input = Payload;
+
+concept Measures<T> = requires(mut T& target, Input& input) {
+  { target.measure(input) } -> int32_t;
+};
+
+struct Ruler {
+  Ruler() = default;
+  int32_t measure(Input& input) mut { return input.size; }
+};
+
+class Holder<Measures T> {
+  mut T inner;
+
+public:
+  Holder(T inner) : inner(inner) {}
+  int32_t run(Input& input) mut { return this.inner.measure(input); }
+};
+
+int main() {
+  mut Holder<Ruler> holder{Ruler()};
+  Payload payload{};
+  return holder.run(payload) == 3 ? 0 : 1;
+}

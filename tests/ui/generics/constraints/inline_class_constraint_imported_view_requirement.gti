@@ -1,0 +1,31 @@
+// A class's inline constraint naming another module's concept accepts its std::string_view requirement.
+// --- main.gti
+import "shapers.gti";
+import std.string_view;
+
+struct Counter {
+  Counter() = default;
+  int32_t shape(std::string_view text) mut { return int32_t(text.size()); }
+};
+
+class Holder<shapers::Shaper T> {
+  mut T inner;
+
+public:
+  Holder(T inner) : inner(inner) {}
+  int32_t run(std::string_view text) mut { return this.inner.shape(text); }
+};
+
+int main() {
+  mut Holder<Counter> holder{Counter()};
+  return holder.run("abc") == 3 ? 0 : 1;
+}
+// --- shapers.gti
+export module shapers;
+import std.string_view;
+
+export namespace shapers {
+concept Shaper<T> = requires(mut T& target, std::string_view text) {
+  { target.shape(text) } -> int32_t;
+};
+}

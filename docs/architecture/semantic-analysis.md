@@ -953,7 +953,10 @@ on declaration-wide registration. It currently:
    defaults against the complete primary identity inventory;
 2. resolves concepts and aliases after primary class identities exist, then
    registers canonical exact class specializations before resolving
-   inheritance;
+   inheritance. A class or enum generic parameter's inline concept constraint
+   is recorded in step 1 but resolved only after every concept resolves,
+   because the concept's requirement types may name aliases or classes that
+   step 1 has not reached;
 3. registers function generic parameters and namespace symbols;
 4. collects root native-storage symbols, class members, and summary-only
    namespace-global storage identities;
@@ -3229,8 +3232,11 @@ that spelling operation without owning proof or registration state; it does
 not manufacture incomplete `FunctionInfo` rows to obtain a parameter name.
 
 Unary structural annotations on class generic parameters reuse those same
-applications. The parameter's resolved `conceptId` remains the concrete
-class-argument admission contract; each symbolic type-parameter scope also
+applications. Their concept resolves after `resolveConcepts`
+(`resolveDeferredInlineConceptConstraints`), which then publishes the atomic
+facts to the parameter's record; until then only `conceptId` is set, and
+argument checks already go through it. The parameter's resolved `conceptId`
+remains the concrete class-argument admission contract; each symbolic type-parameter scope also
 publishes its application in the ordinary requirement-scope stack. Constructors,
 methods, field initializers and destructors therefore see the same guaranteed
 member facts and unsafe-call obligations as a trailing clause. The paired type
