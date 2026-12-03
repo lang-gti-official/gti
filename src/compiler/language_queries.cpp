@@ -2727,7 +2727,7 @@ private:
         continue;
       }
       if (const auto *conditional = stmtAs<ConditionalStmt>(statement.get())) {
-        if (conditional->directive().source != unitPath) {
+        if (conditional->directive().source.text() != unitPath) {
           continue;
         }
         if (const StmtList *branch = conditional->activeBranch(target)) {
@@ -2742,7 +2742,7 @@ private:
         continue;
       }
       if (const auto *foreign = stmtAs<ExternCDecl>(statement.get())) {
-        if (foreign->keyword().source != unitPath) {
+        if (foreign->keyword().source.text() != unitPath) {
           continue;
         }
         appendOutline(snapshot, sourceUnit, unitPath, target,
@@ -2764,7 +2764,8 @@ private:
     const auto makeInfo =
         [&](const Token &name, DocumentSymbolKind kind,
             std::string displayName = {}) -> std::optional<DocumentSymbolInfo> {
-      if (name.generated || name.lexeme.empty() || name.source != unitPath) {
+      if (name.generated || name.lexeme.empty() ||
+          name.source.text() != unitPath) {
         return std::nullopt;
       }
       DocumentSymbolInfo info;
@@ -2861,7 +2862,7 @@ private:
       if (info) {
         for (const EnumeratorDecl &enumerator : enumDecl->enumerators()) {
           if (enumerator.name.generated || enumerator.name.lexeme.empty() ||
-              enumerator.name.source != unitPath) {
+              enumerator.name.source.text() != unitPath) {
             continue;
           }
           DocumentSymbolInfo child;
@@ -3226,7 +3227,7 @@ LanguageQueries::registeredDeclarationHovers(const FrontendResult &parsed,
                        auto render) {
     const Token &name = info.declaration->name();
     if (name.generated || name.expansion || name.completion ||
-        name.source != path || type == SemanticType::Unknown ||
+        name.source.text() != path || type == SemanticType::Unknown ||
         (!trusted &&
          (info.compilerPrivate || model.isCompilerPrivateType(type))))
       return;

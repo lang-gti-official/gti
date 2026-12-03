@@ -33,7 +33,7 @@ struct UnitKeyHash {
 std::size_t tokenBytes(const std::vector<Token> &tokens) {
   std::size_t result = tokens.size() * sizeof(Token);
   for (const Token &token : tokens) {
-    result += token.lexeme.size() + token.source.size();
+    result += token.lexeme.size() + token.source.text().size();
     if (const auto *text = std::get_if<std::string>(&token.literal)) {
       result += text->size();
     }

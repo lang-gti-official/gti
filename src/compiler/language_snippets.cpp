@@ -16,7 +16,7 @@ std::vector<CompletionCandidate>
 completionSnippets(const SyntaxCompletionContext &context,
                    std::string_view source) {
   std::vector<CompletionCandidate> result;
-  SourceSpan range{.source = context.token.source,
+  SourceSpan range{.source = context.token.source.text(),
                    .start = context.token.position,
                    .end = context.token.position + context.token.lexeme.size(),
                    .line = context.token.line};

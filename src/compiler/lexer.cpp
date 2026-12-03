@@ -1078,7 +1078,7 @@ void Lexer::report(std::string code, std::string message,
                    std::size_t errorStart, std::size_t errorEnd) {
   diagnostics.push_back(makeDiagnostic(
       std::move(code), DiagnosticPhase::Lexing,
-      SourceSpan{sourceName, errorStart, errorEnd, lineAt(errorStart)},
+      SourceSpan{sourceName.text(), errorStart, errorEnd, lineAt(errorStart)},
       std::move(message)));
 }
 

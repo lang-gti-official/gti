@@ -1210,7 +1210,7 @@ StmtPtr embeddedArrayDeclaration(const EmbeddedFile &file) {
 std::size_t estimatedTokenBytes(const std::vector<Token> &tokens) {
   std::size_t result = tokens.size() * sizeof(Token);
   for (const Token &token : tokens) {
-    result += token.lexeme.size() + token.source.size();
+    result += token.lexeme.size() + token.source.text().size();
     if (const auto *text = std::get_if<std::string>(&token.literal)) {
       result += text->size();
     }
@@ -1603,7 +1603,7 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
     // source macro may depend on body facts that are still unavailable.
     const Token &token = result.editedLookup->token;
     result.editedLookup->function =
-        editedFunction(result.program.declarations(), token.source,
+        editedFunction(result.program.declarations(), token.source.text(),
                        token.position, token.position + token.lexeme.size());
     if (const auto *fn = result.editedLookup->function) {
       const auto &extent = *fn->body()->extent();

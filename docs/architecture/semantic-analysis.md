@@ -857,7 +857,10 @@ backends, and language queries consume those facts rather than repeating
 lookup or type inference.
 
 The public dependency boundary has three layers. `semantic_core.h` owns IDs,
-places, semantic types, traits, and basic expression/binding facts.
+places, semantic types, traits, and basic expression/binding facts. Built-in
+place updates alone retain their selected arithmetic type, including symbolic
+types in numeric generic bodies. Copies into HIR and MIR share that immutable
+type.
 `semantic_model.h` owns published records, `SemanticDatabase`, `SemanticModel`,
 queries, and instance-analysis results. `semantic_analyzer.h` is the narrow
 `SemanticVisitor`/`SemanticInstanceProvider` facade. HIR, the frontend result,

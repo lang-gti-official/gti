@@ -858,8 +858,8 @@ MirLoweringResult MirLowerer::lowerProgram(
         retainingAnalysis, valid, result.errors, instance.id, false, nullptr,
         nullptr, nullptr, &instance, nullptr, nullptr,
         instance.source != nullptr &&
-            compilerTrustedSourcePath(source,
-                                      instance.source->bracket().source));
+            compilerTrustedSourcePath(
+                source, instance.source->bracket().source.text()));
     result.program.lambdas.push_back(std::move(lowered));
   }
   for (const HirThreadLocalStorage &storage : source.threadLocalStorage()) {

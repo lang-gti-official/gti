@@ -71,7 +71,8 @@ SourceSpan tokenSpan(const Token &token) {
   const std::size_t length = token.sourceLength ? token.sourceLength
                              : token.generated  ? 1
                                                 : token.lexeme.size();
-  return {token.source, token.position, token.position + length, token.line};
+  return {token.source.text(), token.position, token.position + length,
+          token.line};
 }
 
 Diagnostic makeDiagnostic(std::string code, DiagnosticPhase phase,

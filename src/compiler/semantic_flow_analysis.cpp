@@ -4115,18 +4115,20 @@ auto SemanticVisitor::Impl::analyze(const Expr &expr,
   if (semanticModel.findOperator(expr) == nullptr && isNumeric(result)) {
     const auto compound = [&](TokenKind token, const ExprPtr &right) {
       if (token != TokenKind::EQUAL) {
-        info.updateArithmeticType = compoundIntermediateType(
-            token, result, semanticModel.typeOf(*right), nullptr, right.get());
+        info.updateArithmeticType =
+            UpdateArithmeticDomain::from(compoundIntermediateType(
+                token, result, semanticModel.typeOf(*right), nullptr,
+                right.get()));
       }
     };
     if (const auto *unary = exprAs<Unary>(&expr);
         unary != nullptr && (unary->oper().kind == TokenKind::PLUS_PLUS ||
                              unary->oper().kind == TokenKind::MINUS_MINUS)) {
-      info.updateArithmeticType =
-          isInteger(result) ? promotedInteger(result) : result;
+      info.updateArithmeticType = UpdateArithmeticDomain::from(
+          isInteger(result) ? promotedInteger(result) : result);
     } else if (expr.exprKind() == ExprKind::Postfix) {
-      info.updateArithmeticType =
-          isInteger(result) ? promotedInteger(result) : result;
+      info.updateArithmeticType = UpdateArithmeticDomain::from(
+          isInteger(result) ? promotedInteger(result) : result);
     } else if (const auto *assign = exprAs<Assign>(&expr)) {
       compound(assign->oper().kind, assign->value());
     } else if (const auto *set = exprAs<Set>(&expr)) {
@@ -6651,7 +6653,8 @@ bool SemanticVisitor::Impl::isConcreteMemberQuerySite(
   }
   // Exclude (for example) a field initializer analyzed on behalf of a
   // constructor. Only the authored marker inside this body's extent qualifies.
-  return owner && owner->extent() && owner->extent()->source == token.source &&
+  return owner && owner->extent() &&
+         owner->extent()->source == token.source.text() &&
          owner->extent()->start <= token.position &&
          token.position < owner->extent()->end;
 }
