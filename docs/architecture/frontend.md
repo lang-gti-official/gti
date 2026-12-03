@@ -333,6 +333,10 @@ execution authority.
 
 ## Lexer
 
+Each scan owns one immutable source name shared by its tokens. Parsed syntax
+and cached tokens can outlive the lexer. Source comparisons use the name’s
+text, so independent scans of the same file agree.
+
 Token identity, source spelling, and small `constexpr` classifications live in
 `include/gti/token.h`; the keyword table is defined once in
 `src/compiler/token.cpp`. `Lexer` declarations live in `include/gti/lexer.h`;

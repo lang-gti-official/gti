@@ -314,11 +314,36 @@ numericSuffixFromSpelling(std::string_view spelling) {
 using Literal = std::variant<std::monostate, std::nullptr_t, std::uint64_t,
                              BinaryFloat, CharacterLiteral, std::string, bool>;
 
+// Tokens from one scan share their immutable source name. Copies in parsed
+// syntax and editor caches keep that name alive independently of the lexer.
+class TokenSourceName {
+public:
+  TokenSourceName() = default;
+  TokenSourceName(std::string name) {
+    if (!name.empty())
+      storage = std::make_shared<const std::string>(std::move(name));
+  }
+  TokenSourceName(const char *name) : TokenSourceName(std::string(name)) {}
+
+  [[nodiscard]] const std::string &text() const {
+    static const std::string empty;
+    return storage ? *storage : empty;
+  }
+
+  friend bool operator==(const TokenSourceName &left,
+                         const TokenSourceName &right) {
+    return left.storage == right.storage || left.text() == right.text();
+  }
+
+private:
+  std::shared_ptr<const std::string> storage;
+};
+
 struct Token {
   Token() = default;
 
   Token(TokenKind kind, std::string lexeme, Literal literal,
-        std::size_t position, int line, std::string source = {},
+        std::size_t position, int line, TokenSourceName source = {},
         bool completion = false, bool generated = false)
       : kind(kind), lexeme(std::move(lexeme)), literal(std::move(literal)),
         position(position), line(line), source(std::move(source)),
@@ -334,7 +359,7 @@ struct Token {
   Literal literal{};
   std::size_t position{};
   int line{};
-  std::string source;
+  TokenSourceName source;
   bool completion = false;
   bool generated = false;
   // Nonzero on tokens of an AST copy made by compile-time expansion

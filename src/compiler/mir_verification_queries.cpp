@@ -1301,7 +1301,7 @@ bool objectRelocate(const MirProgram &program,
       instruction.info.category != ValueCategory::Value ||
       instruction.info.access != AccessMode::ReadOnly ||
       instruction.info.traits != semanticTraits(SemanticType::Void) ||
-      instruction.info.updateArithmeticType != SemanticType::Unknown ||
+      instruction.info.updateArithmeticType != UpdateArithmeticDomain{} ||
       instruction.operands.size() != (range ? 3 : 2) ||
       instruction.parameterTypes.size() != (range ? 3 : 2))
     return false;
@@ -1350,7 +1350,7 @@ bool objectTake(const MirProgram &program, const MirInstruction &instruction) {
       instruction.info.category != ValueCategory::Value ||
       instruction.info.access != AccessMode::ReadOnly ||
       instruction.info.traits.containsBorrowedState ||
-      instruction.info.updateArithmeticType != SemanticType::Unknown ||
+      instruction.info.updateArithmeticType != UpdateArithmeticDomain{} ||
       instruction.operands.size() != 1 ||
       instruction.parameterTypes.size() != 1)
     return false;
@@ -1399,7 +1399,7 @@ bool objectDestroy(const MirProgram &program,
       instruction.info.category != ValueCategory::Value ||
       instruction.info.access != AccessMode::ReadOnly ||
       instruction.info.traits != semanticTraits(SemanticType::Void) ||
-      instruction.info.updateArithmeticType != SemanticType::Unknown ||
+      instruction.info.updateArithmeticType != UpdateArithmeticDomain{} ||
       instruction.operands.size() != 1 ||
       instruction.parameterTypes.size() != 1)
     return false;
@@ -1574,7 +1574,7 @@ bool objectConstruct(const MirProgram &program,
       instruction.info.category != ValueCategory::Value ||
       instruction.info.access != AccessMode::ReadOnly ||
       instruction.info.traits != semanticTraits(SemanticType::Void) ||
-      instruction.info.updateArithmeticType != SemanticType::Unknown ||
+      instruction.info.updateArithmeticType != UpdateArithmeticDomain{} ||
       instruction.parameterTypes.size() < argumentOffset ||
       instruction.parameterTypes.size() != instruction.operands.size())
     return false;
@@ -2929,7 +2929,7 @@ const MirLoan *textAddressResultLoan(const MirBody &body,
     exactShape = instruction == exact;
   }
   if (!exactShape || instruction.info.traits != traits ||
-      instruction.info.updateArithmeticType != SemanticType::Unknown)
+      instruction.info.updateArithmeticType != UpdateArithmeticDomain{})
     return nullptr;
   for (std::size_t index = 0; index <= witness; ++index) {
     const auto &operand = instruction.operands[index];

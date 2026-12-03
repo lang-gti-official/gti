@@ -946,6 +946,34 @@ struct SemanticTypeTraits {
 // records those resolved traits in ExpressionInfo and BindingInfo.
 [[nodiscard]] SemanticTypeTraits semanticTraits(const SemanticType &type);
 
+// Only place updates carry an arithmetic domain. Generic numeric bodies
+// can select a symbolic type, including an associated-type projection.
+class UpdateArithmeticDomain {
+public:
+  UpdateArithmeticDomain() = default;
+
+  static UpdateArithmeticDomain from(SemanticType type) {
+    UpdateArithmeticDomain result;
+    if (type != SemanticType::Unknown)
+      result.selected = std::make_shared<const SemanticType>(std::move(type));
+    return result;
+  }
+
+  [[nodiscard]] const SemanticType &type() const {
+    static const SemanticType unknown;
+    return selected ? *selected : unknown;
+  }
+
+  friend bool operator==(const UpdateArithmeticDomain &a,
+                         const UpdateArithmeticDomain &b) {
+    return a.selected == b.selected ||
+           (a.selected && b.selected && *a.selected == *b.selected);
+  }
+
+private:
+  std::shared_ptr<const SemanticType> selected;
+};
+
 struct ExpressionInfo {
   SemanticType type = SemanticType::Unknown;
   ValueCategory category = ValueCategory::Value;
@@ -953,7 +981,7 @@ struct ExpressionInfo {
   SemanticTypeTraits traits{};
   // The frontend-selected arithmetic domain of a built-in place update.
   // Unknown for other expressions; distinct from the destination/result type.
-  SemanticType updateArithmeticType = SemanticType::Unknown;
+  UpdateArithmeticDomain updateArithmeticType;
 
   friend bool operator==(const ExpressionInfo &,
                          const ExpressionInfo &) = default;

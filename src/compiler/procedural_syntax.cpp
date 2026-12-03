@@ -254,7 +254,7 @@ SyntaxSpan SyntaxArena::sourceSpan(SyntaxDecodedString input, std::size_t begin,
     throw SyntaxError("Decoded string literal range is out of bounds.");
   const auto &token = literal.token();
   const auto &origin = literal.capture->origins[literal.index];
-  if (token.generated || origin.source != token.source ||
+  if (token.generated || origin.source != token.source.text() ||
       origin.start != token.position || origin.end < origin.start ||
       origin.end - origin.start != token.lexeme.size())
     throw SyntaxError("String literal has no written source for a subspan.");
