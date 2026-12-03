@@ -6731,6 +6731,8 @@ classes. An ordinary closure environment stays in its caller-owned object
 storage; the backend does not allocate merely to form or invoke it. Ownership
 capabilities whose storage policy itself requires allocation still compose with
 O-LLVM-08, and polymorphic callable wrappers still compose with O-LLVM-10.
+When a wrapper copies its concrete callable model into owned storage, a
+by-value integral enum capture copies its underlying integer representation.
 
 Several instantiated lambda bodies may have the same fully concrete lambda type,
 for example when a default field initializer is retained both as its own body

@@ -969,13 +969,15 @@ const MirBody &ownedTransferBody(const MirProgram &program,
   return body;
 }
 
-// A value whose generated copy is exactly its bytes: passive scalars, raw
-// and C-string addresses, stateless function items, and arrays or closures
-// built from them by value without cleanup. Any other field keeps its own
-// class-level generated-member contract.
+// A value whose generated copy is exactly its bytes: passive scalars, integral
+// enums, raw and C-string addresses, stateless function items, and arrays or
+// closures built from them by value without cleanup. Any other field keeps
+// its own class-level generated-member contract.
 bool bitwiseGeneratedCopy(const MirProgram &program, const SemanticType &type) {
   if (isPassiveScalarValueType(type) || type == SemanticType::CString)
     return true;
+  if (type.kind == SemanticType::Enum)
+    return program.findIntegralEnum(type) && !program.findPayloadEnum(type);
   if (type.kind == SemanticType::FunctionItem)
     return type.hasFunctionItemShape();
   if (type.kind == SemanticType::RawPointer)
