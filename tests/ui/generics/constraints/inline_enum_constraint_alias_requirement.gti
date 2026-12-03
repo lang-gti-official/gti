@@ -1,0 +1,34 @@
+// A payload enum's inline concept constraint accepts a requirement parameter named by a type alias.
+struct Payload {
+  int32_t size = 3;
+  Payload() = default;
+};
+
+using Input = Payload;
+
+concept Measures<T> = requires(T& target, Input& input) {
+  { target.measure(input) } -> int32_t;
+};
+
+struct Ruler {
+  Ruler() = default;
+  int32_t measure(Input& input) { return input.size; }
+};
+
+enum class Slot<Measures T> {
+  Empty,
+  Filled(T value),
+};
+
+int32_t measure_slot(Slot<Ruler>& slot, Input& input) {
+  switch (slot) {
+  case Slot<Ruler>::Empty: return 0;
+  case Slot<Ruler>::Filled(auto& ruler): return ruler.measure(input);
+  }
+}
+
+int main() {
+  Slot<Ruler> slot = Slot<Ruler>::Filled(Ruler());
+  Payload payload{};
+  return measure_slot(slot, payload) == 3 ? 0 : 1;
+}

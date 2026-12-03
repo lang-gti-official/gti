@@ -2179,7 +2179,8 @@ auto SemanticVisitor::Impl::registerEnumGenericParameters() -> void {
     currentNamespace = info.namespaceScope;
     info.genericParameters =
         makeGenericParameters(info.declaration->genericParameters(), info.name,
-                              info.namespaceScope, false);
+                              info.namespaceScope, false,
+                              /*deferInlineConcepts=*/true);
     for (std::size_t index = 0; index < info.genericParameters.size();
          ++index) {
       const auto &parameter = info.genericParameters[index];
@@ -3136,7 +3137,8 @@ auto SemanticVisitor::Impl::registerClasses(const StmtList &statements,
       std::vector<GenericParameterInfo> genericParameters =
           classDecl->genericArgumentPatterns().empty()
               ? makeGenericParameters(classDecl->genericParameters(),
-                                      classDecl->name(), scope, false)
+                                      classDecl->name(), scope, false,
+                                      /*deferInlineConcepts=*/true)
               : makeClassPatternParameters(*classDecl, scope);
       for (std::size_t index = 0; index < genericParameters.size(); ++index) {
         if (genericParameters[index].pack &&

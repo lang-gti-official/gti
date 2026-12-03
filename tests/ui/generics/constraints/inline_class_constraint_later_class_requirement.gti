@@ -1,0 +1,28 @@
+// A class's inline concept constraint accepts a requirement parameter whose class is declared after it.
+concept Measures<T> = requires(mut T& target, Payload& input) {
+  { target.measure(input) } -> int32_t;
+};
+
+class Holder<Measures T> {
+  mut T inner;
+
+public:
+  Holder(T inner) : inner(inner) {}
+  int32_t run(Payload& input) mut { return this.inner.measure(input); }
+};
+
+struct Payload {
+  int32_t size = 3;
+  Payload() = default;
+};
+
+struct Ruler {
+  Ruler() = default;
+  int32_t measure(Payload& input) mut { return input.size; }
+};
+
+int main() {
+  mut Holder<Ruler> holder{Ruler()};
+  Payload payload{};
+  return holder.run(payload) == 3 ? 0 : 1;
+}
