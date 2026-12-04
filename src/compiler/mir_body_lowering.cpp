@@ -8974,6 +8974,71 @@ private:
            place->projections.front().kind == MirProjectionKind::Field;
   }
 
+  // TextContracts derives field sources through Load and Initialize. A
+  // local descriptor copied from such a field keeps the caller's text,
+  // independently of the lifetime of the local physical descriptor.
+  [[nodiscard]] bool contractTextFieldCopy(HirValueId value) const {
+    const auto found = valuePlaces.find(value);
+    if (!function || found == valuePlaces.end())
+      return false;
+    const MirPlace *place = output.findPlace(found->second);
+    if (!place || (place->type.kind != SemanticType::StringView &&
+                   place->type.kind != SemanticType::CString))
+      return false;
+    if (place->root == MirPlaceRootKind::Binding &&
+        place->projections.empty() && !place->capture)
+      return copiedContractText.contains(place->binding);
+    const HirClassInstance *owner = nullptr;
+    std::size_t field = 0;
+    if (place->root == MirPlaceRootKind::This && function->owner &&
+        *function->owner != 0 &&
+        *function->owner <= program.classInstances().size()) {
+      if (!function->source || (function->source->receiverMutability() !=
+                                    ReceiverMutability::ReadOnly &&
+                                function->source->receiverMutability() !=
+                                    ReceiverMutability::Consuming))
+        return false;
+      owner = &program.classInstances()[*function->owner - 1];
+    } else {
+      if (place->root != MirPlaceRootKind::Binding || place->capture ||
+          std::find(function->parameterBindings.begin(),
+                    function->parameterBindings.end(),
+                    place->binding) == function->parameterBindings.end())
+        return false;
+      const auto *binding = findBinding(place->binding);
+      if (!binding)
+        return false;
+      const auto *type = &binding->info.type;
+      if (type->kind == SemanticType::Reference) {
+        if (type->arguments.size() != 1 ||
+            type->referenceAccess != AccessMode::ReadOnly ||
+            place->projections.empty() ||
+            place->projections.front().kind != MirProjectionKind::Dereference)
+          return false;
+        type = &type->arguments.front();
+        field = 1;
+      } else if (binding->info.access != AccessMode::ReadOnly) {
+        return false;
+      }
+      for (const auto &candidate : program.classInstances())
+        if (candidate.type == *type) {
+          owner = &candidate;
+          break;
+        }
+    }
+    if (!owner || owner->traits.containsBorrowedState ||
+        !owner->bases.empty() || owner->polymorphic ||
+        owner->destructorStatus != SpecialMemberStatus::Generated ||
+        place->projections.size() != field + 1 ||
+        place->projections[field].kind != MirProjectionKind::Field)
+      return false;
+    return std::any_of(
+        owner->fields.begin(), owner->fields.end(), [&](const auto &entry) {
+          return entry.info.symbol == place->projections[field].field &&
+                 entry.info.type == place->type;
+        });
+  }
+
   [[nodiscard]] MirLoanId storedDependencyForPlace(MirPlaceId id) const {
     const MirPlace *place = output.findPlace(id);
     if (place == nullptr)
@@ -19288,7 +19353,10 @@ private:
                !(operands.size() == 1 &&
                  completeEmptyBorrowValue(*statement.value, operands.front(),
                                           binding->info.type))) {
-      valid = false;
+      if (!contractTextFieldCopy(*statement.value))
+        valid = false;
+      else if (binding->info.access == AccessMode::ReadOnly)
+        copiedContractText.insert(binding->id);
     }
     if (binding != nullptr) {
       if (auto set =
@@ -21487,11 +21555,19 @@ private:
             // A shared copy can carry several independent groups. Keep them
             // on its SSA value; the program verifier checks every returned
             // supplier rather than publishing one arbitrary representative.
-            if (output.returnType.kind != SemanticType::Class ||
-                !value->info.traits.copyable || contents.groups.size() < 2 ||
-                !std::all_of(
-                    contents.groups.begin(), contents.groups.end(),
-                    [this](auto id) { return plainSharedDependency(id); }))
+            const bool fieldRelay =
+                function &&
+                mir_detail::textFieldResult(function->returnType,
+                                            function->returnBorrowOrigin,
+                                            function->returnBorrowParameter,
+                                            function->returnBorrowFields) &&
+                contractTextFieldCopy(*statement.value);
+            if (!fieldRelay &&
+                (output.returnType.kind != SemanticType::Class ||
+                 !value->info.traits.copyable || contents.groups.size() < 2 ||
+                 !std::all_of(
+                     contents.groups.begin(), contents.groups.end(),
+                     [this](auto id) { return plainSharedDependency(id); })))
               valid = false;
           } else {
             // A borrow-carrying value owns two temporally distinct
@@ -21813,6 +21889,7 @@ private:
   std::unordered_map<HirValueId, BindingLoanSet> copiedCallContents;
   std::unordered_map<HirValueId, HirValueId> forwardedBorrowValues;
   BindingLoanState bindingLoans;
+  std::unordered_set<HirBindingId> copiedContractText;
   // Cleanup-only obligations; never consulted by loanForValue/loanIsActive.
   std::set<MirLoanId> conditionalRetainedLoans;
   // The complete dependency set each local currently holds.

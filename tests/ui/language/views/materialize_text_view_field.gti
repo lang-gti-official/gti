@@ -1,0 +1,42 @@
+// Local text descriptors copy the field's counted view and preserve its owner through a relay.
+//@ run-pass
+import std.string;
+
+struct Label {
+  std::string_view text;
+  constexpr Label(std::string_view text) : text(text) {}
+
+  bool matches(std::string_view expected) {
+    auto copied = this.text;
+    return copied == expected;
+  }
+
+  bool consume(std::string_view expected) && {
+    auto copied = this.text;
+    return copied == expected;
+  }
+};
+
+constexpr bool matches(Label label, std::string_view expected) {
+  auto first = label.text;
+  auto second = first;
+  return second == expected;
+}
+
+bool matches_ref(Label& label) {
+  auto copied = label.text;
+  return copied == "owned";
+}
+
+std::string_view relay(Label label) {
+  auto copied = label.text;
+  return copied;
+}
+
+int main() {
+  std::string owner{"owned"};
+  Label label{owner.view()};
+  return matches(Label("a\0b"), "a\0b") && !matches(Label("a\0b"), "a") &&
+         label.matches("owned") && Label(owner.view()).consume("owned") &&
+         matches_ref(label) && relay(Label(owner.view())) == "owned" ? 0 : 1;
+}

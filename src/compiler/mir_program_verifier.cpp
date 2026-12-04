@@ -8730,6 +8730,18 @@ staticStorageLoan(const MirProgram &program, const MirBody &body,
                    definition->operands.front().kind == MirOperandKind::Move)
               ? body.findPlace(definition->operands.front().place)
               : nullptr;
+      // An immutable local descriptor can relay the same formal's text
+      // field as a direct load. TextContracts independently follows every
+      // Initialize and store back to the declared source field at each return.
+      const bool localFieldRelay =
+          textFieldResult && stored &&
+          stored->root == MirPlaceRootKind::Binding && !stored->capture &&
+          stored->projections.empty() && !stored->initiallyAvailable &&
+          stored->access == AccessMode::ReadOnly &&
+          stored->type == instance.returnType &&
+          definition->kind == MirInstructionKind::Load &&
+          definition->result == returned->id && !definition->loan &&
+          returned->info.type == instance.returnType;
       const bool independentStoredText =
           instance.returnBorrowAccess == AccessMode::ReadOnly && stored &&
           (instance.returnType.kind == SemanticType::StringView ||
@@ -8812,7 +8824,7 @@ staticStorageLoan(const MirProgram &program, const MirBody &body,
           definition->result == returned->id && !definition->loan &&
           !definition->dependentTextPublication &&
           !definition->info.traits.containsBorrowedState;
-      if (independentTextLiteral || independentStoredText ||
+      if (independentTextLiteral || independentStoredText || localFieldRelay ||
           ownerlessFieldText || ownerlessDependentResult || ownerlessTextCall ||
           ((instance.returnType.kind == SemanticType::Enum ||
             instance.returnType.kind == SemanticType::Class) &&
