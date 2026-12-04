@@ -4529,6 +4529,23 @@ still performs authoritative checking and lowering. In particular the trace
 does not establish a complete lookup candidate set or preserve inferred
 interprocedural contracts, diagnostics, or checked HIR for a future process.
 
+### Rebinding source references from disk
+
+Incremental builds must retain reusable results across compiler process exits.
+The body syntax codec can index the expressions and statements in a parsed
+function body. Its versioned identity encodes syntax with positions relative to
+the body. Equal identities let a reader bind a body-local expression or
+statement ordinal to the current parse tree even when an earlier edit moved the
+function. Unsupported syntax produces a cache miss. The existing template
+archive keeps its original absolute-position encoding.
+
+The index identifies syntax only. A lowered result also needs a concrete
+function identity, validated dependency reads, remapped instance and value IDs,
+and the applicable ownership and diagnostic facts. Ordinary builds still
+perform checking and lowering. A fresh-process acceptance test for whole-body
+reuse must show those phases skipped for unchanged emitted functions and must
+agree with a cache-disabled build on both output and diagnostics.
+
 ## Persistent declaration identity foundation
 
 `persistent_declaration.h` supplies compiler-owned, versioned function keys for

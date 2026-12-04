@@ -18,6 +18,20 @@ inline constexpr std::size_t compiledEmbeddedTotalLimit = 64U * 1024U * 1024U;
 inline constexpr std::size_t compiledTemplateArchiveLimit =
     2U * compiledTemplateSyntaxLimit + compiledEmbeddedTotalLimit;
 
+// Body-local source references for persisted frontend results. Only syntax
+// within this body is represented. The caller must separately validate the
+// declaration, substitutions, and all semantic dependencies of a result.
+struct CompiledBodySourceIndex {
+  std::string identity;
+  std::vector<const Expr *> expressions;
+  std::vector<const Stmt *> statements;
+};
+// Indexes reference the parsed tree, which must outlive the result. A missing
+// index requests ordinary lowering. Ordinals may be rebound only if the two
+// identities match byte for byte.
+[[nodiscard]] std::optional<CompiledBodySourceIndex>
+indexCompiledBodySources(const BlockStmt &body);
+
 // Installation binds the file name at import. No producer path, type ID or
 // predefined list of consumer substitutions is part of the recipe.
 struct CompiledTemplateModule {

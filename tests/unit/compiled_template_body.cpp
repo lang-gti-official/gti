@@ -43,6 +43,54 @@ lang::CompiledTemplateModule roundTrip(const std::string &source) {
           "restored syntax changed");
   return module;
 }
+void checkBodySourceIndex() {
+  const auto body =
+      [](const lang::Program &program) -> const lang::BlockStmt & {
+    const auto *function =
+        lang::stmtAs<lang::FunctionDecl>(program.declarations().back().get());
+    require(function && function->body(), "missing test body");
+    return *function->body();
+  };
+  const std::string function =
+      "int compute(int x) { mut int acc = helper(x); if (acc > 4) { acc += "
+      "helper(acc); } return acc; }";
+  auto first = parse(function, "probe.gti");
+  auto later =
+      parse("// unrelated edit\nint helper(int x) { return x; }\n" + function,
+            "probe.gti");
+  auto a = lang::indexCompiledBodySources(body(first));
+  auto b = lang::indexCompiledBodySources(body(later));
+  require(a && b && a->identity == b->identity,
+          "moving a function changed its body-relative identity");
+  require(a->expressions.size() == b->expressions.size() &&
+              a->statements.size() == b->statements.size(),
+          "source ordinals changed after a different declaration moved");
+  std::size_t calls = 0;
+  for (std::size_t i = 0; i < a->expressions.size(); ++i) {
+    auto *left = a->expressions[i], *right = b->expressions[i];
+    require(left != right && left->exprKind() == right->exprKind(),
+            "expression ordinal did not rebind to new tree");
+    calls += left->exprKind() == lang::ExprKind::Call;
+  }
+  for (std::size_t i = 0; i < a->statements.size(); ++i) {
+    auto *left = a->statements[i], *right = b->statements[i];
+    require(left != right && left->stmtKind() == right->stmtKind(),
+            "statement ordinal did not rebind to new tree");
+  }
+  require(calls == 2 && a->statements.size() >= 5,
+          "expected both calls and nested statements");
+  std::string changed = function;
+  changed[changed.find('>')] = '<';
+  auto edited = parse(changed, "probe.gti");
+  auto c = lang::indexCompiledBodySources(body(edited));
+  require(c && c->identity != a->identity,
+          "same-length operator edit must invalidate saved source ordinals");
+  auto unsupported =
+      parse("void f() { auto [left, right] = pair(); }", "probe.gti");
+  require(!lang::indexCompiledBodySources(body(unsupported)),
+          "unsupported syntax must miss");
+}
+
 void checkDeclarationUnits() {
   const std::string declarations = R"gti(
 enum class Side { left, right };
@@ -303,6 +351,7 @@ GTI_UNIT_TEST(compiled_template_body) {
   if (!reject(invalid))
     return 5;
   checkEmbeddedInputs();
+  checkBodySourceIndex();
   checkDeclarationUnits();
   checkControlFlow();
   checkLifetimes();
