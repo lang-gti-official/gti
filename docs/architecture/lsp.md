@@ -196,8 +196,12 @@ potentially discarded compile-time paths use the ordinary checks.
 When an edit replaces that identifier and the compiler observes a binding at
 the same occurrence, the server can withdraw its own provisional error. Each
 retained finding must still have current primary, related and fix-it source
-text. Clearing a verified error still requires the full check or exact
-restoration of a verified buffer. A corrected name
+text. An imported declaration edit can also trigger a recheck of a previously
+rejected constructor call in an unchanged caller. Once the compiler registers
+the new signatures, it checks the enclosing function and looks for a resolved
+construction at the original call token. A `callResolution` notification
+withdraws that specific overload error when the compiler confirms the call.
+Other findings remain until their owning checks run. A corrected name
 can therefore disappear from the editor before MIR checks the document and its
 callers. Exact restoration of a verified buffer still restores its warnings.
 

@@ -210,6 +210,14 @@ SemanticVisitor::Impl::lookupDiagnosticAt(const Token &token,
   if (!unmetBodyDemandList().empty())
     return std::nullopt;
   const auto site = tokenSpan(token);
+  if (token.kind == TokenKind::RIGHT_PAREN) {
+    if (model().hasResolvedConstructionAt(site) &&
+        std::ranges::none_of(diagnostics, [&](const auto &d) {
+          return d.severity == DiagnosticSeverity::Error && d.primary == site;
+        }))
+      return std::vector<Diagnostic>{};
+    return std::nullopt;
+  }
   const auto first = std::ranges::find(diagnostics, DiagnosticSeverity::Error,
                                        &Diagnostic::severity);
   // Recovery from an earlier error can change which expression is checked.
