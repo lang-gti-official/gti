@@ -898,6 +898,7 @@ compiler work.
   from a superseded version. A dependant's diagnostics located in an edited
   file therefore disappear with the edit and return with the dependant's new
   result; its diagnostics in unchanged files stay visible throughout.
+- A watched-file batch invalidates source identities before capturing any analysis request. Each affected open root advances once per batch. A project refresh covers dependency changes in the same notification.
 - The dynamic file watcher covers `**/*.gti`, `**/gti.toml`, `**/gti.lock`,
   and `**/module-map.json`, plus the installed standard-library map’s absolute
   path. A manifest, lockfile, or public module map change invalidates snapshots and

@@ -2709,9 +2709,11 @@ private:
     {
       const std::lock_guard lock(stateMutex);
       bool projectModelChanged = false;
+      std::unordered_set<std::string> seenNotifications;
+      std::vector<std::pair<std::string, std::string>> dependencyChanges;
       for (const JsonValue &change : *changedFiles) {
         const std::string clientUri = stringMember(&change, "uri");
-        if (clientUri.empty()) {
+        if (clientUri.empty() || !seenNotifications.insert(clientUri).second) {
           continue;
         }
         const std::string uri = documentKeyFromUri(clientUri);
@@ -2742,11 +2744,20 @@ private:
             invalidateFrontendSourceLocked(
                 changedPath->lexically_normal().string());
         }
-        invalidateDependentsLocked(dirty ? authoredUri : uri, requests,
-                                   std::nullopt, authoredUri);
+        if (!projectModelChanged)
+          dependencyChanges.emplace_back(dirty ? authoredUri : uri,
+                                         authoredUri);
       }
       if (projectModelChanged) {
         invalidateProjectSnapshotsLocked(requests);
+      } else {
+        std::unordered_set<std::string> affectedRoots;
+        for (const auto &[uri, authoredUri] : dependencyChanges)
+          forEachDependentLocked(
+              uri, std::nullopt, authoredUri,
+              [&](const auto &root) { affectedRoots.insert(root); });
+        for (const auto &root : affectedRoots)
+          invalidateDependencyRootLocked(root, requests);
       }
     }
     rejectPendingSemanticRequests(requests, -32801, "Content modified");
@@ -4118,12 +4129,22 @@ private:
       const std::string &changedUri, std::vector<AnalysisRequest> &requests,
       std::optional<std::uint64_t> openedDigest = std::nullopt,
       const std::string &authoredUri = {}) {
+    forEachDependentLocked(changedUri, openedDigest, authoredUri,
+                           [&](const auto &root) {
+                             invalidateDependencyRootLocked(root, requests);
+                           });
+  }
+
+  template <typename Visit>
+  void forEachDependentLocked(const std::string &changedUri,
+                              std::optional<std::uint64_t> openedDigest,
+                              const std::string &authoredUri, Visit visit) {
+    const auto authoredPath = filePathFromUri(authoredUri);
     for (const auto &[rootUri, dependencies] : dependenciesByRoot) {
       const auto snapshot = analysisSnapshots.find(rootUri);
       const bool discovering = snapshot != analysisSnapshots.end() &&
                                snapshot->second.includeSuggestionsRequested;
       const auto dependency = dependencies.find(changedUri);
-      const auto authoredPath = filePathFromUri(authoredUri);
       const bool authoredDependency =
           !authoredUri.empty() &&
           (dependencies.contains(authoredUri) ||
@@ -4142,17 +4163,22 @@ private:
           dependency->second != 0 && dependency->second == *openedDigest) {
         continue;
       }
-      pendingAnalyses.erase(rootUri);
-      const std::uint64_t generation = advanceAnalysisGenerationLocked(rootUri);
-      if (documents.contains(rootUri)) {
-        const auto version = documentVersions.find(rootUri);
-        requests.push_back(makeAnalysisRequestLocked(
-            rootUri,
-            version == documentVersions.end()
-                ? std::nullopt
-                : std::optional<std::int64_t>(version->second),
-            generation, AnalysisTrigger::DependencyChanged));
-      }
+      visit(rootUri);
+    }
+  }
+
+  void invalidateDependencyRootLocked(const std::string &rootUri,
+                                      std::vector<AnalysisRequest> &requests) {
+    pendingAnalyses.erase(rootUri);
+    const auto generation = advanceAnalysisGenerationLocked(rootUri);
+    if (documents.contains(rootUri)) {
+      const auto version = documentVersions.find(rootUri);
+      requests.push_back(makeAnalysisRequestLocked(
+          rootUri,
+          version == documentVersions.end()
+              ? std::nullopt
+              : std::optional<std::int64_t>(version->second),
+          generation, AnalysisTrigger::DependencyChanged));
     }
   }
 

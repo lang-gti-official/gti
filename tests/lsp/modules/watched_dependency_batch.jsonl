@@ -1,0 +1,24 @@
+// Source and mixed manifest watcher batches capture all changed files once per root.
+{"file": {"name": "left.gti", "text": "export module left;\nexport int leftValue() { return 1; }\n"}}
+{"file": {"name": "right.gti", "text": "export module right;\nexport int rightValue() { return 1; }\n"}}
+{"file": {"name": "main.gti", "text": "import \"left.gti\";\nimport \"right.gti\";\nint main() { return leftValue() + rightValue(); }\n"}}
+{"send": {"jsonrpc": "2.0", "method": "initialize", "params": {"capabilities": {}}, "id": 1}}
+{"expect": {"id": 1, "result": "$ANY"}}
+{"send": {"jsonrpc": "2.0", "method": "initialized", "params": {}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "$URI", "languageId": "gti", "version": 1, "text": "import \"left.gti\";\nimport \"right.gti\";\nint main() { return leftValue() + rightValue(); }\n"}}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 1, "diagnostics": []}}}
+{"analysisTrace": {"generation": 1}}
+{"file": {"name": "left.gti", "text": "export module left;\nexport int renamedLeft() { return 1; }\n"}}
+{"file": {"name": "right.gti", "text": "export module right;\nexport int renamedRight() { return 1; }\n"}}
+{"send": {"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": {"changes": [{"uri": "$DIR_URI/left.gti", "type": 2}, {"uri": "$DIR_URI/right.gti", "type": 2}, {"uri": "$DIR_URI/left.gti", "type": 2}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 1, "diagnostics": {"$contains": [{"code": "GTI-S2001", "message": {"$contains": "leftValue"}}, {"code": "GTI-S2001", "message": {"$contains": "rightValue"}}]}}}}
+{"analysisTrace": {"generation": 2}}
+{"file": {"name": "left.gti", "text": "export module left;\nexport int leftValue() { return 1; }\n"}}
+{"file": {"name": "right.gti", "text": "export module right;\nexport int rightValue() { return 1; }\n"}}
+{"send": {"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": {"changes": [{"uri": "$DIR_URI/left.gti", "type": 2}, {"uri": "$DIR_URI/right.gti", "type": 2}, {"uri": "$DIR_URI/gti.toml", "type": 2}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 1, "diagnostics": []}}}
+{"analysisTrace": {"generation": 3}}
+{"send": {"jsonrpc": "2.0", "method": "shutdown", "params": null, "id": 2}}
+{"expect": {"id": 2}}
+{"send": {"jsonrpc": "2.0", "method": "exit", "params": null}}
+{"exit": 0}
