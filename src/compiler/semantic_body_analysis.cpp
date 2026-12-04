@@ -5859,6 +5859,12 @@ auto SemanticVisitor::Impl::visitUsingDecl(const UsingDecl &stmt) -> void {
       functionDepth != 0 || lambdaDepth != 0 || stmt.opensNamespace();
   std::optional<UsingBinding> localBinding;
   const UsingBinding *binding = nullptr;
+  // A source-level declaration takes its own lexical order, so it sees
+  // exactly the namespace variables declared before it. Inside a body the
+  // enclosing declaration's order already applies.
+  std::optional<DeclarationOrderScope> declarationOrder;
+  if (!local)
+    declarationOrder.emplace(*this, stmt);
   if (local) {
     localBinding = resolveUsingDeclaration(stmt, currentNamespace);
     if (localBinding)
