@@ -56,9 +56,20 @@ def main():
         entry = cache[0].parent
         original = output.read_bytes()
         if args.backend == 'llvm':
-            obj = entry / 'artifact.o'
-            assert obj.is_file() and not (entry / 'generated.cpp').exists()
-            assert b'__debug_info' in obj.read_bytes() if sys.platform == 'darwin' else b'.debug_info' in obj.read_bytes()
+            count = re.search(r'^objects ([1-9][0-9]*)$', cache[0].read_text(), re.M)
+            assert count and not (entry / 'generated.cpp').exists()
+            objects = [entry / 'artifact.o'] + [
+                entry / f'artifact-{i}.o' for i in range(1, int(count[1]))]
+            assert all(obj.is_file() for obj in objects), objects
+            # Source functions can live in any codegen unit. Check the cached
+            # object carries both DWARF and line information for this fixture.
+            darwin = sys.platform == 'darwin'
+            marker = b'__debug_info' if darwin else b'.debug_info'
+            line_dump = ['dwarfdump', '--debug-line'] if darwin else [
+                'readelf', '--debug-dump=decodedline']
+            assert any(marker in obj.read_bytes() and
+                       'main.gti' in run([*line_dump, obj]).stdout
+                       for obj in objects), objects
         if sys.platform == 'darwin':
             def uuid(path):
                 text = run(['dwarfdump', '--uuid', path]).stdout
