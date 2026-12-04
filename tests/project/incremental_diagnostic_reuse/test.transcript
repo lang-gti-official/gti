@@ -1,0 +1,16 @@
+// An entry edit restores a check in an uncalled import, and a changed callee still invalidates its caller's borrow.
+$ gti build --verbose
+!stderr: restored MIR boundary checks
+$ python3 edit.py entry
+$ gti run --verbose
+? 1
+stderr: restored MIR boundary checks
+$ python3 edit.py callee
+$ gti build
+? 65
+stderr: GTI-S2045
+stderr: overlapping path
+$ gti build --no-cache
+? 65
+stderr: GTI-S2045
+stderr: overlapping path

@@ -954,10 +954,14 @@ ordinary discovery if a test changed or the speculative check reports a diagnost
 The semantic checker, HIR and initial MIR lowering still process the current
 target. HIR can restore a body’s full-expression assignments when its current
 value edges and ordered roots match a previous lowering. Root selection and
-cleanup obligations still use the current semantic model. MIR verification can
-reuse bounded, identical expression-boundary queries across rebuilds. Later MIR lowering rounds can reuse a body when its
-queried callee effects are unchanged within the same build. Verbose output
-counts these separately. GTI still generates initial LLVM IR on a target miss.
+cleanup obligations still use the current semantic model. Both the application
+borrow check and executable MIR lowering can restore identical expression-boundary
+queries from the previous build. This includes checks in imported application
+bodies unreachable from `main`. Within each pass, later lowering rounds can
+reuse a body when its queried callee effects are unchanged. The complete
+application check still verifies the current program and its call contracts.
+Verbose output counts restored boundaries and round-local body reuse separately.
+GTI still generates initial LLVM IR on a target miss.
 Optimized builds, debug information
 and LLVM constructs requiring whole-module treatment keep the whole-module
 pipeline, followed by machine-code unit reuse where supported.
