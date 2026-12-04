@@ -1,0 +1,6 @@
+// A source-level using declaration sees only namespace variables declared before it.
+namespace view { int before = 1; }
+using view::before;
+using view::after;  //~ ERROR GTI-S2001
+namespace view { int after = 2; }
+int main() { return before - 1; }

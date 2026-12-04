@@ -1,0 +1,17 @@
+// A source-level using declaration exposes imported namespace-scope variables.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+using glazier::default_backend;
+using glazier::frames;
+
+int main() {
+  return default_backend == glazier::Backend::Metal ? frames - 1 : 1;
+}
+// --- library.gti
+export module library;
+export namespace glazier {
+enum class Backend { Metal, OpenGL };
+constexpr Backend default_backend = Backend::Metal;
+int frames = 1;
+}
