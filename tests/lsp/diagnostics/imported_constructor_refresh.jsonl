@@ -1,0 +1,17 @@
+// Recheck a constructor in an unchanged caller after an unsaved dependency edit, preserving its other error.
+{"send": {"jsonrpc": "2.0", "method": "initialize", "params": {"capabilities": {}, "initializationOptions": {"openFileDiagnostics": true}}, "id": 1}}
+{"expect": {"id": 1, "result": {}}}
+{"send": {"jsonrpc": "2.0", "method": "initialized", "params": {}}}
+{"file": {"name": "main.gti", "text": "import \"index.gti\";\nint main() { auto index = Index(); return absent; }"}}
+{"file": {"name": "index.gti", "text": "export module demo.index; export struct Index {};"}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "$DIR_URI/index.gti", "version": 1, "languageId": "gti", "text": "export module demo.index; export struct Index {};"}}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "$URI", "version": 1, "languageId": "gti", "text": "import \"index.gti\";\nint main() { auto index = Index(); return absent; }"}}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 1, "diagnostics": {"$contains": [{"code": "GTI-S2012"}, {"code": "GTI-S2001"}]}}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/documentSymbol", "params": {"textDocument": {"uri": "$URI"}}, "id": 2}}
+{"expect": {"id": 2}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$DIR_URI/index.gti", "version": 2}, "contentChanges": [{"text": "export module demo.index; export struct Index { Index() = default; };"}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 1, "diagnostics": [{"code": "GTI-S2001"}], "gtiDiagnosticStage": "callResolution"}}}
+{"send": {"jsonrpc": "2.0", "method": "shutdown", "params": {}, "id": 3}}
+{"expect": {"id": 3, "result": null}}
+{"send": {"jsonrpc": "2.0", "method": "exit", "params": {}}}
+{"exit": 0}

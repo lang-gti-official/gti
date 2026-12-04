@@ -4107,6 +4107,21 @@ private:
         request.remainingCompleteMirEdits =
             previous->second.remainingCompleteMirEdits;
     }
+    if (progressiveOpenDiagnostics &&
+        trigger == AnalysisTrigger::DependencyChanged) {
+      const auto prior = diagnosticsByRoot.find(uri);
+      if (prior != diagnosticsByRoot.end()) {
+        for (const auto &d : prior->second) {
+          if (d.uri != uri || *d.source != request.source ||
+              !d.diagnostic.constructorOverloadFailure)
+            continue;
+          const auto &span = d.diagnostic.primary;
+          request.editedRange.emplace(span.start, span.end, true, true);
+          request.priorLookup = d.diagnostic;
+          break;
+        }
+      }
+    }
     request.includeDiscoveryGeneration = includeDiscoveryGeneration;
     request.projectProfile = projectProfile;
     return request;
@@ -5057,7 +5072,9 @@ private:
     const auto path = filePathFromUri(request.uri);
     const bool opening = request.trigger == AnalysisTrigger::Opened;
     if (request.audit ||
-        (!opening && request.trigger != AnalysisTrigger::DocumentChanged) ||
+        (!opening && request.trigger != AnalysisTrigger::DocumentChanged &&
+         !(request.trigger == AnalysisTrigger::DependencyChanged &&
+           request.priorLookup)) ||
         !path || !project.configurationValid)
       return isolatedStep(
           [&] { return analyzeDocument(request, project, nullptr); });
@@ -5149,9 +5166,12 @@ private:
               packet->declarationHovers =
                   lang::LanguageQueries().declarationHovers(checked, model);
             }
-            stageName = lookup        ? "nameLookup"
-                        : declaration ? "declaration"
-                                      : "typeChecking";
+            stageName =
+                lookup && request.trigger == AnalysisTrigger::DependencyChanged
+                    ? "callResolution"
+                : lookup      ? "nameLookup"
+                : declaration ? "declaration"
+                              : "typeChecking";
             checkpoint = std::move(packet);
             signal();
           });
@@ -5371,7 +5391,8 @@ private:
         const bool initial = request.trigger == AnalysisTrigger::Opened &&
                              !analysisSnapshots.contains(request.uri) &&
                              previous.empty();
-        const bool lookup = *diagnosticStage == "nameLookup";
+        const bool lookup = *diagnosticStage == "nameLookup" ||
+                            *diagnosticStage == "callResolution";
         // A verified spelling error may be replaced only by a fresh compiler
         // repair for the same edited token. A successful provisional lookup
         // alone cannot withdraw a verified finding.
@@ -5386,7 +5407,9 @@ private:
             });
         const auto owned = [&](const LspDiagnostic &d) {
           return lookup && request.priorLookup &&
-                 (d.provisionalLookup || replacedSpelling) &&
+                 (d.provisionalLookup || replacedSpelling ||
+                  (request.trigger == AnalysisTrigger::DependencyChanged &&
+                   checked.diagnostics.empty())) &&
                  d.diagnostic == *request.priorLookup;
         };
         const auto currentRange = [&](const auto &location) {
@@ -5441,8 +5464,15 @@ private:
             previous.push_back(std::move(d));
             changed = true;
           }
-          if (initial || changed)
+          if (initial || changed) {
+            // An edit may arrive between the first visible finding and the
+            // completed snapshot. Register its inputs now so the edit can
+            // cancel this generation and immediately schedule its caller.
+            if (initial)
+              dependenciesByRoot[request.uri].insert(
+                  checked.dependencies.begin(), checked.dependencies.end());
             publications = publicationsForLocked({request.uri});
+          }
         }
       }
     }

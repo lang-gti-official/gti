@@ -2939,6 +2939,8 @@ public:
   [[nodiscard]] const ResolvedConstructionInfo *
   findConstruction(const Expr &expression) const;
 
+  [[nodiscard]] bool hasResolvedConstructionAt(const SourceSpan &site) const;
+
   // A fresh class result is a newly produced object, not a value-category
   // transfer from an existing place (notably the Move intrinsic).
   [[nodiscard]] bool isFreshClassResult(const Expr &expression) const;
