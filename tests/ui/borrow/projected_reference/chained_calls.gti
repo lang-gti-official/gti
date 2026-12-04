@@ -1,0 +1,52 @@
+// A reference bound to a field through chained reference-returning calls retains the outermost call's result.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+// `root.child_at(0).computed().shadows` names a field of the referent that
+// the second call returns, and that call's receiver is itself the first
+// call's returned reference. The binding retains the outermost call result,
+// and through it the inner one, as a binding to `root.child_at(0).computed()`
+// itself does. Read-only, mutable and three-call chains all bind the field.
+struct Shadows {
+  mut uint64_t count = 0;
+  Shadows() = default;
+};
+
+struct Computed {
+  mut Shadows shadows{};
+  Computed() = default;
+};
+
+class Node {
+  mut std::vector<Node> children_{};
+  mut Computed computed_{};
+
+public:
+  Node() = default;
+
+  Node child(Node value) && {
+    this.children_.push_back(std::move(value));
+    return std::move(this);
+  }
+
+  Node& child_at(uint64_t index) { return this.children_[index]; }
+  mut Node& child_at(uint64_t index) mut { return this.children_[index]; }
+  Computed& computed() { return this.computed_; }
+  mut Computed& computed() mut { return this.computed_; }
+};
+
+int main() {
+  mut Node root = Node().child(Node().child(Node()));
+  {
+    mut Shadows& written = root.child_at(0).computed().shadows;
+    written.count = 3;
+  }
+  {
+    mut uint64_t& deepest = root.child_at(0).child_at(0).computed().shadows.count;
+    deepest = 5;
+  }
+  Shadows& two = root.child_at(0).computed().shadows;
+  Shadows& three = root.child_at(0).child_at(0).computed().shadows;
+  return two.count == 3 && three.count == 5 ? 0 : 1;
+}
