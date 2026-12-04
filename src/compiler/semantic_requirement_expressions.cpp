@@ -333,6 +333,9 @@ auto SemanticVisitor::Impl::unevaluatedExpressionWorker(
 
 auto SemanticVisitor::Impl::prepareRequirementLookup(
     const std::vector<std::string> *lookupScope, SourceUnitId unit) -> void {
+  // A requirement checks whether an expression is well-formed. Its reads
+  // and calls do not execute as part of the surrounding initializer.
+  currentProgramEffectOwner = {};
   if (lookupScope) {
     // A declaration's query cannot capture the caller's locals, generic
     // spelling, proofs, or contextual result expectations. Direct body queries
