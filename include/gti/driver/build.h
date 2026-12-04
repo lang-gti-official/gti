@@ -123,6 +123,17 @@ struct BuildCacheResult {
   unsigned reusedCodegenUnits = 0;
   unsigned nativeSources = 0;
   unsigned reusedNativeSources = 0;
+  std::size_t reusedParsedUnits = 0;
+  std::size_t reusedHirExpressions = 0;
+  bool reusedTestCatalog = false;
+  std::size_t validatedFunctionRoots = 0;
+  std::size_t checkedFunctions = 0;
+  std::size_t loweredFunctions = 0;
+  std::size_t restoredCheckedFunctions = 0;
+  std::size_t restoredLoweredFunctions = 0;
+  std::vector<std::string> restoredFunctionNames;
+  std::size_t restoredMirBoundaryChecks = 0;
+  std::size_t reusedMirRoundBodies = 0;
   BuildCacheStatus status = BuildCacheStatus::NotConfigured;
   std::string key;
   std::filesystem::path entry;

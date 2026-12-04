@@ -1,0 +1,1 @@
+Incremental project builds can reuse checked and lowered scalar-returning functions within a target, including comparisons over fields of plain records. Verbose builds report function body checks, lowerings and restorations. Test and executable targets can also reuse project-built library bodies.

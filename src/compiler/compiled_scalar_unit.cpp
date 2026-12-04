@@ -647,6 +647,16 @@ std::vector<CompiledScalarSignature> CompiledScalarUnitBuilder::selectExports(
             [](const auto &a, const auto &b) { return a.key < b.key; });
   return signatures;
 }
+
+namespace {
+// An abstract dispatch slot has no native definition. The concrete override
+// selected by the dispatch table is still subject to ordinary binding checks.
+bool needsNativeDefinition(const MirFunctionInstance &function) {
+  return function.linkage == LanguageLinkage::Gti && !function.pureVirtual &&
+         function.definitionKind == MirDefinitionKind::Declaration;
+}
+} // namespace
+
 std::vector<std::string>
 verifyCompiledScalarUnit(const LoweredProgram &program) {
   std::vector<std::string> errors;
@@ -744,10 +754,11 @@ verifyCompiledScalarUnit(const LoweredProgram &program) {
   }
   // Open fragment analysis is permitted only for the explicitly bound imports.
   for (const auto &f : program.mir().functionInstances())
-    if (f.linkage == LanguageLinkage::Gti &&
-        f.definitionKind == MirDefinitionKind::Declaration &&
-        !ids.contains(f.id))
-      errors.push_back("unbound GTI declaration in compiled scalar unit");
+    if (needsNativeDefinition(f) && !ids.contains(f.id)) {
+      const auto *decl = program.findFunctionDeclaration(f.declaration);
+      errors.push_back("unbound GTI declaration in compiled scalar unit: " +
+                       (decl ? decl->qualifiedName : std::to_string(f.id)));
+    }
   return errors;
 }
 LoweredProgram CompiledScalarUnitBuilder::bindScoped(
@@ -815,11 +826,13 @@ LoweredProgram CompiledScalarUnitBuilder::bindScoped(
   for (const auto &input : imports)
     bindOne(input, true);
   for (const auto &function : program.mir().functionInstances())
-    if (function.linkage == LanguageLinkage::Gti &&
-        function.definitionKind == MirDefinitionKind::Declaration &&
-        !program.compiledScalarBinding(function.id))
+    if (needsNativeDefinition(function) &&
+        !program.compiledScalarBinding(function.id)) {
+      const auto *decl = program.findFunctionDeclaration(function.declaration);
       throw std::invalid_argument(
-          "unbound GTI declaration in compiled scalar unit");
+          "unbound GTI declaration in compiled scalar unit: " +
+          (decl ? decl->qualifiedName : std::to_string(function.id)));
+    }
   auto errors = verifyCompiledScalarUnit(program);
   if (!errors.empty())
     throw std::invalid_argument(errors.front());

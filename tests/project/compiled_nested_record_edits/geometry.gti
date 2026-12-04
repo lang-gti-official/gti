@@ -1,0 +1,9 @@
+// A nested field's explicit default must survive generation of the consumer interface.
+export module geometry;
+export struct Rect { mut int x = 19; Rect() = default; };
+export struct Placement { mut Rect rect{}; Placement() = default; };
+export Placement place(int offset) {
+    mut Placement result{};
+    result.rect.x += offset;
+    return result;
+}

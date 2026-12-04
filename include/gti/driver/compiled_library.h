@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -41,6 +42,16 @@ struct CompiledLibraryImport {
   bool automatic = false;
   std::vector<std::filesystem::path> sourceFiles;
 };
+
+// Distributed artifacts lack a local producer. Only project builds supply
+// both the immutable selected bytes and the producer's source inventory.
+inline bool
+projectBuiltImports(std::span<const CompiledLibraryImport> imports) {
+  return !imports.empty() &&
+         std::ranges::all_of(imports, [](const auto &input) {
+           return input.snapshot && !input.sourceFiles.empty();
+         });
+}
 
 // One project build's bounded artifact selection. Paths identify selections;
 // once selected, replacement/deletion on disk cannot change their bytes.

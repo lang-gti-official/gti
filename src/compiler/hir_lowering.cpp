@@ -1,4 +1,6 @@
+#include "gti/checked_body_cache.h"
 #include "gti/hir.h"
+#include "gti/hir_expression_cache.h"
 #include <cstdlib>
 
 #include "diagnostic_registry.h"
@@ -18,6 +20,9 @@ public:
         entryDeclarations(scope.entryDeclarations),
         completeDeclarations(std::move(scope.completeDeclarations)),
         borrowCheckedDeclarations(std::move(scope.borrowCheckedDeclarations)),
+        checkedBodies(scope.checkedBodies),
+        expressionCache(scope.expressionCache),
+        previouslyValidated(std::move(scope.previouslyValidated)),
         omitLibraryOnlyBodies(scope.omitLibraryOnlyBodies),
         trustedUnits(scope.trustedUnits.begin(), scope.trustedUnits.end()),
         trustedSources(scope.trustedSources.begin(),
@@ -1417,6 +1422,10 @@ private:
           return;
         }
       }
+      if (previouslyValidated &&
+          !instanceIndex.findFunction(info->id, {}, {}, {}, {}) &&
+          previouslyValidated(*info))
+        return;
       (void)enqueueFunction(*info, classArguments, {}, {}, {}, info->returnType,
                             info->parameterTypes);
       return;
@@ -2749,7 +2758,42 @@ private:
            .source = bodyDeclaration->body()->statements().front().get(),
            .value = result},
           body));
+    } else if (auto saved =
+                   checkedBodies && block && !concreteInstance &&
+                           !editedDeclaration
+                       ? checkedBodies->lookupForLowering(*declaration, *model)
+                       : std::nullopt) {
+      std::vector<HirValueId> ids;
+      for (const auto &node : saved->nodes) {
+        if (node.parameter) {
+          // A parameter's current binding, place and ownership witness are
+          // local.
+          auto id = lowerExpression(*node.source, *model, {}, {}, body);
+          if (!id) {
+            lifecycleValid = false;
+            return;
+          }
+          ids.push_back(*id);
+        } else {
+          HirValue value{.id = nextValueId++,
+                         .kind = node.kind,
+                         .source = node.source,
+                         .info = *model->findExpression(*node.source),
+                         .operation = node.operation};
+          for (auto input : node.operands)
+            value.operands.push_back(ids[input]);
+          ids.push_back(value.id);
+          output.program.sourceValueIds[node.source].push_back(value.id);
+          body.values.push_back(std::move(value));
+        }
+      }
+      body.roots.push_back(appendStatement({.kind = HirStatementKind::Return,
+                                            .source = saved->statement,
+                                            .value = ids.back()},
+                                           body));
+      checkedBodies->recordLowered(declaration->qualifiedName);
     } else if (block) {
+      ++output.loweredFunctionBodies;
       body.roots = lowerStatements(block->statements(), *model, classArguments,
                                    classValueArguments, body);
     }
@@ -2871,6 +2915,9 @@ private:
     output.program.functions[index].body = std::move(body);
     output.program.functions[index].parameterBindings =
         std::move(parameterBindings);
+    if (checkedBodies && !concreteInstance && !editedDeclaration)
+      checkedBodies->capture(*declaration, *model,
+                             output.program.functions[index].body);
     output.program.functions[index].callableParameters =
         std::move(callableParameters);
     currentReceiverType = enclosingReceiverType;
@@ -3792,8 +3839,7 @@ private:
     }
   }
 
-  void appendFullExpression(HirBody &body, const FullExpressionLookup &lookup,
-                            std::vector<HirValueId> roots,
+  void appendFullExpression(HirBody &body, std::vector<HirValueId> roots,
                             HirStatementId statement = 0,
                             std::size_t constructorInitializer = 0) {
     std::erase(roots, HirValueId{0});
@@ -3805,11 +3851,7 @@ private:
         {.id = id,
          .statement = statement,
          .constructorInitializer = constructorInitializer,
-         .roots = roots});
-    std::unordered_set<HirValueId> visited;
-    for (const HirValueId root : roots) {
-      assignFullExpression(body, lookup, root, id, visited);
-    }
+         .roots = std::move(roots)});
   }
 
   [[nodiscard]] std::vector<HirValueId> mapFullExpressionRoots(
@@ -3957,8 +3999,20 @@ private:
               ? initializers[pending.constructorInitializer - 1].arguments
               : mapFullExpressionRoots(body, lookup, *pending.expression,
                                        model);
-      appendFullExpression(body, lookup, roots, pending.statement,
+      appendFullExpression(body, roots, pending.statement,
                            pending.constructorInitializer);
+    }
+
+    auto expressionKey =
+        expressionCache ? expressionCache->key(body) : std::string{};
+    if (expressionKey.empty() || !expressionCache->apply(expressionKey, body)) {
+      for (const auto &expression : body.fullExpressions) {
+        std::unordered_set<HirValueId> visited;
+        for (auto root : expression.roots)
+          assignFullExpression(body, lookup, root, expression.id, visited);
+      }
+      if (lifecycleValid && !expressionKey.empty())
+        expressionCache->remember(std::move(expressionKey), body);
     }
 
     // Initializer bodies contain both externally owned storage and ordinary
@@ -8155,6 +8209,9 @@ private:
   std::optional<InstanceCounts> borrowCheckedCounts;
   // Library-only instance bodies are analysed but not lowered; see
   // `HirLoweringScope::omitLibraryOnlyBodies`.
+  CheckedBodyCache *checkedBodies;
+  HirExpressionCache *expressionCache = nullptr;
+  std::function<bool(const FunctionInfo &)> previouslyValidated;
   bool omitLibraryOnlyBodies = false;
   std::unordered_set<SourceUnitId> trustedUnits;
   std::unordered_set<std::string> trustedSources;

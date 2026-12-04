@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -1114,6 +1115,7 @@ verifyHirProgramPlans(const SemanticModel &semantics,
                       const HirProgram &program);
 
 struct HirLoweringResult {
+  std::size_t loweredFunctionBodies = 0;
   HirProgram program;
   // The prefix of `program` reachable from its program roots when that prefix
   // is smaller and verifies. Executable lowering uses it; `program` keeps every
@@ -1160,6 +1162,8 @@ struct HirLoweringResult {
 // needs is not demanded. The instance is marked `bodyOmitted` and keeps its
 // parameter bindings, so MIR lowers it as a signature-only declaration. The
 // LSP sets it because it never reads HIR bodies.
+class CheckedBodyCache;
+class HirExpressionCache;
 struct HirLoweringScope {
   std::size_t errorLimit = 0;
   bool reachablePrefix = false;
@@ -1178,6 +1182,10 @@ struct HirLoweringScope {
   // instance located in one of them is reported at the first request from
   // other code, with the library location kept as related information.
   std::vector<std::string> trustedSources;
+  CheckedBodyCache *checkedBodies = nullptr;
+  HirExpressionCache *expressionCache = nullptr;
+  // Used exclusively while seeding diagnostics after the executable closure.
+  std::function<bool(const FunctionInfo &)> previouslyValidated;
 };
 
 class HirLowerer {

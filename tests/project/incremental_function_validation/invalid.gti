@@ -1,0 +1,5 @@
+export module helpers;
+export int twice(int x) { return x + x; }
+export struct Numbers {
+    static int answer() { return "wrong"; }
+};

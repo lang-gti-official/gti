@@ -492,6 +492,9 @@ struct LoweredStorageDeclaration {
   bool internalLinkage = false;
   bool constexprStorage = false;
   bool hasInitializer = false;
+  // Preserve a checked record field's explicit empty direct initialization.
+  // Omitting it from a generated interface can change aggregate construction.
+  bool emptyRecordInitializer = false;
 
   friend bool operator==(const LoweredStorageDeclaration &,
                          const LoweredStorageDeclaration &) = default;

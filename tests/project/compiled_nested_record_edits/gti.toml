@@ -1,0 +1,14 @@
+manifest-version = 1
+[package]
+name = "layout"
+version = "0.1.0"
+[targets.geometry]
+kind = "gti-library"
+root = "geometry.gti"
+functions = ["place"]
+[targets.images]
+kind = "test"
+root = "images.gti"
+[[targets.images.compiled-dependencies]]
+target = "geometry"
+interface = "api.gti"

@@ -1363,11 +1363,13 @@ Acceptance criteria:
 
 ### Post-Milestone 4 addition: incremental LLVM machine-code generation
 
-- Hosted projects opt into code-generation reuse with `--incremental`.
+- Hosted project executables and tests default to incremental code generation.
   Eligible development builds partition by source before LLVM optimization
   and reuse native dependency objects. The layout-change regression checks a
-  separately authored caller after a field moves. Source checking, HIR/MIR
-  lowering and initial LLVM IR generation still run for a changed target.
+  separately authored caller after a field moves. Across edits, the frontend
+  can restore parsed bodies and checked test discovery, HIR can restore
+  full-expression assignments, and MIR can restore expression-boundary checks.
+  Persisting complete checked and lowered bodies remains open.
 - The project regression compares an incremental function edit with an
   independent clean build under the same partition policy.
 

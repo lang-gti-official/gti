@@ -293,6 +293,8 @@ std::string initializer(const LoweredProgram &program,
                         const LoweredStorageDeclaration &storage) {
   if (!storage.hasInitializer)
     return {};
+  if (storage.emptyRecordInitializer)
+    return "{}";
   if (!storage.initializerConstant)
     invalid("field default requires a resolved scalar constant");
   const auto &value = *storage.initializerConstant;
@@ -410,6 +412,8 @@ std::string initialSource(const Field &field, const Interface &interface,
   // construction checks then require the same fields as the producer.
   if (field.initial.empty())
     return {};
+  if (field.initial == "{}" && type.kind == SemanticType::Class)
+    return "{}";
   const char kind = field.initial.front();
   auto payload = std::string_view(field.initial).substr(1);
   if (kind == 'i') {

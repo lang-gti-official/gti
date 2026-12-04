@@ -4451,6 +4451,7 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
     ~SyntaxTypeScope() { flag = saved; }
   } syntaxScope{allowProceduralSyntaxType, allowProceduralSyntaxType};
   allowProceduralSyntaxType = stmt.isProceduralMacro() || stmt.isConstexpr();
+
   // While a preamble is built, a body that bounded analysis would defer is
   // analysed now but reported only once an analysis resumed from the
   // preamble reaches it: its diagnostics and the functions it consulted are
@@ -4571,7 +4572,40 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
   // A function body owns the parameter scope, so do not add another scope.
   const auto &statements =
       (editedBody ? editedBody : stmt.body().get())->statements();
-  analyze(statements);
+  // A replayed body uses only its own value parameters. Rebind each parameter
+  // through ordinary lookup so symbol identities and places belong to this
+  // pass.
+  auto saved =
+      checkedBodies && functionInfo && !editedBody && !instanceAnalysisActive
+          ? checkedBodies->lookup(*functionInfo, semanticModel)
+          : std::nullopt;
+  if (saved) {
+    // Lookups and field access checks remain authoritative in this process.
+    // Only publish the cached interior after every input has its recorded type.
+    for (const auto &node : saved->nodes) {
+      if (node.parameter && analyze(*node.source) != node.type) {
+        saved.reset();
+        break;
+      }
+    }
+  }
+  if (saved) {
+    semanticModel.recordFullExpression(*saved->statement,
+                                       saved->statement->value());
+    for (const auto &node : saved->nodes) {
+      if (!node.parameter)
+        semanticModel.record(
+            *node.source, ExpressionInfo{.type = node.type,
+                                         .traits = semanticTraits(node.type)});
+    }
+    if (methodDeclaration)
+      requireInitializedReceiver(saved->statement->keyword());
+    ++checkedBodies->checkedHits;
+  } else {
+    if (workMetrics)
+      ++workMetrics->semanticFunctionChecks;
+    analyze(statements);
+  }
   if (explainMissingReturnAfterBody && functionInfo != nullptr)
     reportMissingFunctionReturnBorrowSummary(stmt, *functionInfo);
   const FlowSummary functionFlow = summarizeFlow(statements);
@@ -4666,6 +4700,13 @@ auto SemanticVisitor::Impl::deferTrustedBody(const FunctionDecl &stmt) const
       requiredFunctionBodies.contains(&stmt) || instanceAnalysisActive ||
       onDemandBodyAnalysis || functionDepth != 0 || lambdaDepth != 0) {
     return false;
+  }
+  if (previouslyValidatedBody && sourceGraph && currentSourceUnit &&
+      !sourceGraph->isCompilerTrusted(currentSourceUnit) &&
+      !stmt.isConstexpr() && !stmt.isProceduralMacro()) {
+    const auto *function = semanticModel.findFunction(stmt);
+    if (function && previouslyValidatedBody(*function))
+      return true;
   }
   return reachableDeferrable(stmt);
 }

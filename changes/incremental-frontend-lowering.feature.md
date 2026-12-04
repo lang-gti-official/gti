@@ -1,0 +1,1 @@
+Hosted LLVM project executables and tests use incremental compilation by default. Rebuilds can reuse parsed function bodies, checked test discovery and MIR verification work. Use `--no-incremental` to select whole-target compilation.

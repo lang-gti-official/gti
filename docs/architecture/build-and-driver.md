@@ -924,12 +924,16 @@ staged evaluations) is best read as a count and a total.
 `gti app.gti --codegen-units 8 --codegen-threads 4` splits machine-code
 generation into eight ordered objects and uses up to four workers. Both options
 are also available for project executable builds. Values range from 1 to 256,
-and the default unit count is 1. The default worker limit is the smaller of
+and direct single-file compilation defaults to one unit. The default worker limit is the smaller of
 the unit count and available hardware threads. `gti build --all` caps each
 child's workers by the hardware budget divided by concurrent target builds.
 
-Hosted project executable and test builds accept `--incremental`. This selects
-eight units by default (`--codegen-units N` overrides it). On an eligible
+Hosted LLVM project executable and test builds default to incremental compilation
+with eight code generation units. Use `--no-incremental` to select whole-target
+code generation. An explicit `--codegen-units N` selects the specified existing
+partition policy, and combining it with `--incremental` selects incremental
+partitioning with that count. Library producers, distributed compiled imports and build
+reports retain their existing artifact modes by default. On an eligible
 `-O0` build, GTI groups ordinary function definitions by source unit, assigns
 generated functions deterministically, and places shared data such as failure
 descriptors in a separate unit. After resolving linkage and removing unused
@@ -938,8 +942,44 @@ identify its cached object. A hit skips the unit's LLVM optimization and
 machine-code generation. An edited body or a changed field access in a caller
 changes the actual input for that unit. Several source files can share a unit.
 
-GTI still loads and checks the source graph, lowers HIR and MIR, and generates
-the initial LLVM IR on a target-cache miss. Optimized builds, debug information
+On a target-cache miss, the loader still reads the graph. The frontend can
+restore unchanged parsed function bodies from a project-local cache. It keys
+each eligible unit on the compiler configuration, path, exact source bytes and
+active token positions and kinds. Unsupported syntax and missing or damaged
+receipts take the ordinary parser path. An annotated test executable can reuse
+its previous list of tests to construct the dispatcher before semantic analysis.
+GTI checks the complete current test inventory against that list and retries
+ordinary discovery if a test changed or the speculative check reports a diagnostic.
+
+After discovering the executable closure, the frontend also checks unused
+application functions. Incremental builds can reuse the successful validation
+of a nongeneric namespace function or static method consisting of a built-in
+scalar return expression over literals and scalar parameters. The key includes
+the declaration source and current resolved operand types and parameter
+bindings. A parameterless integer-literal return can also defer its primary
+body check. A caller that newly requires the function triggers ordinary checking
+and lowering. A build with GTI diagnostics does not publish these receipts.
+
+An incremental build can also restore checked return expressions and their
+HIR instructions for reachable, non-generic namespace functions and read-only
+methods of plain records in the same target. The supported bodies read value parameters or scalar fields of plain
+records and return a built-in comparison, logical expression, selection, or
+floating-point arithmetic result. The local cache records operand positions,
+types, builtin operations and parameter positions. Each new compiler rebinds
+the inputs to current symbols and places. The ordered field names and types
+of record parameters are dependencies. A change to those dependencies, the
+expression, or the resolved signature requires ordinary checking and lowering.
+A missing or malformed row also takes that path. Verbose builds report
+restored body checks and HIR lowerings separately.
+
+Other reachable bodies still receive ordinary semantic checking and initial HIR
+lowering. MIR lowering and verification still run on the resulting program. HIR can restore a body’s full-expression assignments when its current
+value edges and ordered roots match a previous lowering. Root selection and
+cleanup obligations still use the current semantic model. MIR verification can
+reuse bounded, identical expression-boundary queries across rebuilds. Later MIR lowering rounds can reuse a body when its
+queried callee effects are unchanged within the same build. Verbose output
+counts these separately. GTI still generates initial LLVM IR on a target miss.
+Optimized builds, debug information
 and LLVM constructs requiring whole-module treatment keep the whole-module
 pipeline, followed by machine-code unit reuse where supported.
 
@@ -3356,7 +3396,8 @@ Nominal metadata preserves each declaration's defining package, target and modul
 qualified name, export visibility,
 class/struct kind, field order/type/access/mutability, supported scalar constant
 field defaults, enum underlying types and enumerators. Nested plain value fields
-use the referenced record's generated default. Explicit defaulted constructors
+preserve an explicit empty-brace initializer and call the referenced record's
+generated default constructor. Explicit defaulted constructors
 retain their access. A sealed declaration-complete class summary retains these
 constructors and the presence of other source members before executable
 reachability pruning. Consumer-local designated construction is regenerated from
@@ -3366,9 +3407,10 @@ independently projected and compared against the canonical metadata; source-sess
 never an ABI. Records require generated structural value lifecycles. Bases, custom
 constructors/destructors, member functions, static members, stored references,
 payload enums and generic definitions require further contracts and reject.
-Field defaults are bounded resolved scalar constants or signed literals, not
-serialized expression bodies. This includes finite floating literals and source
-character literals; arbitrary runtime initializer expressions are not admitted.
+Scalar field defaults carry resolved constants, including signed integers, finite
+floating literals and source character literals. A nested record field can carry
+an explicit empty-brace initializer. Other runtime initializer expressions
+require a source interface.
 Fields without initializers retain the same construction requirements in the
 consumer. For example, a designated initializer must supply a required scalar
 field even if later fields have defaults.
@@ -3721,7 +3763,7 @@ bodies for verified export binding, and rejects unsupported source signatures.
 The target is not runnable or installable as an executable. Self-contained
 producers cannot declare native inputs, build scripts or bindgen imports.
 
-An executable or another compiled library can explicitly select a distributed artifact:
+An executable, test or compiled library can explicitly select a distributed artifact:
 
 ```toml
 [targets.app]
@@ -3834,8 +3876,15 @@ The [`compiled-dependencies`](../../examples/compiled-dependencies/README.md)
 example and `tests/slow/project/compiled_dependencies` gate cover a diamond graph, freshness,
 receipt mismatches, failures and source-free distribution of the complete closure.
 
-Consumer requests retain whole-program cache bypass; compiled library output reuse
-is reported as a cache hit only after those complete checks. Build reports,
+Executable and test targets can consume a project-built library incrementally.
+Before looking up the consumer, the driver checks every selected bundle, its
+object, dependencies and compatibility. The consumer cache key includes the
+exact immutable bundle bytes and their virtual interface associations. A
+private producer edit that preserves its public declarations still changes
+this key. Individual LLVM units can reuse identical finalized bitcode, and a
+test target can recheck its previous test list against the current program
+after a library edit. A consumer-only edit can reuse the producer. Compiled libraries
+selected as distributed artifacts retain their whole-program cache bypass. Build reports,
 `--emit-mir`, debug/instrumented builds and artifact-aware LSP
 analysis need follow-on query/provenance support; unsupported CLI requests
 reject explicitly. Ordinary source projects and direct compilation retain their

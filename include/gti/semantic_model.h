@@ -2992,7 +2992,8 @@ public:
   // compiler's resolved function fact, not a driver/editor spelling heuristic.
   [[nodiscard]] std::optional<Diagnostic>
   executableEntryDiagnostic(SourceUnitId entryUnit,
-                            const std::string &entryPath) const;
+                            const std::string &entryPath,
+                            bool ignoreGenerated = false) const;
 
   [[nodiscard]] std::size_t lambdaCount() const;
 
