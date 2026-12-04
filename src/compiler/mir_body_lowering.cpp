@@ -16708,6 +16708,23 @@ private:
         if (existing != 0 && existing != reuseLoan) {
           const MirLoan *transient = output.findLoan(existing);
           const MirLoan *retained = output.findLoan(reuseLoan);
+          // A range over a reference returned through a borrowed formal
+          // retains the selected range for the whole loop. Joining the
+          // formal's shell instead loses the cursor's distinct range owner.
+          if (retained && retained->kind == MirLoanKind::Parameter &&
+              retained->entry && retained->storedDependency &&
+              std::any_of(source.statements.begin(), source.statements.end(),
+                          [&](const HirStatement &statement) {
+                            return statement.rangeIteration &&
+                                   statement.rangeIteration->owner == binding;
+                          }) &&
+              retainableCallResultChain(existing, reuseLoan, valueId,
+                                        AccessMode::ReadOnly)) {
+            bindCarrier(existing, binding);
+            return {.kind = MirOperandKind::Loan,
+                    .loan = existing,
+                    .type = value->info.type};
+          }
           // Several shared aliases can retain one semantic owner identity
           // even when an accessor selects a different runtime referent. Keep
           // the owner loan here; reference initialization separately captures

@@ -4258,6 +4258,12 @@ program verification requires this evidence before admitting the absent result
 loan. Mixed return shapes, unknown contents and lifecycle-bound groups retain
 the conservative path. This rule has no dependency on a library helper's name.
 
+When the hidden range owner binds a checked accessor-result chain below a
+borrowed parameter with a stored dependency, it retains the returned range's
+loan through traversal and cleanup. The parameter's shell and its stored
+dependency can authorize different places. The iterator is derived from the
+selected range, as it is for an explicit reference binding to that result.
+
 The range protocol is the one structural exception: a synthesized cursor
 carries the traversal's loan, the held loan its own loan was lowered below,
 because a child loan would conflict with the loop's own uses of the range

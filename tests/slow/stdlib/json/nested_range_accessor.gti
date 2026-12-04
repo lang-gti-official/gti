@@ -1,0 +1,21 @@
+// Iterating a nested object through two borrowed accessors reads its actual members.
+//@ run-pass
+//@ slow
+import std.json;
+
+int sum(std::json::object& root) {
+  mut int total = 0;
+  for (auto& entry : root.at("nested").as_object()) {
+    total += int(entry.second.as_int64());
+  }
+  return total;
+}
+
+int main() {
+  mut std::json::object child{};
+  child.set("a", std::json::value(int64_t(40)));
+  child.set("b", std::json::value(int64_t(2)));
+  mut std::json::object root{};
+  root.set("nested", std::json::value(std::move(child)));
+  return sum(root) == 42 ? 0 : 1;
+}

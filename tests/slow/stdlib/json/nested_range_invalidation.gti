@@ -1,0 +1,10 @@
+// Iterating the looked-up object does not allow invalidating its owning root.
+//@ slow
+import std.json;
+void invalidate(mut std::json::object& root) {
+  for (auto& entry : root.at("nested").as_object()) {
+    root.set("nested", std::json::value(true));  //~ ERROR GTI-S2017
+    bool used = entry.second.is_object();
+  }
+}
+int main() { return 0; }
