@@ -3869,7 +3869,9 @@ Before looking up the consumer, the driver checks every selected bundle, its
 object, dependencies and compatibility. The consumer cache key includes the
 exact immutable bundle bytes and their virtual interface associations. A
 private producer edit that preserves its public declarations still changes
-this key. A consumer-only edit can reuse the producer. Compiled libraries
+this key. Individual LLVM units can reuse identical finalized bitcode, and a
+test target can recheck its previous test list against the current program
+after a library edit. A consumer-only edit can reuse the producer. Compiled libraries
 selected as distributed artifacts retain their whole-program cache bypass. Build reports,
 `--emit-mir`, debug/instrumented builds and artifact-aware LSP
 analysis need follow-on query/provenance support; unsupported CLI requests

@@ -7,7 +7,8 @@ stderr: cache hit (compiled library source/configuration/dependency fingerprints
 stderr: LLVM code generation units
 stderr: Test result: 1 passed
 $ sh -c "cmp original.gtilib build/gti/dev/*/geometry.gtilib && sed 's/mut int x = 19;/mut int pad = 71; mut int x = 19;/' geometry.gti > edited && mv edited geometry.gti"
-$ gti test images
+$ gti test images --verbose
+stderr: reused checked test catalog
 stderr: Test result: 1 passed
 $ sh -c "! cmp -s original.gtilib build/gti/dev/*/geometry.gtilib"
 $ sh -c "sed 's/+= offset;/+= offset + 1;/' geometry.gti > edited && mv edited geometry.gti"

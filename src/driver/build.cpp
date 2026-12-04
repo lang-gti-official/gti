@@ -1494,8 +1494,6 @@ buildCacheKey(const ExecutableBuildRequest &request,
   identity.add("cache.schema", buildCacheSchema(request));
   if (!inputs.standardLibraryBundleDigest.empty())
     identity.add("stdlib.bundle", inputs.standardLibraryBundleDigest);
-  if (!inputs.projectLibraryBundleDigest.empty())
-    identity.add("project.bundles", inputs.projectLibraryBundleDigest);
   identity.add("compiler.identity", policy.compilerIdentity);
   identity.add("project-model.identity", policy.projectModelIdentity);
   if (embeddingBuild(request)) {
@@ -1671,6 +1669,11 @@ buildCacheKey(const ExecutableBuildRequest &request,
   if (unitProducer && request.compilation().llvmCodegenUnits().units > 1)
     *unitProducer = identity.finish();
 
+  // A new library invalidates the consumer target. Individual units still
+  // reuse only identical finalized LLVM inputs, and frontend entries check
+  // their own parser inputs, test inventory and expression facts.
+  if (!inputs.projectLibraryBundleDigest.empty())
+    identity.add("project.bundles", inputs.projectLibraryBundleDigest);
   if (!addSourceIdentity(identity, inputs, policy.sourceRoot, errorMessage)) {
     return std::nullopt;
   }
