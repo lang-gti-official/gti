@@ -1,0 +1,10 @@
+manifest-version = 1
+[package]
+name = "incremental-target"
+version = "1.0.0"
+[targets.app]
+kind = "executable"
+root = "main.gti"
+[package.native]
+c-sources = ["left.c"]
+cpp-sources = ["right.cpp"]

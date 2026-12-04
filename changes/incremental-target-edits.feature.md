@@ -1,0 +1,1 @@
+Project `--incremental` builds reuse unchanged source-grouped LLVM units before development-mode LLVM optimization and reuse eligible native dependency objects across target edits. Verbose builds report both reuse counts.

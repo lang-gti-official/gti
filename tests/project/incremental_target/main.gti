@@ -1,0 +1,3 @@
+import "caller.gti";
+extern "C" { c_int left(); c_int right(); }
+int main() { return observation() + left() + right(); }
