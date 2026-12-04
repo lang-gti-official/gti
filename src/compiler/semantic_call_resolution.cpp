@@ -5196,66 +5196,56 @@ auto SemanticVisitor::Impl::functionSignatureSpelling(
   return result;
 }
 
-auto SemanticVisitor::Impl::typeRequiresThreads(
-    const SemanticType &type, std::unordered_set<ClassId> &visiting,
-    bool includeAtomics) const -> bool {
+auto SemanticVisitor::Impl::typeRequiresConcurrentProfile(
+    const SemanticType &type, std::unordered_set<ClassId> &visiting) const
+    -> bool {
   if (std::any_of(type.arguments.begin(), type.arguments.end(),
                   [&](const SemanticType &argument) {
-                    return typeRequiresThreads(argument, visiting,
-                                               includeAtomics);
-                  })) {
+                    return typeRequiresConcurrentProfile(argument, visiting);
+                  }))
     return true;
-  }
-  if (type.kind != SemanticType::Class) {
-    return false;
-  }
   const ClassInfo *owner = classInfo(type);
-  if (owner == nullptr) {
+  if (owner == nullptr)
     return false;
-  }
-  if (owner->compilerCapability == CompilerCapabilityTypeKind::ThreadHandle) {
+  if (owner->requiresConcurrentProfile())
     return true;
-  }
-  if (owner->compilerCapability == CompilerCapabilityTypeKind::AtomicStorage) {
-    return includeAtomics;
-  }
-  if (owner->compilerCapability == CompilerCapabilityTypeKind::MutexStorage ||
-      owner->compilerCapability == CompilerCapabilityTypeKind::MutexLockToken) {
-    return true;
-  }
-  if (!visiting.insert(owner->id).second) {
+  // Scalar atomics work on both profiles. Operations that actually wait or
+  // wake check their own requirements.
+  if (owner->compilerCapability == CompilerCapabilityTypeKind::AtomicStorage ||
+      !visiting.insert(owner->id).second)
     return false;
-  }
   const GenericSubstitution substitution = classSubstitution(type);
   const bool required =
       std::any_of(owner->bases.begin(), owner->bases.end(),
                   [&](const ClassBaseTypeInfo &base) {
-                    return typeRequiresThreads(
-                        substituteType(base.type, substitution), visiting,
-                        includeAtomics);
+                    return typeRequiresConcurrentProfile(
+                        substituteType(base.type, substitution), visiting);
                   }) ||
       std::any_of(
           owner->fields.begin(), owner->fields.end(),
           [&](const FieldInfo &field) {
-            if (field.declaration == nullptr) {
+            if (field.declaration == nullptr)
               return false;
-            }
             const auto member =
                 owner->members.find(field.declaration->name().lexeme);
             return member != owner->members.end() &&
-                   typeRequiresThreads(
+                   typeRequiresConcurrentProfile(
                        substituteType(member->second.symbol.type, substitution),
-                       visiting, includeAtomics);
+                       visiting);
           });
   visiting.erase(owner->id);
   return required;
 }
 
-auto SemanticVisitor::Impl::typeRequiresThreads(const SemanticType &type,
-                                                bool includeAtomics) const
-    -> bool {
+auto SemanticVisitor::Impl::typeRequiresConcurrentProfile(
+    const SemanticType &type) const -> bool {
+  if (targetSupportsConcurrency() ||
+      (catalog.sealed && !catalog.hasThreadGatedClass))
+    return false;
+  if (workMetrics != nullptr && catalog.sealed)
+    ++workMetrics->semanticThreadTypeInspections;
   std::unordered_set<ClassId> visiting;
-  return typeRequiresThreads(type, visiting, includeAtomics);
+  return typeRequiresConcurrentProfile(type, visiting);
 }
 
 auto SemanticVisitor::Impl::rawBorrowArgument(const ExprPtr &argument,
@@ -5686,24 +5676,19 @@ auto SemanticVisitor::Impl::finalizeCThreadRequirements() -> void {
 }
 
 auto SemanticVisitor::Impl::validateConcurrentSurfaceAvailability(
-    const Token &location, std::string_view surface,
-    bool requiresConcurrentProfile) -> bool {
-  if (!requiresConcurrentProfile ||
-      (target.executionProfile == ExecutionProfile::Concurrent &&
-       target.runtimeCapabilities.threads)) {
+    const Token &location, std::string_view surface) -> bool {
+  if (targetSupportsConcurrency()) {
     return true;
   }
   Diagnostic diagnostic = makeDiagnostic(
       "GTI-S2084", DiagnosticPhase::Semantics, location,
-      requiresConcurrentProfile &&
-              target.executionProfile != ExecutionProfile::Concurrent
+      target.executionProfile != ExecutionProfile::Concurrent
           ? std::string(surface) + " requires the concurrent execution profile."
           : std::string(surface) +
                 " is unavailable because the selected target does not "
                 "provide thread-capable concurrency support.");
   diagnostic.hints.emplace_back(
-      requiresConcurrentProfile &&
-              target.executionProfile != ExecutionProfile::Concurrent
+      target.executionProfile != ExecutionProfile::Concurrent
           ? "Select the concurrent execution profile for programs that "
             "use threads or synchronization APIs."
           : "Select a target whose runtime capability set includes "
@@ -5838,25 +5823,16 @@ auto SemanticVisitor::Impl::validateSelectedFunction(
         : function.ownerClass == 0
             ? SemanticType::Unknown
             : SemanticType::classType(function.ownerClass);
-    const bool requiresThreads =
-        typeRequiresThreads(ownerType) ||
-        typeRequiresThreads(function.returnType) ||
+    const bool requiresProfile =
+        typeRequiresConcurrentProfile(ownerType) ||
+        typeRequiresConcurrentProfile(function.returnType) ||
         std::any_of(function.parameterTypes.begin(),
                     function.parameterTypes.end(),
                     [&](const SemanticType &parameter) {
-                      return typeRequiresThreads(parameter);
+                      return typeRequiresConcurrentProfile(parameter);
                     });
-    const bool requiresProfile =
-        typeRequiresThreads(ownerType, false) ||
-        typeRequiresThreads(function.returnType, false) ||
-        std::any_of(function.parameterTypes.begin(),
-                    function.parameterTypes.end(),
-                    [&](const SemanticType &type) {
-                      return typeRequiresThreads(type, false);
-                    });
-    if (requiresThreads &&
-        !validateConcurrentSurfaceAvailability(paren, "This concurrency API",
-                                               requiresProfile)) {
+    if (requiresProfile &&
+        !validateConcurrentSurfaceAvailability(paren, "This concurrency API")) {
       return false;
     }
   }

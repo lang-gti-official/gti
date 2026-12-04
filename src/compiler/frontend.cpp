@@ -2444,7 +2444,12 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
     check.internal = false;
     check.diagnostics = std::move(storage);
   };
+  mir_detail::VerificationSession verification(
+      options.mirVerificationCache.get(), options.workMetrics);
+  MirLowerer lowerer(verification.enabled() ? &verification : nullptr);
   if (hir.reachable && !options.retainApplicationBodies) {
+    const PhaseTimeScope applicationMirTimeScope(
+        "gti-mir-application-diagnostics");
     const HirProgram &checked =
         hir.borrowChecked ? *hir.borrowChecked : result.hir;
     FailureMetadataBuildResult completeMetadata =
@@ -2452,7 +2457,7 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
                                        checked, entryPath);
     if (completeMetadata.valid()) {
       MirLoweringResult complete =
-          MirLowerer().lowerForDiagnostics(checked, completeMetadata.metadata);
+          lowerer.lowerForDiagnostics(checked, completeMetadata.metadata);
       if (rawAudit) {
         for (Diagnostic &diagnostic : mirRawAuditDiagnostics(
                  complete.program, checked, entryPath.string()))
@@ -2521,13 +2526,9 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
     return;
   }
 
-  mir_detail::VerificationSession verification(
-      options.mirVerificationCache.get(), options.workMetrics);
   const PhaseTimeScope mirTimeScope("gti-mir-lowering");
   ProgressScope mirProgress(options.progress, ProgressPhase::MirLowering);
-  MirLoweringResult mir =
-      MirLowerer(verification.enabled() ? &verification : nullptr)
-          .lower(result.hir, result.failureMetadata);
+  MirLoweringResult mir = lowerer.lower(result.hir, result.failureMetadata);
   mirProgress.finish();
   if (rawAudit && !rawAudited)
     for (Diagnostic &diagnostic :

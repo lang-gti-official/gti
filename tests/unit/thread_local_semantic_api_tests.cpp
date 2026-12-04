@@ -40,6 +40,65 @@ lang::FrontendResult analyze(std::string source) {
       {library / "prelude.gti"}, {}, {library});
 }
 
+void checkThreadSurfaceQueries() {
+  const auto library = std::filesystem::path(__FILE__)
+                           .parent_path()
+                           .parent_path()
+                           .parent_path() /
+                       "stdlib";
+  lang::FrontendWorkMetrics metrics;
+  lang::FrontendOptions options;
+  options.workMetrics = &metrics;
+  options.stopAfter = lang::FrontendPhase::Semantics;
+  options.target.executionProfile = lang::ExecutionProfile::SingleThreaded;
+  const auto check = [&](std::string source) {
+    return lang::Frontend(options).analyze(
+        "thread-surface.gti", std::move(source), {library / "prelude.gti"}, {},
+        {library});
+  };
+
+  const auto plain = check(R"(
+import std.atomic;
+struct State { std::atomic<int> counter; };
+void read(State& state) {}
+void relay(State& state) { read(state); read(state); }
+int main() { return 0; }
+)");
+  expect(plain.semanticValid && metrics.semanticThreadTypeInspections == 0,
+         "ordinary atomics and signatures need no structural thread walks in a "
+         "catalog without thread-gated classes");
+
+  const std::string nested = R"(
+import std.mutex;
+struct Box<T> { T value; };
+struct State { Box<std::mutex<int>> nested; };
+void read(State& state) {}
+void relay(State& state) { read(state); }
+int main() { return 0; }
+)";
+  const auto restricted = check(nested);
+  const auto hasThreadError = [](const lang::FrontendResult &result) {
+    return std::any_of(
+        result.diagnostics.begin(), result.diagnostics.end(),
+        [](const lang::Diagnostic &d) { return d.code == "GTI-S2084"; });
+  };
+  expect(!restricted.semanticValid && hasThreadError(restricted) &&
+             metrics.semanticThreadTypeInspections != 0,
+         "a restricted target still sees a mutex through a wrapper field and "
+         "generic argument");
+
+  options.target.executionProfile = lang::ExecutionProfile::Concurrent;
+  options.target.runtimeCapabilities.threads = false;
+  const auto lackingRuntime = check(nested);
+  expect(!lackingRuntime.semanticValid && hasThreadError(lackingRuntime),
+         "the concurrent profile still requires a thread-capable target");
+
+  options.target.runtimeCapabilities.threads = true;
+  const auto available = check(nested);
+  expect(available.semanticValid && metrics.semanticThreadTypeInspections == 0,
+         "a thread-capable concurrent target needs no structural thread walks");
+}
+
 void effectQueryBudgetKeys() {
   // The effect budget is an uncertified exact query, not an empty-effects
   // proof. Direct provider calls do not run recursive HIR discovery, so this
@@ -171,6 +230,7 @@ int main() { Empty<> value{}; return 0; }
 } // namespace
 
 GTI_UNIT_TEST(thread_local_semantic_api) {
+  checkThreadSurfaceQueries();
   effectQueryBudgetKeys();
   emptyPackDestructorProvider();
   return failures == 0 ? 0 : 1;

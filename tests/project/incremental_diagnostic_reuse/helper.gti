@@ -1,0 +1,20 @@
+export module helper;
+
+expected<int, int> positive(int n) {
+  if (n < 0) { return unexpected(n); }
+  return n;
+}
+
+export expected<int, int> unused(int n) {
+  return ?positive(n) + ?positive(n);
+}
+
+mut int first = 1;
+mut int other = 2;
+void touch() { other = 3; }
+
+export int unused_borrow() {
+  int& held = first;
+  touch();
+  return held;
+}

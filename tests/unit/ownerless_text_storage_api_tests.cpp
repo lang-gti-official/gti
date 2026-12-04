@@ -3602,6 +3602,41 @@ int main() {
 #include <cstdlib>
 #include <string_view>
 
+GTI_UNIT_TEST(text_field_owner_query_scaling) {
+  const auto analyze = [](std::size_t padding) {
+    std::string source = "struct Record { std::string_view text; ";
+    for (std::size_t index = 0; index < padding; ++index)
+      source += "int pad" + std::to_string(index) + "; ";
+    source += "}; Record copy_record(Record& item) { return item; }";
+
+    lang::FrontendWorkMetrics metrics;
+    lang::FrontendOptions options;
+    options.stopAfter = lang::FrontendPhase::Semantics;
+    options.workMetrics = &metrics;
+    const auto result = lang::Frontend(options).analyze(
+        "record.gti", std::move(source), {standardLibraryPrelude()}, {},
+        {standardLibraryRoot()});
+    expect(result.semanticValid,
+           "whole-record use should pass semantic checking");
+    const lang::FunctionInfo *copy = nullptr;
+    for (const auto &stmt : result.program.declarations()) {
+      const auto *decl = dynamic_cast<const lang::FunctionDecl *>(stmt.get());
+      if (decl && decl->name().lexeme == "copy_record")
+        copy = result.semantics.findFunction(*decl);
+    }
+    expect(copy && copy->ownerlessTextFields.size() == 1 &&
+               copy->ownerlessTextFields.front().parameter == 0 &&
+               copy->ownerlessTextFields.front().field != 0,
+           "copying the formal must retain the requirement on its text field");
+    return metrics.semanticTextFieldOwnerQueries;
+  };
+  const auto narrow = analyze(0);
+  const auto wide = analyze(24);
+  expect(narrow != 0 && wide == narrow,
+         "unrelated fields must not repeat the whole-owner borrow query");
+  return failures == 0 ? 0 : 1;
+}
+
 GTI_UNIT_TEST(ownerless_multiple_text_owners) {
   if (!slowTier())
     return 77;

@@ -1845,6 +1845,12 @@ private:
         CompilerCapabilityTypeKind::None;
     NativeCScalarKind nativeCScalar = NativeCScalarKind::None;
     CompilerTypeKind compilerType = CompilerTypeKind::None;
+
+    [[nodiscard]] bool requiresConcurrentProfile() const {
+      return compilerCapability == CompilerCapabilityTypeKind::ThreadHandle ||
+             compilerCapability == CompilerCapabilityTypeKind::MutexStorage ||
+             compilerCapability == CompilerCapabilityTypeKind::MutexLockToken;
+    }
   };
 
   struct ExactClassSpecialization {
@@ -2518,6 +2524,7 @@ private:
   bool reportMissingLambdaCapture(const Token &use);
 
   [[nodiscard]] SemanticTypeTraits typeTraits(const SemanticType &type) const;
+  [[nodiscard]] bool containsBorrowedState(const SemanticType &type) const;
   // A readonly iterator can yield an independent ordinary value instead of
   // lending an element. Shared by operator and structural range contracts.
   [[nodiscard]] bool readableIteratorValue(const SemanticType &type) const;
@@ -4183,17 +4190,21 @@ private:
   [[nodiscard]] static std::string
   functionSignatureSpelling(const CallableCandidate &function);
 
-  [[nodiscard]] bool typeRequiresThreads(const SemanticType &type,
-                                         std::unordered_set<ClassId> &visiting,
-                                         bool includeAtomics) const;
+  [[nodiscard]] bool targetSupportsConcurrency() const {
+    return target.executionProfile == ExecutionProfile::Concurrent &&
+           target.runtimeCapabilities.threads;
+  }
 
-  [[nodiscard]] bool typeRequiresThreads(const SemanticType &type,
-                                         bool includeAtomics = true) const;
+  [[nodiscard]] bool
+  typeRequiresConcurrentProfile(const SemanticType &type,
+                                std::unordered_set<ClassId> &visiting) const;
+
+  [[nodiscard]] bool
+  typeRequiresConcurrentProfile(const SemanticType &type) const;
 
   [[nodiscard]] bool
   validateConcurrentSurfaceAvailability(const Token &location,
-                                        std::string_view surface,
-                                        bool requiresConcurrentProfile = true);
+                                        std::string_view surface);
 
   void finalizeCThreadRequirements();
 
@@ -7404,6 +7415,7 @@ private:
     std::size_t nextDefaultArgumentEffectOwner = 1;
     FunctionId nextFunctionId = 1;
     bool sealed = false;
+    bool hasThreadGatedClass = false;
     std::vector<std::size_t> sealedShape;
 
     SemanticCatalog() = default;

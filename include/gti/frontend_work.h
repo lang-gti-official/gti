@@ -25,6 +25,9 @@ struct FrontendWorkMetrics {
   std::size_t parseMicroseconds = 0;
   std::size_t semanticMicroseconds = 0;
   std::size_t semanticRegistrationMicroseconds = 0;
+  // Sealed-catalog signature and construction types requiring a structural
+  // walk for concurrent-profile restrictions.
+  std::size_t semanticThreadTypeInspections = 0;
   std::size_t semanticBodyMicroseconds = 0;
   std::size_t semanticTrustedBodyMicroseconds = 0;
   // Trusted bodies the lexical pass deferred, and how many were analysed on
@@ -96,6 +99,8 @@ struct FrontendWorkMetrics {
   std::size_t mirDominanceReuses = 0;
   std::size_t mirBoundaryQueries = 0;
   std::size_t mirBoundaryReuses = 0;
+  // Whole-owner borrow-trait queries needed to classify direct text fields.
+  std::size_t semanticTextFieldOwnerQueries = 0;
   std::size_t semanticBorrowSummaryCandidateInspections = 0;
   std::size_t semanticBorrowSummaryFunctions = 0;
   std::size_t constexprMirExecutions = 0;
@@ -125,6 +130,7 @@ struct FrontendWorkMetrics {
     parseMicroseconds = 0;
     semanticMicroseconds = 0;
     semanticRegistrationMicroseconds = 0;
+    semanticThreadTypeInspections = 0;
     semanticBodyMicroseconds = 0;
     semanticTrustedBodyMicroseconds = 0;
     semanticDeferredBodies = 0;
@@ -161,6 +167,7 @@ struct FrontendWorkMetrics {
     mirMicroseconds = 0;
     mirRoundBodyLowerings = mirRoundBodyReuses = 0;
     mirDominanceReuses = mirBoundaryQueries = mirBoundaryReuses = 0;
+    semanticTextFieldOwnerQueries = 0;
     semanticBorrowSummaryCandidateInspections = 0;
     semanticBorrowSummaryFunctions = 0;
     constexprMirExecutions = 0;

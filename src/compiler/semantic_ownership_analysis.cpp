@@ -10,12 +10,13 @@ namespace {
 // Inline text storage has one external dependency region shared by its
 // elements. Array nesting changes storage shape, not the signature's region.
 // This classifies capacity only; MIR must still prove each actual publication.
-bool inlineTextStorage(const SemanticType &type) {
-  if (type.kind == SemanticType::StringView ||
-      type.kind == SemanticType::CString)
-    return true;
-  return type.kind == SemanticType::Array && type.arguments.size() == 1 &&
-         inlineTextStorage(type.arguments.front());
+bool inlineTextStorage(const SemanticType &type, bool conditional = false) {
+  const SemanticType *element = &type;
+  while (element->kind == SemanticType::Array && element->arguments.size() == 1)
+    element = &element->arguments.front();
+  return element->kind == SemanticType::StringView ||
+         element->kind == SemanticType::CString ||
+         (conditional && element->kind == SemanticType::TypeParameter);
 }
 
 // Declaration summaries reuse normal source-visible lookup without retaining
@@ -82,6 +83,14 @@ auto SemanticVisitor::Impl::typeTraits(const SemanticType &type) const
   traits.transferCapable = capabilities.transferCapable;
   traits.shareCapable = capabilities.shareCapable;
   return traits;
+}
+
+auto SemanticVisitor::Impl::containsBorrowedState(
+    const SemanticType &type) const -> bool {
+  // Ownership classification is complete before typeTraits adds concurrency
+  // transfer and sharing capabilities.
+  std::vector<SemanticType> visiting;
+  return typeTraits(type, visiting).containsBorrowedState;
 }
 
 auto SemanticVisitor::Impl::semanticTypeComplexity(const SemanticType &type)
@@ -1792,7 +1801,7 @@ auto SemanticVisitor::Impl::textPublicationOwner(const SemanticType &type) const
   // GTI-S2020), so copying a dependent value runs no code that could read its
   // fields as ownerless. Supporting custom bodies must revisit this.
   const ClassInfo *owner = classInfo(type);
-  return owner != nullptr && !typeTraits(type).containsBorrowedState &&
+  return owner != nullptr && !containsBorrowedState(type) &&
          storedReferencePaths(type).empty() && !owner->destructor &&
          owner->bases.empty() && !owner->polymorphic;
 }
@@ -1826,7 +1835,7 @@ auto SemanticVisitor::Impl::nestedTextClass(const SemanticType &type,
     if (text(fieldType))
       return true;
     const auto enumeration = enumTypeFor(fieldType);
-    if (!enumeration || typeTraits(fieldType).containsBorrowedState)
+    if (!enumeration || containsBorrowedState(fieldType))
       continue;
     const auto substitution = enumSubstitution(fieldType);
     for (const auto &variant : enumeration->enumerators)
@@ -2090,8 +2099,7 @@ auto SemanticVisitor::Impl::contractPrefix(const SemanticType &type,
                                            OwnerlessTextField formal) const
     -> std::optional<OwnerlessTextField> {
   const ClassInfo *owner = classInfo(type);
-  if (path.empty() || owner == nullptr ||
-      typeTraits(type).containsBorrowedState)
+  if (path.empty() || owner == nullptr || containsBorrowedState(type))
     return std::nullopt;
   formal.field = path.front();
   formal.payload = 0;
@@ -2110,7 +2118,7 @@ auto SemanticVisitor::Impl::contractPrefix(const SemanticType &type,
     const auto fieldType =
         substituteType(member->second.symbol.type, classSubstitution(type));
     const auto enumeration = enumTypeFor(fieldType);
-    if (!enumeration || typeTraits(fieldType).containsBorrowedState)
+    if (!enumeration || containsBorrowedState(fieldType))
       return std::nullopt;
     for (const auto &variant : enumeration->enumerators)
       for (std::size_t index = 0; index < variant.payloadSymbols.size() &&
@@ -2471,8 +2479,9 @@ auto SemanticVisitor::Impl::directTextFieldSymbols(const SemanticType &type,
     -> std::vector<SymbolId> {
   std::vector<SymbolId> fields;
   const ClassInfo *owner = classInfo(type);
-  if (owner == nullptr)
+  if (owner == nullptr || owner->fields.empty())
     return fields;
+  const auto substitution = classSubstitution(type);
   for (const FieldInfo &entry : owner->fields) {
     if (entry.declaration == nullptr)
       continue;
@@ -2481,8 +2490,19 @@ auto SemanticVisitor::Impl::directTextFieldSymbols(const SemanticType &type,
       continue;
     const SymbolId field =
         symbolForDeclaration(member->second.symbol.declaration);
-    if (directTextField(type, field, conditional))
+    if (field != 0 &&
+        inlineTextStorage(
+            substituteType(member->second.symbol.type, substitution),
+            conditional))
       fields.push_back(field);
+  }
+  // Borrowed state disqualifies the entire owner. Prove eligibility once
+  // when a field actually needs it, even for a class with many members.
+  if (!fields.empty()) {
+    if (workMetrics)
+      ++workMetrics->semanticTextFieldOwnerQueries;
+    if (containsBorrowedState(type))
+      return {};
   }
   std::sort(fields.begin(), fields.end());
   return fields;
@@ -3056,13 +3076,15 @@ auto SemanticVisitor::Impl::finalizeTextFieldContracts() -> void {
     return;
   // An unconsumed use lets the whole formal, and so each text field, outlive
   // the call.
+  std::set<std::pair<FunctionId, OwnerlessTextField>> examinedFormals;
   for (const Expr *expression : requestSession.textFieldFormalOrder) {
     const auto &use = requestSession.textFieldFormalUses.at(expression);
     const FunctionInfo *function =
         use.consumed || use.function == nullptr
             ? nullptr
             : semanticModel.findFunction(*use.function);
-    if (function == nullptr)
+    if (function == nullptr ||
+        !examinedFormals.emplace(function->id, use.formal).second)
       continue;
     SemanticType type = use.formal.receiver
                             ? openClassType(function->ownerClass)
@@ -3219,9 +3241,9 @@ auto SemanticVisitor::Impl::directTextField(const SemanticType &type,
                                             SymbolId field,
                                             bool conditional) const -> bool {
   const ClassInfo *owner = classInfo(type);
-  if (owner == nullptr || field == 0 || typeTraits(type).containsBorrowedState)
+  if (owner == nullptr || field == 0)
     return false;
-  return std::any_of(
+  const bool hasField = std::any_of(
       owner->fields.begin(), owner->fields.end(), [&](const FieldInfo &entry) {
         const auto member =
             entry.declaration == nullptr
@@ -3233,17 +3255,13 @@ auto SemanticVisitor::Impl::directTextField(const SemanticType &type,
           return false;
         const auto fieldType =
             substituteType(member->second.symbol.type, classSubstitution(type));
-        const SemanticType *element = &fieldType;
-        while (element->kind == SemanticType::Array &&
-               element->arguments.size() == 1)
-          element = &element->arguments.front();
-        // An inline array owns its view objects, but each element can retain
-        // external text. A field contract conservatively covers all elements;
-        // it does not assert that their external owners are the array itself.
-        return element->kind == SemanticType::StringView ||
-               element->kind == SemanticType::CString ||
-               (conditional && element->kind == SemanticType::TypeParameter);
+        return inlineTextStorage(fieldType, conditional);
       });
+  if (!hasField)
+    return false;
+  if (workMetrics)
+    ++workMetrics->semanticTextFieldOwnerQueries;
+  return !containsBorrowedState(type);
 }
 
 auto SemanticVisitor::Impl::textFieldInitializerDependencies(
@@ -3265,8 +3283,7 @@ auto SemanticVisitor::Impl::textFieldInitializerDependencies(
   // the dependency designates through the field.
   const auto fieldType =
       substituteType(member->second.symbol.type, classSubstitution(owner));
-  if (!directTextPayload(fieldType, payload) ||
-      typeTraits(owner).containsBorrowedState)
+  if (!directTextPayload(fieldType, payload) || containsBorrowedState(owner))
     return {};
   auto dependencies = textFieldOwnerDependency(argument, field);
   for (auto &dependency : dependencies)
@@ -3278,7 +3295,7 @@ auto SemanticVisitor::Impl::directTextPayload(const SemanticType &type,
                                               SymbolId payload) const -> bool {
   const auto enumeration = enumTypeFor(type);
   if (!enumeration || !enumeration->payload || payload == 0 ||
-      containsOpenTypeParameter(type) || typeTraits(type).containsBorrowedState)
+      containsOpenTypeParameter(type) || containsBorrowedState(type))
     return false;
   const auto substitution = enumSubstitution(type);
   for (const auto &variant : enumeration->enumerators)
@@ -3309,7 +3326,7 @@ auto SemanticVisitor::Impl::contractTextPath(
   if (entry.payload == 0)
     return directTextField(type, entry.field);
   const ClassInfo *owner = classInfo(type);
-  if (owner == nullptr || typeTraits(type).containsBorrowedState)
+  if (owner == nullptr || containsBorrowedState(type))
     return false;
   for (const FieldInfo &field : owner->fields) {
     const auto member =
@@ -3345,7 +3362,7 @@ auto SemanticVisitor::Impl::textPayloadFields(const SemanticType &type,
     -> std::vector<OwnerlessTextField> {
   std::vector<OwnerlessTextField> result;
   const ClassInfo *owner = classInfo(type);
-  if (owner == nullptr || typeTraits(type).containsBorrowedState)
+  if (owner == nullptr || containsBorrowedState(type))
     return result;
   for (const FieldInfo &field : owner->fields) {
     const auto member =
@@ -3836,7 +3853,7 @@ auto SemanticVisitor::Impl::noteDependentTextReturn(const ExprPtr &value)
     return;
   const SemanticType &type = currentReturnType;
   if ((type.kind != SemanticType::Class && type.kind != SemanticType::Enum) ||
-      typeTraits(type).containsBorrowedState)
+      containsBorrowedState(type))
     return;
   const ExpressionInfo *info = semanticModel.findExpression(*value);
   if (info == nullptr ||

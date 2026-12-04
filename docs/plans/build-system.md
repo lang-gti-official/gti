@@ -1368,7 +1368,8 @@ Acceptance criteria:
   and reuse native dependency objects. The layout-change regression checks a
   separately authored caller after a field moves. Across edits, the frontend
   can restore parsed bodies and checked test discovery, HIR can restore
-  full-expression assignments, and MIR can restore expression-boundary checks.
+  full-expression assignments, and MIR can restore expression-boundary checks
+  for executable and diagnostics-only application bodies.
   Persisting complete checked and lowered bodies remains open.
 - The project regression compares an incremental function edit with an
   independent clean build under the same partition policy.
