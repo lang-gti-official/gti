@@ -1,4 +1,5 @@
 #include "gti/hir.h"
+#include "gti/hir_expression_cache.h"
 #include <cstdlib>
 
 #include "diagnostic_registry.h"
@@ -18,6 +19,7 @@ public:
         entryDeclarations(scope.entryDeclarations),
         completeDeclarations(std::move(scope.completeDeclarations)),
         borrowCheckedDeclarations(std::move(scope.borrowCheckedDeclarations)),
+        expressionCache(scope.expressionCache),
         omitLibraryOnlyBodies(scope.omitLibraryOnlyBodies),
         trustedUnits(scope.trustedUnits.begin(), scope.trustedUnits.end()),
         trustedSources(scope.trustedSources.begin(),
@@ -3792,8 +3794,7 @@ private:
     }
   }
 
-  void appendFullExpression(HirBody &body, const FullExpressionLookup &lookup,
-                            std::vector<HirValueId> roots,
+  void appendFullExpression(HirBody &body, std::vector<HirValueId> roots,
                             HirStatementId statement = 0,
                             std::size_t constructorInitializer = 0) {
     std::erase(roots, HirValueId{0});
@@ -3805,11 +3806,7 @@ private:
         {.id = id,
          .statement = statement,
          .constructorInitializer = constructorInitializer,
-         .roots = roots});
-    std::unordered_set<HirValueId> visited;
-    for (const HirValueId root : roots) {
-      assignFullExpression(body, lookup, root, id, visited);
-    }
+         .roots = std::move(roots)});
   }
 
   [[nodiscard]] std::vector<HirValueId> mapFullExpressionRoots(
@@ -3957,8 +3954,20 @@ private:
               ? initializers[pending.constructorInitializer - 1].arguments
               : mapFullExpressionRoots(body, lookup, *pending.expression,
                                        model);
-      appendFullExpression(body, lookup, roots, pending.statement,
+      appendFullExpression(body, roots, pending.statement,
                            pending.constructorInitializer);
+    }
+
+    auto expressionKey =
+        expressionCache ? expressionCache->key(body) : std::string{};
+    if (expressionKey.empty() || !expressionCache->apply(expressionKey, body)) {
+      for (const auto &expression : body.fullExpressions) {
+        std::unordered_set<HirValueId> visited;
+        for (auto root : expression.roots)
+          assignFullExpression(body, lookup, root, expression.id, visited);
+      }
+      if (lifecycleValid && !expressionKey.empty())
+        expressionCache->remember(std::move(expressionKey), body);
     }
 
     // Initializer bodies contain both externally owned storage and ordinary
@@ -8155,6 +8164,7 @@ private:
   std::optional<InstanceCounts> borrowCheckedCounts;
   // Library-only instance bodies are analysed but not lowered; see
   // `HirLoweringScope::omitLibraryOnlyBodies`.
+  HirExpressionCache *expressionCache = nullptr;
   bool omitLibraryOnlyBodies = false;
   std::unordered_set<SourceUnitId> trustedUnits;
   std::unordered_set<std::string> trustedSources;

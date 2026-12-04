@@ -6,7 +6,10 @@
 #include "compiled_scalar_support.h"
 #include "file_digest.h"
 #include "gti/build_identity_config.h"
+#include "gti/frontend_cache.h"
+#include "gti/hir_expression_cache.h"
 #include "gti/llvm_backend.h"
+#include "gti/mir_verification_cache.h"
 #include "sha256.h"
 
 #include <algorithm>
@@ -1469,12 +1472,23 @@ nativeSourceArguments(const std::vector<std::string> &arguments,
   return result;
 }
 
+// The discovery and compile loops visit sources in the same link-input order.
+// Keep the memo identity as well as its contents: the same file may be built
+// twice with different preprocessor flags.
+struct NativeObjectInput {
+  std::filesystem::path source;
+  std::filesystem::path memo;
+  std::string label;
+  std::string digest;
+};
+
 std::optional<std::string>
 buildCacheKey(const ExecutableBuildRequest &request,
               const CompilationInputs &inputs, const BuildCachePolicy &policy,
               const NativeLinkIdentityPlan &linkPlan, std::string &errorMessage,
               std::string &policyBypassDetail, bool compilationOnly,
-              std::string *unitProducer) {
+              std::string *unitProducer,
+              std::vector<NativeObjectInput> *nativeKeys = nullptr) {
   IdentityBuilder identity;
   identity.add("cache.schema", buildCacheSchema(request));
   if (!inputs.standardLibraryBundleDigest.empty())
@@ -1822,6 +1836,17 @@ buildCacheKey(const ExecutableBuildRequest &request,
                     return !group.cSources.empty() || !group.cppSources.empty();
                   });
   if (anyNativeSources) {
+    // Create managed cache directories before recording directory entries.
+    // Otherwise the first memo can invalidate itself by creating build/.
+    if (request.managedOutput() && !policy.root.empty()) {
+      if (auto error = managedPathDiagnostic(
+              *request.managedOutput(),
+              policy.root / nativeDiscoveryDirectory / "probe", true)) {
+        errorMessage = *error;
+        return std::nullopt;
+      }
+    }
+    std::map<std::vector<std::filesystem::path>, std::string> includeKeys;
     std::error_code temporaryError;
     const std::filesystem::path temporaryRoot =
         std::filesystem::temp_directory_path(temporaryError);
@@ -1868,6 +1893,21 @@ buildCacheKey(const ExecutableBuildRequest &request,
           if (!policy.root.empty()) {
             IdentityBuilder key;
             key.add("discovery.context", probeContextDigest);
+            // A new header in a previously empty nested include directory
+            // can shadow an existing dependency without changing its bytes.
+            if (nativeKeys) {
+              auto [entry, missing] =
+                  includeKeys.try_emplace(includeDirectories);
+              if (missing) {
+                IdentityBuilder trees;
+                if (!addPathDirectorySequence(trees, "native.includes",
+                                              includeDirectories, true,
+                                              errorMessage))
+                  return false;
+                entry->second = trees.finish();
+              }
+              key.add("discovery.include-trees", entry->second);
+            }
             key.add("discovery.label", label);
             key.add("discovery.source",
                     normalizedAbsolute(source).generic_string());
@@ -1882,9 +1922,17 @@ buildCacheKey(const ExecutableBuildRequest &request,
             }
             memo = policy.root / nativeDiscoveryDirectory / key.finish();
           }
-          return addNativeSourceDiscovery(
-              identity, label, probeCommand, source, preprocessed, depfile,
-              includeDirectories, memo, errorMessage, policyBypassDetail);
+          IdentityBuilder discovered;
+          if (!addNativeSourceDiscovery(discovered, label, probeCommand, source,
+                                        preprocessed, depfile,
+                                        includeDirectories, memo, errorMessage,
+                                        policyBypassDetail))
+            return false;
+          const std::string digest = discovered.finish();
+          identity.add(label, digest);
+          if (nativeKeys && memo)
+            nativeKeys->push_back({source, *memo, std::string(label), digest});
+          return true;
         };
 
     std::vector<std::filesystem::path> cIncludeDirectories{
@@ -2643,8 +2691,158 @@ readCompilationObjects(const std::filesystem::path &entry, std::string_view key,
   return std::nullopt;
 }
 
-// The object and its key/checksum move into place together. Cache trouble
-// always falls back to generating the unit from the verified current program.
+// Project-local receipts are performance hints. Competing rebuilds may
+// replace one another's snapshot; the next build validates individual keys.
+class ProjectParsedBodies final : public ParsedBodyStore {
+public:
+  ProjectParsedBodies(const ExecutableBuildRequest &request,
+                      std::string producer)
+      : policy(*request.managedOutput()),
+        root(request.cache()->root / "parsed-bodies-v1"),
+        producer(std::move(producer)) {}
+  std::string keyFor(const SourceUnit &unit,
+                     std::string_view source) const override {
+    IdentityBuilder id;
+    id.add("parser.producer", producer);
+    id.add("parser.path", unit.path.string());
+    id.add("parser.source", source);
+    // A retained file can receive a different preprocessed token stream.
+    // Positions and kinds select exact written token bytes from the source.
+    std::string positions;
+    const auto path = unit.path.string();
+    for (const auto &t : *unit.tokens) {
+      if (t.generated || t.expansion || t.completion || t.sourceLength ||
+          t.configurationFlagReference || t.configurationFlagDefined ||
+          (!t.source.text().empty() && t.source.text() != path) ||
+          t.position > source.size())
+        return {};
+      std::uint64_t encoded = (static_cast<std::uint64_t>(t.position) << 8) |
+                              static_cast<unsigned>(t.kind);
+      for (unsigned i = 0; i < 8; ++i)
+        positions.push_back(static_cast<char>(encoded >> (8 * i)));
+    }
+    id.add("parser.tokens", positions);
+    return id.finish();
+  }
+  std::optional<std::string> read(std::string_view key) const override {
+    auto path = root / std::string(key);
+    if (managedPathDiagnostic(policy, path, false))
+      return {};
+    std::error_code ec;
+    if (std::filesystem::file_size(path, ec) > 8 * 1024 * 1024 || ec)
+      return {};
+    std::optional<std::string> warning;
+    if (auto row = readCompilationObjects(path, key, 1, warning))
+      return std::move(row->front());
+    return {};
+  }
+  void write(std::string_view key, const std::string &bytes) const override {
+    auto path = root / std::string(key);
+    if (bytes.size() > 7 * 1024 * 1024 ||
+        managedPathDiagnostic(policy, path, true))
+      return;
+    auto payload = compilationObjectsPayload({bytes});
+    std::string error;
+    publishTextAtomically(
+        path, std::string(key) + digestText(payload) + payload, error);
+  }
+
+private:
+  const ManagedOutputPolicy &policy;
+  std::filesystem::path root;
+  std::string producer;
+};
+class ProjectFrontendSnapshot {
+public:
+  ProjectFrontendSnapshot(const ExecutableBuildRequest &request,
+                          std::string_view producer)
+      : policy(*request.managedOutput()) {
+    IdentityBuilder id;
+    id.add("frontend-snapshot-v2", producer);
+    id.add("entry", request.compilation().entry().string());
+    key = id.finish();
+    path = request.cache()->root / "frontend-v2" / key;
+  }
+  void load(FrontendReuse &reuse) const {
+    reuse.hirExpressions = std::make_shared<HirExpressionCache>();
+    reuse.mir = std::make_shared<MirVerificationCache>();
+    reuse.testCatalog = std::make_shared<TestCatalogHint>();
+    if (managedPathDiagnostic(policy, path, false))
+      return;
+    std::error_code ec;
+    if (std::filesystem::file_size(path, ec) > 15 * 1024 * 1024 || ec)
+      return;
+    std::optional<std::string> warning;
+    auto parts = readCompilationObjects(path, key, 3, warning);
+    if (!parts)
+      return;
+    if (parts->front().starts_with("M"))
+      reuse.mir->restoreBoundarySnapshot(
+          std::string_view(parts->front()).substr(1));
+    if ((*parts)[1].starts_with("H"))
+      reuse.hirExpressions->restore(std::string_view((*parts)[1]).substr(1));
+    auto &catalog = parts->back();
+    if (catalog.size() > 256 * 1024 || !catalog.starts_with("T\n"))
+      return;
+    std::istringstream lines(catalog.substr(2));
+    std::vector<std::string> names;
+    for (std::string name; std::getline(lines, name);) {
+      if (!plainName(name) || names.size() >= 4096 ||
+          (!names.empty() && name <= names.back()))
+        return;
+      names.push_back(std::move(name));
+    }
+    reuse.testCatalog->names = std::move(names);
+  }
+  void save(const FrontendReuse &reuse,
+            const CompilationResult &compiled) const {
+    if (!compiled.succeeded() || managedPathDiagnostic(policy, path, true))
+      return;
+    std::string catalog = "T\n";
+    if (compiled.testCases.size() <= 4096) {
+      for (const auto &name : compiled.testCases) {
+        if (!plainName(name) || catalog.size() + name.size() + 1 > 256 * 1024) {
+          catalog = "T\n";
+          break;
+        }
+        catalog += name + "\n";
+      }
+    }
+    auto payload = compilationObjectsPayload(
+        {"M" + reuse.mir->boundarySnapshot(),
+         "H" + reuse.hirExpressions->snapshot(), std::move(catalog)});
+    std::string error;
+    publishTextAtomically(path, key + digestText(payload) + payload, error);
+  }
+
+private:
+  // Only simple function identifiers enter generated source. Named test rows
+  // and other spellings use the original discovery path.
+  static bool plainName(std::string_view s) {
+    if (s.empty() || s.size() > 1024)
+      return false;
+    const auto start = [](char c) {
+      return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    };
+    while (!s.empty()) {
+      if (!start(s.front()))
+        return false;
+      s.remove_prefix(1);
+      while (!s.empty() &&
+             (start(s.front()) || (s.front() >= '0' && s.front() <= '9')))
+        s.remove_prefix(1);
+      if (s.empty())
+        return true;
+      if (!s.starts_with("::"))
+        return false;
+      s.remove_prefix(2);
+    }
+    return false;
+  }
+  const ManagedOutputPolicy &policy;
+  std::string key;
+  std::filesystem::path path;
+};
 class ProjectCodegenUnitCache final : public LlvmCodegenUnitCache {
 public:
   ProjectCodegenUnitCache(std::filesystem::path root,
@@ -4422,6 +4620,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   std::optional<std::filesystem::path> cacheEntry;
   std::optional<std::filesystem::path> objectEntry;
   std::string unitProducer;
+  std::vector<NativeObjectInput> nativeKeys;
   bool reusedObject = false;
   bool corruptCacheEntry = false;
   NativeLinkIdentityPlan linkIdentityPlan;
@@ -4502,7 +4701,11 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       std::string cachePolicyBypass;
       const std::optional<std::string> key = buildCacheKey(
           request, compilationInputs, *request.cache(), linkIdentityPlan,
-          cacheIdentityError, cachePolicyBypass, false, &unitProducer);
+          cacheIdentityError, cachePolicyBypass, false, &unitProducer,
+          codegen.incremental && !request.compilation().debugInfo() &&
+                  !request.nativeInputs().instrumentation
+              ? &nativeKeys
+              : nullptr);
       if (!key) {
         result.cache.status = BuildCacheStatus::Bypassed;
         result.cache.detail =
@@ -4693,19 +4896,39 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   }
 
   if (!compiledLibrary && !compiledImport && !reusedObject) {
+    auto compilation = request.compilation();
+    std::optional<ProjectFrontendSnapshot> frontendSnapshot;
+    if (codegen.incremental && !unitProducer.empty() &&
+        (cacheEntry || objectEntry)) {
+      frontendSnapshot.emplace(request, unitProducer);
+      auto reuse = compilation.frontendReuse();
+      frontendSnapshot->load(reuse);
+      reuse.bodyStore =
+          std::make_shared<ProjectParsedBodies>(request, unitProducer);
+      compilation = compilation.withFrontendReuse(std::move(reuse));
+    }
     std::optional<ProjectCodegenUnitCache> units;
     if (!unitProducer.empty() && (cacheEntry || objectEntry))
       units.emplace(request.cache()->root / "codegen-unit-v1",
                     *request.managedOutput(), std::move(unitProducer));
     if (standardImports.empty() && moduleImports.empty())
-      result.compilation = compileToSelectedBackend(
-          request.compilation(), std::move(compilationInputs), progress,
-          units ? &*units : nullptr);
+      result.compilation =
+          compileToSelectedBackend(compilation, std::move(compilationInputs),
+                                   progress, units ? &*units : nullptr);
     else
       result.compilation = compileWithLibraryImports(
-          request.compilation(), std::move(compilationInputs),
-          std::move(standardImports), progress, units ? &*units : nullptr,
-          std::move(moduleImports));
+          compilation, std::move(compilationInputs), std::move(standardImports),
+          progress, units ? &*units : nullptr, std::move(moduleImports));
+    if (frontendSnapshot) {
+      const auto &reuse = compilation.frontendReuse();
+      frontendSnapshot->save(reuse, result.compilation);
+      result.cache.reusedHirExpressions = reuse.hirExpressions->restoredHits();
+      result.cache.reusedTestCatalog = reuse.testCatalog->reused;
+      result.cache.reusedParsedUnits = reuse.bodyStore->reusedUnits;
+      result.cache.restoredMirBoundaryChecks =
+          reuse.mir->restoredBoundaryHits();
+      result.cache.reusedMirRoundBodies = reuse.mir->reusedLowerings();
+    }
     if (units && units->attempts) {
       result.cache.codegenUnits = units->attempts;
       result.cache.reusedCodegenUnits = units->hits;
@@ -4784,101 +5007,131 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   }
 
   const NativeToolchain nativeToolchain;
+  std::size_t nativeIndex = 0;
+  // Restore to the invocation's staging path. Normal publication and linking
+  // still run, including when a previous interrupted build left an object.
+  const auto compileNative = [&](const auto &compileRequest,
+                                 const std::filesystem::path &object,
+                                 auto &compilations,
+                                 ExecutableBuildStatus compilerFailure) {
+    const auto &staged = compileRequest.output();
+    TemporaryArtifact cleanup(staged, true);
+    const auto command = nativeToolchain.command(compileRequest);
+    std::string key;
+    std::filesystem::path row;
+    std::string error;
+    const std::size_t index = nativeIndex++;
+    const NativeObjectInput *input = nullptr;
+    if (cacheEntry && index < nativeKeys.size() &&
+        nativeKeys[index].source == compileRequest.source()) {
+      input = &nativeKeys[index];
+      IdentityBuilder identity;
+      identity.add("native-object-v1", input->memo.filename().string());
+      identity.add("translation-unit", input->digest);
+      for (const auto &argument : command)
+        identity.add("compile.arg", argument == staged.string()
+                                        ? std::string_view("<object>")
+                                        : std::string_view(argument));
+      key = identity.finish();
+      row = request.cache()->root / "native-object-v1" / key;
+      if (managedPathDiagnostic(*request.managedOutput(), row, false))
+        input = nullptr;
+    }
+    bool reused = false;
+    if (input) {
+      ++result.cache.nativeSources;
+      if (auto bytes =
+              readCompilationObjects(row, key, 1, result.cache.warning)) {
+        reused = writeBinaryFile(staged, bytes->front(), error);
+        if (reused)
+          ++result.cache.reusedNativeSources;
+      }
+    }
+    if (!reused) {
+      const ProgressScope compileProgress(progress, ProgressPhase::NativeSource,
+                                          compileRequest.source().string());
+      auto process = nativeToolchain.invoke(
+          compileRequest,
+          {.captureSuccessfulOutput =
+               input || request.captureSuccessfulNativeOutput()});
+      // A diagnostic-free translation unit can be replayed from bare object
+      // bytes. Keep warnings observable and detect input changes during
+      // compile.
+      if (input && process.succeeded() && process.output.empty() &&
+          !managedPathDiagnostic(*request.managedOutput(), row, true)) {
+        auto record = readNativeDiscoveryRecord(input->memo);
+        bool repaired = false;
+        if (record && nativeDiscoveryRecordHolds(*record, repaired)) {
+          IdentityBuilder current;
+          addNativeDiscoveryIdentity(current, input->label, input->source,
+                                     *record);
+          if (current.finish() == input->digest) {
+            if (auto bytes = readTextFile(staged, error)) {
+              auto payload = compilationObjectsPayload({std::move(*bytes)});
+              if (!publishTextAtomically(
+                      row, key + digestText(payload) + payload, error))
+                result.cache.warning =
+                    "gti: could not cache native source object: " + error;
+            }
+          }
+        }
+      }
+      if (process.succeeded() && !request.captureSuccessfulNativeOutput())
+        process.output.clear();
+      compilations.push_back({.source = compileRequest.source(),
+                              .object = object,
+                              .command = command,
+                              .process = std::move(process)});
+      if (!compilations.back().process.succeeded()) {
+        generatedArtifact.keep();
+        result.generatedSourceRetained = true;
+        result.status = compilerFailure;
+        return false;
+      }
+    }
+    const auto published = publishArtifact(staged, object);
+    if (!reused)
+      compilations.back().artifactPublishResult = published;
+    if (published.succeeded())
+      return true;
+    result.driverDiagnostic = "gti: failed to publish native object '" +
+                              object.string() +
+                              "': " + published.error.message();
+    generatedArtifact.keep();
+    result.generatedSourceRetained = true;
+    result.status = ExecutableBuildStatus::NativeObjectPublicationFailure;
+    return false;
+  };
   const auto compileNativeCSource =
       [&](const std::filesystem::path &source,
-          const std::filesystem::path &object, CStandard cStandard,
-          const std::vector<std::filesystem::path> &includeDirectories,
+          const std::filesystem::path &object, CStandard standard,
+          const std::vector<std::filesystem::path> &includes,
           const std::vector<std::string> &arguments) {
-        const ProgressScope nativeProgress(
-            progress, ProgressPhase::NativeSource, source.string());
-        const std::filesystem::path stagedObject = stagedArtifactPath(object);
-        TemporaryArtifact stagedNativeObject(stagedObject, true);
-        const NativeCCompileRequest cRequest(
-            *request.cCompiler(), source, stagedObject, cStandard,
-            request.compilation().optimization(), includeDirectories,
-            nativeSourceArguments(arguments, request.nativeInputs(),
-                                  request.compilation().debugInfo()),
-            request.nativeInputs().targetPolicy);
-        NativeCCompilationResult cCompilation{
-            .source = source,
-            .object = object,
-            .command = nativeToolchain.command(cRequest),
-            .process = nativeToolchain.invoke(
-                cRequest, {.captureSuccessfulOutput =
-                               request.captureSuccessfulNativeOutput()}),
-        };
-        if (!cCompilation.process.succeeded()) {
-          result.cCompilations.push_back(std::move(cCompilation));
-          generatedArtifact.keep();
-          result.generatedSourceRetained = true;
-          result.status = ExecutableBuildStatus::NativeCCompilerFailure;
-          return false;
-        }
-        cCompilation.artifactPublishResult =
-            publishArtifact(stagedObject, object);
-        const bool published = cCompilation.artifactPublishResult->succeeded();
-        if (!published) {
-          result.driverDiagnostic =
-              "gti: failed to publish native object '" + object.string() +
-              "': " + cCompilation.artifactPublishResult->error.message();
-        }
-        result.cCompilations.push_back(std::move(cCompilation));
-        if (!published) {
-          generatedArtifact.keep();
-          result.generatedSourceRetained = true;
-          result.status = ExecutableBuildStatus::NativeObjectPublicationFailure;
-          return false;
-        }
-        return true;
+        return compileNative(
+            NativeCCompileRequest(
+                *request.cCompiler(), source, stagedArtifactPath(object),
+                standard, request.compilation().optimization(), includes,
+                nativeSourceArguments(arguments, request.nativeInputs(),
+                                      request.compilation().debugInfo()),
+                request.nativeInputs().targetPolicy),
+            object, result.cCompilations,
+            ExecutableBuildStatus::NativeCCompilerFailure);
       };
   const auto compileNativeCppSource =
       [&](const std::filesystem::path &source,
           const std::filesystem::path &object,
-          const std::vector<std::filesystem::path> &includeDirectories,
+          const std::vector<std::filesystem::path> &includes,
           const std::vector<std::string> &arguments) {
-        const ProgressScope nativeProgress(
-            progress, ProgressPhase::NativeSource, source.string());
-        const std::filesystem::path stagedObject = stagedArtifactPath(object);
-        TemporaryArtifact stagedNativeObject(stagedObject, true);
-        const NativeCppCompileRequest cppRequest(
-            request.nativeCompiler(), source, stagedObject,
-            request.compilation().cppStandard(),
-            request.compilation().optimization(), includeDirectories,
-            nativeSourceArguments(arguments, request.nativeInputs(),
-                                  request.compilation().debugInfo()),
-            request.nativeInputs().targetPolicy);
-        NativeCppCompilationResult cppCompilation{
-            .source = source,
-            .object = object,
-            .command = nativeToolchain.command(cppRequest),
-            .process = nativeToolchain.invoke(
-                cppRequest, {.captureSuccessfulOutput =
-                                 request.captureSuccessfulNativeOutput()}),
-        };
-        if (!cppCompilation.process.succeeded()) {
-          result.cppCompilations.push_back(std::move(cppCompilation));
-          generatedArtifact.keep();
-          result.generatedSourceRetained = true;
-          result.status = ExecutableBuildStatus::NativeCppCompilerFailure;
-          return false;
-        }
-        cppCompilation.artifactPublishResult =
-            publishArtifact(stagedObject, object);
-        const bool published =
-            cppCompilation.artifactPublishResult->succeeded();
-        if (!published) {
-          result.driverDiagnostic =
-              "gti: failed to publish native object '" + object.string() +
-              "': " + cppCompilation.artifactPublishResult->error.message();
-        }
-        result.cppCompilations.push_back(std::move(cppCompilation));
-        if (!published) {
-          generatedArtifact.keep();
-          result.generatedSourceRetained = true;
-          result.status = ExecutableBuildStatus::NativeObjectPublicationFailure;
-          return false;
-        }
-        return true;
+        return compileNative(
+            NativeCppCompileRequest(
+                request.nativeCompiler(), source, stagedArtifactPath(object),
+                request.compilation().cppStandard(),
+                request.compilation().optimization(), includes,
+                nativeSourceArguments(arguments, request.nativeInputs(),
+                                      request.compilation().debugInfo()),
+                request.nativeInputs().targetPolicy),
+            object, result.cppCompilations,
+            ExecutableBuildStatus::NativeCppCompilerFailure);
       };
 
   std::vector<std::filesystem::path> cIncludeDirectories{

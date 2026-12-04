@@ -27,20 +27,25 @@
 namespace lang {
 class SourceLoader;
 class FrontendCache;
+class HirExpressionCache;
+class ParsedBodyStore;
+class MirVerificationCache;
+struct TestCatalogHint;
 class SemanticPreambleCache;
 } // namespace lang
 
 namespace lang::driver {
 
-// Frontend state a long-lived caller shares across the compilations it runs
-// in one process: parsed units and the analysed trusted prefix (standard
-// library) of each import graph. A compilation that adopts a preamble reports
-// what a fresh analysis reports (see "Trusted Prefix Preamble" in
-// docs/architecture/semantic-analysis.md). The `gti` command never sets it;
-// `gti-test` does, and its `--isolate` mode checks the two paths agree.
+// Long-lived callers can share in-memory syntax and semantic preambles.
+// Incremental project builds also supply independently keyed, durable phase
+// queries. All are optional and cold compilation uses the same checking rules.
 struct FrontendReuse {
+  std::shared_ptr<HirExpressionCache> hirExpressions;
   std::shared_ptr<FrontendCache> parses;
   std::shared_ptr<SemanticPreambleCache> preambles;
+  std::shared_ptr<MirVerificationCache> mir;
+  std::shared_ptr<TestCatalogHint> testCatalog;
+  std::shared_ptr<ParsedBodyStore> bodyStore;
 };
 
 enum class RuntimeProfile {

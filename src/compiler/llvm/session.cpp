@@ -11,6 +11,12 @@
 #include "loop_invariants.h"
 #include "private_atomics.h"
 
+#include <llvm/ADT/StringExtras.h>
+#include <llvm/Support/SHA256.h>
+#include <llvm/Support/xxhash.h>
+#include <llvm/Transforms/IPO/StripDeadPrototypes.h>
+#include <llvm/Transforms/Utils/Cloning.h>
+
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/ADT/StringMap.h>
@@ -587,9 +593,13 @@ llvm::GlobalVariable *Session::textLiteral(std::string_view text) {
   if (const auto found = textLiterals_.find(key); found != textLiterals_.end())
     return found->second;
   auto *data = llvm::ConstantDataArray::getString(context_, text, true);
-  auto *storage = new llvm::GlobalVariable(module_, data->getType(), true,
-                                           llvm::GlobalValue::PrivateLinkage,
-                                           data, "gti.text");
+  const auto name = options_.codegen.incremental
+                        ? "gti.text." + llvm::toHex(llvm::SHA256::hash(
+                                            llvm::arrayRefFromStringRef(text)))
+                        : std::string("gti.text");
+  auto *storage =
+      new llvm::GlobalVariable(module_, data->getType(), true,
+                               llvm::GlobalValue::PrivateLinkage, data, name);
   // The address of a text literal is not source-observable beyond this shared
   // identity, so later constant merging may fold it with an equal constant.
   storage->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
@@ -943,11 +953,67 @@ void requireCompleteCodegenDefinitions(
     throw std::logic_error("LLVM partition lost one or more definitions");
 }
 
-// Runs after the whole-module LLVM pipeline and final verification. All
-// partitioning and bitcode serialization take place on the owning thread.
+// The O0 pipeline normally runs before splitting. An incremental build can
+// defer it to dirty units when there are no mandatory cross-unit inlines.
+// Inspect the module once, before SplitModule changes linkage.
+static bool canOptimizeIncrementalUnits(const llvm::Module &module,
+                                        const LlvmBackendOptions &options) {
+  return options.codegen.incremental && options.codegen.units > 1 &&
+         options.optimization == LlvmCodegenOptimization::None &&
+         !options.debugInfo && !options.textualIr &&
+         options.instrumentation == LlvmInstrumentationMode::None &&
+         module.getModuleInlineAsm().empty() && module.alias_empty() &&
+         module.ifunc_empty() &&
+         llvm::none_of(module.global_values(),
+                       [](const llvm::GlobalValue &v) {
+                         return v.hasComdat() || v.hasAppendingLinkage() ||
+                                v.hasAvailableExternallyLinkage() ||
+                                v.hasPartition();
+                       }) &&
+         llvm::none_of(module, [](const llvm::Function &function) {
+           return function.hasFnAttribute(llvm::Attribute::AlwaysInline) ||
+                  llvm::any_of(function, [](const llvm::BasicBlock &block) {
+                    return block.hasAddressTaken() ||
+                           llvm::any_of(
+                               block, [](const llvm::Instruction &instruction) {
+                                 const auto *call =
+                                     llvm::dyn_cast<llvm::CallBase>(
+                                         &instruction);
+                                 return call &&
+                                        (call->isInlineAsm() ||
+                                         call->hasFnAttr(
+                                             llvm::Attribute::AlwaysInline));
+                               });
+                  });
+         });
+}
+
+static void optimizeIncrementalUnit(llvm::Module &unit,
+                                    llvm::TargetMachine &machine) {
+  llvm::LoopAnalysisManager loops;
+  llvm::FunctionAnalysisManager functions;
+  llvm::CGSCCAnalysisManager cgscc;
+  llvm::ModuleAnalysisManager modules;
+  llvm::PassBuilder builder(&machine);
+  builder.registerModuleAnalyses(modules);
+  builder.registerCGSCCAnalyses(cgscc);
+  builder.registerFunctionAnalyses(functions);
+  builder.registerLoopAnalyses(loops);
+  builder.crossRegisterProxies(loops, functions, cgscc, modules);
+  auto pipeline = builder.buildO0DefaultPipeline(llvm::OptimizationLevel::O0);
+  pipeline.run(unit, modules);
+  reuseCheckedArithmeticResults(unit);
+  std::string error;
+  llvm::raw_string_ostream stream(error);
+  if (llvm::verifyModule(unit, &stream))
+    throw std::logic_error("invalid optimized incremental unit: " + error);
+}
+
+// Partitioning and bitcode serialization take place on the owning thread.
 BackendArtifact emitObjectUnits(
     llvm::Module &module, const TargetInfo &target, LlvmBackendOptions options,
-    llvm::function_ref<void(unsigned, llvm::LLVMContext &)> testProbe) {
+    llvm::function_ref<void(unsigned, llvm::LLVMContext &)> testProbe,
+    llvm::function_ref<unsigned(const llvm::Function &)> sourcePartition) {
   const PhaseTimeScope codegenTiming("llvm-codegen");
   const auto unitCount = options.codegen.units;
   if (unitCount < 2 || unitCount > maxLlvmCodegenUnits)
@@ -969,9 +1035,15 @@ BackendArtifact emitObjectUnits(
       OriginalSymbol original{value.getName().str(), value.getLinkage(),
                               value.getVisibility(), value.isDSOLocal()};
       std::string name;
-      do {
-        name = "__gti_native_v1_codegen_" + std::to_string(symbolIndex++);
-      } while (module.getNamedValue(name));
+      // A new private definition must not renumber every subsequent symbol.
+      // Keep unnamed definitions and collisions on the reserved ordinal path.
+      if (options.codegen.incremental && value.hasName())
+        name = "__gti_native_v1_local_" + original.name;
+      if (name.empty() || module.getNamedValue(name)) {
+        do {
+          name = "__gti_native_v1_codegen_" + std::to_string(symbolIndex++);
+        } while (module.getNamedValue(name));
+      }
       value.setName(name);
       locals.try_emplace(name, std::move(original));
     }
@@ -993,7 +1065,7 @@ BackendArtifact emitObjectUnits(
   unsigned nextPartition = 0;
   // Hold one cloned LLVM module at a time. The remaining partitions live
   // only as bitcode until a bounded worker materializes them in its context.
-  llvm::SplitModule(module, unitCount, [&](std::unique_ptr<llvm::Module> part) {
+  const auto consume = [&](std::unique_ptr<llvm::Module> part) {
     if (validate)
       consumeCodegenUnitDefinitions(*part, definitions);
     for (auto &value : part->global_values()) {
@@ -1005,7 +1077,28 @@ BackendArtifact emitObjectUnits(
     }
     llvm::raw_svector_ostream buffer(units.at(nextPartition++).bitcode);
     llvm::WriteBitcodeToFile(*part, buffer);
-  });
+  };
+  if (sourcePartition) {
+    // Keep program-wide descriptor tables in one data unit. Their layout
+    // changes whenever a failure site is inserted anywhere in the target.
+    llvm::DenseMap<const llvm::GlobalValue *, unsigned> owners;
+    for (auto &value : module.global_values()) {
+      if (value.isDeclaration())
+        continue;
+      if (value.hasLocalLinkage())
+        value.setLinkage(llvm::GlobalValue::ExternalLinkage);
+      const auto *function = llvm::dyn_cast<llvm::Function>(&value);
+      owners[&value] = function ? sourcePartition(*function) : 0;
+    }
+    for (unsigned i = 0; i < unitCount; ++i) {
+      llvm::ValueToValueMapTy map;
+      consume(llvm::CloneModule(module, map, [&](const llvm::GlobalValue *v) {
+        return owners.lookup(v) == i;
+      }));
+    }
+  } else {
+    llvm::SplitModule(module, unitCount, consume);
+  }
   if (nextPartition != unitCount)
     throw std::logic_error("LLVM partition count differs from the request");
   if (validate)
@@ -1048,6 +1141,10 @@ BackendArtifact emitObjectUnits(
       }
       for (auto *value : unused)
         value->eraseFromParent();
+      if (options.codegen.incremental) {
+        llvm::ModuleAnalysisManager analyses;
+        llvm::StripDeadPrototypesPass().run(**part, analyses);
+      }
       if (validate) {
         std::string error;
         llvm::raw_string_ostream stream(error);
@@ -1061,6 +1158,10 @@ BackendArtifact emitObjectUnits(
       std::string key;
       if (options.unitCache) {
         llvm::SmallVector<char, 0> codegenInput;
+        if (options.codegen.incremental) {
+          codegenInput.push_back(sourcePartition ? 'U' : 'M');
+          codegenInput.push_back(static_cast<char>(i));
+        }
         llvm::raw_svector_ostream buffer(codegenInput);
         llvm::WriteBitcodeToFile(**part, buffer);
         if (auto hit = options.unitCache->lookup(
@@ -1070,6 +1171,8 @@ BackendArtifact emitObjectUnits(
         }
       }
       auto machine = makeMachine(target, options);
+      if (sourcePartition)
+        optimizeIncrementalUnit(**part, *machine);
       unit.object = emitMachineObject(**part, *machine);
       // Informational machine-pass remarks are private on successful emission.
       if (options.unitCache && !unit.diagnosticError)
@@ -1211,6 +1314,28 @@ BackendArtifact Session::emitObject() {
       for (auto &function : module_)
         if (!function.isDeclaration() && !function.hasFnAttribute("tune-cpu"))
           function.addFnAttr("tune-cpu", tune);
+  }
+  if (canOptimizeIncrementalUnits(module_, options_)) {
+    verify();
+    llvm::DenseMap<const llvm::Function *, unsigned> owners;
+    for (const auto &[id, function] : sourceDefinitions_) {
+      const auto *instance = program().findFunctionInstance(id);
+      if (instance)
+        owners[function] =
+            1 + instance->sourceUnit % (options_.codegen.units - 1);
+    }
+    return emitObjectUnits(
+        module_, program().target(), options_, {},
+        [&](const llvm::Function &function) {
+          if (const unsigned owner = owners.lookup(&function))
+            return owner;
+          const auto name = function.getName();
+          return 1u + static_cast<unsigned>(
+                          llvm::xxh3_64bits(
+                              reinterpret_cast<const uint8_t *>(name.data()),
+                              name.size()) %
+                          (options_.codegen.units - 1));
+        });
   }
   llvm::LoopAnalysisManager loops;
   llvm::FunctionAnalysisManager functions;

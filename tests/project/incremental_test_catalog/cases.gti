@@ -1,0 +1,2 @@
+import "helper.gti";
+[[test]] void original() { [[discard]] value(); }

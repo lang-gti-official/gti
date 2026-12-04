@@ -1,0 +1,19 @@
+// The default rebuild reuses checked test discovery and rejects stale names or invalid edited bodies.
+$ gti test cases --verbose
+stderr: Test result: 1 passed
+$ python3 edit.py body
+$ gti test cases --verbose
+stderr: Test result: 1 passed
+stderr: reused checked test catalog
+stderr: restored parsed bodies in
+stderr: restored HIR full-expression assignments for
+$ python3 edit.py rename
+$ gti test cases --verbose
+stderr: renamed ... passed
+!stderr: original ... passed
+!stderr: reused checked test catalog
+$ python3 edit.py error
+$ gti test cases --verbose
+? 65
+stderr: missing_value
+!stderr: reused checked test catalog

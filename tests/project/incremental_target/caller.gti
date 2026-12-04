@@ -1,0 +1,6 @@
+export module caller;
+import "box.gti";
+export int observation() {
+    Box box{};
+    return int(sizeof(Box) + box.read());
+}

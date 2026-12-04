@@ -1,0 +1,7 @@
+manifest-version = 1
+[package]
+name = "catalog"
+version = "0.1.0"
+[targets.cases]
+kind = "test"
+root = "cases.gti"

@@ -2039,9 +2039,12 @@ SemanticModel::findResolvedSymbol(const Expr &expression) const {
 
 std::optional<Diagnostic>
 SemanticModel::executableEntryDiagnostic(SourceUnitId entryUnit,
-                                         const std::string &entryPath) const {
+                                         const std::string &entryPath,
+                                         bool ignoreGenerated) const {
   std::vector<const FunctionInfo *> candidates;
   for (const auto &[declaration, function] : functions) {
+    if (ignoreGenerated && declaration->generatedTestEntry())
+      continue;
     if (function.entryPoint && function.sourceUnit == entryUnit &&
         declaration->body()) {
       return std::nullopt;
