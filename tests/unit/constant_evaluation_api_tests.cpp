@@ -5,6 +5,7 @@
 // equivalence and work metrics) and native stack segments. (Moved unchanged
 // from the former compiler_constexpr_tests.cpp; its GTI-source cases became
 // tests/ui/constexpr files.)
+#include "../../src/compiler/staged_closure_journal.h"
 #include "../llvm_backend_test_support.h"
 #include "../lowered_program_test_support.h"
 #include "../temporary_directory.h"
@@ -2007,6 +2008,36 @@ int main() { return 0; }
 }
 
 } // namespace
+
+GTI_UNIT_TEST(staged_closure_journal_limits) {
+  lang::StagedClosureJournal<int> journal(2, 10);
+  auto value = std::make_shared<const int>(42);
+  std::weak_ptr<const int> lifetime = value;
+  auto outer = journal.reserve(value, 6);
+  auto copied = outer;
+  auto inner = journal.reserve(value, 4);
+  expect(outer && inner && !journal.reserve(value, 0) &&
+             journal.remainingCount() == 0 && journal.remainingBytes() == 0,
+         "nested pending writes share one entry and byte budget");
+  inner.reset();
+  expect(!journal.reserve(value, 5) && journal.remainingBytes() == 4,
+         "discarding one nested write returns only its own reservation");
+  outer.reset();
+  expect(journal.remainingBytes() == 4,
+         "copied callbacks share the original reservation until discarded");
+  value.reset();
+  auto committed = copied ? copied->take() : nullptr;
+  expect(committed && *committed == 42 && !copied->take() &&
+             journal.remainingBytes() == 10 && journal.remainingCount() == 2,
+         "commit transfers its closure and releases its charge exactly once");
+  committed.reset();
+  expect(lifetime.expired(),
+         "a surviving callback does not keep a committed closure alive");
+  value = std::make_shared<const int>(1);
+  expect(!journal.reserve(value, 11) && journal.reserve(value, 10),
+         "an oversized implementation cannot displace an exact-fit write");
+  return failures == 0 ? 0 : 1;
+}
 
 GTI_UNIT_TEST(staged_macro_cache_admission) {
   // Each different template argument needs a distinct verified closure. The

@@ -20,6 +20,7 @@
 #include "semantic_reflection_traits.h"
 #include "semantic_spelling.h"
 #include "source_text.h"
+#include "staged_closure_journal.h"
 
 #include <cassert>
 #include <chrono>
@@ -2192,6 +2193,9 @@ private:
     struct Closure;
     static constexpr std::size_t closureCapacity = 256;
     static constexpr std::size_t closureByteCapacity = 256U << 20;
+    using ClosureReservation = StagedClosureJournal<Closure>::Reservation;
+    StagedClosureJournal<Closure> pendingClosures{closureCapacity,
+                                                  closureByteCapacity};
     struct ClosureEntry {
       std::shared_ptr<const Closure> closure;
       double priority = 0;
@@ -2215,7 +2219,9 @@ private:
     void record(Result result);
     [[nodiscard]] std::shared_ptr<const Closure>
     findClosure(const Key &key, std::size_t depth, std::size_t remainingSteps);
-    void recordClosure(std::shared_ptr<const Closure> closure);
+    std::shared_ptr<ClosureReservation>
+    reserveClosure(std::shared_ptr<const Closure> closure);
+    void recordClosure(ClosureReservation &reservation);
     // Executor-local transient owners name allocations of one evaluation;
     // neither a key nor a result may carry one.
     [[nodiscard]] static bool reusable(const ConstantValue &value);

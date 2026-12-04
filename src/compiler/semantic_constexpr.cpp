@@ -734,8 +734,14 @@ std::size_t bodyBytes(const MirBody &body) {
 template <typename Program> std::size_t programBytes(const Program &program) {
   const auto bodies = [](const auto &instances) {
     std::size_t bytes = tableBytes(instances);
-    for (const auto &instance : instances)
+    for (const auto &instance : instances) {
       bytes += bodyBytes(instance.body);
+      if constexpr (requires { instance.parameterBindings; })
+        bytes +=
+            tableBytes(instance.parameterTypes, instance.parameterBindings);
+      if constexpr (requires { instance.typeArguments; })
+        bytes += tableBytes(instance.typeArguments, instance.valueArguments);
+    }
     return bytes;
   };
   std::size_t bytes =
@@ -746,9 +752,12 @@ template <typename Program> std::size_t programBytes(const Program &program) {
       tableBytes(program.classInstances(), program.foreignStorageDeclarations(),
                  program.nativeCallbackAdapters(), program.threadTaskAdapters(),
                  program.threadLocalStorage());
-  for (const auto &instance : program.classInstances())
+  for (const auto &instance : program.classInstances()) {
     bytes +=
         tableBytes(instance.fields, instance.bases, instance.virtualDispatch);
+    if constexpr (requires { instance.typeArguments; })
+      bytes += tableBytes(instance.typeArguments, instance.valueArguments);
+  }
   for (const auto &storage : program.threadLocalStorage())
     bytes += bodyBytes(storage.initializer);
   return bytes;
@@ -815,9 +824,33 @@ auto SemanticVisitor::Impl::StagedConstantResults::findClosure(
   return nullptr;
 }
 
+auto SemanticVisitor::Impl::StagedConstantResults::reserveClosure(
+    std::shared_ptr<const Closure> closure)
+    -> std::shared_ptr<ClosureReservation> {
+  const auto bytes = closure->estimatedBytes;
+  auto held = pendingClosures.reserve(std::move(closure), bytes);
+  if (!held)
+    return nullptr;
+  // Pending writes and published entries share both limits. Pending work is
+  // invisible and non-evictable. A fresh implementation can displace cold
+  // published work even when the cache was full before verification.
+  while (closures.size() > pendingClosures.remainingCount() ||
+         closureBytes > pendingClosures.remainingBytes()) {
+    const auto victim = std::min_element(
+        closures.begin(), closures.end(), [](const auto &a, const auto &b) {
+          return a.second.priority < b.second.priority;
+        });
+    evictionAge = victim->second.priority;
+    closureBytes -= victim->second.closure->estimatedBytes;
+    closures.erase(victim);
+  }
+  return held;
+}
+
 auto SemanticVisitor::Impl::StagedConstantResults::recordClosure(
-    std::shared_ptr<const Closure> closure) -> void {
-  if (!enabled || closure->estimatedBytes > closureByteCapacity)
+    ClosureReservation &reservation) -> void {
+  auto closure = reservation.take();
+  if (!closure)
     return;
   const auto keyHash = hash(closure->key);
   const auto [first, last] = closures.equal_range(keyHash);
@@ -834,19 +867,8 @@ auto SemanticVisitor::Impl::StagedConstantResults::recordClosure(
       break;
     }
   }
-  // GreedyDual-Size: pay for a new verified implementation by evicting the
-  // least valuable retained work. Aging lets a once-expensive cold entry
-  // leave the cache, while actual reuse refreshes its value.
-  while (closures.size() >= closureCapacity ||
-         closureBytes > closureByteCapacity - closure->estimatedBytes) {
-    const auto victim = std::min_element(
-        closures.begin(), closures.end(), [](const auto &a, const auto &b) {
-          return a.second.priority < b.second.priority;
-        });
-    evictionAge = victim->second.priority;
-    closureBytes -= victim->second.closure->estimatedBytes;
-    closures.erase(victim);
-  }
+  // GreedyDual-Size: age newly published work from the last eviction. A
+  // cache hit refreshes its priority by the measured preparation cost.
   closureBytes += closure->estimatedBytes;
   const double priority = evictionAge + uses * closure->preparationCostPerByte;
   closures.emplace(keyHash, ClosureEntry{std::move(closure), priority, uses});
@@ -1549,13 +1571,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       lowered->key = *closureKey;
       lowered->measureRetention(std::chrono::steady_clock::now() -
                                 preparationStart);
-      // An oversized implementation can execute without being held by the
-      // journal. Record eligible closures only if the attempt ends clean.
-      if (lowered->estimatedBytes <= StagedConstantResults::closureByteCapacity)
+      if (auto held = stagedConstants->reserveClosure(lowered))
         writeBodyDependentCache(
-            [stagedConstants,
-             recorded = std::shared_ptr<const StagedConstantResults::Closure>(
-                 lowered)] { stagedConstants->recordClosure(recorded); });
+            [stagedConstants, held] { stagedConstants->recordClosure(*held); });
     }
     closure = std::move(lowered);
   }
