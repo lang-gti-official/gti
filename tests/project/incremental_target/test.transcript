@@ -1,21 +1,24 @@
 // A private body reuses unaffected code. A public layout or native header change reaches its caller.
-$ gti run --incremental --verbose
+$ gti run --verbose
 ? 23
 stderr: reused 0/2 native source objects
 $ python3 edit.py private
-$ gti run --incremental --verbose
+$ gti run --verbose
 ? 21
 stderr: reused 2/2 native source objects
 !stderr: reused 0/8 LLVM
 !stderr: reused 8/8 LLVM
 $ python3 edit.py layout
-$ gti run --incremental --verbose
+$ gti run --verbose
 ? 29
 stderr: reused 2/2 native source objects
 !stderr: reused 8/8 LLVM
 $ python3 edit.py header
-$ gti run --incremental --verbose
+$ gti run --verbose
 ? 26
 stderr: reused 8/8 LLVM code generation units; reused 1/2 native source objects
 $ gti run --no-cache
 ? 26
+$ gti run --no-incremental --verbose
+? 26
+!stderr: /8 LLVM code generation units

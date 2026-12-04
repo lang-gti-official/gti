@@ -259,12 +259,22 @@ enum class ProjectCommand {
 };
 
 struct ProjectOptions {
-  bool incremental = false;
+  std::optional<bool> incremental;
   std::optional<unsigned> codegenUnits;
   std::optional<unsigned> codegenThreads;
 
-  lang::LlvmCodegenUnits codegenPolicy() const {
-    return {codegenUnits.value_or(1), codegenThreads.value_or(0), incremental};
+  lang::LlvmCodegenUnits
+  codegenPolicy(const lang::driver::ProjectBuildPlan *plan = nullptr) const {
+    // Apply the default after resolving the target. Library producers and
+    // provenance reports retain their own artifact/publication contracts.
+    const bool eligible =
+        plan && !buildReport && plan->compiledImports().empty() &&
+        plan->backend() == lang::BackendKind::Llvm &&
+        (plan->targetKind() == lang::driver::ProjectTargetKind::Executable ||
+         plan->targetKind() == lang::driver::ProjectTargetKind::Test);
+    const bool enabled = incremental.value_or(eligible && !codegenUnits);
+    return {codegenUnits.value_or(enabled ? 8u : 1u),
+            codegenThreads.value_or(0), enabled};
   }
 
   std::optional<lang::RawPointerAuditMode> rawPointerAudit;
@@ -520,9 +530,11 @@ void printUsage(std::ostream &stream) {
          "Lines).\n"
          "      --std <version>  Override c++20 or c++23.\n"
          "      --codegen-units <N>  Split LLVM machine-code generation "
-         "(default 1).\n"
-         "      --incremental    Reuse unchanged GTI and native object files "
-         "(default: 8 units).\n"
+         "(explicit count overrides the default).\n"
+         "      --incremental    Reuse unchanged build work (default for "
+         "hosted "
+         "project executables and tests, 8 units).\n"
+         "      --no-incremental Disable incremental project compilation.\n"
          "      --codegen-threads <N>  Bound code generation workers.\n"
          "      --backend <name> Select llvm or cpp for executable builds "
          "(default: llvm on arm64 macOS and x86_64 Linux, cpp elsewhere).\n"
@@ -1448,8 +1460,8 @@ ArgumentResult parseProjectArguments(int argc, char *argv[],
       options.cc = argv[index];
       continue;
     }
-    if (argument == "--incremental") {
-      options.incremental = true;
+    if (argument == "--incremental" || argument == "--no-incremental") {
+      options.incremental = argument == "--incremental";
       continue;
     }
     if (argument == "--codegen-units" || argument == "--codegen-threads") {
@@ -1685,7 +1697,7 @@ ArgumentResult parseProjectArguments(int argc, char *argv[],
     }
     options.target = argument;
   }
-  if (options.incremental) {
+  if (options.incremental.value_or(false)) {
     if (options.codegenUnits == 1) {
       std::cerr
           << "gti: --incremental requires at least two code generation units\n";
@@ -2670,18 +2682,32 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
       std::cerr << "bypassed";
       break;
     }
-    if (result.cache.codegenUnits)
-      std::cerr << "; reused " << result.cache.reusedCodegenUnits << "/"
-                << result.cache.codegenUnits << " LLVM code generation units";
-    if (result.cache.nativeSources)
-      std::cerr << "; reused " << result.cache.reusedNativeSources << "/"
-                << result.cache.nativeSources << " native source objects";
     if (!result.cache.key.empty()) {
       std::cerr << ' ' << result.cache.key;
     }
     if (result.cache.detail) {
       std::cerr << " (" << *result.cache.detail << ')';
     }
+    if (result.cache.codegenUnits)
+      std::cerr << "; reused " << result.cache.reusedCodegenUnits << "/"
+                << result.cache.codegenUnits << " LLVM code generation units";
+    if (result.cache.nativeSources)
+      std::cerr << "; reused " << result.cache.reusedNativeSources << "/"
+                << result.cache.nativeSources << " native source objects";
+    if (result.cache.reusedParsedUnits)
+      std::cerr << "; restored parsed bodies in "
+                << result.cache.reusedParsedUnits << " source units";
+    if (result.cache.reusedTestCatalog)
+      std::cerr << "; reused checked test catalog";
+    if (result.cache.reusedHirExpressions)
+      std::cerr << "; restored HIR full-expression assignments for "
+                << result.cache.reusedHirExpressions << " bodies";
+    if (result.cache.restoredMirBoundaryChecks)
+      std::cerr << "; " << result.cache.restoredMirBoundaryChecks
+                << " restored MIR boundary checks";
+    if (result.cache.reusedMirRoundBodies)
+      std::cerr << "; " << result.cache.reusedMirRoundBodies
+                << " MIR bodies reused between lowering rounds";
     std::cerr << '\n';
   }
   for (const lang::driver::NativeCCompilationResult &compilation :
@@ -3301,7 +3327,7 @@ int buildProjectPlan(
                   plan.declaredConfigurationFlags(),
                   plan.rawPointerAuditLibraryFindings())
                   .withBackend(plan.backend())
-                  .withLlvmCodegenUnits(options.codegenPolicy())
+                  .withLlvmCodegenUnits(options.codegenPolicy(&plan))
                   .withCompileLimits(plan.compileLimits()),
               toolchain, plan.generatedSource(), plan.output(), cppCompiler,
               nativeInputs, plan.keepCpp(), true, options.verbose,
@@ -3385,9 +3411,11 @@ int runProjectBuildAll(const ProjectOptions &options, const char *driver) {
       std::max(1u, std::thread::hardware_concurrency());
   const unsigned requestedJobs =
       options.jobs ? static_cast<unsigned>(*options.jobs) : hardwareJobs;
-  const unsigned jobBudget = options.codegenPolicy().units > 1
-                                 ? std::min(requestedJobs, hardwareJobs)
-                                 : requestedJobs;
+  const bool parallelCodegen = std::any_of(
+      resolution.plans.begin(), resolution.plans.end(),
+      [&](const auto &plan) { return options.codegenPolicy(&plan).units > 1; });
+  const unsigned jobBudget =
+      parallelCodegen ? std::min(requestedJobs, hardwareJobs) : requestedJobs;
   const std::size_t boundedJobs = std::min<std::size_t>(targetCount, jobBudget);
   if (options.verbose) {
     std::cerr << "gti: building " << targetCount << " targets with "
@@ -3427,14 +3455,18 @@ int runProjectBuildAll(const ProjectOptions &options, const char *driver) {
       command.emplace_back("--std");
       command.emplace_back(lang::cli::cppStandardName(*options.standard));
     }
-    if (options.incremental)
+    const auto codegen = options.codegenPolicy(&plan);
+    if (options.incremental.value_or(false))
       command.emplace_back("--incremental");
-    if (options.codegenUnits || options.codegenThreads) {
-      const auto codegen = options.codegenPolicy();
+    else if (options.incremental == false)
+      command.emplace_back("--no-incremental");
+    if (codegen.units > 1 || options.codegenUnits || options.codegenThreads) {
       const unsigned budget =
           std::max(1u, hardwareJobs / static_cast<unsigned>(boundedJobs));
-      command.emplace_back("--codegen-units");
-      command.push_back(std::to_string(codegen.units));
+      if (options.codegenUnits) {
+        command.emplace_back("--codegen-units");
+        command.push_back(std::to_string(*options.codegenUnits));
+      }
       command.emplace_back("--codegen-threads");
       command.push_back(std::to_string(
           codegen.threads == 0 ? std::min(budget, codegen.units)

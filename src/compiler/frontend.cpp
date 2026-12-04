@@ -156,6 +156,50 @@ std::string testSelectorLiteral(std::string_view value) {
   return result + "\"";
 }
 
+// The loader has already applied target/configuration directives. Keep its
+// exact declaration tokens and parse only the shells of recorded bodies.
+static std::optional<CachedParsedUnit>
+readParsedBodies(std::string_view bytes, const SourceUnit &unit,
+                 std::string_view source) {
+  try {
+    auto archive = decodeTemplateModule(bytes);
+    if (archive.bodies.empty() ||
+        archive.declarations.size() != source.size() || archive.projectSyntax ||
+        !archive.embeddedFiles.empty() || !unit.tokens)
+      return std::nullopt;
+    std::vector<Token> shell;
+    std::size_t depth = 0;
+    for (const auto &token : *unit.tokens) {
+      if (depth) {
+        if (token.kind == TokenKind::LEFT_BRACE)
+          ++depth;
+        if (token.kind != TokenKind::RIGHT_BRACE || --depth)
+          continue;
+      } else if (token.kind == TokenKind::LEFT_BRACE &&
+                 archive.bodies.contains(token.position)) {
+        depth = 1;
+      }
+      shell.push_back(token);
+    }
+    if (depth)
+      return std::nullopt;
+    Parser parser(std::move(shell), archive.declarations);
+    Program parsed = parser.parse();
+    if (parser.hadError() || !parser.errors().empty())
+      return std::nullopt;
+    auto declarations = parsed.declarations();
+    (void)restoreTemplateBodies(declarations, archive, unit.path.string());
+    auto names = compiledTemplateLifetimeNames(archive, unit.path.string());
+    return CachedParsedUnit{
+        .declarations = std::move(declarations),
+        .lifetimeNames = names.empty() ? nullptr
+                                       : std::make_shared<const LifetimeNames>(
+                                             std::move(names))};
+  } catch (const std::invalid_argument &) {
+    return std::nullopt;
+  }
+}
+
 const FunctionDecl *editedFunction(const StmtList &items, std::string_view path,
                                    std::size_t start, std::size_t end) {
   for (const auto &item : items) {
@@ -1334,6 +1378,77 @@ SemanticPreambleBuild::run(const std::atomic<bool> *cancellation,
   return preamble;
 }
 
+// Both discovery and a speculative rebuild construct exactly the same
+// compiler-generated entry. It is always subjected to normal checking.
+bool Frontend::appendTestDispatcher(
+    FrontendResult &result, SourceUnit &entry,
+    const std::unordered_map<std::string, std::string> &caseFunctions) {
+  const std::string *original = result.sources.find(entry.path.string());
+  const std::string prefix = original == nullptr ? std::string{} : *original;
+  // Generated locals must not collide with an annotated global
+  // function: generated-call lookup may cross source-unit boundaries.
+  const auto freshLocal = [&](std::string candidate) {
+    while (std::binary_search(result.testCases.begin(), result.testCases.end(),
+                              candidate))
+      candidate += '_';
+    return candidate;
+  };
+  const std::string argcName = freshLocal("gti_test_argc");
+  const std::string argvName = freshLocal("gti_test_argv");
+  std::string dispatcher = "\nint main(int " + argcName +
+                           ", std::vector<std::string> " + argvName +
+                           ") {\n  if (" + argcName + " != 2) { return 2; }\n";
+  for (const std::string &name : result.testCases) {
+    dispatcher += "  if (" + argvName +
+                  "[std::size_t(1)] == " + testSelectorLiteral(name) + ") { " +
+                  caseFunctions.at(name) + "(); return 0; }\n";
+  }
+  dispatcher += "  return 2;\n}\n";
+  const std::string expanded = prefix + dispatcher;
+  Lexer lexer;
+  std::vector<Token> tokens = lexer.scan(dispatcher, entry.path.string());
+  const int lineOffset =
+      static_cast<int>(std::count(prefix.begin(), prefix.end(), '\n'));
+  for (Token &token : tokens) {
+    token.position += prefix.size();
+    token.line += lineOffset;
+    token.generated = true;
+  }
+  Parser parser(std::move(tokens), expanded);
+  Program generated = parser.parse();
+  for (const StmtPtr &statement : generated.declarations()) {
+    if (stmtAs<FunctionDecl>(statement.get()) != nullptr)
+      static_cast<FunctionDecl *>(statement.get())->markGeneratedTestEntry();
+  }
+  if (lexer.hadError() || parser.hadError()) {
+    result.diagnostics.push_back(makeDiagnostic(
+        DiagnosticId::InvalidFunctionContract,
+        SourceSpan{entry.path.string(), 0, 0, 1},
+        {"The compiler could not construct the "
+         "annotated test dispatcher: " +
+         (parser.errors().empty() ? std::string("invalid generated tokens")
+                                  : parser.errors().front().message)}));
+    return false;
+  } else {
+    StmtList statements = result.program.declarations();
+    const std::size_t insertion =
+        entry.declarationStart + entry.declarationCount;
+    const std::size_t count = generated.declarations().size();
+    statements.insert(
+        statements.begin() + static_cast<std::ptrdiff_t>(insertion),
+        generated.declarations().begin(), generated.declarations().end());
+    for (auto &unit : result.sourceGraph.units) {
+      if (unit.id != entry.id && unit.declarationStart >= insertion)
+        unit.declarationStart += count;
+    }
+    entry.declarationCount += count;
+    entry.sourceDigest = sourceTextDigest(expanded);
+    result.sources.set(entry.path.string(), expanded);
+    result.program = Program(std::move(statements));
+    return true;
+  }
+}
+
 Frontend::Frontend(FrontendOptions options) : options(std::move(options)) {}
 
 FrontendResult Frontend::analyze(
@@ -1479,6 +1594,20 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
           options.cache && !unit->compiledTemplate
               ? options.cache->lookupParsed(key)
               : std::nullopt;
+      std::string bodyKey;
+      const auto *bodySource = result.sources.find(unit->path.string());
+      if (!cached && options.bodyStore && !unit->compiledTemplate &&
+          unit->embeddedFiles.empty() && unit->tokens && bodySource &&
+          bodySource->size() <= compiledTemplateSyntaxLimit &&
+          !options.completionOffset && result.sourceValid) {
+        bodyKey = options.bodyStore->keyFor(*unit, *bodySource);
+        if (!bodyKey.empty())
+          if (auto bytes = options.bodyStore->read(bodyKey))
+            if ((cached = readParsedBodies(*bytes, *unit, *bodySource))) {
+              ++options.bodyStore->reusedUnits;
+              unit->tokens.reset();
+            }
+      }
       if (cached) {
         unitDeclarations = std::move(cached->declarations);
         unit->lifetimeNames = cached->lifetimeNames;
@@ -1555,6 +1684,17 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
                                     ? nullptr
                                     : std::make_shared<const LifetimeNames>(
                                           parser.lifetimeNames());
+        }
+        if (!bodyKey.empty() && !parser.hadError() && parser.errors().empty()) {
+          try {
+            auto archive = compileTemplateModule(unitDeclarations, *bodySource,
+                                                 parser.lifetimeNames());
+            if (!archive.bodies.empty())
+              options.bodyStore->write(bodyKey, encodeTemplateModule(archive));
+          } catch (const std::invalid_argument &) {
+            // Some valid syntax has no portable recipe. Its normal parse
+            // stands.
+          }
         }
         StmtList embeddedDeclarations;
         for (const auto &file : unit->embeddedFiles) {
@@ -1633,6 +1773,31 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
     result.parsingComplete = true;
     return result;
   }
+  if (options.testCatalogHint && !options.testCatalogHint->names.empty() &&
+      options.program.testSuite && options.synthesizeTestEntry &&
+      result.syntaxValid && result.sourceValid && !options.completionOffset &&
+      options.rawPointerAudit == RawPointerAuditMode::Off) {
+    // Fresh semantic and MIR checking below authenticates the hint. Keep the
+    // original parsed graph so stale names or errors get cold diagnostics.
+    FrontendResult trial;
+    trial.program = Program(result.program.declarations());
+    trial.sources = result.sources;
+    trial.sourceGraph = result.sourceGraph;
+    trial.diagnostics = result.diagnostics;
+    trial.syntaxValid = trial.sourceValid = true;
+    trial.testCases = options.testCatalogHint->names;
+    std::unordered_map<std::string, std::string> functions;
+    for (const auto &name : trial.testCases)
+      functions.emplace(name, name);
+    auto *entry = trial.sourceGraph.findUnit(trial.sourceGraph.entryUnit());
+    if (entry && appendTestDispatcher(trial, *entry, functions)) {
+      trial = checkParsed(entryPath, std::move(trial), {}, true);
+      if (trial.canGenerateCode() && trial.diagnostics.empty()) {
+        options.testCatalogHint->reused = true;
+        return trial;
+      }
+    }
+  }
   return checkParsed(entryPath, std::move(result));
 }
 
@@ -1653,10 +1818,10 @@ Frontend::analyzeParsed(const std::filesystem::path &entryPath,
   return result;
 }
 
-FrontendResult
-Frontend::checkParsed(const std::filesystem::path &entryPath,
-                      FrontendResult result,
-                      const DiagnosticCheckpoint &observer) const {
+FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
+                                     FrontendResult result,
+                                     const DiagnosticCheckpoint &observer,
+                                     bool predictedDispatcher) const {
   if (!result.syntaxValid && !options.analyzeRecoveredProgram)
     return result;
   if (options.cancellation &&
@@ -1931,6 +2096,8 @@ Frontend::checkParsed(const std::filesystem::path &entryPath,
       testDiscoveryComplete = true;
       SourceUnit *entry =
           result.sourceGraph.findUnit(result.sourceGraph.entryUnit());
+      auto predicted = std::move(result.testCases);
+      result.testCases.clear();
       std::unordered_map<std::string, std::string> caseFunctions;
       for (const FunctionInfo *function : semantic.model().testFunctions()) {
         const SourceUnit *unit =
@@ -1953,8 +2120,18 @@ Frontend::checkParsed(const std::filesystem::path &entryPath,
         }
       }
       std::sort(result.testCases.begin(), result.testCases.end());
-      if (result.semanticValid && !result.testCases.empty() &&
-          entry != nullptr) {
+      if (predictedDispatcher) {
+        // Project receipts contain only ordinary identifier-named functions.
+        // Named cases and overload changes return to the authoritative path.
+        if (!entry || !result.semanticValid || result.testCases != predicted ||
+            !semantic.model().executableEntryDiagnostic(
+                entry->id, entry->path.string(), true) ||
+            std::any_of(
+                caseFunctions.begin(), caseFunctions.end(),
+                [](const auto &entry) { return entry.first != entry.second; }))
+          return result;
+      } else if (result.semanticValid && !result.testCases.empty() &&
+                 entry != nullptr) {
         if (!semantic.model().executableEntryDiagnostic(entry->id,
                                                         entry->path.string())) {
           result.diagnostics.push_back(makeDiagnostic(
@@ -1964,80 +2141,9 @@ Frontend::checkParsed(const std::filesystem::path &entryPath,
                "the suite's main or use a separate legacy test target."}));
           result.semanticValid = false;
         } else if (options.synthesizeTestEntry) {
-          // Generate ordinary source only after semantic discovery validates
-          // declaration identities and signatures. The dispatcher goes back
-          // through semantics, HIR and verified MIR, including hosted argv
-          // ownership and failure cleanup; the backend has no test policy.
-          const std::string *original =
-              result.sources.find(entry->path.string());
-          const std::string prefix =
-              original == nullptr ? std::string{} : *original;
-          // Generated locals must not collide with an annotated global
-          // function: generated-call lookup may cross source-unit boundaries.
-          const auto freshLocal = [&](std::string candidate) {
-            while (std::binary_search(result.testCases.begin(),
-                                      result.testCases.end(), candidate))
-              candidate += '_';
-            return candidate;
-          };
-          const std::string argcName = freshLocal("gti_test_argc");
-          const std::string argvName = freshLocal("gti_test_argv");
-          std::string dispatcher =
-              "\nint main(int " + argcName + ", std::vector<std::string> " +
-              argvName + ") {\n  if (" + argcName + " != 2) { return 2; }\n";
-          for (const std::string &name : result.testCases) {
-            dispatcher += "  if (" + argvName +
-                          "[std::size_t(1)] == " + testSelectorLiteral(name) +
-                          ") { " + caseFunctions.at(name) + "(); return 0; }\n";
-          }
-          dispatcher += "  return 2;\n}\n";
-          const std::string expanded = prefix + dispatcher;
-          Lexer lexer;
-          std::vector<Token> tokens =
-              lexer.scan(dispatcher, entry->path.string());
-          const int lineOffset =
-              static_cast<int>(std::count(prefix.begin(), prefix.end(), '\n'));
-          for (Token &token : tokens) {
-            token.position += prefix.size();
-            token.line += lineOffset;
-            token.generated = true;
-          }
-          Parser parser(std::move(tokens), expanded);
-          Program generated = parser.parse();
-          for (const StmtPtr &statement : generated.declarations()) {
-            if (stmtAs<FunctionDecl>(statement.get()) != nullptr)
-              static_cast<FunctionDecl *>(statement.get())
-                  ->markGeneratedTestEntry();
-          }
-          if (lexer.hadError() || parser.hadError()) {
-            result.diagnostics.push_back(
-                makeDiagnostic(DiagnosticId::InvalidFunctionContract,
-                               SourceSpan{entry->path.string(), 0, 0, 1},
-                               {"The compiler could not construct the "
-                                "annotated test dispatcher: " +
-                                (parser.errors().empty()
-                                     ? std::string("invalid generated tokens")
-                                     : parser.errors().front().message)}));
-            result.semanticValid = false;
-          } else {
-            StmtList statements = result.program.declarations();
-            const std::size_t insertion =
-                entry->declarationStart + entry->declarationCount;
-            const std::size_t count = generated.declarations().size();
-            statements.insert(statements.begin() +
-                                  static_cast<std::ptrdiff_t>(insertion),
-                              generated.declarations().begin(),
-                              generated.declarations().end());
-            for (SourceUnit &unit : result.sourceGraph.units) {
-              if (unit.id != entry->id && unit.declarationStart >= insertion)
-                unit.declarationStart += count;
-            }
-            entry->declarationCount += count;
-            entry->sourceDigest = sourceTextDigest(expanded);
-            result.sources.set(entry->path.string(), expanded);
-            result.program = Program(std::move(statements));
+          if (appendTestDispatcher(result, *entry, caseFunctions))
             continue;
-          }
+          result.semanticValid = false;
         }
       }
     }
@@ -2203,7 +2309,8 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
                           ? 0
                           : options.limits.errorLimit -
                                 errorDiagnosticCount(result.diagnostics),
-        .reachablePrefix = options.lowerReachableOnly};
+        .reachablePrefix = options.lowerReachableOnly,
+        .expressionCache = options.hirExpressions.get()};
     if (options.lowerReachableOnly && !options.lowerEntryUnitOnly) {
       std::vector<std::pair<std::size_t, std::size_t>> complete;
       for (const SourceUnit &unit : result.sourceGraph.sourceUnits()) {

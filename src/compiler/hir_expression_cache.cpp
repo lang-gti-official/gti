@@ -1,0 +1,123 @@
+#include "gti/hir_expression_cache.h"
+#include "gti/hir.h"
+#include <limits>
+
+namespace lang {
+namespace {
+constexpr std::size_t maxRow = 32 * 1024;
+constexpr std::size_t maxTotal = 4 * 1024 * 1024;
+constexpr std::size_t maxEntries = 4096;
+void word(std::string &out, std::uint32_t n) {
+  for (unsigned i = 0; i < 4; ++i)
+    out.push_back(static_cast<char>(n >> (8 * i)));
+}
+std::uint32_t readWord(std::string_view &s) {
+  std::uint32_t n = 0;
+  for (unsigned i = 0; i < 4; ++i)
+    n |= std::uint32_t(static_cast<unsigned char>(s[i])) << (8 * i);
+  s.remove_prefix(4);
+  return n;
+}
+} // namespace
+std::string HirExpressionCache::key(const HirBody &body) const {
+  if (body.values.empty() || body.fullExpressions.empty() ||
+      body.values.size() > maxRow / 12 ||
+      body.fullExpressions.size() > maxRow / 4)
+    return {};
+  // These are all inputs to assignFullExpression: initial labels are zero,
+  // node position breaks duplicate-ID ties, and every edge has identical
+  // traversal semantics (operand, sequenced input, or receiver).
+  std::string bytes;
+  bool valid = true;
+  const auto append = [&](std::size_t n) {
+    if (n > std::numeric_limits<std::uint32_t>::max() || bytes.size() >= maxRow)
+      valid = false;
+    else
+      word(bytes, static_cast<std::uint32_t>(n));
+  };
+  append(body.values.size());
+  for (const auto &v : body.values) {
+    if (v.fullExpression || !valid)
+      return {};
+    append(v.id);
+    append(v.operands.size() + v.sequencedInputs.size() +
+           v.receiver.has_value());
+    for (auto id : v.operands)
+      append(id);
+    for (auto id : v.sequencedInputs)
+      append(id);
+    if (v.receiver)
+      append(*v.receiver);
+  }
+  append(body.fullExpressions.size());
+  for (const auto &e : body.fullExpressions) {
+    if (!valid)
+      return {};
+    append(e.id);
+    append(e.roots.size());
+    for (auto id : e.roots)
+      append(id);
+  }
+  return valid ? std::move(bytes) : std::string{};
+}
+bool HirExpressionCache::apply(const std::string &key, HirBody &body) {
+  auto found = rows.find(key);
+  if (found == rows.end() ||
+      found->second.groups.size() != body.values.size() * 4)
+    return false;
+  std::string_view groups = found->second.groups;
+  for (auto copy = groups; !copy.empty();)
+    if (readWord(copy) > body.fullExpressions.size())
+      return false;
+  for (auto &v : body.values)
+    v.fullExpression = readWord(groups);
+  hits += found->second.restored;
+  found->second.used = true;
+  return true;
+}
+void HirExpressionCache::remember(std::string key, const HirBody &body) {
+  const auto cost = key.size() + body.values.size() * 4 + 8;
+  if (key.empty() || rows.size() >= maxEntries || size + cost > maxTotal)
+    return;
+  std::string groups;
+  for (const auto &v : body.values)
+    word(groups, static_cast<std::uint32_t>(v.fullExpression));
+  if (rows.try_emplace(std::move(key), Row{std::move(groups), false, true})
+          .second)
+    size += cost;
+}
+std::string HirExpressionCache::snapshot() const {
+  std::string bytes;
+  bytes.reserve(size);
+  for (const auto &[key, row] : rows) {
+    if (!row.used)
+      continue;
+    word(bytes, static_cast<std::uint32_t>(key.size()));
+    word(bytes, static_cast<std::uint32_t>(row.groups.size()));
+    bytes += key;
+    bytes += row.groups;
+  }
+  return bytes;
+}
+void HirExpressionCache::restore(std::string_view bytes) {
+  if (bytes.size() > maxTotal)
+    return;
+  HirExpressionCache next;
+  next.size = bytes.size();
+  while (!bytes.empty()) {
+    if (bytes.size() < 8 || next.rows.size() >= maxEntries)
+      return;
+    const auto k = readWord(bytes), v = readWord(bytes);
+    if (!k || k > maxRow || k % 4 || !v || v > maxRow || v % 4 ||
+        k + v > bytes.size())
+      return;
+    if (!next.rows
+             .try_emplace(std::string(bytes.substr(0, k)),
+                          Row{std::string(bytes.substr(k, v)), true, false})
+             .second)
+      return;
+    bytes.remove_prefix(k + v);
+  }
+  *this = std::move(next);
+}
+} // namespace lang

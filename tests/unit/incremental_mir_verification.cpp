@@ -87,11 +87,22 @@ GTI_UNIT_TEST(incremental_mir_boundary_inputs) {
   };
   if (conflict() || conflict() || work.mirBoundaryReuses != 1)
     return 1;
+  // Only the same verified input survives a process boundary.
+  MirVerificationCache restored;
+  restored.restoreBoundarySnapshot(cache.boundarySnapshot());
+  mir_detail::VerificationSession warm(&restored, nullptr);
+  const auto restoredConflict = [&]() {
+    auto dom = computeMirDominance(body, &warm);
+    return mir_detail::conflictingExpressionBoundaries(body, {2}, *dom, &warm);
+  };
+  if (restoredConflict() || restored.restoredBoundaryHits() != 1)
+    return 1;
   // Identical edges and markers. Moving the restart to after the marker
   // makes both markers reachable in one evaluation.
   std::swap(body.blocks[2].instructions[0], body.blocks[2].instructions[1]);
   if (conflict() != std::pair<MirBlockId, MirInstructionId>{3, 3} ||
-      work.mirBoundaryReuses != 1)
+      work.mirBoundaryReuses != 1 || !restoredConflict() ||
+      restored.restoredBoundaryHits() != 1)
     return 1;
   // Now it is the edge alone that makes the two markers exclusive.
   body.blocks[1].terminator = {.kind = MirTerminatorKind::Return};

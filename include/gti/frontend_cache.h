@@ -16,6 +16,25 @@
 
 namespace lang {
 
+// Last successful test discovery on this target. A subsequent analysis
+// may try its dispatcher, then checks the complete current semantic catalog.
+// A mismatch or diagnostic retries ordinary discovery from parsed source.
+struct TestCatalogHint {
+  std::vector<std::string> names;
+  bool reused = false;
+};
+
+// A managed project build can retain portable parser body recipes. The
+// compiler owns their interpretation; storage owns identity and publication.
+class ParsedBodyStore {
+public:
+  virtual ~ParsedBodyStore() = default;
+  virtual std::string keyFor(const SourceUnit &,
+                             std::string_view source) const = 0;
+  virtual std::optional<std::string> read(std::string_view key) const = 0;
+  virtual void write(std::string_view key, const std::string &recipe) const = 0;
+  std::size_t reusedUnits = 0;
+};
 struct FrontendCacheLimits {
   std::size_t maximumEntries = 256;
   std::size_t maximumEstimatedBytes = 64U * 1024U * 1024U;

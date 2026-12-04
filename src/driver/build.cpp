@@ -6,7 +6,10 @@
 #include "compiled_scalar_support.h"
 #include "file_digest.h"
 #include "gti/build_identity_config.h"
+#include "gti/frontend_cache.h"
+#include "gti/hir_expression_cache.h"
 #include "gti/llvm_backend.h"
+#include "gti/mir_verification_cache.h"
 #include "sha256.h"
 
 #include <algorithm>
@@ -2688,8 +2691,158 @@ readCompilationObjects(const std::filesystem::path &entry, std::string_view key,
   return std::nullopt;
 }
 
-// The object and its key/checksum move into place together. Cache trouble
-// always falls back to generating the unit from the verified current program.
+// Project-local receipts are performance hints. Competing rebuilds may
+// replace one another's snapshot; the next build validates individual keys.
+class ProjectParsedBodies final : public ParsedBodyStore {
+public:
+  ProjectParsedBodies(const ExecutableBuildRequest &request,
+                      std::string producer)
+      : policy(*request.managedOutput()),
+        root(request.cache()->root / "parsed-bodies-v1"),
+        producer(std::move(producer)) {}
+  std::string keyFor(const SourceUnit &unit,
+                     std::string_view source) const override {
+    IdentityBuilder id;
+    id.add("parser.producer", producer);
+    id.add("parser.path", unit.path.string());
+    id.add("parser.source", source);
+    // A retained file can receive a different preprocessed token stream.
+    // Positions and kinds select exact written token bytes from the source.
+    std::string positions;
+    const auto path = unit.path.string();
+    for (const auto &t : *unit.tokens) {
+      if (t.generated || t.expansion || t.completion || t.sourceLength ||
+          t.configurationFlagReference || t.configurationFlagDefined ||
+          (!t.source.text().empty() && t.source.text() != path) ||
+          t.position > source.size())
+        return {};
+      std::uint64_t encoded = (static_cast<std::uint64_t>(t.position) << 8) |
+                              static_cast<unsigned>(t.kind);
+      for (unsigned i = 0; i < 8; ++i)
+        positions.push_back(static_cast<char>(encoded >> (8 * i)));
+    }
+    id.add("parser.tokens", positions);
+    return id.finish();
+  }
+  std::optional<std::string> read(std::string_view key) const override {
+    auto path = root / std::string(key);
+    if (managedPathDiagnostic(policy, path, false))
+      return {};
+    std::error_code ec;
+    if (std::filesystem::file_size(path, ec) > 8 * 1024 * 1024 || ec)
+      return {};
+    std::optional<std::string> warning;
+    if (auto row = readCompilationObjects(path, key, 1, warning))
+      return std::move(row->front());
+    return {};
+  }
+  void write(std::string_view key, const std::string &bytes) const override {
+    auto path = root / std::string(key);
+    if (bytes.size() > 7 * 1024 * 1024 ||
+        managedPathDiagnostic(policy, path, true))
+      return;
+    auto payload = compilationObjectsPayload({bytes});
+    std::string error;
+    publishTextAtomically(
+        path, std::string(key) + digestText(payload) + payload, error);
+  }
+
+private:
+  const ManagedOutputPolicy &policy;
+  std::filesystem::path root;
+  std::string producer;
+};
+class ProjectFrontendSnapshot {
+public:
+  ProjectFrontendSnapshot(const ExecutableBuildRequest &request,
+                          std::string_view producer)
+      : policy(*request.managedOutput()) {
+    IdentityBuilder id;
+    id.add("frontend-snapshot-v2", producer);
+    id.add("entry", request.compilation().entry().string());
+    key = id.finish();
+    path = request.cache()->root / "frontend-v2" / key;
+  }
+  void load(FrontendReuse &reuse) const {
+    reuse.hirExpressions = std::make_shared<HirExpressionCache>();
+    reuse.mir = std::make_shared<MirVerificationCache>();
+    reuse.testCatalog = std::make_shared<TestCatalogHint>();
+    if (managedPathDiagnostic(policy, path, false))
+      return;
+    std::error_code ec;
+    if (std::filesystem::file_size(path, ec) > 15 * 1024 * 1024 || ec)
+      return;
+    std::optional<std::string> warning;
+    auto parts = readCompilationObjects(path, key, 3, warning);
+    if (!parts)
+      return;
+    if (parts->front().starts_with("M"))
+      reuse.mir->restoreBoundarySnapshot(
+          std::string_view(parts->front()).substr(1));
+    if ((*parts)[1].starts_with("H"))
+      reuse.hirExpressions->restore(std::string_view((*parts)[1]).substr(1));
+    auto &catalog = parts->back();
+    if (catalog.size() > 256 * 1024 || !catalog.starts_with("T\n"))
+      return;
+    std::istringstream lines(catalog.substr(2));
+    std::vector<std::string> names;
+    for (std::string name; std::getline(lines, name);) {
+      if (!plainName(name) || names.size() >= 4096 ||
+          (!names.empty() && name <= names.back()))
+        return;
+      names.push_back(std::move(name));
+    }
+    reuse.testCatalog->names = std::move(names);
+  }
+  void save(const FrontendReuse &reuse,
+            const CompilationResult &compiled) const {
+    if (!compiled.succeeded() || managedPathDiagnostic(policy, path, true))
+      return;
+    std::string catalog = "T\n";
+    if (compiled.testCases.size() <= 4096) {
+      for (const auto &name : compiled.testCases) {
+        if (!plainName(name) || catalog.size() + name.size() + 1 > 256 * 1024) {
+          catalog = "T\n";
+          break;
+        }
+        catalog += name + "\n";
+      }
+    }
+    auto payload = compilationObjectsPayload(
+        {"M" + reuse.mir->boundarySnapshot(),
+         "H" + reuse.hirExpressions->snapshot(), std::move(catalog)});
+    std::string error;
+    publishTextAtomically(path, key + digestText(payload) + payload, error);
+  }
+
+private:
+  // Only simple function identifiers enter generated source. Named test rows
+  // and other spellings use the original discovery path.
+  static bool plainName(std::string_view s) {
+    if (s.empty() || s.size() > 1024)
+      return false;
+    const auto start = [](char c) {
+      return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    };
+    while (!s.empty()) {
+      if (!start(s.front()))
+        return false;
+      s.remove_prefix(1);
+      while (!s.empty() &&
+             (start(s.front()) || (s.front() >= '0' && s.front() <= '9')))
+        s.remove_prefix(1);
+      if (s.empty())
+        return true;
+      if (!s.starts_with("::"))
+        return false;
+      s.remove_prefix(2);
+    }
+    return false;
+  }
+  const ManagedOutputPolicy &policy;
+  std::string key;
+  std::filesystem::path path;
+};
 class ProjectCodegenUnitCache final : public LlvmCodegenUnitCache {
 public:
   ProjectCodegenUnitCache(std::filesystem::path root,
@@ -4743,19 +4896,39 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   }
 
   if (!compiledLibrary && !compiledImport && !reusedObject) {
+    auto compilation = request.compilation();
+    std::optional<ProjectFrontendSnapshot> frontendSnapshot;
+    if (codegen.incremental && !unitProducer.empty() &&
+        (cacheEntry || objectEntry)) {
+      frontendSnapshot.emplace(request, unitProducer);
+      auto reuse = compilation.frontendReuse();
+      frontendSnapshot->load(reuse);
+      reuse.bodyStore =
+          std::make_shared<ProjectParsedBodies>(request, unitProducer);
+      compilation = compilation.withFrontendReuse(std::move(reuse));
+    }
     std::optional<ProjectCodegenUnitCache> units;
     if (!unitProducer.empty() && (cacheEntry || objectEntry))
       units.emplace(request.cache()->root / "codegen-unit-v1",
                     *request.managedOutput(), std::move(unitProducer));
     if (standardImports.empty() && moduleImports.empty())
-      result.compilation = compileToSelectedBackend(
-          request.compilation(), std::move(compilationInputs), progress,
-          units ? &*units : nullptr);
+      result.compilation =
+          compileToSelectedBackend(compilation, std::move(compilationInputs),
+                                   progress, units ? &*units : nullptr);
     else
       result.compilation = compileWithLibraryImports(
-          request.compilation(), std::move(compilationInputs),
-          std::move(standardImports), progress, units ? &*units : nullptr,
-          std::move(moduleImports));
+          compilation, std::move(compilationInputs), std::move(standardImports),
+          progress, units ? &*units : nullptr, std::move(moduleImports));
+    if (frontendSnapshot) {
+      const auto &reuse = compilation.frontendReuse();
+      frontendSnapshot->save(reuse, result.compilation);
+      result.cache.reusedHirExpressions = reuse.hirExpressions->restoredHits();
+      result.cache.reusedTestCatalog = reuse.testCatalog->reused;
+      result.cache.reusedParsedUnits = reuse.bodyStore->reusedUnits;
+      result.cache.restoredMirBoundaryChecks =
+          reuse.mir->restoredBoundaryHits();
+      result.cache.reusedMirRoundBodies = reuse.mir->reusedLowerings();
+    }
     if (units && units->attempts) {
       result.cache.codegenUnits = units->attempts;
       result.cache.reusedCodegenUnits = units->hits;
