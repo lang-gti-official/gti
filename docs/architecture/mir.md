@@ -4258,11 +4258,15 @@ program verification requires this evidence before admitting the absent result
 loan. Mixed return shapes, unknown contents and lifecycle-bound groups retain
 the conservative path. This rule has no dependency on a library helper's name.
 
+Retaining a reborrow from a named accessor result stops at the nearest held
+loan; only temporary call results between that binding and the initializer
+are part of the new chain.
+
 When the hidden range owner binds a checked accessor-result chain below a
 borrowed parameter with a stored dependency, it retains the returned range's
 loan through traversal and cleanup. The parameter's shell and its stored
-dependency can authorize different places. The iterator is derived from the
-selected range, as it is for an explicit reference binding to that result.
+dependency can authorize different places; the cursor stays tied to the
+selected range.
 
 The range protocol is the one structural exception: a synthesized cursor
 carries the traversal's loan, the held loan its own loan was lowered below,

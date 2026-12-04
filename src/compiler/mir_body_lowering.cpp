@@ -16864,11 +16864,13 @@ private:
         }
         if ((!exactRangeElement ||
              bindingReferenceAccess(binding) == AccessMode::ReadOnly) &&
-            retainableCallResultChain(existing, referentParent, valueId,
-                                      bindingReferenceAccess(binding))) {
-          // The call-result chain this expression built for this very value
-          // already bottoms out at exactly the loan the retained semantic
-          // loan names as its parent, so its outermost link is the exact
+            retainableCallResultChain(
+                existing, throughLoan(placeForValue(valueId)), valueId,
+                bindingReferenceAccess(binding))) {
+          // This expression's chain bottoms out at the held loan through which
+          // the accessor was called. An earlier named accessor result holds its
+          // own loan; only transient links belong to this initializer.
+          // The outermost link is the exact
           // runtime referent — the same reason a parentless call-result chain
           // retains its own below. A reference carrier is what gives a
           // retained loan a semantic parent at all, so this is the route
