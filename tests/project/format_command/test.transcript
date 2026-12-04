@@ -18,8 +18,8 @@ $ gti format --check src/tidy.gti
 $ gti format
 stdout: src/main.gti
 !stdout: tidy.gti
-$ cmp src/main.gti ../expected/main.formatted
-$ cmp two/nested.gti ../expected/nested.formatted
+$ cmp src/main.gti ../expected/main.txt
+$ cmp two/nested.gti ../expected/nested.txt
 $ cat src/.cache/skip.gti build/out.gti
 stdout: int skipped(){return 0;}
 stdout: int output(){return 0;}
