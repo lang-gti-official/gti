@@ -5,6 +5,7 @@ int main() { return suffix_size!({"rounded-tl-lg"}); }
 // --- library.gti
 export module library;
 import std.syntax;
+import std.string;
 import std.string_view;
 constexpr std::string_view without_size(mut std::string_view rest) {
   rest.remove_suffix(uint64_t(rest.ends_with("-lg") ? 3 : 0));
@@ -16,7 +17,8 @@ constexpr std::string_view after(std::string_view spelling, uint64_t begin) {
 export #macro(proc) std::syntax::expr suffix_size(std::syntax::tokens input) {
   auto origin = std::syntax::location(input, 1u64, 2u64);
   auto literal = std::syntax::read_string_literal(input, 1u64);
-  std::string_view spelling = std::syntax::string_value(literal);
+  std::string owned{std::syntax::string_value(literal)};
+  std::string_view spelling = owned.view();
   if (after(spelling, 8u64) != "tl" || spelling.substr(8u64, 2u64) != "tl")
     return std::syntax::fail(origin, "Unexpected corner");
   return std::syntax::parse(std::syntax::literal("0", origin));
