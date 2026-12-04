@@ -2727,6 +2727,9 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     if (result.cache.reusedHirExpressions)
       std::cerr << "; restored HIR full-expression assignments for "
                 << result.cache.reusedHirExpressions << " bodies";
+    if (result.cache.restoredLiveness)
+      std::cerr << "; " << result.cache.restoredLiveness
+                << " restored SSA liveness queries";
     if (result.cache.restoredMirBoundaryChecks)
       std::cerr << "; " << result.cache.restoredMirBoundaryChecks
                 << " restored MIR boundary checks";

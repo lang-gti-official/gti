@@ -4572,39 +4572,24 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
   // A function body owns the parameter scope, so do not add another scope.
   const auto &statements =
       (editedBody ? editedBody : stmt.body().get())->statements();
-  // A replayed body uses only its own value parameters. Rebind each parameter
-  // through ordinary lookup so symbol identities and places belong to this
-  // pass.
+  // Keep the normal statement walk. Calls, branch flow, return permissions
+  // and effect accounting are current even when a return expression replays.
   auto saved =
       checkedBodies && functionInfo && !editedBody && !instanceAnalysisActive
           ? checkedBodies->lookup(*functionInfo, semanticModel)
           : std::nullopt;
-  if (saved) {
-    // Lookups and field access checks remain authoritative in this process.
-    // Only publish the cached interior after every input has its recorded type.
-    for (const auto &node : saved->nodes) {
-      if (node.parameter && analyze(*node.source) != node.type) {
-        saved.reset();
-        break;
-      }
-    }
-  }
-  if (saved) {
-    semanticModel.recordFullExpression(*saved->statement,
-                                       saved->statement->value());
-    for (const auto &node : saved->nodes) {
-      if (!node.parameter)
-        semanticModel.record(
-            *node.source, ExpressionInfo{.type = node.type,
-                                         .traits = semanticTraits(node.type)});
-    }
-    if (methodDeclaration)
-      requireInitializedReceiver(saved->statement->keyword());
-    ++checkedBodies->checkedHits;
-  } else {
-    if (workMetrics)
+  {
+    struct ReturnScope {
+      const CheckedReturnBody *&slot;
+      const CheckedReturnBody *previous;
+      ~ReturnScope() { slot = previous; }
+    } scope{activeCheckedReturns, activeCheckedReturns};
+    activeCheckedReturns = saved ? &*saved : nullptr;
+    if (!saved && workMetrics)
       ++workMetrics->semanticFunctionChecks;
     analyze(statements);
+    if (saved)
+      ++checkedBodies->checkedHits;
   }
   if (explainMissingReturnAfterBody && functionInfo != nullptr)
     reportMissingFunctionReturnBorrowSummary(stmt, *functionInfo);
@@ -6009,6 +5994,31 @@ auto SemanticVisitor::Impl::visitNamespaceDecl(const NamespaceDecl &stmt)
   currentNamespace.pop_back();
 }
 
+auto SemanticVisitor::Impl::checkedReturnValue(const ReturnStmt &stmt)
+    -> SemanticType {
+  if (activeCheckedReturns) {
+    const auto nodes = activeCheckedReturns->instructionsFor(stmt);
+    if (!nodes.empty()) {
+      bool match = true;
+      for (const auto &node : nodes)
+        if (node.parameter && analyze(*node.source) != node.type) {
+          match = false;
+          break;
+        }
+      if (match) {
+        for (const auto &node : nodes)
+          if (!node.parameter)
+            semanticModel.record(
+                *node.source,
+                ExpressionInfo{.type = node.type,
+                               .traits = semanticTraits(node.type)});
+        return nodes.back().type;
+      }
+    }
+  }
+  return analyzeInitializer(stmt.value(), currentReturnType, false, true);
+}
+
 auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
   semanticModel.recordFullExpression(stmt, stmt.value());
   if (analyzeMacroReturn(stmt))
@@ -6126,8 +6136,7 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
   // The selected call checks the source's copy/move and borrow obligations.
   const Expr *enclosingReturnValue = contextualReturnValue;
   contextualReturnValue = stmt.value().get();
-  const SemanticType valueType =
-      analyzeInitializer(stmt.value(), currentReturnType, false, true);
+  const SemanticType valueType = checkedReturnValue(stmt);
   contextualReturnValue = enclosingReturnValue;
   noteDependentTextReturn(stmt.value());
   const bool contextualInitialization =

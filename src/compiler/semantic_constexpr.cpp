@@ -4,6 +4,7 @@
 #include "gti/hir.h"
 #include "gti/mir_constant_evaluator.h"
 #include "gti/mir_lowering.h"
+#include "mir_verification_session.h"
 
 #include <algorithm>
 #include <functional>
@@ -876,6 +877,7 @@ auto SemanticVisitor::Impl::stagedWorkerFor(
     worker.constructors = constructors;
     worker.bodyRevision = bodyRevision;
   }
+  worker.impl->stagedVerificationCache = stagedVerificationCache;
   worker.impl->requestSession.constexprWork = work;
   worker.impl->requestSession.bodyContext = requestSession.bodyContext;
   worker.impl->requestSession.stagedConstants = requestSession.stagedConstants;
@@ -1362,7 +1364,10 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     }
     auto mir = [&] {
       const PhaseTimeScope mirScope("constexpr-staged-mir-lower");
-      return MirLowerer().lower(hir.program, metadata.metadata);
+      mir_detail::VerificationSession verification(
+          stagedVerificationCache.get(), workMetrics);
+      return MirLowerer(verification.enabled() ? &verification : nullptr)
+          .lower(hir.program, metadata.metadata);
     }();
     if (!mir.valid()) {
       needPendingCallees();

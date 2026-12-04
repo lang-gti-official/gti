@@ -2765,10 +2765,10 @@ public:
                           std::string_view producer)
       : policy(*request.managedOutput()) {
     IdentityBuilder id;
-    id.add("frontend-snapshot-v4", producer);
+    id.add("frontend-snapshot-v5", producer);
     id.add("entry", request.compilation().entry().string());
     key = id.finish();
-    path = request.cache()->root / "frontend-v4" / key;
+    path = request.cache()->root / "frontend-v5" / key;
   }
   void load(FrontendReuse &reuse) {
     reuse.validatedScalarBody = [this](std::string_view input,
@@ -2794,7 +2794,7 @@ public:
     if (std::filesystem::file_size(path, ec) > 15 * 1024 * 1024 || ec)
       return;
     std::optional<std::string> warning;
-    auto parts = readCompilationObjects(path, key, 5, warning);
+    auto parts = readCompilationObjects(path, key, 6, warning);
     if (!parts)
       return;
     if (parts->front().starts_with("M"))
@@ -2802,6 +2802,9 @@ public:
           std::string_view(parts->front()).substr(1));
     if ((*parts)[1].starts_with("H"))
       reuse.hirExpressions->restore(std::string_view((*parts)[1]).substr(1));
+    if ((*parts)[5].starts_with("L"))
+      reuse.mir->restoreLivenessSnapshot(
+          std::string_view((*parts)[5]).substr(1));
     if ((*parts)[4].starts_with("C"))
       reuse.checkedBodies->restore(std::string_view((*parts)[4]).substr(1));
     auto rows = std::string_view((*parts)[3]);
@@ -2854,7 +2857,8 @@ public:
          "H" + reuse.hirExpressions->snapshot(), std::move(catalog),
          std::move(rows),
          "C" + (compiled.diagnostics.empty() ? reuse.checkedBodies->snapshot()
-                                             : std::string{})});
+                                             : std::string{}),
+         "L" + reuse.mir->livenessSnapshot()});
     std::string error;
     publishTextAtomically(path, key + digestText(payload) + payload, error);
   }
@@ -4999,6 +5003,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         result.cache.loweredFunctions = reuse.work->hirFunctionBodyLowerings;
       }
       result.cache.reusedParsedUnits = reuse.bodyStore->reusedUnits;
+      result.cache.restoredLiveness = reuse.mir->restoredLivenessHits();
       result.cache.restoredMirBoundaryChecks =
           reuse.mir->restoredBoundaryHits();
       result.cache.reusedMirRoundBodies = reuse.mir->reusedLowerings();

@@ -2060,6 +2060,7 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
     semantic.requireFunctionBodies(requiredBodies);
     if (usesValidationReceipts(options)) {
       semantic.setCheckedBodyCache(options.checkedBodies.get());
+      semantic.setStagedVerificationCache(options.mirVerificationCache);
       semantic.setPreviouslyValidatedBody([&](const FunctionInfo &function) {
         const auto key = literalValidationInput(function, result);
         return !key.empty() && options.validatedScalarBody(key, true);
@@ -2604,8 +2605,11 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
         FailureMetadataBuilder().build(result.sourceGraph, result.sources,
                                        checked, entryPath);
     if (completeMetadata.valid()) {
+      mir_detail::VerificationSession verification(
+          options.mirVerificationCache.get(), options.workMetrics);
       MirLoweringResult complete =
-          MirLowerer().lowerForDiagnostics(checked, completeMetadata.metadata);
+          MirLowerer(verification.enabled() ? &verification : nullptr)
+              .lowerForDiagnostics(checked, completeMetadata.metadata);
       if (rawAudit) {
         for (Diagnostic &diagnostic : mirRawAuditDiagnostics(
                  complete.program, checked, entryPath.string()))

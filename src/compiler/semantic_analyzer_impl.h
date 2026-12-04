@@ -302,6 +302,9 @@ public:
   // FrontendOptions::deferConstexprBodies: reachableDeferrable accepts
   // trusted constexpr definitions too.
   bool deferConstexprBodies = true;
+  std::shared_ptr<MirVerificationCache> stagedVerificationCache;
+  const CheckedReturnBody *activeCheckedReturns = nullptr;
+  SemanticType checkedReturnValue(const ReturnStmt &stmt);
   CheckedBodyCache *checkedBodies = nullptr;
   std::function<bool(const FunctionInfo &)> previouslyValidatedBody;
   bool analysisCancelled = false;

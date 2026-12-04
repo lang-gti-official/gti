@@ -964,7 +964,7 @@ An incremental build can also restore checked return expressions and their
 HIR instructions for reachable, non-generic namespace functions and read-only
 methods of plain records in the same target. The supported bodies read value parameters or scalar fields of plain
 records and return a built-in comparison, logical expression, selection, or
-floating-point arithmetic result. The local cache records operand positions,
+floating-point arithmetic result. An eligible function can also have a sequence of early returns of these values guarded by ordinary conditions. The current semantic statement walk checks calls, ownership and return permissions. The HIR recipe rebinds each condition and places the saved return operations on its selected path. Loops and local-variable bodies still take the ordinary frontend path. The local cache records operand positions,
 types, builtin operations and parameter positions. Each new compiler rebinds
 the inputs to current symbols and places. The ordered field names and types
 of record parameters are dependencies. A change to those dependencies, the
@@ -977,7 +977,7 @@ lowering. MIR lowering and verification still run on the resulting program. HIR 
 value edges and ordered roots match a previous lowering. Root selection and
 cleanup obligations still use the current semantic model. MIR verification can
 reuse bounded, identical expression-boundary queries across rebuilds. Later MIR lowering rounds can reuse a body when its
-queried callee effects are unchanged within the same build. Verbose output
+queried callee effects are unchanged within the same build. Incremental projects use this mechanism in compile-time callees and in the application-wide borrow check as well as for the artifact. Nested branch lowering asks for incoming ownership at the selected join. It considers all predecessors of that join, including backedges. A saved SSA liveness row can guide this calculation across builds only after the current uses, definitions and successor edges prove it retains every required value. Callee effects and actual owners are computed for the current program. Verbose output
 counts these separately. GTI still generates initial LLVM IR on a target miss.
 Optimized builds, debug information
 and LLVM constructs requiring whole-module treatment keep the whole-module

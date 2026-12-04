@@ -14,6 +14,11 @@ namespace lang::mir_detail {
 class VerificationSession final {
 public:
   VerificationSession(MirVerificationCache *cache, FrontendWorkMetrics *work);
+  std::optional<std::vector<std::size_t>>
+  liveInputs(const std::vector<std::size_t> &key, bool &restored);
+  void acceptedLiveInputs(bool restored);
+  void rememberLiveInputs(std::vector<std::size_t> key,
+                          const std::vector<std::size_t> &facts);
   void recordRoundBody(bool reused);
   bool enabled() const { return cache != nullptr; }
   VerificationSession(const VerificationSession &) = delete;

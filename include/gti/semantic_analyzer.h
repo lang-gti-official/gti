@@ -124,6 +124,8 @@ public:
   // FrontendOptions::deferConstexprBodies (test-only). Set before check() or
   // buildPreamble().
   void setConstexprBodyDeferral(bool defer);
+  void
+  setStagedVerificationCache(std::shared_ptr<class MirVerificationCache> cache);
   void setCheckedBodyCache(class CheckedBodyCache *cache);
   void
   setPreviouslyValidatedBody(std::function<bool(const FunctionInfo &)> lookup);

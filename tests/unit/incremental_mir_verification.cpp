@@ -1,5 +1,6 @@
 // Whole-program reuse must agree with fresh lowering when callees or cleanup
 // paths change.
+#include "../../src/compiler/mir_carrier_flow.h"
 #include "../../src/compiler/mir_verification_session.h"
 #include "gti/frontend.h"
 #include "gti/mir_lowering.h"
@@ -114,4 +115,59 @@ GTI_UNIT_TEST(incremental_mir_boundary_inputs) {
   // A malformed target can never hit a previously verified dominance tree.
   body.blocks[1].terminator.target = 12;
   return computeMirDominance(body, &session) ? 1 : 0;
+}
+
+GTI_UNIT_TEST(incremental_branch_join_inputs) {
+  using namespace lang;
+  // Include a loop backedge and two paths around each join. Compare the
+  // projected fixed point with the full ownership analysis, cold and warm.
+  std::string source = "int step(int v) { return v + 1; } int scan(int n) { "
+                       "mut int v=0; while(v<n) {";
+  for (unsigned i = 0; i < 20; ++i)
+    source += "if (v == " + std::to_string(i) + ") v=step(v);";
+  source += "v=step(v); } return v; } int main(){return scan(3);}";
+  auto compiled = Frontend().analyze("flow.gti", source);
+  if (!compiled.mirValid || !compiled.diagnostics.empty())
+    return 1;
+  for (const auto &function : compiled.mir.functionInstances()) {
+    const auto &body = function.body;
+    if (body.blocks.size() < 32)
+      continue;
+    const auto all = deriveMirCarrierFlow(body, nullptr, true);
+    if (all.entryRoots.empty())
+      return 1;
+    MirVerificationCache cold;
+    const auto probe = [&](MirVerificationCache &cache) {
+      mir_detail::VerificationSession session(&cache, nullptr);
+      for (const auto &[block, expected] : all.entryRoots) {
+        if (mirCarrierJoinRoots(body, nullptr, nullptr, block, &session) !=
+            expected)
+          return false;
+      }
+      return true;
+    };
+    if (!probe(cold))
+      return 1;
+    auto bytes = cold.livenessSnapshot();
+    if (bytes.size() < 12)
+      return 1;
+    MirVerificationCache warm;
+    warm.restoreLivenessSnapshot(bytes);
+    if (!probe(warm) || !warm.restoredLivenessHits())
+      return 1;
+    // Damage the first block's row length with the shape still intact.
+    const auto u8 = [&](unsigned i) {
+      return static_cast<unsigned char>(bytes[i]);
+    };
+    const std::size_t keySize = u8(0) | unsigned(u8(1)) << 8 |
+                                unsigned(u8(2)) << 16 | unsigned(u8(3)) << 24;
+    const auto row = 8 + 4 * keySize;
+    if (row + 4 > bytes.size())
+      return 1;
+    bytes.replace(row, 4, 4, static_cast<char>(255));
+    MirVerificationCache corrupt;
+    corrupt.restoreLivenessSnapshot(bytes);
+    return probe(corrupt) && !corrupt.restoredLivenessHits() ? 0 : 1;
+  }
+  return 1;
 }

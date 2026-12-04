@@ -5,6 +5,7 @@
 namespace lang {
 class Expr;
 class ReturnStmt;
+class IfStmt;
 struct FunctionInfo;
 class SemanticModel;
 struct HirBody;
@@ -23,9 +24,16 @@ struct CheckedBodyNode {
   std::optional<unsigned> parameter;
 };
 struct CheckedReturnBody {
+  struct Guard {
+    const IfStmt *branch;
+    const ReturnStmt *taken;
+    unsigned lastNode;
+  };
   const ReturnStmt *statement;
+  std::vector<Guard> guards;
   std::vector<CheckedBodyNode> nodes;
   std::string identity;
+  std::span<const CheckedBodyNode> instructionsFor(const ReturnStmt &) const;
 };
 
 class CheckedBodyCache {

@@ -21,6 +21,9 @@ public:
   std::string boundarySnapshot() const;
   void restoreBoundarySnapshot(std::string_view);
   std::size_t restoredBoundaryHits() const;
+  std::string livenessSnapshot() const;
+  void restoreLivenessSnapshot(std::string_view);
+  std::size_t restoredLivenessHits() const;
   std::size_t reusedLowerings() const;
 
 private:

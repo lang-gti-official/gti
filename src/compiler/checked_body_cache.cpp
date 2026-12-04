@@ -184,11 +184,13 @@ std::optional<CheckedReturnBody> bindReturnBody(const FunctionInfo &function,
                                                 const SemanticModel &model) {
   auto *decl = function.bodyDeclaration();
   if (!decl || decl != function.declaration || !decl->body() ||
-      decl->body()->statements().size() != 1 || decl->isConstexpr() ||
-      decl->isConsteval() || decl->isMacro() || function.macroExpansion ||
-      !function.genericParameters.empty() || function.parameterPack ||
-      function.neverReturns || function.entryPoint || decl->name().generated ||
-      decl->name().expansion || !plainScalar(function.returnType) ||
+      (decl->body()->statements().empty() ||
+       decl->body()->statements().size() > 16) ||
+      decl->isConstexpr() || decl->isConsteval() || decl->isMacro() ||
+      function.macroExpansion || !function.genericParameters.empty() ||
+      function.parameterPack || function.neverReturns || function.entryPoint ||
+      decl->name().generated || decl->name().expansion ||
+      !plainScalar(function.returnType) ||
       function.parameterTypes.size() > 32 ||
       function.parameterTypes.size() != decl->parameters().size())
     return {};
@@ -210,12 +212,28 @@ std::optional<CheckedReturnBody> bindReturnBody(const FunctionInfo &function,
                     model))
       return {};
   }
-  const auto *ret = stmtAs<ReturnStmt>(decl->body()->statements()[0].get());
+  const auto &statements = decl->body()->statements();
+  const auto *ret = stmtAs<ReturnStmt>(statements.back().get());
   if (!ret || !ret->value())
     return {};
   CheckedReturnBody result{.statement = ret};
   result.identity = std::string(decl->name().source.text()) + '\0' +
                     function.qualifiedName + '\0' + signature;
+  integer(result.identity, statements.size());
+  for (std::size_t i = 0; i + 1 < statements.size(); ++i) {
+    const auto *guard = stmtAs<IfStmt>(statements[i].get());
+    if (!guard || guard->isConstexpr() || guard->initializer() ||
+        guard->elseBranch())
+      return {};
+    const auto *taken = stmtAs<ReturnStmt>(guard->thenBranch().get());
+    if (!taken || !taken->value())
+      return {};
+    auto end = bindExpression(result, function, model, *taken->value(), 0);
+    if (!end || result.nodes[*end].type != function.returnType)
+      return {};
+    result.guards.push_back({guard, taken, *end});
+    integer(result.identity, *end);
+  }
   if (!bindExpression(result, function, model, *ret->value(), 0) ||
       result.nodes.back().type != function.returnType)
     return {};
@@ -233,6 +251,20 @@ std::optional<CheckedReturnBody> bindReturnBody(const FunctionInfo &function,
   return result;
 }
 } // namespace
+
+std::span<const CheckedBodyNode>
+CheckedReturnBody::instructionsFor(const ReturnStmt &ret) const {
+  std::size_t start = 0;
+  const std::span instructions(nodes);
+  for (const auto &guard : guards) {
+    auto end = guard.lastNode + 1;
+    if (guard.taken == &ret)
+      return instructions.subspan(start, end - start);
+    start = end;
+  }
+  return statement == &ret ? instructions.subspan(start)
+                           : std::span<const CheckedBodyNode>{};
+}
 
 std::optional<CheckedReturnBody>
 CheckedBodyCache::lookup(const FunctionInfo &function,
@@ -288,6 +320,9 @@ CheckedBodyCache::lookupForLowering(const FunctionInfo &function,
   auto body = lookup(function, model);
   if (!body)
     return {};
+  for (const auto &guard : body->guards)
+    if (model.typeOf(*guard.branch->condition()) != SemanticType::Bool)
+      return {};
   for (const auto &node : body->nodes) {
     const auto *info = model.findExpression(*node.source);
     if (!info || info->type != node.type || model.findOperator(*node.source) ||
@@ -302,10 +337,9 @@ void CheckedBodyCache::capture(const FunctionInfo &function,
   if (used.size() >= maxRows)
     return;
   auto body = bindReturnBody(function, model);
-  if (!body || hir.statements.size() != 1 || hir.roots.size() != 1 ||
-      hir.statements[0].source != body->statement ||
-      hir.statements[0].kind != HirStatementKind::Return ||
-      hir.values.empty() || hir.statements[0].value != hir.values.back().id ||
+  if (!body || hir.roots.size() != body->guards.size() + 1 ||
+      hir.statements.size() != 2 * body->guards.size() + 1 ||
+      hir.values.empty() ||
       std::ranges::any_of(hir.dropObligations, [&](const auto &drop) {
         const auto binding =
             std::ranges::find(hir.bindings, drop.binding, &HirBinding::id);
@@ -313,6 +347,27 @@ void CheckedBodyCache::capture(const FunctionInfo &function,
                binding == hir.bindings.end() || !binding->parameter;
       }))
     return;
+  const auto returned = [&](const HirStatement *statement,
+                            const ReturnStmt *source) {
+    auto *value = hir.valueForSource(*source->value());
+    return statement && statement->source == source &&
+           statement->kind == HirStatementKind::Return && value &&
+           statement->value == value->id;
+  };
+  if (!returned(hir.findStatement(hir.roots.back()), body->statement))
+    return;
+  for (std::size_t i = 0; i < body->guards.size(); ++i) {
+    const auto &g = body->guards[i];
+    const auto *branch = hir.findStatement(hir.roots[i]);
+    const auto *condition = hir.valueForSource(*g.branch->condition());
+    if (!branch || branch->source != g.branch ||
+        branch->kind != HirStatementKind::If || branch->conditionalPattern ||
+        branch->elseBranch || !condition ||
+        condition->info.type != SemanticType::Bool ||
+        branch->condition != condition->id || !branch->body ||
+        !returned(hir.findStatement(*branch->body), g.taken))
+      return;
+  }
   std::string recipe;
   for (unsigned i = 0; i < body->nodes.size(); ++i) {
     const auto &n = body->nodes[i];

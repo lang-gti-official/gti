@@ -1751,26 +1751,27 @@ private:
     // A local can acquire its first dependency on just one branch. An absent
     // lowering-map entry alone cannot prove the other branch ownerless: ask
     // the actual converged CFG flow for the complete set at this join.
-    std::optional<MirCarrierFlow> joinFlow;
+    std::optional<MirJoinRoots> joinRoots;
     const auto provenJoin = [&](HirBindingId binding,
                                 const BindingLoanSet &loans) {
       if (!std::all_of(loans.groups.begin(), loans.groups.end(), joinable))
         return false;
-      if (!joinFlow) {
+      if (!joinRoots) {
         MirBody prefix = output;
         for (auto &block : prefix.blocks)
           if (block.terminator.kind == MirTerminatorKind::None)
             block.terminator.kind = MirTerminatorKind::Unreachable;
-        joinFlow = retainingAnalysis
-                       ? retainingAnalysis->flow(prefix, true)
-                       : deriveMirCarrierFlow(prefix, retainingProgram, true);
+        // A join queries a partially lowered body, before finalization builds
+        // its use index. The carrier solver can discard dead SSA facts on
+        // long branches only when it has a complete index for this prefix.
+        if (prefix.blocks.size() >= 32 && !rebuildMirValueUses(prefix))
+          prefix.valueUses.clear();
+        joinRoots =
+            mirCarrierJoinRoots(prefix, retainingProgram, retainingAnalysis,
+                                current, verificationSession);
       }
-      const auto entry = joinFlow->entryRoots.find(current);
-      if (entry == joinFlow->entryRoots.end())
-        return false;
-      const auto actual =
-          entry->second.find({MirPlaceRootKind::Binding, binding});
-      if (actual == entry->second.end() || !actual->second)
+      const auto actual = joinRoots->find({MirPlaceRootKind::Binding, binding});
+      if (actual == joinRoots->end() || !actual->second)
         return false;
       // The other path proves ownerless only if the converged set holds
       // this path's groups and nothing those groups do not stand for.

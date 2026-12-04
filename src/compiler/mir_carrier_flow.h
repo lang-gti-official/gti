@@ -11,6 +11,9 @@
 #include <vector>
 
 namespace lang {
+namespace mir_detail {
+class VerificationSession;
+}
 
 [[nodiscard]] bool mirPlainSharedDependency(const MirLoan *loan,
                                             bool allowLifecycleBound = false);
@@ -148,6 +151,14 @@ conservativeMirRetentions(const MirCarrierFlow &flow);
 deriveMirCarrierFlow(const MirBody &body, const MirProgram *program = nullptr,
                      bool includeBlockEntries = false);
 
+// Entry state at one lowering join. Only predecessors which can feed this
+// block contribute, including all paths that return to it through a loop.
+using MirJoinRoots = std::map<MirCarrierRoot, MirCarriedLoans>;
+class MirCarrierAnalysis;
+[[nodiscard]] MirJoinRoots
+mirCarrierJoinRoots(const MirBody &, const MirProgram *, MirCarrierAnalysis *,
+                    MirBlockId, mir_detail::VerificationSession *);
+
 class MirCarrierAnalysis {
 public:
   explicit MirCarrierAnalysis(const MirProgram &program);
@@ -172,6 +183,9 @@ public:
 
 private:
   friend class MirCarrierAnalysisScope;
+  friend MirJoinRoots mirCarrierJoinRoots(const MirBody &, const MirProgram *,
+                                          MirCarrierAnalysis *, MirBlockId,
+                                          mir_detail::VerificationSession *);
   friend std::uint64_t activeMirCarrierSession(const MirProgram &program);
   friend MirCarrierFlow deriveMirCarrierFlow(const MirBody &body,
                                              const MirProgram *program,

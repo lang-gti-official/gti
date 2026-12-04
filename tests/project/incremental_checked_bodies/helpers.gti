@@ -4,3 +4,4 @@ export bool lower(int a, int b) { return a < b; }
 export struct Rect { mut float x = 1.0; mut float y = 2.0; Rect() = default; bool ordered() { return this.x < this.y; } };
 export bool same(Rect value, float x, float y) { return value.x == x and value.y == y; }
 export float area(float width, float height) { return width * height; }
+export int choose(int a, int b) { if (lower(a, b)) return a; return b; }

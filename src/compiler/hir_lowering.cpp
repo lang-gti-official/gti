@@ -2764,7 +2764,20 @@ private:
                        ? checkedBodies->lookupForLowering(*declaration, *model)
                        : std::nullopt) {
       std::vector<HirValueId> ids;
+      std::size_t guardIndex = 0;
+      std::optional<HirValueId> condition;
       for (const auto &node : saved->nodes) {
+        // A call or other guard expression gets its current overload, instance
+        // demands and loans. The recorded branch links only its return value.
+        if (guardIndex < saved->guards.size() && !condition) {
+          condition =
+              lowerExpression(saved->guards[guardIndex].branch->condition(),
+                              *model, {}, {}, body);
+          if (!condition) {
+            lifecycleValid = false;
+            return;
+          }
+        }
         if (node.parameter) {
           // A parameter's current binding, place and ownership witness are
           // local.
@@ -2785,6 +2798,20 @@ private:
           ids.push_back(value.id);
           output.program.sourceValueIds[node.source].push_back(value.id);
           body.values.push_back(std::move(value));
+        }
+        if (guardIndex < saved->guards.size() &&
+            ids.size() == saved->guards[guardIndex].lastNode + 1) {
+          const auto &guard = saved->guards[guardIndex++];
+          const auto taken = appendStatement({.kind = HirStatementKind::Return,
+                                              .source = guard.taken,
+                                              .value = ids.back()},
+                                             body);
+          body.roots.push_back(appendStatement({.kind = HirStatementKind::If,
+                                                .source = guard.branch,
+                                                .condition = condition,
+                                                .body = taken},
+                                               body));
+          condition.reset();
         }
       }
       body.roots.push_back(appendStatement({.kind = HirStatementKind::Return,

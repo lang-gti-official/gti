@@ -27,6 +27,7 @@ auto SemanticVisitor::Impl::freshRequest() const -> std::unique_ptr<Impl> {
   fresh->suggestEnumSwitchCases = suggestEnumSwitchCases;
   fresh->cancellation = cancellation;
   fresh->memberCompletionQuery = memberCompletionQuery;
+  fresh->stagedVerificationCache = stagedVerificationCache;
   fresh->reuseConstantEvaluations = reuseConstantEvaluations;
   fresh->deferConstexprBodies = deferConstexprBodies;
   fresh->requiredFunctionBodies = requiredFunctionBodies;
@@ -102,6 +103,11 @@ void SemanticVisitor::setConstantEvaluationReuse(bool reuse) {
 
 void SemanticVisitor::setConstexprBodyDeferral(bool defer) {
   impl->deferConstexprBodies = defer;
+}
+
+void SemanticVisitor::setStagedVerificationCache(
+    std::shared_ptr<MirVerificationCache> cache) {
+  impl->stagedVerificationCache = std::move(cache);
 }
 
 void SemanticVisitor::setCheckedBodyCache(CheckedBodyCache *cache) {

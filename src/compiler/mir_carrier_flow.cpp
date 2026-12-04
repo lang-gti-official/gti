@@ -3,6 +3,7 @@
 #include "gti/optimization/dataflow.h"
 #include "mir_flow_map.h"
 #include "mir_verification_queries.h"
+#include "mir_verification_session.h"
 
 #include <algorithm>
 #include <deque>
@@ -195,8 +196,13 @@ struct SummaryReads {
       cache[id] = {generation, reads, value};
   }
 };
+struct MirCarrierJoinQuery {
+  MirBlockId block;
+  mir_detail::VerificationSession *verification;
+};
 MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
-                          bool symbolicSummary = false);
+                          bool symbolicSummary = false,
+                          const MirCarrierJoinQuery *joinQuery = nullptr);
 MirRetainingStoreEffects deriveEffects(const MirFunctionInstance &function,
                                        AnalysisContext &context);
 MirRetainingStoreEffects
@@ -805,14 +811,136 @@ bool hasScalarLayout(AnalysisContext &context, const SemanticType &type) {
   return false;
 }
 
+std::vector<MirBlockId> flowSuccessors(const MirBlock &block) {
+  std::vector<MirBlockId> next;
+  const auto &end = block.terminator;
+  switch (end.kind) {
+  case MirTerminatorKind::Goto:
+  case MirTerminatorKind::ContinueFailure:
+    next.push_back(end.target);
+    break;
+  case MirTerminatorKind::Branch:
+  case MirTerminatorKind::Invoke:
+    next.push_back(end.target);
+    next.push_back(end.elseTarget);
+    break;
+  case MirTerminatorKind::Switch:
+    next.push_back(end.target);
+    for (const auto &target : end.switchTargets)
+      next.push_back(target.target);
+    break;
+  default:
+    break;
+  }
+  return next;
+}
+
+using ValueSets = std::vector<std::set<MirValueId>>;
+static std::vector<std::size_t> livenessShape(const MirBody &body) {
+  std::vector<std::size_t> shape;
+
+  if (body.blocks.size() <= 1024) {
+    shape = {body.blocks.size(), body.values.size()};
+    for (const auto &block : body.blocks) {
+      const auto next = flowSuccessors(block);
+      shape.push_back(block.id);
+      shape.push_back(next.size());
+      shape.insert(shape.end(), next.begin(), next.end());
+    }
+  }
+  return shape;
+}
+
+// A stored superset is safe for pruning. Check the uses and all successor
+// equations against the current body before trusting even one saved row.
+static bool restoreLiveInputs(const MirBody &body,
+                              mir_detail::VerificationSession *verification,
+                              const std::vector<std::size_t> &shape,
+                              const ValueSets &uses, const ValueSets &defs,
+                              ValueSets &live) {
+  const auto blockCount = body.blocks.size();
+  bool restored = false;
+  if (shape.empty())
+    return false;
+  auto saved = verification->liveInputs(shape, restored);
+  if (!saved)
+    return false;
+  std::span<const std::size_t> remaining(*saved);
+  for (std::size_t b = 1; b <= blockCount; ++b) {
+    if (remaining.empty() || remaining.front() > remaining.size() - 1)
+      return false;
+    auto row = remaining.subspan(1, remaining.front());
+    remaining = remaining.subspan(1 + row.size());
+    for (auto v : row) {
+      if (!v || v > body.values.size())
+        return false;
+      live[b].insert(v);
+    }
+  }
+  if (!remaining.empty())
+    return false;
+  for (const auto &block : body.blocks) {
+    const auto &in = live[block.id];
+    if (!std::includes(in.begin(), in.end(), uses[block.id].begin(),
+                       uses[block.id].end()))
+      return false;
+    for (auto target : flowSuccessors(block))
+      if (target && target <= blockCount)
+        for (auto v : live[target])
+          if (!defs[block.id].contains(v) && !in.contains(v))
+            return false;
+  }
+  verification->acceptedLiveInputs(restored);
+  return true;
+}
+
+static void rememberLiveInputs(mir_detail::VerificationSession &verification,
+                               std::vector<std::size_t> shape,
+                               const ValueSets &live) {
+  std::vector<std::size_t> packed;
+  for (std::size_t b = 1; b < live.size(); ++b) {
+    if (packed.size() >= 4096 || live[b].size() >= 4096 - packed.size())
+      return;
+    packed.push_back(live[b].size());
+    packed.insert(packed.end(), live[b].begin(), live[b].end());
+  }
+  verification.rememberLiveInputs(std::move(shape), packed);
+}
+
 MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
-                          bool symbolicSummary) {
+                          bool symbolicSummary,
+                          const MirCarrierJoinQuery *joinQuery) {
   const auto *program = context.program;
   MirCarrierFlow result;
   if (!body.findBlock(body.entry)) {
     result.complete = false;
     result.effectsComplete = false;
     return result;
+  }
+  // A join asks only for the incoming state at one block. A block with
+  // no path to that join cannot contribute an incoming edge, including
+  // through a loop. Transfer the full predecessor closure and keep the
+  // ordinary fixed point within it.
+  std::vector<bool> contributes;
+  if (joinQuery && body.findBlock(joinQuery->block)) {
+    std::vector<std::vector<MirBlockId>> before(body.blocks.size() + 1);
+    for (const auto &block : body.blocks)
+      for (auto target : flowSuccessors(block))
+        if (target && target < before.size() && block.id &&
+            block.id < before.size())
+          before[target].push_back(block.id);
+    contributes.resize(before.size());
+    std::vector<MirBlockId> pending{joinQuery->block};
+    contributes[joinQuery->block] = true;
+    while (!pending.empty()) {
+      auto id = pending.back();
+      pending.pop_back();
+      for (auto previous : before[id])
+        if (!contributes[previous]) {
+          contributes[previous] = true;
+          pending.push_back(previous);
+        }
+    }
   }
   State initial;
   // A loan ID is not a capability before its producer executes. Keep this
@@ -890,38 +1018,23 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         else if (!defs[use.block].contains(use.value))
           uses[use.block].insert(use.value);
       }
-    const auto successors = [&](const MirBlock &block) {
-      std::vector<MirBlockId> next;
-      const auto &end = block.terminator;
-      switch (end.kind) {
-      case MirTerminatorKind::Goto:
-      case MirTerminatorKind::ContinueFailure:
-        next.push_back(end.target);
-        break;
-      case MirTerminatorKind::Branch:
-      case MirTerminatorKind::Invoke:
-        next.push_back(end.target);
-        next.push_back(end.elseTarget);
-        break;
-      case MirTerminatorKind::Switch:
-        next.push_back(end.target);
-        for (const auto &target : end.switchTargets)
-          next.push_back(target.target);
-        break;
-      default:
-        break;
-      }
-      return next;
-    };
     if (indexed) {
-      std::vector<std::set<MirValueId>> live(blockCount + 1);
-      bool changed = true;
+      std::vector<std::size_t> shape;
+      auto *verification = joinQuery ? joinQuery->verification : nullptr;
+      if (verification)
+        shape = livenessShape(body);
+      ValueSets live(blockCount + 1);
+      const bool reused =
+          restoreLiveInputs(body, verification, shape, uses, defs, live);
+      if (!reused && !shape.empty())
+        live.assign(blockCount + 1, {});
+      bool changed = !reused;
       while (changed) {
         changed = false;
         for (auto block = body.blocks.rbegin(); block != body.blocks.rend();
              ++block) {
           std::set<MirValueId> in = uses[block->id];
-          for (const auto target : successors(*block))
+          for (const auto target : flowSuccessors(*block))
             if (target != 0 && target <= blockCount)
               for (const auto value : live[target])
                 if (!defs[block->id].contains(value))
@@ -932,6 +1045,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           }
         }
       }
+      if (!reused && !shape.empty())
+        rememberLiveInputs(*verification, std::move(shape), live);
       liveIn.resize(blockCount + 1);
       carried.resize(blockCount + 1);
       for (std::size_t index = 1; index <= blockCount; ++index) {
@@ -1007,6 +1122,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         }
 
   const auto transfer = [&](const MirBlock &current, State state) {
+    if (!contributes.empty() && !contributes[current.id])
+      return std::vector<MirForwardDataflowEdge<State>>{};
     const auto *block = &current;
     const auto id = current.id;
     // Only these parts of the pre-invoke state feed the failure edge.
@@ -2418,7 +2535,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
     std::vector<MirForwardDataflowEdge<State>> edges;
     const auto edge = [&](MirBlockId target, std::size_t ordinal,
                           const std::vector<MirOperand> &arguments) {
-      if (!target)
+      if (!target || (!contributes.empty() && target < contributes.size() &&
+                      !contributes[target]))
         return;
       const auto *next = body.findBlock(target);
       if (!next || next->parameters.size() != arguments.size()) {
@@ -2509,7 +2627,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       {.widenAfterUpdates = 0, .reversePostorder = true});
   if (context.includeBlockEntries && solved.converged())
     for (std::size_t index = 0; index < solved.incoming.size(); ++index)
-      if (solved.incoming[index])
+      if ((!joinQuery || joinQuery->block == index + 1) &&
+          solved.incoming[index])
         result.entryRoots.emplace(
             index + 1,
             std::map<Root, Fact>(solved.incoming[index]->roots.begin(),
@@ -3258,6 +3377,24 @@ MirCarrierFlow deriveMirCarrierFlow(const MirBody &body,
   solveCallEffects(body, context);
   context.includeBlockEntries = includeBlockEntries;
   return deriveFlow(body, context);
+}
+
+MirJoinRoots
+mirCarrierJoinRoots(const MirBody &body, const MirProgram *program,
+                    MirCarrierAnalysis *analysis, MirBlockId block,
+                    mir_detail::VerificationSession *verification) {
+  if (!analysis && program)
+    analysis = activeMirCarrierAnalysis(*program);
+  AnalysisContext local{.program = program};
+  auto &context = analysis ? analysis->implementation->context : local;
+  context.includeBlockEntries = false;
+  solveCallEffects(body, context);
+  context.includeBlockEntries = true;
+  const MirCarrierJoinQuery query{block, verification};
+  auto result = deriveFlow(body, context, false, &query);
+  const auto found = result.entryRoots.find(block);
+  return found == result.entryRoots.end() ? MirJoinRoots{}
+                                          : std::move(found->second);
 }
 
 MirRetainingStoreEffects
