@@ -16808,8 +16808,7 @@ private:
             !std::all_of(projected->projections.begin(),
                          projected->projections.end(),
                          [](const MirPlaceProjection &projection) {
-                           return projection.kind ==
-                                      MirProjectionKind::Field ||
+                           return projection.kind == MirProjectionKind::Field ||
                                   projection.kind == MirProjectionKind::Index;
                          }))
           return std::nullopt;
