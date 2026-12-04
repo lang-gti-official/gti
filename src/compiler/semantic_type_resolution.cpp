@@ -2064,10 +2064,8 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
     return;
   }
   if (candidateProbe == nullptr && !isCompilerTrustedRequester(paren) &&
-      typeRequiresThreads(constructedType) &&
-      !validateConcurrentSurfaceAvailability(
-          paren, "This concurrent value",
-          typeRequiresThreads(constructedType, false))) {
+      typeRequiresConcurrentProfile(constructedType) &&
+      !validateConcurrentSurfaceAvailability(paren, "This concurrent value")) {
     currentType = SemanticType::Unknown;
     return;
   }

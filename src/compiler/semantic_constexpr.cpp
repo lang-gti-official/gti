@@ -466,6 +466,12 @@ void SemanticVisitor::Impl::SemanticCatalog::forEachSymbol(Visit visit) {
 void SemanticVisitor::Impl::SemanticCatalog::seal() {
   assert(!sealed);
   forEachSymbol([](Symbol &symbol) { symbol.overloads.freeze(); });
+  // A constructor or signature can require a concurrent profile only if
+  // this exact catalog contains one of the guarded runtime capabilities.
+  hasThreadGatedClass =
+      std::any_of(classes.begin(), classes.end(), [](const ClassInfo &owner) {
+        return owner.requiresConcurrentProfile();
+      });
   sealedShape = shape();
   sealed = true;
 }
@@ -570,6 +576,7 @@ auto SemanticVisitor::Impl::SemanticCatalog::clone(CallableCopy mode) const
   copy.nextDefaultArgumentEffectOwner = nextDefaultArgumentEffectOwner;
   copy.nextFunctionId = nextFunctionId;
   copy.sealed = sealed;
+  copy.hasThreadGatedClass = hasThreadGatedClass;
   copy.sealedShape = sealedShape;
   if (!share)
     copy.rebindCallables();

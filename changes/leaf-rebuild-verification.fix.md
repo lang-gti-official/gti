@@ -1,0 +1,1 @@
+Project rebuilds reuse verified expression-boundary facts when checking application code outside the executable's call graph. The compiler also avoids repeated checks of thread requirements and text-field ownership in large type graphs.

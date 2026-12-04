@@ -987,6 +987,13 @@ value-flow snapshots share read-only candidates. Registration, concrete type
 substitution, and rebinding to a copied catalog edit a private list. Candidate
 declaration pointers in a copied catalog still refer to its own records.
 
+Sealing records whether the catalog contains a compiler-recognized thread
+handle, mutex storage, or lock token. On a restricted target, calls and
+constructors inspect their nested types only when one of these capabilities
+can occur. Scalar atomics are available under both profiles. Requirements on
+individual operations, including atomic wait and wake, are checked separately.
+A resumed registration recomputes the catalog fact when it seals.
+
 After an otherwise valid program check, `Frontend` applies the immutable
 artifact `ProgramRequest`. Executable requests admit no exports. A dormant
 library request rejects `main` and process-lifetime callback adapters, resolves
@@ -3745,7 +3752,10 @@ lambdas, constructors and destructors. Inside it:
   function's field-sourced result does not name; the read is then re-recorded
   as ownerless.
 - Each other use of such a formal is noted like a dependent value. A field
-  read consumes it. `recordTextFieldCall` forwards a formal that is passed to
+  read consumes it. During each finalization, whole uses of the same formal
+  share one field enumeration. It collects the direct text candidates in one
+  pass and checks the owner's borrow traits once if any candidate exists.
+  `recordTextFieldCall` forwards a formal that is passed to
   an in-scope callee's formal or receiver of the same class.
 - In a generic class method's open analysis, a read of a type-parameter
   field of the read-only receiver or of a contract formal
