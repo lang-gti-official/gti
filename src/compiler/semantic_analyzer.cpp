@@ -250,6 +250,10 @@ SemanticVisitor::Impl::diagnoseEditedBody(const EditedFunctionBody &input,
       !function->genericParameters.empty() ||
       (function->ownerClass &&
        !classInfo(function->ownerClass).genericParameters.empty());
+  // One open generic body can have different overload selections at the
+  // same source token in different instances.
+  if (generic && lookup && lookup->kind == TokenKind::RIGHT_PAREN)
+    return std::nullopt;
   if (!generic &&
       (!function->requirements.empty() ||
        function->returnType.kind == SemanticType::Reference ||
