@@ -176,9 +176,20 @@ private:
   friend MirCarrierFlow deriveMirCarrierFlow(const MirBody &body,
                                              const MirProgram *program,
                                              bool includeBlockEntries);
+  friend MirCarrierFlow
+  deriveMirPrefixCarrierFlow(MirBody prefix, MirBlockId target,
+                             const MirProgram *program,
+                             MirCarrierAnalysis *analysis);
   struct Impl;
   std::unique_ptr<Impl> implementation;
 };
+
+// Solve the entire in-progress CFG, returning entry roots only for the
+// requested block when it is reachable and the fixed point converges.
+[[nodiscard]] MirCarrierFlow
+deriveMirPrefixCarrierFlow(MirBody prefix, MirBlockId target,
+                           const MirProgram *program = nullptr,
+                           MirCarrierAnalysis *analysis = nullptr);
 
 // While alive on this thread, deriveMirCarrierFlow over the analysis's
 // program reuses its call summaries, and each flow of one of the program's

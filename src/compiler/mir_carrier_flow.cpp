@@ -1,4 +1,5 @@
 #include "mir_carrier_flow.h"
+#include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 #include "gti/optimization/dataflow.h"
 #include "mir_flow_map.h"
@@ -110,7 +111,6 @@ using Root = MirCarrierRoot;
 using Aliases = std::optional<std::vector<Root>>;
 struct AnalysisContext {
   const MirProgram *program = nullptr;
-  bool includeBlockEntries = false;
   std::unordered_map<const SemanticType *, bool> scalarLayouts;
   // Constructor recursion cannot certify itself as having no outward stores.
   std::set<HirConstructorInstanceId> activeConstructors;
@@ -195,8 +195,16 @@ struct SummaryReads {
       cache[id] = {generation, reads, value};
   }
 };
+constexpr std::size_t minCarrierLivenessBlocks = 32;
+
+struct EntrySelection {
+  bool all = false;
+  MirBlockId block = 0;
+};
+
 MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
-                          bool symbolicSummary = false);
+                          bool symbolicSummary = false,
+                          EntrySelection entries = {});
 MirRetainingStoreEffects deriveEffects(const MirFunctionInstance &function,
                                        AnalysisContext &context);
 MirRetainingStoreEffects
@@ -806,7 +814,7 @@ bool hasScalarLayout(AnalysisContext &context, const SemanticType &type) {
 }
 
 MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
-                          bool symbolicSummary) {
+                          bool symbolicSummary, EntrySelection entries) {
   const auto *program = context.program;
   MirCarrierFlow result;
   if (!body.findBlock(body.entry)) {
@@ -864,7 +872,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
   // defines. Only these need checking on its outgoing edges.
   std::vector<std::vector<MirValueId>> carried;
   // Small bodies carry little state; pruning only pays off on long ones.
-  if (body.valueUses.size() == body.values.size() && body.blocks.size() >= 32) {
+  if (body.valueUses.size() == body.values.size() &&
+      body.blocks.size() >= minCarrierLivenessBlocks) {
     const std::size_t blockCount = body.blocks.size();
     alwaysLive.assign(body.values.size() + 1, false);
     std::vector<std::set<MirValueId>> uses(blockCount + 1),
@@ -2507,13 +2516,21 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         return join(into, from);
       },
       {.widenAfterUpdates = 0, .reversePostorder = true});
-  if (context.includeBlockEntries && solved.converged())
-    for (std::size_t index = 0; index < solved.incoming.size(); ++index)
-      if (solved.incoming[index])
+  if (solved.converged()) {
+    const auto recordEntry = [&](MirBlockId block) {
+      const auto &state = solved.incoming[block - 1];
+      if (state)
         result.entryRoots.emplace(
-            index + 1,
-            std::map<Root, Fact>(solved.incoming[index]->roots.begin(),
-                                 solved.incoming[index]->roots.end()));
+            block,
+            std::map<Root, Fact>(state->roots.begin(), state->roots.end()));
+    };
+    if (entries.all) {
+      for (std::size_t index = 0; index < solved.incoming.size(); ++index)
+        recordEntry(index + 1);
+    } else if (entries.block && entries.block <= solved.incoming.size()) {
+      recordEntry(entries.block);
+    }
+  }
   result.complete = result.complete && solved.converged();
   result.effectsComplete = result.effectsComplete && solved.converged();
   return result;
@@ -3210,10 +3227,8 @@ MirCarrierFlow MirCarrierAnalysis::flow(const MirBody &body,
         found != impl.flows.end())
       return found->second;
   auto &context = impl.context;
-  context.includeBlockEntries = false;
   solveCallEffects(body, context);
-  context.includeBlockEntries = includeBlockEntries;
-  auto result = deriveFlow(body, context);
+  auto result = deriveFlow(body, context, false, {.all = includeBlockEntries});
   if (memoized)
     impl.flows.emplace(std::pair{&body, includeBlockEntries}, result);
   return result;
@@ -3222,7 +3237,6 @@ MirCarrierFlow MirCarrierAnalysis::flow(const MirBody &body,
 MirRetainingStoreEffects
 MirCarrierAnalysis::retainingStores(HirFunctionInstanceId id) {
   auto &context = implementation->context;
-  context.includeBlockEntries = false;
   const auto *function = context.program->findFunctionInstance(id);
   if (!function)
     return {};
@@ -3249,15 +3263,37 @@ MirCarrierFlow deriveMirCarrierFlow(const MirBody &body,
       return found->second;
   if (memo) {
     AnalysisContext context{.program = nullptr};
-    context.includeBlockEntries = includeBlockEntries;
-    auto result = deriveFlow(body, context);
+    auto result =
+        deriveFlow(body, context, false, {.all = includeBlockEntries});
     memo->emplace(std::pair{&body, includeBlockEntries}, result);
     return result;
   }
   AnalysisContext context{.program = program};
   solveCallEffects(body, context);
-  context.includeBlockEntries = includeBlockEntries;
-  return deriveFlow(body, context);
+  return deriveFlow(body, context, false, {.all = includeBlockEntries});
+}
+
+MirCarrierFlow deriveMirPrefixCarrierFlow(MirBody prefix, MirBlockId target,
+                                          const MirProgram *program,
+                                          MirCarrierAnalysis *analysis) {
+  // Seal unfinished frontiers only in the snapshot. Prefix facts never
+  // replace verification of the completed body's origins and availability.
+  for (auto &block : prefix.blocks)
+    if (block.terminator.kind == MirTerminatorKind::None)
+      block.terminator.kind = MirTerminatorKind::Unreachable;
+  // The lowering builder indexes uses only after finishing the body. Build
+  // from the snapshot itself, including value-rooted and projected places.
+  // A partial index must never authorize dropping an SSA fact.
+  if (prefix.blocks.size() >= minCarrierLivenessBlocks &&
+      !prefix.values.empty() && !rebuildMirValueUses(prefix))
+    prefix.valueUses.clear();
+
+  if (!analysis && program)
+    analysis = activeMirCarrierAnalysis(*program);
+  AnalysisContext local{.program = program};
+  auto &context = analysis ? analysis->implementation->context : local;
+  solveCallEffects(prefix, context);
+  return deriveFlow(prefix, context, false, {.block = target});
 }
 
 MirRetainingStoreEffects

@@ -6,6 +6,7 @@
 #include "gti/mir_lowering.h"
 
 #include <algorithm>
+#include <chrono>
 #include <functional>
 #include <span>
 
@@ -685,6 +686,84 @@ auto SemanticVisitor::Impl::StagedConstantResults::record(Result result)
   ++size;
 }
 
+namespace {
+// Admission charges allocated IR capacity, including signature-only instances,
+// body tables, instructions and literal text. This is a retention estimate,
+// not allocator telemetry: nested type/proof nodes can be shared.
+template <typename... T>
+std::size_t tableBytes(const std::vector<T> &...tables) {
+  return ((tables.capacity() * sizeof(T)) + ...);
+}
+
+template <typename Variant>
+std::size_t textBytes(const std::optional<Variant> &value) {
+  const auto *text = value ? std::get_if<std::string>(&*value) : nullptr;
+  return text ? text->capacity() : 0;
+}
+
+std::size_t bodyBytes(const HirBody &body) {
+  std::size_t bytes = tableBytes(
+      body.bindings, body.fullExpressions, body.dropObligations, body.values,
+      body.statements, body.roots, body.directInitializations,
+      body.contextualConstructions, body.emptyReturnConstructions,
+      body.immediateVoidCompletions, body.sourceAliases);
+  for (const auto &value : body.values)
+    bytes += tableBytes(value.operands, value.defaultArguments,
+                        value.parameterTypes) +
+             textBytes(value.literal) + textBytes(value.constant);
+  return bytes;
+}
+
+std::size_t bodyBytes(const MirBody &body) {
+  std::size_t bytes =
+      tableBytes(body.blocks, body.places, body.loans, body.fullExpressions,
+                 body.cleanupBoundaries, body.dropObligations,
+                 body.failureRecords, body.programConstantSubstitutions,
+                 body.rangeIterations, body.values, body.valueUses);
+  for (const auto &uses : body.valueUses)
+    bytes += tableBytes(uses);
+  for (const auto &block : body.blocks) {
+    bytes += tableBytes(block.parameters, block.instructions);
+    for (const auto &instruction : block.instructions)
+      bytes += tableBytes(instruction.operands, instruction.parameterTypes) +
+               textBytes(instruction.literal);
+  }
+  return bytes;
+}
+
+template <typename Program> std::size_t programBytes(const Program &program) {
+  const auto bodies = [](const auto &instances) {
+    std::size_t bytes = tableBytes(instances);
+    for (const auto &instance : instances) {
+      bytes += bodyBytes(instance.body);
+      if constexpr (requires { instance.parameterBindings; })
+        bytes +=
+            tableBytes(instance.parameterTypes, instance.parameterBindings);
+      if constexpr (requires { instance.typeArguments; })
+        bytes += tableBytes(instance.typeArguments, instance.valueArguments);
+    }
+    return bytes;
+  };
+  std::size_t bytes =
+      bodyBytes(program.module()) + bodies(program.functionInstances()) +
+      bodies(program.constructorInstances()) +
+      bodies(program.destructorInstances()) +
+      bodies(program.lambdaInstances()) +
+      tableBytes(program.classInstances(), program.foreignStorageDeclarations(),
+                 program.nativeCallbackAdapters(), program.threadTaskAdapters(),
+                 program.threadLocalStorage());
+  for (const auto &instance : program.classInstances()) {
+    bytes +=
+        tableBytes(instance.fields, instance.bases, instance.virtualDispatch);
+    if constexpr (requires { instance.typeArguments; })
+      bytes += tableBytes(instance.typeArguments, instance.valueArguments);
+  }
+  for (const auto &storage : program.threadLocalStorage())
+    bytes += bodyBytes(storage.initializer);
+  return bytes;
+}
+} // namespace
+
 struct SemanticVisitor::Impl::StagedConstantResults::Closure {
   // The result key without arguments or receiver.
   Key key;
@@ -699,40 +778,100 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
   std::size_t depth = 0;
   std::vector<Diagnostic> warnings;
   bool nativeObjectLayout = false;
+  std::size_t estimatedBytes = 0;
+  double preparationCostPerByte = 0;
+
+  void measureRetention(std::chrono::steady_clock::duration preparation) {
+    estimatedBytes =
+        sizeof(*this) + programBytes(hir) + programBytes(mir) +
+        tableBytes(hir.enumDeclarations(), hir.instanceSymbols(),
+                   hir.sourceStatementOwners(), mir.payloadEnums(),
+                   mir.integralEnums(), mir.failureMetadata().sites(),
+                   mir.failureMetadata().assignments(), warnings,
+                   key.typeArguments, key.valueArguments, key.parameterTypes,
+                   key.defaultArguments, key.designatedArguments);
+    for (const auto &enumeration : hir.enumDeclarations())
+      estimatedBytes += tableBytes(enumeration.enumerators);
+    if (const auto *startup = mir.hostedStartup())
+      estimatedBytes += bodyBytes(*startup);
+    // Wall time is only a cache replacement hint. Logical work charged to
+    // an invocation lives in steps and is independent of this measurement.
+    preparationCostPerByte =
+        std::max(
+            1.0,
+            std::chrono::duration<double, std::micro>(preparation).count()) /
+        static_cast<double>(estimatedBytes);
+  }
 };
 
 auto SemanticVisitor::Impl::StagedConstantResults::findClosure(
-    const Key &key) const -> std::shared_ptr<const Closure> {
+    const Key &key, std::size_t depth, std::size_t remainingSteps)
+    -> std::shared_ptr<const Closure> {
   if (!enabled)
     return nullptr;
-  const auto bucket = closures.find(hash(key));
-  if (bucket == closures.end())
+  const auto [first, last] = closures.equal_range(hash(key));
+  for (auto it = first; it != last; ++it) {
+    auto &entry = it->second;
+    const auto &closure = entry.closure;
+    if (same(closure->key, key) && closure->depth >= depth &&
+        closure->steps <= remainingSteps) {
+      entry.uses = std::min(entry.uses + 1, 4U);
+      entry.priority =
+          evictionAge + entry.uses * closure->preparationCostPerByte;
+      return closure;
+    }
+  }
+  return nullptr;
+}
+
+auto SemanticVisitor::Impl::StagedConstantResults::reserveClosure(
+    std::shared_ptr<const Closure> closure)
+    -> std::shared_ptr<ClosureReservation> {
+  const auto bytes = closure->estimatedBytes;
+  auto held = pendingClosures.reserve(std::move(closure), bytes);
+  if (!held)
     return nullptr;
-  const auto found = std::find_if(
-      bucket->second.begin(), bucket->second.end(),
-      [&](const auto &closure) { return same(closure->key, key); });
-  return found == bucket->second.end() ? nullptr : *found;
+  // Pending writes and published entries share both limits. Pending work is
+  // invisible and non-evictable. A fresh implementation can displace cold
+  // published work even when the cache was full before verification.
+  while (closures.size() > pendingClosures.remainingCount() ||
+         closureBytes > pendingClosures.remainingBytes()) {
+    const auto victim = std::min_element(
+        closures.begin(), closures.end(), [](const auto &a, const auto &b) {
+          return a.second.priority < b.second.priority;
+        });
+    evictionAge = victim->second.priority;
+    closureBytes -= victim->second.closure->estimatedBytes;
+    closures.erase(victim);
+  }
+  return held;
 }
 
 auto SemanticVisitor::Impl::StagedConstantResults::recordClosure(
-    std::shared_ptr<const Closure> closure) -> void {
-  if (!enabled)
+    ClosureReservation &reservation) -> void {
+  auto closure = reservation.take();
+  if (!closure)
     return;
-  auto &bucket = closures[hash(closure->key)];
-  const auto found =
-      std::find_if(bucket.begin(), bucket.end(), [&](const auto &existing) {
-        return same(existing->key, closure->key);
-      });
-  if (found != bucket.end()) {
-    // A deeper lowering proves the shallower ones too.
-    if ((*found)->depth < closure->depth)
-      *found = std::move(closure);
-    return;
+  const auto keyHash = hash(closure->key);
+  const auto [first, last] = closures.equal_range(keyHash);
+  unsigned uses = 1;
+  for (auto it = first; it != last; ++it) {
+    const auto &entry = it->second;
+    if (same(entry.closure->key, closure->key)) {
+      // A deeper lowering proves the shallower ones too.
+      if (entry.closure->depth >= closure->depth)
+        return;
+      uses = entry.uses;
+      closureBytes -= entry.closure->estimatedBytes;
+      closures.erase(it);
+      break;
+    }
   }
-  if (closureCount >= closureCapacity)
-    return;
-  bucket.push_back(std::move(closure));
-  ++closureCount;
+  // GreedyDual-Size: age newly published work from the last eviction. A
+  // cache hit refreshes its priority by the measured preparation cost.
+  closureBytes += closure->estimatedBytes;
+  const double priority = evictionAge + uses * closure->preparationCostPerByte;
+  closures.emplace(keyHash, ClosureEntry{std::move(closure), priority, uses});
 }
 
 auto SemanticVisitor::Impl::StagedConstantResults::reusable(
@@ -1246,17 +1385,17 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   // The closure this evaluation executes: an equal closure this request
   // already lowered (see StagedConstantResults), or a fresh lowering.
   std::optional<StagedConstantResults::Key> closureKey;
-  if (reuseKey && storageDependencies.empty()) {
+  if (stagedConstants->enabled && reuseKey && storageDependencies.empty()) {
     closureKey = *reuseKey;
     closureKey->arguments.clear();
     closureKey->receiver.reset();
   }
   std::shared_ptr<const StagedConstantResults::Closure> closure =
-      closureKey ? stagedConstants->findClosure(*closureKey) : nullptr;
-  if (closure != nullptr &&
-      (closure->depth < depth ||
-       context.work->steps + closure->steps > compileLimits.constexprSteps))
-    closure.reset();
+      closureKey && context.work->steps <= compileLimits.constexprSteps
+          ? stagedConstants->findClosure(*closureKey, depth,
+                                         compileLimits.constexprSteps -
+                                             context.work->steps)
+          : nullptr;
   std::string stagedDetail =
       function ? info->qualifiedName : std::string("constructor");
   for (const auto &[parameter, type] : substitution.types)
@@ -1268,9 +1407,13 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     appendStagedWarnings(closure->warnings);
     if (closure->nativeObjectLayout)
       semanticModel.requireNativeObjectLayout();
-    if (workMetrics != nullptr)
+    if (workMetrics != nullptr) {
       ++workMetrics->constexprClosureReuses;
+      if (context.procedural)
+        ++workMetrics->proceduralClosureReuses;
+    }
   } else {
+    const auto preparationStart = std::chrono::steady_clock::now();
     // Reanalysis may reset all body-local scopes and flow. Never run it on
     // this in-progress visitor. A request-local snapshot reuses the ordinary
     // semantic provider and exact declaration identities without lending it
@@ -1426,11 +1569,11 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     if (closureKey && (!requestSession.layoutAssertionWork ||
                        !requestSession.layoutAssertionWork->failure)) {
       lowered->key = *closureKey;
-      // Recorded only if this evaluation's attempt ends clean.
-      writeBodyDependentCache(
-          [stagedConstants,
-           recorded = std::shared_ptr<const StagedConstantResults::Closure>(
-               lowered)] { stagedConstants->recordClosure(recorded); });
+      lowered->measureRetention(std::chrono::steady_clock::now() -
+                                preparationStart);
+      if (auto held = stagedConstants->reserveClosure(lowered))
+        writeBodyDependentCache(
+            [stagedConstants, held] { stagedConstants->recordClosure(*held); });
     }
     closure = std::move(lowered);
   }

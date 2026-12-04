@@ -3636,7 +3636,14 @@ remaining candidates. At a completed loop exit, lowering can request the
 existing carrier-flow solver's converged block-entry facts rather than restore
 only the pre-loop mapping. The query seals unfinished frontiers in an analysis
 copy of the lowered prefix; it creates no borrow and changes no executable
-edge. When the nested contents of a factory result are unknown, a direct
+edge. At a branch join or loop exit the solver follows all reachable edges to
+convergence and materializes incoming roots only for the requested block.
+On large prefixes it builds the SSA value-use index before solving so dead
+values can be dropped between blocks. If indexing fails, the solver carries
+the full value state. Final borrow and lifetime verification uses the
+completed body.
+
+When the nested contents of a factory result are unknown, a direct
 assignment of a shared text result still identifies the physical loan from
 its SSA producer for conditional cleanup. Lowering can preserve the incoming
 groups of a local text descriptor across a loop that never touches it if its

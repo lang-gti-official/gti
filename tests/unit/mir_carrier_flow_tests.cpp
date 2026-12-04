@@ -568,6 +568,63 @@ void branchesAndLoop() {
           flow.entryRoots.at(3).at({MirPlaceRootKind::Binding, 1}) == set({2}),
       "entry facts distinguish loop-header alternatives from post-store exits");
 }
+void targetedPrefixEntries() {
+  // The projected read uses an SSA value across enough block boundaries for
+  // dead-value pruning. The loop header sees both its initial and backedge
+  // owners, and a read after EndBorrow still sees the expired group.
+  auto mir = body(36);
+  mir.values = {{.id = 1, .definitionBlock = 1, .definition = 1}};
+  mir.loans[0].entry = false;
+  mir.blocks[0].instructions = {
+      {.id = 1, .kind = MirInstructionKind::Borrow, .result = 1, .loan = 1}};
+  mir.places[3] = {
+      .id = 4,
+      .root = MirPlaceRootKind::Value,
+      .value = 1,
+      .projections = {{.kind = MirProjectionKind::Field, .field = 1}}};
+  for (MirBlockId block = 1; block < 35; ++block)
+    mir.blocks[block - 1].terminator = {.kind = MirTerminatorKind::Goto,
+                                        .target = block + 1};
+  mir.blocks[31].instructions = {store(2, 1, copy(4))};
+  mir.blocks[32].instructions = {read(3, 1), store(4, 1, loan(2))};
+  mir.blocks[32].terminator = {
+      .kind = MirTerminatorKind::Branch, .target = 33, .elseTarget = 34};
+  mir.blocks[33].instructions = {
+      {.id = 5, .kind = MirInstructionKind::EndBorrow, .loan = 1}, read(6, 4)};
+  mir.blocks[34].terminator = {};
+  mir.blocks[35].terminator = {};
+
+  auto sealed = mir;
+  for (auto &block : sealed.blocks)
+    if (block.terminator.kind == MirTerminatorKind::None)
+      block.terminator.kind = MirTerminatorKind::Unreachable;
+  const auto reference = deriveMirCarrierFlow(sealed, nullptr, true);
+  const auto check = [&](MirBlockId block, MirCarriedLoans owners) {
+    const auto flow = deriveMirPrefixCarrierFlow(mir, block);
+    expect(flow.entryRoots.size() == 1 &&
+               flow.entryRoots.at(block) == reference.entryRoots.at(block) &&
+               flow.entryRoots.at(block).at({MirPlaceRootKind::Binding, 1}) ==
+                   owners,
+           "a prefix materializes only the requested converged entry");
+    expect(flow.reads == reference.reads &&
+               flow.unavailableReads == reference.unavailableReads &&
+               flow.unavailableReads.at(6) == set({1}),
+           "pruning preserves projected SSA values and their expiration");
+  };
+  check(33, set({1, 2}));
+  check(34, set({2}));
+  expect(deriveMirPrefixCarrierFlow(mir, 36).entryRoots.empty() &&
+             mir.blocks[34].terminator.kind == MirTerminatorKind::None &&
+             mir.valueUses.empty(),
+         "an unreachable frontier has no entry and lowering keeps its "
+         "unfinished body");
+  // A stale index of the right size would drop the projected value. An
+  // unfinished use with an invalid value must fall back to unpruned flow.
+  mir.valueUses.resize(1);
+  check(33, set({1, 2}));
+  mir.places.push_back({.id = 8, .root = MirPlaceRootKind::Value, .value = 9});
+  check(34, set({2}));
+}
 void projectedAndAliasStores() {
   auto mir = body();
   mir.places[3] = {
@@ -1052,6 +1109,10 @@ void composedRetainingEffects() {
     // callee contracts immutable. Reusing that session must never reuse the
     // caller's previous flow, even at the same body address.
     MirBody detached = program.findFunctionInstance(3)->body;
+    detached.blocks.push_back(
+        {.id = 2, .terminator = detached.blocks[0].terminator});
+    detached.blocks[0].terminator = {.kind = MirTerminatorKind::Goto,
+                                     .target = 2};
     for (unsigned revision = 0; revision != 4; ++revision) {
       if (revision == 1)
         std::swap(detached.blocks[0].instructions[0].operands[0],
@@ -1062,6 +1123,17 @@ void composedRetainingEffects() {
         detached.blocks[0].instructions.clear();
       const auto fresh = deriveMirCarrierFlow(detached, &program, true);
       const auto reused = session.flow(detached, true);
+      {
+        MirCarrierAnalysisScope scope(session);
+        const auto explicitSession =
+            deriveMirPrefixCarrierFlow(detached, 2, nullptr, &session);
+        const auto activeSession =
+            deriveMirPrefixCarrierFlow(detached, 2, &program);
+        expect(
+            explicitSession.entryRoots.at(2) == fresh.entryRoots.at(2) &&
+                activeSession.entryRoots.at(2) == fresh.entryRoots.at(2),
+            "prefix queries preserve callee transfers across caller revisions");
+      }
       expect(fresh.complete == reused.complete &&
                  fresh.effectsComplete == reused.effectsComplete &&
                  fresh.entryRoots == reused.entryRoots &&
@@ -1700,6 +1772,7 @@ void run() {
   transferredStorageDoesNotObserveCleanup();
   replacementAndCopies();
   branchesAndLoop();
+  targetedPrefixEntries();
   projectedAndAliasStores();
   referenceBindingSelectsCurrentStorage();
   loopArgumentsAreSimultaneous();
