@@ -1,0 +1,1 @@
+Fix an internal compiler error ("reference initializer cannot materialize its selected semantic origin") when a reference binds a field or element reached through chained reference-returning calls, such as `auto& shadows = root.child_at(0).computed().shadows;`. The reference now keeps every call in the chain, and the original owner, borrowed for as long as it is used.

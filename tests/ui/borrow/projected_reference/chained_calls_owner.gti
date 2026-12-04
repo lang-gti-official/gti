@@ -1,0 +1,40 @@
+// A reference to a field through chained reference-returning calls keeps the root owner borrowed.
+import std.utility;
+import std.vector;
+
+// The binding retains both call results, so the owner the first call
+// borrowed stays borrowed while the reference is used: clearing the
+// children would free the referent.
+struct Shadows {
+  mut uint64_t count = 0;
+  Shadows() = default;
+};
+
+struct Computed {
+  mut Shadows shadows{};
+  Computed() = default;
+};
+
+class Node {
+  mut std::vector<Node> children_{};
+  mut Computed computed_{};
+
+public:
+  Node() = default;
+
+  Node child(Node value) && {
+    this.children_.push_back(std::move(value));
+    return std::move(this);
+  }
+
+  Node& child_at(uint64_t index) { return this.children_[index]; }
+  Computed& computed() { return this.computed_; }
+  void clear() mut { this.children_.clear(); }
+};
+
+int main() {
+  mut Node root = Node().child(Node());
+  Shadows& view = root.child_at(0).computed().shadows;
+  root.clear();  //~ ERROR GTI-S2017
+  return view.count == 0 ? 0 : 1;
+}
