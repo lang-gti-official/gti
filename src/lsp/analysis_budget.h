@@ -15,9 +15,7 @@ public:
     return std::min(capacity, std::max(rootBytes, loadedBytes));
   }
 
-  bool fits(std::size_t charge) const {
-    return active <= capacity - charge;
-  }
+  bool fits(std::size_t charge) const { return active <= capacity - charge; }
 
   void admit(std::size_t charge) { active += charge; }
   void release(std::size_t charge) { active -= charge; }
