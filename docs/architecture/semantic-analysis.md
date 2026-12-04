@@ -4513,6 +4513,22 @@ substitution marker and return full-expression identity. The verifier checks
 the statement proof, selected constructor, constant, class traits, and absence
 of a runtime constructor schedule before MIR lowering.
 
+## Function query dependency experiment
+
+Setting `GTI_FUNCTION_QUERY_TRACE` to a file path records observations during
+primary body checking and concrete HIR function processing. Each query names
+the source declaration and its byte offset. Its rows distinguish function
+signature reads, class information reads, name lookups (including unsuccessful
+lookups), explicit compile-time evaluations, and work nested under that query.
+Generic instances can share a source declaration. Reading a class record
+can be broader than reading its physical layout. A nested body visit can
+reflect scheduling rather than an input to its parent.
+
+This is an opt-in measurement for comparing rebuilds. The ordinary compiler
+still performs authoritative checking and lowering. In particular the trace
+does not establish a complete lookup candidate set or preserve inferred
+interprocedural contracts, diagnostics, or checked HIR for a future process.
+
 ## Persistent declaration identity foundation
 
 `persistent_declaration.h` supplies compiler-owned, versioned function keys for

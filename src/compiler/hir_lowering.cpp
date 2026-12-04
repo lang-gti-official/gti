@@ -1,3 +1,4 @@
+#include "function_query_reads.h"
 #include "gti/hir.h"
 #include "gti/hir_expression_cache.h"
 #include <cstdlib>
@@ -2605,6 +2606,7 @@ private:
     if (declaration == nullptr || declaration->declaration == nullptr) {
       return;
     }
+    FunctionQueryReads reads("hir", *declaration->declaration, declaration->qualifiedName);
     std::vector<SemanticType> classArguments;
     std::vector<CompileTimeValue> classValueArguments;
     if (snapshot.owner) {

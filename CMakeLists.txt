@@ -642,6 +642,7 @@ add_library(
   "src/compiler/frontend.cpp"
   "src/compiler/include_suggestions.cpp"
   "src/compiler/frontend_cache.cpp"
+  "src/compiler/function_query_reads.cpp"
   "src/compiler/instance_analysis_cache.cpp"
   "src/compiler/hir.cpp"
   "src/compiler/hir_model.cpp"

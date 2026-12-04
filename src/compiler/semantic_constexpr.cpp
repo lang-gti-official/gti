@@ -1066,8 +1066,12 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   const SemanticModel &canonicalModel = constexprStagingModel();
   const auto *function = std::get_if<const FunctionDecl *>(&selected);
   const auto *construction = std::get_if<ResolvedConstructionInfo>(&selected);
-  if (function && *function)
+  if (function && *function) {
+    FunctionQueryReads::observe("evaluate", (*function)->name());
     (void)requireBody(*function);
+  }
+  if (construction && construction->declaration)
+    FunctionQueryReads::observe("evaluate", construction->declaration->name());
   noteConstexprAvailabilityObserved();
 
   std::optional<FunctionDecl> expressionEntry;

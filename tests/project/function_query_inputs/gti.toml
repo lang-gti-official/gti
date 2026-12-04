@@ -1,0 +1,7 @@
+manifest-version = 1
+[package]
+name = "function-query-inputs"
+version = "1.0.0"
+[targets.app]
+kind = "executable"
+root = "main.gti"

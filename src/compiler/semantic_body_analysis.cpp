@@ -4445,6 +4445,9 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
     const FunctionDecl &stmt, const FunctionInfo *functionInfo,
     bool declarationErrors, bool constexprDeclarationValid,
     bool explainMissingReturnAfterBody, const BlockStmt *editedBody) -> void {
+  FunctionQueryReads reads("check", stmt,
+                           functionInfo ? functionInfo->qualifiedName
+                                        : stmt.name().lexeme);
   struct SyntaxTypeScope {
     bool &flag;
     bool saved;

@@ -1,0 +1,22 @@
+// An unchanged caller observes constexpr body, record layout and overload-set changes across separate project invocations.
+env GTI_FUNCTION_QUERY_TRACE=query-inputs.log
+$ gti run
+? 13
+unset GTI_FUNCTION_QUERY_TRACE
+$ python3 check_trace.py
+$ python3 edit.py constexpr
+$ gti run
+? 19
+$ python3 edit.py layout
+$ gti run
+? 19
+$ gti run --no-cache
+? 19
+$ python3 edit.py overload
+$ gti build
+? 65
+stderr: GTI-S2013
+stderr: Call to 'choose' is ambiguous
+$ gti build --no-cache
+? 65
+stderr: GTI-S2013

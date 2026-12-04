@@ -1,3 +1,4 @@
+#include "function_query_reads.h"
 #include "gti/semantic_model.h"
 
 #include <algorithm>
@@ -1447,6 +1448,7 @@ SemanticModel::findFunction(const FunctionDecl &declaration) const {
   const auto &canonical = canonicalFunctionDeclaration(declaration);
   const auto found = functions.find(&canonical);
   if (found != functions.end()) {
+    FunctionQueryReads::observe("signature", canonical.name());
     if (functionDemandSink != nullptr) {
       functionDemandSink->insert(found->second.id);
     }
@@ -1525,6 +1527,7 @@ SemanticModel::lambdaCaptureLinks() const {
 SemanticModel::findClassType(const ClassDecl &declaration) const {
   const auto found = classTypes.find(&declaration);
   if (found != classTypes.end()) {
+    FunctionQueryReads::observe("class", declaration.name());
     return &found->second;
   }
   return base == nullptr ? nullptr : base->findClassType(declaration);
