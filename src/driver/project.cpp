@@ -5,6 +5,7 @@
 
 #include "gti/driver/process.h"
 #include "gti/format_config.h"
+#include "gti/formatter.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -12,6 +13,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -2662,6 +2664,259 @@ scaffoldFormatConfig(const std::filesystem::path &destinationDirectory) {
 
   result.status = FormatConfigScaffoldStatus::Success;
   return result;
+}
+
+namespace {
+
+Diagnostic sourceFormatDiagnostic(const std::filesystem::path &path,
+                                  std::string code, std::string message) {
+  return projectDiagnostic(std::move(code), {path.string(), 0, 1, 1},
+                           std::move(message));
+}
+
+// A directory walk formats `.gti` files and skips what a project does not
+// own as source: hidden directories (version control, `.gti-toolchain`) and
+// `build` output.
+bool skippedFormatDirectory(const std::filesystem::path &directory) {
+  const std::string name = directory.filename().string();
+  return name.starts_with('.') || name == "build";
+}
+
+class SourceFormatRun {
+public:
+  explicit SourceFormatRun(SourceFormatMode mode) : mode(mode) {}
+
+  void addPath(const std::filesystem::path &path) {
+    std::error_code error;
+    const std::filesystem::file_status status =
+        std::filesystem::status(path, error);
+    if (error && error != std::errc::no_such_file_or_directory) {
+      filesystemFailure(path, "GTI-B2101",
+                        "Cannot inspect '" + path.string() +
+                            "': " + error.message() + ".");
+      return;
+    }
+    if (status.type() == std::filesystem::file_type::not_found) {
+      filesystemFailure(path, "GTI-B2100",
+                        "Cannot format '" + path.string() +
+                            "' because it does not exist.");
+      return;
+    }
+    if (status.type() == std::filesystem::file_type::directory) {
+      addDirectory(path);
+      return;
+    }
+    if (status.type() != std::filesystem::file_type::regular) {
+      filesystemFailure(path, "GTI-B2100",
+                        "Cannot format '" + path.string() +
+                            "' because it is not a file or directory.");
+      return;
+    }
+    addFile(path);
+  }
+
+  void formatAll() {
+    for (const Candidate &candidate : candidates) {
+      formatFile(candidate);
+    }
+  }
+
+  SourceFormatResult takeResult() { return std::move(result); }
+
+private:
+  struct Candidate {
+    std::filesystem::path display;
+    // The regular file to read and replace; a named symbolic link's target.
+    std::filesystem::path file;
+  };
+
+  void filesystemFailure(const std::filesystem::path &path, std::string code,
+                         std::string message) {
+    result.filesystemFailure = true;
+    result.diagnostics.push_back(
+        sourceFormatDiagnostic(path, std::move(code), std::move(message)));
+  }
+
+  void addFile(const std::filesystem::path &path) {
+    std::error_code error;
+    std::filesystem::path file = path;
+    if (std::filesystem::is_symlink(path, error)) {
+      file = std::filesystem::canonical(path, error);
+      if (error) {
+        filesystemFailure(path, "GTI-B2101",
+                          "Cannot resolve '" + path.string() +
+                              "': " + error.message() + ".");
+        return;
+      }
+    }
+    const std::filesystem::path identity =
+        std::filesystem::weakly_canonical(file, error);
+    if (!seen.insert(error ? file.lexically_normal() : identity).second) {
+      return;
+    }
+    candidates.push_back({.display = path.lexically_normal(), .file = file});
+  }
+
+  void addDirectory(const std::filesystem::path &directory) {
+    std::vector<std::filesystem::path> files;
+    std::error_code error;
+    std::filesystem::recursive_directory_iterator entries(
+        directory, std::filesystem::directory_options::none, error);
+    const std::filesystem::recursive_directory_iterator end;
+    while (!error && entries != end) {
+      const std::filesystem::directory_entry &entry = *entries;
+      std::error_code entryError;
+      if (entry.is_symlink(entryError)) {
+        // Neither files nor directories are followed through links: a walk
+        // stays within the tree it was given and cannot revisit it.
+      } else if (entry.is_directory(entryError)) {
+        if (skippedFormatDirectory(entry.path())) {
+          entries.disable_recursion_pending();
+        }
+      } else if (entry.is_regular_file(entryError) &&
+                 entry.path().extension() == ".gti") {
+        files.push_back(entry.path());
+      }
+      if (entryError) {
+        filesystemFailure(entry.path(), "GTI-B2101",
+                          "Cannot inspect '" + entry.path().string() +
+                              "': " + entryError.message() + ".");
+      }
+      entries.increment(error);
+    }
+    if (error) {
+      filesystemFailure(directory, "GTI-B2101",
+                        "Cannot read directory '" + directory.string() +
+                            "': " + error.message() + ".");
+    }
+    std::sort(files.begin(), files.end());
+    for (const std::filesystem::path &file : files) {
+      addFile(file);
+    }
+  }
+
+  const FormatConfigResult &configFor(const std::filesystem::path &file) {
+    std::error_code error;
+    std::filesystem::path directory =
+        std::filesystem::absolute(file, error).parent_path();
+    if (error) {
+      directory = file.parent_path();
+    }
+    const auto cached = configs.find(directory);
+    if (cached != configs.end()) {
+      return cached->second;
+    }
+    // With no editor, indentation starts from the GTI defaults that a
+    // `.gti-format` IndentWidth or UseTab entry overrides.
+    FormatConfigResult config = loadFormatConfig(file, FormatOptions{});
+    if (config.configPath &&
+        reportedConfigs.insert(config.configPath->lexically_normal()).second) {
+      for (const FormatConfigIssue &issue : config.issues) {
+        result.configIssues.push_back({.configPath = *config.configPath,
+                                       .line = issue.line,
+                                       .message = issue.message});
+      }
+    }
+    return configs.emplace(directory, std::move(config)).first->second;
+  }
+
+  void formatFile(const Candidate &candidate) {
+    std::string source;
+    {
+      std::ifstream stream(candidate.file, std::ios::binary);
+      if (stream) {
+        source.assign(std::istreambuf_iterator<char>(stream),
+                      std::istreambuf_iterator<char>());
+      }
+      if (!stream && !stream.eof()) {
+        filesystemFailure(candidate.display, "GTI-B2101",
+                          "Cannot read '" + candidate.display.string() + "'.");
+        return;
+      }
+    }
+
+    // Configuration is discovered from the path as named, as the editor
+    // discovers it from the document it opened.
+    const FormatConfigResult &config = configFor(candidate.display);
+    FormatResult formatted =
+        Formatter(config.options)
+            .formatSource(source, candidate.display.string());
+    if (!formatted.rejections.empty()) {
+      result.sourceRejected = true;
+      result.sources.set(candidate.display.string(), std::move(source));
+      for (Diagnostic &diagnostic : formatted.rejections) {
+        result.diagnostics.push_back(std::move(diagnostic));
+      }
+      return;
+    }
+    if (formatted.text == source) {
+      ++result.formattedFiles;
+      return;
+    }
+    if (mode == SourceFormatMode::Write &&
+        !replaceFile(candidate, formatted.text)) {
+      return;
+    }
+    ++result.formattedFiles;
+    result.changedFiles.push_back(candidate.display);
+  }
+
+  // Writes beside the file and renames over it, so a reader never sees a
+  // partial file and a failure leaves the original in place.
+  bool replaceFile(const Candidate &candidate, std::string_view text) {
+    const std::filesystem::path staged = stagedArtifactPath(candidate.file);
+    TemporaryArtifact cleanup(staged, true);
+    {
+      std::ofstream stream(staged, std::ios::binary | std::ios::trunc);
+      stream.write(text.data(), static_cast<std::streamsize>(text.size()));
+      stream.close();
+      if (!stream) {
+        filesystemFailure(candidate.display, "GTI-B2102",
+                          "Cannot write the formatted '" +
+                              candidate.display.string() + "'.");
+        return false;
+      }
+    }
+    std::error_code error;
+    const std::filesystem::perms permissions =
+        std::filesystem::status(candidate.file, error).permissions();
+    if (!error) {
+      std::filesystem::permissions(
+          staged, permissions, std::filesystem::perm_options::replace, error);
+    }
+    if (!error) {
+      error = publishArtifact(staged, candidate.file).error;
+    }
+    if (error) {
+      filesystemFailure(candidate.display, "GTI-B2102",
+                        "Cannot replace '" + candidate.display.string() +
+                            "': " + error.message() + ".");
+      return false;
+    }
+    cleanup.keep();
+    return true;
+  }
+
+  SourceFormatMode mode;
+  SourceFormatResult result;
+  std::vector<Candidate> candidates;
+  std::set<std::filesystem::path> seen;
+  std::map<std::filesystem::path, FormatConfigResult> configs;
+  std::set<std::filesystem::path> reportedConfigs;
+};
+
+} // namespace
+
+SourceFormatResult formatSourceFiles(const SourceFormatRequest &request) {
+  SourceFormatRun run(request.mode);
+  if (request.paths.empty()) {
+    run.addPath(".");
+  }
+  for (const std::filesystem::path &path : request.paths) {
+    run.addPath(path);
+  }
+  run.formatAll();
+  return run.takeResult();
 }
 
 } // namespace lang::driver

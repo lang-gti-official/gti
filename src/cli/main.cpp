@@ -349,6 +349,12 @@ struct FormatConfigInitOptions {
   std::filesystem::path destination = ".";
 };
 
+struct SourceFormatOptions {
+  bool initialize = false;
+  FormatConfigInitOptions init;
+  lang::driver::SourceFormatRequest request;
+};
+
 enum class ArgumentResult {
   Run,
   ExitSuccess,
@@ -392,6 +398,7 @@ void printUsage(std::ostream &stream) {
          "       gti registry status [name]\n"
          "       gti clean\n"
          "       gti metadata [--format json] [--package <name>]\n"
+         "       gti format [--check] [path...]\n"
          "       gti format init [directory]\n"
          "       gti bindgen <header.h> [-o <out.gti>] [--module <name>] "
          "[--namespace <name>] "
@@ -627,6 +634,9 @@ void printUsage(std::ostream &stream) {
          "subtree.\n"
          "  metadata             Print deterministic project metadata as "
          "JSON.\n"
+         "  format               Format .gti files in place, or the current "
+         "directory's; --check writes nothing, lists the files that would "
+         "change and exits 1 if any would.\n"
          "  format init          Create the default .gti-format in an "
          "existing directory.\n"
          "\n"
@@ -2021,20 +2031,6 @@ ArgumentResult parseMetadataArguments(int argc, char *argv[],
 ArgumentResult
 parseFormatConfigInitArguments(int argc, char *argv[],
                                FormatConfigInitOptions &options) {
-  if (argc < 3) {
-    std::cerr << "gti: gti format requires the 'init' subcommand\n";
-    return ArgumentResult::ExitFailure;
-  }
-  const std::string_view subcommand = argv[2];
-  if (subcommand == "-h" || subcommand == "--help") {
-    printUsage(std::cout);
-    return ArgumentResult::ExitSuccess;
-  }
-  if (subcommand != "init") {
-    std::cerr << "gti: unknown format subcommand '" << subcommand << "'\n";
-    return ArgumentResult::ExitFailure;
-  }
-
   bool destinationSelected = false;
   for (int index = 3; index < argc; ++index) {
     const auto color = parseColorArgument(argc, argv, index);
@@ -2060,6 +2056,52 @@ parseFormatConfigInitArguments(int argc, char *argv[],
     }
     options.destination = argument;
     destinationSelected = true;
+  }
+  return ArgumentResult::Run;
+}
+
+// `gti format [--check] [path...]` or `gti format init [directory]`. A path
+// spelled `init` is written `./init`; `--` ends the options.
+ArgumentResult parseSourceFormatArguments(int argc, char *argv[],
+                                          SourceFormatOptions &options) {
+  if (argc >= 3 && std::string_view(argv[2]) == "init") {
+    options.initialize = true;
+    return parseFormatConfigInitArguments(argc, argv, options.init);
+  }
+
+  bool optionsEnded = false;
+  for (int index = 2; index < argc; ++index) {
+    const std::string argument = argv[index];
+    if (!optionsEnded) {
+      const auto color = parseColorArgument(argc, argv, index);
+      if (color == ColorArgument::Invalid) {
+        return ArgumentResult::ExitFailure;
+      }
+      if (color == ColorArgument::Accepted) {
+        continue;
+      }
+      if (argument == "-h" || argument == "--help") {
+        printUsage(std::cout);
+        return ArgumentResult::ExitSuccess;
+      }
+      if (argument == "--check") {
+        options.request.mode = lang::driver::SourceFormatMode::Check;
+        continue;
+      }
+      if (argument == "--") {
+        optionsEnded = true;
+        continue;
+      }
+      if (!argument.empty() && argument.front() == '-') {
+        std::cerr << "gti: unknown format option '" << argument << "'\n";
+        return ArgumentResult::ExitFailure;
+      }
+    }
+    if (argument.empty()) {
+      std::cerr << "gti: format paths cannot be empty\n";
+      return ArgumentResult::ExitFailure;
+    }
+    options.request.paths.emplace_back(argument);
   }
   return ArgumentResult::Run;
 }
@@ -4492,6 +4534,35 @@ int runFormatConfigInit(const FormatConfigInitOptions &options) {
   return exitCode(ExitStatus::Success);
 }
 
+// Exit status: 0 when every file is formatted (or, with --check, already
+// is), 1 when --check finds a file that would change, 65 when the formatter
+// rejects a source, 74 for a missing or unreadable path or a failed write.
+// An error outranks a pending change; every path is still processed.
+int runSourceFormat(const lang::driver::SourceFormatRequest &request) {
+  const lang::driver::SourceFormatResult result =
+      lang::driver::formatSourceFiles(request);
+  for (const lang::driver::SourceFormatConfigIssue &issue :
+       result.configIssues) {
+    std::cerr << issue.configPath.string() << ':' << issue.line << ": "
+              << issue.message << '\n';
+  }
+  reportDiagnostics(result.diagnostics, result.sources);
+  for (const std::filesystem::path &file : result.changedFiles) {
+    std::cout << file.string() << '\n';
+  }
+  if (result.filesystemFailure) {
+    return exitCode(ExitStatus::Io);
+  }
+  if (result.sourceRejected) {
+    return exitCode(ExitStatus::Compilation);
+  }
+  if (request.mode == lang::driver::SourceFormatMode::Check &&
+      !result.changedFiles.empty()) {
+    return 1;
+  }
+  return exitCode(ExitStatus::Success);
+}
+
 int runBindgen(int argc, char *argv[]) {
   BindgenCliOptions options;
   for (int index = 2; index < argc; ++index) {
@@ -4974,16 +5045,17 @@ int main(int argc, char *argv[]) {
   }
 
   if (command == "format") {
-    FormatConfigInitOptions options;
+    SourceFormatOptions options;
     const ArgumentResult argumentResult =
-        parseFormatConfigInitArguments(argc, argv, options);
+        parseSourceFormatArguments(argc, argv, options);
     if (argumentResult == ArgumentResult::ExitSuccess) {
       return exitCode(ExitStatus::Success);
     }
     if (argumentResult == ArgumentResult::ExitFailure) {
       return exitCode(ExitStatus::Usage);
     }
-    return runFormatConfigInit(options);
+    return options.initialize ? runFormatConfigInit(options.init)
+                              : runSourceFormat(options.request);
   }
 
   if (argc > 1 && argv[1][0] != '-' &&

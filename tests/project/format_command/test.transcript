@@ -1,0 +1,44 @@
+// `gti format` formats the .gti files under the named paths (the current
+// directory by default) with each file's nearest .gti-format; --check writes
+// nothing and exits 1 when a file would change. Hidden and build directories
+// are skipped, and missing paths and rejected sources have their own codes.
+$ cd project
+$ cp src/main.gti original-main.txt
+$ gti format --check
+? 1
+stdout: src/main.gti
+stdout: two/nested.gti
+!stdout: tidy.gti
+!stdout: skip.gti
+!stdout: out.gti
+!stdout: notes.txt
+stderr: $DIR/project/two/.gti-format:2: unsupported .gti-format option 'ColumnLimit'
+$ cmp src/main.gti original-main.txt
+$ gti format --check src/tidy.gti
+$ gti format
+stdout: src/main.gti
+!stdout: tidy.gti
+$ cmp src/main.gti ../expected/main.txt
+$ cmp two/nested.gti ../expected/nested.txt
+$ cat src/.cache/skip.gti build/out.gti
+stdout: int skipped(){return 0;}
+stdout: int output(){return 0;}
+// The result is a fixed point.
+$ gti format --check
+!stdout: .gti
+$ gti format --check src/.cache build
+? 1
+stdout: src/.cache/skip.gti
+stdout: build/out.gti
+$ gti format --check missing.gti src
+? 74
+stderr: error[GTI-B2100]: Cannot format 'missing.gti' because it does not exist.
+$ python3 -c "open('invalid.gti', 'wb').write(bytes([105, 110, 116, 32, 255, 59, 10]))"
+$ cp invalid.gti invalid-original.txt
+$ gti format invalid.gti
+? 65
+stderr: invalid.gti:1:5: error[GTI-L0013]: Source text is not valid UTF-8.
+$ cmp invalid.gti invalid-original.txt
+$ gti format --unknown
+? 64
+stderr: unknown format option '--unknown'

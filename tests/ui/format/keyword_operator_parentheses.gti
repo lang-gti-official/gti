@@ -1,0 +1,10 @@
+// The keyword operators `and` and `or` keep a space before a parenthesized
+// operand instead of being spaced like a call.
+//@ snapshot: format
+//@ format-stable
+bool accept(int argc, int mode) {
+  if (argc > 2 or (argc == 2 and (mode != 1))) {
+    return true;
+  }
+  return argc==0 or(mode>1 and(mode<4));
+}
