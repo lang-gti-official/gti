@@ -443,45 +443,6 @@ def main():
         assert git_sentinel.read_text(encoding="utf-8") == "repository-owned\n"
         assert not (protected_repository / "gti.toml").exists()
 
-        format_root = root / "format-root"
-        format_root.mkdir()
-        initialized_format = run([gti, "format", "init"], cwd=format_root)
-        format_config = format_root / ".gti-format"
-        assert "Created format configuration" in initialized_format.stdout
-        assert format_config.is_file()
-        format_contents = format_config.read_text(encoding="utf-8")
-        assert format_contents.startswith("BasedOnStyle: GTI\n")
-        assert "ReferenceAlignment: Left\n" in format_contents
-
-        explicit_format_root = root / "explicit-format-root"
-        explicit_format_root.mkdir()
-        run([gti, "format", "init", str(explicit_format_root)], cwd=root)
-        assert (explicit_format_root / ".gti-format").read_text(
-            encoding="utf-8"
-        ) == format_contents
-
-        repeated_format_init = run(
-            [gti, "format", "init"], expected=64, cwd=format_root
-        )
-        assert "error[GTI-B1503]" in repeated_format_init.stderr
-        assert format_config.read_text(encoding="utf-8") == format_contents
-
-        missing_format_destination = run(
-            [gti, "format", "init", str(root / "missing-format-root")],
-            expected=64,
-            cwd=root,
-        )
-        assert "error[GTI-B1502]" in missing_format_destination.stderr
-
-        missing_format_subcommand = run(
-            [gti, "format"], expected=64, cwd=root
-        )
-        assert "requires the 'init' subcommand" in missing_format_subcommand.stderr
-        unknown_format_option = run(
-            [gti, "format", "init", "--unknown"], expected=64, cwd=root
-        )
-        assert "unknown format init option" in unknown_format_option.stderr
-
         if CPP:  # keep-cpp retains the C++ backend representation
             intermediate_project = root / "intermediate-target"
             intermediate_source = intermediate_project / "src/main.gti"

@@ -1,0 +1,8 @@
+// A thread-local initializer can query the type of a local without reading its value.
+//@ run-pass
+int check(int local) {
+  thread_local bool allowed = requires { { local } -> int; };
+  return allowed ? 0 : 1;
+}
+
+int main() { return check(42); }

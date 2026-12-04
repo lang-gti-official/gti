@@ -47,6 +47,7 @@ struct EditedLookupRange {
   std::size_t end;
   // The full replacement for a name reported by this partial query.
   bool recheck = false;
+  bool construction = false;
 };
 
 struct FrontendOptions {

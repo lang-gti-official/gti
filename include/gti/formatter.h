@@ -1,9 +1,12 @@
 #pragma once
 
+#include "gti/diagnostic.h"
+
 #include <cstddef>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace lang {
 
@@ -63,11 +66,27 @@ struct FormatOptions {
   BreakMethodChainsStyle breakMethodChains = BreakMethodChainsStyle::Preserve;
 };
 
+struct FormatResult {
+  // The formatted text, or the source unchanged when formatting is disabled
+  // or the source is rejected.
+  std::string text;
+  // Why the source was returned unchanged: the lexer's own GTI-L0013
+  // (invalid UTF-8), GTI-L0014 (lone carriage return) and GTI-L0015
+  // (non-ASCII token text) diagnostics. Formatting has no authority to repair
+  // or reinterpret rejected source. Empty when the source was formatted or
+  // formatting is disabled.
+  std::vector<Diagnostic> rejections;
+};
+
 class Formatter {
 public:
   explicit Formatter(FormatOptions options = {});
 
   std::string format(std::string_view source) const;
+  // As format(), also reporting why a source is left unformatted. The
+  // rejections' spans name `sourceName`.
+  FormatResult formatSource(std::string_view source,
+                            std::string sourceName = {}) const;
 
 private:
   FormatOptions options;

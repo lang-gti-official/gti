@@ -1,0 +1,26 @@
+// `gti format init` writes the complete default .gti-format into the current
+// or a named existing directory and never replaces an existing one. (From
+// project_cli_smoke_test.py.)
+$ mkdir format-root explicit-format-root
+$ cd format-root
+$ gti format init
+stdout: Created format configuration
+$ cat .gti-format
+stdout: BasedOnStyle: GTI
+stdout: ReferenceAlignment: Left
+$ cd ..
+$ gti format init explicit-format-root
+stdout: Created format configuration at $DIR/explicit-format-root/.gti-format
+$ cmp format-root/.gti-format explicit-format-root/.gti-format
+$ cd format-root
+$ gti format init
+? 64
+stderr: error[GTI-B1503]
+$ cmp .gti-format ../explicit-format-root/.gti-format
+$ cd ..
+$ gti format init missing-format-root
+? 64
+stderr: error[GTI-B1502]
+$ gti format init --unknown
+? 64
+stderr: unknown format init option

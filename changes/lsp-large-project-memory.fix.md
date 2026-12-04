@@ -1,0 +1,1 @@
+The language server uses the size of each open file's imports to limit simultaneous background rechecks after project and dependency changes. Edits and interactive queries take priority over background verification.

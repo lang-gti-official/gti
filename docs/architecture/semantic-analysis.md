@@ -3073,6 +3073,11 @@ filtering retains source predicate failure details even when no primitive or
 structural capability tag failed, so a rejected predicate reports its concept
 contract instead of falling back to a generic no-matching-overload diagnostic.
 
+Expression and predicate requirements run without the caller's program-effect
+owner. A thread-local initializer can therefore query a concept with synthetic
+parameters or inspect an in-scope local in a body requirement. Reading that
+local in the executable initializer still diagnoses an automatic dependency.
+
 Direct bound-operand operator/call shapes normalize to `ReadMember` facts with
 the existing operator identity; direct type construction uses an internal
 construction relationship. Only these bounded guaranteed facts admit

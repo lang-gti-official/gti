@@ -28,11 +28,8 @@ T copy<T>(T& item) requires snapshots<T> { return item.snapshot(); }
 int main() { Item item{}; auto result = copy(item); return 0; }
 // --- step 5
 //@ formatting: unchanged
-concept snapshots<T> = requires(T & item) {
-  {
-    item.snapshot()
-  }
-  ->T;
+concept snapshots<T> = requires(T& item) {
+  { item.snapshot() } -> T;
 };
 struct Item {
   Item snapshot() {

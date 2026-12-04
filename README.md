@@ -463,6 +463,17 @@ gti format init
 gti format init path/to/project
 ```
 
+Format every `.gti` file in the current directory (skipping hidden and
+`build` directories), or the files and directories you name, with
+`gti format`. `--check` writes nothing, prints the files that would change and
+exits 1 if any would, for use in CI:
+
+```sh
+gti format
+gti format src tests/main.gti
+gti format --check
+```
+
 Generate GTI bindings for an existing C header with `gti bindgen`; the
 bounded importable surface and the skip report are described in
 [docs/language/native-c-interop.md](docs/language/native-c-interop.md):

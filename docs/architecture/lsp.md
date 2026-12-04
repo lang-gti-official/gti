@@ -196,8 +196,12 @@ potentially discarded compile-time paths use the ordinary checks.
 When an edit replaces that identifier and the compiler observes a binding at
 the same occurrence, the server can withdraw its own provisional error. Each
 retained finding must still have current primary, related and fix-it source
-text. Clearing a verified error still requires the full check or exact
-restoration of a verified buffer. A corrected name
+text. An imported declaration edit can also trigger a recheck of a previously
+rejected constructor call in an unchanged caller. Once the compiler registers
+the new signatures, it checks the enclosing function and looks for a resolved
+construction at the original call token. A `callResolution` notification
+withdraws that specific overload error when the compiler confirms the call.
+Other findings remain until their owning checks run. A corrected name
 can therefore disappear from the editor before MIR checks the document and its
 callers. Exact restoration of a verified buffer still restores its warnings.
 
@@ -1042,7 +1046,15 @@ editing a shared dependency queues one independent analysis per affected
 document. A small pool of interchangeable analysis workers runs those
 concurrently: half the host's hardware threads, at most four, or 1-16 through
 `GTI_LSP_ANALYSIS_WORKERS`. The bound exists because each in-flight analysis
-holds a complete frontend result until it is published. A document is never
+holds a complete frontend result until it is published. Dependency and project
+refreshes also share a 1 MiB scheduling budget based on the transitive source
+bytes loaded by the root's last analysis. An oversized root can always run
+alone. Ready edits, opens and requests waiting for a semantic answer take priority.
+If one needs the capacity of a background refresh, the refresh stops at a
+compiler cancellation point. Its worker requeues the same generation if it is
+still current. A refresh already serving a waiting reader can finish.
+This budget controls overlapping work. Individual roots can use substantially
+more memory during verification. A document is never
 analysed on two workers at once. Its newer request waits for the running
 analysis to finish, so rapid edits to one file cannot fill the pool with
 results that generation checks would discard. The workers share no

@@ -11,7 +11,7 @@ language-specific parsing, line construction, a penalty-based line-breaking
 solver, compatibility behavior accumulated across many releases, and an LLVM
 dependency surface. GTI currently needs familiar style controls, deterministic
 GTI syntax handling, and one formatter implementation shared by the LSP and
-future command-line tooling. It does not yet need the whole C++ formatting
+`gti format`. It does not yet need the whole C++ formatting
 engine.
 
 Upstream references:
@@ -21,9 +21,12 @@ Upstream references:
 
 ## Configuration discovery
 
-Formatting starts with the editor-supplied indentation width and space/tab
-choice. GTI then searches from the formatted file's directory toward the
-filesystem root and applies the nearest `.gti-format` file.
+In the editor, formatting starts with the editor-supplied indentation width
+and space/tab choice; `gti format` has no editor and starts from the GTI
+defaults (`IndentWidth: 2`, `UseTab: Never`). GTI then searches from the
+formatted file's directory toward the filesystem root and applies the nearest
+`.gti-format` file, so a configuration's own `IndentWidth` and `UseTab` decide
+the indentation in both.
 
 `gti format init [directory]` creates a complete default `.gti-format` in an
 existing directory, defaulting to the current directory. Initialization never
@@ -39,8 +42,45 @@ issue.
 
 Valid entries still apply when another entry is invalid. The LSP writes
 malformed, invalid, duplicate, and unsupported-option messages to its log with
-the configuration path and line number. The reusable parser also returns those
-issues to non-LSP callers.
+the configuration path and line number, and `gti format` writes them to
+stderr in the same `path:line: message` form, once per configuration file.
+These issues do not change its exit status. The reusable parser also returns
+those issues to other callers.
+
+## Command-line formatting
+
+```sh
+gti format [--check] [path...]
+gti format init [directory]
+```
+
+`gti format` formats each named file and every `.gti` file below each named
+directory, defaulting to the current directory. A directory walk skips hidden
+directories (such as `.git` and `.gti-toolchain`), directories named `build`,
+and symbolic links; a path named on the command line is always formatted, even
+a hidden or `build` directory or a file with another extension, and a named
+symbolic link formats its target. A file named twice is formatted once. A path
+spelled `init` is written `./init`, and `--` ends the options.
+
+Each changed file is rewritten atomically: the formatted text is written to a
+staged file in the same directory, given the original's permissions, and
+renamed over it, so an interrupted run leaves either the old or the new text.
+Unchanged files are not written. The path of each rewritten file is printed
+to stdout. With `--check`, nothing is written; the path of each file that
+would change is printed instead.
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | every file is formatted (with `--check`, already was) |
+| `1` | `--check` found a file that would change |
+| `64` | invalid command-line usage |
+| `65` | the formatter rejected a source: invalid UTF-8 (`GTI-L0013`), a lone carriage return (`GTI-L0014`) or non-ASCII token text (`GTI-L0015`) |
+| `74` | a path is missing or not a file or directory (`GTI-B2100`), cannot be read (`GTI-B2101`) or cannot be replaced (`GTI-B2102`) |
+
+Every path is processed even after an error, and an error code outranks `1`.
+A rejected source is left untouched and its diagnostic is rendered with the
+compiler's own lexer code and location. `DisableFormat: true` leaves files
+unchanged without examining them.
 
 ## Supported options
 
@@ -100,8 +140,9 @@ The current formatter has four deliberately separate responsibilities:
 2. `Formatter` is declared in `include/gti/formatter.h`; its scanner and
    structural formatting policy compile once in `src/compiler/formatter.cpp`
    and produce idempotent text; and
-3. the driver safely scaffolds the default document while the CLI owns command
-   arguments and presentation; and
+3. the driver safely scaffolds the default document and walks, formats and
+   atomically replaces source files (`formatSourceFiles`), while the CLI owns
+   command arguments, presentation and exit status; and
 4. the LSP translates editor options, loads project configuration, reports
    configuration issues, and returns one whole-document edit.
 
@@ -162,7 +203,9 @@ UTF-8 and LF/CRLF spelling before structural scanning, preserves an optional
 leading BOM, preserves Unicode bytes inside comments and string or character
 literals, and canonicalizes accepted CRLF input to LF output. Invalid UTF-8, a
 lone CR, or non-ASCII token text is returned unchanged because formatting has
-no authority to repair or reinterpret rejected source.
+no authority to repair or reinterpret rejected source. The compiler lexer
+decides those rejections, and `Formatter::formatSource` returns its
+diagnostics so a caller such as `gti format` can report them.
 
 Whitespace normalization is also constrained by the scanner's maximal-munch
 boundaries. Before appending a token, the formatter rescans the adjacent
@@ -192,6 +235,11 @@ A `return` followed by a parenthesized expression is always written as
 `return (expression)`. This separator is structural and remains present for
 every `SpaceBeforeParens` setting; that option continues to control call,
 declaration, and control-statement parentheses.
+
+The keyword operators `and` and `or` are binary operators, never callees, so
+a parenthesized operand keeps its separating space under every
+`SpaceBeforeParens` setting: `a or (b and c)`. (`not` is a reserved C++ word,
+not a GTI operator; GTI spells negation `!`.)
 
 The reserved word operators retain compact type-query spelling:
 `sizeof(type)` and `alignof(type)`. Their grammar-owned parenthesis is never
@@ -240,6 +288,22 @@ their `&&`/`and` and `||`/`or` operators remain ordinarily spaced. Written
 parentheses are preserved; formatting does not attempt to interpret or
 validate the requirement semantically.
 
+A requires-expression body, the brace after `requires` or its parameter
+clause, is laid out like a block with one requirement per line. Each compound
+requirement stays on one line with padded braces and a spaced arrow,
+`{ sink.write(bytes) } -> int;`. The body's closing brace continues the
+enclosing expression or clause, as in `} && requires(...) {` or a constrained
+declaration's body brace:
+
+```gti
+int drain<T>(mut T& sink)
+  requires requires(mut T& target) {
+    { target.flush() } -> int;
+  } {
+  return sink.flush();
+}
+```
+
 A trailing `requires` clause starts its own line, indented one level past the
 declaration it constrains, and the declaration's brace or semicolon returns to
 the declaration level:
@@ -273,6 +337,13 @@ stay adjacent, as in `[[c_array(count)]][[link_name("values")]]`. A subscript
 whose operand starts with a lambda capture is not an attribute list: its inner
 `]` is followed by `(`, not `]`. The formatter does not move a misplaced
 `export`; the parser's fix does.
+
+A lambda's parameter clause, after its capture list, and a requires-expression's
+parameter clause are parameter declarations, so their pointer and reference
+markers follow `ReferenceAlignment` even when the parameter types come from
+another source unit and inside a concept declaration:
+`[](mut Window& window) -> void {}` and
+`requires(mut T& sink, Bytes& bytes)`.
 
 Lambda capture lists use ordinary comma and assignment spacing. The supported
 call-argument spelling keeps the capture adjacent to the opening parenthesis,
@@ -334,6 +405,11 @@ return view()
   .child(header)
   .child(body);
 ```
+
+Under `OnePerLine` and `OnePerLineIncludingFirst` the chain breaks are the
+formatter's own, so they do not make an enclosing brace initializer
+multiline: `std::string next{value.text().substr(0, 2)}` keeps compact braces
+around its broken chain on every pass.
 
 The formatter recognizes balanced method-call segments. Field selection and
 qualified names keep their ordinary spacing rules. Macro arguments keep their

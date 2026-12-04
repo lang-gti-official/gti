@@ -1829,6 +1829,15 @@ SemanticModel::findClassLifecycle(const ClassDecl &declaration) const {
   return base == nullptr ? nullptr : base->findClassLifecycle(declaration);
 }
 
+bool SemanticModel::hasResolvedConstructionAt(const SourceSpan &site) const {
+  return std::ranges::any_of(constructions, [&](const auto &entry) {
+    const auto *call = exprAs<Call>(entry.first);
+    return call && !call->paren().generated &&
+           tokenSpan(call->paren()) == site &&
+           (entry.second.constructor || entry.second.generatedDefault);
+  });
+}
+
 [[nodiscard]] const ResolvedConstructionInfo *
 SemanticModel::findConstruction(const Expr &expression) const {
   const auto found = constructions.find(&expression);

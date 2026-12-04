@@ -234,8 +234,13 @@ const Token *editedLookupToken(const SourceGraph &graph, EditedLookupRange edit,
     return nullptr;
   const auto &tokens = *entry->tokens;
   for (auto it = tokens.begin(); it != tokens.end(); ++it) {
-    if (it->position > edit.start || it->kind != TokenKind::IDENTIFIER ||
-        it->generated || it->position + it->lexeme.size() < edit.end)
+    if (edit.construction && it->kind == TokenKind::RIGHT_PAREN &&
+        !it->generated && it->position == edit.start &&
+        it->position + it->lexeme.size() == edit.end)
+      return &*it;
+    if (edit.construction || it->position > edit.start ||
+        it->kind != TokenKind::IDENTIFIER || it->generated ||
+        it->position + it->lexeme.size() < edit.end)
       continue;
     if (edit.recheck && (it->position != edit.start ||
                          it->position + it->lexeme.size() != edit.end))

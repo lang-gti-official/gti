@@ -1,0 +1,16 @@
+// A method chain that OnePerLineIncludingFirst breaks inside a compact brace initializer leaves the braces compact, so formatting the result changes nothing.
+{"send": {"jsonrpc": "2.0", "method": "initialize", "params": {"capabilities": {}}, "id": 1}}
+{"expect": {"id": 1, "result": "$ANY"}}
+{"send": {"jsonrpc": "2.0", "method": "initialized", "params": {}}}
+{"file": {"name": ".gti-format", "text": "BreakMethodChains: OnePerLineIncludingFirst\n"}}
+{"file": {"name": "main.gti", "text": "auto pick(Text value) {\n  std::string next{value.text().substr(0, 2)};\n  return next;\n}\n"}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "$URI", "languageId": "gti", "version": 1, "text": "auto pick(Text value) {\n  std::string next{value.text().substr(0, 2)};\n  return next;\n}\n"}}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/formatting", "params": {"textDocument": {"uri": "$URI"}, "options": {"tabSize": 2, "insertSpaces": true}}, "id": 2}}
+{"expect": {"id": 2, "result": [{"range": "$ANY", "newText": "auto pick(Text value) {\n  std::string next{value\n    .text()\n    .substr(0, 2)};\n  return next;\n}\n"}]}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 2}, "contentChanges": [{"text": "auto pick(Text value) {\n  std::string next{value\n    .text()\n    .substr(0, 2)};\n  return next;\n}\n"}]}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/formatting", "params": {"textDocument": {"uri": "$URI"}, "options": {"tabSize": 2, "insertSpaces": true}}, "id": 3}}
+{"expect": {"id": 3, "result": []}}
+{"send": {"jsonrpc": "2.0", "method": "shutdown", "params": {}, "id": 4}}
+{"expect": {"id": 4, "result": null}}
+{"send": {"jsonrpc": "2.0", "method": "exit", "params": {}}}
+{"exit": 0}

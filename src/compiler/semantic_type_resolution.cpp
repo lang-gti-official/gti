@@ -2668,6 +2668,7 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
                     "integer literal."
               : "Construction of '" + owner.name.lexeme +
                     "' is ambiguous; multiple constructors exactly match.");
+      diagnostic.constructorOverloadFailure = true;
       if (viable.empty() && arguments.empty() &&
           (owner.kind == ClassKind::Class || owner.kind == ClassKind::Struct) &&
           !owner.cAbiRecord && !owner.cOpaqueHandle && !owner.compilerPrivate &&
