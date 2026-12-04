@@ -121,6 +121,8 @@ struct NativeLibraryResolution {
 struct BuildCacheResult {
   unsigned codegenUnits = 0;
   unsigned reusedCodegenUnits = 0;
+  unsigned nativeSources = 0;
+  unsigned reusedNativeSources = 0;
   BuildCacheStatus status = BuildCacheStatus::NotConfigured;
   std::string key;
   std::filesystem::path entry;

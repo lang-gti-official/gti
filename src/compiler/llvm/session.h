@@ -27,11 +27,13 @@ inline constexpr unsigned executionAbiVersion = 2;
 [[nodiscard]] std::unique_ptr<llvm::TargetMachine>
 makeMachine(const TargetInfo &target, LlvmBackendOptions options);
 
-// Machine-code units consume verified LLVM IR after whole-module transforms.
+// Units consume verified LLVM IR. A source partition callback selects the
+// incremental O0 pipeline, which optimizes an uncached unit before emission.
 // The optional test probe injects diagnostics in the worker's own context.
 [[nodiscard]] BackendArtifact emitObjectUnits(
     llvm::Module &module, const TargetInfo &target, LlvmBackendOptions options,
-    llvm::function_ref<void(unsigned, llvm::LLVMContext &)> testProbe = {});
+    llvm::function_ref<void(unsigned, llvm::LLVMContext &)> testProbe = {},
+    llvm::function_ref<unsigned(const llvm::Function &)> sourcePartition = {});
 
 // Partition validation consumes each expected definition once. The final
 // empty inventory proves that the units contain every expected symbol.

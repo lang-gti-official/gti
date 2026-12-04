@@ -264,7 +264,7 @@ struct ProjectOptions {
   std::optional<unsigned> codegenThreads;
 
   lang::LlvmCodegenUnits codegenPolicy() const {
-    return {codegenUnits.value_or(1), codegenThreads.value_or(0)};
+    return {codegenUnits.value_or(1), codegenThreads.value_or(0), incremental};
   }
 
   std::optional<lang::RawPointerAuditMode> rawPointerAudit;
@@ -521,8 +521,8 @@ void printUsage(std::ostream &stream) {
          "      --std <version>  Override c++20 or c++23.\n"
          "      --codegen-units <N>  Split LLVM machine-code generation "
          "(default 1).\n"
-         "      --incremental    Reuse unchanged LLVM code generation units "
-         "(default 8 units).\n"
+         "      --incremental    Reuse unchanged GTI and native object files "
+         "(default: 8 units).\n"
          "      --codegen-threads <N>  Bound code generation workers.\n"
          "      --backend <name> Select llvm or cpp for executable builds "
          "(default: llvm on arm64 macOS and x86_64 Linux, cpp elsewhere).\n"
@@ -2673,6 +2673,9 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     if (result.cache.codegenUnits)
       std::cerr << "; reused " << result.cache.reusedCodegenUnits << "/"
                 << result.cache.codegenUnits << " LLVM code generation units";
+    if (result.cache.nativeSources)
+      std::cerr << "; reused " << result.cache.reusedNativeSources << "/"
+                << result.cache.nativeSources << " native source objects";
     if (!result.cache.key.empty()) {
       std::cerr << ' ' << result.cache.key;
     }
@@ -3424,6 +3427,8 @@ int runProjectBuildAll(const ProjectOptions &options, const char *driver) {
       command.emplace_back("--std");
       command.emplace_back(lang::cli::cppStandardName(*options.standard));
     }
+    if (options.incremental)
+      command.emplace_back("--incremental");
     if (options.codegenUnits || options.codegenThreads) {
       const auto codegen = options.codegenPolicy();
       const unsigned budget =
