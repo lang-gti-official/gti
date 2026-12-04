@@ -1,0 +1,13 @@
+// A recursive record containing only owned data cannot retain a borrowed key.
+import std.string;
+extern "C" { void opaque_effect(); }
+struct Node {
+  mut Node* next = nullptr;
+  mut int count = 0;
+};
+void update(mut Node& node, std::string_view key) {
+  opaque_effect();
+  node.count = key.empty() ? 0 : 1;
+}
+void apply(mut Node& node, std::string& key) { update(node, key.view()); }
+int main() { return 0; }

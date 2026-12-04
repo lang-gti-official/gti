@@ -3790,7 +3790,9 @@ the independent target-conversion and lambda-boundary checks above; this is not
 a purity claim or permission to ignore result provenance. An unresolved static
 helper with a mutable destination capable of holding text cannot accept an
 unrepresented text input. Destination capacity is structural: owned byte storage
-is distinct from storage containing borrowed views.
+is distinct from storage containing borrowed views. Recursive layouts are checked
+by following each represented field, base and payload type once. Cycles alone
+do not imply retention; a reachable view or unknown layout still requires proof.
 
 An expanded parameter pack can have several concrete parameter types but one
 source binding. A fully analyzed body with no stores can still prove an empty
