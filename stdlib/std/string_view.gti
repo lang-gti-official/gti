@@ -276,7 +276,9 @@ unsafe void narrow_text_view(mut std::string_view& view, uint64_t offset, uint64
 // clamps to the remainder; a position past size() raises GTI-R0007, even for
 // an empty result. No byte is copied. (One non-overloaded helper keeps the
 // relayed owner dependency a direct body fact for both member overloads.)
-std::string_view checked_text_subview(mut std::string_view view, std::size_t position,
+// Like the observers above, these are constexpr: the constant executor holds a
+// constant view's bytes and checks every narrowing against them.
+constexpr std::string_view checked_text_subview(mut std::string_view view, std::size_t position,
                                       std::size_t count) {
   std::size_t size = view.size();
   if (position > size) { gti_internal::index_bounds_check(position, size); }
@@ -291,21 +293,23 @@ export constexpr std::string_view text_view_substr(std::string_view view) {
 }
 
 // view.substr(position, count) and view.substr(position).
-export std::string_view text_view_substr(std::string_view view, std::size_t position,
-                                         std::size_t count) {
+export constexpr std::string_view text_view_substr(std::string_view view,
+                                                   std::size_t position,
+                                                   std::size_t count) {
   return checked_text_subview(view, position, count);
 }
-export std::string_view text_view_substr(std::string_view view, std::size_t position) {
+export constexpr std::string_view text_view_substr(std::string_view view,
+                                                   std::size_t position) {
   return checked_text_subview(view, position, std::string_view::npos);
 }
 // view.remove_prefix(count) and view.remove_suffix(count) shrink a writable
 // view in place; it keeps its owner. A count past size() raises GTI-R0007.
-export void text_view_remove_prefix(mut std::string_view& view, std::size_t count) {
+export constexpr void text_view_remove_prefix(mut std::string_view& view, std::size_t count) {
   std::size_t size = view.size();
   if (count > size) { gti_internal::index_bounds_check(count, size); }
   unsafe { narrow_text_view(view, count, size - count); }
 }
-export void text_view_remove_suffix(mut std::string_view& view, std::size_t count) {
+export constexpr void text_view_remove_suffix(mut std::string_view& view, std::size_t count) {
   std::size_t size = view.size();
   if (count > size) { gti_internal::index_bounds_check(count, size); }
   unsafe { narrow_text_view(view, std::size_t(0), size - count); }
