@@ -39,11 +39,12 @@ llvmInstrumentationModeName(LlvmInstrumentationMode mode);
 struct LlvmCodegenUnits {
   unsigned units = 1;
   unsigned threads = 0; // Resolve from hardware concurrency when unspecified.
+  bool incremental = false;
 };
 
 // A managed project may cache independent machine-code inputs. Calls can
-// run on different worker threads. Keys must describe the final module,
-// including restored linkage and all referenced definitions/declarations.
+// run on different worker threads. Keys describe the unit input and pipeline,
+// including resolved linkage and the definitions/declarations it consumes.
 class LlvmCodegenUnitCache {
 public:
   virtual ~LlvmCodegenUnitCache() = default;

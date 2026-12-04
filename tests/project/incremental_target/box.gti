@@ -1,0 +1,8 @@
+export module box;
+export class Box {
+    uint64_t value_ = 7;
+    uint64_t secret() { return this.value_ ^ uint64_t(1); }
+public:
+    Box() = default;
+    uint64_t read() { return this.secret(); }
+};
