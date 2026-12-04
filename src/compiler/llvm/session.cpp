@@ -521,6 +521,7 @@ Session::Session(VerifiedLoweredProgram program, LlvmBackendOptions options)
                         executionAbiVersion);
   layouts_ = std::unique_ptr<Layouts>(new Layouts(*this));
   abi_ = std::unique_ptr<Abi>(new Abi(*this, *layouts_));
+  prepareRuntimeText();
   static_cast<void>(diagnosticMode(options_.instrumentation));
   if (options_.debugInfo)
     debugInfo_ = std::make_unique<DebugInfo>(*this);
@@ -593,6 +594,11 @@ llvm::GlobalVariable *Session::textLiteral(std::string_view text) {
   if (const auto found = textLiterals_.find(key); found != textLiterals_.end())
     return found->second;
   auto *data = llvm::ConstantDataArray::getString(context_, text, true);
+  if (options_.runtimeText) {
+    auto *storage = declareFixedText(text, data->getType());
+    textLiterals_.emplace(key, storage);
+    return storage;
+  }
   const auto name = options_.codegen.incremental
                         ? "gti.text." + llvm::toHex(llvm::SHA256::hash(
                                             llvm::arrayRefFromStringRef(text)))
@@ -919,8 +925,6 @@ void reuseCheckedArithmeticResults(llvm::Module &module) {
   }
 }
 
-namespace {
-
 std::string emitMachineObject(llvm::Module &module,
                               llvm::TargetMachine &machine) {
   llvm::SmallVector<char, 0> bytes;
@@ -932,8 +936,6 @@ std::string emitMachineObject(llvm::Module &module,
   passes.run(module);
   return {bytes.begin(), bytes.end()};
 }
-} // namespace
-
 void consumeCodegenUnitDefinitions(const llvm::Module &unit,
                                    CodegenDefinitionInventory &remaining) {
   for (const auto &value : unit.global_values()) {

@@ -10,6 +10,9 @@
 
 namespace lang::native_llvm {
 
+// One target layout for counted text in both executable and data-only objects.
+[[nodiscard]] llvm::StructType *textViewType(llvm::LLVMContext &context);
+
 struct TypeLayout {
   llvm::Type *value = nullptr;
   llvm::Type *storage = nullptr;

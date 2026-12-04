@@ -329,7 +329,8 @@ compileToSelectedBackend(const CompilationRequest &request,
 compileToSelectedBackend(const CompilationRequest &request,
                          CompilationInputs inputs,
                          ProgressObserver *progress = nullptr,
-                         LlvmCodegenUnitCache *unitCache = nullptr);
+                         LlvmCodegenUnitCache *unitCache = nullptr,
+                         LlvmRuntimeTextPlan *runtimeText = nullptr);
 
 [[nodiscard]] CompilationResult
 compileToNativeHeader(const CompilationRequest &request,

@@ -1370,6 +1370,9 @@ Acceptance criteria:
   can restore parsed bodies and checked test discovery, HIR can restore
   full-expression assignments, and MIR can restore expression-boundary checks.
   Persisting complete checked and lowered bodies remains open.
+- Hosted development executables can reuse verified code across edits to
+  certified runtime string arguments and regenerate the corresponding data
+  object before linking.
 - The project regression compares an incremental function edit with an
   independent clean build under the same partition policy.
 
