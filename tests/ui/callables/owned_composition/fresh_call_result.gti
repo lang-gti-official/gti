@@ -1,0 +1,14 @@
+// A fresh callable carrier returned by value transfers to its consumer.
+//@ run-pass
+struct Binding<F> {
+  int slot;
+  Binding(int slot) : slot(slot) {}
+};
+
+Binding<F> bind<F>(F callback) { return Binding<F>(callback()); }
+int consume<F>(Binding<F> binding) { return binding.slot; }
+
+int main() {
+  int slot = 7;
+  return consume(bind([slot]() -> int { return slot; })) - slot;
+}
