@@ -924,7 +924,7 @@ staged evaluations) is best read as a count and a total.
 `gti app.gti --codegen-units 8 --codegen-threads 4` splits machine-code
 generation into eight ordered objects and uses up to four workers. Both options
 are also available for project executable builds. Values range from 1 to 256,
-and the default unit count is 1. The default worker limit is the smaller of
+and direct single-file compilation defaults to one unit. The default worker limit is the smaller of
 the unit count and available hardware threads. `gti build --all` caps each
 child's workers by the hardware budget divided by concurrent target builds.
 
@@ -954,10 +954,11 @@ ordinary discovery if a test changed or the speculative check reports a diagnost
 The semantic checker, HIR and initial MIR lowering still process the current
 target. HIR can restore a body’s full-expression assignments when its current
 value edges and ordered roots match a previous lowering. Root selection and
-cleanup obligations still use the current semantic model. MIR verification can reuse bounded, identical expression-boundary
-queries across rebuilds. Later MIR lowering rounds can reuse a body when its
+cleanup obligations still use the current semantic model. MIR verification can
+reuse bounded, identical expression-boundary queries across rebuilds. Later MIR lowering rounds can reuse a body when its
 queried callee effects are unchanged within the same build. Verbose output
-counts these separately. GTI still generates initial LLVM IR on a target miss. Optimized builds, debug information
+counts these separately. GTI still generates initial LLVM IR on a target miss.
+Optimized builds, debug information
 and LLVM constructs requiring whole-module treatment keep the whole-module
 pipeline, followed by machine-code unit reuse where supported.
 

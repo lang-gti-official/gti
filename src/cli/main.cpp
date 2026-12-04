@@ -2640,6 +2640,12 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
       std::cerr << "bypassed";
       break;
     }
+    if (!result.cache.key.empty()) {
+      std::cerr << ' ' << result.cache.key;
+    }
+    if (result.cache.detail) {
+      std::cerr << " (" << *result.cache.detail << ')';
+    }
     if (result.cache.codegenUnits)
       std::cerr << "; reused " << result.cache.reusedCodegenUnits << "/"
                 << result.cache.codegenUnits << " LLVM code generation units";
@@ -2660,12 +2666,6 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     if (result.cache.reusedMirRoundBodies)
       std::cerr << "; " << result.cache.reusedMirRoundBodies
                 << " MIR bodies reused between lowering rounds";
-    if (!result.cache.key.empty()) {
-      std::cerr << ' ' << result.cache.key;
-    }
-    if (result.cache.detail) {
-      std::cerr << " (" << *result.cache.detail << ')';
-    }
     std::cerr << '\n';
   }
   for (const lang::driver::NativeCCompilationResult &compilation :
