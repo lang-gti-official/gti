@@ -98,6 +98,9 @@ struct FrontendOptions {
   // complete Frontend invocation.
   FrontendWorkMetrics *workMetrics = nullptr;
   std::shared_ptr<MirVerificationCache> mirVerificationCache;
+  std::shared_ptr<TestCatalogHint> testCatalogHint;
+  std::shared_ptr<HirExpressionCache> hirExpressions;
+  std::shared_ptr<ParsedBodyStore> bodyStore;
   std::shared_ptr<FrontendCache> cache;
   std::unordered_map<std::string, std::uint64_t> sourceGenerations;
   // Exact digests learned from a completed snapshot for the corresponding
@@ -346,9 +349,11 @@ private:
   [[nodiscard]] FrontendResult
   finishAnalysis(const std::filesystem::path &entryPath,
                  FrontendResult result) const;
+  static bool appendTestDispatcher(FrontendResult &, SourceUnit &, const std::unordered_map<std::string,std::string> &);
   [[nodiscard]] FrontendResult
   checkParsed(const std::filesystem::path &entryPath, FrontendResult parsed,
-              const DiagnosticCheckpoint &observer = {}) const;
+              const DiagnosticCheckpoint &observer = {},
+              bool predictedDispatcher = false) const;
   static void
   appendParserDiagnostics(std::vector<Diagnostic> &destination,
                           const std::vector<ParseDiagnostic> &diagnostics,

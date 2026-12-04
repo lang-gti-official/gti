@@ -1,0 +1,2 @@
+export module helper;
+export int value() { return 1; }

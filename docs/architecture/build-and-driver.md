@@ -928,8 +928,12 @@ and the default unit count is 1. The default worker limit is the smaller of
 the unit count and available hardware threads. `gti build --all` caps each
 child's workers by the hardware budget divided by concurrent target builds.
 
-Hosted project executable and test builds accept `--incremental`. This selects
-eight units by default (`--codegen-units N` overrides it). On an eligible
+Hosted LLVM project executable and test builds default to incremental compilation
+with eight code generation units. Use `--no-incremental` to select whole-target
+code generation. An explicit `--codegen-units N` selects the specified existing
+partition policy, and combining it with `--incremental` selects incremental
+partitioning with that count. Library producers, compiled imports and build
+reports retain their existing artifact modes by default. On an eligible
 `-O0` build, GTI groups ordinary function definitions by source unit, assigns
 generated functions deterministically, and places shared data such as failure
 descriptors in a separate unit. After resolving linkage and removing unused
@@ -938,8 +942,22 @@ identify its cached object. A hit skips the unit's LLVM optimization and
 machine-code generation. An edited body or a changed field access in a caller
 changes the actual input for that unit. Several source files can share a unit.
 
-GTI still loads and checks the source graph, lowers HIR and MIR, and generates
-the initial LLVM IR on a target-cache miss. Optimized builds, debug information
+On a target-cache miss, the loader still reads the graph. The frontend can
+restore unchanged parsed function bodies from a project-local cache. It keys
+each eligible unit on the compiler configuration, path, exact source bytes and
+active token positions and kinds. Unsupported syntax and missing or damaged
+receipts take the ordinary parser path. An annotated test executable can reuse
+its previous list of tests to construct the dispatcher before semantic analysis.
+GTI checks the complete current test inventory against that list and retries
+ordinary discovery if a test changed or the speculative check reports a diagnostic.
+
+The semantic checker, HIR and initial MIR lowering still process the current
+target. HIR can restore a body’s full-expression assignments when its current
+value edges and ordered roots match a previous lowering. Root selection and
+cleanup obligations still use the current semantic model. MIR verification can reuse bounded, identical expression-boundary
+queries across rebuilds. Later MIR lowering rounds can reuse a body when its
+queried callee effects are unchanged within the same build. Verbose output
+counts these separately. GTI still generates initial LLVM IR on a target miss. Optimized builds, debug information
 and LLVM constructs requiring whole-module treatment keep the whole-module
 pipeline, followed by machine-code unit reuse where supported.
 
