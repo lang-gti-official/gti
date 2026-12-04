@@ -1042,7 +1042,15 @@ editing a shared dependency queues one independent analysis per affected
 document. A small pool of interchangeable analysis workers runs those
 concurrently: half the host's hardware threads, at most four, or 1-16 through
 `GTI_LSP_ANALYSIS_WORKERS`. The bound exists because each in-flight analysis
-holds a complete frontend result until it is published. A document is never
+holds a complete frontend result until it is published. Dependency and project
+refreshes also share a 1 MiB scheduling budget based on the transitive source
+bytes loaded by the root's last analysis. An oversized root can always run
+alone. Ready edits, opens and requests waiting for a semantic answer take priority.
+If one needs the capacity of a background refresh, the refresh stops at a
+compiler cancellation point. Its worker requeues the same generation if it is
+still current. A refresh already serving a waiting reader can finish.
+This budget controls overlapping work. Individual roots can use substantially
+more memory during verification. A document is never
 analysed on two workers at once. Its newer request waits for the running
 analysis to finish, so rapid edits to one file cannot fill the pool with
 results that generation checks would discard. The workers share no
