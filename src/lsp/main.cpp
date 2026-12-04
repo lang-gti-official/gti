@@ -10,6 +10,7 @@
 #include "gti/support.h"
 #include "gti/token.h"
 
+#include "analysis_budget.h"
 #include "frontend_snapshot_state.h"
 
 #include <llvm/ADT/ScopeExit.h>
@@ -1887,6 +1888,8 @@ struct AnalysisRequest {
   std::optional<std::int64_t> version;
   std::uint64_t generation = 0;
   AnalysisTrigger trigger = AnalysisTrigger::Opened;
+  // Charged under the scheduler lock for the lifetime of this request.
+  std::size_t admittedSourceBytes = 0;
   // Earliest start time; see `minimumUpdateDebounce`.
   SteadyClock::time_point readyAt{};
   // A raw-pointer audit of an already published generation; see
@@ -2003,6 +2006,7 @@ struct ParsedDocument {
 struct AnalysisSnapshot {
   std::uint64_t lastUse = 0;
   bool evicted = false;
+  std::size_t loadedSourceBytes = 0;
   std::uint64_t generation = 0;
   std::string rootPath;
   // Released as soon as the root's generation advances; see
@@ -4723,10 +4727,35 @@ private:
   [[nodiscard]] std::optional<AnalysisRequest>
   takeNextAnalysisLocked(SteadyClock::time_point now,
                          std::optional<SteadyClock::time_point> &wake) {
+    // One Glazier root loads about 1 MiB of source and expands to several
+    // GiB during verification. Use the last measured transitive source size
+    // (including imports), so small independent refreshes can still overlap.
+    const auto charge = [&](const AnalysisRequest &request) {
+      const auto snapshot = analysisSnapshots.find(request.uri);
+      const auto bytes = snapshot == analysisSnapshots.end()
+                             ? 0
+                             : snapshot->second.loadedSourceBytes;
+      return lang::lsp::AnalysisBudget::charge(request.source.size(), bytes);
+    };
+    const auto foregroundFits = [&](const AnalysisRequest &request) {
+      if (analysisBudget.fits(charge(request)))
+        return true;
+      for (const auto &uri : backgroundAnalyses) {
+        if (!activeIncludeSuggestionUris.contains(uri) &&
+            std::ranges::none_of(
+                pendingSemanticRequests,
+                [&](const auto &waiting) { return waiting.uri == uri; }))
+          activeAnalysisCancellations.at(uri)->store(true,
+                                                     std::memory_order_relaxed);
+      }
+      return false;
+    };
     const auto take =
-        [this](std::unordered_map<std::string, AnalysisRequest>::iterator
-                   pending) {
+        [this, &charge](std::unordered_map<std::string,
+                                           AnalysisRequest>::iterator pending) {
           AnalysisRequest request = std::move(pending->second);
+          request.admittedSourceBytes = charge(request);
+          analysisBudget.admit(request.admittedSourceBytes);
           pendingAnalyses.erase(pending);
           activeAnalysisUris.insert(request.uri);
           activeAnalysisCancellations[request.uri] = request.cancellation;
@@ -4739,9 +4768,11 @@ private:
       const auto pending = pendingAnalyses.find(waiting.uri);
       if (pending != pendingAnalyses.end() &&
           !activeAnalysisUris.contains(waiting.uri)) {
-        return take(pending);
+        return foregroundFits(pending->second) ? std::optional(take(pending))
+                                               : std::nullopt;
       }
     }
+    auto background = pendingAnalyses.end();
     for (auto entry = analysisOrder.begin(); entry != analysisOrder.end();) {
       const auto pending = pendingAnalyses.find(*entry);
       if (pending == pendingAnalyses.end()) {
@@ -4759,8 +4790,23 @@ private:
         ++entry;
         continue;
       }
-      analysisOrder.erase(entry);
-      return take(pending);
+      const auto trigger = pending->second.trigger;
+      if (trigger == AnalysisTrigger::Opened ||
+          trigger == AnalysisTrigger::DocumentChanged) {
+        if (!foregroundFits(pending->second))
+          return std::nullopt;
+        analysisOrder.erase(entry);
+        return take(pending);
+      }
+      if (background == pendingAnalyses.end() &&
+          analysisBudget.fits(charge(pending->second)))
+        background = pending;
+      ++entry;
+    }
+    if (background != pendingAnalyses.end()) {
+      backgroundAnalyses.insert(background->first);
+      std::erase(analysisOrder, background->first);
+      return take(background);
     }
     return std::nullopt;
   }
@@ -4785,6 +4831,7 @@ private:
         }
         if (stoppingAnalysis) {
           if (next) {
+            analysisBudget.release(next->admittedSourceBytes);
             activeAnalysisUris.erase(next->uri);
             activeAnalysisCancellations.erase(next->uri);
           }
@@ -4896,10 +4943,18 @@ private:
       bool sendRefresh = false;
       {
         const std::lock_guard lock(stateMutex);
+        analysisBudget.release(request.admittedSourceBytes);
         activeAnalysisUris.erase(request.uri);
         trimSnapshotsLocked();
         activeIncludeSuggestionUris.erase(request.uri);
         activeAnalysisCancellations.erase(request.uri);
+        // An interrupted background check keeps its inputs and generation.
+        // A closing document or a superseding edit owns its own new request.
+        const bool retryBackground =
+            backgroundAnalyses.erase(request.uri) && superseded &&
+            !stoppingAnalysis && documents.contains(request.uri) &&
+            analysisGenerations.at(request.uri) == request.generation &&
+            !pendingAnalyses.contains(request.uri);
         // A stopped analysis's partial duration says nothing about the
         // document's cost.
         if (!superseded) {
@@ -4909,6 +4964,11 @@ private:
           if (history.size() > analysisDurationHistory) {
             history.pop_front();
           }
+        }
+        if (retryBackground) {
+          request.cancellation = std::make_shared<std::atomic<bool>>(false);
+          analysisOrder.push_back(request.uri);
+          pendingAnalyses.emplace(request.uri, std::move(request));
         }
         // One refresh per wave of dependency re-analyses, once the pool is
         // idle. Clients may answer a refresh by discarding and re-requesting
@@ -5464,6 +5524,7 @@ private:
             analysis.frontend && analysis.frontend->includeSuggestionsRequested;
         analysisSnapshots[request.uri] = {
             .lastUse = ++snapshotUse,
+            .loadedSourceBytes = analysis.workMetrics.sourceBytes,
             .generation = request.generation,
             .rootPath = std::move(analysis.rootPath),
             .frontend = std::move(analysis.frontend),
@@ -6464,6 +6525,8 @@ private:
   std::unordered_map<std::string, ActiveCompletionRequest>
       activeCompletionRequests;
   std::unordered_set<std::string> canceledRequests;
+  lang::lsp::AnalysisBudget analysisBudget;
+  std::unordered_set<std::string> backgroundAnalyses;
   // Documents whose analysis is running on a pool worker.
   std::unordered_set<std::string> activeAnalysisUris;
   // Roots whose semantic publication is complete; import advice may still run.
