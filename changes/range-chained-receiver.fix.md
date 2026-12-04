@@ -1,0 +1,1 @@
+Fixed an internal compiler error when iterating a nested JSON object reached through chained reference-returning accessors. Binding a mutable subobject reference through a previously named accessor result now also preserves its address and borrow.

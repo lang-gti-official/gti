@@ -1,0 +1,22 @@
+// A mutable subobject reference blocks mutation through its named parent until its last use.
+struct Inner {
+  mut int item = 0;
+  Inner() = default;
+};
+struct Middle {
+  mut Inner i{};
+  Middle() = default;
+  mut Inner& all() mut { return this.i; }
+};
+struct Outer {
+  mut Middle m{};
+  Outer() = default;
+  mut Middle& get() mut { return this.m; }
+};
+int test(mut Outer& o) {
+  mut auto& m = o.get();
+  mut auto& i = m.all();
+  m.i.item = 42;  //~ ERROR GTI-S2017
+  return i.item;
+}
+int main() { mut Outer o{}; return test(o) == 42 && o.m.i.item == 42 ? 0 : 1; }
