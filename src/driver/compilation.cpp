@@ -54,6 +54,7 @@ FrontendResult analyze(const CompilationRequest &request,
   options.hirExpressions = request.frontendReuse().hirExpressions;
   options.testCatalogHint = request.frontendReuse().testCatalog;
   options.bodyStore = request.frontendReuse().bodyStore;
+  options.checkedBodies = request.frontendReuse().checkedBodies;
   options.validatedScalarBody = request.frontendReuse().validatedScalarBody;
   options.preambleCache = request.frontendReuse().preambles;
   options.sourceDebugProfile = request.debugInfo()

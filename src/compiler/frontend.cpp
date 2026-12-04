@@ -2059,6 +2059,7 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
     SemanticVisitor &semantic = *semanticOwner;
     semantic.requireFunctionBodies(requiredBodies);
     if (usesValidationReceipts(options)) {
+      semantic.setCheckedBodyCache(options.checkedBodies.get());
       semantic.setPreviouslyValidatedBody([&](const FunctionInfo &function) {
         const auto key = literalValidationInput(function, result);
         return !key.empty() && options.validatedScalarBody(key, true);
@@ -2454,6 +2455,7 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
         .reachablePrefix = options.lowerReachableOnly,
         .expressionCache = options.hirExpressions.get()};
     if (usesValidationReceipts(options)) {
+      scope.checkedBodies = options.checkedBodies.get();
       scope.previouslyValidated = [&](const FunctionInfo &function) {
         auto key = literalValidationInput(function, result);
         if (key.empty())

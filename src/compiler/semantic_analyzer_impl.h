@@ -5,6 +5,7 @@
 
 #include "diagnostic_registry.h"
 #include "gti/ast_clone.h"
+#include "gti/checked_body_cache.h"
 #include "gti/compiled_scalar_signature.h"
 #include "gti/frontend_work.h"
 #include "gti/generic_instantiation_limits.h"
@@ -301,6 +302,7 @@ public:
   // FrontendOptions::deferConstexprBodies: reachableDeferrable accepts
   // trusted constexpr definitions too.
   bool deferConstexprBodies = true;
+  CheckedBodyCache *checkedBodies = nullptr;
   std::function<bool(const FunctionInfo &)> previouslyValidatedBody;
   bool analysisCancelled = false;
   void throwIfCancelled() const {

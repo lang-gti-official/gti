@@ -28,6 +28,7 @@
 namespace lang {
 class SourceLoader;
 class FrontendCache;
+class CheckedBodyCache;
 class HirExpressionCache;
 class ParsedBodyStore;
 class MirVerificationCache;
@@ -43,6 +44,7 @@ namespace lang::driver {
 // queries. All are optional and cold compilation uses the same checking rules.
 struct FrontendReuse {
   std::shared_ptr<FrontendWorkMetrics> work;
+  std::shared_ptr<CheckedBodyCache> checkedBodies;
   std::shared_ptr<HirExpressionCache> hirExpressions;
   std::shared_ptr<FrontendCache> parses;
   std::shared_ptr<SemanticPreambleCache> preambles;

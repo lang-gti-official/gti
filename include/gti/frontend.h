@@ -99,6 +99,7 @@ struct FrontendOptions {
   FrontendWorkMetrics *workMetrics = nullptr;
   std::shared_ptr<MirVerificationCache> mirVerificationCache;
   std::shared_ptr<TestCatalogHint> testCatalogHint;
+  std::shared_ptr<CheckedBodyCache> checkedBodies;
   std::shared_ptr<HirExpressionCache> hirExpressions;
   std::shared_ptr<ParsedBodyStore> bodyStore;
   std::function<bool(std::string_view, bool lookupOnly)> validatedScalarBody;

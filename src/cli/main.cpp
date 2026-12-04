@@ -2709,6 +2709,21 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
                 << " scalar function roots";
     if (result.cache.reusedTestCatalog)
       std::cerr << "; reused checked test catalog";
+    if (result.cache.restoredCheckedFunctions ||
+        result.cache.restoredLoweredFunctions)
+      std::cerr << "; restored " << result.cache.restoredCheckedFunctions
+                << " checked and " << result.cache.restoredLoweredFunctions
+                << " lowered function bodies";
+    if (!result.cache.restoredFunctionNames.empty()) {
+      std::cerr << " (";
+      for (std::size_t i = 0; i < result.cache.restoredFunctionNames.size();
+           ++i)
+        std::cerr << (i ? ", " : "") << result.cache.restoredFunctionNames[i];
+      if (result.cache.restoredLoweredFunctions >
+          result.cache.restoredFunctionNames.size())
+        std::cerr << ", ...";
+      std::cerr << ')';
+    }
     if (result.cache.reusedHirExpressions)
       std::cerr << "; restored HIR full-expression assignments for "
                 << result.cache.reusedHirExpressions << " bodies";

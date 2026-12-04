@@ -1,1 +1,1 @@
-Incremental project builds can reuse validation of unused scalar helper functions. Verbose builds report function body checks and HIR lowerings. Test and executable targets can reuse project-built library bodies and incrementally rebuild their callers when the library changes.
+Incremental project builds can reuse checked and lowered scalar-returning functions within a target, including comparisons over fields of plain records. Verbose builds report function body checks, lowerings and restorations. Test and executable targets can also reuse project-built library bodies.

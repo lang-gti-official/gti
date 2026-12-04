@@ -129,6 +129,9 @@ struct BuildCacheResult {
   std::size_t validatedFunctionRoots = 0;
   std::size_t checkedFunctions = 0;
   std::size_t loweredFunctions = 0;
+  std::size_t restoredCheckedFunctions = 0;
+  std::size_t restoredLoweredFunctions = 0;
+  std::vector<std::string> restoredFunctionNames;
   std::size_t restoredMirBoundaryChecks = 0;
   std::size_t reusedMirRoundBodies = 0;
   BuildCacheStatus status = BuildCacheStatus::NotConfigured;

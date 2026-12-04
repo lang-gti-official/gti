@@ -1,3 +1,4 @@
+#include "gti/checked_body_cache.h"
 #include "gti/hir.h"
 #include "gti/hir_expression_cache.h"
 #include <cstdlib>
@@ -19,6 +20,7 @@ public:
         entryDeclarations(scope.entryDeclarations),
         completeDeclarations(std::move(scope.completeDeclarations)),
         borrowCheckedDeclarations(std::move(scope.borrowCheckedDeclarations)),
+        checkedBodies(scope.checkedBodies),
         expressionCache(scope.expressionCache),
         previouslyValidated(std::move(scope.previouslyValidated)),
         omitLibraryOnlyBodies(scope.omitLibraryOnlyBodies),
@@ -2756,6 +2758,40 @@ private:
            .source = bodyDeclaration->body()->statements().front().get(),
            .value = result},
           body));
+    } else if (auto saved =
+                   checkedBodies && block && !concreteInstance &&
+                           !editedDeclaration
+                       ? checkedBodies->lookupForLowering(*declaration, *model)
+                       : std::nullopt) {
+      std::vector<HirValueId> ids;
+      for (const auto &node : saved->nodes) {
+        if (node.parameter) {
+          // A parameter's current binding, place and ownership witness are
+          // local.
+          auto id = lowerExpression(*node.source, *model, {}, {}, body);
+          if (!id) {
+            lifecycleValid = false;
+            return;
+          }
+          ids.push_back(*id);
+        } else {
+          HirValue value{.id = nextValueId++,
+                         .kind = node.kind,
+                         .source = node.source,
+                         .info = *model->findExpression(*node.source),
+                         .operation = node.operation};
+          for (auto input : node.operands)
+            value.operands.push_back(ids[input]);
+          ids.push_back(value.id);
+          output.program.sourceValueIds[node.source].push_back(value.id);
+          body.values.push_back(std::move(value));
+        }
+      }
+      body.roots.push_back(appendStatement({.kind = HirStatementKind::Return,
+                                            .source = saved->statement,
+                                            .value = ids.back()},
+                                           body));
+      checkedBodies->recordLowered(declaration->qualifiedName);
     } else if (block) {
       ++output.loweredFunctionBodies;
       body.roots = lowerStatements(block->statements(), *model, classArguments,
@@ -2879,6 +2915,9 @@ private:
     output.program.functions[index].body = std::move(body);
     output.program.functions[index].parameterBindings =
         std::move(parameterBindings);
+    if (checkedBodies && !concreteInstance && !editedDeclaration)
+      checkedBodies->capture(*declaration, *model,
+                             output.program.functions[index].body);
     output.program.functions[index].callableParameters =
         std::move(callableParameters);
     currentReceiverType = enclosingReceiverType;
@@ -8170,6 +8209,7 @@ private:
   std::optional<InstanceCounts> borrowCheckedCounts;
   // Library-only instance bodies are analysed but not lowered; see
   // `HirLoweringScope::omitLibraryOnlyBodies`.
+  CheckedBodyCache *checkedBodies;
   HirExpressionCache *expressionCache = nullptr;
   std::function<bool(const FunctionInfo &)> previouslyValidated;
   bool omitLibraryOnlyBodies = false;

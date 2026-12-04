@@ -1,0 +1,35 @@
+// Reuse reachable checked scalar bodies across processes and invalidate edited operations.
+$ gti run --verbose
+$ sh -c "sed 's/return 0;/return 1;/' main.gti > edited && mv edited main.gti"
+$ gti run --verbose
+? 1
+stderr: restored 5 checked and 5 lowered function bodies
+$ sh -c "cp build/gti/dev/*/app warm-app"
+$ gti run --no-cache
+? 1
+$ sh -c "cmp warm-app build/gti/dev/*/app"
+$ sh -c "sed 's/mut float x/mut float pad = 42.0; mut float x/' helpers.gti > edited && mv edited helpers.gti"
+$ gti run --verbose
+? 1
+stderr: restored 3 checked and 3 lowered function bodies
+$ sh -c "cp build/gti/dev/*/app layout-app"
+$ gti run --no-cache
+? 1
+$ sh -c "cmp layout-app build/gti/dev/*/app"
+$ sh -c "sed 's/return a < b;/return a > b;/' helpers.gti > edited && mv edited helpers.gti"
+$ gti run --verbose
+? 9
+stderr: restored 4 checked and 4 lowered function bodies
+$ sh -c "find build -type f -path '*/frontend-v4/*' -exec truncate -s 0 {} + && sed 's/return 1;/return 6;/' main.gti > edited && mv edited main.gti"
+$ gti run --verbose
+? 9
+!stderr: lowered function bodies (
+$ sh -c "cp helpers.gti accessible && sed 's/mut float x = 1.0;/private: mut float x = 1.0; public:/' accessible > helpers.gti"
+$ gti build
+? 65
+stderr: private
+$ cp accessible helpers.gti
+$ sh -c "sed 's/a > b/a > missing/' helpers.gti > edited && mv edited helpers.gti"
+$ gti build
+? 65
+stderr: missing

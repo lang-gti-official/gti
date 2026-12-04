@@ -1162,6 +1162,7 @@ struct HirLoweringResult {
 // needs is not demanded. The instance is marked `bodyOmitted` and keeps its
 // parameter bindings, so MIR lowers it as a signature-only declaration. The
 // LSP sets it because it never reads HIR bodies.
+class CheckedBodyCache;
 class HirExpressionCache;
 struct HirLoweringScope {
   std::size_t errorLimit = 0;
@@ -1181,6 +1182,7 @@ struct HirLoweringScope {
   // instance located in one of them is reported at the first request from
   // other code, with the library location kept as related information.
   std::vector<std::string> trustedSources;
+  CheckedBodyCache *checkedBodies = nullptr;
   HirExpressionCache *expressionCache = nullptr;
   // Used exclusively while seeding diagnostics after the executable closure.
   std::function<bool(const FunctionInfo &)> previouslyValidated;

@@ -104,6 +104,10 @@ void SemanticVisitor::setConstexprBodyDeferral(bool defer) {
   impl->deferConstexprBodies = defer;
 }
 
+void SemanticVisitor::setCheckedBodyCache(CheckedBodyCache *cache) {
+  impl->checkedBodies = cache;
+}
+
 void SemanticVisitor::setPreviouslyValidatedBody(
     std::function<bool(const FunctionInfo &)> lookup) {
   impl->previouslyValidatedBody = std::move(lookup);

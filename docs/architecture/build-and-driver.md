@@ -932,7 +932,7 @@ Hosted LLVM project executable and test builds default to incremental compilatio
 with eight code generation units. Use `--no-incremental` to select whole-target
 code generation. An explicit `--codegen-units N` selects the specified existing
 partition policy, and combining it with `--incremental` selects incremental
-partitioning with that count. Library producers, compiled imports and build
+partitioning with that count. Library producers, distributed compiled imports and build
 reports retain their existing artifact modes by default. On an eligible
 `-O0` build, GTI groups ordinary function definitions by source unit, assigns
 generated functions deterministically, and places shared data such as failure
@@ -960,8 +960,20 @@ bindings. A parameterless integer-literal return can also defer its primary
 body check. A caller that newly requires the function triggers ordinary checking
 and lowering. A build with GTI diagnostics does not publish these receipts.
 
-Reachable application functions still receive semantic checking and initial HIR
-and MIR lowering. HIR can restore a body’s full-expression assignments when its current
+An incremental build can also restore checked return expressions and their
+HIR instructions for reachable, non-generic namespace functions and read-only
+methods of plain records in the same target. The supported bodies read value parameters or scalar fields of plain
+records and return a built-in comparison, logical expression, selection, or
+floating-point arithmetic result. The local cache records operand positions,
+types, builtin operations and parameter positions. Each new compiler rebinds
+the inputs to current symbols and places. The ordered field names and types
+of record parameters are dependencies. A change to those dependencies, the
+expression, or the resolved signature requires ordinary checking and lowering.
+A missing or malformed row also takes that path. Verbose builds report
+restored body checks and HIR lowerings separately.
+
+Other reachable bodies still receive ordinary semantic checking and initial HIR
+lowering. MIR lowering and verification still run on the resulting program. HIR can restore a body’s full-expression assignments when its current
 value edges and ordered roots match a previous lowering. Root selection and
 cleanup obligations still use the current semantic model. MIR verification can
 reuse bounded, identical expression-boundary queries across rebuilds. Later MIR lowering rounds can reuse a body when its
