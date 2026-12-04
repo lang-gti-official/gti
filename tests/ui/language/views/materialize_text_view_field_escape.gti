@@ -1,0 +1,20 @@
+// A local copy of a formal text field cannot publish a caller-owned view to static storage.
+import std.string;
+
+struct Label {
+  std::string_view text;
+  Label(std::string_view text) : text(text) {}
+};
+
+mut std::string_view retained = "";
+
+void save(Label label) {
+  auto copied = label.text;
+  retained = copied;  //~ ERROR GTI-S2045
+}
+
+int main() {
+  std::string owner{"temporary contents"};
+  save(Label(owner.view()));
+  return int(retained.size());
+}
