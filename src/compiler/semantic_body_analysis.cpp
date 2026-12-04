@@ -4451,6 +4451,8 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
     ~SyntaxTypeScope() { flag = saved; }
   } syntaxScope{allowProceduralSyntaxType, allowProceduralSyntaxType};
   allowProceduralSyntaxType = stmt.isProceduralMacro() || stmt.isConstexpr();
+  if (workMetrics)
+    ++workMetrics->semanticFunctionChecks;
   // While a preamble is built, a body that bounded analysis would defer is
   // analysed now but reported only once an analysis resumed from the
   // preamble reaches it: its diagnostics and the functions it consulted are
@@ -4666,6 +4668,13 @@ auto SemanticVisitor::Impl::deferTrustedBody(const FunctionDecl &stmt) const
       requiredFunctionBodies.contains(&stmt) || instanceAnalysisActive ||
       onDemandBodyAnalysis || functionDepth != 0 || lambdaDepth != 0) {
     return false;
+  }
+  if (previouslyValidatedBody && sourceGraph && currentSourceUnit &&
+      !sourceGraph->isCompilerTrusted(currentSourceUnit) &&
+      !stmt.isConstexpr() && !stmt.isProceduralMacro()) {
+    const auto *function = semanticModel.findFunction(stmt);
+    if (function && previouslyValidatedBody(*function))
+      return true;
   }
   return reachableDeferrable(stmt);
 }

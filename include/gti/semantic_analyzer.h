@@ -124,6 +124,8 @@ public:
   // FrontendOptions::deferConstexprBodies (test-only). Set before check() or
   // buildPreamble().
   void setConstexprBodyDeferral(bool defer);
+  void
+  setPreviouslyValidatedBody(std::function<bool(const FunctionInfo &)> lookup);
   [[nodiscard]] bool cancelled() const;
   // Trusted prefix preamble (see SemanticPreambleCache). buildPreamble
   // analyses `prefix`, a program made of a larger program's leading

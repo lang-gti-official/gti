@@ -53,6 +53,8 @@ struct FrontendWorkMetrics {
   std::size_t semanticPreambleAdoptMicroseconds = 0;
   std::size_t semanticPreambleBodies = 0;
   std::size_t semanticPreambleReachedBodies = 0;
+  std::size_t semanticFunctionChecks = 0;
+  std::size_t hirFunctionBodyLowerings = 0;
   std::size_t hirPasses = 0;
   std::size_t hirMicroseconds = 0;
   // Function instances HIR lowered, including any beyond the reachable prefix.
@@ -140,6 +142,7 @@ struct FrontendWorkMetrics {
     semanticPreambleAdoptMicroseconds = 0;
     semanticPreambleBodies = 0;
     semanticPreambleReachedBodies = 0;
+    semanticFunctionChecks = hirFunctionBodyLowerings = 0;
     hirPasses = 0;
     hirMicroseconds = 0;
     hirFunctionInstances = 0;

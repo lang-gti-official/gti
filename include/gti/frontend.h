@@ -101,6 +101,7 @@ struct FrontendOptions {
   std::shared_ptr<TestCatalogHint> testCatalogHint;
   std::shared_ptr<HirExpressionCache> hirExpressions;
   std::shared_ptr<ParsedBodyStore> bodyStore;
+  std::function<bool(std::string_view, bool lookupOnly)> validatedScalarBody;
   std::shared_ptr<FrontendCache> cache;
   std::unordered_map<std::string, std::uint64_t> sourceGenerations;
   // Exact digests learned from a completed snapshot for the corresponding

@@ -17,6 +17,7 @@
 #include "gti/target.h"
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -31,6 +32,7 @@ class HirExpressionCache;
 class ParsedBodyStore;
 class MirVerificationCache;
 struct TestCatalogHint;
+struct FrontendWorkMetrics;
 class SemanticPreambleCache;
 } // namespace lang
 
@@ -40,12 +42,14 @@ namespace lang::driver {
 // Incremental project builds also supply independently keyed, durable phase
 // queries. All are optional and cold compilation uses the same checking rules.
 struct FrontendReuse {
+  std::shared_ptr<FrontendWorkMetrics> work;
   std::shared_ptr<HirExpressionCache> hirExpressions;
   std::shared_ptr<FrontendCache> parses;
   std::shared_ptr<SemanticPreambleCache> preambles;
   std::shared_ptr<MirVerificationCache> mir;
   std::shared_ptr<TestCatalogHint> testCatalog;
   std::shared_ptr<ParsedBodyStore> bodyStore;
+  std::function<bool(std::string_view, bool lookupOnly)> validatedScalarBody;
 };
 
 enum class RuntimeProfile {

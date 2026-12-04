@@ -2697,6 +2697,14 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     if (result.cache.reusedParsedUnits)
       std::cerr << "; restored parsed bodies in "
                 << result.cache.reusedParsedUnits << " source units";
+    if (result.cache.checkedFunctions || result.cache.loweredFunctions)
+      std::cerr << "; checked " << result.cache.checkedFunctions
+                << " function bodies; lowered " << result.cache.loweredFunctions
+                << " function bodies to HIR";
+    if (result.cache.validatedFunctionRoots)
+      std::cerr << "; reused validation for "
+                << result.cache.validatedFunctionRoots
+                << " scalar function roots";
     if (result.cache.reusedTestCatalog)
       std::cerr << "; reused checked test catalog";
     if (result.cache.reusedHirExpressions)

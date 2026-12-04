@@ -951,8 +951,17 @@ its previous list of tests to construct the dispatcher before semantic analysis.
 GTI checks the complete current test inventory against that list and retries
 ordinary discovery if a test changed or the speculative check reports a diagnostic.
 
-The semantic checker, HIR and initial MIR lowering still process the current
-target. HIR can restore a body’s full-expression assignments when its current
+After discovering the executable closure, the frontend also checks unused
+application functions. Incremental builds can reuse the successful validation
+of a nongeneric namespace function or static method consisting of a built-in
+scalar return expression over literals and scalar parameters. The key includes
+the declaration source and current resolved operand types and parameter
+bindings. A parameterless integer-literal return can also defer its primary
+body check. A caller that newly requires the function triggers ordinary checking
+and lowering. A build with GTI diagnostics does not publish these receipts.
+
+Reachable application functions still receive semantic checking and initial HIR
+and MIR lowering. HIR can restore a body’s full-expression assignments when its current
 value edges and ordered roots match a previous lowering. Root selection and
 cleanup obligations still use the current semantic model. MIR verification can
 reuse bounded, identical expression-boundary queries across rebuilds. Later MIR lowering rounds can reuse a body when its

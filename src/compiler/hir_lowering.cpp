@@ -20,6 +20,7 @@ public:
         completeDeclarations(std::move(scope.completeDeclarations)),
         borrowCheckedDeclarations(std::move(scope.borrowCheckedDeclarations)),
         expressionCache(scope.expressionCache),
+        previouslyValidated(std::move(scope.previouslyValidated)),
         omitLibraryOnlyBodies(scope.omitLibraryOnlyBodies),
         trustedUnits(scope.trustedUnits.begin(), scope.trustedUnits.end()),
         trustedSources(scope.trustedSources.begin(),
@@ -1419,6 +1420,10 @@ private:
           return;
         }
       }
+      if (previouslyValidated &&
+          !instanceIndex.findFunction(info->id, {}, {}, {}, {}) &&
+          previouslyValidated(*info))
+        return;
       (void)enqueueFunction(*info, classArguments, {}, {}, {}, info->returnType,
                             info->parameterTypes);
       return;
@@ -2752,6 +2757,7 @@ private:
            .value = result},
           body));
     } else if (block) {
+      ++output.loweredFunctionBodies;
       body.roots = lowerStatements(block->statements(), *model, classArguments,
                                    classValueArguments, body);
     }
@@ -8165,6 +8171,7 @@ private:
   // Library-only instance bodies are analysed but not lowered; see
   // `HirLoweringScope::omitLibraryOnlyBodies`.
   HirExpressionCache *expressionCache = nullptr;
+  std::function<bool(const FunctionInfo &)> previouslyValidated;
   bool omitLibraryOnlyBodies = false;
   std::unordered_set<SourceUnitId> trustedUnits;
   std::unordered_set<std::string> trustedSources;

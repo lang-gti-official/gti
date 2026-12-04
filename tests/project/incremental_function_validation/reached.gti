@@ -1,0 +1,2 @@
+import "helpers.gti";
+int main() { return Numbers::answer() - twice(21); }

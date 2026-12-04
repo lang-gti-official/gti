@@ -1272,6 +1272,59 @@ std::string frontendCacheContext(const FrontendOptions &options) {
   return syntaxCacheContext(options);
 }
 
+namespace {
+bool usesValidationReceipts(const FrontendOptions &options) {
+  return options.validatedScalarBody && options.lowerReachableOnly &&
+         options.lowerLibraryReachableOnly && !options.lowerEntryUnitOnly &&
+         !options.retainBodyQueryContext && !options.toolingOccurrences &&
+         !options.retainApplicationBodies &&
+         options.rawPointerAudit == RawPointerAuditMode::Off &&
+         options.sourceDebugProfile == SourceDebugProfile::None;
+}
+
+// A literal return has no lookup dependencies or body-local symbol allocations.
+// On a later demand the ordinary declaration-context analysis still runs.
+std::string literalValidationInput(const FunctionInfo &f,
+                                   const FrontendResult &result) {
+  const auto *decl = f.bodyDeclaration();
+  if (!decl || f.declaration != decl || !decl->body() || !decl->extent() ||
+      decl->isConstexpr() || decl->isMacro() || f.macroExpansion ||
+      decl->name().generated || decl->name().expansion ||
+      !decl->parameters().empty() || (f.ownerClass && !f.staticMember) ||
+      !f.genericParameters.empty() || f.virtualMethod || f.overrideMethod ||
+      f.parameterPack || !isPassiveScalarValueType(f.returnType) ||
+      result.sourceGraph.isCompilerTrusted(f.sourceUnit))
+    return {};
+  const auto &statements = decl->body()->statements();
+  const auto *ret = statements.size() == 1
+                        ? stmtAs<ReturnStmt>(statements.front().get())
+                        : nullptr;
+  const auto *literal =
+      ret && ret->value() ? exprAs<LiteralExpr>(ret->value().get()) : nullptr;
+  const auto &span = *decl->extent();
+  const auto *text = result.sources.find(span.source);
+  if (!literal || literal->token().generated || literal->token().expansion ||
+      literal->token().source.text() != span.source || !text ||
+      span.start >= span.end || span.end > text->size() ||
+      span.end - span.start > 65536 ||
+      !std::holds_alternative<std::uint64_t>(literal->value()))
+    return {};
+  std::string key = "literal-return-v1";
+  const auto add = [&](std::string_view s) {
+    key += std::to_string(s.size()) + ":";
+    key += s;
+  };
+  add(span.source);
+  add(f.qualifiedName);
+  add(std::string_view(*text).substr(span.start, span.end - span.start));
+  add(std::to_string(f.returnType.kind));
+  add(std::to_string(static_cast<unsigned>(f.returnType.nativeCScalar)));
+  add(std::to_string(std::get<std::uint64_t>(literal->value())));
+  add(std::to_string(static_cast<unsigned>(literal->token().numericSuffix)));
+  return key;
+}
+} // namespace
+
 // An importer can be checked against its already checked imports when the
 // entry is the only unit outside that prefix. Implementation units can
 // complete declarations across files, even without an import edge.
@@ -2005,6 +2058,12 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
         semanticLimits);
     SemanticVisitor &semantic = *semanticOwner;
     semantic.requireFunctionBodies(requiredBodies);
+    if (usesValidationReceipts(options)) {
+      semantic.setPreviouslyValidatedBody([&](const FunctionInfo &function) {
+        const auto key = literalValidationInput(function, result);
+        return !key.empty() && options.validatedScalarBody(key, true);
+      });
+    }
     semantic.setEnumSwitchCaseSuggestions(options.suggestEnumSwitchCases);
     semantic.setCancellation(options.cancellation);
     semantic.setMemberCompletionQuery(options.memberCompletionQuery &&
@@ -2286,6 +2345,94 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
   }
 }
 
+namespace {
+// These bodies consult only their scalar parameters. They have no external
+// storage, lifetime, call, or layout effects to propagate to other bodies.
+// Current semantics still resolves every operand, including overloads.
+std::string scalarValidationInput(const FunctionInfo &function,
+                                  const SemanticModel &model,
+                                  const FrontendResult &result) {
+  const auto *decl = function.bodyDeclaration();
+  if (!decl || function.declaration != decl || !decl->body() ||
+      !decl->extent() || decl->isConstexpr() || decl->isProceduralMacro() ||
+      function.macroExpansion || decl->name().generated ||
+      decl->name().expansion ||
+      (function.ownerClass && !function.staticMember) ||
+      !function.genericParameters.empty() || function.parameterPack ||
+      !isPassiveScalarValueType(function.returnType) ||
+      !std::all_of(function.parameterTypes.begin(),
+                   function.parameterTypes.end(), isPassiveScalarValueType) ||
+      result.sourceGraph.isCompilerTrusted(function.sourceUnit))
+    return {};
+  const auto &statements = decl->body()->statements();
+  const auto *ret = statements.size() == 1
+                        ? stmtAs<ReturnStmt>(statements.front().get())
+                        : nullptr;
+  const auto &site = *decl->extent();
+  const auto *text = result.sources.find(site.source);
+  if (!ret || !ret->value() || !text || site.start >= site.end ||
+      site.end > text->size() || site.end - site.start > 65536)
+    return {};
+  std::string key;
+  const auto add = [&](std::string_view field) {
+    key += std::to_string(field.size()) + ":";
+    key.append(field);
+  };
+  add(site.source);
+  add(function.qualifiedName);
+  add(std::string_view(*text).substr(site.start, site.end - site.start));
+  const auto addType = [&](const SemanticType &type) {
+    add(std::to_string(type.kind));
+    add(std::to_string(static_cast<unsigned>(type.nativeCScalar)));
+  };
+  addType(function.returnType);
+  for (const auto &type : function.parameterTypes)
+    addType(type);
+  std::vector<const Expr *> remaining{ret->value().get()};
+  while (!remaining.empty()) {
+    const auto *expr = remaining.back();
+    remaining.pop_back();
+    const auto type = model.typeOf(*expr);
+    if (!isPassiveScalarValueType(type) || model.findOperator(*expr) ||
+        model.findContextualConversion(*expr))
+      return {};
+    addType(type);
+    if (auto *v = exprAs<Variable>(expr)) {
+      const auto symbol = model.findResolvedSymbol(*v);
+      const auto &params = decl->parameters();
+      auto param =
+          std::find_if(params.begin(), params.end(), [&](const auto &p) {
+            const auto *binding = model.findBinding(p);
+            return symbol && binding && binding->symbol == symbol;
+          });
+      if (param == params.end())
+        return {};
+      add("parameter");
+      add(std::to_string(param - params.begin()));
+    } else if (auto *lit = exprAs<LiteralExpr>(expr)) {
+      if (lit->token().generated || lit->token().expansion ||
+          lit->token().source.text() != site.source)
+        return {};
+      add("literal");
+      add(lit->token().lexeme);
+    } else if (auto *binary = exprAs<Binary>(expr)) {
+      add("binary");
+      add(std::to_string(static_cast<unsigned>(binary->oper().kind)));
+      remaining.push_back(binary->right().get());
+      remaining.push_back(binary->left().get());
+    } else if (auto *choice = exprAs<ConditionalExpr>(expr)) {
+      add("conditional");
+      remaining.push_back(choice->elseExpression().get());
+      remaining.push_back(choice->thenExpression().get());
+      remaining.push_back(choice->condition().get());
+    } else {
+      return {};
+    }
+  }
+  return key;
+}
+} // namespace
+
 HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
                                      SemanticVisitor &semantic,
                                      bool includeLibraryBodies) const {
@@ -2306,6 +2453,14 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
                                 errorDiagnosticCount(result.diagnostics),
         .reachablePrefix = options.lowerReachableOnly,
         .expressionCache = options.hirExpressions.get()};
+    if (usesValidationReceipts(options)) {
+      scope.previouslyValidated = [&](const FunctionInfo &function) {
+        auto key = literalValidationInput(function, result);
+        if (key.empty())
+          key = scalarValidationInput(function, semantic.model(), result);
+        return !key.empty() && options.validatedScalarBody(key, false);
+      };
+    }
     if (options.lowerReachableOnly && !options.lowerEntryUnitOnly) {
       std::vector<std::pair<std::size_t, std::size_t>> complete;
       for (const SourceUnit &unit : result.sourceGraph.sourceUnits()) {
@@ -2358,6 +2513,7 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
     options.workMetrics->hirFunctionInstances =
         hir.program.functionInstances().size();
     options.workMetrics->hirOmittedInstanceBodies = hir.omittedInstanceBodies;
+    options.workMetrics->hirFunctionBodyLowerings += hir.loweredFunctionBodies;
   }
   return hir;
 }

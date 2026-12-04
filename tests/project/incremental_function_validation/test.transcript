@@ -1,0 +1,17 @@
+// Unused scalar bodies reuse validation across processes and regain complete checking on demand.
+$ gti run --verbose
+$ cp edited.gti main.gti
+$ gti run --verbose
+? 1
+stderr: reused validation for 2 scalar function roots
+$ cp reached.gti main.gti
+$ gti run --verbose
+!stderr: reused validation for 2 scalar function roots
+$ sh -c "cp build/gti/dev/*/app reached-app"
+$ gti run --no-cache
+$ sh -c "cmp reached-app build/gti/dev/*/app"
+$ cp edited.gti main.gti
+$ cp invalid.gti helpers.gti
+$ gti build
+? 65
+stderr: GTI-S2003

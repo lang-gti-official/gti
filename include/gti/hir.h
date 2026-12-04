@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -1114,6 +1115,7 @@ verifyHirProgramPlans(const SemanticModel &semantics,
                       const HirProgram &program);
 
 struct HirLoweringResult {
+  std::size_t loweredFunctionBodies = 0;
   HirProgram program;
   // The prefix of `program` reachable from its program roots when that prefix
   // is smaller and verifies. Executable lowering uses it; `program` keeps every
@@ -1180,6 +1182,8 @@ struct HirLoweringScope {
   // other code, with the library location kept as related information.
   std::vector<std::string> trustedSources;
   HirExpressionCache *expressionCache = nullptr;
+  // Used exclusively while seeding diagnostics after the executable closure.
+  std::function<bool(const FunctionInfo &)> previouslyValidated;
 };
 
 class HirLowerer {

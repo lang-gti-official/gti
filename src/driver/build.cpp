@@ -7,6 +7,7 @@
 #include "file_digest.h"
 #include "gti/build_identity_config.h"
 #include "gti/frontend_cache.h"
+#include "gti/frontend_work.h"
 #include "gti/hir_expression_cache.h"
 #include "gti/llvm_backend.h"
 #include "gti/mir_verification_cache.h"
@@ -2758,12 +2759,25 @@ public:
                           std::string_view producer)
       : policy(*request.managedOutput()) {
     IdentityBuilder id;
-    id.add("frontend-snapshot-v2", producer);
+    id.add("frontend-snapshot-v3", producer);
     id.add("entry", request.compilation().entry().string());
     key = id.finish();
-    path = request.cache()->root / "frontend-v2" / key;
+    path = request.cache()->root / "frontend-v3" / key;
   }
-  void load(FrontendReuse &reuse) const {
+  void load(FrontendReuse &reuse) {
+    reuse.validatedScalarBody = [this](std::string_view input,
+                                       bool lookupOnly) {
+      auto digest = digestText(input);
+      if (lookupOnly)
+        return previous.contains(digest);
+      if (observed.size() >= maxBodies)
+        return false;
+      observed.insert(digest);
+      if (!previous.contains(digest))
+        return false;
+      ++validationHits;
+      return true;
+    };
     reuse.hirExpressions = std::make_shared<HirExpressionCache>();
     reuse.mir = std::make_shared<MirVerificationCache>();
     reuse.testCatalog = std::make_shared<TestCatalogHint>();
@@ -2773,7 +2787,7 @@ public:
     if (std::filesystem::file_size(path, ec) > 15 * 1024 * 1024 || ec)
       return;
     std::optional<std::string> warning;
-    auto parts = readCompilationObjects(path, key, 3, warning);
+    auto parts = readCompilationObjects(path, key, 4, warning);
     if (!parts)
       return;
     if (parts->front().starts_with("M"))
@@ -2781,7 +2795,21 @@ public:
           std::string_view(parts->front()).substr(1));
     if ((*parts)[1].starts_with("H"))
       reuse.hirExpressions->restore(std::string_view((*parts)[1]).substr(1));
-    auto &catalog = parts->back();
+    auto rows = std::string_view(parts->back());
+    if (!rows.starts_with("F"))
+      return;
+    rows.remove_prefix(1);
+    if (rows.size() % 64 == 0 && rows.size() / 64 <= maxBodies) {
+      for (std::size_t i = 0; i < rows.size(); i += 64) {
+        auto digest = rows.substr(i, 64);
+        if (!validDigest(digest)) {
+          previous.clear();
+          break;
+        }
+        previous.emplace(digest);
+      }
+    }
+    auto &catalog = (*parts)[2];
     if (catalog.size() > 256 * 1024 || !catalog.starts_with("T\n"))
       return;
     std::istringstream lines(catalog.substr(2));
@@ -2808,14 +2836,23 @@ public:
         catalog += name + "\n";
       }
     }
-    auto payload = compilationObjectsPayload(
-        {"M" + reuse.mir->boundarySnapshot(),
-         "H" + reuse.hirExpressions->snapshot(), std::move(catalog)});
+    std::string rows = "F";
+    if (compiled.diagnostics.empty())
+      for (const auto &digest : observed)
+        rows += digest;
+    auto payload =
+        compilationObjectsPayload({"M" + reuse.mir->boundarySnapshot(),
+                                   "H" + reuse.hirExpressions->snapshot(),
+                                   std::move(catalog), std::move(rows)});
     std::string error;
     publishTextAtomically(path, key + digestText(payload) + payload, error);
   }
 
+  std::size_t validationHits = 0;
+
 private:
+  static constexpr std::size_t maxBodies = 8192;
+  std::set<std::string> observed, previous;
   // Only simple function identifiers enter generated source. Named test rows
   // and other spellings use the original discovery path.
   static bool plainName(std::string_view s) {
@@ -4903,6 +4940,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       frontendSnapshot.emplace(request, unitProducer);
       auto reuse = compilation.frontendReuse();
       frontendSnapshot->load(reuse);
+      if (request.captureSuccessfulNativeOutput())
+        reuse.work = std::make_shared<FrontendWorkMetrics>();
       reuse.bodyStore =
           std::make_shared<ProjectParsedBodies>(request, unitProducer);
       compilation = compilation.withFrontendReuse(std::move(reuse));
@@ -4924,6 +4963,11 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       frontendSnapshot->save(reuse, result.compilation);
       result.cache.reusedHirExpressions = reuse.hirExpressions->restoredHits();
       result.cache.reusedTestCatalog = reuse.testCatalog->reused;
+      result.cache.validatedFunctionRoots = frontendSnapshot->validationHits;
+      if (reuse.work) {
+        result.cache.checkedFunctions = reuse.work->semanticFunctionChecks;
+        result.cache.loweredFunctions = reuse.work->hirFunctionBodyLowerings;
+      }
       result.cache.reusedParsedUnits = reuse.bodyStore->reusedUnits;
       result.cache.restoredMirBoundaryChecks =
           reuse.mir->restoredBoundaryHits();

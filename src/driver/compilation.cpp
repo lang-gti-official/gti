@@ -48,11 +48,13 @@ FrontendResult analyze(const CompilationRequest &request,
   options.reportLibraryAuditFindings = request.rawPointerAuditLibraryFindings();
   options.limits = request.compileLimits();
   options.program = request.program();
+  options.workMetrics = request.frontendReuse().work.get();
   options.cache = request.frontendReuse().parses;
   options.mirVerificationCache = request.frontendReuse().mir;
   options.hirExpressions = request.frontendReuse().hirExpressions;
   options.testCatalogHint = request.frontendReuse().testCatalog;
   options.bodyStore = request.frontendReuse().bodyStore;
+  options.validatedScalarBody = request.frontendReuse().validatedScalarBody;
   options.preambleCache = request.frontendReuse().preambles;
   options.sourceDebugProfile = request.debugInfo()
                                    ? SourceDebugProfile::LexicalV1
