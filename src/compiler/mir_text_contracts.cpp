@@ -29,49 +29,59 @@ bool inlineTextType(const SemanticType &type) {
   return textType(*element);
 }
 
-// Structural capacity to store a text view, including nested and indirect
-// storage. Owning bytes alone do not create this capability. Unknown layouts
-// and recursive limits stay conservative; no declaration spelling is special.
-bool mayStoreText(const MirProgram &program, const SemanticType &type,
-                  std::size_t depth = 0) {
-  if (depth > 32 || textType(type) || type.kind == SemanticType::Unknown ||
-      type.kind == SemanticType::TypeParameter ||
-      type.kind == SemanticType::TypePack || type.kind == SemanticType::Lambda)
-    return true;
-  if (type.kind == SemanticType::Array ||
-      type.kind == SemanticType::Reference ||
-      type.kind == SemanticType::RawPointer ||
-      type.kind == SemanticType::UniqueOwner ||
-      type.kind == SemanticType::SharedPointer)
-    return type.arguments.size() != 1 ||
-           mayStoreText(program, type.arguments.front(), depth + 1);
-  if (type.kind == SemanticType::Class) {
-    const auto found = std::find_if(
-        program.classInstances().begin(), program.classInstances().end(),
-        [&](const auto &record) { return record.type == type; });
-    if (found == program.classInstances().end())
+// Follow the finite graph of represented field and payload types. A cycle
+// alone adds no storage; another branch can still lead to text or an unknown
+// layout. Owning bytes alone never retain the input view.
+bool mayStoreText(const MirProgram &program, const SemanticType &root) {
+  std::vector<const SemanticType *> pending{&root};
+  std::set<const SemanticType *> visited;
+  while (!pending.empty()) {
+    const auto *type = pending.back();
+    pending.pop_back();
+    if (!visited.insert(type).second)
+      continue;
+    if (textType(*type) || type->kind == SemanticType::Unknown ||
+        type->kind == SemanticType::TypeParameter ||
+        type->kind == SemanticType::TypePack ||
+        type->kind == SemanticType::Lambda)
       return true;
-    // Raw slots have no ordinary fields, but an owned initialization can
-    // publish their payload's checked dependencies into the containing owner.
-    // This is only possible retention, never proof that a slot is live.
-    if (found->compilerCapability ==
-        CompilerCapabilityTypeKind::UninitializedStorage)
-      return type.arguments.size() != 1 ||
-             mayStoreText(program, type.arguments.front(), depth + 1);
-    for (const auto &field : found->declaredFields)
-      if (mayStoreText(program, field.type, depth + 1))
+    if (type->kind == SemanticType::Array ||
+        type->kind == SemanticType::Reference ||
+        type->kind == SemanticType::RawPointer ||
+        type->kind == SemanticType::UniqueOwner ||
+        type->kind == SemanticType::SharedPointer) {
+      if (type->arguments.size() != 1)
         return true;
-    for (const auto &base : found->bases) {
-      const auto *record = program.findClassInstance(base.instance);
-      if (!record || mayStoreText(program, record->type, depth + 1))
-        return true;
+      pending.push_back(&type->arguments.front());
+      continue;
     }
-  }
-  if (const auto *enumeration = program.findPayloadEnum(type))
-    for (const auto &variant : enumeration->variants)
-      for (const auto &payload : variant.payloadTypes)
-        if (mayStoreText(program, payload, depth + 1))
+    if (type->kind == SemanticType::Class) {
+      const auto found = std::find_if(
+          program.classInstances().begin(), program.classInstances().end(),
+          [&](const auto &record) { return record.type == *type; });
+      if (found == program.classInstances().end())
+        return true;
+      if (found->compilerCapability ==
+          CompilerCapabilityTypeKind::UninitializedStorage) {
+        if (type->arguments.size() != 1)
           return true;
+        pending.push_back(&type->arguments.front());
+        continue;
+      }
+      for (const auto &field : found->declaredFields)
+        pending.push_back(&field.type);
+      for (const auto &base : found->bases) {
+        const auto *record = program.findClassInstance(base.instance);
+        if (!record)
+          return true;
+        pending.push_back(&record->type);
+      }
+    }
+    if (const auto *enumeration = program.findPayloadEnum(*type))
+      for (const auto &variant : enumeration->variants)
+        for (const auto &payload : variant.payloadTypes)
+          pending.push_back(&payload);
+  }
   return false;
 }
 
