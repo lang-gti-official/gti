@@ -11,6 +11,7 @@
 #endif
 #include "gti/frontend.h"
 #include "gti/llvm_backend.h"
+#include "gti/llvm_runtime_text.h"
 #include "gti/lowered_program_builder.h"
 #include "gti/mir_backend.h"
 #include "gti/mir_printer.h"
@@ -529,13 +530,15 @@ namespace {
 
 std::unique_ptr<Backend>
 selectedBackend(const CompilationRequest &request,
-                LlvmCodegenUnitCache *unitCache = nullptr) {
+                LlvmCodegenUnitCache *unitCache = nullptr,
+                LlvmRuntimeTextPlan *runtimeText = nullptr) {
   switch (request.backend()) {
   case BackendKind::Cpp:
     return makeCppBackend(request);
   case BackendKind::Llvm: {
     auto options = llvmBackendOptions(request);
     options.unitCache = unitCache;
+    options.runtimeText = runtimeText;
     return std::make_unique<LlvmBackend>(options);
   }
   }
@@ -554,10 +557,18 @@ CompilationResult compileToSelectedBackend(const CompilationRequest &request,
 CompilationResult compileToSelectedBackend(const CompilationRequest &request,
                                            CompilationInputs inputs,
                                            ProgressObserver *progress,
-                                           LlvmCodegenUnitCache *unitCache) {
-  std::unique_ptr<Backend> backend = selectedBackend(request, unitCache);
-  return compileWithBackend(request.withDefinitionClosure(), std::move(inputs),
-                            *backend, progress);
+                                           LlvmCodegenUnitCache *unitCache,
+                                           LlvmRuntimeTextPlan *runtimeText) {
+  auto compile = request.withDefinitionClosure();
+  FrontendResult frontend =
+      detail::analyzeForArtifact(compile, std::move(inputs), progress);
+  if (runtimeText) {
+    *runtimeText = {};
+    runtimeText->sites = verifiedRuntimeTextLiterals(frontend);
+  }
+  auto backend = selectedBackend(compile, unitCache, runtimeText);
+  return detail::generateArtifact(compile, std::move(frontend), *backend,
+                                  progress);
 }
 
 CompilationResult compileToCpp(const CompilationRequest &request,

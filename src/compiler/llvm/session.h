@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace lang::native_llvm {
@@ -105,6 +106,10 @@ public:
   // globals. The storage is always NUL terminated so a counted view and a C
   // string share it.
   [[nodiscard]] llvm::GlobalVariable *textLiteral(std::string_view text);
+  // A checked source site is represented by an ordinary load of a descriptor
+  // from a separate native object. Other literal expressions stay constants.
+  [[nodiscard]] llvm::GlobalVariable *
+  runtimeTextDescriptor(MirBodyAddress body, const MirInstruction &instruction);
   // Rejects unresolved GTI definitions, then verifies before and after the
   // selected LLVM pipeline. Never returns partial object bytes on failure.
   [[nodiscard]] BackendArtifact emitObject();
@@ -125,7 +130,22 @@ private:
   std::vector<std::pair<HirFunctionInstanceId, llvm::Function *>>
       sourceDefinitions_;
   std::map<std::string, llvm::GlobalVariable *> textLiterals_;
+  void prepareRuntimeText();
+  [[nodiscard]] llvm::GlobalVariable *declareFixedText(std::string_view text,
+                                                       llvm::Type *type);
+  struct RuntimeTextUseState {
+    std::size_t site;
+    bool emitted = false;
+  };
+  std::map<std::tuple<MirBodyKind, std::size_t, HirValueId>,
+           RuntimeTextUseState>
+      runtimeTextUses_;
+  // A disengaged count rejects a mismatch in any lowered use of this site.
+  std::vector<std::optional<std::size_t>> pendingTextUses_;
 };
+
+[[nodiscard]] std::string emitMachineObject(llvm::Module &module,
+                                            llvm::TargetMachine &machine);
 
 // Kept separate so target-contract mutations can be tested before any body
 // lowering. All public GTI scalar facts must agree, not just pointer width.

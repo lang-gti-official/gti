@@ -1,0 +1,294 @@
+#include "gti/runtime_text_literals.h"
+
+#include "gti/frontend.h"
+#include "gti/lexer.h"
+
+#include <algorithm>
+#include <map>
+#include <set>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+
+namespace lang {
+
+bool isPlainRuntimeText(std::string_view bytes) {
+  return std::all_of(bytes.begin(), bytes.end(), [](unsigned char c) {
+    return c >= 0x20 && c <= 0x7e && c != '"' && c != '\\';
+  });
+}
+
+namespace {
+
+bool written(const Token &token) {
+  return !token.generated && !token.expansion && !token.completion &&
+         !token.source.text().empty();
+}
+
+bool ordinaryRuntimeFunction(const FunctionInfo *function) {
+  return function && function->declaration &&
+         function->linkage == LanguageLinkage::Gti &&
+         !function->constexprFunction && !function->macroExpansion &&
+         !function->proceduralOnly && !function->compilerPrivate &&
+         function->intrinsic == IntrinsicKind::None &&
+         !function->declaration->runtimeBinding() &&
+         !function->declaration->isMacro() &&
+         !function->declaration->isProceduralMacro();
+}
+
+// Start at original ordinary function statements. Following emitted HIR alone
+// would also find expressions spliced by macros, expanded default arguments,
+// and copies of a constant-evaluated body.
+class CheckedRuntimeText {
+public:
+  explicit CheckedRuntimeText(const FrontendResult &result) : frontend(result) {
+    for (const auto &site : result.failureMetadata.sites()) {
+      auto &last = lastFailureEnd[site.logicalSource];
+      last = std::max(last, site.end);
+    }
+    for (const auto &unit : result.sourceGraph.sourceUnits()) {
+      for (const auto &file : unit.embeddedFiles) {
+        embeddedSources.insert(file.path.string());
+        // The compiler names the immutable embed storage by its source byte
+        // offset.
+        auto &last = lastPositionObserver[unit.path.string()];
+        last = std::max(last, file.storageOffset);
+      }
+    }
+    // Default argument expansion may attribute a source_column call in a
+    // different declaration to the edited application line.
+    for (const auto address : enumerateMirBodyAddresses(result.mir)) {
+      const auto *body = findMirBody(result.mir, address);
+      if (!body)
+        continue;
+      for (const auto &block : body->blocks)
+        for (const auto &instruction : block.instructions)
+          if (instruction.intrinsic == IntrinsicKind::SourceColumn &&
+              instruction.sourceLocation)
+            columnObservers.emplace(instruction.sourceLocation->file,
+                                    instruction.sourceLocation->line);
+    }
+  }
+
+  std::vector<RuntimeTextLiteral> collect() {
+    for (const auto &function : frontend.hir.functionInstances()) {
+      const auto *declaration =
+          frontend.semantics.findFunction(function.declaration);
+      if (!ordinaryRuntimeFunction(declaration) || function.bodyOmitted ||
+          !declaration->genericParameters.empty() ||
+          !function.typeArguments.empty() || !function.valueArguments.empty())
+        continue;
+      if (function.owner) {
+        const auto &classes = frontend.hir.classInstances();
+        if (!*function.owner || *function.owner > classes.size())
+          continue;
+        const auto &owner = classes[*function.owner - 1];
+        if (!owner.typeArguments.empty() || !owner.valueArguments.empty())
+          continue;
+      }
+      const auto *definition = declaration->bodyDeclaration();
+      if (!definition || !definition->body() || !written(definition->name()))
+        continue;
+      const auto &path = definition->name().source.text();
+      const auto *unit = frontend.sourceGraph.findUnit(
+          frontend.sourceGraph.sourceUnitForPath(path));
+      if (!unit || unit->role != SourceUnitRole::Application ||
+          unit->compiledScalarInterface || unit->compiledTemplate ||
+          embeddedSources.contains(path))
+        continue;
+      const auto *source = frontend.sources.find(path);
+      const auto *descriptor = frontend.failureMetadata.findSource(unit->id);
+      // External logical names include a hash of the full source contents.
+      if (!source || !descriptor || descriptor->logicalName.starts_with("<"))
+        continue;
+      // Span-bearing macro input can be observed even in a function body
+      // whose generic instances are absent from this executable. Consult the
+      // original tokens once, including any inactive conditional regions.
+      if (scannedSources.insert(path).second) {
+        Lexer lexer;
+        const auto tokens = lexer.scan(*source, path);
+        if (lexer.hadError())
+          lastPositionObserver[path] = source->size();
+        for (std::size_t i = 0; i + 1 < tokens.size(); ++i)
+          if (tokens[i].kind == TokenKind::HASH_MACRO ||
+              (tokens[i].kind == TokenKind::BANG &&
+               tokens[i + 1].kind == TokenKind::LEFT_PAREN)) {
+            auto &last = lastPositionObserver[path];
+            last = std::max(last, tokens[i].position);
+          }
+      }
+      const Context owner{path, *source,
+                          std::max(lastPositionObserver[path],
+                                   lastFailureEnd[descriptor->logicalName])};
+      scanBody(owner, {MirBodyKind::Function, function.id}, function.body,
+               definition->body()->statements());
+    }
+    std::vector<RuntimeTextLiteral> result;
+    for (auto &[key, site] : sites)
+      result.push_back(std::move(site));
+    return result;
+  }
+
+private:
+  struct Context {
+    const std::string &path;
+    const std::string &text;
+    std::size_t lastPositionObserver;
+  };
+  struct Body {
+    MirBodyAddress address;
+    const HirBody &hir;
+    std::unordered_map<const Expr *, const HirValue *> calls;
+  };
+
+  const FrontendResult &frontend;
+  std::unordered_set<std::string> embeddedSources;
+  std::unordered_map<std::string, std::size_t> lastFailureEnd;
+  std::unordered_map<std::string, std::size_t> lastPositionObserver;
+  std::unordered_set<std::string> scannedSources;
+  std::set<std::pair<std::string, std::uint32_t>> columnObservers;
+  std::map<std::pair<std::string, std::size_t>, RuntimeTextLiteral> sites;
+
+  void scanBody(const Context &owner, MirBodyAddress address,
+                const HirBody &hir, const StmtList &statements) {
+    Body body{address, hir, {}};
+    for (const auto &value : hir.values) {
+      if (value.kind != HirValueKind::Call || !value.source)
+        continue;
+      // A contextual conversion may create several calls for the same syntax.
+      // Only an unambiguous direct source call can authorize a slot.
+      auto [it, first] = body.calls.emplace(value.source, &value);
+      if (!first)
+        it->second = nullptr;
+    }
+    for (const auto &statement : statements)
+      visit(owner, body, statement.get());
+  }
+
+  void visit(const Context &owner, const Body &body, const Stmt *stmt) {
+    if (const auto *block = stmtAs<BlockStmt>(stmt)) {
+      for (const auto &child : block->statements())
+        visit(owner, body, child.get());
+    } else if (const auto *value = stmtAs<ReturnStmt>(stmt)) {
+      visitCall(owner, body, value->value().get());
+    } else if (const auto *value = stmtAs<ExpressionStmt>(stmt)) {
+      visitCall(owner, body, value->expression().get());
+    } else if (const auto *var = stmtAs<VariableDecl>(stmt)) {
+      if (!var->isConstexpr() && !var->isStatic() &&
+          var->declarationAttributes().empty())
+        visitCall(owner, body, var->initializer().get());
+    } else if (const auto *branch = stmtAs<IfStmt>(stmt)) {
+      if (!branch->isConstexpr()) {
+        visit(owner, body, branch->initializer().get());
+        visitCall(owner, body, branch->condition().get());
+        visit(owner, body, branch->thenBranch().get());
+        visit(owner, body, branch->elseBranch().get());
+      }
+    } else if (const auto *loop = stmtAs<WhileStmt>(stmt)) {
+      visitCall(owner, body, loop->condition().get());
+      visit(owner, body, loop->body().get());
+    } else if (const auto *loop = stmtAs<ForStmt>(stmt)) {
+      visit(owner, body, loop->initializer().get());
+      visitCall(owner, body, loop->condition().get());
+      visitCall(owner, body, loop->increment().get());
+      visit(owner, body, loop->body().get());
+    }
+  }
+
+  void visitCall(const Context &owner, const Body &body, const Expr *expr) {
+    const auto *call = exprAs<Call>(expr);
+    if (!call || call->macroBang() || call->capturedArguments() ||
+        !written(call->paren()) || !call->leftParen() ||
+        call->paren().source.text() != owner.path)
+      return;
+    const auto entry = body.calls.find(call);
+    const auto *value = entry == body.calls.end() ? nullptr : entry->second;
+    if (!value || !value->functionTarget || !value->callPlan ||
+        value->intrinsic != IntrinsicKind::None ||
+        value->programConstantSubstitution)
+      return;
+    const auto *instance =
+        frontend.hir.findFunctionInstance(*value->functionTarget);
+    const auto *target =
+        instance ? frontend.semantics.findFunction(instance->declaration)
+                 : nullptr;
+    if (!ordinaryRuntimeFunction(target))
+      return;
+
+    for (const auto &arg : value->callPlan->arguments) {
+      if (arg.defaultArgument ||
+          arg.parameterIndex >= call->arguments().size() ||
+          arg.parameterIndex >= target->parameterTypes.size())
+        continue;
+      const auto *original = call->arguments()[arg.parameterIndex].get();
+      const auto *input = body.hir.findValue(arg.value);
+      if (!input || input->source != original)
+        continue;
+      if (const auto *literal = exprAs<LiteralExpr>(original)) {
+        // Require the declared formal as well as its concrete HIR type. This
+        // rules out converting constructors, reference binding, and constraints
+        // whose input would be a deduced type or value.
+        if (target->parameterTypes[arg.parameterIndex] ==
+                SemanticType::StringView &&
+            arg.parameterType == SemanticType::StringView &&
+            input->info.type == SemanticType::StringView &&
+            input->kind == HirValueKind::Literal && input->literal &&
+            *input->literal == literal->value())
+          add(owner, body.address, input->id, *literal);
+      } else if (const auto *lambda = exprAs<Lambda>(original)) {
+        if (input->kind == HirValueKind::Lambda && input->lambdaTarget &&
+            written(lambda->bracket()) &&
+            lambda->bracket().source.text() == owner.path) {
+          const auto *concrete = frontend.hir.findLambda(*input->lambdaTarget);
+          if (concrete && concrete->source == lambda)
+            scanBody(owner, {MirBodyKind::Lambda, concrete->id}, concrete->body,
+                     lambda->body());
+        }
+      } else if (input->kind == HirValueKind::Call) {
+        visitCall(owner, body, original);
+      }
+    }
+  }
+
+  void add(const Context &owner, MirBodyAddress body, HirValueId id,
+           const LiteralExpr &literal) {
+    // A source expression can have additional lowered values in a concrete
+    // specialization or synthesized evaluation. Every occurrence must be
+    // accounted for before changing the physical token.
+    const auto &allUses = frontend.hir.valueIdsForSource(literal);
+    if (allUses.size() != 1 || allUses.front() != id)
+      return;
+    const auto &token = literal.token();
+    const auto *bytes = std::get_if<std::string>(&literal.value());
+    if (!bytes || !written(token) || token.kind != TokenKind::STRING_LITERAL ||
+        token.sourceLength || token.source.text() != owner.path ||
+        !isPlainRuntimeText(*bytes))
+      return;
+    const std::string_view spelling(token.lexeme);
+    if (spelling.size() != bytes->size() + 2 || spelling.front() != '"' ||
+        spelling.back() != '"' || spelling.substr(1, bytes->size()) != *bytes ||
+        token.position > owner.text.size() ||
+        !std::string_view(owner.text)
+             .substr(token.position)
+             .starts_with(spelling))
+      return;
+    auto &site = sites[{owner.path, token.position}];
+    site.source = owner.path;
+    site.quoteOffset = token.position;
+    site.bytes = *bytes;
+    site.allowsResize = owner.lastPositionObserver <= token.position &&
+                        !columnObservers.contains({owner.path, token.line});
+    site.uses.push_back({body, id});
+  }
+};
+
+} // namespace
+
+std::vector<RuntimeTextLiteral>
+verifiedRuntimeTextLiterals(const FrontendResult &frontend) {
+  if (!frontend.canGenerateCode())
+    return {};
+  return CheckedRuntimeText(frontend).collect();
+}
+
+} // namespace lang

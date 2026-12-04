@@ -966,6 +966,26 @@ Optimized builds, debug information
 and LLVM constructs requiring whole-module treatment keep the whole-module
 pipeline, followed by machine-code unit reuse where supported.
 
+A hosted executable built in incremental mode at `-O0` can also reuse its
+verified code after an edit to a runtime string argument. During a normal
+build, the frontend identifies eligible string literals in application code
+and records their concrete uses. LLVM gives each eligible source position a
+descriptor in a separate data object. Equal strings still share their backing
+storage, and editing one occurrence can give it a different value.
+
+On a subsequent build the driver checks the complete source graph, compiler,
+configuration and native inputs. It reconstructs the previous source identity
+by substituting the recorded bytes at the certified positions. A match lets it
+regenerate the data object and link it with the previously compiled code.
+Every other source change goes through the normal frontend. Verbose output
+reports when GTI reuses verified code for runtime text edits.
+
+This path accepts plain, unescaped printable ASCII in a checked call taking
+a string view by value. An edit that changes token width also requires proof
+that the change preserves observable source locations. Compile-time uses,
+debug info, instrumentation and unreadable or mismatched cache records take
+the normal build path.
+
 Eligible native C, C++, Objective-C and Objective-C++ inputs, including those
 from dependency packages, also reuse individual objects. Each key includes
 compiler and environment identity, compile arguments, declared include trees,

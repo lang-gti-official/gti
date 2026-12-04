@@ -1,0 +1,11 @@
+extern "C" {
+  c_int inspect_text(std::string_view value, c_string first, c_string second);
+}
+
+int inspect(std::string_view value) {
+  return int(inspect_text(value, "one", "second"));
+}
+
+int main() {
+  return inspect("one");
+}

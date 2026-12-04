@@ -1810,6 +1810,15 @@ private:
             : nullptr;
     switch (instruction.kind) {
     case MirInstructionKind::Compute: {
+      if (instruction.operation == MirOperation::Literal &&
+          instruction.info.type.kind == SemanticType::StringView &&
+          session.options().runtimeText) {
+        if (auto *descriptor =
+                session.runtimeTextDescriptor(address, instruction)) {
+          result = ir.CreateLoad(session.abi().textView(), descriptor);
+          break;
+        }
+      }
       if (instruction.programConstantSubstitution &&
           instruction.operation == MirOperation::Literal &&
           !instruction.literal) {

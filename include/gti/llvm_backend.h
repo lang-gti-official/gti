@@ -10,6 +10,7 @@
 namespace lang {
 
 struct TargetInfo;
+struct LlvmRuntimeTextPlan;
 
 inline constexpr unsigned maxLlvmCodegenUnits = 256;
 
@@ -67,6 +68,8 @@ struct LlvmBackendOptions {
   // Emit distributed library objects for the platform baseline. Ordinary
   // native compilations retain their host's deployment target.
   bool distributedLibrary = false;
+  // Optional separately linked runtime text for checked managed O0 builds.
+  LlvmRuntimeTextPlan *runtimeText = nullptr;
 };
 
 // Resolved producer facts for whole-program object caches. LLVM types remain

@@ -15,10 +15,15 @@
 
 namespace lang::native_llvm {
 
-Layouts::Layouts(Session &session) : session(session) {
-  textView_ = llvm::StructType::create(
-      session.context(), {pointer(), llvm::Type::getInt64Ty(session.context())},
+llvm::StructType *textViewType(llvm::LLVMContext &context) {
+  return llvm::StructType::create(
+      context,
+      {llvm::PointerType::get(context, 0), llvm::Type::getInt64Ty(context)},
       "gti.c.text_view.v1");
+}
+
+Layouts::Layouts(Session &session) : session(session) {
+  textView_ = textViewType(session.context());
   for (const auto &instance : session.program().mir().classInstances()) {
     records.emplace(
         instance.id,

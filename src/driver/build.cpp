@@ -10,6 +10,7 @@
 #include "gti/hir_expression_cache.h"
 #include "gti/llvm_backend.h"
 #include "gti/mir_verification_cache.h"
+#include "runtime_text_replay.h"
 #include "sha256.h"
 
 #include <algorithm>
@@ -1488,7 +1489,8 @@ buildCacheKey(const ExecutableBuildRequest &request,
               const NativeLinkIdentityPlan &linkPlan, std::string &errorMessage,
               std::string &policyBypassDetail, bool compilationOnly,
               std::string *unitProducer,
-              std::vector<NativeObjectInput> *nativeKeys = nullptr) {
+              std::vector<NativeObjectInput> *nativeKeys = nullptr,
+              detail::RuntimeTextInputs *runtimeText = nullptr) {
   IdentityBuilder identity;
   identity.add("cache.schema", buildCacheSchema(request));
   if (!inputs.standardLibraryBundleDigest.empty())
@@ -1663,12 +1665,16 @@ buildCacheKey(const ExecutableBuildRequest &request,
     }
   }
 
+  if (runtimeText)
+    identity.add("llvm.runtime-text", "checked-data-object-v1");
+
   // The independent machine-code producer shares the ordinary compiler,
   // target and policy identity. Its per-unit input is finalized LLVM bitcode.
   if (unitProducer && request.compilation().llvmCodegenUnits().units > 1)
     *unitProducer = identity.finish();
 
-  if (!addSourceIdentity(identity, inputs, policy.sourceRoot, errorMessage)) {
+  if (!runtimeText &&
+      !addSourceIdentity(identity, inputs, policy.sourceRoot, errorMessage)) {
     return std::nullopt;
   }
 
@@ -1983,6 +1989,64 @@ buildCacheKey(const ExecutableBuildRequest &request,
       }
     }
   }
+  if (runtimeText) {
+    auto materials = detail::projectBuildSourceMaterials(
+        inputs, policy.sourceRoot, errorMessage);
+    if (!materials)
+      return std::nullopt;
+    runtimeText->materials = std::move(*materials);
+    const auto &graph = inputs.sourceGraph;
+    if (const auto &owners = graph.sourceOwners())
+      identity.add("source.owner-registry", owners->resolutionIdentity());
+    // Preserve relocation-stable identities for complete executables. The
+    // proof for editing one of their source tokens additionally binds the
+    // loader's actual paths, owner mapping and traversal order.
+    auto locator = identity;
+    const auto root = normalizedAbsolute(policy.sourceRoot);
+    locator.add("source.root", root.string());
+    locator.add("source.entry", graph.entryUnit());
+    runtimeText->pathsById.resize(
+        runtimeText->materials.logicalNamesById.size());
+    runtimeText->localById.resize(runtimeText->pathsById.size());
+    const auto *entry = graph.findUnit(graph.entryUnit());
+    for (const auto &unit : graph.sourceUnits()) {
+      auto &path = runtimeText->pathsById.at(unit.id);
+      path = unit.path.string();
+      locator.add("source.unit-id", unit.id);
+      locator.add("source.path", path);
+      locator.add("source.module-id", unit.moduleId);
+      locator.add("source.package", unit.packageIdentity.value_or(""));
+      runtimeText->localById[unit.id] =
+          entry && unit.packageIdentity == entry->packageIdentity &&
+          unit.role == SourceUnitRole::Application &&
+          pathIsWithin(root, normalizedAbsolute(unit.path));
+    }
+    for (const auto id : graph.compilationOrder())
+      locator.add("source.order", id);
+    for (const auto &module : graph.sourceModules()) {
+      locator.add("module.id", module.id);
+      locator.add("module.owner", module.ownerIdentity);
+      locator.add("module.name", module.name);
+      locator.add("module.interface", module.interfaceUnit);
+    }
+    for (const auto &impl : graph.moduleImplementations()) {
+      locator.add("module.interface", impl.interfaceUnit);
+      locator.add("module.implementation", impl.implementationUnit);
+    }
+    for (const auto &edge : graph.imports()) {
+      locator.add("import.requester", edge.requester);
+      locator.add("import.spelling", edge.spelling);
+      locator.add("import.target", edge.target.value_or(0));
+      locator.add("import.resolution",
+                  static_cast<std::uint64_t>(edge.resolution));
+    }
+    // The locator identifies every non-source input. Read a candidate at
+    // this path only after the ordinary cache misses; admission also requires
+    // the entire source/material hash reconstructed from the recorded sites.
+    runtimeText->key = locator.finish();
+    detail::appendBuildSourceMaterialsIdentity(identity,
+                                               runtimeText->materials);
+  }
   return identity.finish();
 }
 
@@ -1990,6 +2054,7 @@ struct CacheMetadata {
   std::string key;
   bool object = false;
   bool embedding = false;
+  bool runtimeData = false;
   std::optional<FileDigest> header;
   std::vector<std::string> publicSymbols;
   FileDigest generated;
@@ -2143,11 +2208,16 @@ readCacheMetadata(const std::filesystem::path &path, bool object,
   if (object && !embedding) {
     std::string label;
     std::size_t count = 0;
-    if (!(input >> label >> count) || label != "objects" || count == 0 ||
-        count > maxLlvmCodegenUnits) {
+    if (!(input >> label >> count) ||
+        (label != "objects" && label != "objects-with-runtime-data") ||
+        count == 0 ||
+        count >
+            maxLlvmCodegenUnits +
+                static_cast<unsigned>(label == "objects-with-runtime-data")) {
       errorMessage = "metadata has an invalid native object count";
       return std::nullopt;
     }
+    metadata.runtimeData = label == "objects-with-runtime-data";
     for (std::size_t i = 1; i < count; ++i) {
       FileDigest digest;
       if (!(input >> label >> digest.hash >> digest.size) ||
@@ -2232,8 +2302,8 @@ std::string renderCacheMetadata(const CacheMetadata &metadata) {
                         : std::string("none")) +
       "\n";
   if (metadata.object && !metadata.embedding) {
-    text += "objects " + std::to_string(metadata.additionalObjects.size() + 1) +
-            "\n";
+    text += metadata.runtimeData ? "objects-with-runtime-data " : "objects ";
+    text += std::to_string(metadata.additionalObjects.size() + 1) + "\n";
     for (const auto &digest : metadata.additionalObjects)
       text +=
           "object " + digest.hash + " " + std::to_string(digest.size) + "\n";
@@ -2296,7 +2366,8 @@ std::optional<std::string> readTextFile(const std::filesystem::path &path,
 CacheLookupResult lookupCacheEntry(const std::filesystem::path &entry,
                                    std::string_view expectedKey, bool object,
                                    bool requiresSymbols, bool embedding,
-                                   unsigned expectedObjects) {
+                                   unsigned expectedObjects,
+                                   bool allowsRuntimeData) {
   const std::filesystem::path metadataPath = entry / "metadata";
   const std::filesystem::path generatedPath =
       entry / cacheRepresentationFile(object);
@@ -2329,7 +2400,10 @@ CacheLookupResult lookupCacheEntry(const std::filesystem::path &entry,
   if (!metadata) {
     return {.status = CacheLookupStatus::Corrupt, .detail = std::move(detail)};
   }
-  if (object && metadata->additionalObjects.size() + 1 != expectedObjects)
+  if (object &&
+      ((metadata->runtimeData && !allowsRuntimeData) ||
+       metadata->additionalObjects.size() + 1 !=
+           expectedObjects + static_cast<unsigned>(metadata->runtimeData)))
     return {.status = CacheLookupStatus::Corrupt,
             .detail = "cached object count does not match the requested units"};
   if (metadata->symbols.has_value() != requiresSymbols)
@@ -2523,7 +2597,7 @@ bool storeCacheEntry(const ExecutableBuildRequest &request,
                      const std::filesystem::path &entry, std::string_view key,
                      const BackendArtifact &artifact,
                      const std::vector<std::string> &testCases,
-                     std::string &errorMessage) {
+                     bool hasRuntimeData, std::string &errorMessage) {
   if (!request.managedOutput()) {
     errorMessage = "cache publication requires a managed project output";
     return false;
@@ -2543,7 +2617,8 @@ bool storeCacheEntry(const ExecutableBuildRequest &request,
     return false;
   }
   if (object && artifact.objects.size() !=
-                    request.compilation().llvmCodegenUnits().units) {
+                    request.compilation().llvmCodegenUnits().units +
+                        static_cast<unsigned>(hasRuntimeData)) {
     errorMessage = "backend object count does not match the cache schema";
     return false;
   }
@@ -2589,6 +2664,7 @@ bool storeCacheEntry(const ExecutableBuildRequest &request,
   CacheMetadata metadata{.key = std::string(key),
                          .object = object,
                          .embedding = embeddingBuild(request),
+                         .runtimeData = hasRuntimeData,
                          .generated = generatedDigest,
                          .additionalObjects = std::move(additionalObjects),
                          .executable = *executableDigest,
@@ -2690,6 +2766,96 @@ readCompilationObjects(const std::filesystem::path &entry, std::string_view key,
             entry.string() + "'";
   return std::nullopt;
 }
+
+// The record is atomically replaced as one unit so a concurrent writer cannot
+// mix a freshly proven plan with native code compiled for another baseline.
+class ProjectRuntimeTextSnapshot {
+public:
+  ProjectRuntimeTextSnapshot(const ExecutableBuildRequest &request,
+                             const detail::RuntimeTextInputs &inputs)
+      : request(request), inputs(inputs),
+        path(request.cache()->root / "runtime-text-v1" / inputs.key) {}
+
+  bool load(const CompilationInputs &current, BackendArtifact &artifact) const {
+    std::error_code error;
+    if (!current.diagnostics.empty() ||
+        managedPathDiagnostic(*request.managedOutput(), path, false) ||
+        std::filesystem::file_size(path, error) >
+            detail::maxRuntimeTextRecordBytes ||
+        error)
+      return false;
+    std::optional<std::string> warning;
+    const auto count = request.compilation().llvmCodegenUnits().units;
+    auto parts = readCompilationObjects(path, inputs.key, count + 1, warning);
+    if (!parts)
+      return false;
+    auto receipt = detail::decodeRuntimeTextReceipt(parts->back());
+    if (!receipt || !detail::matchRuntimeTextSources(inputs, current.sources,
+                                                     receipt->sourceFingerprint,
+                                                     receipt->plan, true))
+      return false;
+    try {
+      // On replay the final record member is no longer needed. Replace it
+      // with the new target data object and pass the complete object list to
+      // the ordinary native build, linking and publication path.
+      parts->back() = emitLlvmRuntimeTextObject(
+          request.compilation().target(),
+          llvmBackendOptions(request.compilation()), receipt->plan);
+    } catch (const std::exception &) {
+      return false;
+    }
+    if (parts->back().empty())
+      return false;
+    artifact = {.kind = BackendArtifactKind::Object,
+                .extension = ".o",
+                .objects = std::move(*parts)};
+    return true;
+  }
+
+  void save(const CompilationResult &result, LlvmRuntimeTextPlan &plan) const {
+    const auto units = request.compilation().llvmCodegenUnits().units;
+    if (!result.diagnostics.empty() || !result.testCases.empty() ||
+        !result.artifact || result.artifact->objects.size() != units + 1 ||
+        plan.sites.empty())
+      return;
+    const auto fingerprint =
+        detail::buildSourceMaterialsSha256(inputs.materials);
+    if (!detail::matchRuntimeTextSources(inputs, result.sources, fingerprint,
+                                         plan, false))
+      return;
+    auto receipt = detail::encodeRuntimeTextReceipt(fingerprint, plan);
+    if (receipt.empty())
+      return;
+    std::size_t total = receipt.size();
+    const auto &objects = result.artifact->objects;
+    for (unsigned index = 0; index < units; ++index) {
+      if (objects[index].size() > detail::maxRuntimeTextRecordBytes - total)
+        return;
+      total += objects[index].size();
+    }
+    if (managedPathDiagnostic(*request.managedOutput(), path, true))
+      return;
+    auto payload = std::to_string(units + 1) + "\n";
+    payload.reserve(total + (units + 1) * 16);
+    const auto append = [&](const std::string &bytes) {
+      payload += std::to_string(bytes.size()) + "\n";
+      payload += bytes;
+    };
+    for (unsigned index = 0; index < units; ++index)
+      append(objects[index]);
+    append(receipt);
+    auto header = inputs.key + digestText(payload);
+    if (header.size() + payload.size() > detail::maxRuntimeTextRecordBytes)
+      return;
+    std::string error;
+    publishTextAtomically(path, header + payload, error);
+  }
+
+private:
+  const ExecutableBuildRequest &request;
+  const detail::RuntimeTextInputs &inputs;
+  std::filesystem::path path;
+};
 
 // Project-local receipts are performance hints. Competing rebuilds may
 // replace one another's snapshot; the next build validates individual keys.
@@ -4617,6 +4783,23 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     return true;
   };
 
+  const bool allowsRuntimeText =
+      codegen.incremental && request.managedOutput() &&
+      !request.keepGeneratedSource() && !library && !compiledLibrary &&
+      !compiledImport && standardImports.empty() && moduleImports.empty() &&
+      importedObjects.empty() && nativeObjectCache(request) &&
+      !request.nativeInputs().instrumentation &&
+      !request.compilation().program().testSuite && !request.buildReport() &&
+      !request.compilation().optimizationOutputs().requested() &&
+      !request.compilation().debugInfo() &&
+      request.compilation().llvmInstrumentation() ==
+          LlvmInstrumentationMode::None &&
+      request.compilation().optimization() == OptimizationLevel::O0;
+  detail::RuntimeTextInputs runtimeInputs;
+  LlvmRuntimeTextPlan runtimePlan;
+  bool hasRuntimeData = false;
+  bool reusedRuntimeText = false;
+  std::optional<ProjectRuntimeTextSnapshot> runtimeSnapshot;
   std::optional<std::filesystem::path> cacheEntry;
   std::optional<std::filesystem::path> objectEntry;
   std::string unitProducer;
@@ -4705,7 +4888,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           codegen.incremental && !request.compilation().debugInfo() &&
                   !request.nativeInputs().instrumentation
               ? &nativeKeys
-              : nullptr);
+              : nullptr,
+          allowsRuntimeText ? &runtimeInputs : nullptr);
       if (!key) {
         result.cache.status = BuildCacheStatus::Bypassed;
         result.cache.detail =
@@ -4727,7 +4911,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
             *cacheEntry, *key, object,
             request.compilation().debugInfo() &&
                 request.compilation().target().os == "macos",
-            library, request.compilation().llvmCodegenUnits().units);
+            library, request.compilation().llvmCodegenUnits().units,
+            allowsRuntimeText);
         if (lookup.status == CacheLookupStatus::Hit) {
           cacheProgress.update("hit; restoring executable");
           result.cache.status = BuildCacheStatus::Hit;
@@ -4895,7 +5080,21 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     }
   }
 
-  if (!compiledLibrary && !compiledImport && !reusedObject) {
+  if (cacheEntry && !runtimeInputs.key.empty()) {
+    runtimeSnapshot.emplace(request, runtimeInputs);
+    BackendArtifact artifact;
+    if (!corruptCacheEntry &&
+        runtimeSnapshot->load(compilationInputs, artifact)) {
+      result.compilation.artifact = std::move(artifact);
+      result.compilation.sources = std::move(compilationInputs.sources);
+      result.compilation.status = CompilationStatus::Success;
+      result.cache.detail = "reused verified code for runtime text edits";
+      reusedRuntimeText = true;
+      hasRuntimeData = true;
+    }
+  }
+  if (!compiledLibrary && !compiledImport && !reusedObject &&
+      !reusedRuntimeText) {
     auto compilation = request.compilation();
     std::optional<ProjectFrontendSnapshot> frontendSnapshot;
     if (codegen.incremental && !unitProducer.empty() &&
@@ -4912,13 +5111,17 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       units.emplace(request.cache()->root / "codegen-unit-v1",
                     *request.managedOutput(), std::move(unitProducer));
     if (standardImports.empty() && moduleImports.empty())
-      result.compilation =
-          compileToSelectedBackend(compilation, std::move(compilationInputs),
-                                   progress, units ? &*units : nullptr);
+      result.compilation = compileToSelectedBackend(
+          compilation, std::move(compilationInputs), progress,
+          units ? &*units : nullptr,
+          allowsRuntimeText && (cacheEntry || !request.cache()) ? &runtimePlan
+                                                                : nullptr);
     else
       result.compilation = compileWithLibraryImports(
           compilation, std::move(compilationInputs), std::move(standardImports),
           progress, units ? &*units : nullptr, std::move(moduleImports));
+    hasRuntimeData =
+        result.compilation.succeeded() && !runtimePlan.sites.empty();
     if (frontendSnapshot) {
       const auto &reuse = compilation.frontendReuse();
       frontendSnapshot->save(reuse, result.compilation);
@@ -5537,11 +5740,15 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                              pathError.value_or(error);
   }
 
+  if (runtimeSnapshot && hasRuntimeData && !reusedRuntimeText)
+    runtimeSnapshot->save(result.compilation, runtimePlan);
+
   if (cacheEntry && !result.cache.key.empty()) {
     std::string cacheStoreError;
     if (storeCacheEntry(request, *cacheEntry, result.cache.key,
                         *result.compilation.artifact,
-                        result.compilation.testCases, cacheStoreError)) {
+                        result.compilation.testCases, hasRuntimeData,
+                        cacheStoreError)) {
       if (corruptCacheEntry) {
         result.cache.status = BuildCacheStatus::RecoveredCorruption;
         result.cache.detail =
