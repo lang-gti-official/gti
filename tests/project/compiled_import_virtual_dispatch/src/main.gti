@@ -1,0 +1,18 @@
+import numbers;
+
+interface View {
+    int render();
+};
+
+class Index : public View {
+public:
+    Index() = default;
+    int render() override { return number(); }
+};
+
+int draw(View& view) { return view.render(); }
+
+int main() {
+    Index root{};
+    return draw(root) == 42 ? 0 : 1;
+}
