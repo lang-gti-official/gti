@@ -1,0 +1,5 @@
+// Checking the default hash for a thread-local map does not read an enclosing automatic binding.
+import std.unordered_map;
+
+thread_local mut std::unordered_map<uint64_t, int> counts{};
+int main() { return 0; }
