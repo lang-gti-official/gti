@@ -1,0 +1,19 @@
+// An element of a temporary std::array whose type holds a text view binds to
+// a reference parameter for the call.
+//@ run-pass
+import std.array;
+import std.string_view;
+
+struct Item {
+  std::string_view name;
+  Item(std::string_view name) : name(name) {}
+};
+
+std::array<Item, 1> make() {
+  Item items[1] = {Item("abc")};
+  return std::array<Item, 1>(items);
+}
+
+int length(Item& item) { return int(item.name.size()); }
+
+int main() { return length(make()[0]) == 3 ? 0 : 1; }

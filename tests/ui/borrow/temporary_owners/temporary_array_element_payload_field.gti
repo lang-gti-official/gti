@@ -1,0 +1,25 @@
+// A payload-enum field of an element of a temporary std::array binds to a
+// reference parameter for the call.
+//@ run-pass
+import std.array;
+
+enum class Shape { Empty, Circle(float radius) };
+
+struct Item {
+  Shape shape;
+  Item(Shape shape) : shape(shape) {}
+};
+
+std::array<Item, 1> make() {
+  Item items[1] = {Item(Shape::Circle(3.0))};
+  return std::array<Item, 1>(items);
+}
+
+float radius(Shape& shape) {
+  switch (shape) {
+  case Shape::Circle(value): return value;
+  default: return 0.0;
+  }
+}
+
+int main() { return radius(make()[0].shape) == 3.0 ? 0 : 1; }

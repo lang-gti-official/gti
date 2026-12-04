@@ -1,0 +1,1 @@
+Fix an internal compiler error when a call passes a reference into an element of a temporary `std::array`, such as `use(make()[0].field)`, and the element type is one whose values may hold dependencies (for example a payload enum or text view field).
