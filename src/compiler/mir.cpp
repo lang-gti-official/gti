@@ -9031,6 +9031,22 @@ movedValueIntoInstruction(const MirBody &body, const MirOperand &operand,
   const bool exactConstruction =
       producer != nullptr && producer->kind == MirInstructionKind::Construct &&
       producer->constructorTarget.has_value();
+  // A call returning the concrete owner by value creates a fresh result.
+  // Reference-returning calls expose their referent as a place instead.
+  const auto *calledFunction =
+      producer && producer->kind == MirInstructionKind::Call &&
+              producer->functionTarget
+          ? program.findFunctionInstance(*producer->functionTarget)
+          : nullptr;
+  const auto *calledLambda =
+      producer && producer->kind == MirInstructionKind::Call &&
+              producer->lambdaTarget
+          ? program.findLambda(*producer->lambdaTarget)
+          : nullptr;
+  const bool exactCallResult =
+      producer && producer->info.category == ValueCategory::Value &&
+      ((calledFunction && calledFunction->returnType == operand.type) ||
+       (calledLambda && calledLambda->returnType == operand.type));
   // A generated default with no selected schedule is a target-less
   // construction; the shared recognizer owns that representation.
   const bool exactDefaultConstruction =
@@ -9047,7 +9063,7 @@ movedValueIntoInstruction(const MirBody &body, const MirOperand &operand,
       producer->synchronization.kind == SynchronizationOperationKind::None &&
       producer->definedFailure.empty() && producer->callableArguments.empty();
   if ((!exactClosure && !exactFunctionItem && !exactConstruction &&
-       !exactDefaultConstruction) ||
+       !exactDefaultConstruction && !exactCallResult) ||
       producer->result != std::optional{producerResult.value} ||
       producerResult.type != operand.type || definition == nullptr ||
       definition->result != operand.value ||
