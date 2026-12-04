@@ -321,6 +321,12 @@ bool supportsCompiledStorage(const LoweredProgram &program) {
   return !program.mir().hostedStartupPlan() && passiveStorage &&
          program.mir().threadLocalStorage().empty();
 }
+bool requiresScalarImportBinding(const MirFunctionInstance &function) {
+  // Dynamic dispatch selects the override. The pure slot has no symbol.
+  return function.linkage == LanguageLinkage::Gti &&
+         function.definitionKind == MirDefinitionKind::Declaration &&
+         !function.pureVirtual;
+}
 bool scalarFunction(const LoweredProgram &program,
                     const MirFunctionInstance &f) {
   const auto *d = program.findFunctionDeclaration(f.declaration);
@@ -742,11 +748,8 @@ verifyCompiledScalarUnit(const LoweredProgram &program) {
         !ids.insert(binding.function).second)
       errors.push_back("duplicate compiled scalar binding");
   }
-  // Open fragment analysis is permitted only for the explicitly bound imports.
   for (const auto &f : program.mir().functionInstances())
-    if (f.linkage == LanguageLinkage::Gti &&
-        f.definitionKind == MirDefinitionKind::Declaration &&
-        !ids.contains(f.id))
+    if (requiresScalarImportBinding(f) && !ids.contains(f.id))
       errors.push_back("unbound GTI declaration in compiled scalar unit");
   return errors;
 }
@@ -815,8 +818,7 @@ LoweredProgram CompiledScalarUnitBuilder::bindScoped(
   for (const auto &input : imports)
     bindOne(input, true);
   for (const auto &function : program.mir().functionInstances())
-    if (function.linkage == LanguageLinkage::Gti &&
-        function.definitionKind == MirDefinitionKind::Declaration &&
+    if (requiresScalarImportBinding(function) &&
         !program.compiledScalarBinding(function.id))
       throw std::invalid_argument(
           "unbound GTI declaration in compiled scalar unit");

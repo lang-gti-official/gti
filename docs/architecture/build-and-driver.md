@@ -3681,7 +3681,9 @@ implementation imports contribute to the library object and its freshness
 check. An executable can import its own library by module name. A direct
 package dependency can import the default library with `import alias;`.
 Both use the same project dependency builder. An application-only edit
-reuses compatible library outputs.
+reuses compatible library outputs. A consumer can dispatch through an interface
+or pure virtual method while using a compiled library. The concrete override
+supplies the implementation, so the abstract slot needs no imported symbol.
 
 For a nonstandard root, declare a target with `kind = "gti-library"` and
 `root`. A sole library target with an export-derived interface supplies the

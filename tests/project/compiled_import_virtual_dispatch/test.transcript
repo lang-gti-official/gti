@@ -1,0 +1,3 @@
+// A consumer dispatches through an interface to an override that calls a compiled library.
+$ gti run --offline
+$ sh -c "test -f build/gti/dev/*/dispatch-lib.gtilib"
