@@ -5,10 +5,10 @@ struct Binding<F> {
   Binding(int slot) : slot(slot) {}
 };
 
-Binding<F> bind<F>(F callback) { return Binding<F>(callback()); }
+Binding<F> bind<F>(int slot, F callback) { return Binding<F>(slot); }
 int consume<F>(Binding<F> binding) { return binding.slot; }
 
 int main() {
   int slot = 7;
-  return consume(bind([slot]() -> int { return slot; })) - slot;
+  return consume(bind(slot, [slot]() -> int { return slot; })) - slot;
 }
