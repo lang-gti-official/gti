@@ -2191,9 +2191,15 @@ private:
     // Defined in semantic_constexpr.cpp.
     struct Closure;
     static constexpr std::size_t closureCapacity = 256;
-    std::unordered_map<std::size_t, std::vector<std::shared_ptr<const Closure>>>
-        closures;
-    std::size_t closureCount = 0;
+    static constexpr std::size_t closureByteCapacity = 256U << 20;
+    struct ClosureEntry {
+      std::shared_ptr<const Closure> closure;
+      double priority = 0;
+      unsigned uses = 1;
+    };
+    std::unordered_multimap<std::size_t, ClosureEntry> closures;
+    std::size_t closureBytes = 0;
+    double evictionAge = 0;
     // FrontendOptions::reuseConstantEvaluations: false disables both caches,
     // so tests can prove a program means the same with and without them.
     bool enabled = true;
@@ -2208,7 +2214,7 @@ private:
     [[nodiscard]] const Result *find(const Key &key) const;
     void record(Result result);
     [[nodiscard]] std::shared_ptr<const Closure>
-    findClosure(const Key &key) const;
+    findClosure(const Key &key, std::size_t depth, std::size_t remainingSteps);
     void recordClosure(std::shared_ptr<const Closure> closure);
     // Executor-local transient owners name allocations of one evaluation;
     // neither a key nor a result may carry one.

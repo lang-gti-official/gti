@@ -2008,6 +2008,45 @@ int main() { return 0; }
 
 } // namespace
 
+GTI_UNIT_TEST(staged_macro_cache_admission) {
+  // Each different template argument needs a distinct verified closure. The
+  // macro arrives after the cache has already seen its full entry capacity.
+  const std::string library = R"(
+export module cache_admission;
+import std.syntax;
+export #macro(proc) std::syntax::expr identity(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(
+      input, uint64_t(1), std::syntax::size(input) - uint64_t(1)));
+}
+)";
+  std::string source = R"(
+import "library.gti";
+consteval int slot<uint64_t N>() { return int(N); }
+)";
+  for (int index = 0; index < 256; ++index) {
+    const auto argument = std::to_string(index);
+    source += "static_assert(slot<" + argument + ">() == " + argument + ");\n";
+  }
+  source += R"(
+int read(int first, int second) {
+  return identity!({first}) + identity!({second}) + identity!({42});
+}
+int main() { return read(0, 0) - 42; }
+)";
+  lang::FrontendWorkMetrics metrics;
+  lang::FrontendOptions options;
+  options.workMetrics = &metrics;
+  gti_test::TemporaryDirectory project;
+  const auto result = lang::Frontend(options).analyze(
+      project.root() / "main.gti", source, {standardLibraryPrelude()},
+      {{(project.root() / "library.gti").string(), library}},
+      {standardLibraryRoot()});
+  expect(result.canGenerateCode() && metrics.proceduralExecutions == 3 &&
+             metrics.proceduralClosureReuses == 2,
+         "a late macro prepares once and executes all three distinct inputs");
+  return failures == 0 ? 0 : 1;
+}
+
 GTI_UNIT_TEST(constant_evaluation_api) {
   testBinaryFloatApi();
   testStagedIntrinsicContracts();

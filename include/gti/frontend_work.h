@@ -100,6 +100,8 @@ struct FrontendWorkMetrics {
   std::size_t semanticBorrowSummaryFunctions = 0;
   std::size_t constexprMirExecutions = 0;
   std::size_t proceduralExecutions = 0;
+  // Procedural invocations executing previously verified MIR on fresh input.
+  std::size_t proceduralClosureReuses = 0;
   std::size_t proceduralExpansionReuses = 0;
   // Staged constant evaluations replayed from an earlier success of the same
   // request instead of executing again.
@@ -163,6 +165,7 @@ struct FrontendWorkMetrics {
     semanticBorrowSummaryFunctions = 0;
     constexprMirExecutions = 0;
     proceduralExecutions = 0;
+    proceduralClosureReuses = 0;
     proceduralExpansionReuses = 0;
     constexprStagedReuses = 0;
     constexprClosureReuses = 0;

@@ -4460,6 +4460,13 @@ done while a layout query exhausted its budget are never recorded.
 prove a program's diagnostics are identical either way. HIR retains the
 synthetic syntax it references, so a cached closure outlives its provider.
 
+Verified closures share a request-local cache with limits on entry count and
+estimated retained IR bytes. Admission and eviction account for preparation
+cost per estimated byte, recent use and reuse frequency. A closure larger than
+the byte budget still executes for its caller. Procedural macros execute each
+new invocation against fresh syntax. Reusing their verified implementation
+preserves the invocation's hygiene, depth and step accounting.
+
 ## Immediate Invocation Publication
 
 `consteval` shares constexpr signature eligibility but requires ordinary

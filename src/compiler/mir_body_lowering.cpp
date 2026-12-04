@@ -1756,15 +1756,9 @@ private:
                                 const BindingLoanSet &loans) {
       if (!std::all_of(loans.groups.begin(), loans.groups.end(), joinable))
         return false;
-      if (!joinFlow) {
-        MirBody prefix = output;
-        for (auto &block : prefix.blocks)
-          if (block.terminator.kind == MirTerminatorKind::None)
-            block.terminator.kind = MirTerminatorKind::Unreachable;
-        joinFlow = retainingAnalysis
-                       ? retainingAnalysis->flow(prefix, true)
-                       : deriveMirCarrierFlow(prefix, retainingProgram, true);
-      }
+      if (!joinFlow)
+        joinFlow = deriveMirPrefixCarrierFlow(output, current, retainingProgram,
+                                              retainingAnalysis);
       const auto entry = joinFlow->entryRoots.find(current);
       if (entry == joinFlow->entryRoots.end())
         return false;
@@ -1896,17 +1890,8 @@ private:
   void refreshRetainedBindingsAtLoopExit(MirBlockId firstLoopBlock) {
     if (conditionalRetainedLoans.empty())
       return;
-    MirBody prefix = output;
-    for (auto &block : prefix.blocks)
-      if (block.terminator.kind == MirTerminatorKind::None)
-        block.terminator.kind = MirTerminatorKind::Unreachable;
-    // Calls inside the loop need the same callee transfer facts as ordinary
-    // body analysis. Dropping that context turns a known returned dependency
-    // into unknown and loses the owner set needed by a copy after the loop.
-    const auto flow =
-        retainingAnalysis
-            ? retainingAnalysis->flow(prefix, true)
-            : deriveMirCarrierFlow(prefix, retainingProgram, true);
+    const auto flow = deriveMirPrefixCarrierFlow(
+        output, current, retainingProgram, retainingAnalysis);
     const auto entry = flow.entryRoots.find(current);
     if (entry == flow.entryRoots.end())
       return;
