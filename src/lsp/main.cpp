@@ -1881,6 +1881,17 @@ enum class AnalysisTrigger {
   ProjectChanged,
 };
 
+struct AnalysisInputs {
+  std::unordered_map<std::string, std::string> sourceOverrides;
+  // Content generations of every open document captured with the request.
+  // Publication compares them with `contentGenerations`, never with another
+  // document's analysis generation: re-analysing an unchanged dependency must
+  // not invalidate the dependants that already used its current text.
+  std::unordered_map<std::string, std::uint64_t> documentGenerations;
+  lang::lsp::FrontendSourceSnapshot frontendSources;
+  std::uint64_t traceId = 0;
+};
+
 struct AnalysisRequest {
   std::string uri;
   std::string source;
@@ -1899,13 +1910,7 @@ struct AnalysisRequest {
   SteadyClock::time_point scheduledAt{};
   std::uint64_t includeDiscoveryGeneration = 0;
   std::optional<std::string> projectProfile;
-  std::unordered_map<std::string, std::string> sourceOverrides;
-  // Content generations of every open document captured with the request.
-  // Publication compares them with `contentGenerations`, never with another
-  // document's analysis generation: re-analysing an unchanged dependency must
-  // not invalidate the dependants that already used its current text.
-  std::unordered_map<std::string, std::uint64_t> documentGenerations;
-  lang::lsp::FrontendSourceSnapshot frontendSources;
+  std::shared_ptr<const AnalysisInputs> inputs;
   // Set when a newer edit supersedes this analysis while it runs; the
   // frontend then stops at its next safe point and nothing is published.
   std::shared_ptr<std::atomic<bool>> cancellation =
@@ -2770,6 +2775,9 @@ private:
     ++completionInputGeneration;
     ++includeDiscoveryGeneration;
     frontendSnapshots.invalidateIncludeDiscovery();
+    if (documents.empty())
+      return;
+    const auto inputs = captureAnalysisInputsLocked();
     for (const auto &[uri, source] : documents) {
       (void)source;
       // The token cache stays: publication compares the new tokens with it
@@ -2780,8 +2788,8 @@ private:
           version == documentVersions.end()
               ? std::nullopt
               : std::optional<std::int64_t>(version->second),
-          advanceAnalysisGenerationLocked(uri),
-          AnalysisTrigger::ProjectChanged));
+          advanceAnalysisGenerationLocked(uri), AnalysisTrigger::ProjectChanged,
+          inputs));
     }
   }
 
@@ -3818,20 +3826,23 @@ private:
     // not analysed; their diagnostics are that library's `gti check` concern.
     frontendOptions.trustedBodies = lang::TrustedBodyAnalysis::Reachable;
     frontendOptions.workMetrics = &metrics;
-    frontendOptions.cache = request.frontendSources.cache;
+    frontendOptions.cache = request.inputs->frontendSources.cache;
     // Library-only concrete instance analyses are reused across snapshots;
     // see InstanceAnalysisCache.
-    frontendOptions.instanceCache = request.frontendSources.instanceCache;
+    frontendOptions.instanceCache =
+        request.inputs->frontendSources.instanceCache;
     frontendOptions.mirVerificationCache =
-        request.frontendSources.mirVerificationCache;
+        request.inputs->frontendSources.mirVerificationCache;
     // The standard-library prefix is analysed once per include graph and
     // adopted by every later snapshot; see SemanticPreambleCache.
-    frontendOptions.preambleCache = request.frontendSources.preambleCache;
+    frontendOptions.preambleCache =
+        request.inputs->frontendSources.preambleCache;
     // A missing preamble is built on the preamble worker, not before this
     // snapshot's diagnostics: see `runPreambleWorker`.
     frontendOptions.deferPreambleBuild = true;
-    frontendOptions.sourceGenerations = request.frontendSources.generations;
-    frontendOptions.sourceDigests = request.frontendSources.digests;
+    frontendOptions.sourceGenerations =
+        request.inputs->frontendSources.generations;
+    frontendOptions.sourceDigests = request.inputs->frontendSources.digests;
     frontendOptions.target = project.configuration.target();
     frontendOptions.configurationFlags =
         project.configuration.configurationFlags();
@@ -3840,7 +3851,7 @@ private:
     frontendOptions.includeSearchRoots = project.includeSearchRoots;
     // Candidate scans are shared by every snapshot's import discovery.
     frontendOptions.includeDiscoveryCache =
-        request.frontendSources.includeDiscoveryCache;
+        request.inputs->frontendSources.includeDiscoveryCache;
     frontendOptions.limits = project.compileLimits;
     return frontendOptions;
   }
@@ -3852,7 +3863,7 @@ private:
                 const lang::FrontendOptions &options) const {
     return lang::Frontend(options).analyze(
         path, request.source, {standardLibrary.prelude},
-        request.sourceOverrides, {standardLibrary.root},
+        request.inputs->sourceOverrides, {standardLibrary.root},
         project.packageSourceRoots);
   }
 
@@ -4009,12 +4020,13 @@ private:
     for (const lang::SourceUnit &unit : analysis.sourceGraph.sourceUnits()) {
       const std::string loadedSource = unit.path.string();
       const auto generation =
-          request.frontendSources.generations.find(loadedSource);
+          request.inputs->frontendSources.generations.find(loadedSource);
       result.sourceIdentities.emplace(
           loadedSource,
           lang::lsp::FrontendSourceIdentity{
               .generation =
-                  generation == request.frontendSources.generations.end()
+                  generation ==
+                          request.inputs->frontendSources.generations.end()
                       ? 0
                       : generation->second,
               .digest = unit.sourceDigest});
@@ -4053,15 +4065,38 @@ private:
     }
   }
 
-  AnalysisRequest makeAnalysisRequestLocked(const std::string &uri,
-                                            std::optional<std::int64_t> version,
-                                            std::uint64_t generation,
-                                            AnalysisTrigger trigger) const {
+  std::shared_ptr<const AnalysisInputs> captureAnalysisInputsLocked() {
+    auto inputs = std::make_shared<AnalysisInputs>();
+    if (frontendTracePath)
+      inputs->traceId = ++analysisInputTraceId;
+    for (const auto &[documentUri, documentSource] : documents) {
+      const std::optional<std::filesystem::path> path =
+          filePathFromUri(documentUri);
+      if (!path) {
+        continue;
+      }
+      inputs->sourceOverrides[canonicalPath(*path).string()] = documentSource;
+      if (const auto current = contentGenerations.find(documentUri);
+          current != contentGenerations.end()) {
+        inputs->documentGenerations[documentUri] = current->second;
+      }
+    }
+    inputs->frontendSources = frontendSnapshots.capture();
+    return inputs;
+  }
+
+  AnalysisRequest
+  makeAnalysisRequestLocked(const std::string &uri,
+                            std::optional<std::int64_t> version,
+                            std::uint64_t generation, AnalysisTrigger trigger,
+                            std::shared_ptr<const AnalysisInputs> inputs = {}) {
     AnalysisRequest request{.uri = uri,
                             .source = documents.at(uri),
                             .version = version,
                             .generation = generation,
-                            .trigger = trigger};
+                            .trigger = trigger,
+                            .inputs = inputs ? std::move(inputs)
+                                             : captureAnalysisInputsLocked()};
     if (trigger == AnalysisTrigger::DocumentChanged) {
       const auto previous = analysisSnapshots.find(uri);
       if (previous != analysisSnapshots.end())
@@ -4070,19 +4105,6 @@ private:
     }
     request.includeDiscoveryGeneration = includeDiscoveryGeneration;
     request.projectProfile = projectProfile;
-    for (const auto &[documentUri, documentSource] : documents) {
-      const std::optional<std::filesystem::path> path =
-          filePathFromUri(documentUri);
-      if (!path) {
-        continue;
-      }
-      request.sourceOverrides[canonicalPath(*path).string()] = documentSource;
-      if (const auto current = contentGenerations.find(documentUri);
-          current != contentGenerations.end()) {
-        request.documentGenerations[documentUri] = current->second;
-      }
-    }
-    request.frontendSources = frontendSnapshots.capture();
     return request;
   }
 
@@ -4869,7 +4891,8 @@ private:
                   guarded.analysis->frontend->includeSuggestionsRequested,
               {}, guarded.analysis->mirSignatureOnlyFallback,
               guarded.analysis->frontendPasses, &*guarded.analysis,
-              request.appliedPublishedFix && !fixedUpdateDebounce);
+              request.appliedPublishedFix && !fixedUpdateDebounce,
+              request.inputs->traceId);
         }
         try {
           // Retain only the shared immutable frontend and small publication
@@ -5129,7 +5152,7 @@ private:
         advice = std::make_unique<lang::IncludeSuggestionResult>(
             lang::discoverIncludeSuggestions(
                 *frontend, options, *path, {standardLibrary.prelude},
-                request.sourceOverrides, {standardLibrary.root},
+                request.inputs->sourceOverrides, {standardLibrary.root},
                 project.packageSourceRoots));
       } catch (...) {
         advice.reset();
@@ -5212,8 +5235,8 @@ private:
           generation->second != request.generation ||
           !documents.contains(request.uri) ||
           !sourceInputsCurrentLocked(syntax.dependencies,
-                                     request.documentGenerations,
-                                     request.frontendSources))
+                                     request.inputs->documentGenerations,
+                                     request.inputs->frontendSources))
         return;
       auto &previous = diagnosticsByRoot[request.uri];
       const auto syntaxOwned = [](const LspDiagnostic &d) {
@@ -5240,7 +5263,8 @@ private:
       }
       bindEarlyRepairs(std::span(previous).subspan(firstNew), request.uri,
                        request.generation, syntax.dependencies,
-                       request.documentGenerations, request.frontendSources);
+                       request.inputs->documentGenerations,
+                       request.inputs->frontendSources);
       publications = publicationsForLocked({request.uri});
     }
     publish(std::move(publications),
@@ -5260,13 +5284,14 @@ private:
           generation->second != request.generation ||
           !documents.contains(request.uri) ||
           !sourceInputsCurrentLocked(checked.dependencies,
-                                     request.documentGenerations,
-                                     request.frontendSources))
+                                     request.inputs->documentGenerations,
+                                     request.inputs->frontendSources))
         return;
       if (!checked.declarationHovers.empty()) {
         checkedDeclarations[request.uri] = {
             std::move(checked.declarationHovers), checked.dependencies,
-            request.documentGenerations, request.frontendSources};
+            request.inputs->documentGenerations,
+            request.inputs->frontendSources};
         for (auto it = pendingSemanticRequests.begin();
              it != pendingSemanticRequests.end();) {
           if (it->uri == request.uri && it->generation == request.generation &&
@@ -5335,8 +5360,9 @@ private:
                                        std::ranges::any_of(previous, owned)))) {
           bool changed = std::erase_if(previous, owned) != 0;
           bindEarlyRepairs(checked.diagnostics, request.uri, request.generation,
-                           checked.dependencies, request.documentGenerations,
-                           request.frontendSources);
+                           checked.dependencies,
+                           request.inputs->documentGenerations,
+                           request.inputs->frontendSources);
           for (auto &d : checked.diagnostics) {
             if (d.uri != request.uri)
               continue;
@@ -5387,10 +5413,11 @@ private:
       bool dependencyChanged =
           analysis.frontend && analysis.frontend->includeSuggestionsRequested &&
           request.includeDiscoveryGeneration != includeDiscoveryGeneration;
-      dependencyChanged = dependencyChanged || !sourceInputsCurrentLocked(
-                                                   analysis.dependencies,
-                                                   request.documentGenerations,
-                                                   request.frontendSources);
+      dependencyChanged =
+          dependencyChanged ||
+          !sourceInputsCurrentLocked(analysis.dependencies,
+                                     request.inputs->documentGenerations,
+                                     request.inputs->frontendSources);
       if (dependencyChanged) {
         const auto version = documentVersions.find(request.uri);
         retry = makeAnalysisRequestLocked(
@@ -5426,8 +5453,8 @@ private:
           forgetBodyBaselineLocked();
           bodyBaseline = std::make_shared<BodyBaseline>(BodyBaseline{
               request.uri, analysis.rootPath, std::move(analysis.bodyContext),
-              analysis.dependencies, request.documentGenerations,
-              request.frontendSources, analysis.diagnostics});
+              analysis.dependencies, request.inputs->documentGenerations,
+              request.inputs->frontendSources, analysis.diagnostics});
           for (const auto &d : analysis.diagnostics)
             lastBodyDiagnostics.push_back(d.diagnostic);
         } else if (bodyBaseline && bodyBaseline->uri == request.uri) {
@@ -6130,8 +6157,8 @@ private:
       std::optional<std::size_t> retainedFrontends = std::nullopt,
       bool includeSuggestionsRequested = false, std::string_view requestId = {},
       bool mirSignatureOnlyFallback = false, unsigned frontendPasses = 0,
-      const DocumentAnalysis *analysis = nullptr,
-      bool expeditedFix = false) const {
+      const DocumentAnalysis *analysis = nullptr, bool expeditedFix = false,
+      std::uint64_t inputSnapshot = 0) const {
     if (!frontendTracePath) {
       return;
     }
@@ -6277,6 +6304,8 @@ private:
         {"maximumEstimatedBytes",
          static_cast<std::int64_t>(
              instanceStats.limits.maximumEstimatedBytes)}};
+    if (inputSnapshot)
+      record["inputSnapshot"] = static_cast<std::int64_t>(inputSnapshot);
     if (analysis) {
       std::unordered_set<const std::string *> buffers;
       for (const auto &diagnostic : analysis->diagnostics) {
@@ -6457,6 +6486,7 @@ private:
   // changes elsewhere and switching the requested document end that session.
   std::string completionEntryPath;
   std::uint64_t completionInputGeneration = 0;
+  std::uint64_t analysisInputTraceId = 0;
   std::uint64_t includeDiscoveryGeneration = 0;
   std::uint64_t snapshotUse = 0;
   std::unordered_map<std::string, AnalysisSnapshot> analysisSnapshots;

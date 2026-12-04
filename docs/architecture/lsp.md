@@ -858,6 +858,10 @@ compiler work.
   diagnostic aggregation and dependency invalidation. Before this, a
   shared-dependency edit held a stale and a new whole-program result for
   every dependant at once.
+- A project-wide recheck captures open-buffer text, document generations and
+  frontend source identities once under the state lock. All roots in that batch
+  share the immutable inputs. Each root has its own cancellation token and
+  publication checks. Later edits capture fresh inputs.
 - Once analysis workers finish, the server retains full query snapshots for
   the two most recently used documents. It keeps diagnostics, their source
   identities, and cached semantic tokens for the other open documents. A
