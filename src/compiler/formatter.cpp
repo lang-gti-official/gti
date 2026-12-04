@@ -25,23 +25,26 @@ public:
     }
   }
 
-  std::string format(std::string_view source) const {
+  FormatResult format(std::string_view source, std::string sourceName) const {
     if (options.disableFormat) {
-      return std::string(source);
+      return {.text = std::string(source)};
     }
 
-    if (source_text::firstInvalidUtf8(source) ||
-        source_text::firstLoneCarriageReturn(source)) {
-      return std::string(source);
-    }
+    // The compiler lexer owns the source-text boundary: it rejects invalid
+    // UTF-8 and lone carriage returns before scanning, and non-ASCII text
+    // outside comments and literals while scanning.
     Lexer validationLexer;
-    static_cast<void>(validationLexer.scan(std::string(source)));
-    if (std::any_of(validationLexer.errors().begin(),
-                    validationLexer.errors().end(),
-                    [](const LexDiagnostic &diagnostic) {
-                      return diagnostic.code == "GTI-L0015";
-                    })) {
-      return std::string(source);
+    static_cast<void>(
+        validationLexer.scan(std::string(source), std::move(sourceName)));
+    std::vector<Diagnostic> rejections;
+    for (const LexDiagnostic &diagnostic : validationLexer.errors()) {
+      if (diagnostic.code == "GTI-L0013" || diagnostic.code == "GTI-L0014" ||
+          diagnostic.code == "GTI-L0015") {
+        rejections.push_back(diagnostic);
+      }
+    }
+    if (!rejections.empty()) {
+      return {.text = std::string(source), .rejections = std::move(rejections)};
     }
 
     const bool hasBom = source_text::hasUtf8Bom(source);
@@ -54,12 +57,14 @@ public:
     }
 
     const std::vector<Lexeme> lexemes = scan(normalizedSource);
-    const std::vector<bool> multilineBraces =
-        multilineInitializerBraces(lexemes);
     const auto delimiters = layoutDelimiters(lexemes);
+    const auto methodLayout = methodChainLayout(lexemes, delimiters.closes);
+    const std::vector<RequiresBrace> requiresLayout =
+        requiresExpressionLayout(lexemes, delimiters.closes);
+    const std::vector<bool> multilineBraces =
+        multilineInitializerBraces(lexemes, methodLayout);
     const std::vector<ConstructorLayout> constructorLayout =
         constructorInitializerLayout(lexemes, delimiters);
-    const auto methodLayout = methodChainLayout(lexemes, delimiters.closes);
     const std::unordered_set<std::string> declaredTypes =
         collectDeclaredTypes(lexemes);
     State state(options);
@@ -177,7 +182,18 @@ public:
                          : lexeme.text);
         break;
       case Kind::LeftBrace: {
-        state.endRequiresClause();
+        if (requiresLayout[index] == RequiresBrace::Compound) {
+          // A compound requirement is one expression: `{ value.size() }`.
+          state.append("{");
+          state.space();
+          state.initializers.push_back({false, state.parenthesisDepth,
+                                        state.bracketDepth, state.templateDepth,
+                                        true});
+          break;
+        }
+        if (requiresLayout[index] != RequiresBrace::Body) {
+          state.endRequiresClause();
+        }
         const bool directInitializer = isDirectInitializerBrace(lexemes, index);
         const bool doBody = previous != nullptr &&
                             previous->kind == Kind::Word &&
@@ -200,8 +216,8 @@ public:
           state.append("{");
           const bool multiline = multilineBraces[index];
           state.initializers.push_back({multiline, state.parenthesisDepth,
-                                        state.bracketDepth,
-                                        state.templateDepth});
+                                        state.bracketDepth, state.templateDepth,
+                                        false});
           if (multiline) {
             ++state.indentLevel;
             state.initializerLineBreakPending = true;
@@ -249,6 +265,9 @@ public:
             --state.indentLevel;
           }
           state.trimSpaces();
+          if (state.initializers.back().padded) {
+            state.space();
+          }
           state.append("}");
           state.initializers.pop_back();
           break;
@@ -265,6 +284,17 @@ public:
           state.newline();
         }
         state.append("}");
+        if (requiresLayout[index] == RequiresBrace::BodyClose) {
+          // A requires-expression continues its enclosing expression or
+          // clause: `requires(T& value) { ... } && ready<T>` or the
+          // constrained declaration's body brace.
+          if (next != nullptr &&
+              (next->kind == Kind::LeftBrace || next->kind == Kind::Word ||
+               next->kind == Kind::Operator)) {
+            state.space();
+          }
+          break;
+        }
         if (next == nullptr ||
             (next->kind != Kind::Semicolon && next->kind != Kind::Comma &&
              next->kind != Kind::RightParen &&
@@ -332,7 +362,10 @@ public:
       case Kind::Dot:
         if (lexeme.text == "->" &&
             (isLambdaReturnArrow(lexemes, index) ||
-             isNativeFunctionTypeArrow(lexemes, index))) {
+             isNativeFunctionTypeArrow(lexemes, index) ||
+             (previous != nullptr && requiresLayout[static_cast<std::size_t>(
+                                         previous - lexemes.data())] ==
+                                         RequiresBrace::CompoundClose))) {
           state.binaryOperator(lexeme.text);
         } else {
           state.trimSpaces();
@@ -516,7 +549,7 @@ public:
     if (hasBom) {
       state.output.insert(0, source_text::utf8Bom);
     }
-    return state.output;
+    return {.text = std::move(state.output)};
   }
 
 private:
@@ -572,6 +605,8 @@ private:
       std::size_t parenthesisDepth;
       std::size_t bracketDepth;
       std::size_t templateDepth;
+      // A compound requirement's braces are padded: `{ value.size() }`.
+      bool padded;
     };
     struct Block {
       bool switchBody = false;
@@ -721,10 +756,13 @@ private:
       newline();
       ++indentLevel;
       requiresClauseOpen = true;
+      requiresClauseBlocks = blocks.size();
     }
 
+    // A `;` or `:` inside a requires-expression in the clause belongs to
+    // that expression's body, not to the declaration.
     void endRequiresClause() {
-      if (!requiresClauseOpen) {
+      if (!requiresClauseOpen || blocks.size() > requiresClauseBlocks) {
         return;
       }
       requiresClauseOpen = false;
@@ -907,6 +945,7 @@ private:
     bool lineHasContent = false;
     bool directiveLine = false;
     bool requiresClauseOpen = false;
+    std::size_t requiresClauseBlocks = 0;
     bool lexicalSeparatorRequired = false;
     std::size_t constructorIndentColumns = 0;
     std::vector<std::size_t> constructorIndents;
@@ -956,6 +995,65 @@ private:
       }
     }
     return result;
+  }
+
+  enum class RequiresBrace { None, Body, BodyClose, Compound, CompoundClose };
+
+  // A requires-expression's body follows `requires` or its parameter clause.
+  // Each `{` that starts one of its requirements is a compound requirement,
+  // `{ expression } -> Type;`, kept on one line; the body itself is laid out
+  // like a block. Recognition is structural, as for trailing clauses.
+  static std::vector<RequiresBrace>
+  requiresExpressionLayout(const std::vector<Lexeme> &lexemes,
+                           const std::vector<std::size_t> &closes) {
+    std::vector<RequiresBrace> layout(lexemes.size(), RequiresBrace::None);
+    std::vector<std::size_t> opens(lexemes.size(), lexemes.size());
+    for (std::size_t index = 0; index < lexemes.size(); ++index) {
+      if (closes[index] < lexemes.size()) {
+        opens[closes[index]] = index;
+      }
+    }
+    const auto isRequires = [](const Lexeme *lexeme) {
+      return lexeme != nullptr && lexeme->kind == Kind::Word &&
+             lexeme->text == "requires";
+    };
+    for (std::size_t index = 0; index < lexemes.size(); ++index) {
+      if (lexemes[index].kind != Kind::LeftBrace ||
+          closes[index] == lexemes.size()) {
+        continue;
+      }
+      const Lexeme *previous = previousSyntaxLexeme(lexemes, index);
+      bool body = isRequires(previous);
+      if (!body && previous != nullptr && previous->kind == Kind::RightParen) {
+        const std::size_t open =
+            opens[static_cast<std::size_t>(previous - lexemes.data())];
+        body = open < lexemes.size() &&
+               isRequires(previousSyntaxLexeme(lexemes, open));
+      }
+      if (!body) {
+        continue;
+      }
+      const std::size_t close = closes[index];
+      layout[index] = RequiresBrace::Body;
+      layout[close] = RequiresBrace::BodyClose;
+      bool requirementStart = true;
+      for (std::size_t cursor = index + 1; cursor < close; ++cursor) {
+        const Lexeme &lexeme = lexemes[cursor];
+        if (lexeme.kind == Kind::Newline || isComment(lexeme.kind)) {
+          continue;
+        }
+        if (lexeme.kind == Kind::LeftBrace && requirementStart &&
+            closes[cursor] < close) {
+          layout[cursor] = RequiresBrace::Compound;
+          layout[closes[cursor]] = RequiresBrace::CompoundClose;
+        }
+        requirementStart = lexeme.kind == Kind::Semicolon;
+        if (closes[cursor] < close) {
+          cursor = closes[cursor];
+        }
+      }
+    }
+    return layout;
   }
 
   // A method segment is a dot selector followed by a balanced call. The
@@ -1186,9 +1284,18 @@ private:
   // Determine layout once, including on incomplete editor input. A designated
   // list is structural, not a packed argument list. Its enclosing collections
   // expand too, while single-line scalar lists and constructor arguments stay
-  // compact. Never synthesize braces, commas, or semicolons here.
-  static std::vector<bool>
-  multilineInitializerBraces(const std::vector<Lexeme> &lexemes) {
+  // compact. Never synthesize braces, commas, or semicolons here. A line
+  // break that a uniform method-chain style places is the formatter's own
+  // output, not a source decision, so it does not make a list multiline:
+  // otherwise formatting a chain inside a compact list would expand that list
+  // on the next pass.
+  std::vector<bool> multilineInitializerBraces(
+      const std::vector<Lexeme> &lexemes,
+      const std::vector<MethodLayout> &methodLayout) const {
+    const bool chainBreaksOwned =
+        options.breakMethodChains == BreakMethodChainsStyle::OnePerLine ||
+        options.breakMethodChains ==
+            BreakMethodChainsStyle::OnePerLineIncludingFirst;
     std::vector<bool> multiline(lexemes.size(), false);
     std::vector<std::size_t> openings;
     std::vector<bool> hasContent(lexemes.size(), false);
@@ -1209,7 +1316,11 @@ private:
         continue;
       }
       if (!openings.empty()) {
-        if (lexeme.kind == Kind::Newline || lexeme.kind == Kind::Semicolon ||
+        const bool chainBreak = chainBreaksOwned &&
+                                lexeme.kind == Kind::Newline &&
+                                methodLayout[index].breakBefore;
+        if ((lexeme.kind == Kind::Newline && !chainBreak) ||
+            lexeme.kind == Kind::Semicolon ||
             lexeme.kind == Kind::LineComment ||
             (lexeme.kind == Kind::BlockComment &&
              lexeme.text.find('\n') != std::string::npos)) {
@@ -1831,10 +1942,30 @@ private:
     if (before == nullptr) {
       return false;
     }
+    // A requires-expression's parameters declare local names:
+    // `requires(mut T& device, Image& image) { ... }`.
+    if (before->kind == Kind::Word && before->text == "requires") {
+      return true;
+    }
     if (before->kind == Kind::Word) {
       return isFunctionDeclarationName(
           lexemes, static_cast<std::size_t>(before - lexemes.data()),
           declaredTypes);
+    }
+    // A lambda's parameters follow its capture list: `[](Window& window)`.
+    // Its parameter types may come from another source unit.
+    if (before->kind == Kind::RightBracket) {
+      std::size_t depth = 0;
+      for (std::size_t cursor =
+               static_cast<std::size_t>(before - lexemes.data()) + 1;
+           cursor-- > 0;) {
+        if (lexemes[cursor].kind == Kind::RightBracket) {
+          ++depth;
+        } else if (lexemes[cursor].kind == Kind::LeftBracket && --depth == 0) {
+          return isLambdaCaptureStart(lexemes, cursor);
+        }
+      }
+      return false;
     }
     if (before->kind != Kind::Greater && before->kind != Kind::ShiftRight) {
       return false;
@@ -2442,9 +2573,25 @@ private:
 
   static bool isConceptGenericAngle(const std::vector<Lexeme> &lexemes,
                                     std::size_t index) {
+    std::size_t parentheses = 0;
     for (std::size_t cursor = index; cursor > 0;) {
       --cursor;
       const Lexeme &candidate = lexemes[cursor];
+      if (candidate.kind == Kind::RightParen) {
+        ++parentheses;
+      } else if (candidate.kind == Kind::LeftParen) {
+        if (parentheses > 0) {
+          --parentheses;
+        } else {
+          // A requires-expression's parameter clause declares parameters,
+          // even inside a concept: `requires(mut T& device)`.
+          const Lexeme *owner = previousSyntaxLexeme(lexemes, cursor);
+          if (owner != nullptr && owner->kind == Kind::Word &&
+              owner->text == "requires") {
+            return false;
+          }
+        }
+      }
       if (candidate.kind == Kind::Semicolon ||
           candidate.kind == Kind::LeftBrace ||
           candidate.kind == Kind::RightBrace) {
@@ -2570,7 +2717,7 @@ private:
         (next->kind == Kind::Operator &&
          (next->text == "&&" || next->text == "||" || next->text == "==" ||
           next->text == "!=" || next->text == "?" || next->text == "!")) ||
-        next->text == "and" || next->text == "or") {
+        (next->kind == Kind::Word && isKeywordOperator(next->text))) {
       return true;
     }
     if (next->kind == Kind::Operator &&
@@ -2648,6 +2795,11 @@ private:
             (afterName->kind == Kind::Operator && afterName->text == "="));
   }
 
+  // GTI's spelled binary operators, the keyword forms of `&&` and `||`.
+  static bool isKeywordOperator(std::string_view word) {
+    return word == "and" || word == "or";
+  }
+
   static bool isControlKeyword(std::string_view word) {
     return word == "if" || word == "for" || word == "switch" || word == "while";
   }
@@ -2662,7 +2814,10 @@ private:
         (previous->text == "sizeof" || previous->text == "alignof")) {
       return false;
     }
-    if (previous->kind == Kind::Word && previous->text == "return") {
+    // `return` and the keyword operators `and` and `or` precede an operand,
+    // never a call's arguments: `a or (b and c)`.
+    if (previous->kind == Kind::Word &&
+        (previous->text == "return" || isKeywordOperator(previous->text))) {
       return true;
     }
     switch (options.spaceBeforeParens) {
@@ -2936,7 +3091,12 @@ Formatter::Formatter(FormatOptions options) : options(std::move(options)) {
 }
 
 std::string Formatter::format(std::string_view source) const {
-  return FormatterImpl(options).format(source);
+  return FormatterImpl(options).format(source, {}).text;
+}
+
+FormatResult Formatter::formatSource(std::string_view source,
+                                     std::string sourceName) const {
+  return FormatterImpl(options).format(source, std::move(sourceName));
 }
 
 } // namespace lang

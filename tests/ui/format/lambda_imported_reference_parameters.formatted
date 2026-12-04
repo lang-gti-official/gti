@@ -1,0 +1,23 @@
+// --- main.gti
+import "window.gti";
+int main() {
+  auto resize = [](Window& window, mut Event& event) -> int {
+    return window.width + event.width;
+  };
+  auto keep = [](Window& window) -> int {
+    return window.width & 1;
+  };
+  Window window{};
+  mut Event event{};
+  return resize(window, event) + keep(window);
+}
+// --- window.gti
+export module window;
+export struct Window {
+  int width = 0;
+  Window() = default;
+};
+export struct Event {
+  int width = 0;
+  Event() = default;
+};

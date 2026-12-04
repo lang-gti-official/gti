@@ -1481,6 +1481,13 @@ refuses filesystem roots, symbolic links, and an existing `.gti-format`, and
 writes the compiler-owned default configuration. It does not discover or
 modify a manifest and does not format source files.
 
+`gti format [--check] [path...]` formats source files through the driver's
+`formatSourceFiles`, using the LSP's formatter and each file's nearest
+`.gti-format`. It does not read a manifest: the paths (the current directory
+by default) select the files. Its discovery, atomic replacement and exit
+statuses are specified in
+[formatting.md](formatting.md#command-line-formatting).
+
 Selected `.c` inputs are compiled by a separately resolved C compiler into
 staged objects beside the generated C++ intermediate. Selected `.cpp`, `.cc`,
 and `.cxx` inputs follow the same managed-object path using the resolved C++

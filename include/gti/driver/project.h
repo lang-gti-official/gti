@@ -439,6 +439,46 @@ struct FormatConfigScaffoldResult {
   }
 };
 
+enum class SourceFormatMode {
+  // Rewrite each file whose formatted text differs, atomically.
+  Write,
+  // Write nothing; report the files whose formatted text differs.
+  Check,
+};
+
+struct SourceFormatRequest {
+  // Files and directories to format; empty formats the current directory.
+  // A directory contributes its `.gti` files recursively, skipping hidden
+  // directories, `build` directories and symbolic links. A named file is
+  // formatted whatever its extension.
+  std::vector<std::filesystem::path> paths;
+  SourceFormatMode mode = SourceFormatMode::Write;
+};
+
+// A `.gti-format` problem, reported once per configuration file. The valid
+// entries of that file still apply.
+struct SourceFormatConfigIssue {
+  std::filesystem::path configPath;
+  std::size_t line = 0;
+  std::string message;
+};
+
+struct SourceFormatResult {
+  // Files read and formatted without error.
+  std::size_t formattedFiles = 0;
+  // Files whose formatted text differs from their contents: rewritten in
+  // Write mode, left alone in Check mode. Displayed as discovered.
+  std::vector<std::filesystem::path> changedFiles;
+  std::vector<SourceFormatConfigIssue> configIssues;
+  // A missing or unreadable path, or a failed write (GTI-B2100..GTI-B2102),
+  // and the formatter's rejection of a source (GTI-L0013..GTI-L0015).
+  std::vector<Diagnostic> diagnostics;
+  // The text of each rejected source, so its diagnostics render in context.
+  SourceManager sources;
+  bool filesystemFailure = false;
+  bool sourceRejected = false;
+};
+
 [[nodiscard]] std::string targetTriple(const TargetInfo &target);
 
 [[nodiscard]] ProjectResolutionResult
@@ -468,5 +508,11 @@ scaffoldProject(const ProjectScaffoldRequest &request);
 
 [[nodiscard]] FormatConfigScaffoldResult
 scaffoldFormatConfig(const std::filesystem::path &destinationDirectory);
+
+// Formats GTI source files with the formatter the LSP uses. Each file uses
+// the nearest `.gti-format` above it over the GTI defaults. Every path is
+// processed even after an error.
+[[nodiscard]] SourceFormatResult
+formatSourceFiles(const SourceFormatRequest &request);
 
 } // namespace lang::driver

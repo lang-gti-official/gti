@@ -1,0 +1,24 @@
+// A requires-expression keeps its parameters' reference markers, writes each
+// compound requirement `{ expression } -> Type;` on one line, and returns a
+// trailing requires-clause to the declaration for the body brace.
+//@ snapshot: format
+//@ format-stable
+// --- main.gti
+import "sink.gti";
+concept Writes<T> = requires(mut T & sink, Bytes & bytes) { { sink.write(bytes) } -> int; } && requires(mut T& sink) { { sink.flush() } -> void; };
+int drain<T>(mut T& sink, Bytes& bytes) requires requires(mut T& target, Bytes& data) { { target.write(data) } -> int; } {
+  return sink.write(bytes);
+}
+int main() {
+  mut Sink sink{};
+  Bytes bytes{};
+  return drain(sink, bytes);
+}
+// --- sink.gti
+export module sink;
+export struct Bytes { int size = 0; Bytes() = default; };
+export struct Sink {
+  Sink() = default;
+  int write(Bytes& bytes) mut { return bytes.size; }
+  void flush() mut {}
+};
