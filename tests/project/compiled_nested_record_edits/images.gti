@@ -1,0 +1,13 @@
+// Compile and execute both consumer construction and a call into the saved native body.
+import "api.gti";
+import std.testing;
+interface Offset { int get(); };
+class Shift : public Offset { public: Shift() = default; int get() override { return 2; } };
+int read_offset(Offset& value) { return value.get(); }
+int adjustment() { Shift shift{}; return read_offset(shift); }
+[[test]] void observes_layout() {
+    Placement local{};
+    auto result = place(adjustment());
+    std::testing::check(result.rect.x == local.rect.x + adjustment());
+    std::testing::check(local.rect.x == 19);
+}

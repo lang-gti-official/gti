@@ -1288,6 +1288,12 @@ lowered_detail::verifyLoweredProgramContents(const LoweredProgram &program) {
     if (const auto *storage =
             std::get_if<LoweredStorageDeclaration>(&declaration.payload)) {
       requireSymbol(storage->symbol, declaration.id);
+      if (storage->emptyRecordInitializer &&
+          (!storage->hasInitializer || !storage->ownerClass ||
+           storage->type.kind != SemanticType::Class))
+        addIssue(issues, LoweredProgramIssueKind::InvalidDeclarationInventory,
+                 "empty record initializer has no owning field of record type",
+                 std::nullopt, declaration.id);
       const ForeignStorageInfo *foreign =
           program.mir_.findForeignStorage(storage->symbol);
       const LoweredDeclaration *parent =

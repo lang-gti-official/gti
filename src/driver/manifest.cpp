@@ -3040,11 +3040,12 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
                                       "'compiled-libraries', not both.");
         } else if (singularImport || pluralImports) {
           if (targetKind != ProjectTargetKind::Executable &&
+              targetKind != ProjectTargetKind::Test &&
               targetKind != ProjectTargetKind::CompiledLibrary) {
-            targetError(
-                singularImport ? *singularImport : *pluralImports,
-                "Only an executable or gti-library target may import compiled "
-                "libraries in this profile.");
+            targetError(singularImport ? *singularImport : *pluralImports,
+                        "Only executable, test and gti-library targets may "
+                        "import compiled "
+                        "libraries in this profile.");
           } else if (singularImport) {
             parsedTarget.compiledImport = parseImport(*singularImport);
           } else if (const auto *array = pluralImports->as_array()) {
@@ -3065,9 +3066,11 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
         if (const auto *node = targetTable->get("compiled-dependencies")) {
           const auto *array = node->as_array();
           if (targetKind != ProjectTargetKind::Executable &&
+              targetKind != ProjectTargetKind::Test &&
               targetKind != ProjectTargetKind::CompiledLibrary) {
-            targetError(*node, "Only executable and gti-library targets may "
-                               "build compiled dependencies.");
+            targetError(*node,
+                        "Only executable, test and gti-library targets may "
+                        "build compiled dependencies.");
           } else if (!array || array->empty() || array->size() > 64) {
             targetError(*node, "Target field 'compiled-dependencies' requires "
                                "1 to 64 dependency tables.");

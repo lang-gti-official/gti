@@ -885,7 +885,10 @@ private:
     output << ";mutability=" << number(value.mutability)
            << ";flags=" << value.staticStorage << ':'
            << value.threadLocalStorage << ':' << value.internalLinkage << ':'
-           << value.constexprStorage << ':' << value.hasInitializer << ')';
+           << value.constexprStorage << ':' << value.hasInitializer;
+    if (value.emptyRecordInitializer)
+      output << ";empty-record-initializer";
+    output << ')';
   }
 
   void printValue(const LoweredAccessDeclaration &value) {

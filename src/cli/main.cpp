@@ -264,11 +264,13 @@ struct ProjectOptions {
   std::optional<unsigned> codegenThreads;
 
   lang::LlvmCodegenUnits
-  codegenPolicy(const lang::driver::ProjectBuildPlan *plan = nullptr) const {
+  codegenPolicy(const lang::driver::ProjectBuildPlan *plan = nullptr,
+                bool builtProjectImports = false) const {
     // Apply the default after resolving the target. Library producers and
     // provenance reports retain their own artifact/publication contracts.
     const bool eligible =
-        plan && !buildReport && plan->compiledImports().empty() &&
+        plan && !buildReport &&
+        (plan->compiledImports().empty() || builtProjectImports) &&
         plan->backend() == lang::BackendKind::Llvm &&
         (plan->targetKind() == lang::driver::ProjectTargetKind::Executable ||
          plan->targetKind() == lang::driver::ProjectTargetKind::Test);
@@ -3323,6 +3325,12 @@ int buildProjectPlan(
     progress.finish(false);
     return exitCode(ExitStatus::Compilation);
   }
+  // Each dependency produces one library object. Explicit code-generation
+  // options belong to the final requested target.
+  const auto codegen =
+      capturedLibrary ? lang::LlvmCodegenUnits{}
+                      : options.codegenPolicy(
+                            &plan, lang::driver::projectBuiltImports(imports));
   const lang::driver::ExecutableBuildResult result =
       lang::driver::buildExecutable(
           lang::driver::ExecutableBuildRequest(
@@ -3335,7 +3343,7 @@ int buildProjectPlan(
                   plan.declaredConfigurationFlags(),
                   plan.rawPointerAuditLibraryFindings())
                   .withBackend(plan.backend())
-                  .withLlvmCodegenUnits(options.codegenPolicy(&plan))
+                  .withLlvmCodegenUnits(codegen)
                   .withCompileLimits(plan.compileLimits()),
               toolchain, plan.generatedSource(), plan.output(), cppCompiler,
               nativeInputs, plan.keepCpp(), true, options.verbose,

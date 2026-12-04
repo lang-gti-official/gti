@@ -355,8 +355,7 @@ environment(const CompilationRequest &request,
             LibraryProfile profile = LibraryProfile::Project) {
   if (request.backend() != BackendKind::Llvm || request.debugInfo() ||
       request.llvmInstrumentation() != LlvmInstrumentationMode::None ||
-      request.program().kind != ProgramKind::Executable ||
-      request.program().testSuite)
+      request.program().kind != ProgramKind::Executable)
     throw std::invalid_argument(
         "unsupported compiled scalar build configuration");
   std::string error;
@@ -1577,10 +1576,20 @@ CompiledLibraryInputs prepareScalarConsumer(
   // A private module may also be imported directly by the consumer. One
   // live definition must own its storage in both the cold and warm build.
   const auto &consumerGraph = inputs.compilation.sourceGraph;
+  std::string receipts;
   for (const auto &bundle : bundles) {
     if (!bundle.selected)
       continue;
     const auto &selection = *bundle.selected;
+    // Bind the association as well as the exact bytes used for admission and
+    // linking. A producer implementation can change without changing its
+    // facade.
+    field(receipts, bundle.digest);
+    field(receipts, selection.package);
+    field(receipts, selection.target);
+    field(receipts, selection.interfacePath.generic_string());
+    field(receipts, selection.moduleName);
+    field(receipts, selection.directDependency ? "direct" : "transitive");
     for (const auto &source : selection.sourceFiles) {
       const auto *unit = consumerGraph.findUnit(
           consumerGraph.sourceUnitForPath(source.string()));
@@ -1595,6 +1604,8 @@ CompiledLibraryInputs prepareScalarConsumer(
       }
     }
   }
+  if (!receipts.empty())
+    inputs.compilation.projectLibraryBundleDigest = hash(receipts);
   return inputs;
 }
 CompiledLibraryInputs
@@ -1817,6 +1828,15 @@ loadExecutableInputs(const CompilationRequest &request,
 }
 
 } // namespace
+
+CompiledLibraryInputs
+loadProjectLibraryInputs(const CompilationRequest &request,
+                         std::span<const CompiledLibraryImport> imports,
+                         const std::filesystem::path &runtime,
+                         ProgressObserver *progress) {
+  return prepareScalarConsumer(request, imports, runtime, progress,
+                               StandardLibraryInput::Installed);
+}
 
 CompiledLibraryInputs
 loadStandardLibraryInputs(const CompilationRequest &request,

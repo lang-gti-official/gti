@@ -1,0 +1,20 @@
+// An unrelated consumer edit reuses a nested-record producer, while inserting a public field rebuilds it and its caller.
+$ gti test images
+stderr: Test result: 1 passed
+$ sh -c "cp build/gti/dev/*/geometry.gtilib original.gtilib && sed 's/return 2;/return 5;/' images.gti > edited && mv edited images.gti"
+$ gti test images --incremental --verbose
+stderr: cache hit (compiled library source/configuration/dependency fingerprints match)
+stderr: LLVM code generation units
+stderr: Test result: 1 passed
+$ sh -c "cmp original.gtilib build/gti/dev/*/geometry.gtilib && sed 's/mut int x = 19;/mut int pad = 71; mut int x = 19;/' geometry.gti > edited && mv edited geometry.gti"
+$ gti test images
+stderr: Test result: 1 passed
+$ sh -c "! cmp -s original.gtilib build/gti/dev/*/geometry.gtilib"
+$ sh -c "sed 's/+= offset;/+= offset + 1;/' geometry.gti > edited && mv edited geometry.gti"
+$ gti test images
+? 70
+stderr: observes_layout ... failed
+$ sh -c "sed 's/return 5;/return missing();/' images.gti > edited && (echo 'int missing();'; cat edited) > images.gti"
+$ gti test images
+? 65
+stderr: GTI-S2106

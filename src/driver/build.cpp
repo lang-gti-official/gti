@@ -1494,6 +1494,8 @@ buildCacheKey(const ExecutableBuildRequest &request,
   identity.add("cache.schema", buildCacheSchema(request));
   if (!inputs.standardLibraryBundleDigest.empty())
     identity.add("stdlib.bundle", inputs.standardLibraryBundleDigest);
+  if (!inputs.projectLibraryBundleDigest.empty())
+    identity.add("project.bundles", inputs.projectLibraryBundleDigest);
   identity.add("compiler.identity", policy.compilerIdentity);
   identity.add("project-model.identity", policy.projectModelIdentity);
   if (embeddingBuild(request)) {
@@ -4469,6 +4471,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   const bool compiledLibrary = request.compiledLibrary().has_value();
   const bool compiledImport = !request.compiledImports().empty();
   const auto codegen = request.compilation().llvmCodegenUnits();
+  const bool projectImports = !compiledLibrary && codegen.incremental &&
+                              projectBuiltImports(request.compiledImports());
   if (codegen.units == 0 || codegen.units > maxLlvmCodegenUnits ||
       ((codegen.units > 1 || codegen.threads > 0) &&
        request.compilation().backend() != BackendKind::Llvm) ||
@@ -4486,7 +4490,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   CompilationInputs compilationInputs;
   std::vector<CompiledScalarImport> standardImports;
   std::vector<CompiledModuleImport> moduleImports;
-  if (compiledLibrary || compiledImport) {
+  if (compiledLibrary || (compiledImport && !projectImports)) {
     try {
       if (compiledLibrary) {
         auto reused =
@@ -4544,16 +4548,29 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     compilationInputs.sourceValid = true;
   } else {
     try {
-      auto prepared = loadStandardLibraryInputs(
-          request.compilation(), request.toolchain().runtimeLibrary, progress);
+      auto prepared =
+          projectImports
+              ? loadProjectLibraryInputs(
+                    request.compilation(), request.compiledImports(),
+                    request.toolchain().runtimeLibrary, progress)
+              : loadStandardLibraryInputs(request.compilation(),
+                                          request.toolchain().runtimeLibrary,
+                                          progress);
       compilationInputs = std::move(prepared.compilation);
       standardImports = std::move(prepared.imports);
       moduleImports = std::move(prepared.moduleImports);
       importedObjects = std::move(prepared.objects);
+    } catch (const CompiledLibrarySourceConflict &conflict) {
+      result.status = ExecutableBuildStatus::CompilationFailure;
+      result.sourceFallbackManifest = conflict.sourceManifest;
+      result.driverDiagnostic = conflict.what();
+      return result;
     } catch (const std::exception &error) {
       result.status = ExecutableBuildStatus::CompilationFailure;
       result.driverDiagnostic =
-          "gti: compiled standard library: " + std::string(error.what());
+          std::string(projectImports ? "gti: compiled library: "
+                                     : "gti: compiled standard library: ") +
+          error.what();
       return result;
     }
   }
@@ -4664,7 +4681,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   if (request.cache()) {
     const ProgressScope cacheProgress(progress, ProgressPhase::Cache,
                                       "checking build cache");
-    if (compiledLibrary || compiledImport) {
+    if (compiledLibrary || (compiledImport && !projectImports)) {
       result.cache.status = BuildCacheStatus::Bypassed;
       result.cache.detail =
           "compiled-library artifacts are explicitly selected; automatic "
@@ -4932,7 +4949,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     }
   }
 
-  if (!compiledLibrary && !compiledImport && !reusedObject) {
+  if (!compiledLibrary && (!compiledImport || projectImports) &&
+      !reusedObject) {
     auto compilation = request.compilation();
     std::optional<ProjectFrontendSnapshot> frontendSnapshot;
     if (codegen.incremental && !unitProducer.empty() &&
@@ -5624,10 +5642,11 @@ ExecutableBuildResult buildExecutable(const ExecutableBuildRequest &request,
         request.compilation().llvmInstrumentation() !=
             LlvmInstrumentationMode::None ||
         request.compilation().program().kind != ProgramKind::Executable ||
-        request.compilation().program().testSuite)
+        (request.compiledLibrary() &&
+         request.compilation().program().testSuite))
       return rejectCompiled(
           "requires LLVM without debug, retained C++, instrumentation, "
-          "embedding, tests, or build reports");
+          "embedding, test producers, or build reports");
     for (const auto &input : request.compiledImports()) {
       for (const auto &path : {request.output(), request.generatedSource()})
         if (artifactPathsAlias(input.artifact, path) ||

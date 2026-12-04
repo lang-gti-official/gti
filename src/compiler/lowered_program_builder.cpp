@@ -1073,6 +1073,8 @@ private:
       row.name = declaration->name().lexeme;
       row.source = tokenSpan(declaration->name());
       if (const BindingInfo *info = semantics_.findBinding(*declaration)) {
+        const auto *direct =
+            exprAs<DirectInitializer>(declaration->initializer().get());
         row.semanticIdentity = info->symbol;
         row.payload = LoweredStorageDeclaration{
             .symbol = info->symbol,
@@ -1093,7 +1095,10 @@ private:
             .threadLocalStorage = info->threadLocal,
             .internalLinkage = info->internalLinkage,
             .constexprStorage = declaration->isConstexpr(),
-            .hasInitializer = declaration->initializer() != nullptr};
+            .hasInitializer = declaration->initializer() != nullptr,
+            .emptyRecordInitializer = ownerClass &&
+                                      info->type.kind == SemanticType::Class &&
+                                      direct && direct->arguments().empty()};
       }
     } else if (const auto *declaration =
                    stmtAs<AccessSpecifierDecl>(&statement)) {

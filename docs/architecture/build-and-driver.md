@@ -3384,7 +3384,8 @@ Nominal metadata preserves each declaration's defining package, target and modul
 qualified name, export visibility,
 class/struct kind, field order/type/access/mutability, supported scalar constant
 field defaults, enum underlying types and enumerators. Nested plain value fields
-use the referenced record's generated default. Explicit defaulted constructors
+preserve an explicit empty-brace initializer and call the referenced record's
+generated default constructor. Explicit defaulted constructors
 retain their access. A sealed declaration-complete class summary retains these
 constructors and the presence of other source members before executable
 reachability pruning. Consumer-local designated construction is regenerated from
@@ -3394,9 +3395,10 @@ independently projected and compared against the canonical metadata; source-sess
 never an ABI. Records require generated structural value lifecycles. Bases, custom
 constructors/destructors, member functions, static members, stored references,
 payload enums and generic definitions require further contracts and reject.
-Field defaults are bounded resolved scalar constants or signed literals, not
-serialized expression bodies. This includes finite floating literals and source
-character literals; arbitrary runtime initializer expressions are not admitted.
+Scalar field defaults carry resolved constants, including signed integers, finite
+floating literals and source character literals. A nested record field can carry
+an explicit empty-brace initializer. Other runtime initializer expressions
+require a source interface.
 Fields without initializers retain the same construction requirements in the
 consumer. For example, a designated initializer must supply a required scalar
 field even if later fields have defaults.
@@ -3749,7 +3751,7 @@ bodies for verified export binding, and rejects unsupported source signatures.
 The target is not runnable or installable as an executable. Self-contained
 producers cannot declare native inputs, build scripts or bindgen imports.
 
-An executable or another compiled library can explicitly select a distributed artifact:
+An executable, test or compiled library can explicitly select a distributed artifact:
 
 ```toml
 [targets.app]
@@ -3862,8 +3864,13 @@ The [`compiled-dependencies`](../../examples/compiled-dependencies/README.md)
 example and `tests/slow/project/compiled_dependencies` gate cover a diamond graph, freshness,
 receipt mismatches, failures and source-free distribution of the complete closure.
 
-Consumer requests retain whole-program cache bypass; compiled library output reuse
-is reported as a cache hit only after those complete checks. Build reports,
+Executable and test targets can consume a project-built library incrementally.
+Before looking up the consumer, the driver checks every selected bundle, its
+object, dependencies and compatibility. The consumer cache key includes the
+exact immutable bundle bytes and their virtual interface associations. A
+private producer edit that preserves its public declarations still changes
+this key. A consumer-only edit can reuse the producer. Compiled libraries
+selected as distributed artifacts retain their whole-program cache bypass. Build reports,
 `--emit-mir`, debug/instrumented builds and artifact-aware LSP
 analysis need follow-on query/provenance support; unsupported CLI requests
 reject explicitly. Ordinary source projects and direct compilation retain their
