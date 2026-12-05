@@ -16,8 +16,9 @@ void rebuildMirReachability(MirBody &body);
 [[nodiscard]] bool rebuildMirValueUses(MirBody &body);
 // The use index rebuildMirValueUses stores, built without changing `body`:
 // `uses[v - 1]` lists the uses of value `v`. False when a use names no value.
-[[nodiscard]] bool collectMirValueUses(
-    const MirBody &body, std::vector<std::vector<MirValueUse>> &uses);
+[[nodiscard]] bool
+collectMirValueUses(const MirBody &body,
+                    std::vector<std::vector<MirValueUse>> &uses);
 
 // One literal operand of a compute fold, carried with the type that fixes its
 // evaluation domain.

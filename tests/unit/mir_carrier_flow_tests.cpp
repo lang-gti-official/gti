@@ -675,8 +675,8 @@ void unindexedBodyMatchesIndexed() {
   };
   const auto reference = deriveMirCarrierFlow(indexed, nullptr, true);
   const auto unindexed = deriveMirCarrierFlow(mir, nullptr, true);
-  expect(same(unindexed, reference) && unindexed.unavailableReads.at(8) ==
-                                           set({1}),
+  expect(same(unindexed, reference) &&
+             unindexed.unavailableReads.at(8) == set({1}),
          "an unindexed body reads what its indexed form reads");
   expect(mir.valueUses.empty(), "carrier flow leaves the body unindexed");
   // A use naming no value makes the collected index invalid: the flow then
