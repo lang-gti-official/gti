@@ -1,0 +1,25 @@
+// Constexpr string view inspection: substr, remove_prefix and remove_suffix narrow constant views.
+//@ check-pass
+import std.string_view;
+constexpr std::string_view text = "rounded-tl\0md";
+constexpr std::string_view tail(std::string_view spelling, uint64_t begin) {
+  return spelling.substr(begin);
+}
+constexpr std::string_view trimmed(mut std::string_view view) {
+  view.remove_prefix(uint64_t(1));
+  view.remove_suffix(uint64_t(1));
+  return view;
+}
+static_assert(text.substr(uint64_t(8), uint64_t(2)) == "tl");
+static_assert(tail(text, uint64_t(8)).size() == 5 && tail(text, uint64_t(8))[2] == '\0');
+static_assert(text.substr(uint64_t(11), uint64_t(100)) == "md");
+static_assert(text.substr(text.size()).empty());
+static_assert(text.substr() == text);
+static_assert(trimmed("[4px]") == "4px");
+static_assert(tail("rounded-full", uint64_t(8)) == "full");
+constexpr uint64_t corner_size = text.substr(uint64_t(8), uint64_t(2)).size();
+int extent[corner_size] = {};
+int main() {
+  if constexpr (tail(text, uint64_t(11)) == "md") { return 0; }
+  else { return unselected_invalid_name; }
+}

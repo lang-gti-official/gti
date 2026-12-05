@@ -1,0 +1,3 @@
+// Constexpr string view inspection: a substr position past the end fails constant evaluation.
+import std.string_view;
+static_assert("abc".substr(uint64_t(4)).empty());  //~ ERROR GTI-S2057 index_out_of_bounds

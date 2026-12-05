@@ -2418,7 +2418,9 @@ cannot be caught or recovered.
 Constant string views retain their complete byte sequence, including embedded
 NULs. Indexing produces one unsigned `char` code unit, not a Unicode code point;
 negative indices and indices greater than or equal to `size()` fail constant
-evaluation. These observers also work on constant parameters, returned views,
+evaluation. `substr`, `remove_prefix` and `remove_suffix` narrow a constant view
+to a range of its bytes; a position or count past `size()` fails constant
+evaluation as it fails at runtime. These observers also work on constant parameters, returned views,
 and structural fields. A runtime-owned view cannot become a constant merely
 because its type supports these operations. Text inspection uses the same
 shared evaluation budget and can form array extents, value-generic arguments,

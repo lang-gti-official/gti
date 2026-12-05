@@ -2941,6 +2941,36 @@ private:
         if (!r)
           return fail(frame, r.failure);
         voidResult = true;
+      } else if (instruction.intrinsic == IntrinsicKind::TextViewNarrow) {
+        // A constant view holds its own bytes, so narrowing replaces them
+        // with the selected range. The caller's unsafe obligation
+        // (offset + count <= size) is checked here rather than trusted.
+        if (arguments.size() != 3)
+          return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+        Location view;
+        const auto located =
+            locateOperand(frame, instruction.operands[0], view);
+        if (located.failure != ConstantEvaluationFailure::None ||
+            view.access != AccessMode::Mutable)
+          return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+        const auto current = readLocation(view);
+        if (!current)
+          return fail(frame, current.failure);
+        const auto *bytes = std::get_if<std::string>(&*current.value);
+        const auto *offset = std::get_if<ConstantInteger>(&arguments[1]);
+        const auto *count = std::get_if<ConstantInteger>(&arguments[2]);
+        if (!bytes || !offset || !count || offset->negative ||
+            count->negative || offset->magnitude > bytes->size() ||
+            count->magnitude > bytes->size() - offset->magnitude)
+          return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+        if (!charge(static_cast<std::size_t>(count->magnitude)))
+          return stepLimitFailure(frame);
+        const auto written = writeLocation(
+            view,
+            ConstantValue{bytes->substr(offset->magnitude, count->magnitude)});
+        if (!written)
+          return fail(frame, written.failure);
+        voidResult = true;
       } else if (const auto arithmetic =
                      integerArithmeticIntrinsic(instruction.intrinsic);
                  arithmetic && !instruction.receiver && arguments.size() == 2) {
