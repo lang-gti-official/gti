@@ -2254,8 +2254,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                   return false;
                 const Fact held =
                     operandFact(body, state, instruction.operands[index]);
-                const Fact expired = operandFact(
-                    body, state, instruction.operands[index], true);
+                const Fact expired =
+                    operandFact(body, state, instruction.operands[index], true);
                 return held && held->empty() && expired && expired->empty();
               });
           if (ownerless) {
