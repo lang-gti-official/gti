@@ -1,4 +1,5 @@
 export module forms.widget;
+// Package interface comment A.
 export namespace forms {
     struct Widget {
         int width = 42;

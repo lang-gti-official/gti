@@ -1,0 +1,19 @@
+manifest-version = 1
+[package]
+name = "client"
+version = "1.0.0"
+[targets.client]
+kind = "executable"
+root = "src/main.gti"
+
+[[targets.client.compiled-libraries]]
+package = "theme"
+target = "theme"
+path = "theme.gtilib"
+interface = "theme.gti"
+
+[[targets.client.compiled-libraries]]
+package = "palette"
+target = "palette"
+path = "palette.gtilib"
+interface = "palette.gti"

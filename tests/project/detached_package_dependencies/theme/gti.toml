@@ -1,0 +1,13 @@
+manifest-version = 1
+[package]
+name = "theme"
+version = "1.0.0"
+[dependencies]
+paint = { path = "../palette" }
+
+[modules]
+theme = "src/lib.gti"
+[targets.theme]
+kind = "gti-library"
+root = "src/lib.gti"
+library-profile = "package"

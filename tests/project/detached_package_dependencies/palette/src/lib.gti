@@ -1,0 +1,4 @@
+export module palette;
+export namespace color {
+    int blue() { return 73; }
+}

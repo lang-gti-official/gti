@@ -8,6 +8,12 @@ $ gti check client
 $ gti run client --verbose
 stderr: reused compiled package code at
 $ test ! -e forms.gti
+$ cp forms.gtilib original.gtilib
+$ python3 ../repackage.py
+$ gti run client --verbose
+stderr: .gti-package-
+!stderr: reused compiled package code at
+$ cp original.gtilib forms.gtilib
 $ cp ../escape.gti src/main.gti
 $ gti build client
 ? 65
