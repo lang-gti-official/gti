@@ -15,6 +15,9 @@ class VerificationSession;
 // ordinary cache file is authority for executable staged code.
 class StagedMacroStore {
 public:
+  // Separate ordinary constexpr programs from procedural programs and their
+  // retry hints in bounded project stores.
+  static constexpr std::string_view constantKeyPrefix = "constexpr:";
   virtual ~StagedMacroStore() = default;
   virtual bool cachesPackageConstants() const { return false; }
   virtual bool containsPackageSource(std::string_view) const { return false; }

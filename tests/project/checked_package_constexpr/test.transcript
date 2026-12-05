@@ -7,6 +7,7 @@ $ sh -c "sed 's/triple(5)/triple(6)/' src/main.gti > next && mv next src/main.gt
 $ gti run --verbose
 ? 24
 stderr: compiled package constexpr programs
+$ python3 -c "from pathlib import Path; assert any(Path('build').rglob('*.constexpr'))"
 $ python3 -c "from pathlib import Path; p = Path('../dep/src/api.gti'); p.write_text(p.read_text().replace('n * 3', 'n * 4'))"
 $ gti run
 ? 32

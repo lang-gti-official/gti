@@ -4452,7 +4452,10 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
     return lower(hir, metadata, &reuse, errors);
   const auto key = [&] {
     const PhaseTimeScope phase("staged-program-input-key");
-    return mir_detail::stagedInputKey(hir, metadata, graph, model);
+    auto key = mir_detail::stagedInputKey(hir, metadata, graph, model);
+    if (!procedural && !key.empty())
+      key.insert(0, StagedMacroStore::constantKeyPrefix);
+    return key;
   }();
   constexpr std::string_view pendingHint =
       "retry-incomplete-procedural-closure-v1";
