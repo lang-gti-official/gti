@@ -52,12 +52,14 @@ publicationTransport(const MirProgram &program,
   exactSourceNull.literalProvenance.kind = MirLiteralProvenanceKind::Source;
   exactSourceNull.info = instruction.info;
   // A unique owner of a polymorphic view is one handle; its pointee need not
-  // be a complete object type.
+  // be a complete object type. A native function value is one code address,
+  // so null is its empty value whatever its signature.
   const auto pointerTarget =
       (targetType.kind == SemanticType::UniqueOwner &&
        targetType.arguments.size() == 1 &&
        uniqueOwnerPointee(program, targetType.arguments.front())) ||
       targetType.kind == SemanticType::CString ||
+      targetType.hasNativeFunctionShape() ||
       (targetType.kind == SemanticType::RawPointer &&
        targetType.arguments.size() == 1);
   const auto exactNull =
