@@ -7861,14 +7861,22 @@ void rebuildMirReachability(MirBody &body) {
 }
 
 bool rebuildMirValueUses(MirBody &body) {
-  body.valueUses.assign(body.values.size(), {});
+  std::vector<std::vector<MirValueUse>> uses;
+  const bool valid = collectMirValueUses(body, uses);
+  body.valueUses = std::move(uses);
+  return valid;
+}
+
+bool collectMirValueUses(const MirBody &body,
+                         std::vector<std::vector<MirValueUse>> &uses) {
+  uses.assign(body.values.size(), {});
   bool valid = true;
   const auto addUse = [&](MirValueUse use) {
-    if (use.value == 0 || use.value > body.valueUses.size()) {
+    if (use.value == 0 || use.value > uses.size()) {
       valid = false;
       return;
     }
-    body.valueUses[use.value - 1].push_back(std::move(use));
+    uses[use.value - 1].push_back(std::move(use));
   };
 
   for (const MirPlace &place : body.places) {
