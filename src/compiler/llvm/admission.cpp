@@ -5181,6 +5181,12 @@ public:
     if (plan.targetType.kind == SemanticType::CString ||
         plan.targetType.kind == SemanticType::RawPointer)
       return Shape::PassiveAddressValue;
+    // A null native function value is the empty value of an admitted C
+    // function pointer field; storing it is that field's pointer store.
+    if (plan.targetType.hasNativeFunctionShape())
+      return nativeValue(plan.targetType)
+                 ? std::optional(Shape::NativeCFunctionValue)
+                 : std::nullopt;
     if (plan.targetType.kind != SemanticType::UniqueOwner ||
         plan.targetType.arguments.size() != 1 ||
         !native_llvm::uniqueOwnerPointee(program,

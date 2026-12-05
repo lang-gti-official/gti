@@ -1,0 +1,33 @@
+// A native callback field defaulted to nullptr publishes null through a
+// constructor that skips it, and a callback stored there later is callable.
+//@ run-pass
+import std.vector;
+
+using Hook = (void*) -> void;
+using Transform = (int32_t) -> int32_t;
+
+struct Inbox {
+  mut int32_t* handle = nullptr;
+  mut Hook hook = nullptr;
+  mut Transform transform = nullptr;
+  Inbox(int32_t* handle) : handle(handle) {}
+};
+
+int32_t add_one(int32_t value) { return value + 1; }
+
+int main() {
+  mut std::vector<Inbox> inboxes{};
+  inboxes.push_back(Inbox(nullptr));
+  if (inboxes[0].hook != nullptr || inboxes[0].transform != nullptr) {
+    return 1;
+  }
+  inboxes[0].transform = add_one;
+  if (inboxes[0].transform == nullptr) {
+    return 2;
+  }
+  mut int32_t result = 0;
+  unsafe {
+    result = inboxes[0].transform(41);
+  }
+  return result == 42 ? 0 : 3;
+}
