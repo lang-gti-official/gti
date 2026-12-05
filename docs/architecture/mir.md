@@ -3660,7 +3660,18 @@ the other holds both groups after the `if`. Missing branch authority is not
 treated as a proven empty alternative: the absent path is ownerless only when
 the converged carrier flow holds the present path's groups and otherwise only
 the contents its Stored groups relay from a whole local, since carrier flow
-reports a relayed view with its source's groups as well. Cleanup removes
+reports a relayed view with its source's groups as well. A view returned by
+`std::syntax::text` or `std::syntax::kind` holds no group in carrier flow, as
+a string literal does not: the staged executor copies that text into an owning
+constant. A text view returned by a source function with no borrow origin
+holds none either, since text contracts prove such a function returns only
+ownerless text, and neither does a view borrowed from by-value text arguments
+that hold none, such as a slice of a literal. The program verifier checks a
+call that borrows a whole local view
+or carrier against the groups that local holds when the call copies it, not
+against every value it ever held: one shared source is that source, and
+several after a join root the result at the local itself, as lowering does.
+Cleanup removes
 only the ended group from a local's set, and canonical place queries receive all
 remaining candidates. At a completed loop exit, lowering can request the
 existing carrier-flow solver's converged block-entry facts rather than restore

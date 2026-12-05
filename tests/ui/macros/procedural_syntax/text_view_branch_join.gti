@@ -1,0 +1,25 @@
+// A view of syntax text reassigned in an `if` to a local string's view joins as ownerless text.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+int main() {
+  if (first_letter!({ab}) != 97) return 1;
+  if (first_letter!({"ab"}) != 34) return 2;
+  return 0;
+}
+// --- library.gti
+export module library;
+import std.string;
+import std.string_view;
+import std.syntax;
+export #macro(proc) std::syntax::expr first_letter(std::syntax::tokens input) {
+  auto origin = std::syntax::location(input, uint64_t(0), uint64_t(1));
+  bool quoted = std::syntax::kind(input, uint64_t(1)) == "STRING_LITERAL";
+  mut std::string unquoted{};
+  if (!quoted) unquoted.append(std::syntax::text(std::syntax::slice(input, uint64_t(1), uint64_t(2))));
+  mut std::string_view source = std::syntax::text(std::syntax::slice(input, uint64_t(1), uint64_t(2)));
+  if (!quoted) source = unquoted.view();
+  auto head = source.substr(uint64_t(0), uint64_t(1));
+  if (head == "a") return std::syntax::parse(std::syntax::literal("97", origin));
+  return std::syntax::parse(std::syntax::literal("34", origin));
+}

@@ -5272,6 +5272,53 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
         if (supported)
           inlineSources = std::move(sources);
       }
+      // A whole local view or carrier copied into the call can have been
+      // replaced since its first owner, so its historical binding inventory
+      // names several sources. The copy itself reads exactly the groups the
+      // binding holds at this evaluation. When they agree on one available
+      // source, that is the owner the call selects. When a join left several
+      // owners, the result is rooted at the binding that carries them all.
+      const auto currentCarrierSource =
+          [&](const MirOperand &operand) -> std::optional<MirPlaceId> {
+        if (operand.kind != MirOperandKind::Value)
+          return std::nullopt;
+        const auto *input = definitionFor(body, operand.value);
+        if (!input || input->kind != MirInstructionKind::CallInput ||
+            input->callInputKind != HirCallInputKind::Value ||
+            input->operands.size() != 1 ||
+            input->operands.front().kind != MirOperandKind::Value)
+          return std::nullopt;
+        const auto *copy = definitionFor(body, input->operands.front().value);
+        if (!copy || copy->kind != MirInstructionKind::Load ||
+            copy->operands.size() != 1 ||
+            copy->operands.front().kind != MirOperandKind::Copy)
+          return std::nullopt;
+        const auto *place = body.findPlace(copy->operands.front().place);
+        if (!place || place->root != MirPlaceRootKind::Binding ||
+            !place->projections.empty() ||
+            !isPotentiallyBorrowedCarrier(program, place->type))
+          return std::nullopt;
+        if (!carriedValues)
+          carriedValues = carrierAnalysis.flow(body);
+        const auto read = carriedValues->reads.find(copy->id);
+        const auto expired = carriedValues->unavailableReads.find(copy->id);
+        if (read == carriedValues->reads.end() || !read->second ||
+            read->second->empty() ||
+            expired == carriedValues->unavailableReads.end() ||
+            !expired->second || !expired->second->empty())
+          return std::nullopt;
+        std::optional<MirPlaceId> source;
+        bool several = false;
+        for (const auto id : *read->second) {
+          const auto *held = body.findLoan(id);
+          if (!held || std::find(held->carriers.begin(), held->carriers.end(),
+                                 place->binding) == held->carriers.end())
+            return std::nullopt;
+          several = several || (source && *source != held->source);
+          source = held->source;
+        }
+        return several ? std::optional<MirPlaceId>{place->id} : source;
+      };
       std::optional<MirPlaceId> expectedSource;
       if (instruction.borrowOrigin == BorrowOriginKind::Receiver) {
         if (instruction.kind != MirInstructionKind::Call ||
@@ -5281,6 +5328,8 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
               block.id, instruction.id);
         }
         expectedSource = selectedSource(*instruction.receiver);
+        if (!expectedSource)
+          expectedSource = currentCarrierSource(*instruction.receiver);
       } else if (instruction.borrowOrigin == BorrowOriginKind::Argument) {
         if (instruction.borrowArgument >= instruction.operands.size()) {
           return verificationFailure(
@@ -5366,6 +5415,9 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
         };
         if (const auto source = currentFieldSource())
           expectedSource = source;
+        if (!expectedSource)
+          expectedSource = currentCarrierSource(
+              instruction.operands[instruction.borrowArgument]);
       }
       if (inlineSources && !inlineSources->empty()) {
         const auto selected = std::find_if(

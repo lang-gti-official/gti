@@ -2338,6 +2338,71 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         expiredProduced = checkedCallEffects && modeledCallReturn
                               ? expiredCallReturned
                               : Fact{};
+        // A source function returning text with no borrow origin returns only
+        // ownerless text: text contracts reject any return that does not
+        // derive from literals or from formals its callers must pass
+        // ownerless text. Its result therefore holds no owner.
+        if (!produced && program && instruction.functionTarget &&
+            instruction.dispatch == CallDispatch::Static &&
+            instruction.borrowOrigin == BorrowOriginKind::None &&
+            instruction.borrowFields.empty() &&
+            (instruction.info.type.kind == SemanticType::StringView ||
+             instruction.info.type.kind == SemanticType::CString))
+          if (const auto *callee =
+                  program->findFunctionInstance(*instruction.functionTarget);
+              callee && callee->definitionKind == MirDefinitionKind::Source &&
+              callee->returnType == instruction.info.type &&
+              callee->returnBorrowOrigin == BorrowOriginKind::None &&
+              callee->returnBorrowFields.empty() &&
+              !callee->completeReturnBorrow) {
+            produced = empty();
+            expiredProduced = empty();
+          }
+        // A text view whose declared borrow origin is by-value text arguments
+        // refers into their referents. When every such argument is known to
+        // hold no owner, as a slice of a literal or of ownerless text does,
+        // the result holds none either. The program verifier checks the
+        // callee's body against that origin; unknown arguments stay unknown.
+        if (!produced &&
+            instruction.borrowOrigin == BorrowOriginKind::Argument &&
+            instruction.borrowFields.empty() &&
+            instruction.info.category == ValueCategory::Value &&
+            (instruction.info.type.kind == SemanticType::StringView ||
+             instruction.info.type.kind == SemanticType::CString)) {
+          const auto suppliers =
+              instruction.borrowArguments.empty()
+                  ? std::vector<std::size_t>{instruction.borrowArgument}
+                  : instruction.borrowArguments;
+          const bool ownerless = std::all_of(
+              suppliers.begin(), suppliers.end(), [&](std::size_t index) {
+                if (index >= instruction.operands.size() ||
+                    index >= instruction.parameterTypes.size())
+                  return false;
+                const auto kind = instruction.parameterTypes[index].kind;
+                if (kind != SemanticType::StringView &&
+                    kind != SemanticType::CString)
+                  return false;
+                const Fact held =
+                    operandFact(body, state, instruction.operands[index]);
+                const Fact expired =
+                    operandFact(body, state, instruction.operands[index], true);
+                return held && held->empty() && expired && expired->empty();
+              });
+          if (ownerless) {
+            produced = empty();
+            expiredProduced = empty();
+          }
+        }
+        // Syntax inspection copies its text into an owning constant in the
+        // verified-MIR executor and lends no view into the input arena (see
+        // the matching text-contract rule). The view it returns holds no
+        // dependency, as a string literal does not.
+        if ((instruction.intrinsic == IntrinsicKind::SyntaxText ||
+             instruction.intrinsic == IntrinsicKind::SyntaxKind) &&
+            instruction.info.type == SemanticType::StringView) {
+          produced = empty();
+          expiredProduced = empty();
+        }
       }
       if (!produced)
         result.complete = false;

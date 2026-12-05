@@ -1,0 +1,30 @@
+// A view of ownerless text from a call, or a slice of one, joins at an `if` with a formal's view.
+//@ run-pass
+import std.string_view;
+
+std::string_view row() { return "fef2f2 ffe2e2"; }
+
+std::string_view named(std::string_view value) {
+  if (value == "white") return "ffffff";
+  return row().substr(0u64, 6u64);
+}
+
+uint64_t sliced(std::string_view base, bool bracket) {
+  mut std::string_view hex = row().substr(7u64, 6u64);
+  if (bracket) hex = base.substr(2u64, base.size() - 3u64);
+  return hex.size();
+}
+
+uint64_t called(std::string_view base, bool bracket) {
+  mut std::string_view hex = named(base);
+  if (bracket) hex = base.substr(2u64, base.size() - 3u64);
+  return hex.size();
+}
+
+int main() {
+  if (sliced("[#abc]", true) != 3u64) return 1;
+  if (sliced("[#abc]", false) != 6u64) return 2;
+  if (called("[#abcd]", true) != 4u64) return 3;
+  if (called("red", false) != 6u64) return 4;
+  return 0;
+}
