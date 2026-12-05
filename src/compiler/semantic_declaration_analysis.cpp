@@ -10995,6 +10995,14 @@ auto SemanticVisitor::Impl::publishCallableDeclaration(
   FunctionInfo projected = projectCallableDeclaration(*declaration);
   // Blocking atomic operations share the existing transitive thread-runtime
   // requirement. Scalar atomic storage and arithmetic need no profile opt-in.
+  if (unit && unit->checkedFunctions && !function.name().generated &&
+      function.name().source.text() == unit->path.native()) {
+    auto row = unit->checkedFunctions->find(function.name().position);
+    if (row != unit->checkedFunctions->end()) {
+      projected.requiresCThreadRuntime |= row->second.requiresCThreadRuntime;
+      projected.ownerlessTextParameters = row->second.ownerlessTextParameters;
+    }
+  }
   requestSession.hasCThreadRequirements |= projected.requiresCThreadRuntime;
   projected.ownedPointeeProjection = ownedPointeeReturnProjection(projected);
   semanticModel.record(function, std::move(projected));

@@ -2703,6 +2703,9 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     if (result.cache.verifiedPackageUnits)
       std::cerr << "; reused package body verification for "
                 << result.cache.verifiedPackageUnits << " source units";
+    if (result.cache.checkedPackageFunctions)
+      std::cerr << "; loaded checked body contracts for "
+                << result.cache.checkedPackageFunctions << " package functions";
     if (result.cache.reusedParsedUnits)
       std::cerr << "; restored parsed bodies in "
                 << result.cache.reusedParsedUnits << " source units";

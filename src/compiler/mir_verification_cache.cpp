@@ -96,6 +96,10 @@ void MirVerificationCache::setStagedMacroStore(
 const StagedMacroStore *MirVerificationCache::stagedMacroStore() const {
   return storage->programs.get();
 }
+std::shared_ptr<StagedMacroStore>
+MirVerificationCache::sharedStagedMacroStore() const {
+  return storage->programs;
+}
 void MirVerificationCache::recordStagedMacroReplay() {
   ++storage->replayedPrograms;
 }
@@ -105,25 +109,36 @@ std::size_t MirVerificationCache::restoredStagedMacroPrograms() const {
 
 void MirVerificationCache::restoreVerifiedFunctionSnapshot(
     std::string_view authenticated, bool authenticatedBoundaries) {
+  {
+    std::lock_guard lock(storage->functionMutex);
+    storage->authenticatedBoundaries = authenticatedBoundaries;
+    storage->restoredFunctions.clear();
+    storage->currentFunctions.clear();
+    storage->functionHits = 0;
+    storage->loanHits = 0;
+  }
+  importVerifiedFunctionSnapshot(authenticated);
+}
+
+void MirVerificationCache::importVerifiedFunctionSnapshot(
+    std::string_view authenticated) {
   std::lock_guard lock(storage->functionMutex);
   storage->collectFunctions = true;
-  storage->authenticatedBoundaries = authenticatedBoundaries;
-  storage->restoredFunctions.clear();
-  storage->currentFunctions.clear();
-  storage->functionHits = 0;
-  storage->loanHits = 0;
   if (!authenticated.starts_with(functionReceiptFormat))
     return;
   authenticated.remove_prefix(functionReceiptFormat.size());
   if (authenticated.size() % Storage::receiptBytes ||
       authenticated.size() / Storage::receiptBytes > Storage::maxReceipts)
     return;
-  while (!authenticated.empty()) {
-    if (authenticated.front() != mir_detail::structureReceiptTag &&
-        authenticated.front() != mir_detail::loanReceiptTag) {
-      storage->restoredFunctions.clear();
+  for (size_t offset = 0; offset < authenticated.size();
+       offset += Storage::receiptBytes) {
+    auto tag = authenticated[offset];
+    if (tag != mir_detail::structureReceiptTag &&
+        tag != mir_detail::loanReceiptTag)
       return;
-    }
+  }
+  while (!authenticated.empty() &&
+         storage->restoredFunctions.size() < Storage::maxReceipts) {
     storage->restoredFunctions.emplace(
         authenticated.substr(0, Storage::receiptBytes));
     authenticated.remove_prefix(Storage::receiptBytes);

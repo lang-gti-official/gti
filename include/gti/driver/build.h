@@ -126,6 +126,7 @@ struct BuildCacheResult {
   std::size_t reusedParsedUnits = 0;
   std::size_t packageCalls = 0;
   std::size_t verifiedPackageUnits = 0;
+  std::size_t checkedPackageFunctions = 0;
   unsigned packageObjectUnits = 0;
   unsigned reusedPackageObjectUnits = 0;
   std::size_t reusedHirExpressions = 0;

@@ -4676,9 +4676,17 @@ auto SemanticVisitor::Impl::deferTrustedBody(const FunctionDecl &stmt) const
 auto SemanticVisitor::Impl::reachableDeferrable(const FunctionDecl &stmt) const
     -> bool {
   if (sourceGraph == nullptr || currentSourceUnit == 0 ||
-      currentSourceUnit == sourceGraph->entryUnit() ||
-      !sourceGraph->isCompilerTrusted(currentSourceUnit)) {
+      currentSourceUnit == sourceGraph->entryUnit()) {
     return false;
+  }
+  if (!sourceGraph->isCompilerTrusted(currentSourceUnit)) {
+    const auto *unit = sourceGraph->findUnit(currentSourceUnit);
+    if (!unit || !unit->checkedFunctions || !unit->eagerCheckedFunctions ||
+        unit->eagerCheckedFunctions->contains(stmt.name().position) ||
+        stmt.name().generated ||
+        stmt.name().source.text() != unit->path.native() ||
+        !unit->checkedFunctions->contains(stmt.name().position))
+      return false;
   }
   if (stmt.isVirtual() || stmt.isOverride() || stmt.isPure()) {
     return false;
@@ -4933,13 +4941,9 @@ auto SemanticVisitor::Impl::ensureBodyAnalyzed(const FunctionInfo &function)
       bodiesInProgress.contains(declaration)) {
     return;
   }
-  const auto deferred = std::find_if(
-      deferredBodies.begin(), deferredBodies.end(),
-      [declaration](const RequestSessionState::DeferredBody &body) {
-        return body.declaration == declaration;
-      });
-  if (deferred != deferredBodies.end()) {
-    const RequestSessionState::DeferredBody body = *deferred;
+  const auto deferred = deferredBodyIndex.find(declaration);
+  if (deferred != deferredBodyIndex.end()) {
+    const auto body = deferredBodies.at(deferred->second);
     BodyLocalState enclosing = captureBodyLocalState();
     const std::size_t enclosingOrder = currentDeclarationOrder;
     enterDeclarationContext(body.namespaceScope, body.sourceUnit, body.owner);

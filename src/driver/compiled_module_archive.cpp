@@ -1,6 +1,7 @@
 #include "compiled_module_archive.h"
 #include "gti/compiled_interface_names.h"
 #include "gti/compiled_template_body.h"
+#include "gti/frontend.h"
 #include "gti/llvm_backend.h"
 #include "gti/module_name.h"
 #include "sha256.h"
@@ -159,15 +160,43 @@ std::string encodePackage(const PackageArchive &archive) {
     field(bytes, contents);
   }
   field(bytes, "");
+  const auto checkedBegin = bytes.size();
+  field(bytes, archive.verifiedBodies);
+  field(bytes, archive.hirExpressions);
+  for (const auto &[key, program] : archive.stagedPrograms) {
+    field(bytes, key);
+    field(bytes, program);
+  }
+  field(bytes, "");
+  for (const auto &[path, functions] : archive.checkedFunctions) {
+    field(bytes, path);
+    for (const auto &[offset, function] : functions) {
+      field(bytes, std::to_string(offset));
+      field(bytes, function.requiresCThreadRuntime ? "1" : "0");
+      for (auto index : function.ownerlessTextParameters)
+        field(bytes, std::to_string(index));
+      field(bytes, "");
+    }
+    field(bytes, "");
+  }
+  field(bytes, "");
+  const auto checkedEnd = bytes.size();
   for (const auto &symbol : archive.symbols)
     field(bytes, symbol);
+  // Optional acceleration must not make a formerly admissible interface too
+  // large.
+  if (bytes.size() > libraryBundleTemplateInterfaceLimit) {
+    bytes.erase(checkedBegin, checkedEnd - checkedBegin);
+    bytes.replace(0, packageMagic.size(), "gti.package-code.3\n");
+  }
   return bytes;
 }
 
 PackageArchive readPackage(const LibraryBundle &bundle) {
   auto bytes = std::string_view(bundle.interfaceMetadata);
   constexpr std::string_view legacyMagic = "gti.package-code.2\n";
-  const bool detached = bytes.starts_with(packageMagic);
+  const bool checked = bytes.starts_with(packageMagic);
+  const bool detached = checked || bytes.starts_with("gti.package-code.3\n");
   if (!bundle.packageCode || (!detached && !bytes.starts_with(legacyMagic)) ||
       bundle.templateOnly || !bundle.optimizationBodies.empty() ||
       bundle.objects.size() != 1 || bundle.objects.front().name != "package.o")
@@ -251,6 +280,65 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
                .emplace(name, takeField(bytes, compiledEmbeddedFileLimit))
                .second)
         throw std::invalid_argument("invalid compiled package embedded input");
+    }
+  }
+  if (checked) {
+    result.verifiedBodies = takeField(bytes, 3U * 1024U * 1024U);
+    result.hirExpressions = takeField(bytes, 4U * 1024U * 1024U);
+    std::size_t totalBytes = 0;
+    for (;;) {
+      auto key = takeField(bytes, 128);
+      if (key.empty())
+        break;
+      auto program = takeField(bytes, libraryBundleMirLimit);
+      totalBytes += program.size();
+      if (result.checkedClosure.empty() || program.empty() ||
+          totalBytes > libraryBundleMirLimit ||
+          result.stagedPrograms.size() >= 64 ||
+          !result.stagedPrograms.emplace(key, program).second)
+        throw std::invalid_argument("invalid compiled package staged program");
+    }
+    auto indexOf = [](std::string_view field, std::size_t bound) {
+      std::size_t value = 0;
+      auto [end, ec] =
+          std::from_chars(field.data(), field.data() + field.size(), value);
+      if (ec != std::errc{} || end != field.data() + field.size() ||
+          value >= bound)
+        throw std::invalid_argument("invalid checked package function index");
+      return value;
+    };
+    for (;;) {
+      std::string path(takeField(bytes));
+      if (path.empty())
+        break;
+      auto source = result.sources.find(path);
+      if (result.checkedClosure.empty() || source == result.sources.end() ||
+          result.checkedFunctions.contains(path))
+        throw std::invalid_argument("invalid checked package function source");
+      auto &functions = result.checkedFunctions[path];
+      for (;;) {
+        auto offset = takeField(bytes);
+        if (offset.empty())
+          break;
+        auto pos = indexOf(offset, source->second.size());
+        auto thread = takeField(bytes);
+        auto [row, fresh] = functions.try_emplace(pos);
+        if (!fresh || (thread != "0" && thread != "1") ||
+            functions.size() > 65536)
+          throw std::invalid_argument("invalid checked package function");
+        row->second.requiresCThreadRuntime = thread == "1";
+        auto &formals = row->second.ownerlessTextParameters;
+        for (;;) {
+          auto formal = takeField(bytes);
+          if (formal.empty())
+            break;
+          auto index = indexOf(formal, 65536);
+          if (!formals.empty() && formals.back() >= index)
+            throw std::invalid_argument(
+                "invalid checked package function contract");
+          formals.push_back(index);
+        }
+      }
     }
   }
   while (!bytes.empty()) {
@@ -388,6 +476,74 @@ const SourceOwnerDescriptor &packageOwner(const SourceGraph &graph,
   return *owner;
 }
 
+PackageStagedPrograms::PackageStagedPrograms(
+    std::map<std::string, std::string> programs,
+    std::shared_ptr<StagedMacroStore> fallback)
+    : rows(std::move(programs)), project(std::move(fallback)) {
+  for (const auto &[key, bytes] : rows)
+    size += bytes.size();
+}
+std::optional<std::string>
+PackageStagedPrograms::read(std::string_view key) const {
+  if (auto it = rows.find(std::string(key)); it != rows.end())
+    return it->second;
+  return project ? project->read(key) : std::nullopt;
+}
+void PackageStagedPrograms::write(std::string_view key,
+                                  std::string_view bytes) const {
+  if (project) {
+    project->write(key, bytes);
+    return;
+  }
+  if (key.empty() || key.size() > 128 || bytes.empty() || rows.size() >= 64 ||
+      size >= libraryBundleMirLimit ||
+      bytes.size() > libraryBundleMirLimit - size)
+    return;
+  if (rows.try_emplace(std::string(key), bytes).second)
+    size += bytes.size();
+}
+
+void PackageStagedPrograms::writeRetryHint(std::string_view key,
+                                           std::string_view hint) const {
+  if (project)
+    project->writeRetryHint(key, hint);
+}
+
+void collectCheckedFunctions(PackageArchive &archive,
+                             const FrontendResult &frontend,
+                             const CompiledLibraryTarget &target,
+                             const LlvmPackageCode &code) {
+  const auto &owner = packageOwner(frontend.sourceGraph, target);
+  for (const auto &[id, scope] : code.sourceScopes) {
+    const auto *unit = frontend.sourceGraph.findUnit(id);
+    const auto path =
+        unit->path.lexically_relative(owner.packageRoot).generic_string();
+    for (auto *fn : frontend.semantics.registeredSignatures(id).functions) {
+      const auto *body = fn->bodyDeclaration();
+      if (!body || !body->body() || fn->definition || body->name().generated ||
+          body->name().source.text() != unit->path.string() ||
+          !frontend.semantics.hasAnalyzedFunctionBody(*body))
+        continue;
+      // Facts referring to this compilation's symbol or place IDs stay in
+      // the ordinary analysis path until their referents can be rebound.
+      if (!fn->ownerlessTextFields.empty() ||
+          !fn->publishedTextFields.empty() || fn->returnedTextReference ||
+          fn->dependentTextReturn || !fn->rawBorrowContracts.empty() ||
+          fn->returnBorrowOrigin != BorrowOriginKind::None ||
+          !fn->returnBorrowFields.empty() || fn->returnBorrowPlace ||
+          fn->completeReturnBorrow || fn->restoresReferenceResult ||
+          !fn->restoredBorrowFields.empty() || fn->ownedPointeeProjection ||
+          (!fn->ownerlessTextParameters.empty() &&
+           fn->ownerlessTextParameters.back() >= 65536) ||
+          archive.checkedFunctions[path].size() >= 65536)
+        continue;
+      archive.checkedFunctions[path].emplace(
+          body->name().position,
+          CheckedPackageFunction{fn->requiresCThreadRuntime,
+                                 fn->ownerlessTextParameters});
+    }
+  }
+}
 PackageArchive snapshotPackage(const CompilationInputs &inputs,
                                const CompiledLibraryTarget &target,
                                const std::string &identity,

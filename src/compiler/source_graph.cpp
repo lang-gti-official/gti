@@ -208,16 +208,31 @@ SourceUnitId SourceGraph::sourceUnitForPath(std::string_view path) const {
   return found == unitsByPath.end() ? 0 : found->second;
 }
 
-void SourceGraph::markVerifiedPackageBodies(SourceUnitId id) {
+void SourceGraph::markVerifiedPackageBodies(
+    SourceUnitId id, std::shared_ptr<const CheckedPackageFunctions> functions,
+    std::string identity) {
   auto *unit = findUnit(id);
   if (!unit || unit->entry || unit->role != SourceUnitRole::Application ||
       !unit->packageIdentity || unit->compiledScalarInterface)
     throw std::invalid_argument("invalid verified package body provenance");
   unit->verifiedPackageBodies = true;
+  unit->checkedFunctions = std::move(functions);
+  unit->checkedUnitIdentity = std::move(identity);
+}
+void SourceGraph::setPreferredPackageBodies(
+    SourceUnitId id, const std::set<std::size_t> &offsets) {
+  auto *unit = findUnit(id);
+  if (unit && unit->checkedFunctions)
+    unit->eagerCheckedFunctions =
+        std::make_shared<const std::set<std::size_t>>(offsets);
 }
 void SourceGraph::clearVerifiedPackageBodies() {
-  for (auto &unit : units)
+  for (auto &unit : units) {
     unit.verifiedPackageBodies = false;
+    unit.checkedFunctions.reset();
+    unit.checkedUnitIdentity.clear();
+    unit.eagerCheckedFunctions.reset();
+  }
 }
 bool SourceGraph::isCompilerTrusted(SourceUnitId id) const {
   const SourceUnit *unit = findUnit(id);

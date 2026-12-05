@@ -8,6 +8,7 @@
 #include "gti/compiled_scalar_unit.h"
 #include "gti/compiled_template_body.h"
 #include "gti/driver/project.h"
+#include "gti/hir_expression_cache.h"
 #include "gti/persistent_declaration.h"
 #include "gti/project_template.h"
 #include "gti/source_loader.h"
@@ -945,11 +946,24 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     options.packageCode = &code;
     auto closure =
         packageBodyContext(request, inputs, inputs.sourceGraph.entryUnit());
-    auto frontend =
-        detail::analyzeForArtifact(producerRequest, std::move(inputs), nullptr);
+    auto programs = std::make_shared<compiled_module::PackageStagedPrograms>();
+    auto reuse = producerRequest.frontendReuse();
+    reuse.hirExpressions = std::make_shared<HirExpressionCache>();
+    reuse.mir = std::make_shared<MirVerificationCache>();
+    reuse.mir->restoreVerifiedFunctionSnapshot({});
+    reuse.mir->setStagedMacroStore(programs);
+    auto frontend = detail::analyzeForArtifact(
+        producerRequest.withFrontendReuse(reuse), std::move(inputs), nullptr);
     if (request.rawPointerAudit() == RawPointerAuditMode::Off &&
-        frontend.diagnostics.empty() && !frontend.hadSuppressedDiagnostics)
+        frontend.canGenerateCode() && !closure.empty() &&
+        frontend.diagnostics.empty() && !frontend.hadSuppressedDiagnostics) {
       archive.checkedClosure = std::move(closure);
+      archive.verifiedBodies = reuse.mir->verifiedFunctionSnapshot();
+      archive.hirExpressions = reuse.hirExpressions->snapshot();
+      archive.stagedPrograms = programs->take();
+      compiled_module::collectCheckedFunctions(archive, frontend, *target,
+                                               code);
+    }
     LlvmBackend native(options);
     result.compilation = detail::generateArtifact(
         producerRequest, std::move(frontend), native, nullptr);
@@ -1602,6 +1616,11 @@ CompiledLibraryInputs prepareScalarConsumer(
     std::filesystem::path root;
     std::string digest;
     std::vector<std::filesystem::path> sources;
+    std::filesystem::path packageRoot;
+    std::map<std::string, CheckedPackageFunctions> functions;
+    std::string verifiedBodies;
+    std::string hirExpressions;
+    std::map<std::string, std::string> stagedPrograms;
   };
   std::vector<BodyCoverage> coverage;
   std::vector<LibraryBundleMember> packageObjects;
@@ -1672,9 +1691,11 @@ CompiledLibraryInputs prepareScalarConsumer(
     if (!files.empty())
       throw std::invalid_argument("compiled package source inventory mismatch");
     if (!detached && !package.checkedClosure.empty())
-      coverage.push_back({selected.interfacePath,
-                          std::move(package.checkedClosure),
-                          selected.sourceFiles});
+      coverage.push_back(
+          {selected.interfacePath, std::move(package.checkedClosure),
+           selected.sourceFiles, root, std::move(package.checkedFunctions),
+           std::move(package.verifiedBodies), std::move(package.hirExpressions),
+           std::move(package.stagedPrograms)});
     verifyCompiledScalarObject(bundle.objects.front().bytes, request.target(),
                                {package.symbols.begin(), package.symbols.end()},
                                system.runtimeSymbols);
@@ -1738,17 +1759,34 @@ CompiledLibraryInputs prepareScalarConsumer(
         request.rawPointerAudit() == RawPointerAuditMode::Off &&
         !request.program().testSuite) {
       auto &graph = inputs.compilation.sourceGraph;
-      for (const auto &record : coverage) {
+      for (auto &record : coverage) {
         std::set<SourceUnitId> verifiedClosure;
         auto root = graph.sourceUnitForPath(record.root.string());
         if (!root || root == graph.entryUnit() ||
             packageBodyContext(request, inputs.compilation, root,
                                &verifiedClosure) != record.digest)
           continue;
+        if (!record.verifiedBodies.empty())
+          inputs.compilation.packageFunctionReceipts.push_back(
+              std::move(record.verifiedBodies));
+        if (!record.hirExpressions.empty())
+          inputs.compilation.packageHirExpressions.push_back(
+              std::move(record.hirExpressions));
+        inputs.compilation.packageStagedPrograms.merge(record.stagedPrograms);
         for (const auto &path : record.sources)
           if (auto id = graph.sourceUnitForPath(path.string());
               id && id != graph.entryUnit() && verifiedClosure.contains(id)) {
-            graph.markVerifiedPackageBodies(id);
+            auto rows = record.functions.find(
+                path.lexically_relative(record.packageRoot).generic_string());
+            std::shared_ptr<const CheckedPackageFunctions> checked;
+            if (rows != record.functions.end()) {
+              code->checkedFunctions += rows->second.size();
+              checked = std::make_shared<CheckedPackageFunctions>(
+                  std::move(rows->second));
+            }
+            graph.markVerifiedPackageBodies(
+                id, std::move(checked),
+                hash(record.digest + path.generic_string()));
             ++code->verifiedUnits;
           }
       }
@@ -2133,7 +2171,8 @@ CompiledLibrarySnapshot reusableCompiledScalarLibrarySnapshot(
     auto bundle = decodeLibraryBundle(*bytes);
     if (target.packageCode) {
       if (!bundle.packageCode ||
-          !bundle.interfaceMetadata.starts_with(packageMagic))
+          (!bundle.interfaceMetadata.starts_with(packageMagic) &&
+           !bundle.interfaceMetadata.starts_with("gti.package-code.3\n")))
         return {};
       auto proof = findLocalCompiledPackage(hash(*bytes));
       if (!proof)

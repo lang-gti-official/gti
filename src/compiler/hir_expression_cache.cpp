@@ -1,6 +1,7 @@
 #include "gti/hir_expression_cache.h"
 #include "gti/hir.h"
 #include <limits>
+#include <map>
 
 namespace lang {
 namespace {
@@ -89,13 +90,15 @@ void HirExpressionCache::remember(std::string key, const HirBody &body) {
 std::string HirExpressionCache::snapshot() const {
   std::string bytes;
   bytes.reserve(size);
-  for (const auto &[key, row] : rows) {
-    if (!row.used)
-      continue;
+  std::map<std::string_view, std::string_view> used;
+  for (const auto &[key, row] : rows)
+    if (row.used)
+      used.emplace(key, row.groups);
+  for (const auto &[key, groups] : used) {
     word(bytes, static_cast<std::uint32_t>(key.size()));
-    word(bytes, static_cast<std::uint32_t>(row.groups.size()));
+    word(bytes, static_cast<std::uint32_t>(groups.size()));
     bytes += key;
-    bytes += row.groups;
+    bytes += groups;
   }
   return bytes;
 }
@@ -119,5 +122,17 @@ void HirExpressionCache::restore(std::string_view bytes) {
     bytes.remove_prefix(k + v);
   }
   *this = std::move(next);
+}
+void HirExpressionCache::importSnapshot(std::string_view bytes) {
+  HirExpressionCache dependency;
+  dependency.restore(bytes);
+  for (auto it = dependency.rows.begin(); it != dependency.rows.end();) {
+    const auto cost = it->first.size() + it->second.groups.size() + 8;
+    if (rows.size() >= maxEntries || cost > maxTotal - size)
+      break;
+    auto node = dependency.rows.extract(it++);
+    if (rows.insert(std::move(node)).inserted)
+      size += cost;
+  }
 }
 } // namespace lang

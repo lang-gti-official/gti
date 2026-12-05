@@ -1,6 +1,7 @@
 #include "gti/driver/compilation.h"
 
 #include "compilation_pipeline.h"
+#include "compiled_module_archive.h"
 #include "gti/driver/borrow_dependencies.h"
 
 #ifndef GTI_HAS_CPP_BACKEND
@@ -10,6 +11,7 @@
 #include "gti/cpp_backend.h"
 #endif
 #include "gti/frontend.h"
+#include "gti/hir_expression_cache.h"
 #include "gti/llvm_backend.h"
 #include "gti/llvm_runtime_text.h"
 #include "gti/lowered_program_builder.h"
@@ -67,7 +69,48 @@ FrontendResult analyze(const CompilationRequest &request,
   if (!artifact || request.applicationBodies() || request.program().testSuite ||
       options.rawPointerAudit != RawPointerAuditMode::Off)
     inputs.sourceGraph.clearVerifiedPackageBodies();
+  else if (!inputs.packageFunctionReceipts.empty() ||
+           !inputs.packageStagedPrograms.empty() ||
+           !inputs.packageHirExpressions.empty()) {
+    if (!options.hirExpressions)
+      options.hirExpressions = std::make_shared<HirExpressionCache>();
+    for (const auto &rows : inputs.packageHirExpressions)
+      options.hirExpressions->importSnapshot(rows);
+    if (!options.mirVerificationCache)
+      options.mirVerificationCache = std::make_shared<MirVerificationCache>();
+    auto &cache = *options.mirVerificationCache;
+    for (const auto &rows : inputs.packageFunctionReceipts)
+      cache.importVerifiedFunctionSnapshot(rows);
+    if (!inputs.packageStagedPrograms.empty())
+      cache.setStagedMacroStore(
+          std::make_shared<compiled_module::PackageStagedPrograms>(
+              std::move(inputs.packageStagedPrograms),
+              cache.sharedStagedMacroStore()));
+  }
+  auto demands = request.frontendReuse().packageDemands;
+  if (demands) {
+    for (auto &unit : inputs.sourceGraph.sourceUnits()) {
+      if (!unit.checkedFunctions)
+        continue;
+      auto hint = demands->previous.find(unit.checkedUnitIdentity);
+      if (hint != demands->previous.end())
+        inputs.sourceGraph.setPreferredPackageBodies(unit.id, hint->second);
+    }
+  }
   const auto finish = [&](FrontendResult result) {
+    if (demands && result.canGenerateCode()) {
+      for (const auto &unit : result.sourceGraph.sourceUnits())
+        if (unit.checkedFunctions)
+          demands->current.try_emplace(unit.checkedUnitIdentity);
+      for (const auto &function : result.hir.functionInstances()) {
+        auto *unit =
+            std::as_const(result.sourceGraph).findUnit(function.sourceUnit);
+        if (unit && unit->checkedFunctions && function.source &&
+            unit->checkedFunctions->contains(function.source->name().position))
+          demands->current[unit->checkedUnitIdentity].insert(
+              function.source->name().position);
+      }
+    }
     // Include-fix trials analyse one-off import graphs. Each would select a
     // trusted prefix of its own, which costs more than the trial; they
     // report the same advice without one.

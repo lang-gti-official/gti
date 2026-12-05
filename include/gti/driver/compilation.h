@@ -17,8 +17,10 @@
 #include "gti/target.h"
 
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -36,10 +38,15 @@ class SemanticPreambleCache;
 
 namespace lang::driver {
 
+struct PackageBodyDemands {
+  using Units = std::map<std::string, std::set<std::size_t>>;
+  Units previous, current;
+};
 // Long-lived callers can share in-memory syntax and semantic preambles.
 // Incremental project builds also supply independently keyed, durable phase
 // queries. All are optional and cold compilation uses the same checking rules.
 struct FrontendReuse {
+  std::shared_ptr<PackageBodyDemands> packageDemands;
   std::shared_ptr<HirExpressionCache> hirExpressions;
   std::shared_ptr<FrontendCache> parses;
   std::shared_ptr<SemanticPreambleCache> preambles;
@@ -245,6 +252,9 @@ struct CompilationInputs {
   bool sourceValid = false;
   std::string standardLibraryBundleDigest;
   std::string projectLibraryBundleDigest;
+  std::vector<std::string> packageFunctionReceipts;
+  std::vector<std::string> packageHirExpressions;
+  std::map<std::string, std::string> packageStagedPrograms;
   std::shared_ptr<LlvmPackageCode> packageCode;
 
   [[nodiscard]] bool succeeded() const { return sourceValid; }

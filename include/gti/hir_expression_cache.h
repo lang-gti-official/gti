@@ -16,6 +16,7 @@ public:
   void remember(std::string key, const HirBody &);
   std::string snapshot() const;
   void restore(std::string_view bytes);
+  void importSnapshot(std::string_view bytes);
   std::size_t restoredHits() const { return hits; }
 
 private:

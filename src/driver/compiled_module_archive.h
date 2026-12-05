@@ -3,11 +3,15 @@
 #include "gti/driver/compilation.h"
 #include "gti/driver/compiled_library.h"
 #include "gti/driver/library_bundle.h"
+#include "gti/mir_verification_cache.h"
 #include "gti/source_loader.h"
 #include <map>
 #include <set>
 #include <span>
 
+namespace lang {
+struct FrontendResult;
+}
 namespace lang::driver::compiled_module {
 std::string hash(std::string_view bytes);
 void field(std::string &out, std::string_view value);
@@ -16,7 +20,7 @@ std::string_view takeField(std::string_view &bytes,
 void appendEmbeddedInputs(std::string &, std::span<const EmbeddedFile>);
 std::string moduleSourceIdentity(std::string_view, const SourceUnit &);
 
-inline constexpr std::string_view packageMagic = "gti.package-code.3\n";
+inline constexpr std::string_view packageMagic = "gti.package-code.4\n";
 struct PackageDependency {
   std::string name;
   std::string version;
@@ -24,6 +28,10 @@ struct PackageDependency {
 struct PackageArchive {
   std::string module;
   std::string checkedClosure;
+  std::map<std::string, CheckedPackageFunctions> checkedFunctions;
+  std::string verifiedBodies;
+  std::string hirExpressions;
+  std::map<std::string, std::string> stagedPrograms;
   std::map<std::string, std::string> sources;
   std::set<std::string> symbols;
   std::string sourceRoot;
@@ -52,6 +60,26 @@ std::string
 packageBodyContext(const CompilationRequest &, const CompilationInputs &,
                    SourceUnitId,
                    std::set<SourceUnitId> *verifiedClosure = nullptr);
+// Only verified bytecode is retained. Unfinished staging attempts never
+// become part of a reusable package.
+class PackageStagedPrograms final : public StagedMacroStore {
+public:
+  explicit PackageStagedPrograms(
+      std::map<std::string, std::string> rows = {},
+      std::shared_ptr<StagedMacroStore> project = {});
+  std::optional<std::string> read(std::string_view) const override;
+  void write(std::string_view, std::string_view) const override;
+  void writeRetryHint(std::string_view, std::string_view) const override;
+  std::map<std::string, std::string> take() { return std::move(rows); }
+
+private:
+  mutable std::map<std::string, std::string> rows;
+  mutable std::size_t size = 0;
+  std::shared_ptr<StagedMacroStore> project;
+};
+void collectCheckedFunctions(PackageArchive &, const FrontendResult &,
+                             const CompiledLibraryTarget &,
+                             const LlvmPackageCode &);
 PackageArchive snapshotPackage(const CompilationInputs &,
                                const CompiledLibraryTarget &,
                                const std::string &identity, LlvmPackageCode &,

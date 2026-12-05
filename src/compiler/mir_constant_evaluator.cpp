@@ -4485,7 +4485,7 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareProcedural(
   }
   auto result = lower(hir, metadata, &reuse, errors);
   if (!result && canRetryPending && !key.empty())
-    store->write(key, pendingHint);
+    store->writeRetryHint(key, pendingHint);
   if (result && !key.empty()) {
     const PhaseTimeScope phase("staged-program-encode");
     auto checksum = mir_detail::stagedProgramVerificationKey(result->program());
