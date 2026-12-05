@@ -2706,7 +2706,8 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
                 << " checked functions; reconstructed "
                 << result.cache.restoredLoweredFunctions
                 << " HIR function bodies";
-    if (result.cache.checkedInstanceFields || result.cache.loweredInstanceFields)
+    if (result.cache.checkedInstanceFields ||
+        result.cache.loweredInstanceFields)
       std::cerr << "; restored generic stdlib field reads in "
                 << result.cache.checkedInstanceFields << " checks and "
                 << result.cache.loweredInstanceFields << " HIR bodies";
