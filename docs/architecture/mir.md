@@ -3639,9 +3639,11 @@ copy of the lowered prefix; it creates no borrow and changes no executable
 edge. At a branch join or loop exit the solver follows all reachable edges to
 convergence and materializes incoming roots only for the requested block.
 On large prefixes it builds the SSA value-use index before solving so dead
-values can be dropped between blocks. If indexing fails, the solver carries
-the full value state. Final borrow and lifetime verification uses the
-completed body.
+values can be dropped between blocks. The solver does the same for any long
+body that has no index yet, such as the whole body lowering queries for its
+loan ends before the body is finished; a staged procedural macro is often
+such a body. If indexing fails, the solver carries the full value state.
+Final borrow and lifetime verification uses the completed body.
 
 When the nested contents of a factory result are unknown, a direct
 assignment of a shared text result still identifies the physical loan from

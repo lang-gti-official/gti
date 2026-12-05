@@ -5,6 +5,7 @@
 #include "../../src/compiler/mir_carrier_flow.h"
 #include "../../src/compiler/mir_loan_liveness.h"
 #include "../../src/compiler/mir_verification_queries.h"
+#include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 
 #include <cstdlib>
@@ -624,6 +625,67 @@ void targetedPrefixEntries() {
   check(33, set({1, 2}));
   mir.places.push_back({.id = 8, .root = MirPlaceRootKind::Value, .value = 9});
   check(34, set({2}));
+}
+void unindexedBodyMatchesIndexed() {
+  // A body MirBodyLowerer is still lowering has no value-use index. Carrier
+  // flow builds one itself so it can prune dead SSA facts, and must read
+  // exactly what it reads from the same body once indexed. The projected
+  // value crosses enough blocks for pruning and is read after EndBorrow.
+  auto mir = body(36);
+  mir.values = {{.id = 1, .definitionBlock = 1, .definition = 1},
+                {.id = 2, .definitionBlock = 2, .definition = 2}};
+  mir.loans[0].entry = false;
+  mir.blocks[0].instructions = {
+      {.id = 1, .kind = MirInstructionKind::Borrow, .result = 1, .loan = 1}};
+  // A value whose only use is in its own block is dead on every later edge.
+  mir.blocks[1].instructions = {
+      {.id = 2, .kind = MirInstructionKind::Borrow, .result = 2, .loan = 2},
+      {.id = 7,
+       .kind = MirInstructionKind::Load,
+       .operands = {{.kind = MirOperandKind::Value, .value = 2}}}};
+  mir.places[3] = {
+      .id = 4,
+      .root = MirPlaceRootKind::Value,
+      .value = 1,
+      .projections = {{.kind = MirProjectionKind::Field, .field = 1}}};
+  for (MirBlockId block = 1; block < 36; ++block)
+    mir.blocks[block - 1].terminator = {.kind = MirTerminatorKind::Goto,
+                                        .target = block + 1};
+  mir.blocks[31].instructions = {store(3, 1, copy(4))};
+  mir.blocks[32].instructions = {read(4, 1), store(5, 1, loan(2))};
+  mir.blocks[32].terminator = {
+      .kind = MirTerminatorKind::Branch, .target = 34, .elseTarget = 35};
+  mir.blocks[33].instructions = {
+      {.id = 6, .kind = MirInstructionKind::EndBorrow, .loan = 1}, read(8, 4)};
+  mir.blocks[33].terminator = {.kind = MirTerminatorKind::Goto, .target = 36};
+  mir.blocks[34].terminator = {.kind = MirTerminatorKind::Goto, .target = 36};
+
+  auto indexed = mir;
+  expect(rebuildMirValueUses(indexed) && !indexed.valueUses[1].empty(),
+         "the reference body has a complete use index");
+  std::vector<std::vector<MirValueUse>> collected;
+  expect(collectMirValueUses(mir, collected) &&
+             collected == indexed.valueUses && mir.valueUses.empty(),
+         "collecting uses builds the stored index without changing the body");
+  const auto same = [](const MirCarrierFlow &left,
+                       const MirCarrierFlow &right) {
+    return left.complete == right.complete && left.reads == right.reads &&
+           left.unavailableReads == right.unavailableReads &&
+           left.exits == right.exits && left.entryRoots == right.entryRoots;
+  };
+  const auto reference = deriveMirCarrierFlow(indexed, nullptr, true);
+  const auto unindexed = deriveMirCarrierFlow(mir, nullptr, true);
+  expect(same(unindexed, reference) && unindexed.unavailableReads.at(8) ==
+                                           set({1}),
+         "an unindexed body reads what its indexed form reads");
+  expect(mir.valueUses.empty(), "carrier flow leaves the body unindexed");
+  // A use naming no value makes the collected index invalid: the flow then
+  // keeps every SSA fact, as it does for an indexed body it cannot trust.
+  mir.places.push_back({.id = 8, .root = MirPlaceRootKind::Value, .value = 9});
+  expect(!collectMirValueUses(mir, collected),
+         "a use of a missing value invalidates the collected index");
+  expect(same(deriveMirCarrierFlow(mir, nullptr, true), reference),
+         "an invalid index falls back to unpruned flow");
 }
 void projectedAndAliasStores() {
   auto mir = body();
@@ -1773,6 +1835,7 @@ void run() {
   replacementAndCopies();
   branchesAndLoop();
   targetedPrefixEntries();
+  unindexedBodyMatchesIndexed();
   projectedAndAliasStores();
   referenceBindingSelectsCurrentStorage();
   loopArgumentsAreSimultaneous();
