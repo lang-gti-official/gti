@@ -10,8 +10,8 @@ namespace mir_detail {
 class VerificationSession;
 }
 
-// Bounded storage for structural queries shared by editor snapshots. Entries
-// own only integer graph identities and facts. They cannot certify a program.
+// Bounded verification facts shared by editor snapshots or project builds.
+// Whole-program and interprocedural verification remain separate.
 class MirVerificationCache final {
 public:
   MirVerificationCache();
@@ -22,6 +22,16 @@ public:
   void restoreBoundarySnapshot(std::string_view);
   std::size_t restoredBoundaryHits() const;
   std::size_t reusedLowerings() const;
+  // Opts this invocation into cross-build structural verification receipts.
+  // The caller authenticates the producing compiler, configuration and bytes
+  // before restoring them. Empty input starts a fresh set. Pass
+  // authenticatedBoundaries only for boundary rows covered by the same
+  // authenticated producer. Restore snapshots before starting verification.
+  void restoreVerifiedFunctionSnapshot(std::string_view authenticated,
+                                       bool authenticatedBoundaries = false);
+  [[nodiscard]] std::string verifiedFunctionSnapshot() const;
+  [[nodiscard]] std::size_t restoredFunctionHits() const;
+  [[nodiscard]] std::size_t restoredFunctionLoanHits() const;
 
 private:
   friend class mir_detail::VerificationSession;

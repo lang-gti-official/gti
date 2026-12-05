@@ -7,6 +7,7 @@
 #include "../../src/compiler/mir_storage_effects.h"
 #include "../../src/compiler/mir_text_contracts.h"
 #include "../../src/compiler/mir_verification_queries.h"
+#include "../../src/compiler/mir_verification_session.h"
 #include "../compiler_test_fixture.h"
 #include "gti/hir.h"
 #include "gti/mir_editor.h"
@@ -1626,6 +1627,22 @@ int main() {
         instruction.tombstone = true;
   expect(!proof(body, &nonRetaining).valid(),
          "removing the callee store removes conditional cleanup authority");
+  lang::MirVerificationCache producer;
+  producer.restoreVerifiedFunctionSnapshot({});
+  lang::mir_detail::VerificationSession cold(&producer, nullptr);
+  expect(lang::verifyMirBody(cleanup, main->id, &cold, &result.mir).valid(),
+         "the original caller and retaining callee earn verification receipts");
+  lang::MirVerificationCache restored;
+  restored.restoreVerifiedFunctionSnapshot(producer.verifiedFunctionSnapshot());
+  lang::mir_detail::VerificationSession warm(&restored, nullptr);
+  const auto current =
+      lang::verifyMirBody(cleanup, main->id, &warm, &nonRetaining);
+  const auto fresh =
+      lang::verifyMirBody(cleanup, main->id, nullptr, &nonRetaining);
+  expect(current.valid() == fresh.valid() &&
+             restored.restoredFunctionHits() == 1 &&
+             restored.restoredFunctionLoanHits() == 0,
+         "a changed callee store invalidates an unchanged caller's loan proof");
 }
 
 void testRetainingStoreEffectsOnLoweredProgram() {

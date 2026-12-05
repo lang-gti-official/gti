@@ -663,6 +663,7 @@ add_library(
   "src/compiler/mir_carrier_flow.cpp"
   "src/compiler/mir_dominance.cpp"
   "src/compiler/mir_verification_cache.cpp"
+  "src/compiler/mir_body_verification_key.cpp"
   "src/compiler/mir_failure_effects.cpp"
   "src/compiler/mir_hosted_startup_builder.cpp"
   "src/compiler/mir_lowering.cpp"

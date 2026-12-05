@@ -1,0 +1,9 @@
+manifest-version = 1
+[package]
+name = "verified-body-caller"
+version = "0.1.0"
+[dependencies]
+storage = { path = "storage" }
+[targets.app]
+kind = "executable"
+root = "main.gti"
