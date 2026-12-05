@@ -58,7 +58,8 @@ std::string moduleSourceIdentity(std::string_view source,
 // is the same. Incoming imports from the new app are intentionally irrelevant.
 std::string packageBodyContext(const CompilationRequest &request,
                                const CompilationInputs &inputs,
-                               SourceUnitId root) {
+                               SourceUnitId root,
+                               std::set<SourceUnitId> *verifiedClosure) {
   const auto &graph = inputs.sourceGraph;
   std::vector<SourceUnitId> pending{root};
   std::map<std::string, std::string> rows;
@@ -120,6 +121,8 @@ std::string packageBodyContext(const CompilationRequest &request,
     field(bytes, name);
     field(bytes, digest);
   }
+  if (verifiedClosure)
+    *verifiedClosure = std::move(seen);
   return hash(bytes);
 }
 

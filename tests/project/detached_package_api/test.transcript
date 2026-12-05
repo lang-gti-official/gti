@@ -1,5 +1,11 @@
 // An independent app imports a compiled package's generic, implementation unit and embedded data after removing the producer, and still rejects a dangling borrow.
 $ cd producer
+$ cp src/print.gti valid.gti
+$ cp ../invalid_submodule.gti src/print.gti
+$ gti build forms
+? 65
+stderr: GTI-S2017
+$ cp valid.gti src/print.gti
 $ gti build forms
 $ sh -c "cp build/gti/dev/*/forms.gtilib ../consumer/forms.gtilib"
 $ cd ../consumer
@@ -14,6 +20,12 @@ $ gti run client --verbose
 stderr: .gti-package-
 !stderr: reused compiled package code at
 $ cp original.gtilib forms.gtilib
+$ cp ../submodule.gti src/main.gti
+$ gti run client
+$ sh -c "sed 's/forms.print/forms/' ../submodule.gti > src/main.gti"
+$ gti check client
+? 65
+stderr: pages
 $ cp ../escape.gti src/main.gti
 $ gti build client
 ? 65

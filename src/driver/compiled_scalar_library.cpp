@@ -908,10 +908,15 @@ std::string producerSources(const CompilationRequest &request,
   }
   return hash(sources);
 }
-CompiledScalarLibraryResult buildScalarLibrary(
-    const CompilationRequest &request, const std::vector<std::string> &keys,
-    const std::filesystem::path &runtime, const CompiledLibraryTarget *target,
-    std::span<const CompiledLibraryImport> imports = {}) {
+CompiledScalarLibraryResult
+buildScalarLibrary(const CompilationRequest &originalRequest,
+                   const std::vector<std::string> &keys,
+                   const std::filesystem::path &runtime,
+                   const CompiledLibraryTarget *target,
+                   std::span<const CompiledLibraryImport> imports = {}) {
+  const auto request = target && target->packageCode
+                           ? originalRequest.withPackageInterfaces()
+                           : originalRequest;
   auto signatures =
       target ? std::vector<CompiledScalarSignature>{} : legacySignatures(keys);
   if (!target) {
@@ -1734,14 +1739,15 @@ CompiledLibraryInputs prepareScalarConsumer(
         !request.program().testSuite) {
       auto &graph = inputs.compilation.sourceGraph;
       for (const auto &record : coverage) {
+        std::set<SourceUnitId> verifiedClosure;
         auto root = graph.sourceUnitForPath(record.root.string());
         if (!root || root == graph.entryUnit() ||
-            packageBodyContext(request, inputs.compilation, root) !=
-                record.digest)
+            packageBodyContext(request, inputs.compilation, root,
+                               &verifiedClosure) != record.digest)
           continue;
         for (const auto &path : record.sources)
           if (auto id = graph.sourceUnitForPath(path.string());
-              id && id != graph.entryUnit()) {
+              id && id != graph.entryUnit() && verifiedClosure.contains(id)) {
             graph.markVerifiedPackageBodies(id);
             ++code->verifiedUnits;
           }
@@ -2132,10 +2138,11 @@ CompiledLibrarySnapshot reusableCompiledScalarLibrarySnapshot(
       auto proof = findLocalCompiledPackage(hash(*bytes));
       if (!proof)
         return {};
+      const auto packageRequest = request.withPackageInterfaces();
       auto prepared =
           imports.empty()
-              ? CompiledLibraryInputs{loadCompilationInputs(request)}
-              : prepareScalarConsumer(request, imports, runtime);
+              ? CompiledLibraryInputs{loadCompilationInputs(packageRequest)}
+              : prepareScalarConsumer(packageRequest, imports, runtime);
       if (!prepared.compilation.succeeded())
         return {};
       auto expected = environment(request, runtime);

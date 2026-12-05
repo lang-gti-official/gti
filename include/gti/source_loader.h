@@ -55,7 +55,8 @@ public:
        const std::vector<PackageSourceRoot> &packageSourceRoots = {},
        TargetInfo target = TargetInfo::host(),
        ConfigurationFlags configurationFlags = {},
-       ConfigurationFlags declaredConfigurationFlags = {});
+       ConfigurationFlags declaredConfigurationFlags = {},
+       bool includePackageInterfaces = false);
 
   // A virtual import can materialize its text only when the graph reaches it.
   void deferSource(std::string canonicalPath,

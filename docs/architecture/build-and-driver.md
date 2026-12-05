@@ -3792,7 +3792,9 @@ A source dependency uses its package manifest and lockfile. An application can
 also distribute the archive on its own and select it with
 `[targets.app.compiled-library]`. Set `package`, `target`, `path` and
 `interface` as for other artifact selections. A consumer can use the ordinary
-package import or quote the selected interface path. The archive records the
+package import or quote the selected interface path. The producer verifies and archives independently importable public submodules
+alongside the root. An import of the root exposes its own exports and explicit
+re-exports. A consumer can import a submodule directly. The archive records the
 module map, implementation units, dependency names and versions, and the bytes
 read by `embed_bytes`. The consumer supplies the required transitive packages
 and native link inputs. The compiler resolves embedded files against the

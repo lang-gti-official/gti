@@ -48,8 +48,10 @@ std::filesystem::path registerDetachedPackage(
     ArchivedPackageInputs &embedded, DetachedPackageGraph &dependencies);
 std::string encodePackage(const PackageArchive &);
 PackageArchive readPackage(const LibraryBundle &);
-std::string packageBodyContext(const CompilationRequest &,
-                               const CompilationInputs &, SourceUnitId);
+std::string
+packageBodyContext(const CompilationRequest &, const CompilationInputs &,
+                   SourceUnitId,
+                   std::set<SourceUnitId> *verifiedClosure = nullptr);
 PackageArchive snapshotPackage(const CompilationInputs &,
                                const CompiledLibraryTarget &,
                                const std::string &identity, LlvmPackageCode &,

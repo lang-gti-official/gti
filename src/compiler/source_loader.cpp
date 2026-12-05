@@ -109,7 +109,8 @@ SourceGraph SourceLoader::load(
     std::optional<std::size_t> completionOffset,
     const std::vector<PackageSourceRoot> &packageSourceRoots, TargetInfo target,
     ConfigurationFlags configurationFlags,
-    ConfigurationFlags declaredConfigurationFlags) {
+    ConfigurationFlags declaredConfigurationFlags,
+    bool includePackageInterfaces) {
   diagnostics.clear();
   states.clear();
   flagIndependentUnits.clear();
@@ -360,6 +361,28 @@ SourceGraph SourceLoader::load(
       if (implementation != owner->moduleImplementations.end() &&
           interface != owner->modules.end())
         loadFile(interface->second, false, false, nullptr);
+    }
+  }
+
+  // Public submodules are independently importable. Verify all declared
+  // interfaces when producing a package, without adding a visibility edge
+  // from the package's default module.
+  if (includePackageInterfaces && !hadError()) {
+    if (const auto *owner = packageForPath(canonicalEntry)) {
+      for (const auto &[name, path] : owner->modules) {
+        auto id = graph.sourceUnitForPath(path.string());
+        if (!id) {
+          auto savedFlags = activeFlags;
+          activeFlags = initialFlags;
+          id = loadFile(path, false, false, nullptr);
+          activeFlags = std::move(savedFlags);
+        }
+        const auto *unit = graph.findUnit(id);
+        if (unit && (!unit->moduleDeclaration ||
+                     unit->moduleDeclaration->lexeme != name))
+          invalidOwner("Registered public interface must declare module '" +
+                       name + "'.");
+      }
     }
   }
 
