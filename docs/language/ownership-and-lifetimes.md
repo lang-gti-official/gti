@@ -3304,6 +3304,13 @@ an ordinary view parameter forwarded to a storing constructor is potentially
 dynamic, even if some callers happen to pass literals. Conditional expressions
 cannot erase a dynamic operand's dependency.
 
+A method that writes a text parameter through one of its receiver's reference
+members, as in `this.holder.text = text` where `holder` is a `mut Holder&`
+member, stores into the referent rather than into the receiver. That parameter
+requires ownerless text at every call, like a store into any storage outside the
+receiver, so passing `owner.view()` reports `GTI-S2045` at the call while a
+literal-backed view is accepted.
+
 ### Text a lambda captured
 
 A copy or move capture of a `std::string_view` or `c_string` holds the view its
