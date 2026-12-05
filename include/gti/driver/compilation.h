@@ -154,6 +154,14 @@ public:
   [[nodiscard]] const PackageWarningPolicy &packageWarnings() const;
   // Retain concrete application bodies for compiled-library export binding;
   // compiler-trusted bodies are still discovered only when reached.
+  [[nodiscard]] bool includesPackageInterfaces() const {
+    return packageInterfaces_;
+  }
+  [[nodiscard]] CompilationRequest withPackageInterfaces() const {
+    auto result = *this;
+    result.packageInterfaces_ = true;
+    return result;
+  }
   [[nodiscard]] bool applicationBodies() const { return applicationBodies_; }
   [[nodiscard]] CompilationRequest withApplicationBodies() const {
     auto result = *this;
@@ -206,6 +214,7 @@ private:
   PackageWarningPolicy packageWarningPolicy;
   bool entryPointRequired = false;
   bool applicationBodies_ = false;
+  bool packageInterfaces_ = false;
   bool functionDefinitionsRequired = false;
   bool sourceDebugInfo = false;
   RawPointerAuditMode rawPointerAuditMode = RawPointerAuditMode::Off;

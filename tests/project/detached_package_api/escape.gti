@@ -1,0 +1,6 @@
+import forms;
+int& escape() {
+    int local = 3;
+    return forms::read(local);
+}
+int main() { return 0; }

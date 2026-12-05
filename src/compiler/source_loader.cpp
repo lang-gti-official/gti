@@ -109,7 +109,8 @@ SourceGraph SourceLoader::load(
     std::optional<std::size_t> completionOffset,
     const std::vector<PackageSourceRoot> &packageSourceRoots, TargetInfo target,
     ConfigurationFlags configurationFlags,
-    ConfigurationFlags declaredConfigurationFlags) {
+    ConfigurationFlags declaredConfigurationFlags,
+    bool includePackageInterfaces) {
   diagnostics.clear();
   states.clear();
   flagIndependentUnits.clear();
@@ -363,6 +364,28 @@ SourceGraph SourceLoader::load(
     }
   }
 
+  // Public submodules are independently importable. Verify all declared
+  // interfaces when producing a package, without adding a visibility edge
+  // from the package's default module.
+  if (includePackageInterfaces && !hadError()) {
+    if (const auto *owner = packageForPath(canonicalEntry)) {
+      for (const auto &[name, path] : owner->modules) {
+        auto id = graph.sourceUnitForPath(path.string());
+        if (!id) {
+          auto savedFlags = activeFlags;
+          activeFlags = initialFlags;
+          id = loadFile(path, false, false, nullptr);
+          activeFlags = std::move(savedFlags);
+        }
+        const auto *unit = graph.findUnit(id);
+        if (unit && (!unit->moduleDeclaration ||
+                     unit->moduleDeclaration->lexeme != name))
+          invalidOwner("Registered public interface must declare module '" +
+                       name + "'.");
+      }
+    }
+  }
+
   // Complete registered implementations after ordinary imports. Membership
   // makes the interface available without an artificial dependency cycle.
   std::unordered_set<std::string> loadedImplementations;
@@ -598,6 +621,31 @@ void SourceLoader::loadEmbeddedFiles() {
         return;
       }
       file.lookupPath = authored;
+      if (archivedPackage &&
+          archivedPackage->units.contains(unit.path.string())) {
+        const auto found = archivedPackage->files.find(authored.string());
+        if (found == archivedPackage->files.end()) {
+          file.error = "Embedded input is missing from the compiled package.";
+          return;
+        }
+        auto [record, inserted] = contentsByPath.try_emplace(authored.string());
+        if (inserted) {
+          const auto size = found->second->size();
+          if (size > fileLimit || size > compilationLimit - bytesRead) {
+            record->second.error =
+                "Archived embedded files exceed the compilation limit.";
+          } else {
+            bytesRead += size;
+            record->second.bytes = found->second;
+            record->second.digest = sourceTextDigest(*found->second);
+          }
+        }
+        file.path = authored;
+        file.bytes = record->second.bytes;
+        file.digest = record->second.digest;
+        file.error = record->second.error;
+        return;
+      }
       std::error_code error;
       auto canonical = std::filesystem::canonical(requested, error);
       if (error) {

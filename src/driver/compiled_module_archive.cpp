@@ -1,7 +1,10 @@
 #include "compiled_module_archive.h"
 #include "gti/compiled_interface_names.h"
+#include "gti/compiled_template_body.h"
 #include "gti/llvm_backend.h"
+#include "gti/module_name.h"
 #include "sha256.h"
+#include <algorithm>
 #include <charconv>
 
 namespace lang::driver::compiled_module {
@@ -55,7 +58,8 @@ std::string moduleSourceIdentity(std::string_view source,
 // is the same. Incoming imports from the new app are intentionally irrelevant.
 std::string packageBodyContext(const CompilationRequest &request,
                                const CompilationInputs &inputs,
-                               SourceUnitId root) {
+                               SourceUnitId root,
+                               std::set<SourceUnitId> *verifiedClosure) {
   const auto &graph = inputs.sourceGraph;
   std::vector<SourceUnitId> pending{root};
   std::map<std::string, std::string> rows;
@@ -117,6 +121,8 @@ std::string packageBodyContext(const CompilationRequest &request,
     field(bytes, name);
     field(bytes, digest);
   }
+  if (verifiedClosure)
+    *verifiedClosure = std::move(seen);
   return hash(bytes);
 }
 
@@ -129,6 +135,30 @@ std::string encodePackage(const PackageArchive &archive) {
     field(bytes, source);
   }
   field(bytes, "");
+  field(bytes, archive.version);
+  field(bytes, archive.sourceRoot);
+  for (const auto &[name, path] : archive.modules) {
+    field(bytes, name);
+    field(bytes, path);
+  }
+  field(bytes, "");
+  for (const auto &[name, paths] : archive.implementations)
+    for (const auto &path : paths) {
+      field(bytes, name);
+      field(bytes, path);
+    }
+  field(bytes, "");
+  for (const auto &[alias, dep] : archive.dependencies) {
+    field(bytes, alias);
+    field(bytes, dep.name);
+    field(bytes, dep.version);
+  }
+  field(bytes, "");
+  for (const auto &[name, contents] : archive.assets) {
+    field(bytes, name);
+    field(bytes, contents);
+  }
+  field(bytes, "");
   for (const auto &symbol : archive.symbols)
     field(bytes, symbol);
   return bytes;
@@ -136,7 +166,9 @@ std::string encodePackage(const PackageArchive &archive) {
 
 PackageArchive readPackage(const LibraryBundle &bundle) {
   auto bytes = std::string_view(bundle.interfaceMetadata);
-  if (!bundle.packageCode || !bytes.starts_with(packageMagic) ||
+  constexpr std::string_view legacyMagic = "gti.package-code.2\n";
+  const bool detached = bytes.starts_with(packageMagic);
+  if (!bundle.packageCode || (!detached && !bytes.starts_with(legacyMagic)) ||
       bundle.templateOnly || !bundle.optimizationBodies.empty() ||
       bundle.objects.size() != 1 || bundle.objects.front().name != "package.o")
     throw std::invalid_argument("invalid compiled package envelope");
@@ -153,14 +185,73 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
     std::filesystem::path name(takeField(bytes));
     if (name.empty())
       break;
-    if (name.is_absolute() || name.lexically_normal() != name ||
-        *name.begin() == ".." || name.extension() != ".gti" ||
-        result.sources.size() >= 4096 ||
+    if (name.is_absolute() ||
+        name.generic_string().find('\0') != std::string::npos ||
+        name.lexically_normal() != name || *name.begin() == ".." ||
+        name.extension() != ".gti" || result.sources.size() >= 4096 ||
         !result.sources
              .emplace(name.generic_string(),
                       takeField(bytes, libraryBundleTemplateInterfaceLimit))
              .second)
       throw std::invalid_argument("invalid compiled package source inventory");
+  }
+  if (detached) {
+    const auto relativePath = [](std::string_view value) {
+      const std::filesystem::path path(value);
+      return !value.empty() && value.find('\0') == value.npos &&
+             !path.has_root_path() && path.lexically_normal() == path &&
+             *path.begin() != "..";
+    };
+    result.version = takeField(bytes);
+    result.sourceRoot = takeField(bytes);
+    if (!relativePath(result.sourceRoot))
+      throw std::invalid_argument("invalid compiled package source root");
+    for (;;) {
+      const auto name = takeField(bytes);
+      if (name.empty())
+        break;
+      const std::string path(takeField(bytes));
+      if (!isModuleName(name) || !result.sources.contains(path) ||
+          result.modules.size() >= libraryBundleEntryLimit ||
+          !result.modules.emplace(name, path).second)
+        throw std::invalid_argument("invalid compiled package module map");
+    }
+    if (!result.modules.contains(result.module))
+      throw std::invalid_argument("missing compiled package root module");
+    std::set<std::string> implementations;
+    for (;;) {
+      const std::string name(takeField(bytes));
+      if (name.empty())
+        break;
+      const std::string path(takeField(bytes));
+      if (!result.modules.contains(name) || !result.sources.contains(path) ||
+          !implementations.insert(path).second)
+        throw std::invalid_argument(
+            "invalid compiled package implementation map");
+      result.implementations[name].push_back(path);
+    }
+    for (;;) {
+      const auto alias = takeField(bytes);
+      if (alias.empty())
+        break;
+      PackageDependency dep{std::string(takeField(bytes)),
+                            std::string(takeField(bytes))};
+      if (!isModuleNameComponent(alias) || dep.name.empty() ||
+          result.dependencies.size() >= libraryBundleEntryLimit ||
+          !result.dependencies.emplace(alias, std::move(dep)).second)
+        throw std::invalid_argument("invalid compiled package dependency map");
+    }
+    for (;;) {
+      const auto name = takeField(bytes);
+      if (name.empty())
+        break;
+      if (!relativePath(name) ||
+          result.assets.size() >= libraryBundleEntryLimit ||
+          !result.assets
+               .emplace(name, takeField(bytes, compiledEmbeddedFileLimit))
+               .second)
+        throw std::invalid_argument("invalid compiled package embedded input");
+    }
   }
   while (!bytes.empty()) {
     auto symbol = takeField(bytes);
@@ -176,6 +267,113 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
   if (result.sources.empty())
     throw std::invalid_argument("empty compiled package source inventory");
   return result;
+}
+
+std::filesystem::path registerDetachedPackage(
+    const PackageArchive &archive, const CompiledLibraryImport &selection,
+    std::string_view digest, std::vector<PackageSourceRoot> &sources,
+    std::unordered_map<std::string, std::string> &overlays,
+    ArchivedPackageInputs &embedded, DetachedPackageGraph &dependencies) {
+  const SourceOwnerRegistry registry(sources);
+  const auto *consumer = registry.ownerForPath(selection.interfacePath);
+  if (!consumer || consumer->kind != SourceOwnerKind::Package ||
+      !archive.modules.contains(archive.module))
+    throw std::invalid_argument("detached package requires a registered "
+                                "consumer and an archived module map");
+
+  auto alias = selection.package;
+  if (!isModuleNameComponent(alias) || alias == "std")
+    alias = archive.module.substr(0, archive.module.find('.'));
+  const auto hasAlias = [&](const auto &edge) { return edge.alias == alias; };
+  if (std::ranges::any_of(consumer->dependencies, hasAlias) ||
+      std::ranges::any_of(consumer->modules, [&](const auto &module) {
+        return module.first == alias;
+      }))
+    throw std::invalid_argument("detached package alias conflicts with a "
+                                "registered dependency or module");
+
+  // The source loader dispatches by owner. Give the archive a private
+  // virtual directory so local quoted imports and equal filenames in
+  // distinct packages resolve exactly as they did in the producer.
+  SourceOwnerDescriptor owner;
+  owner.identity = "compiled-package:" + std::string(digest);
+  owner.name = selection.package;
+  owner.packageVersion = archive.version;
+  owner.packageRoot = selection.interfacePath.parent_path() /
+                      (".gti-package-" + std::string(digest));
+  owner.sourceRoot =
+      (owner.packageRoot / archive.sourceRoot).lexically_normal();
+  owner.defaultModule = archive.module;
+  std::error_code error;
+  const auto status = std::filesystem::symlink_status(owner.packageRoot, error);
+  if (status.type() != std::filesystem::file_type::not_found ||
+      (error && error != std::errc::no_such_file_or_directory))
+    throw std::invalid_argument(
+        "archived package overlaps an existing filesystem entry");
+  for (const auto &[name, path] : archive.modules)
+    owner.modules.emplace_back(name, owner.packageRoot / path);
+  for (const auto &[name, paths] : archive.implementations) {
+    auto &group = owner.moduleImplementations.emplace_back().second;
+    owner.moduleImplementations.back().first = name;
+    for (const auto &path : paths)
+      group.push_back(owner.packageRoot / path);
+  }
+  dependencies.emplace(
+      owner.identity,
+      DetachedPackageDependencies{consumer->identity, archive.dependencies});
+  if (!overlays
+           .emplace(selection.interfacePath.string(),
+                    "export import " + alias + ";\n")
+           .second)
+    throw std::invalid_argument("conflicting detached package facade");
+  for (const auto &[name, contents] : archive.assets)
+    embedded.files.emplace((owner.packageRoot / name).string(),
+                           std::make_shared<const std::string>(contents));
+  for (const auto &[name, source] : archive.sources)
+    embedded.units.insert((owner.packageRoot / name).string());
+  auto root = owner.packageRoot;
+  for (auto &item : sources)
+    if (item.identity == consumer->identity) {
+      item.dependencies.push_back({alias, owner.identity, owner.defaultModule});
+      break;
+    }
+  sources.push_back(std::move(owner));
+  return root;
+}
+
+// The manifest may list a package before an archive that supplies one of
+// its dependencies. Resolve edges only after registering all selected
+// owners.
+void resolveDetachedDependencies(std::vector<PackageSourceRoot> &owners,
+                                 const DetachedPackageGraph &packages) {
+  if (packages.empty())
+    return;
+  const SourceOwnerRegistry registry(owners);
+  for (auto &owner : owners) {
+    const auto package = packages.find(owner.identity);
+    if (package == packages.end())
+      continue;
+    const auto *consumer = registry.find(package->second.consumer);
+    for (const auto &[name, required] : package->second.requirements) {
+      const PackageSourceDependency *match = nullptr;
+      for (const auto &edge : consumer->dependencies) {
+        const auto *target = registry.find(edge.targetIdentity);
+        if (!target || target->kind != SourceOwnerKind::Package ||
+            target->name != required.name ||
+            target->packageVersion.value_or("") != required.version)
+          continue;
+        if (match && match->targetIdentity != edge.targetIdentity)
+          throw std::invalid_argument(
+              "ambiguous detached package dependency: " + name);
+        match = &edge;
+      }
+      if (!match)
+        throw std::invalid_argument("missing detached package dependency: " +
+                                    required.name + " " + required.version);
+      owner.dependencies.push_back(
+          {name, match->targetIdentity, match->defaultModule});
+    }
+  }
 }
 
 const SourceOwnerDescriptor &packageOwner(const SourceGraph &graph,
@@ -209,8 +407,55 @@ PackageArchive snapshotPackage(const CompilationInputs &inputs,
         *name.begin() == ".." || name.extension() != ".gti")
       throw std::invalid_argument("unowned compiled package source");
     archive.sources.emplace(name.generic_string(), *source);
+    for (const auto &input : unit.embeddedFiles) {
+      const auto path = input.lookupPath.lexically_relative(owner.packageRoot);
+      if (!input.bytes || path.empty() || path.is_absolute() ||
+          *path.begin() == "..")
+        throw std::invalid_argument("unowned embedded package input");
+      auto [it, inserted] =
+          archive.assets.try_emplace(path.generic_string(), *input.bytes);
+      if (!inserted && it->second != *input.bytes)
+        throw std::invalid_argument("inconsistent embedded package input");
+    }
     code.sourceScopes.emplace(unit.id, identity);
     files.push_back(unit.path);
+  }
+  archive.version = owner.packageVersion.value_or("");
+  archive.sourceRoot =
+      owner.sourceRoot.lexically_relative(owner.packageRoot).generic_string();
+  for (const auto &[name, path] : owner.modules) {
+    const auto relative =
+        path.lexically_relative(owner.packageRoot).generic_string();
+    if (archive.sources.contains(relative))
+      archive.modules.emplace(name, relative);
+  }
+  // A library target may name a module root directly without an entry in
+  // the manifest's public module map.
+  const auto root = graph.findUnit(graph.entryUnit())
+                        ->path.lexically_relative(owner.packageRoot)
+                        .generic_string();
+  const auto [module, inserted] =
+      archive.modules.try_emplace(archive.module, root);
+  if (!inserted && module->second != root)
+    throw std::invalid_argument(
+        "compiled package target conflicts with its module map");
+  for (const auto &[name, paths] : owner.moduleImplementations) {
+    if (!archive.modules.contains(name))
+      continue;
+    for (const auto &path : paths) {
+      const auto relative =
+          path.lexically_relative(owner.packageRoot).generic_string();
+      if (archive.sources.contains(relative))
+        archive.implementations[name].push_back(relative);
+    }
+  }
+  for (const auto &edge : owner.dependencies) {
+    const auto *dep = graph.sourceOwners()->find(edge.targetIdentity);
+    if (!dep || dep->kind != SourceOwnerKind::Package)
+      continue;
+    archive.dependencies.emplace(
+        edge.alias,
+        PackageDependency{dep->name, dep->packageVersion.value_or("")});
   }
   if (archive.sources.empty())
     throw std::invalid_argument("empty compiled package");
