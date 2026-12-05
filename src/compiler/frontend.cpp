@@ -1277,6 +1277,15 @@ std::string frontendCacheContext(const FrontendOptions &options) {
   return syntaxCacheContext(options);
 }
 
+static bool usesCheckedBodyCache(const FrontendOptions &options) {
+  return options.checkedBodies && options.lowerReachableOnly &&
+         options.lowerLibraryReachableOnly && !options.lowerEntryUnitOnly &&
+         !options.retainBodyQueryContext && !options.toolingOccurrences &&
+         !options.retainApplicationBodies &&
+         options.rawPointerAudit == RawPointerAuditMode::Off &&
+         options.sourceDebugProfile == SourceDebugProfile::None;
+}
+
 // An importer can be checked against its already checked imports when the
 // entry is the only unit outside that prefix. Implementation units can
 // complete declarations across files, even without an import edge.
@@ -2016,6 +2025,8 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
                                       options.completionOffset.has_value());
     semantic.setConstantEvaluationReuse(options.reuseConstantEvaluations);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);
+    if (usesCheckedBodyCache(options))
+      semantic.setCheckedBodyCache(options.checkedBodies.get());
     if (preamble != nullptr) {
       semantic.adoptPreamble(preamble,
                              semanticPreambleDeclarationCount(*preamble));
@@ -2310,6 +2321,9 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
                           : options.limits.errorLimit -
                                 errorDiagnosticCount(result.diagnostics),
         .reachablePrefix = options.lowerReachableOnly,
+        .checkedBodies = usesCheckedBodyCache(options)
+                             ? options.checkedBodies.get()
+                             : nullptr,
         .expressionCache = options.hirExpressions.get()};
     if (options.lowerReachableOnly && !options.lowerEntryUnitOnly) {
       std::vector<std::pair<std::size_t, std::size_t>> complete;

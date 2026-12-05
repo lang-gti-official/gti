@@ -100,6 +100,10 @@ void SemanticVisitor::setConstantEvaluationReuse(bool reuse) {
   impl->reuseConstantEvaluations = reuse;
 }
 
+void SemanticVisitor::setCheckedBodyCache(CheckedBodyCache *cache) {
+  impl->checkedBodies = cache;
+}
+
 void SemanticVisitor::setConstexprBodyDeferral(bool defer) {
   impl->deferConstexprBodies = defer;
 }

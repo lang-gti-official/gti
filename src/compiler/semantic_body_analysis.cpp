@@ -4574,7 +4574,23 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
   // A function body owns the parameter scope, so do not add another scope.
   const auto &statements =
       (editedBody ? editedBody : stmt.body().get())->statements();
-  analyze(statements);
+  // Keep the normal statement walk. Calls, branch flow, return permissions
+  // and effect accounting are current even when a return expression replays.
+  auto saved =
+      checkedBodies && functionInfo && !editedBody && !instanceAnalysisActive
+          ? checkedBodies->lookup(*functionInfo, semanticModel)
+          : std::nullopt;
+  {
+    struct ReturnScope {
+      CheckedReturnBody *&slot;
+      CheckedReturnBody *previous;
+      ~ReturnScope() { slot = previous; }
+    } scope{activeCheckedReturns, activeCheckedReturns};
+    activeCheckedReturns = saved ? &*saved : nullptr;
+    analyze(statements);
+    if (saved && saved->appliedReturns == 1 + saved->guards.size())
+      ++checkedBodies->checkedHits;
+  }
   if (explainMissingReturnAfterBody && functionInfo != nullptr)
     reportMissingFunctionReturnBorrowSummary(stmt, *functionInfo);
   const FlowSummary functionFlow = summarizeFlow(statements);
@@ -5971,6 +5987,32 @@ auto SemanticVisitor::Impl::visitNamespaceDecl(const NamespaceDecl &stmt)
   currentNamespace.pop_back();
 }
 
+auto SemanticVisitor::Impl::checkedReturnValue(const ReturnStmt &stmt)
+    -> SemanticType {
+  if (activeCheckedReturns) {
+    const auto nodes = activeCheckedReturns->instructionsFor(stmt);
+    if (!nodes.empty()) {
+      bool match = true;
+      for (const auto &node : nodes)
+        if (node.parameter && analyze(*node.source) != node.type) {
+          match = false;
+          break;
+        }
+      if (match) {
+        for (const auto &node : nodes)
+          if (!node.parameter)
+            semanticModel.record(
+                *node.source,
+                ExpressionInfo{.type = node.type,
+                               .traits = semanticTraits(node.type)});
+        ++activeCheckedReturns->appliedReturns;
+        return nodes.back().type;
+      }
+    }
+  }
+  return analyzeInitializer(stmt.value(), currentReturnType, false, true);
+}
+
 auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
   semanticModel.recordFullExpression(stmt, stmt.value());
   if (analyzeMacroReturn(stmt))
@@ -6088,8 +6130,7 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
   // The selected call checks the source's copy/move and borrow obligations.
   const Expr *enclosingReturnValue = contextualReturnValue;
   contextualReturnValue = stmt.value().get();
-  const SemanticType valueType =
-      analyzeInitializer(stmt.value(), currentReturnType, false, true);
+  const SemanticType valueType = checkedReturnValue(stmt);
   contextualReturnValue = enclosingReturnValue;
   noteDependentTextReturn(stmt.value());
   const bool contextualInitialization =

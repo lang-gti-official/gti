@@ -951,8 +951,22 @@ its previous list of tests to construct the dispatcher before semantic analysis.
 GTI checks the complete current test inventory against that list and retries
 ordinary discovery if a test changed or the speculative check reports a diagnostic.
 
-The semantic checker, HIR and initial MIR lowering still process the current
-target. HIR can restore a body’s full-expression assignments when its current
+On a target miss, an ordinary incremental project build can read previously
+checked scalar return expressions and their HIR from disk. The producing
+compiler records operations after ordinary checking and lowering. Keys include
+the compiler and target configuration, source unit, function name, body syntax,
+parameter and return types, and the ordered fields and access of passive record
+inputs. A fresh compiler binds body-relative source positions to the current
+parse and checks the stored operand links. Statement flow, guard calls, return
+rules and leaf reads still use the current checker. The verbose counts distinguish
+functions with replayed return expressions from reconstructed HIR bodies.
+
+This representation covers non-generic functions returning built-in scalar
+expressions over literals, parameters or passive record fields, optionally after
+guarded returns. Other statements, ownership-bearing values, generic instances
+and operations with defined-failure records use ordinary checking and lowering.
+A damaged snapshot falls back to a normal build. Initial MIR lowering still
+processes the current target. HIR can restore a body’s full-expression assignments when its current
 value edges and ordered roots match a previous lowering. Root selection and
 cleanup obligations still use the current semantic model. MIR verification can
 reuse bounded, identical expression-boundary queries across rebuilds. Later MIR lowering rounds can reuse a body when its

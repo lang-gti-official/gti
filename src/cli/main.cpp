@@ -2699,6 +2699,13 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
                 << result.cache.reusedParsedUnits << " source units";
     if (result.cache.reusedTestCatalog)
       std::cerr << "; reused checked test catalog";
+    if (result.cache.restoredCheckedFunctions ||
+        result.cache.restoredLoweredFunctions)
+      std::cerr << "; replayed returns in "
+                << result.cache.restoredCheckedFunctions
+                << " checked functions; reconstructed "
+                << result.cache.restoredLoweredFunctions
+                << " HIR function bodies";
     if (result.cache.reusedHirExpressions)
       std::cerr << "; restored HIR full-expression assignments for "
                 << result.cache.reusedHirExpressions << " bodies";

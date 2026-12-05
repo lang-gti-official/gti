@@ -646,6 +646,7 @@ add_library(
   "src/compiler/instance_analysis_cache.cpp"
   "src/compiler/hir.cpp"
   "src/compiler/hir_model.cpp"
+  "src/compiler/checked_body_cache.cpp"
   "src/compiler/hir_expression_cache.cpp"
   "src/compiler/hir_lowering.cpp"
   "src/compiler/language_queries.cpp"

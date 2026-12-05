@@ -1,0 +1,7 @@
+manifest-version = 1
+[package]
+name = "checked-bodies"
+version = "0.1.0"
+[targets.app]
+kind = "executable"
+root = "main.gti"
