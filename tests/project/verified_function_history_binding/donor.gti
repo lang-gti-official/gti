@@ -1,0 +1,6 @@
+import "shared.gti";
+int choose(int n) {
+  if (n == 0) { return 1; }
+  return twice(n);
+}
+int main() { return choose(5); }

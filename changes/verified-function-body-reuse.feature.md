@@ -1,0 +1,1 @@
+Incremental project builds can reuse structural verification for unchanged functions across compiler invocations. Borrow and lifetime checks still use the current program, including changes to callees in other packages.

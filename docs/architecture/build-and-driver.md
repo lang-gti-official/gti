@@ -960,7 +960,17 @@ queries from the previous build. This includes checks in imported application
 bodies unreachable from `main`. Within each pass, later lowering rounds can
 reuse a body when its queried callee effects are unchanged. The complete
 application check still verifies the current program and its call contracts.
-Verbose output counts restored boundaries and round-local body reuse separately.
+Across invocations, an incremental executable or test build on macOS or Linux
+can also reuse the structural verification of a function body. The verifier
+keys the proof on the lowered body and the callee facts its structural checks
+consult. It still checks loan flow against the current program, including the
+effects of changed callees on unchanged callers. The driver publishes proofs
+only after a successful compilation. A bounded set of per-user stamps in the
+system temporary directory ties each project record and its expression-boundary
+facts to the compiler configuration that produced them. A missing, replaced
+or damaged stamp sends the function through normal verification.
+Verbose output counts restored function proofs, expression boundaries and
+reuse between lowering rounds separately.
 GTI still generates initial LLVM IR on a target miss.
 Optimized builds, debug information
 and LLVM constructs requiring whole-module treatment keep the whole-module

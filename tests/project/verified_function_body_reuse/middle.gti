@@ -1,0 +1,18 @@
+export module middle;
+import storage;
+
+export namespace api {
+  int&<a> first<lifetime a, lifetime b>(int&<a> keep, int&<b> other) {
+    return store::select(keep, other);
+  }
+  struct Numbers {
+    int first;
+    int second;
+    Numbers(int a, int b) : first(a), second(b) {}
+  };
+  int total(Numbers& numbers) {
+    if (numbers.second == 0) { return numbers.first; }
+    return first(numbers.first, numbers.second) + numbers.second;
+  }
+  void relay() { store::touch(); }
+}

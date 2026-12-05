@@ -1,0 +1,309 @@
+#include "mir_body_verification_key.h"
+#include "mir_verification_queries.h"
+
+#include <llvm/ADT/ArrayRef.h>
+#include <llvm/ADT/SmallVector.h>
+#include <llvm/Support/BLAKE3.h>
+
+#include <concepts>
+#include <string>
+#include <type_traits>
+
+namespace lang::mir_detail {
+namespace {
+// A receipt names the exact structural inputs to verifyMirBodyImpl. Encode
+// logical values (including inactive proof fields), never object padding,
+// process addresses or presentation text. Structured bindings intentionally
+// require each concrete record's complete member list.
+class BodyKeyWriter {
+public:
+  llvm::SmallVector<char, 2048> bytes;
+  bool complete = true;
+
+  template <typename... T> void fields(const T &...values) {
+    (write(values), ...);
+  }
+
+  void write(bool value) { bytes.push_back(value ? 1 : 0); }
+  template <std::integral T> void write(T value) {
+    auto remaining = static_cast<std::make_unsigned_t<T>>(value);
+    while (remaining >= 0x80U) {
+      bytes.push_back(static_cast<char>((remaining & 0x7fU) | 0x80U));
+      remaining >>= 7U;
+    }
+    bytes.push_back(static_cast<char>(remaining));
+  }
+  template <typename T>
+    requires std::is_enum_v<T>
+  void write(T value) {
+    write(static_cast<std::underlying_type_t<T>>(value));
+  }
+  void write(const std::string &value) {
+    write(value.size());
+    if (value.size() > maxBytes || bytes.size() > maxBytes - value.size()) {
+      complete = false;
+      return;
+    }
+    bytes.append(value.begin(), value.end());
+  }
+  void write(std::monostate) {}
+  void write(std::nullptr_t) {}
+  void write(NullConstant) { static_assert(std::is_empty_v<NullConstant>); }
+  template <typename... T> void write(const std::variant<T...> &value) {
+    write(value.index());
+    if (!value.valueless_by_exception())
+      std::visit([&](const auto &item) { write(item); }, value);
+  }
+  template <typename T> void write(const std::vector<T> &values) {
+    write(values.size());
+    for (const auto &value : values) {
+      if (!complete || bytes.size() > maxBytes) {
+        complete = false;
+        return;
+      }
+      write(value);
+    }
+  }
+  template <typename T> void write(const std::optional<T> &value) {
+    write(value.has_value());
+    if (value)
+      write(*value);
+  }
+  template <typename T> void write(const MirOptionalPayload<T> &value) {
+    write(value.has_value());
+    if (value)
+      write(*value);
+  }
+  template <typename T> void write(const std::unique_ptr<T> &value) {
+    write(bool(value));
+    if (value)
+      write(*value);
+  }
+  template <typename T> void write(const std::shared_ptr<T> &value) {
+    write(bool(value));
+    if (value) {
+      if (++depth <= 128 && bytes.size() <= maxBytes && complete)
+        write(*value);
+      else
+        complete = false;
+      --depth;
+    }
+  }
+  void write(const TokenSourceName &value) { write(value.text()); }
+  void write(const LambdaTypeContext &value) { write(value.arguments()); }
+  void write(const UpdateArithmeticDomain &value) { write(value.type()); }
+
+  void write(const FunctionControlContract &value) {
+    fields(value.declaration(), value.intrinsic(), value.neverReturns(),
+           value.tracksCaller(), value.snapshot());
+  }
+  static constexpr std::size_t maxBytes = 4 * 1024 * 1024;
+
+private:
+  unsigned depth = 0;
+#define MIR_RECEIPT_FIELDS(Type, ...)                                          \
+  void write(const Type &record) {                                             \
+    const auto &[__VA_ARGS__] = record;                                        \
+    this->fields(__VA_ARGS__);                                                 \
+  }
+  MIR_RECEIPT_FIELDS(SourceDebugRecord<MirSourceDebugTables>, collection,
+                     tables)
+  MIR_RECEIPT_FIELDS(BinaryFloat, bits, format)
+  MIR_RECEIPT_FIELDS(BorrowAlternativePath, conditions)
+  MIR_RECEIPT_FIELDS(BorrowDependencyCondition, subobject, enumeration, variant)
+  MIR_RECEIPT_FIELDS(BorrowOriginPlace, root, projections)
+  MIR_RECEIPT_FIELDS(BorrowedFieldOrigin, resultFields, origin, parameter,
+                     globalRoot, sourceFields, access, resultConditions,
+                     sourceConditions)
+  MIR_RECEIPT_FIELDS(CallableArgumentBoundary, parameterIndex, boundary)
+  MIR_RECEIPT_FIELDS(CallerLocationOrigin, sourceUnit, start, end, line)
+  MIR_RECEIPT_FIELDS(CharacterLiteral, value)
+  MIR_RECEIPT_FIELDS(CheckedIntegerDomain, width, signedValue)
+  MIR_RECEIPT_FIELDS(CompileTimeValue, kind, value, parameterId, expression)
+  MIR_RECEIPT_FIELDS(ConstantAggregate, kind, identity, exactType, elements,
+                     fields, variant, packedBytes, staticAddress)
+  MIR_RECEIPT_FIELDS(ConstantAggregateField, symbol, value)
+  MIR_RECEIPT_FIELDS(ConstantAggregateValue, value)
+  MIR_RECEIPT_FIELDS(ConstantEnum, enumId, value)
+  MIR_RECEIPT_FIELDS(ConstantInteger, negative, magnitude, domain)
+  MIR_RECEIPT_FIELDS(ConstantStorageAddress, symbol, path, arrayOffset)
+  MIR_RECEIPT_FIELDS(ConstantStorageProjection, field, index)
+  MIR_RECEIPT_FIELDS(DefinedFailureOperation, localOrigins, propagation)
+  MIR_RECEIPT_FIELDS(DefinedFailureOrigin, outcomes, sourceUnit, start, end,
+                     line)
+  MIR_RECEIPT_FIELDS(DefinedFailureOutcome, code, detail)
+  MIR_RECEIPT_FIELDS(EnumConstant, negative, magnitude)
+  MIR_RECEIPT_FIELDS(ExpressionInfo, type, category, access, traits,
+                     updateArithmeticType)
+  MIR_RECEIPT_FIELDS(GenericValueExpression, kind, token, value, parameterId,
+                     left, right)
+  MIR_RECEIPT_FIELDS(HirSourceLocal, id, scope, binding, symbol, type, name,
+                     declaration, parameter, receiver)
+  MIR_RECEIPT_FIELDS(LambdaEnclosingArguments, classTypes, functionTypes,
+                     classValues, functionValues)
+  MIR_RECEIPT_FIELDS(MirBlock, id, programInitializationStep, failureParameter,
+                     activeFailure, parameters, instructions, terminator,
+                     reachable)
+  MIR_RECEIPT_FIELDS(MirBlockParameter, value, type, sourceValue,
+                     sourceStatement)
+  MIR_RECEIPT_FIELDS(MirBody, kind, hasCallerLocation,
+                     compilerTrustedSynchronization, placeDomain, entry,
+                     returnType, blocks, places, loans, fullExpressions,
+                     cleanupBoundaries, dropObligations, failureRecords,
+                     programConstantSubstitutions, rangeIterations, values,
+                     valueUses, sourceDebug)
+  MIR_RECEIPT_FIELDS(MirBodyAddress, kind, owner)
+  MIR_RECEIPT_FIELDS(MirBorrowDependencySet, dependencies, possibleAlternatives)
+  MIR_RECEIPT_FIELDS(MirCleanupBoundary, id, hostedStartupOperation, kind,
+                     obligations)
+  MIR_RECEIPT_FIELDS(MirDebugPoint, block, instruction, after, blockEntry)
+  MIR_RECEIPT_FIELDS(MirDropObligation, id, hostedStartupOperation,
+                     hirObligation, constructionOrder, kind, place, binding,
+                     value, generatedValue, hirFullExpression, fullExpression,
+                     dropType, initiallyActive)
+  MIR_RECEIPT_FIELDS(MirDropType, type, classInstance, lambdaInstance,
+                     destructor, fixedArray, uniquePointeeClass,
+                     polymorphicCleanup, uniqueOwnerField, uniqueOwnerBase,
+                     captureIndex, payloadVariant, payloadField,
+                     recursiveCleanup, aggregate, requiresActiveCleanup)
+  MIR_RECEIPT_FIELDS(MirFailureRecord, id, kind, hostedStartupOperation,
+                     producerBlock, producerInstruction, parameterBlock)
+  MIR_RECEIPT_FIELDS(MirFixedArrayDropSchedule, extents, leafType,
+                     leafClassInstance)
+  MIR_RECEIPT_FIELDS(MirFullExpression, id, hirExpression, statement,
+                     constructorInitializer, roots)
+  MIR_RECEIPT_FIELDS(
+      MirInstruction, id, kind, tombstone, hostedStartupOperation,
+      threadLocalStorage, hirValue, hirStatement, callSite,
+      constructorInitializer, callInputRole, callInputIndex, callInputKind,
+      retainedOwnerPlace, defaultArgument, preparedParameterDrop,
+      successResultDrop, successResultDestination, unsafeOperation,
+      rawMemoryAccess, result, destination, receiver, operands, parameterTypes,
+      closureCaptureTypes, closureCaptureModes, loan, borrowOrigin,
+      borrowArgument, borrowAccess, borrowArguments, borrowFields,
+      dependentTextPublication, provisionalTextRelays, borrowPlace,
+      restoresReferenceResult, restoredBorrowFields, operation, literal,
+      literalProvenance, programConstantSubstitution, enumOwner, enumValue,
+      enumVariant, payloadIndex, payloadExtractionKind, intrinsic,
+      intrinsicCallContract, objectLayoutType, neverReturns,
+      noNormalBorrowResult, tracksCaller, callerLocation, callerLocationSite,
+      forwardsCallerLocation, sourceLocation, synchronization, definedFailure,
+      elementCleanup, replacementCleanup, replacementPair, localFailureSites,
+      safetyDischarges, dispatch, dispatchOwner, functionTarget,
+      functionPointerFunctionTarget, functionPointerLambdaTarget,
+      nativeCalleeType, nativeCallbackAdapter, threadTaskAdapter,
+      scopedThreadTasks, constructorTarget, objectAllocation, bodyTarget,
+      constructorKind, lambdaTarget, callableArguments, callableBoundary,
+      callableInvocation, info, ownership, lifecycle, fullExpressionEnd,
+      earlyExitFullExpressionEnd, cleanupBoundaryEnd)
+  MIR_RECEIPT_FIELDS(MirLifecycleEvent, kind, source, target, conditional,
+                     failureCleanup)
+  MIR_RECEIPT_FIELDS(MirLiteralProvenance, kind, sourceValue, sourceOperation,
+                     sourceValues)
+  MIR_RECEIPT_FIELDS(MirLoan, id, parent, storedDependency, kind, source,
+                     additionalDependencies, referenceSelection, access,
+                     producedBy, carriers, storedField, designatedFields,
+                     conditions, lifecycleBound, twoPhase, entry, escapes)
+  MIR_RECEIPT_FIELDS(MirLoanDependency, source, parent, designatedFields,
+                     access, conditions)
+  MIR_RECEIPT_FIELDS(MirOperand, kind, value, place, loan, literal, type)
+  MIR_RECEIPT_FIELDS(MirPlace, id, hostedStartupOperation, root, binding,
+                     symbol, capture, temporary, value, loan, projections, type,
+                     access, traits, sourceValue, key, foreignStorage,
+                     initiallyAvailable)
+  MIR_RECEIPT_FIELDS(MirPlaceProjection, kind, field, index, constantIndex,
+                     selection)
+  MIR_RECEIPT_FIELDS(MirProgramConstantSubstitution, hirValue, constant)
+  MIR_RECEIPT_FIELDS(MirRangeEndpointParking, cursor, endValue, beginCall,
+                     endCall, endReceiver, park, restore, failureRestores)
+  MIR_RECEIPT_FIELDS(MirRangeIteration, id, hirStatement, coreLoop, strategy,
+                     rangeType, iteratorType, sentinelType, elementType,
+                     elementAccess, owner, rangeCarrier, iterator, sentinel,
+                     element, elementOwner, elementOwnerStatement, rangeLoan,
+                     elementLoan, elementOwnerLoan, elementAccessValue,
+                     elementAccessSource, dereferenceFunction, elementOwnerDrop,
+                     elementSourceDrop, ownerDrop, conditionEntryBlock,
+                     conditionBlock, bodyBlock, incrementBlock, cleanupBlock,
+                     exitBlock, arrayLength, ownsRangeTemporary,
+                     materializesElementValue, elementBorrowsCursorRegions,
+                     endpointParking)
+  MIR_RECEIPT_FIELDS(MirReferenceSelection, value, carrier, transferredFrom,
+                     fields, conditions, reference)
+  MIR_RECEIPT_FIELDS(MirSafetyDischarge, family, origin, outcome)
+  MIR_RECEIPT_FIELDS(MirScopedThreadTask, adapter, dependency)
+  MIR_RECEIPT_FIELDS(MirSourceDebugTables, domain, scopes, locals, statements,
+                     values, localEnds, valueEvents)
+  MIR_RECEIPT_FIELDS(MirSourceLocal, declaration, place, policy)
+  MIR_RECEIPT_FIELDS(MirSourceLocalEnd, local, point)
+  MIR_RECEIPT_FIELDS(MirSourceValueEvent, local, point, value)
+  MIR_RECEIPT_FIELDS(MirSwitchTarget, value, target, arguments)
+  MIR_RECEIPT_FIELDS(MirTerminator, kind, hostedStartupOperation, hirValue,
+                     hirStatement, value, returnLoan, invokeInstruction,
+                     failureRecord, target, elseTarget, targetArguments,
+                     elseArguments, switchTargets, successLifecycle, provenance)
+  MIR_RECEIPT_FIELDS(MirTerminatorProvenance, kind, foldSourceValue)
+  MIR_RECEIPT_FIELDS(MirValue, id, hostedStartupOperation, sourceValue, info,
+                     definitionBlock, definition, borrowDependencies)
+  MIR_RECEIPT_FIELDS(MirValueUse, value, kind, block, instruction, place,
+                     edgeTarget, edgeIndex, operandIndex)
+  MIR_RECEIPT_FIELDS(OwnershipEvent, kind, place, before, after, reachable)
+  MIR_RECEIPT_FIELDS(OwnershipStateSet, bits)
+  MIR_RECEIPT_FIELDS(PlaceDomain, snapshot, body, revision)
+  MIR_RECEIPT_FIELDS(PlaceKey, domain, root, receiver, projections)
+  MIR_RECEIPT_FIELDS(PlaceProjection, kind, field, index, selection)
+  MIR_RECEIPT_FIELDS(RestoredBorrowField, fields, referenceType)
+  MIR_RECEIPT_FIELDS(SemanticType, kind, nativeCScalar, arguments,
+                     valueArguments, classId, enumId, genericParameterId,
+                     functionId, lambdaId, lambdaParameterCount,
+                     lambdaCaptureCount, lambdaContext, arrayLength,
+                     arrayLengthParameterId, referenceAccess, pointerAccess,
+                     signatureReceiver, concretePack, projectionConcept,
+                     projectionMember)
+  MIR_RECEIPT_FIELDS(SemanticTypeTraits, ownership, drop, copyable, movable,
+                     copyAssignable, moveAssignable, containsBorrowedState,
+                     transferCapable, shareCapable, relocation)
+  MIR_RECEIPT_FIELDS(SourceDebugAnchor, id, scope, source)
+  MIR_RECEIPT_FIELDS(SourceDebugScope, id, parent, sourceUnit, source,
+                     expansion)
+  MIR_RECEIPT_FIELDS(SourceLocationLiteral, file, function, line, column)
+  MIR_RECEIPT_FIELDS(SourceSpan, source, start, end, line)
+  MIR_RECEIPT_FIELDS(SwitchCaseValue, kind, type, value, enumOwner)
+  MIR_RECEIPT_FIELDS(SynchronizationOperation, kind, order, failureOrder)
+  MIR_RECEIPT_FIELDS(Token, kind, numericSuffix, sourceLength, lexeme, literal,
+                     position, line, source, completion, generated, expansion,
+                     leadingDocumentationMarkdown, configurationFlagDefined,
+                     configurationFlagReference)
+#undef MIR_RECEIPT_FIELDS
+};
+} // namespace
+
+bool copiedReferenceCallResult(const MirInstruction &producer,
+                               const MirProgram *program) {
+  if (!program || !producer.functionTarget || producer.loan ||
+      producer.dispatch != CallDispatch::Static ||
+      producer.borrowAccess != AccessMode::ReadOnly)
+    return false;
+  const auto *target = program->findFunctionInstance(*producer.functionTarget);
+  return target && producer.info.type == target->returnType &&
+         copiedReferenceParameter(*target).has_value();
+}
+
+std::string functionBodyVerificationKey(const MirBody &body,
+                                        const MirProgram *program) {
+  BodyKeyWriter writer;
+  writer.fields(body);
+  if (!writer.complete || writer.bytes.size() > writer.maxBytes)
+    return {};
+  // This is the only callee-body fact the structural pass queries. Loan
+  // flow and all whole-program checks run with their current inputs on hits.
+  for (const auto &block : body.blocks)
+    for (const auto &inst : block.instructions)
+      if (inst.kind == MirInstructionKind::Call && inst.functionTarget &&
+          inst.borrowOrigin != BorrowOriginKind::None)
+        writer.write(copiedReferenceCallResult(inst, program));
+  auto digest = llvm::BLAKE3::hash(
+      llvm::ArrayRef(reinterpret_cast<const uint8_t *>(writer.bytes.data()),
+                     writer.bytes.size()));
+  return {reinterpret_cast<const char *>(digest.data()), digest.size()};
+}
+} // namespace lang::mir_detail

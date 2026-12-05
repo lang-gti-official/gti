@@ -3,6 +3,7 @@
 #include "../../src/compiler/mir_verification_session.h"
 #include "gti/frontend.h"
 #include "gti/mir_lowering.h"
+#include "gti/mir_verifier.h"
 #include "unit_test.h"
 
 #include <iostream>
@@ -97,6 +98,19 @@ GTI_UNIT_TEST(incremental_mir_boundary_inputs) {
   };
   if (restoredConflict() || restored.restoredBoundaryHits() != 1)
     return 1;
+  // Unsigned partial rows cannot be promoted by restoring them alongside
+  // a function snapshot, even if nobody visits their associated bodies.
+  MirVerificationCache collecting;
+  collecting.restoreBoundarySnapshot(cache.boundarySnapshot());
+  collecting.restoreVerifiedFunctionSnapshot({});
+  if (!collecting.boundarySnapshot().empty())
+    return 1;
+  mir_detail::VerificationSession checked(&collecting, nullptr);
+  auto dom = computeMirDominance(body, &checked);
+  if (mir_detail::conflictingExpressionBoundaries(body, {2}, *dom, &checked) ||
+      collecting.restoredBoundaryHits() != 0 ||
+      collecting.boundarySnapshot().empty())
+    return 1;
   // Identical edges and markers. Moving the restart to after the marker
   // makes both markers reachable in one evaluation.
   std::swap(body.blocks[2].instructions[0], body.blocks[2].instructions[1]);
@@ -114,4 +128,40 @@ GTI_UNIT_TEST(incremental_mir_boundary_inputs) {
   // A malformed target can never hit a previously verified dominance tree.
   body.blocks[1].terminator.target = 12;
   return computeMirDominance(body, &session) ? 1 : 0;
+}
+
+GTI_UNIT_TEST(restored_mir_function_checks_current_cleanup) {
+  using namespace lang;
+  const auto result = Frontend().analyze(
+      "cleanup.gti", "struct Owner { Owner() {} ~Owner() {} }; "
+                     "int main() { Owner live{}; return 1; }");
+  if (!result.mirValid || !result.diagnostics.empty())
+    return 1;
+  for (const auto &fn : result.mir.functionInstances()) {
+    if (fn.body.dropObligations.empty())
+      continue;
+    MirVerificationCache first;
+    first.restoreVerifiedFunctionSnapshot({});
+    mir_detail::VerificationSession cold(&first, nullptr);
+    if (!verifyMirBody(fn.body, fn.id, &cold, &result.mir).valid())
+      return 1;
+    auto snapshot = first.verifiedFunctionSnapshot();
+    if (snapshot.empty())
+      return 1;
+    MirVerificationCache next;
+    next.restoreVerifiedFunctionSnapshot(snapshot);
+    mir_detail::VerificationSession warm(&next, nullptr);
+    if (!verifyMirBody(fn.body, fn.id, &warm, &result.mir).valid() ||
+        next.restoredFunctionHits() != 1)
+      return 1;
+    // Leave every declaration, instruction and edge alone. Discard only the
+    // verified cleanup inventory. A receipt from the original body must miss.
+    auto damaged = fn.body;
+    damaged.dropObligations.clear();
+    return verifyMirBody(damaged, fn.id, &warm, &result.mir).valid() ||
+                   next.restoredFunctionHits() != 1
+               ? 1
+               : 0;
+  }
+  return 1;
 }

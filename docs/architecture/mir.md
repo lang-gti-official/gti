@@ -3298,6 +3298,18 @@ test the others. Cache hits require exact equality and only reuse that proof.
 Current loan origins, callee contracts, drop coverage and cleanup ordering
 still pass through their owning verifiers. A rejected proof is never cached.
 
+Project builds can also retain the successful structural verification of a
+source function across compiler runs. The receipt binds the complete current
+MIR body, including places, uses, source and lifecycle metadata, and the
+callee predicate used to validate a copied reference argument. A structured
+encoding feeds BLAKE3-256. A change to the member count of a serialized record
+requires updating its encoder. Only compiler-authenticated receipts can
+answer this query. Oversized inputs and missing receipts take the full path.
+Loan flow runs against the current program on every receipt hit, including
+the current results for callees. Whole-program verification still validates
+the assembled program and its cross-body contracts. Queries that observe
+intermediate ownership or lifetime facts continue to run the full body check.
+
 Scalar-initialization dataflow checks a local checked `Borrow` at reference
 formation, as well as staged and direct call inputs. Its referent must be
 definitely initialized on every reachable predecessor. Later reads through a

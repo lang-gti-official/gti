@@ -1,0 +1,2 @@
+export module shared;
+export int twice(int n) { return n + n; }

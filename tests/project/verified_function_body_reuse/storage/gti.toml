@@ -1,0 +1,5 @@
+manifest-version = 1
+[package]
+name = "storage"
+version = "1.0.0"
+default-library = false

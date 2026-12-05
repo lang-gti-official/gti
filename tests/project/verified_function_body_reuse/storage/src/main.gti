@@ -1,0 +1,10 @@
+export module main;
+
+export namespace store {
+  mut int first = 5;
+  mut int spare = 0;
+  void touch() { spare = 2; }
+  int&<a> select<lifetime a, lifetime b>(int&<a> first, int&<b> second) {
+    return first;
+  }
+}

@@ -6,6 +6,7 @@
 #include "gti/optimization/coverage.h"
 #include "gti/optimization/safety.h"
 #include "gti/optimization/sccp.h"
+#include "mir_body_verification_key.h"
 #include "mir_carrier_flow.h"
 #include "mir_source_debug.h"
 #include "mir_storage_effects.h"
@@ -12341,6 +12342,14 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                   MirCarrierAnalysis *analysis = nullptr,
                   mir_detail::VerificationSession *reuse = nullptr) {
   const mir_detail::MirBodyReadScope readScope(body);
+  std::string functionKey;
+  if (!observations && body.kind == MirBodyKind::Function && reuse &&
+      reuse->functionReceiptsEnabled()) {
+    functionKey = mir_detail::functionBodyVerificationKey(body, program);
+    if (!functionKey.empty() && reuse->reuseVerifiedFunction(functionKey))
+      return verifyMirLoanFlow(body, owner, {}, nullptr, nullptr, {},
+                               observations, program, analysis);
+  }
   if (auto sourceDebug = verifyMirSourceDebugStructure(body, owner);
       !sourceDebug.valid())
     return sourceDebug;
@@ -13444,15 +13453,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
               !sameCallInputTraits(producer->info.traits, input.info.traits)) {
             return false;
           }
-          const auto *target =
-              program ? program->findFunctionInstance(*producer->functionTarget)
-                      : nullptr;
           const bool copiedContents =
-              !producer->loan && target &&
-              producer->dispatch == CallDispatch::Static &&
-              producer->info.type == target->returnType &&
-              producer->borrowAccess == AccessMode::ReadOnly &&
-              mir_detail::copiedReferenceParameter(*target).has_value();
+              mir_detail::copiedReferenceCallResult(*producer, program);
           const MirLoan *retained =
               producer->loan ? body.findLoan(*producer->loan) : nullptr;
           const MirPlace *loanSource =
@@ -18478,8 +18480,11 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
       !ranges.valid()) {
     return ranges;
   }
-  return verifyMirLoanFlow(body, owner, {}, nullptr, nullptr, {}, observations,
-                           program, analysis);
+  auto result = verifyMirLoanFlow(body, owner, {}, nullptr, nullptr, {},
+                                  observations, program, analysis);
+  if (!functionKey.empty() && result.valid())
+    reuse->rememberVerifiedFunction(std::move(functionKey));
+  return result;
 }
 
 MirVerificationResult verifyMirBody(const MirBody &body, std::size_t owner,

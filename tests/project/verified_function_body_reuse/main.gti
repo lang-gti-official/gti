@@ -1,0 +1,9 @@
+import storage;
+import "middle.gti";
+
+int main() {
+  int& held = store::first;
+  api::relay();
+  api::Numbers numbers{held, 1};
+  return api::total(numbers);
+}

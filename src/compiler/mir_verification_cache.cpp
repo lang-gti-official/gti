@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <limits>
 #include <mutex>
+#include <set>
 #include <variant>
 
 namespace lang {
@@ -64,7 +65,7 @@ public:
     std::lock_guard lock(mutex);
     for (const auto &row : rows)
       if (row)
-        visit(row->key);
+        visit(row->key, row->restored);
   }
 };
 } // namespace
@@ -72,10 +73,57 @@ struct MirVerificationCache::Storage {
   FactTable<MirDominanceInfo> dominance;
   FactTable<std::monostate> boundaries;
   std::atomic<std::size_t> restoredHits{0}, roundReuses{0};
+  // Restore once before analysis. Retain only functions reached and proven by
+  // this invocation when publishing the next receipt set.
+  static constexpr std::size_t maxFunctions = 32768, digestBytes = 32;
+  bool collectFunctions = false;
+  bool authenticatedBoundaries = false;
+  mutable std::mutex functionMutex;
+  std::set<std::string> restoredFunctions, currentFunctions;
+  std::size_t functionHits = 0;
 };
 MirVerificationCache::MirVerificationCache()
     : storage(std::make_unique<Storage>()) {}
 MirVerificationCache::~MirVerificationCache() = default;
+
+void MirVerificationCache::restoreVerifiedFunctionSnapshot(
+    std::string_view authenticated, bool authenticatedBoundaries) {
+  std::lock_guard lock(storage->functionMutex);
+  storage->collectFunctions = true;
+  storage->authenticatedBoundaries = authenticatedBoundaries;
+  storage->restoredFunctions.clear();
+  storage->currentFunctions.clear();
+  storage->functionHits = 0;
+  constexpr std::string_view format = "GTI-MIR-FUNCTIONS-1\n";
+  if (!authenticated.starts_with(format))
+    return;
+  authenticated.remove_prefix(format.size());
+  if (authenticated.size() % Storage::digestBytes ||
+      authenticated.size() / Storage::digestBytes > Storage::maxFunctions)
+    return;
+  while (!authenticated.empty()) {
+    storage->restoredFunctions.emplace(
+        authenticated.substr(0, Storage::digestBytes));
+    authenticated.remove_prefix(Storage::digestBytes);
+  }
+}
+
+std::string MirVerificationCache::verifiedFunctionSnapshot() const {
+  std::lock_guard lock(storage->functionMutex);
+  if (storage->currentFunctions.empty())
+    return {};
+  std::string bytes = "GTI-MIR-FUNCTIONS-1\n";
+  bytes.reserve(bytes.size() +
+                storage->currentFunctions.size() * Storage::digestBytes);
+  for (const auto &digest : storage->currentFunctions)
+    bytes += digest;
+  return bytes;
+}
+
+std::size_t MirVerificationCache::restoredFunctionHits() const {
+  std::lock_guard lock(storage->functionMutex);
+  return storage->functionHits;
+}
 
 std::string MirVerificationCache::boundarySnapshot() const {
   std::string bytes;
@@ -84,7 +132,10 @@ std::string MirVerificationCache::boundarySnapshot() const {
     for (unsigned i = 0; i < 4; ++i)
       bytes.push_back(static_cast<char>(word >> (8 * i)));
   };
-  storage->boundaries.visitKeys([&](const auto &key) {
+  storage->boundaries.visitKeys([&](const auto &key, bool restored) {
+    if (restored && storage->collectFunctions &&
+        !storage->authenticatedBoundaries)
+      return;
     for (auto word : key)
       if (word > std::numeric_limits<std::uint32_t>::max())
         return;
@@ -130,6 +181,31 @@ namespace mir_detail {
 VerificationSession::VerificationSession(MirVerificationCache *cache,
                                          FrontendWorkMetrics *work)
     : cache(cache), work(work) {}
+
+bool VerificationSession::functionReceiptsEnabled() const {
+  return cache && cache->storage->collectFunctions;
+}
+
+bool VerificationSession::reuseVerifiedFunction(const std::string &key) {
+  auto &s = *cache->storage;
+  std::lock_guard lock(s.functionMutex);
+  if (s.currentFunctions.contains(key))
+    return true;
+  if (!s.restoredFunctions.contains(key))
+    return false;
+  if (s.currentFunctions.size() < s.maxFunctions) {
+    s.currentFunctions.insert(key);
+    ++s.functionHits;
+  }
+  return true;
+}
+
+void VerificationSession::rememberVerifiedFunction(std::string key) {
+  auto &s = *cache->storage;
+  std::lock_guard lock(s.functionMutex);
+  if (s.currentFunctions.size() < s.maxFunctions)
+    s.currentFunctions.insert(std::move(key));
+}
 void VerificationSession::recordRoundBody(bool reused) {
   if (cache && reused)
     ++cache->storage->roundReuses;
@@ -155,6 +231,11 @@ bool VerificationSession::knowsExclusiveBoundaries(
     const std::vector<std::size_t> &key) {
   bool restored = false;
   bool hit = cache->storage->boundaries.lookup(key, &restored).has_value();
+  // An unsigned boundary snapshot cannot contribute evidence to a signed
+  // function receipt. The fresh walk promotes the fact to process-local.
+  if (restored && functionReceiptsEnabled() &&
+      !cache->storage->authenticatedBoundaries)
+    hit = false;
   if (hit && restored)
     ++cache->storage->restoredHits;
   if (work) {
