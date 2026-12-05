@@ -1,0 +1,7 @@
+// Rewriting a native header in place with equal size and mtime rebuilds its caller.
+$ python3 -c "import os; os.utime('value.h', (1000000000, 1000000000))"
+$ gti run --incremental
+? 23
+$ python3 -c "import os; from pathlib import Path; p = Path('value.h'); p.write_text(p.read_text().replace('23', '31')); os.utime(p, (1000000000, 1000000000))"
+$ gti run --incremental
+? 31

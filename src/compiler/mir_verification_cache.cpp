@@ -220,6 +220,11 @@ void VerificationSession::rememberVerifiedFunction(std::string key) {
   if (s.currentFunctions.size() < s.maxReceipts)
     s.currentFunctions.insert(std::move(key));
 }
+
+void VerificationSession::recordEndpointBodyReuse() {
+  if (work)
+    ++work->mirEndpointBodyReuses;
+}
 void VerificationSession::recordRoundBody(bool reused) {
   if (cache && reused)
     ++cache->storage->roundReuses;

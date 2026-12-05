@@ -15,6 +15,7 @@ class VerificationSession final {
 public:
   VerificationSession(MirVerificationCache *cache, FrontendWorkMetrics *work);
   void recordRoundBody(bool reused);
+  void recordEndpointBodyReuse();
   bool enabled() const { return cache != nullptr; }
   bool functionReceiptsEnabled() const;
   bool reuseVerifiedFunction(const std::string &key);

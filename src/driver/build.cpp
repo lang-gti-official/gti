@@ -10,6 +10,7 @@
 #include "gti/hir_expression_cache.h"
 #include "gti/llvm_backend.h"
 #include "gti/mir_verification_cache.h"
+#include "native_dependency_fingerprints.h"
 #include "runtime_text_replay.h"
 #include "sha256.h"
 
@@ -21,6 +22,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -1058,53 +1060,10 @@ struct NativeLinkIdentityPlan {
   std::vector<ResolvedNativeFramework> frameworks;
 };
 
-constexpr std::string_view nativeDiscoverySchema = "gti-native-discovery-v1";
+constexpr std::string_view nativeDiscoverySchema = "gti-native-discovery-v2";
 constexpr std::string_view nativeDiscoveryDirectory = "native-discovery";
 
-// The stat facts under which a memoized discovery may trust a recorded
-// content digest without rereading the file. Any difference rehashes the
-// file; equal content then repairs the stamp.
-struct FileStamp {
-  std::uint64_t size = 0;
-  std::uint64_t modifiedNs = 0;
-  std::uint64_t inode = 0;
-
-  bool operator==(const FileStamp &) const = default;
-};
-
-std::optional<FileStamp> stampFile(const std::filesystem::path &path) {
-#if defined(_WIN32)
-  std::error_code error;
-  const std::uintmax_t size = std::filesystem::file_size(path, error);
-  if (error) {
-    return std::nullopt;
-  }
-  const std::filesystem::file_time_type written =
-      std::filesystem::last_write_time(path, error);
-  if (error) {
-    return std::nullopt;
-  }
-  return FileStamp{.size = static_cast<std::uint64_t>(size),
-                   .modifiedNs = static_cast<std::uint64_t>(
-                       written.time_since_epoch().count()),
-                   .inode = 0};
-#else
-  struct stat info{};
-  if (::stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) {
-    return std::nullopt;
-  }
-#if defined(__APPLE__)
-  const timespec &modified = info.st_mtimespec;
-#else
-  const timespec &modified = info.st_mtim;
-#endif
-  return FileStamp{.size = static_cast<std::uint64_t>(info.st_size),
-                   .modifiedNs = static_cast<std::uint64_t>(modified.tv_sec) *
-                                     1000000000ULL +
-                                 static_cast<std::uint64_t>(modified.tv_nsec),
-                   .inode = static_cast<std::uint64_t>(info.st_ino)};
-#endif
-}
+using detail::NativeFileStamp;
 
 std::uint64_t wallClockNs() {
   return static_cast<std::uint64_t>(
@@ -1113,35 +1072,10 @@ std::uint64_t wallClockNs() {
           .count());
 }
 
-// The entry names of a directory, which decide whether a file could now
-// shadow an include the compiler resolved elsewhere. A directory that cannot
-// be listed has the fixed identity "absent".
-std::string directoryNamesDigest(const std::filesystem::path &directory) {
-  std::error_code error;
-  std::vector<std::string> names;
-  for (std::filesystem::directory_iterator iterator(directory, error), end;
-       iterator != end; iterator.increment(error)) {
-    if (error) {
-      break;
-    }
-    names.push_back(iterator->path().filename().string());
-  }
-  if (error) {
-    return "absent";
-  }
-  std::sort(names.begin(), names.end());
-  IdentityBuilder identity;
-  identity.add("names", static_cast<std::uint64_t>(names.size()));
-  for (const std::string &name : names) {
-    identity.add("name", name);
-  }
-  return identity.finish();
-}
-
 struct DiscoveredDependency {
   std::string path;
   FileDigest digest;
-  FileStamp stamp;
+  NativeFileStamp stamp;
 };
 
 struct WatchedDirectory {
@@ -1172,7 +1106,9 @@ std::string renderNativeDiscoveryRecord(const NativeDiscoveryRecord &record) {
     text += "dependency " + dependency.digest.hash + " " +
             std::to_string(dependency.digest.size) + " " +
             std::to_string(dependency.stamp.modifiedNs) + " " +
-            std::to_string(dependency.stamp.inode) + " " + dependency.path +
+            std::to_string(dependency.stamp.inode) + " " +
+            std::to_string(dependency.stamp.changedNs) + " " +
+            std::to_string(dependency.stamp.device) + " " + dependency.path +
             "\n";
   }
   return text;
@@ -1229,7 +1165,8 @@ readNativeDiscoveryRecord(const std::filesystem::path &path) {
     } else if (kind == "dependency") {
       DiscoveredDependency dependency;
       if (!(fields >> dependency.digest.hash >> dependency.digest.size >>
-            dependency.stamp.modifiedNs >> dependency.stamp.inode) ||
+            dependency.stamp.modifiedNs >> dependency.stamp.inode >>
+            dependency.stamp.changedNs >> dependency.stamp.device) ||
           !validDigest(dependency.digest.hash) || fields.get() != ' ' ||
           !std::getline(fields, dependency.path) || dependency.path.empty()) {
         return std::nullopt;
@@ -1252,30 +1189,29 @@ readNativeDiscoveryRecord(const std::filesystem::path &path) {
 // was written, vouches for the recorded digest; anything else is rehashed,
 // and equal content repairs the stamp (`repaired`). Returns false when the
 // record no longer describes the inputs.
-bool nativeDiscoveryRecordHolds(NativeDiscoveryRecord &record, bool &repaired) {
+bool nativeDiscoveryRecordHolds(
+    NativeDiscoveryRecord &record, bool &repaired,
+    detail::NativeDependencyFingerprints &fingerprints) {
   repaired = false;
   for (const WatchedDirectory &directory : record.directories) {
-    if (directoryNamesDigest(directory.path) != directory.namesDigest) {
+    if (fingerprints.directory(directory.path) != directory.namesDigest) {
       return false;
     }
   }
-  constexpr std::uint64_t stampSettleNs = 2000000000ULL;
   for (DiscoveredDependency &dependency : record.dependencies) {
-    const std::optional<FileStamp> stamp = stampFile(dependency.path);
+    const auto stamp = detail::nativeFileStamp(dependency.path);
     if (!stamp) {
       return false;
     }
-    if (*stamp == dependency.stamp &&
-        stamp->modifiedNs + stampSettleNs < record.writtenNs) {
+    if (*stamp == dependency.stamp && stamp->settledBefore(record.writtenNs)) {
       continue;
     }
-    std::string ignored;
-    const std::optional<FileDigest> digest =
-        digestFile(dependency.path, ignored);
-    if (!digest || *digest != dependency.digest) {
+    const auto header = fingerprints.header(dependency.path);
+    if (!header || header->usesTimeMacro ||
+        header->digest != dependency.digest) {
       return false;
     }
-    dependency.stamp = *stamp;
+    dependency.stamp = header->stamp;
     repaired = true;
   }
   return true;
@@ -1322,37 +1258,16 @@ void writeNativeDiscoveryRecord(const std::filesystem::path &memo,
 // report into the cache identity: every file the preprocessor opened joins
 // with content identity, and the preprocessed translation unit itself is
 // hashed so include resolution changes (for example a newly added shadowing
-// header) always change the key. `memo` names this probe's persisted record;
-// a record whose watched directories and dependency contents still hold
-// answers without running the preprocessor. Policy violations set
-// `policyBypassDetail`; mechanical failures set `errorMessage`.
-bool addNativeSourceDiscovery(
+// header) always change the key.
+bool finishNativeSourceDiscovery(
+    detail::NativeDependencyFingerprints &fingerprints,
     IdentityBuilder &identity, std::string_view label,
-    const std::vector<std::string> &probeCommand,
-    const std::filesystem::path &source,
+    const ProcessResult &probe, const std::filesystem::path &source,
     const std::filesystem::path &preprocessed,
     const std::filesystem::path &depfile,
     const std::vector<std::filesystem::path> &includeDirectories,
     const std::optional<std::filesystem::path> &memo, std::string &errorMessage,
     std::string &policyBypassDetail) {
-  if (memo) {
-    if (std::optional<NativeDiscoveryRecord> record =
-            readNativeDiscoveryRecord(*memo)) {
-      bool repaired = false;
-      if (nativeDiscoveryRecordHolds(*record, repaired)) {
-        addNativeDiscoveryIdentity(identity, label, source, *record);
-        if (repaired) {
-          writeNativeDiscoveryRecord(*memo, *record);
-        }
-        return true;
-      }
-    }
-  }
-
-  const ProcessResult probe = invokeProcess(
-      probeCommand, {.outputMode = ProcessOutputMode::Capture,
-                     .captureSuccessfulOutput = false,
-                     .description = "native dependency discovery"});
   if (!probe.succeeded()) {
     errorMessage = "native dependency discovery failed for '" +
                    source.string() + "' with exit code " +
@@ -1387,23 +1302,18 @@ bool addNativeSourceDiscovery(
     watched.push_back(normalizedAbsolute(directory).generic_string());
   }
   for (const std::string &dependency : discovered) {
-    // Stamp before reading so a write racing the probe is rehashed later.
-    const std::optional<FileStamp> stamp = stampFile(dependency);
-    const std::optional<std::string> contents =
-        readTextFile(dependency, errorMessage);
-    if (!contents) {
+    const auto header = fingerprints.header(dependency);
+    if (!header) {
+      errorMessage = "cannot verify native dependency '" + dependency + "'";
       return false;
     }
-    if (containsTimeSensitivePreprocessorUse(*contents)) {
+    if (header->usesTimeMacro) {
       policyBypassDetail = "time-and-date preprocessor macros in '" +
                            dependency + "' prevent deterministic native reuse";
       return false;
     }
-    record.dependencies.push_back(
-        DiscoveredDependency{.path = dependency,
-                             .digest = FileDigest{.hash = digestText(*contents),
-                                                  .size = contents->size()},
-                             .stamp = stamp.value_or(FileStamp{})});
+    record.dependencies.push_back(DiscoveredDependency{
+        .path = dependency, .digest = header->digest, .stamp = header->stamp});
     watched.push_back(
         std::filesystem::path(dependency).parent_path().generic_string());
   }
@@ -1420,8 +1330,14 @@ bool addNativeSourceDiscovery(
     std::sort(watched.begin(), watched.end());
     watched.erase(std::unique(watched.begin(), watched.end()), watched.end());
     for (const std::string &directory : watched) {
-      record.directories.push_back(WatchedDirectory{
-          .path = directory, .namesDigest = directoryNamesDigest(directory)});
+      auto names = fingerprints.directory(directory);
+      if (!names) {
+        errorMessage =
+            "cannot verify native include directory '" + directory + "'";
+        return false;
+      }
+      record.directories.push_back(
+          {.path = directory, .namesDigest = std::move(*names)});
     }
     writeNativeDiscoveryRecord(*memo, record);
   }
@@ -1486,7 +1402,8 @@ struct NativeObjectInput {
 };
 
 std::optional<std::string>
-buildCacheKey(const ExecutableBuildRequest &request,
+buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
+              const ExecutableBuildRequest &request,
               const CompilationInputs &inputs, const BuildCachePolicy &policy,
               const NativeLinkIdentityPlan &linkPlan, std::string &errorMessage,
               std::string &policyBypassDetail, bool compilationOnly,
@@ -1864,6 +1781,41 @@ buildCacheKey(const ExecutableBuildRequest &request,
                      temporaryError.message();
       return std::nullopt;
     }
+    struct NativeProbe {
+      std::filesystem::path source, preprocessed, depfile;
+      std::string label;
+      std::vector<std::filesystem::path> includes;
+      std::optional<std::filesystem::path> memo;
+      std::optional<std::string> digest;
+      // Destroy the child first if a different probe fails.
+      std::optional<TemporaryArtifact> preprocessedCleanup, depfileCleanup;
+      std::optional<StartedProcess> process;
+    };
+    std::deque<NativeProbe> probes;
+    const auto finishProbe = [&]() {
+      auto &probe = probes.front();
+      if (probe.process) {
+        IdentityBuilder discovered;
+        if (!finishNativeSourceDiscovery(
+                fingerprints, discovered, probe.label, probe.process->wait(),
+                probe.source, probe.preprocessed, probe.depfile, probe.includes,
+                probe.memo, errorMessage, policyBypassDetail))
+          return false;
+        probe.digest = discovered.finish();
+      }
+      identity.add(probe.label, *probe.digest);
+      if (nativeKeys && probe.memo)
+        nativeKeys->push_back(
+            {probe.source, *probe.memo, probe.label, *probe.digest});
+      probes.pop_front();
+      return true;
+    };
+    const auto finishProbes = [&]() {
+      while (!probes.empty())
+        if (!finishProbe())
+          return false;
+      return true;
+    };
     const NativeToolchain nativeToolchain;
     // Every probe must repeat the exact include search and argument vector
     // the object compile will use, or discovery would report a different
@@ -1873,12 +1825,18 @@ buildCacheKey(const ExecutableBuildRequest &request,
             bool cSource,
             const std::vector<std::filesystem::path> &includeDirectories,
             const std::vector<std::string> &arguments, CStandard cStandard) {
-          const std::filesystem::path preprocessed = stagedArtifactPath(
+          auto &probe = probes.emplace_back();
+          probe.label = label;
+          probe.source = source;
+          probe.includes = includeDirectories;
+          auto &preprocessed = probe.preprocessed;
+          auto &depfile = probe.depfile;
+          preprocessed = stagedArtifactPath(
               temporaryRoot / (source.stem().string() + ".gti-discovery.i"));
-          const std::filesystem::path depfile = stagedArtifactPath(
+          depfile = stagedArtifactPath(
               temporaryRoot / (source.stem().string() + ".gti-discovery.d"));
-          TemporaryArtifact preprocessedCleanup(preprocessed, true);
-          TemporaryArtifact depfileCleanup(depfile, true);
+          probe.preprocessedCleanup.emplace(preprocessed, true);
+          probe.depfileCleanup.emplace(depfile, true);
           const auto effectiveArguments = nativeSourceArguments(
               arguments, native, request.compilation().debugInfo());
           const std::vector<std::string> probeCommand =
@@ -1897,7 +1855,7 @@ buildCacheKey(const ExecutableBuildRequest &request,
                                 includeDirectories, effectiveArguments,
                                 native.targetPolicy),
                             depfile);
-          std::optional<std::filesystem::path> memo;
+          auto &memo = probe.memo;
           if (!policy.root.empty()) {
             IdentityBuilder key;
             key.add("discovery.context", probeContextDigest);
@@ -1930,17 +1888,22 @@ buildCacheKey(const ExecutableBuildRequest &request,
             }
             memo = policy.root / nativeDiscoveryDirectory / key.finish();
           }
-          IdentityBuilder discovered;
-          if (!addNativeSourceDiscovery(discovered, label, probeCommand, source,
-                                        preprocessed, depfile,
-                                        includeDirectories, memo, errorMessage,
-                                        policyBypassDetail))
-            return false;
-          const std::string digest = discovered.finish();
-          identity.add(label, digest);
-          if (nativeKeys && memo)
-            nativeKeys->push_back({source, *memo, std::string(label), digest});
-          return true;
+          if (memo) {
+            if (auto record = readNativeDiscoveryRecord(*memo)) {
+              bool repaired = false;
+              if (nativeDiscoveryRecordHolds(*record, repaired, fingerprints)) {
+                IdentityBuilder discovered;
+                addNativeDiscoveryIdentity(discovered, label, source, *record);
+                probe.digest = discovered.finish();
+                if (repaired)
+                  writeNativeDiscoveryRecord(*memo, *record);
+              }
+            }
+          }
+          if (!probe.digest)
+            probe.process.emplace(startProcess(
+                probeCommand, {.description = "native dependency discovery"}));
+          return probes.size() < request.nativeJobs() || finishProbe();
         };
 
     std::vector<std::filesystem::path> cIncludeDirectories{
@@ -1967,6 +1930,9 @@ buildCacheKey(const ExecutableBuildRequest &request,
     // directories and validated macro definitions, so their probes use the
     // same scoping the object compiles do.
     for (const NativeDependencyGroup &group : native.dependencyGroups) {
+      // The package marker and its source digests are ordered cache inputs.
+      if (!finishProbes())
+        return std::nullopt;
       identity.add("native.dependency-group.discovery.package",
                    group.packageIdentity);
       std::vector<std::filesystem::path> groupCIncludes{
@@ -1990,6 +1956,8 @@ buildCacheKey(const ExecutableBuildRequest &request,
         }
       }
     }
+    if (!finishProbes())
+      return std::nullopt;
   }
   if (runtimeText) {
     auto materials = detail::projectBuildSourceMaterials(
@@ -4418,7 +4386,7 @@ ExecutableBuildRequest::ExecutableBuildRequest(
     std::optional<BuildReportRequest> buildReport,
     std::optional<CompiledLibraryTarget> compiledLibrary,
     std::optional<CompiledLibraryImport> compiledImport,
-    std::vector<CompiledLibraryImport> compiledImports)
+    std::vector<CompiledLibraryImport> compiledImports, unsigned nativeJobs)
     : compilationRequest(compiledLibrary ? compilation
                                          : compilation.forExecutable()),
       toolchainLayout(std::move(toolchain)),
@@ -4427,6 +4395,7 @@ ExecutableBuildRequest::ExecutableBuildRequest(
       compilerExecutable(std::move(nativeCompiler)),
       cCompilerExecutable(std::move(cCompiler)),
       additionalNativeInputs(std::move(nativeInputs)),
+      nativeJobLimit(std::max(1u, nativeJobs)),
       retainGeneratedSource(keepGeneratedSource),
       createParents(createParentDirectories),
       captureSuccessfulOutput(captureSuccessfulNativeOutput),
@@ -4852,6 +4821,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   std::optional<std::filesystem::path> cacheEntry;
   std::optional<std::filesystem::path> objectEntry;
   std::string unitProducer;
+  detail::NativeDependencyFingerprints fingerprints;
   std::vector<NativeObjectInput> nativeKeys;
   bool reusedObject = false;
   bool corruptCacheEntry = false;
@@ -4882,8 +4852,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           !request.compilation().optimizationOutputs().requested()) {
         std::string error, policyDetail;
         if (const auto key = buildCacheKey(
-                request, compilationInputs, *request.cache(), linkIdentityPlan,
-                error, policyDetail, true, &unitProducer)) {
+                fingerprints, request, compilationInputs, *request.cache(),
+                linkIdentityPlan, error, policyDetail, true, &unitProducer)) {
           objectEntry = request.cache()->root / "compile-object-v2" / *key;
           if (const auto diagnostic = managedPathDiagnostic(
                   *request.managedOutput(), *objectEntry, false)) {
@@ -4932,8 +4902,9 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       std::string cacheIdentityError;
       std::string cachePolicyBypass;
       const std::optional<std::string> key = buildCacheKey(
-          request, compilationInputs, *request.cache(), linkIdentityPlan,
-          cacheIdentityError, cachePolicyBypass, false, &unitProducer,
+          fingerprints, request, compilationInputs, *request.cache(),
+          linkIdentityPlan, cacheIdentityError, cachePolicyBypass, false,
+          &unitProducer,
           codegen.incremental && !request.compilation().debugInfo() &&
                   !request.nativeInputs().instrumentation
               ? &nativeKeys
@@ -5263,99 +5234,128 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
 
   const NativeToolchain nativeToolchain;
   std::size_t nativeIndex = 0;
-  // Restore to the invocation's staging path. Normal publication and linking
-  // still run, including when a previous interrupted build left an object.
-  const auto compileNative = [&](const auto &compileRequest,
-                                 const std::filesystem::path &object,
-                                 auto &compilations,
-                                 ExecutableBuildStatus compilerFailure) {
-    const auto &staged = compileRequest.output();
-    TemporaryArtifact cleanup(staged, true);
-    const auto command = nativeToolchain.command(compileRequest);
+  // Children write only invocation-specific staging files. Reap, record
+  // diagnostics, and publish in manifest order, including on cache hits.
+  struct NativeCompileJob {
+    std::filesystem::path source, object, staged, row;
+    std::vector<std::string> command;
     std::string key;
-    std::filesystem::path row;
-    std::string error;
-    const std::size_t index = nativeIndex++;
     const NativeObjectInput *input = nullptr;
-    if (cacheEntry && index < nativeKeys.size() &&
-        nativeKeys[index].source == compileRequest.source()) {
-      input = &nativeKeys[index];
-      IdentityBuilder identity;
-      identity.add("native-object-v1", input->memo.filename().string());
-      identity.add("translation-unit", input->digest);
-      for (const auto &argument : command)
-        identity.add("compile.arg", argument == staged.string()
-                                        ? std::string_view("<object>")
-                                        : std::string_view(argument));
-      key = identity.finish();
-      row = request.cache()->root / "native-object-v1" / key;
-      if (managedPathDiagnostic(*request.managedOutput(), row, false))
-        input = nullptr;
-    }
-    bool reused = false;
-    if (input) {
-      ++result.cache.nativeSources;
-      if (auto bytes =
-              readCompilationObjects(row, key, 1, result.cache.warning)) {
-        reused = writeBinaryFile(staged, bytes->front(), error);
-        if (reused)
-          ++result.cache.reusedNativeSources;
-      }
-    }
-    if (!reused) {
+    ExecutableBuildStatus compilerFailure;
+    // Reap a still-running child before removing its output on an early return.
+    std::optional<TemporaryArtifact> cleanup;
+    std::optional<StartedProcess> process;
+  };
+  std::deque<NativeCompileJob> jobs;
+  const auto finishNext = [&]() {
+    auto &job = jobs.front();
+    std::string error;
+    std::optional<ProcessResult> process;
+    if (job.process) {
       const ProgressScope compileProgress(progress, ProgressPhase::NativeSource,
-                                          compileRequest.source().string());
-      auto process = nativeToolchain.invoke(
-          compileRequest,
-          {.captureSuccessfulOutput =
-               input || request.captureSuccessfulNativeOutput()});
-      // A diagnostic-free translation unit can be replayed from bare object
-      // bytes. Keep warnings observable and detect input changes during
-      // compile.
-      if (input && process.succeeded() && process.output.empty() &&
-          !managedPathDiagnostic(*request.managedOutput(), row, true)) {
-        auto record = readNativeDiscoveryRecord(input->memo);
+                                          job.source.string());
+      process = job.process->wait();
+      // A cached object must reproduce all observable compiler diagnostics and
+      // still match the inputs that were discovered before compilation.
+      if (job.input && process->succeeded() && process->output.empty() &&
+          !managedPathDiagnostic(*request.managedOutput(), job.row, true)) {
+        auto record = readNativeDiscoveryRecord(job.input->memo);
         bool repaired = false;
-        if (record && nativeDiscoveryRecordHolds(*record, repaired)) {
+        if (record &&
+            nativeDiscoveryRecordHolds(*record, repaired, fingerprints)) {
           IdentityBuilder current;
-          addNativeDiscoveryIdentity(current, input->label, input->source,
+          addNativeDiscoveryIdentity(current, job.input->label, job.source,
                                      *record);
-          if (current.finish() == input->digest) {
-            if (auto bytes = readTextFile(staged, error)) {
+          if (current.finish() == job.input->digest) {
+            if (auto bytes = readTextFile(job.staged, error)) {
               auto payload = compilationObjectsPayload({std::move(*bytes)});
               if (!publishTextAtomically(
-                      row, key + digestText(payload) + payload, error))
+                      job.row, job.key + digestText(payload) + payload, error))
                 result.cache.warning =
                     "gti: could not cache native source object: " + error;
             }
           }
         }
       }
-      if (process.succeeded() && !request.captureSuccessfulNativeOutput())
-        process.output.clear();
-      compilations.push_back({.source = compileRequest.source(),
-                              .object = object,
-                              .command = command,
-                              .process = std::move(process)});
-      if (!compilations.back().process.succeeded()) {
-        generatedArtifact.keep();
-        result.generatedSourceRetained = true;
-        result.status = compilerFailure;
-        return false;
+      if (process->succeeded() && !request.captureSuccessfulNativeOutput())
+        process->output.clear();
+    }
+    const bool compiled = !process || process->succeeded();
+    std::optional<ArtifactPublishResult> published;
+    if (compiled)
+      published = publishArtifact(job.staged, job.object);
+    if (process) {
+      const auto record = [&](auto &compilations) {
+        compilations.push_back({.source = job.source,
+                                .object = job.object,
+                                .command = std::move(job.command),
+                                .process = std::move(*process),
+                                .artifactPublishResult = published});
+      };
+      if (job.compilerFailure == ExecutableBuildStatus::NativeCCompilerFailure)
+        record(result.cCompilations);
+      else
+        record(result.cppCompilations);
+    }
+    if (!compiled || !published->succeeded()) {
+      result.status =
+          compiled ? ExecutableBuildStatus::NativeObjectPublicationFailure
+                   : job.compilerFailure;
+      if (compiled)
+        result.driverDiagnostic = "gti: failed to publish native object '" +
+                                  job.object.string() +
+                                  "': " + published->error.message();
+      generatedArtifact.keep();
+      result.generatedSourceRetained = true;
+      return false;
+    }
+    jobs.pop_front();
+    return true;
+  };
+  const auto compileNative = [&](const auto &compileRequest,
+                                 const std::filesystem::path &object,
+                                 ExecutableBuildStatus compilerFailure) {
+    auto &job = jobs.emplace_back();
+    job.source = compileRequest.source();
+    job.object = object;
+    job.staged = compileRequest.output();
+    job.cleanup.emplace(job.staged, true);
+    job.command = nativeToolchain.command(compileRequest);
+    job.compilerFailure = compilerFailure;
+    const std::size_t index = nativeIndex++;
+    if (cacheEntry && index < nativeKeys.size() &&
+        nativeKeys[index].source == job.source) {
+      job.input = &nativeKeys[index];
+      IdentityBuilder identity;
+      identity.add("native-object-v1", job.input->memo.filename().string());
+      identity.add("translation-unit", job.input->digest);
+      for (const auto &argument : job.command)
+        identity.add("compile.arg", argument == job.staged.string()
+                                        ? std::string_view("<object>")
+                                        : std::string_view(argument));
+      job.key = identity.finish();
+      job.row = request.cache()->root / "native-object-v1" / job.key;
+      if (managedPathDiagnostic(*request.managedOutput(), job.row, false))
+        job.input = nullptr;
+    }
+    bool reused = false;
+    if (job.input) {
+      ++result.cache.nativeSources;
+      if (auto bytes = readCompilationObjects(job.row, job.key, 1,
+                                              result.cache.warning)) {
+        std::string error;
+        reused = writeBinaryFile(job.staged, bytes->front(), error);
+        if (reused)
+          ++result.cache.reusedNativeSources;
       }
     }
-    const auto published = publishArtifact(staged, object);
     if (!reused)
-      compilations.back().artifactPublishResult = published;
-    if (published.succeeded())
-      return true;
-    result.driverDiagnostic = "gti: failed to publish native object '" +
-                              object.string() +
-                              "': " + published.error.message();
-    generatedArtifact.keep();
-    result.generatedSourceRetained = true;
-    result.status = ExecutableBuildStatus::NativeObjectPublicationFailure;
-    return false;
+      job.process.emplace(startProcess(
+          job.command,
+          {.captureSuccessfulOutput =
+               job.input || request.captureSuccessfulNativeOutput(),
+           .description = "native source compiler"}));
+    return jobs.size() < request.nativeJobs() || finishNext();
   };
   const auto compileNativeCSource =
       [&](const std::filesystem::path &source,
@@ -5369,8 +5369,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                 nativeSourceArguments(arguments, request.nativeInputs(),
                                       request.compilation().debugInfo()),
                 request.nativeInputs().targetPolicy),
-            object, result.cCompilations,
-            ExecutableBuildStatus::NativeCCompilerFailure);
+            object, ExecutableBuildStatus::NativeCCompilerFailure);
       };
   const auto compileNativeCppSource =
       [&](const std::filesystem::path &source,
@@ -5385,8 +5384,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                 nativeSourceArguments(arguments, request.nativeInputs(),
                                       request.compilation().debugInfo()),
                 request.nativeInputs().targetPolicy),
-            object, result.cppCompilations,
-            ExecutableBuildStatus::NativeCppCompilerFailure);
+            object, ExecutableBuildStatus::NativeCppCompilerFailure);
       };
 
   std::vector<std::filesystem::path> cIncludeDirectories{
@@ -5441,6 +5439,10 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       }
     }
   }
+
+  while (!jobs.empty())
+    if (!finishNext())
+      return result;
 
   // The native linker derives output-identity metadata from the output
   // basename (for example the macOS ad-hoc code-signature identifier), so

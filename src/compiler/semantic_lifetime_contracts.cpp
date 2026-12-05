@@ -354,12 +354,11 @@ auto SemanticVisitor::Impl::resultBorrowsOnlyStoredRegions(
         if (const auto *owner = classInfo(resolved.classId).declaration;
             owner != nullptr && !owner->lifetimeParameters().empty())
           return false;
-      if (typeTraits(resolved).containsBorrowedState &&
-          std::none_of(
-              type.arguments.begin(), type.arguments.end(),
-              [&](const TypeRef &argument) {
-                return typeTraits(typeOf(argument)).containsBorrowedState;
-              }))
+      if (containsBorrowedState(resolved) &&
+          std::none_of(type.arguments.begin(), type.arguments.end(),
+                       [&](const TypeRef &argument) {
+                         return containsBorrowedState(typeOf(argument));
+                       }))
         return false;
     }
     for (const TypeRef &argument : type.arguments)
@@ -408,9 +407,9 @@ auto SemanticVisitor::Impl::validateSignatureRegions(
   // way when none is written.
   const TypeRef &written = syntax.returnType();
   const bool elidedReference = written.reference && !written.referenceLifetime;
-  const bool elidedCarrier =
-      !written.reference && written.lifetimeArguments.empty() &&
-      typeTraits(function.returnType).containsBorrowedState;
+  const bool elidedCarrier = !written.reference &&
+                             written.lifetimeArguments.empty() &&
+                             containsBorrowedState(function.returnType);
   // An out-of-class definition repeats a declaration whose signature, not
   // the definition's spelling, states the contract.
   const bool separateDefinition =
@@ -422,8 +421,7 @@ auto SemanticVisitor::Impl::validateSignatureRegions(
                    [](const Parameter &parameter) { return parameter.pack; })) {
     std::size_t eligible = 0;
     for (const auto &type : function.parameterTypes)
-      if (type.kind == SemanticType::Reference ||
-          typeTraits(type).containsBorrowedState)
+      if (type.kind == SemanticType::Reference || containsBorrowedState(type))
         ++eligible;
     if (eligible > 1) {
       Diagnostic diagnostic = makeDiagnostic(
@@ -438,7 +436,7 @@ auto SemanticVisitor::Impl::validateSignatureRegions(
            ++index) {
         const auto &type = function.parameterTypes[index];
         if (type.kind != SemanticType::Reference &&
-            !typeTraits(type).containsBorrowedState)
+            !containsBorrowedState(type))
           continue;
         const Token &name = syntax.parameters()[index].name;
         diagnostic.related.push_back(
@@ -1078,7 +1076,7 @@ auto SemanticVisitor::Impl::validateCallLifetimeRequirements(
                            ? semanticModel.findExpression(**arguments[index])
                            : nullptr;
     const bool free = !parameters[index].type.reference && info != nullptr &&
-                      !typeTraits(info->type).containsBorrowedState;
+                      !containsBorrowedState(info->type);
     for (const auto &name : names)
       if (name != "static")
         mapping.emplace_back(name, free ? std::string("<free>")
@@ -2286,7 +2284,7 @@ auto SemanticVisitor::Impl::implicitStaticCarrierResult(
       (returnType.kind != SemanticType::Class &&
        returnType.kind != SemanticType::Enum) ||
       containsOpenTypeParameter(returnType) ||
-      !typeTraits(returnType).containsBorrowedState)
+      !containsBorrowedState(returnType))
     return false;
   std::vector<SemanticType> expanded;
   for (const SemanticType &type : parameterTypes)
@@ -2295,7 +2293,7 @@ auto SemanticVisitor::Impl::implicitStaticCarrierResult(
     if (parameter.kind == SemanticType::Reference ||
         parameter.kind == SemanticType::Unknown ||
         containsOpenTypeParameter(parameter) ||
-        typeTraits(parameter).containsBorrowedState)
+        containsBorrowedState(parameter))
       return false;
   const auto inventory = storedReferenceInventory(returnType);
   return inventory && !inventory->empty() &&
@@ -2478,7 +2476,7 @@ auto SemanticVisitor::Impl::signatureCompleteReturnBorrow(
                     parameter.arguments.size() == 1
                 ? parameter.arguments.front()
                 : parameter;
-        if (typeTraits(stored).containsBorrowedState &&
+        if (containsBorrowedState(stored) &&
             !addStored(BorrowOriginKind::Argument, index, stored))
           return std::nullopt;
         continue;
@@ -2490,11 +2488,11 @@ auto SemanticVisitor::Impl::signatureCompleteReturnBorrow(
                            {},
                            {},
                            parameter.referenceAccess});
-        if (typeTraits(parameter.arguments.front()).containsBorrowedState &&
+        if (containsBorrowedState(parameter.arguments.front()) &&
             !addStored(BorrowOriginKind::Argument, index,
                        parameter.arguments.front()))
           return std::nullopt;
-      } else if (typeTraits(parameter).containsBorrowedState &&
+      } else if (containsBorrowedState(parameter) &&
                  !addStored(BorrowOriginKind::Argument, index, parameter)) {
         return std::nullopt;
       }

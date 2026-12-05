@@ -15,6 +15,7 @@ namespace lang::native_llvm {
 // Candidate metadata is advisory, never an exhaustive-target assertion.
 // Returns the number of indirect sites promoted; the fallback is retained.
 std::size_t promoteGuardedDispatchCalls(llvm::Module &module);
+void discardDispatchCandidateInventory(llvm::Module &module);
 
 struct DispatchSlotPlan {
   HirFunctionInstanceId root = 0;
@@ -92,7 +93,8 @@ public:
   // source view. Public native polymorphism remains independently gated.
   [[nodiscard]] llvm::Function *adjustment(HirClassInstanceId activeClass,
                                            HirClassInstanceId sourceView,
-                                           HirFunctionInstanceId root);
+                                           HirFunctionInstanceId root,
+                                           std::size_t physicalSlot);
   [[nodiscard]] llvm::GlobalVariable *table(HirClassInstanceId activeClass,
                                             HirClassInstanceId sourceView);
   void install(llvm::IRBuilder<> &ir, llvm::Value *completeObject,

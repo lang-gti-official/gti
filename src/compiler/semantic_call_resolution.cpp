@@ -521,7 +521,7 @@ auto SemanticVisitor::Impl::analyzeDeferredCallableCall(
       symbolicCallableResultTypes(calleeType, argumentTypes);
   if (requiredResults.size() == 1 &&
       requiredResults.front().kind != SemanticType::Reference &&
-      !typeTraits(requiredResults.front()).containsBorrowedState &&
+      !containsBorrowedState(requiredResults.front()) &&
       !containsLambdaType(requiredResults.front()))
     returnType = requiredResults.front();
   if (contextualCallableResult && contextualCallableResult->call == &call) {
@@ -551,7 +551,7 @@ auto SemanticVisitor::Impl::analyzeDeferredCallableCall(
       // relayed result borrows; each concrete instance verifies that the
       // selected callable's origin reaches exactly that parameter.
     } else if (returnType.kind == SemanticType::Reference ||
-               typeTraits(returnType).containsBorrowedState ||
+               containsBorrowedState(returnType) ||
                containsLambdaType(returnType)) {
       Diagnostic diagnostic = makeDiagnostic(
           "GTI-S2046", DiagnosticPhase::Semantics,
@@ -695,8 +695,7 @@ auto SemanticVisitor::Impl::validateCallableReturn(
       returnType != SemanticType::Unknown) {
     if (returnType != SemanticType::Void &&
         returnType.kind != SemanticType::Reference &&
-        !typeTraits(returnType).containsBorrowedState &&
-        !containsLambdaType(returnType))
+        !containsBorrowedState(returnType) && !containsLambdaType(returnType))
       return true;
     // A reference result relays through the selected callable's own
     // result-origin contract: the call result borrows that argument, and
@@ -1330,7 +1329,7 @@ auto SemanticVisitor::Impl::satisfiesAtomicConstraint(
     return runtimeObjectLayoutType(argument);
   case GenericConstraintKind::BorrowFree:
     return argument.kind != SemanticType::Reference &&
-           !typeTraits(argument).containsBorrowedState;
+           !containsBorrowedState(argument);
   case GenericConstraintKind::SignedIntegral:
     return isSignedInteger(argument);
   case GenericConstraintKind::UnsignedIntegral:
@@ -2113,7 +2112,7 @@ auto SemanticVisitor::Impl::liftedParameterFact(const SemanticType &parameter,
   // a component carrying one), so its presence proves the negated fact.
   if (negated)
     return wanted.kind == SemanticType::Reference ||
-           typeTraits(wanted).containsBorrowedState;
+           containsBorrowedState(wanted);
   return satisfiesConstraint(wanted, constraintBit(fact));
 }
 
@@ -4494,7 +4493,7 @@ auto SemanticVisitor::Impl::validateProvisionalCallableArguments() -> void {
     if (target != nullptr &&
         target->returnType.kind != SemanticType::Reference &&
         target->returnBorrowOrigin == BorrowOriginKind::None &&
-        !typeTraits(target->returnType).containsBorrowedState)
+        !containsBorrowedState(target->returnType))
       continue;
     for (const std::size_t index : resolved.ephemeralBorrowArguments) {
       if (index >= call->arguments().size()) {
@@ -5751,7 +5750,7 @@ auto SemanticVisitor::Impl::consumingResultCarriesBorrow(
                                      function.dispatchOwner) &&
          (function.returnType.kind == SemanticType::Reference ||
           function.returnBorrowOrigin != BorrowOriginKind::None ||
-          typeTraits(function.returnType).containsBorrowedState);
+          containsBorrowedState(function.returnType));
 }
 
 auto SemanticVisitor::Impl::reportConsumingBorrowedResult(
@@ -5774,7 +5773,7 @@ auto SemanticVisitor::Impl::validateSelectedFunction(
   const auto *moved = move == nullptr ? nullptr : semanticModel.findCall(*move);
   if (moved != nullptr && moved->retainedReceiverProjection &&
       (function.returnType.kind == SemanticType::Reference ||
-       typeTraits(function.returnType).containsBorrowedState)) {
+       containsBorrowedState(function.returnType))) {
     Diagnostic diagnostic = makeDiagnostic(
         "GTI-S2022", DiagnosticPhase::Semantics, paren,
         "Consuming invocation of owned storage cannot return a reference or "
@@ -6377,8 +6376,7 @@ auto SemanticVisitor::Impl::readMemberRequirementSatisfied(
   if (selected->record().requiresUnsafe && !requiresUnsafe)
     return reject(MemberRequirementFailureKind::Unsafe, selected);
   if (selected->returnBorrowOrigin != BorrowOriginKind::None ||
-      result.kind == SemanticType::Reference ||
-      typeTraits(result).containsBorrowedState)
+      result.kind == SemanticType::Reference || containsBorrowedState(result))
     return reject(MemberRequirementFailureKind::BorrowedResult, selected);
   return true;
 }
@@ -7299,7 +7297,7 @@ auto SemanticVisitor::Impl::resolveOperator(
                                : semanticModel.findCall(*movedReceiver);
   if (receiverCall != nullptr && receiverCall->retainedReceiverProjection &&
       (selected.returnType.kind == SemanticType::Reference ||
-       typeTraits(selected.returnType).containsBorrowedState)) {
+       containsBorrowedState(selected.returnType))) {
     Diagnostic diagnostic =
         makeDiagnostic("GTI-S2022", DiagnosticPhase::Semantics, token,
                        "Consuming invocation of an owned field cannot return a "
@@ -8555,7 +8553,7 @@ auto SemanticVisitor::Impl::recordResolvedCall(
   // never reuse an open primary's facts for a different concrete instance.
   if (function.returnType.kind == SemanticType::Enum ||
       (function.returnType.kind == SemanticType::Class &&
-       typeTraits(function.returnType).containsBorrowedState) ||
+       containsBorrowedState(function.returnType)) ||
       conditionalReferenceReturn(function.returnType, function.parameterTypes,
                                  function.dispatchOwner)) {
     const auto complete = completeFunctionReturnBorrow(

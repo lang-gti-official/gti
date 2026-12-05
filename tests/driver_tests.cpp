@@ -2369,7 +2369,7 @@ void testWholeProgramBuildCache(const std::filesystem::path &testExecutable) {
   };
   expect(!discoveryError && discoveryRecords.size() == 1 &&
              readFile(discoveryRecords.front())
-                 .starts_with("gti-native-discovery-v1\n") &&
+                 .starts_with("gti-native-discovery-v2\n") &&
              readFile(discoveryRecords.front())
                      .find(" " +
                            std::filesystem::weakly_canonical(nativeHeader)

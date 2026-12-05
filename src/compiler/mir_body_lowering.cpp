@@ -739,28 +739,33 @@ public:
     }
     reconcileRetainedNormalEndpoints();
     retainReachedProgramConstants();
-    // The discarded first pass still needs a complete CFG for carrier-flow
-    // liveness. Invoke targets with deferred cleanup are unfinished blocks;
-    // analysing them would discard all precise copy/replacement uses. Emit
-    // their unshared cleanup before the query, without verifying or optimizing
-    // this provisional body. The second pass applies the derived loan ends.
-    if (deriveEndsFromMir && !loweredProgramInitialization &&
-        plannedFailureCleanup.empty() &&
-        std::none_of(output.loans.begin(), output.loans.end(),
-                     admitsStatementEndpoint)) {
-      // No statement can acquire an EndBorrow in the second pass. All
-      // full-expression and scope-exit ends are already in this body.
-      finishFailureCleanupAndVerify();
-      return std::move(output);
-    }
-    if (deriveEndsFromMir) {
+    // Only loans attached to a binding or an entry can gain a statement or
+    // region endpoint. Temporaries still end at their full expression.
+    // A failure cleanup only ends previously created loans and drops values.
+    // If there is no scoped loan, the normal final cleanup may run directly,
+    // including its usual sharing and checked fallback.
+    if (deriveEndsFromMir &&
+        std::any_of(output.loans.begin(), output.loans.end(),
+                    needsScopedEndpoint)) {
       reconcileRetainedFailureEndpoints();
+      const bool canShareCleanup =
+          shareFailureCleanupEnabled && plannedFailureCleanup.size() > 1;
       if (!plannedFailureCleanup.empty()) {
         auto cleanup = shareCleanupSuffixes(false);
         emitPlannedFailureCleanup(cleanup);
       }
       resolveFullExpressionObligations();
-      mirEnds = loanEndsFromMir();
+      if (retainingProgram || retainingAnalysis)
+        indexMirCarrierFlowUses(output);
+      auto ends = loanEndsFromMir();
+      // This body already contains the exact instructions demanded by
+      // liveness. If the failure ladders cannot share a suffix, the emitted
+      // cleanup is also final. Run the ordinary checks on these instructions.
+      if (ends.empty() && !canShareCleanup) {
+        finishBodyVerification();
+      } else {
+        mirEnds = std::move(ends);
+      }
       return std::move(output);
     }
     finishFailureCleanupAndVerify();
@@ -987,12 +992,12 @@ public:
     return facts;
   }
 
-  static bool admitsStatementEndpoint(const MirLoan &loan) {
+  // Loan ends derived from this body's MIR loans, by MirLoanId: a body's
+  // loans are the same in both lowering passes, so the ids carry over.
+  static bool needsScopedEndpoint(const MirLoan &loan) {
     return !loan.escapes && (loan.entry || !loan.carriers.empty());
   }
 
-  // Loan ends derived from this body's MIR loans, by MirLoanId: a body's
-  // loans are the same in both lowering passes, so the ids carry over.
   [[nodiscard]] MirDerivedLoanEnds loanEndsFromMir() const {
     MirDerivedLoanEnds ends = deriveLoanEnds(
         source, mirLoanFacts(), [&](HirBindingId binding) -> std::size_t {
@@ -1006,7 +1011,7 @@ public:
     // ends with its full expression, inside lowering.
     const auto scoped = [&](std::size_t id) {
       const MirLoan *loan = output.findLoan(id);
-      return loan && admitsStatementEndpoint(*loan);
+      return loan && needsScopedEndpoint(*loan);
     };
     const auto keepScoped = [&](auto &lists) {
       for (auto &[point, loans] : lists)
@@ -2071,6 +2076,34 @@ private:
   }
 
   [[nodiscard]] std::optional<MirDropType>
+  uniqueCleanupType(const SemanticType &type) const {
+    if (type.kind != SemanticType::Array && type.kind != SemanticType::Enum &&
+        type.kind != SemanticType::Lambda &&
+        type.kind != SemanticType::UniqueOwner &&
+        type.kind != SemanticType::Class)
+      return std::nullopt;
+    // A completed root recipe is determined by the fixed HIR program. A
+    // recursive child, by contrast, depends on the ancestors being visited.
+    const auto found =
+        std::find_if(cleanupRoots.begin(), cleanupRoots.end(),
+                     [&](const auto &cached) { return cached.first == type; });
+    if (found != cleanupRoots.end())
+      return found->second;
+    std::unordered_set<HirClassInstanceId> visiting;
+    auto result = uniqueCleanupType(type, visiting);
+    // A body can mention arbitrarily many distinct types. Bound the lookup
+    // and space spent on one-use recipes, including unsuccessful queries.
+    constexpr std::size_t capacity = 16;
+    if (cleanupRoots.size() < capacity) {
+      cleanupRoots.emplace_back(type, result);
+    } else {
+      cleanupRoots[nextCleanupRoot] = {type, result};
+      nextCleanupRoot = (nextCleanupRoot + 1) % capacity;
+    }
+    return result;
+  }
+
+  [[nodiscard]] std::optional<MirDropType>
   uniqueCleanupType(const SemanticType &type,
                     std::unordered_set<HirClassInstanceId> &visiting) const {
     if (type.kind == SemanticType::Array) {
@@ -2125,7 +2158,7 @@ private:
             return std::nullopt;
           child->payloadVariant = variant.variantIndex;
           child->payloadField = index - 1;
-          result.aggregate.push_back(*child);
+          result.aggregate.push_back(std::move(*child));
         }
       }
       return result;
@@ -2147,7 +2180,7 @@ private:
         if (!child)
           return std::nullopt;
         child->captureIndex = index - 1;
-        result.aggregate.push_back(*child);
+        result.aggregate.push_back(std::move(*child));
       }
       result.requiresActiveCleanup = !result.aggregate.empty();
       return result;
@@ -2318,7 +2351,7 @@ private:
       auto child = uniqueCleanupType(field.info.type, visiting);
       if (child) {
         child->uniqueOwnerField = field.info.symbol;
-        selected.aggregate.push_back(*child);
+        selected.aggregate.push_back(std::move(*child));
       } else {
         complete = false;
       }
@@ -2338,7 +2371,7 @@ private:
       auto child = uniqueCleanupType(base->type, visiting);
       if (child) {
         child->uniqueOwnerBase = base->id;
-        selected.aggregate.push_back(*child);
+        selected.aggregate.push_back(std::move(*child));
       } else {
         complete = false;
       }
@@ -2355,9 +2388,8 @@ private:
                        .lambdaInstance = type.lambdaInstance,
                        .destructor = type.destructor,
                        .requiresActiveCleanup = type.requiresActiveCleanup};
-    std::unordered_set<HirClassInstanceId> visiting;
-    if (auto unique = uniqueCleanupType(type.type, visiting))
-      return *unique;
+    if (auto unique = uniqueCleanupType(type.type))
+      return std::move(*unique);
     if (type.type.kind != SemanticType::Array) {
       return result;
     }
@@ -12689,9 +12721,7 @@ private:
                                         ? parameter.arguments.front()
                                         : parameter;
       if (storage.arguments.size() == 1) {
-        std::unordered_set<HirClassInstanceId> visiting;
-        call.elementCleanup =
-            uniqueCleanupType(storage.arguments.front(), visiting);
+        call.elementCleanup = uniqueCleanupType(storage.arguments.front());
         if (call.elementCleanup) {
           if (mirDropHasPolymorphicCleanup(*call.elementCleanup))
             call.definedFailure.propagation =
@@ -15687,8 +15717,7 @@ private:
           (assign.operation == MirOperation::Assign ||
            assign.operation == MirOperation::None) &&
           (!replacementFallible || checkedReplacement)) {
-        std::unordered_set<HirClassInstanceId> visiting;
-        auto cleanup = uniqueCleanupType(replacementPlace->type, visiting);
+        auto cleanup = uniqueCleanupType(replacementPlace->type);
         if (cleanup) {
           MirInstruction prepare{.kind =
                                      MirInstructionKind::CleanupBeforeAssign,
@@ -21913,6 +21942,9 @@ private:
   std::map<SharedExitKey, MirBlockId> sharedExitBlocks;
   bool exitSharingUsed = false;
   bool exitsJoined = false;
+  mutable std::vector<std::pair<SemanticType, std::optional<MirDropType>>>
+      cleanupRoots;
+  mutable std::size_t nextCleanupRoot = 0;
   std::unordered_map<HirValueId, const HirValue *> values;
   std::unordered_map<HirStatementId, const HirStatement *> statements;
   std::unordered_map<MirLoanId, HirStatementId> uniqueSemanticLoanEndpoints;
@@ -22029,12 +22061,13 @@ MirBody MirLowerer::lowerBody(
     // those ends materialized as EndBorrow.
     {
       lowerer->deriveEndsFromMir = true;
-      {
-        auto first = lowerer->lower(prologueValues, initializers);
-        if (!lowerer->mirEnds)
-          return std::pair{std::move(lowerer), std::move(first)};
+      MirBody provisional = lowerer->lower(prologueValues, initializers);
+      if (!lowerer->mirEnds) {
+        if (verification)
+          verification->recordEndpointBodyReuse();
+        return std::pair{std::move(lowerer), std::move(provisional)};
       }
-      std::optional<MirDerivedLoanEnds> ends = std::move(lowerer->mirEnds);
+      MirDerivedLoanEnds ends = std::move(*lowerer->mirEnds);
       lowerer = std::make_unique<MirBodyLowerer>(
           program, failureMetadata, body, kind, returnType, effectInputs,
           implicitZeroReturn, function, constructor, lambda,
@@ -22045,8 +22078,7 @@ MirBody MirLowerer::lowerBody(
       lowerer->retainingAnalysis = retainingAnalysis;
       lowerer->shareExitCleanupEnabled = shareExitCleanup;
       lowerer->verificationSession = verification;
-      if (ends)
-        lowerer->applyLoanEnds(std::move(*ends));
+      lowerer->applyLoanEnds(std::move(ends));
     }
     MirBody lowered = lowerer->lower(prologueValues, initializers);
     return std::pair{std::move(lowerer), std::move(lowered)};

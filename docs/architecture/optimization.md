@@ -174,6 +174,11 @@ tables. Other bodies and all cross-body contracts are verified on the candidate.
 Each fresh HIR-to-MIR lowering retires previous whole-program verifier snapshots.
 The frontend fully verifies diagnostic-only MIR, including application bodies
 outside the executable closure, without caching a copy for the optimizer.
+When HIR supplies an executable prefix of that same application, MIR retains
+the checked bodies at their original instance IDs. It resolves failure and
+caller locations in the executable's metadata, rebuilds hosted startup, and
+verifies the failure fixed point and all body and cross-body contracts against
+the smaller program. Any failed projection falls back to ordinary lowering.
 Incremental body verification keeps its own session.
 
 At optimizing levels, input verification consumes the result for an exactly

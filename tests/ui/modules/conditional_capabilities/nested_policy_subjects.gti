@@ -1,0 +1,16 @@
+// Conditional capability queries share a subject's full facts within each nested policy check.
+[[no_share]] struct TransferOnly { int state = 0; };
+
+[[unsafe_transfer(std::transferable<T> && std::transferable<T>),
+  unsafe_share(std::transferable<T> && std::shareable<T>)]]
+struct Layer<T> { T* storage = nullptr; };
+
+using First = Layer<Layer<Layer<TransferOnly>>>;
+using Second = Layer<Layer<Layer<First>>>;
+using Third = Layer<Layer<Layer<Second>>>;
+using Outer = Layer<Layer<Layer<Third>>>;
+
+static_assert(std::transferable<Outer>);
+static_assert(!std::shareable<Outer>);
+
+int main() { return 0; }

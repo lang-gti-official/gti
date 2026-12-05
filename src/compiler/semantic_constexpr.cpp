@@ -3,10 +3,10 @@
 #include "gti/failure_metadata.h"
 #include "gti/hir.h"
 #include "gti/mir_constant_evaluator.h"
-#include "gti/mir_lowering.h"
+#include "mir_verification_session.h"
+#include "staged_mir_program.h"
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <functional>
 #include <span>
@@ -474,7 +474,7 @@ void SemanticVisitor::Impl::SemanticCatalog::seal() {
       std::any_of(classes.begin(), classes.end(), [](const ClassInfo &owner) {
         return owner.requiresConcurrentProfile();
       });
-  sealedShape = shape();
+  sealedShape = std::make_shared<const std::vector<std::size_t>>(shape());
   sealed = true;
 }
 
@@ -579,7 +579,10 @@ auto SemanticVisitor::Impl::SemanticCatalog::clone(CallableCopy mode) const
   copy.nextFunctionId = nextFunctionId;
   copy.sealed = sealed;
   copy.hasThreadGatedClass = hasThreadGatedClass;
-  copy.sealedShape = sealedShape;
+  if (sealedShape)
+    copy.sealedShape =
+        share ? sealedShape
+              : std::make_shared<const std::vector<std::size_t>>(*sealedShape);
   if (!share)
     copy.rebindCallables();
   return copy;
@@ -776,7 +779,7 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
   // The result key without arguments or receiver.
   Key key;
   HirProgram hir;
-  MirProgram mir;
+  std::unique_ptr<const StagedMirProgram> staged;
   MirBodyAddress root;
   bool requiresMir = false;
   // Steps lowering consumed (nested staged constants of concrete reanalysis)
@@ -788,22 +791,12 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
   bool nativeObjectLayout = false;
   std::size_t estimatedBytes = 0;
   double preparationCostPerByte = 0;
-  // Set once `mir` has passed verification for execution. The program never
-  // changes after lowering, so later executions of this closure, on any
-  // worker, reuse the proof. A copy owns an unproven program.
-  struct VerificationProof {
-    VerificationProof() = default;
-    VerificationProof(const VerificationProof &) {}
-    VerificationProof &operator=(const VerificationProof &) {
-      verified.store(false, std::memory_order_release);
-      return *this;
-    }
-    mutable std::atomic<bool> verified{false};
-  } mirProof;
 
   void measureRetention(std::chrono::steady_clock::duration preparation) {
+    const auto &mir = staged->program();
     estimatedBytes =
-        sizeof(*this) + programBytes(hir) + programBytes(mir) +
+        sizeof(*this) + sizeof(*staged) + programBytes(hir) +
+        programBytes(mir) +
         tableBytes(hir.enumDeclarations(), hir.instanceSymbols(),
                    hir.sourceStatementOwners(), mir.payloadEnums(),
                    mir.integralEnums(), mir.failureMetadata().sites(),
@@ -1258,7 +1251,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     // result. The executor additionally proves the backing datum is constexpr.
     const bool staticResult =
         (type.kind == SemanticType::Class || type.kind == SemanticType::Enum) &&
-        typeTraits(type).containsBorrowedState;
+        containsBorrowedState(type);
     expressionModel->record(
         *expressionEntry,
         {.id = nextFunctionId,
@@ -1523,15 +1516,31 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       needPendingCallees();
       return std::nullopt;
     }
-    auto mir = [&] {
+    std::vector<MirLoweringError> mirErrors;
+    auto staged = [&] {
       const PhaseTimeScope mirScope("constexpr-staged-mir-lower");
-      return MirLowerer().lower(hir.program, metadata.metadata);
+      if (!reuseConstantEvaluations)
+        return StagedMirProgram::lower(hir.program, metadata.metadata, nullptr,
+                                       mirErrors);
+      MirVerificationCache facts;
+      std::optional<FrontendWorkMetrics> measured;
+      if (workMetrics)
+        measured.emplace();
+      mir_detail::VerificationSession reuse(&facts,
+                                            measured ? &*measured : nullptr);
+      auto result = StagedMirProgram::lower(hir.program, metadata.metadata,
+                                            &reuse, mirErrors);
+      if (measured) {
+        workMetrics->stagedMirBodyReuses += measured->mirRoundBodyReuses;
+        workMetrics->stagedMirBodyLowerings += measured->mirRoundBodyLowerings;
+      }
+      return result;
     }();
-    if (!mir.valid()) {
+    if (!staged) {
       needPendingCallees();
       if (expressionRoot &&
           std::any_of(
-              mir.errors.begin(), mir.errors.end(), [&](const auto &error) {
+              mirErrors.begin(), mirErrors.end(), [&](const auto &error) {
                 const auto *instance =
                     error.body.kind == MirBodyKind::Function
                         ? hir.program.findFunctionInstance(error.body.owner)
@@ -1577,13 +1586,13 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     }
     auto lowered = std::make_shared<StagedConstantResults::Closure>();
     lowered->root = root;
-    lowered->requiresMir = stagedClosureRequiresMir(mir.program);
+    lowered->requiresMir = stagedClosureRequiresMir(staged->program());
     lowered->steps = context.work->steps - stepsBefore;
     lowered->depth = depth;
     lowered->warnings = hir.diagnostics;
     lowered->nativeObjectLayout = hir.program.requiresNativeObjectLayout();
     lowered->hir = std::move(hir.program);
-    lowered->mir = std::move(mir.program);
+    lowered->staged = std::move(staged);
     // Like a result, a closure lowered while a layout query exhausted its
     // work is not a completed lowering.
     if (closureKey && (!requestSession.layoutAssertionWork ||
@@ -1598,14 +1607,13 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     closure = std::move(lowered);
   }
   const HirProgram &hirProgram = closure->hir;
-  const MirProgram &mirProgram = closure->mir;
+  const MirProgram &mirProgram = closure->staged->program();
   const MirBodyAddress root = closure->root;
   MirConstantLimits limits{
       .steps = compileLimits.constexprSteps -
                std::min(context.work->steps, compileLimits.constexprSteps),
       .callDepth =
           compileLimits.constexprDepth - context.work->stagingDepth + 1};
-  limits.programVerified = &closure->mirProof.verified;
   // Layout queries and raw-region typing use the frontend's checked target
   // layout, the same facts a sizeof/alignof query observes.
   limits.objectLayout =
@@ -1621,17 +1629,14 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   auto result = [&] {
     const PhaseTimeScope evaluateScope("constexpr-staged-evaluate");
     if (context.procedural) {
-      auto execution = evaluateMirProceduralFunction(
-          mirProgram, root.owner, *context.procedural, limits);
+      auto execution = closure->staged->evaluateProcedural(
+          root.owner, *context.procedural, limits);
       context.proceduralResult = std::move(execution.expression);
       context.proceduralDiagnostic = std::move(execution.diagnostic);
       return std::move(execution.execution);
     }
-    return construction
-               ? evaluateMirConstantConstructor(mirProgram, root.owner,
-                                                arguments, limits)
-               : evaluateMirConstantFunction(mirProgram, root.owner, arguments,
-                                             limits, receiver);
+    return closure->staged->evaluate(root, arguments, limits,
+                                     construction ? std::nullopt : receiver);
   }();
   context.work->steps += result.steps;
   if (result.failure == ConstantEvaluationFailure::ResourceLimit &&

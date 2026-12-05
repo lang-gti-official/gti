@@ -941,6 +941,12 @@ declarations, each unit's LLVM input, producer, partition and configuration
 identify its cached object. A hit skips the unit's LLVM optimization and
 machine-code generation. An edited body or a changed field access in a caller
 changes the actual input for that unit. Several source files can share a unit.
+Private GTI functions in a hosted executable are named from the source module,
+qualified declaration, and overload and specialization ordinals. Demanding
+another declaration's generic body can then preserve the names used by
+unchanged units. Virtual adapters use their dispatch-table slot, and the
+temporary candidate metadata for optimized dispatch is discarded before
+partitioning at `-O0`. The published and imported native names retain their ABI.
 
 On a target-cache miss, the loader still reads the graph. The frontend can
 restore unchanged parsed function bodies from a project-local cache. It keys
@@ -1514,8 +1520,11 @@ same order, so output and diagnostics are byte-stable regardless of
 scheduling. A failing target does not stop the remaining targets; the command
 reports each failure and returns the first failing target's status in name
 order. Serial (`--jobs 1`) and parallel builds produce byte-identical
-artifacts. `--all` rejects an explicit target selection and `--emit-mir`, and
-`--jobs` requires `--all`.
+artifacts. `--all` rejects an explicit target selection and `--emit-mir`.
+For a single target, `--jobs N` bounds concurrent native dependency probes
+and C/C++ object compilations. The default uses up to four jobs. Each child
+writes separate staging files. The driver consumes their results in source
+order so linking, cache identities, and diagnostics are deterministic.
 
 Package, target, and profile names have portable artifact identity: reserved
 device names and case-fold collisions are rejected before filesystem mutation.
@@ -2948,14 +2957,17 @@ failed probe, unreadable discovered input, or unparseable dependency report
 likewise bypasses with an `identity unavailable` reason.
 
 Discovery is memoized beneath `build/gti/cache/native-discovery/`, one
-`gti-native-discovery-v1` record per probe, keyed on the native environment
+`gti-native-discovery-v2` record per probe, keyed on the native environment
 values, the compilers' command, executable content and version, and the exact
 probe argument vector with its staged output paths blanked. A record holds the
 preprocessed unit's digest, every discovered file with its content digest and
-a stat stamp (size, modification time, inode), and the entry-name digest of
+a file stamp (device, inode, size, modification time and change time),
+and the entry-name digest of
 every directory where a new file could change include resolution: the parent
 of every discovered file (quote lookup) and every declared and toolchain
-include directory (angle lookup). At lookup the driver relists those
+include directory (angle lookup). During one build, a header hash or directory
+listing can be reused across native sources when the filesystem still
+reports the same settled identity. At lookup the driver checks those
 directories and checks every dependency: an unchanged stamp that settled at
 least two seconds before the record was written vouches for its digest,
 anything else is rehashed and must match. A record that holds contributes

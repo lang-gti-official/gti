@@ -410,10 +410,10 @@ auto SemanticVisitor::Impl::analyzeTryablePropagation(
                           output->borrowArgument != 0 ||
                           (!outputDependencies &&
                            !storedReferencePath(operandType).has_value()))) ||
-      typeTraits(resultType).containsBorrowedState ||
+      containsBorrowedState(resultType) ||
       residualType.kind == SemanticType::Reference ||
       residualType == SemanticType::Void ||
-      typeTraits(residualType).containsBorrowedState) {
+      containsBorrowedState(residualType)) {
     return reject("Error propagation through '" + operand +
                       "' needs an owned value or a reference transferred "
                       "from its operand's exact external dependency, and a "

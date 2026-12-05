@@ -387,8 +387,8 @@ void testThunks(Session &session) {
         for (const auto &[otherKey, otherThunk] : adapters)
           expect(otherKey == adapterKey || otherThunk != thunk,
                  "different root, target or adjustment keeps distinct code");
-        expect(dispatch.adjustment(active.id, view.profileOwner, slot.root) ==
-                   thunk,
+        expect(dispatch.adjustment(active.id, view.profileOwner, slot.root,
+                                   index) == thunk,
                "thunk cache retains the verified physical receiver adjustment");
         llvm::CallInst *call = nullptr;
         std::vector<const llvm::StoreInst *> stores;
@@ -574,7 +574,7 @@ int main() { Closed value{}; return value.read() - 1; }
   rejects<BackendUnsupportedError>(
       [&] {
         static_cast<void>(dispatch.adjustment(
-            open.id, open.id, dispatch.slotProfile(open.id).front()));
+            open.id, open.id, dispatch.slotProfile(open.id).front(), 0));
       },
       "a pure target cannot acquire a null, trap or UB call adapter");
   expect(session.module().size() == functions &&
@@ -2048,7 +2048,7 @@ int main() { Active value{}; return 0; }
   rejects<BackendUnsupportedError>(
       [&] {
         static_cast<void>(dispatch.adjustment(
-            dormant.id, dormant.id, dormant.virtualDispatch.front().root));
+            dormant.id, dormant.id, dormant.virtualDispatch.front().root, 0));
       },
       "an unrequired active class cannot bypass admission through direct "
       "adjustment publication");

@@ -513,7 +513,7 @@ void printUsage(std::ostream &stream) {
          "      --release        Shorthand for --profile release.\n"
          "      --all            Build every declared target (gti build "
          "only).\n"
-         "      --jobs <count>   Bound native build-script, --all, and test "
+         "      --jobs <count>   Bound native builds, --all, and test "
          "jobs.\n"
          "      --cxx <path>     Override the native compiler.\n"
          "      --cc <path>      Override the native C compiler.\n"
@@ -3237,9 +3237,9 @@ int buildProjectPlan(
   const std::string cppCompiler =
       lang::driver::discoverNativeCompiler(selectedCxx);
   lang::driver::NativeInputs nativeInputs = plan.nativeInputs();
+  const unsigned nativeJobs = options.jobs.value_or(
+      std::min(4u, std::max(1u, std::thread::hardware_concurrency())));
   if (!plan.buildScripts().empty()) {
-    const unsigned defaultJobs =
-        std::min(4u, std::max(1u, std::thread::hardware_concurrency()));
     const std::string hostCppCompiler =
         lang::driver::targetTriple(plan.target()) ==
                 lang::driver::targetTriple(lang::TargetInfo::host())
@@ -3254,8 +3254,7 @@ int buildProjectPlan(
                  .hostCppCompiler = hostCppCompiler,
                  .compilerIdentity = std::string(version),
                  .hostToolchain = toolchain,
-                 .jobs = options.jobs ? static_cast<unsigned>(*options.jobs)
-                                      : defaultJobs,
+                 .jobs = nativeJobs,
                  .verbose = options.verbose});
     }();
     if (!scripts.succeeded()) {
@@ -3341,7 +3340,8 @@ int buildProjectPlan(
                   .trustedRoot = plan.workspaceRoot(),
                   .outputRoot = plan.workspaceRoot() / "build" / "gti"},
               std::move(cCompiler), std::move(cache), std::move(buildReport),
-              plan.compiledLibrary(), std::nullopt, std::move(imports)),
+              plan.compiledLibrary(), std::nullopt, std::move(imports),
+              nativeJobs),
           progress.observer());
   progress.suspend();
   if (unsupportedLibrary && !result.sourceFallbackManifest.empty()) {

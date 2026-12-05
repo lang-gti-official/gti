@@ -1,0 +1,12 @@
+manifest-version = 1
+
+[package]
+name = "native-header-preserved-mtime"
+version = "0.1.0"
+
+[package.native]
+c-sources = ["probe.c"]
+
+[targets.app]
+kind = "executable"
+root = "main.gti"

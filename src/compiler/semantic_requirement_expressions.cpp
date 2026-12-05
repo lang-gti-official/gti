@@ -748,7 +748,8 @@ auto SemanticVisitor::Impl::expressionRequirementSatisfiedOnce(
       (void)cloneStmt(*query.iteration(), 0, inspection);
   }
   worker->unsafeDepth = query.unsafeKeyword() ? 1 : 0;
-  worker->valueFlow.extendBody(worker->catalog);
+  if (!worker->valueFlow.extendBody(worker->catalog) && workMetrics != nullptr)
+    ++workMetrics->semanticQueryNamespaceReuses;
   std::vector<SymbolId> parameterIdentities;
   for (std::size_t index = 0; index < query.parameters().size(); ++index) {
     const auto &binding = query.bindings()[index];
@@ -868,7 +869,7 @@ auto SemanticVisitor::Impl::expressionRequirementSatisfiedOnce(
     return reject(
         "The expression does not have the exact required owned result type.");
   if (actual.kind == SemanticType::Reference ||
-      worker->typeTraits(actual).containsBorrowedState)
+      worker->containsBorrowedState(actual))
     return reject("An unannotated result must be owned and non-borrowed; name "
                   "a borrow-carrying result's origin with a region, as in "
                   "'-> int&<parameter>'.");
@@ -919,7 +920,7 @@ auto SemanticVisitor::Impl::borrowedCarrierResultSatisfied(
   if (actual != required)
     return reject("The expression does not have the exact required "
                   "borrow-carrying result type.");
-  if (!worker.typeTraits(required).containsBorrowedState)
+  if (!worker.containsBorrowedState(required))
     return reject("The required result carries no borrowed state; an owned "
                   "result is named without a region.");
   // These are the dependencies a binding of the value would retain, so the

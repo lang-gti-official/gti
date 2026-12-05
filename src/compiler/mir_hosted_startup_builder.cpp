@@ -1059,6 +1059,8 @@ bool MirLowerer::lowerHostedStartup(const HirProgram &source,
 
   rebuildMirReachability(body);
   valid = rebuildMirValueUses(body) && valid;
+  if (program.sourceDebugProfile() == SourceDebugProfile::LexicalV1)
+    body.sourceDebug.collection = SourceDebugCollection::NotApplicable;
   program.hostedStartupPlan_ = std::move(plan);
   program.hostedStartupBody = std::move(body);
   return valid;

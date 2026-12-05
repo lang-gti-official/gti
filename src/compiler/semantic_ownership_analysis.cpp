@@ -581,67 +581,69 @@ auto SemanticVisitor::Impl::typeCapabilities(
     return result;
   }
 
-  ConcurrencyCapabilities result{.transferCapable = true, .shareCapable = true};
+  // Explicit class policies override field inference. A destructor or an
+  // owned stored reference also rules out automatic transfer and sharing.
+  const auto structural = [](ConcurrencyCapabilityPolicy policy) {
+    return policy == ConcurrencyCapabilityPolicy::Structural ||
+           policy == ConcurrencyCapabilityPolicy::Required;
+  };
+  const bool infer =
+      !hasSourceDestructorBody(owner) &&
+      !(owner.storedReference && boundary == ThreadTransferBoundary::Owned);
+  ConcurrencyCapabilities result{
+      .transferCapable = infer && structural(owner.transferPolicy),
+      .shareCapable = infer && structural(owner.sharePolicy)};
   const GenericSubstitution substitution = classSubstitution(type);
   const auto merge = [&](const SemanticType &componentType) {
     const ConcurrencyCapabilities component =
         typeCapabilities(componentType, visiting, boundary);
-    result.transferCapable =
-        result.transferCapable && component.transferCapable;
-    result.shareCapable = result.shareCapable && component.shareCapable;
+    result.transferCapable &= component.transferCapable;
+    result.shareCapable &= component.shareCapable;
   };
-  if (const ClassBaseTypeInfo *base = concreteBase(owner)) {
-    merge(substituteType(base->type, substitution));
-  }
-  for (const FieldInfo &field : owner.fields) {
-    if (field.declaration == nullptr) {
-      continue;
+  if (result.transferCapable || result.shareCapable) {
+    if (const ClassBaseTypeInfo *base = concreteBase(owner))
+      merge(substituteType(base->type, substitution));
+    for (const FieldInfo &field : owner.fields) {
+      if (!result.transferCapable && !result.shareCapable)
+        break;
+      if (field.declaration == nullptr)
+        continue;
+      const auto member = owner.members.find(field.declaration->name().lexeme);
+      if (member != owner.members.end())
+        merge(substituteType(field.typeForTraits(member->second.symbol.type),
+                             substitution));
     }
-    const auto member = owner.members.find(field.declaration->name().lexeme);
-    if (member != owner.members.end()) {
-      merge(substituteType(field.typeForTraits(member->second.symbol.type),
-                           substitution));
-    }
   }
-  if (hasSourceDestructorBody(owner) ||
-      (owner.storedReference && boundary == ThreadTransferBoundary::Owned)) {
-    result = {};
-  }
-  if (owner.transferPolicy == ConcurrencyCapabilityPolicy::Denied) {
-    result.transferCapable = false;
-  } else if (owner.transferPolicy ==
-             ConcurrencyCapabilityPolicy::UnsafeAsserted) {
-    result.transferCapable = true;
-  } else if (owner.transferPolicy ==
-             ConcurrencyCapabilityPolicy::UnsafeConditional) {
-    result.transferCapable =
-        owner.transferCondition &&
-        evaluateCapabilityCondition(
-            *owner.transferCondition,
-            [&](const SemanticType &subject)
-                -> std::optional<ConcurrencyCapabilities> {
-              return typeCapabilities(substituteType(subject, substitution),
-                                      visiting);
-            })
-            .value_or(false);
-  }
-  if (owner.sharePolicy == ConcurrencyCapabilityPolicy::Denied) {
-    result.shareCapable = false;
-  } else if (owner.sharePolicy == ConcurrencyCapabilityPolicy::UnsafeAsserted) {
-    result.shareCapable = true;
-  } else if (owner.sharePolicy ==
-             ConcurrencyCapabilityPolicy::UnsafeConditional) {
-    result.shareCapable =
-        owner.shareCondition &&
-        evaluateCapabilityCondition(
-            *owner.shareCondition,
-            [&](const SemanticType &subject)
-                -> std::optional<ConcurrencyCapabilities> {
-              return typeCapabilities(substituteType(subject, substitution),
-                                      visiting);
-            })
-            .value_or(false);
-  }
+
+  // Both policy graphs ask for the same pair of facts about a subject. Reuse
+  // that pair only inside this nominal visit: a recursive back-edge or a
+  // different boundary can have a different answer in a different visit.
+  std::vector<std::pair<const SemanticType *, ConcurrencyCapabilities>>
+      subjects;
+  const auto query = [&](const SemanticType &subject)
+      -> std::optional<ConcurrencyCapabilities> {
+    for (const auto &[prior, facts] : subjects)
+      if (*prior == subject)
+        return facts;
+    const auto facts =
+        typeCapabilities(substituteType(subject, substitution), visiting);
+    subjects.emplace_back(&subject, facts);
+    return facts;
+  };
+  const auto applyPolicy =
+      [&](ConcurrencyCapabilityPolicy policy,
+          const std::optional<CapabilityCondition> &condition, bool derived) {
+        if (policy == ConcurrencyCapabilityPolicy::UnsafeAsserted)
+          return true;
+        if (policy == ConcurrencyCapabilityPolicy::UnsafeConditional)
+          return condition &&
+                 evaluateCapabilityCondition(*condition, query).value_or(false);
+        return derived;
+      };
+  result.transferCapable = applyPolicy(
+      owner.transferPolicy, owner.transferCondition, result.transferCapable);
+  result.shareCapable =
+      applyPolicy(owner.sharePolicy, owner.shareCondition, result.shareCapable);
   visiting.pop_back();
   return result;
 }
@@ -1479,8 +1481,7 @@ auto SemanticVisitor::Impl::isTextDependentValue(
     const ExpressionInfo &info) const -> bool {
   return (info.type.kind == SemanticType::Class ||
           info.type.kind == SemanticType::Enum) &&
-         info.traits.containsBorrowedState &&
-         !typeTraits(info.type).containsBorrowedState;
+         info.traits.containsBorrowedState && !containsBorrowedState(info.type);
 }
 
 auto SemanticVisitor::Impl::contextualTextValue(const Expr &expression,
@@ -4323,7 +4324,7 @@ auto SemanticVisitor::Impl::lifecycleBoundBorrowCarrierFor(
     // termination rule as cleanup and capability queries.
     if (nonDecreasingNominalRecurrence(current, capacityVisiting))
       return true;
-    if (typeTraits(current).containsBorrowedState ||
+    if (containsBorrowedState(current) ||
         current.kind == SemanticType::StringView ||
         current.kind == SemanticType::CString)
       return true;
@@ -4873,8 +4874,7 @@ auto SemanticVisitor::Impl::collectStoredReferencePaths(
                             containsOpenTypeParameter(current)))
       return std::nullopt;
     if (!current.hasLambdaShape() && current.kind != SemanticType::Class &&
-        current.kind != SemanticType::Enum &&
-        !typeTraits(current).containsBorrowedState)
+        current.kind != SemanticType::Enum && !containsBorrowedState(current))
       return std::vector<StoredReferencePath>{};
     if (current.hasLambdaShape()) {
       const auto *lambda = semanticModel.findLambda(current.lambdaId);
@@ -4899,7 +4899,7 @@ auto SemanticVisitor::Impl::collectStoredReferencePaths(
         std::vector<StoredReferencePath> children;
         if (types[index].kind == SemanticType::Reference)
           children.push_back({.reference = types[index]});
-        else if (typeTraits(types[index]).containsBorrowedState) {
+        else if (containsBorrowedState(types[index])) {
           auto inventory = self(self, types[index]);
           invalid = invalid || !inventory;
           if (inventory)
@@ -4952,7 +4952,7 @@ auto SemanticVisitor::Impl::collectStoredReferencePaths(
           std::vector<StoredReferencePath> children;
           if (fieldType.kind == SemanticType::Reference)
             children.push_back({.reference = fieldType});
-          else if (typeTraits(fieldType).containsBorrowedState) {
+          else if (containsBorrowedState(fieldType)) {
             auto inventory = self(self, fieldType);
             invalid = invalid || !inventory;
             if (inventory)
@@ -5011,7 +5011,7 @@ auto SemanticVisitor::Impl::collectStoredReferencePaths(
           substituteType(base.type, substitution),
           GenericSubstitution{.types = instanceTypeSubstitution,
                               .values = instanceValueSubstitution});
-      if (!typeTraits(baseType).containsBorrowedState)
+      if (!containsBorrowedState(baseType))
         continue;
       auto inventory = self(self, baseType);
       if (!inventory) {
@@ -5046,7 +5046,7 @@ auto SemanticVisitor::Impl::collectStoredReferencePaths(
           continue;
         }
         children.push_back(StoredReferencePath{.reference = fieldType});
-      } else if (typeTraits(fieldType).containsBorrowedState) {
+      } else if (containsBorrowedState(fieldType)) {
         auto inventory = self(self, fieldType);
         if (!inventory) {
           invalid = true;
@@ -5096,7 +5096,7 @@ auto SemanticVisitor::Impl::storedBorrowAlternativeInventory(
     visiting.push_back(current);
     const auto appendChildren = [&](const SemanticType &child, SymbolId field,
                                     const BorrowDependencyCondition *outer) {
-      if (!typeTraits(child).containsBorrowedState)
+      if (!containsBorrowedState(child))
         return true;
       auto children = self(self, child);
       if (!children || field == 0)
@@ -5130,7 +5130,7 @@ auto SemanticVisitor::Impl::storedBorrowAlternativeInventory(
             complete &= appendChildren(variant.payloadTypes[field],
                                        variant.payloadSymbols[field], &outer);
         }
-    } else if (typeTraits(current).containsBorrowedState) {
+    } else if (containsBorrowedState(current)) {
       if (current.hasLambdaShape()) {
         const auto *lambda = semanticModel.findLambda(current.lambdaId);
         const auto captures = current.lambdaCaptureTypes();
@@ -5150,7 +5150,7 @@ auto SemanticVisitor::Impl::storedBorrowAlternativeInventory(
         // Base subobject alternatives are the derived object's own.
         for (const ClassBaseTypeInfo &base : owner->bases) {
           const SemanticType baseType = substituteType(base.type, substitution);
-          if (base.interface || !typeTraits(baseType).containsBorrowedState)
+          if (base.interface || !containsBorrowedState(baseType))
             continue;
           auto inherited = self(self, baseType);
           complete &= inherited.has_value();
@@ -5301,7 +5301,7 @@ auto SemanticVisitor::Impl::completeFunctionReturnBorrow(
   if (function.virtualMethod ||
       (function.returnType.kind != SemanticType::Enum &&
        !(function.returnType.kind == SemanticType::Class &&
-         typeTraits(function.returnType).containsBorrowedState) &&
+         containsBorrowedState(function.returnType)) &&
        !conditionalReferenceReturn(function.returnType, function.parameterTypes,
                                    function.dispatchOwner)) ||
       containsOpenTypeParameter(function.returnType) || !function.declaration ||
@@ -6143,7 +6143,7 @@ auto SemanticVisitor::Impl::recordCompleteConstructorBorrow(
     if (member == owner->members.end())
       return;
     const auto fieldType = substituteSymbol(member->second.symbol, type).type;
-    if (!typeTraits(fieldType).containsBorrowedState)
+    if (!containsBorrowedState(fieldType))
       continue;
     const auto fieldSymbol = toolingSymbolFor(member->second.symbol);
     const auto initialized = std::find_if(
@@ -6991,7 +6991,7 @@ auto SemanticVisitor::Impl::functionReturnBorrowSummary(
           parameter.referenceAccess == AccessMode::Mutable)) &&
         (!typedCandidate || !erasedReferent(parameter)) &&
         (parameter.arguments.empty() ||
-         !typeTraits(parameter.arguments.front()).containsBorrowedState ||
+         !containsBorrowedState(parameter.arguments.front()) ||
          isDirectStoredReferenceType(parameter.arguments.front()));
     const bool readOnlyBorrowedValue =
         isDirectStoredReferenceType(parameter) &&
@@ -7537,8 +7537,7 @@ auto SemanticVisitor::Impl::reportMissingFunctionReturnBorrowSummary(
               : ((parameter.kind == SemanticType::Reference &&
                   parameter.referenceAccess == AccessMode::ReadOnly &&
                   (parameter.arguments.empty() ||
-                   !typeTraits(parameter.arguments.front())
-                        .containsBorrowedState)) ||
+                   !containsBorrowedState(parameter.arguments.front()))) ||
                  (isDirectStoredReferenceType(parameter) &&
                   borrowAccess(parameter) == AccessMode::ReadOnly));
       if (eligible) {
@@ -7607,10 +7606,9 @@ auto SemanticVisitor::Impl::nestsBorrowedState(const SemanticType &type) const
     -> bool {
   if (type.kind == SemanticType::Reference) {
     return !type.arguments.empty() &&
-           typeTraits(type.arguments.front()).containsBorrowedState;
+           containsBorrowedState(type.arguments.front());
   }
-  return typeTraits(type).containsBorrowedState &&
-         !isDirectStoredReferenceType(type);
+  return containsBorrowedState(type) && !isDirectStoredReferenceType(type);
 }
 
 // A carrier composes its fields' origins when it has several reference
@@ -8879,7 +8877,7 @@ auto SemanticVisitor::Impl::storedBorrowSource(const Expr *expression) const
     const Symbol *symbol = resolvedBorrowVariable(*variable);
     if (symbol != nullptr &&
         (symbol->type.kind == SemanticType::Reference ||
-         typeTraits(symbol->type).containsBorrowedState) &&
+         containsBorrowedState(symbol->type)) &&
         symbol->variableDeclaration != nullptr &&
         symbol->variableDeclaration->initializer()) {
       return &symbol->variableDeclaration->initializer();
@@ -10512,7 +10510,7 @@ auto SemanticVisitor::Impl::validateCallPlaceExclusivityImpl(
         *arguments[index] ? semanticModel.findExpression(**arguments[index])
                           : nullptr;
     const bool borrowedCarrierParameter =
-        !referenceParameter && (typeTraits(parameter).containsBorrowedState ||
+        !referenceParameter && (containsBorrowedState(parameter) ||
                                 (argumentInfo != nullptr &&
                                  argumentInfo->traits.containsBorrowedState));
     if (!referenceParameter && !borrowedCarrierParameter) {
@@ -11185,8 +11183,7 @@ auto SemanticVisitor::Impl::receiverStorageBorrow(const Expr *expression) const
     return false;
   if (const auto *member = exprAs<Get>(call->callee().get()))
     return borrowedReceiver(&member->object());
-  return currentClass &&
-         typeTraits(openClassType(*currentClass)).containsBorrowedState;
+  return currentClass && containsBorrowedState(openClassType(*currentClass));
 }
 
 auto SemanticVisitor::Impl::recordRetainedBorrow(const VariableDecl &binding,
@@ -11764,7 +11761,7 @@ auto SemanticVisitor::Impl::recordRetainedBorrow(const VariableDecl &binding,
             object.arguments.size() == 1)
           object = SemanticType(object.arguments.front());
         return object.kind == SemanticType::Class && object != referent &&
-               typeTraits(object).containsBorrowedState &&
+               containsBorrowedState(object) &&
                isPublicBaseConversion(object, referent);
       };
       if (info != nullptr && designates(info->type))
@@ -11778,7 +11775,7 @@ auto SemanticVisitor::Impl::recordRetainedBorrow(const VariableDecl &binding,
     };
     if (((carrier->type.kind == SemanticType::Reference &&
           carrier->type.arguments.size() == 1 &&
-          (typeTraits(carrier->type.arguments.front()).containsBorrowedState ||
+          (containsBorrowedState(carrier->type.arguments.front()) ||
            isBorrowedCarrierReference(carrier->type) ||
            receiverStorageBorrow(expression) || upcastCarrier()) &&
           sourceLoan->kind == BindingDependencyKind::StoredValue) ||
@@ -14202,8 +14199,7 @@ auto SemanticVisitor::Impl::analyzeIntrinsicCall(
     }
     const auto &element = arguments[0].arguments.front();
     if (!containsOpenTypeParameter(element) &&
-        (!runtimeObjectLayoutType(element) ||
-         typeTraits(element).containsBorrowedState ||
+        (!runtimeObjectLayoutType(element) || containsBorrowedState(element) ||
          typeTraits(element).relocation == RelocationKind::Unavailable)) {
       report(expr.paren(),
              "Taking a raw object requires a complete relocatable type without "
@@ -14251,8 +14247,7 @@ auto SemanticVisitor::Impl::analyzeIntrinsicCall(
     }
     const auto &element = arguments[0].arguments.front();
     if (!containsOpenTypeParameter(element) &&
-        (!runtimeObjectLayoutType(element) ||
-         typeTraits(element).containsBorrowedState ||
+        (!runtimeObjectLayoutType(element) || containsBorrowedState(element) ||
          typeTraits(element).relocation == RelocationKind::Unavailable ||
          (range &&
           typeTraits(element).relocation != RelocationKind::Bitwise))) {
@@ -14326,7 +14321,7 @@ auto SemanticVisitor::Impl::analyzeIntrinsicCall(
     const SemanticType element = arguments.front().arguments.front();
     if (construction) {
       if (!ownedConstruction && !containsOpenTypeParameter(element) &&
-          typeTraits(element).containsBorrowedState) {
+          containsBorrowedState(element)) {
         report(expr.paren(),
                "Raw construction cannot store checked borrowed state without "
                "a tracked destination owner.",
@@ -14769,8 +14764,7 @@ auto SemanticVisitor::Impl::analyzeMoveCall(
   }
   if (place.receiver && place.root != nullptr && place.projections.empty()) {
     if (currentReceiverMutability != ReceiverMutability::Consuming ||
-        !typeTraits(valueType).movable ||
-        typeTraits(valueType).containsBorrowedState) {
+        !typeTraits(valueType).movable || containsBorrowedState(valueType)) {
       report(expressionToken(argument),
              "std::move(this) requires a consuming receiver with a movable "
              "owned type.",
@@ -14803,7 +14797,7 @@ auto SemanticVisitor::Impl::analyzeMoveCall(
       (valueType.kind == SemanticType::Class ||
        valueType.kind == SemanticType::Lambda ||
        valueType.kind == SemanticType::TypeParameter) &&
-      !typeTraits(valueType).containsBorrowedState) {
+      !containsBorrowedState(valueType)) {
     const Expr *accessor = argument.get();
     while (const auto *grouping = exprAs<Grouping>(accessor))
       accessor = grouping->expression().get();
@@ -14939,7 +14933,7 @@ auto SemanticVisitor::Impl::analyzeMoveCall(
         currentReceiverMutability == ReceiverMutability::Consuming &&
         (retainedOwner != nullptr || valueType.kind == SemanticType::Class ||
          valueType.kind == SemanticType::Lambda) &&
-        !typeTraits(valueType).containsBorrowedState &&
+        !containsBorrowedState(valueType) &&
         std::all_of(place.projections.begin(), place.projections.end(),
                     [](const auto &projection) {
                       return projection.kind == PlaceProjectionKind::Field;
@@ -14952,17 +14946,17 @@ auto SemanticVisitor::Impl::analyzeMoveCall(
                .after = ValueState::Moved});
     currentType = valueType;
     semanticModel.record(
-        expr, ResolvedCallInfo{.returnType = currentType,
-                               .parameterTypes = {valueType},
-                               .intrinsic = IntrinsicKind::Move,
-                               .borrowOrigin =
-                                   typeTraits(currentType).containsBorrowedState
-                                       ? BorrowOriginKind::Argument
-                                       : BorrowOriginKind::None,
-                               .borrowArgument = 0,
-                               .borrowAccess = borrowAccess(currentType),
-                               .retainedReceiverProjection = retainedReceiver,
-                               .retainedReceiverOwner = retainedOwner});
+        expr,
+        ResolvedCallInfo{.returnType = currentType,
+                         .parameterTypes = {valueType},
+                         .intrinsic = IntrinsicKind::Move,
+                         .borrowOrigin = containsBorrowedState(currentType)
+                                             ? BorrowOriginKind::Argument
+                                             : BorrowOriginKind::None,
+                         .borrowArgument = 0,
+                         .borrowAccess = borrowAccess(currentType),
+                         .retainedReceiverProjection = retainedReceiver,
+                         .retainedReceiverOwner = retainedOwner});
     if (declaration != nullptr)
       bindIntrinsicCallDeclaration(expr, *declaration);
     return;
@@ -15109,17 +15103,16 @@ auto SemanticVisitor::Impl::analyzeMoveCall(
                                             .after = ValueState::Moved});
   currentType = valueType;
   semanticModel.record(
-      expr,
-      ResolvedCallInfo{.returnType = currentType,
-                       .parameterTypes = {valueType},
-                       .intrinsic = IntrinsicKind::Move,
-                       .borrowOrigin =
-                           (typeTraits(currentType).containsBorrowedState ||
-                            isOwnerDependentTextExpression(argument))
-                               ? BorrowOriginKind::Argument
-                               : BorrowOriginKind::None,
-                       .borrowArgument = 0,
-                       .borrowAccess = borrowAccess(currentType)});
+      expr, ResolvedCallInfo{.returnType = currentType,
+                             .parameterTypes = {valueType},
+                             .intrinsic = IntrinsicKind::Move,
+                             .borrowOrigin =
+                                 (containsBorrowedState(currentType) ||
+                                  isOwnerDependentTextExpression(argument))
+                                     ? BorrowOriginKind::Argument
+                                     : BorrowOriginKind::None,
+                             .borrowArgument = 0,
+                             .borrowAccess = borrowAccess(currentType)});
   if (declaration != nullptr)
     bindIntrinsicCallDeclaration(expr, *declaration);
 }
@@ -15200,7 +15193,7 @@ auto SemanticVisitor::Impl::analyzeImplicitReturnMove(
                                       .before = before,
                                       .after = ValueState::Moved});
   semanticModel.recordImplicitReturnMove(
-      *expression, {.borrowOrigin = typeTraits(valueType).containsBorrowedState
+      *expression, {.borrowOrigin = containsBorrowedState(valueType)
                                         ? BorrowOriginKind::Argument
                                         : BorrowOriginKind::None,
                     .borrowAccess = borrowAccess(valueType)});
@@ -15293,7 +15286,7 @@ auto SemanticVisitor::Impl::analyzeUniqueOwnerIntrinsicCall(
     validateReferencePlacement(pointeeRef, false, "allocated type");
     const SemanticType pointeeType = typeOf(pointeeRef);
     if (!containsOpenTypeParameter(pointeeType) &&
-        typeTraits(pointeeType).containsBorrowedState) {
+        containsBorrowedState(pointeeType)) {
       Diagnostic diagnostic = makeDiagnostic(
           "GTI-S2018", DiagnosticPhase::Semantics, expr.paren(),
           "Unique allocation cannot retain checked borrowed state because "
@@ -15704,7 +15697,7 @@ auto SemanticVisitor::Impl::analyzeSharedOwnerIntrinsicCall(
   if (element.kind != SemanticType::TypeParameter &&
       ((!isAllocatedScalarType(element) &&
         element.kind != SemanticType::Class) ||
-       typeTraits(element).containsBorrowedState)) {
+       containsBorrowedState(element))) {
     reject("Shared ownership currently requires a class, struct, or scalar "
            "object type without borrowed state.");
     return;
