@@ -2948,7 +2948,8 @@ private:
         if (arguments.size() != 3)
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
         Location view;
-        const auto located = locateOperand(frame, instruction.operands[0], view);
+        const auto located =
+            locateOperand(frame, instruction.operands[0], view);
         if (located.failure != ConstantEvaluationFailure::None ||
             view.access != AccessMode::Mutable)
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
@@ -2965,8 +2966,8 @@ private:
         if (!charge(static_cast<std::size_t>(count->magnitude)))
           return stepLimitFailure(frame);
         const auto written = writeLocation(
-            view, ConstantValue{bytes->substr(offset->magnitude,
-                                              count->magnitude)});
+            view,
+            ConstantValue{bytes->substr(offset->magnitude, count->magnitude)});
         if (!written)
           return fail(frame, written.failure);
         voidResult = true;
