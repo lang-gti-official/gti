@@ -3774,7 +3774,13 @@ ordinary imports before any library has been built.
 
 ### Compiled packages with a source interface
 
-A framework can use a named module as its complete public interface. For example:
+A package that registers separate module implementation units and exposes a
+conventional `src/lib.gti` gets a package-profile library by default. The
+archive carries the mapping from each interface to its implementation units.
+This also applies to packages fetched from the registry. An explicit library
+target chooses its own profile, and `default-library = false` disables inference.
+
+A framework can also select the package profile explicitly:
 
 ```toml
 [targets.glazier]

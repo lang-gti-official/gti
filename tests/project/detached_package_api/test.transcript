@@ -7,6 +7,8 @@ $ gti build forms
 stderr: GTI-S2017
 $ cp valid.gti src/print.gti
 $ gti build forms
+$ python3 -c "from pathlib import Path; p = Path('gti.toml'); p.write_text(p.read_text().partition('[targets.forms]')[0])"
+$ gti build forms
 $ sh -c "cp build/gti/dev/*/forms.gtilib ../consumer/forms.gtilib"
 $ cd ../consumer
 $ rm -r ../producer
