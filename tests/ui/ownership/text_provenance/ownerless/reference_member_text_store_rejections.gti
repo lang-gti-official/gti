@@ -1,0 +1,32 @@
+// Reference member text stores: text that borrows a local owner cannot reach
+// a formal that a method stores through a reference member.
+import std.string;
+
+struct Holder {
+  mut std::string_view text = "";
+  Holder() = default;
+};
+
+class Context {
+  mut Holder& holder;
+
+public:
+  Context(mut Holder& holder) : holder(holder) {}
+  void store(std::string_view text) mut { this.holder.text = text; }
+};
+
+void forward(mut Context& context, std::string_view text) {
+  context.store(text);
+}
+
+int main() {
+  mut Holder holder{};
+  {
+    mut std::string owner{"dynamic"};
+    mut Context context{holder};
+    context.store(owner.view());  //~ ERROR GTI-S2045
+    forward(context, owner.view());  //~ ERROR GTI-S2045
+  }
+  std::println(holder.text);
+  return 0;
+}

@@ -3755,16 +3755,23 @@ auto SemanticVisitor::Impl::hasMirRetainingReceiver(
   const auto *function = currentFunctionInfo();
   // Source methods can export independently checked retaining-write effects.
   // This defers a storage obligation to MIR; it does not prove the source
-  // value lives long enough or authorize raw/indirect storage.
+  // value lives long enough or authorize raw/indirect storage. A reference
+  // member's referent is not the receiver's storage, so a write through one
+  // leaves the receiver and keeps the ownerless-text obligation.
   return function && function->bodyDeclaration() &&
          function->linkage == LanguageLinkage::Gti &&
          !function->virtualMethod && !function->overrideMethod &&
          place.receiver && !place.projections.empty() &&
          std::all_of(
              place.projections.begin(), place.projections.end(),
-             [](const auto &projection) {
-               return projection.kind == PlaceProjectionKind::Field ||
-                      projection.kind == PlaceProjectionKind::ConstantIndex ||
+             [&](const auto &projection) {
+               if (projection.kind == PlaceProjectionKind::Field) {
+                 const auto *field =
+                     semanticModel.database().findSymbol(projection.field);
+                 return field == nullptr ||
+                        field->type.kind != SemanticType::Reference;
+               }
+               return projection.kind == PlaceProjectionKind::ConstantIndex ||
                       projection.kind == PlaceProjectionKind::DynamicIndex;
              });
 }
