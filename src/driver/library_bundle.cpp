@@ -64,13 +64,16 @@ void validateDependencies(const std::vector<LibraryBundleDependency> &deps,
 std::size_t validate(const LibraryBundle &bundle) {
   validateIdentity(bundle.identity);
   validateDependencies(bundle.dependencies, bundle.identity.library);
-  if ((bundle.templateOnly && !bundle.optimizationBodies.empty()) ||
+  if ((bundle.packageCode &&
+       (bundle.templateOnly || !bundle.optimizationBodies.empty())) ||
+      (bundle.templateOnly && !bundle.optimizationBodies.empty()) ||
       bundle.objects.empty() != bundle.templateOnly ||
       bundle.objects.size() > libraryBundleEntryLimit)
     reject(Kind::ResourceLimit, "invalid library object count");
   if (bundle.interfaceMetadata.size() >
-      (bundle.templateOnly ? libraryBundleTemplateInterfaceLimit
-                           : 1024U * 1024U))
+      ((bundle.templateOnly || bundle.packageCode)
+           ? libraryBundleTemplateInterfaceLimit
+           : 1024U * 1024U))
     reject(Kind::ResourceLimit, "library interface exceeds byte limit");
   std::size_t size =
       4 + bundle.interfaceMetadata.size() + magic.size() + 4 + 4 + 4 + 4 + 64;
@@ -156,7 +159,7 @@ std::string encodeLibraryBundle(const LibraryBundle &bundle) {
   result.append(magic);
   number(result,
          bundle.optimizationBodies.empty() ? 2 : libraryBundleFormatVersion);
-  number(result, bundle.templateOnly ? 2 : 1);
+  number(result, bundle.packageCode ? 3 : bundle.templateOnly ? 2 : 1);
   for (auto field : fields(bundle.identity))
     blob(result, field);
   blob(result, bundle.interfaceMetadata);
@@ -191,7 +194,7 @@ LibraryBundle decodeLibraryBundle(std::string_view bytes) {
     reject(Kind::InvalidFormat, "invalid library bundle magic");
   const auto version = reader.number();
   const auto envelope = reader.number();
-  if (!((version == 2 && (envelope == 1 || envelope == 2)) ||
+  if (!((version == 2 && (envelope == 1 || envelope == 2 || envelope == 3)) ||
         (version == libraryBundleFormatVersion && envelope == 1)))
     reject(Kind::UnsupportedVersion,
            "unsupported library container or envelope version");
@@ -203,6 +206,7 @@ LibraryBundle decodeLibraryBundle(std::string_view bytes) {
   reader.remaining.remove_suffix(64);
   LibraryBundle result;
   result.templateOnly = envelope == 2;
+  result.packageCode = envelope == 3;
   auto &id = result.identity;
   id.toolchain = reader.blob(64);
   id.target = reader.blob(255);
@@ -212,8 +216,9 @@ LibraryBundle decodeLibraryBundle(std::string_view bytes) {
   id.sources = reader.blob(64);
   validateIdentity(id);
   result.interfaceMetadata =
-      reader.blob(result.templateOnly ? libraryBundleTemplateInterfaceLimit
-                                      : 1024U * 1024U);
+      reader.blob((result.templateOnly || result.packageCode)
+                      ? libraryBundleTemplateInterfaceLimit
+                      : 1024U * 1024U);
   const auto depCount = reader.count();
   for (std::uint32_t i = 0; i < depCount; ++i) {
     LibraryBundleDependency dep{reader.blob(64), reader.blob(64)};

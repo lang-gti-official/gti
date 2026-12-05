@@ -121,7 +121,8 @@ def main():
         before_check = snapshot(consumer)
         run(consumer, consumer_check, "check-source-absent", contains="Checked app")
         assert snapshot(consumer) == before_check and not (consumer / "build").exists()
-        run(consumer, command, "source-absent-consumer", contains="cache bypassed")
+        run(consumer, command, "source-absent-consumer", contains="cache miss")
+        run(consumer, command, "reuse-source-absent-consumer", contains="cache hit")
         run(consumer, ["run", "app", "--release", "--no-build"], "execute")
         assert not (consumer / "api.gti").exists(), "virtual interface leaked to disk"
         before = artifact.stat().st_mtime_ns

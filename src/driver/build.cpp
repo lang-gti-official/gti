@@ -1414,6 +1414,8 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
   identity.add("cache.schema", buildCacheSchema(request));
   if (!inputs.standardLibraryBundleDigest.empty())
     identity.add("stdlib.bundle", inputs.standardLibraryBundleDigest);
+  if (!inputs.projectLibraryBundleDigest.empty())
+    identity.add("project.bundles", inputs.projectLibraryBundleDigest);
   identity.add("compiler.identity", policy.compilerIdentity);
   identity.add("project-model.identity", policy.projectModelIdentity);
   if (embeddingBuild(request)) {
@@ -1988,6 +1990,8 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
       locator.add("source.package", unit.packageIdentity.value_or(""));
       runtimeText->localById[unit.id] =
           entry && unit.packageIdentity == entry->packageIdentity &&
+          (!inputs.packageCode ||
+           !inputs.packageCode->sourceScopes.contains(unit.id)) &&
           unit.role == SourceUnitRole::Application &&
           pathIsWithin(root, normalizedAbsolute(unit.path));
     }
@@ -4633,42 +4637,35 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   CompilationInputs compilationInputs;
   std::vector<CompiledScalarImport> standardImports;
   std::vector<CompiledModuleImport> moduleImports;
-  if (compiledLibrary || compiledImport) {
+  if (compiledLibrary) {
     try {
-      if (compiledLibrary) {
-        auto reused =
-            request.cache()
-                ? reusableCompiledScalarLibrarySnapshot(
-                      request.compilation(), *request.compiledLibrary(),
-                      request.compiledImports(),
-                      request.toolchain().runtimeLibrary, request.output(),
-                      &result.compiledSourceFiles)
-                : CompiledLibrarySnapshot{};
-        if (reused) {
-          result.status = ExecutableBuildStatus::Success;
-          result.compilation.status = CompilationStatus::Success;
-          result.cache.status = BuildCacheStatus::Hit;
-          result.cache.entry = request.output();
-          result.cache.detail =
-              "compiled library source/configuration/dependency fingerprints "
-              "match";
-          result.compiledLibrarySnapshot = std::move(reused);
-          return result;
-        }
-        auto built = buildCompiledScalarLibraryTarget(
-            request.compilation(), *request.compiledLibrary(),
-            request.toolchain().runtimeLibrary, request.compiledImports());
-        result.libraryInterfaceNeedsSource = built.interfaceNeedsSource;
-        result.compiledSourceFiles = std::move(built.sourceFiles);
-        result.compilation = std::move(built.compilation);
-        compiledBundle = std::move(built.bundle);
-      } else {
-        auto imported = compileCompiledScalarConsumer(
-            request.compilation(), request.compiledImports(),
-            request.toolchain().runtimeLibrary);
-        result.compilation = std::move(imported.compilation);
-        importedObjects = std::move(imported.objects);
+      auto reused =
+          request.cache()
+              ? reusableCompiledScalarLibrarySnapshot(
+                    request.compilation(), *request.compiledLibrary(),
+                    request.compiledImports(),
+                    request.toolchain().runtimeLibrary, request.output(),
+                    &result.compiledSourceFiles, &result.compiledPackageProof)
+              : CompiledLibrarySnapshot{};
+      if (reused) {
+        result.status = ExecutableBuildStatus::Success;
+        result.compilation.status = CompilationStatus::Success;
+        result.cache.status = BuildCacheStatus::Hit;
+        result.cache.entry = request.output();
+        result.cache.detail =
+            "compiled library source/configuration/dependency fingerprints "
+            "match";
+        result.compiledLibrarySnapshot = std::move(reused);
+        return result;
       }
+      auto built = buildCompiledScalarLibraryTarget(
+          request.compilation(), *request.compiledLibrary(),
+          request.toolchain().runtimeLibrary, request.compiledImports());
+      result.libraryInterfaceNeedsSource = built.interfaceNeedsSource;
+      result.compiledSourceFiles = std::move(built.sourceFiles);
+      result.compiledPackageProof = std::move(built.packageProof);
+      result.compilation = std::move(built.compilation);
+      compiledBundle = std::move(built.bundle);
     } catch (const CompiledLibrarySourceConflict &conflict) {
       result.status = ExecutableBuildStatus::CompilationFailure;
       result.sourceFallbackManifest = conflict.sourceManifest;
@@ -4691,16 +4688,29 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     compilationInputs.sourceValid = true;
   } else {
     try {
-      auto prepared = loadStandardLibraryInputs(
-          request.compilation(), request.toolchain().runtimeLibrary, progress);
+      auto prepared =
+          compiledImport
+              ? loadProjectLibraryInputs(
+                    request.compilation(), request.compiledImports(),
+                    request.toolchain().runtimeLibrary, progress)
+              : loadStandardLibraryInputs(request.compilation(),
+                                          request.toolchain().runtimeLibrary,
+                                          progress);
       compilationInputs = std::move(prepared.compilation);
       standardImports = std::move(prepared.imports);
       moduleImports = std::move(prepared.moduleImports);
       importedObjects = std::move(prepared.objects);
+    } catch (const CompiledLibrarySourceConflict &conflict) {
+      result.status = ExecutableBuildStatus::CompilationFailure;
+      result.sourceFallbackManifest = conflict.sourceManifest;
+      result.driverDiagnostic = conflict.what();
+      return result;
     } catch (const std::exception &error) {
       result.status = ExecutableBuildStatus::CompilationFailure;
       result.driverDiagnostic =
-          "gti: compiled standard library: " + std::string(error.what());
+          (compiledImport ? std::string("gti: compiled library: ")
+                          : std::string("gti: compiled standard library: ")) +
+          error.what();
       return result;
     }
   }
@@ -4801,12 +4811,20 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     return true;
   };
 
+  // Project-package admission bound all imported object bytes into the cache
+  // key before reaching this point. Keep the admitted objects for the final
+  // link even when the app can reuse its checked runtime-text plan.
+  const bool packageObjects =
+      compilationInputs.packageCode &&
+      !compilationInputs.projectLibraryBundleDigest.empty() &&
+      std::ranges::all_of(request.compiledImports(),
+                          [](const auto &input) { return input.packageCode; });
   const bool allowsRuntimeText =
       codegen.incremental && request.managedOutput() &&
       !request.keepGeneratedSource() && !library && !compiledLibrary &&
-      !compiledImport && standardImports.empty() && moduleImports.empty() &&
-      importedObjects.empty() && nativeObjectCache(request) &&
-      !request.nativeInputs().instrumentation &&
+      standardImports.empty() && moduleImports.empty() &&
+      ((!compiledImport && importedObjects.empty()) || packageObjects) &&
+      nativeObjectCache(request) && !request.nativeInputs().instrumentation &&
       !request.compilation().program().testSuite && !request.buildReport() &&
       !request.compilation().optimizationOutputs().requested() &&
       !request.compilation().debugInfo() &&
@@ -4829,11 +4847,13 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   if (request.cache()) {
     const ProgressScope cacheProgress(progress, ProgressPhase::Cache,
                                       "checking build cache");
-    if (compiledLibrary || compiledImport) {
+    if (compiledLibrary) {
       result.cache.status = BuildCacheStatus::Bypassed;
       result.cache.detail =
-          "compiled-library artifacts are explicitly selected; automatic "
-          "artifact caching is not enabled";
+          request.compiledLibrary()->packageCode
+              ? "building the compiled package"
+              : "compiled-library artifacts are explicitly selected; automatic "
+                "artifact caching is not enabled";
     } else if (request.buildReport()) {
       result.cache.status = BuildCacheStatus::Bypassed;
       result.cache.detail =
@@ -5113,8 +5133,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       hasRuntimeData = true;
     }
   }
-  if (!compiledLibrary && !compiledImport && !reusedObject &&
-      !reusedRuntimeText) {
+  if (!compiledLibrary && !reusedObject && !reusedRuntimeText) {
     auto compilation = request.compilation();
     std::optional<ProjectFrontendSnapshot> frontendSnapshot;
     if (codegen.incremental && !unitProducer.empty() &&
@@ -5130,18 +5149,37 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     if (!unitProducer.empty() && (cacheEntry || objectEntry))
       units.emplace(request.cache()->root / "codegen-unit-v1",
                     *request.managedOutput(), std::move(unitProducer));
-    if (standardImports.empty() && moduleImports.empty())
-      result.compilation = compileToSelectedBackend(
-          compilation, std::move(compilationInputs), progress,
-          units ? &*units : nullptr,
-          allowsRuntimeText && (cacheEntry || !request.cache()) ? &runtimePlan
-                                                                : nullptr);
-    else
-      result.compilation = compileWithLibraryImports(
-          compilation, std::move(compilationInputs), std::move(standardImports),
-          progress, units ? &*units : nullptr, std::move(moduleImports));
+    auto packageCode = compilationInputs.packageCode;
+    try {
+      if (standardImports.empty() && moduleImports.empty())
+        result.compilation = compileToSelectedBackend(
+            compilation, std::move(compilationInputs), progress,
+            units ? &*units : nullptr,
+            allowsRuntimeText && (cacheEntry || !request.cache()) ? &runtimePlan
+                                                                  : nullptr);
+      else
+        result.compilation = compileWithLibraryImports(
+            compilation, std::move(compilationInputs),
+            std::move(standardImports), progress, units ? &*units : nullptr,
+            std::move(moduleImports));
+    } catch (const std::invalid_argument &error) {
+      // Project template recipes are validated against the ordinary syntax
+      // during parsing, after the archive and object have been admitted.
+      if (!compiledImport)
+        throw;
+      result.status = ExecutableBuildStatus::CompilationFailure;
+      result.driverDiagnostic =
+          "gti: compiled library: " + std::string(error.what());
+      return result;
+    }
     hasRuntimeData =
         result.compilation.succeeded() && !runtimePlan.sites.empty();
+    if (packageCode) {
+      result.cache.packageCalls = packageCode->reusedCalls;
+      result.cache.verifiedPackageUnits = packageCode->verifiedUnits;
+      result.cache.packageObjectUnits = packageCode->objectUnits;
+      result.cache.reusedPackageObjectUnits = packageCode->reusedObjectUnits;
+    }
     if (frontendSnapshot) {
       const auto &reuse = compilation.frontendReuse();
       frontendSnapshot->save(reuse, result.compilation);
@@ -5825,6 +5863,53 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
 
 } // namespace
 
+// Package source may live in a writable checkout. Only receipts created by a
+// successful compiler run outside it permit reuse of package machine code.
+class CompiledPackageProof final {
+public:
+  explicit CompiledPackageProof(std::string_view verified) : digest(verified) {}
+  const std::string digest;
+};
+
+bool compiledPackageMatches(const LocalPackageProof &proof,
+                            std::string_view digest) {
+  return proof && proof->digest == digest;
+}
+
+static std::optional<std::filesystem::path>
+packageStamp(const std::string &key) {
+  if (auto slot = verifiedFunctionStamp(key))
+    return slot->parent_path() / ("package-" + slot->filename().string());
+  return {};
+}
+
+LocalPackageProof findLocalCompiledPackage(std::string_view digest) {
+  if (digest.size() != 64)
+    return {};
+  auto key = digestText("gti.local-package.1:" + std::string(digest));
+  auto stamp = packageStamp(key);
+  std::error_code ec;
+  if (!stamp ||
+      !std::filesystem::is_regular_file(
+          std::filesystem::symlink_status(*stamp, ec)) ||
+      std::filesystem::file_size(*stamp, ec) != key.size() || ec)
+    return {};
+  std::string error;
+  return readTextFile(*stamp, error) == key
+             ? std::make_shared<CompiledPackageProof>(digest)
+             : nullptr;
+}
+LocalPackageProof recordLocalCompiledPackage(std::string_view digest) {
+  auto key = digestText("gti.local-package.1:" + std::string(digest));
+  if (auto stamp = packageStamp(key)) {
+    std::string error;
+    publishTextAtomically(*stamp, key, error);
+  }
+  // Keep this build's exact admission alive even if a different process
+  // replaces the bounded on-disk slot before the consumer runs.
+  return std::make_shared<CompiledPackageProof>(digest);
+}
+
 ExecutableBuildResult buildExecutable(const ExecutableBuildRequest &request,
                                       ProgressObserver *progress) {
   ExecutableBuildResult result;
@@ -5853,7 +5938,7 @@ ExecutableBuildResult buildExecutable(const ExecutableBuildRequest &request,
           return rejectCompiled("output must not overwrite the selected "
                                 "artifact or virtual interface");
     }
-    if (request.compiledLibrary()) {
+    if (request.compiledLibrary() && !request.compiledLibrary()->packageCode) {
       if (auto diagnostic =
               compiledScalarProducerInputDiagnostic(request.nativeInputs())) {
         result.libraryInterfaceNeedsSource = true;

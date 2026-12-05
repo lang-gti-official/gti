@@ -159,6 +159,9 @@ struct SourceUnit {
   // Driver-supplied, validated scalar metadata projected into declarations.
   // This admits no trusted capabilities and never comes from source syntax.
   bool compiledScalarInterface = false;
+  // The driver matched this unit's full closure to a local, warning-free
+  // package verification. This only affects scheduling unreachable bodies.
+  bool verifiedPackageBodies = false;
   // Sorted function-name byte offsets in the admitted, generated facade.
   std::vector<std::size_t> noAmbientStorageDeclarations;
   std::vector<EmbeddedFile> embeddedFiles;
@@ -204,6 +207,8 @@ public:
   void
   markCompiledScalarInterface(SourceUnitId id,
                               std::vector<std::size_t> noAmbientStorage = {});
+  void markVerifiedPackageBodies(SourceUnitId);
+  void clearVerifiedPackageBodies();
   void attachCompiledTemplate(SourceUnitId,
                               std::shared_ptr<const CompiledTemplateModule>);
 

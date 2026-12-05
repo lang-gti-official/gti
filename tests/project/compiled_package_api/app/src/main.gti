@@ -1,0 +1,7 @@
+import ui;
+void report(std::string_view text) { std::println(text); }
+int main() {
+    report("first");
+    ui::Window window{};
+    return ui::accept(ui::copy_value(window.read())) && ui::twice() == 3 && ui::advance() == 3 ? 0 : 1;
+}

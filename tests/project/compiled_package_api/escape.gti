@@ -1,0 +1,6 @@
+import ui;
+int& escape() {
+    int local = 3;
+    return ui::read(local);
+}
+int main() { return 0; }

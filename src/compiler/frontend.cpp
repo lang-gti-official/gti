@@ -2314,7 +2314,8 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
     if (options.lowerReachableOnly && !options.lowerEntryUnitOnly) {
       std::vector<std::pair<std::size_t, std::size_t>> complete;
       for (const SourceUnit &unit : result.sourceGraph.sourceUnits()) {
-        if ((unit.entry || !result.sourceGraph.isCompilerTrusted(unit.id)) &&
+        if ((unit.entry || (!result.sourceGraph.isCompilerTrusted(unit.id) &&
+                            !unit.verifiedPackageBodies)) &&
             unit.declarationCount != 0) {
           complete.emplace_back(unit.declarationStart, unit.declarationCount);
         }

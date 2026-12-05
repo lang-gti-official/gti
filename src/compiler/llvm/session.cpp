@@ -9,6 +9,7 @@
 #include "gti/support.h"
 #include "instrumentation.h"
 #include "loop_invariants.h"
+#include "package_code.h"
 #include "private_atomics.h"
 
 #include <llvm/ADT/StringExtras.h>
@@ -1061,6 +1062,8 @@ BackendArtifact emitObjectUnits(
     std::exception_ptr failure;
     std::vector<std::string> diagnostics;
     bool diagnosticError = false;
+    bool packageDefinitions = false;
+    bool cacheHit = false;
   };
   std::vector<Unit> units(unitCount);
   llvm::StringSet<> crossesUnit;
@@ -1077,7 +1080,15 @@ BackendArtifact emitObjectUnits(
       if (!value.use_empty())
         crossesUnit.insert(value.getName());
     }
-    llvm::raw_svector_ostream buffer(units.at(nextPartition++).bitcode);
+    auto &unit = units.at(nextPartition);
+    if (sourcePartition && options.packageCode &&
+        !options.packageCode->producer &&
+        !options.packageCode->partitionSources.empty() && unitCount >= 4 &&
+        nextPartition >= 2)
+      unit.packageDefinitions = llvm::any_of(
+          *part, [](const llvm::Function &fn) { return !fn.isDeclaration(); });
+    ++nextPartition;
+    llvm::raw_svector_ostream buffer(unit.bitcode);
     llvm::WriteBitcodeToFile(*part, buffer);
   };
   if (sourcePartition) {
@@ -1126,8 +1137,15 @@ BackendArtifact emitObjectUnits(
       llvm::SmallVector<llvm::GlobalValue *> unused;
       for (auto &value : (*part)->global_values()) {
         const auto original = std::as_const(locals).find(value.getName());
-        if (original == std::as_const(locals).end())
+        if (original == std::as_const(locals).end()) {
+          if (sourcePartition && value.isDeclaration() &&
+              !value.isUsedByMetadata()) {
+            value.removeDeadConstantUsers();
+            if (value.use_empty())
+              unused.push_back(&value);
+          }
           continue;
+        }
         if (value.isDeclaration() && value.use_empty()) {
           unused.push_back(&value);
         } else if (std::as_const(crossesUnit).contains(value.getName())) {
@@ -1169,6 +1187,7 @@ BackendArtifact emitObjectUnits(
         if (auto hit = options.unitCache->lookup(
                 {codegenInput.data(), codegenInput.size()}, key)) {
           unit.object = std::move(*hit);
+          unit.cacheHit = true;
           return;
         }
       }
@@ -1239,6 +1258,11 @@ BackendArtifact emitObjectUnits(
         }
       }
       errors += "\n";
+    }
+    if (unit.packageDefinitions) {
+      ++options.packageCode->objectUnits;
+      if (unit.cacheHit)
+        ++options.packageCode->reusedObjectUnits;
     }
     artifact.objects.push_back(std::move(unit.object));
   }
@@ -1311,6 +1335,35 @@ BackendArtifact Session::emitObject() {
     debugInfo_->finalize();
   verify();
   emissionStarted_ = true;
+  if (auto *package = options_.packageCode) {
+    auto compiled =
+        preparePackageCode(module_, program(), sourceDefinitions_, *package);
+    if (compiled) {
+      std::string error;
+      llvm::raw_string_ostream output(error);
+      if (llvm::verifyModule(*compiled, &output))
+        throw std::logic_error("invalid isolated package code: " + error);
+      if (options_.optimization != LlvmCodegenOptimization::None) {
+        llvm::LoopAnalysisManager loops;
+        llvm::FunctionAnalysisManager functions;
+        llvm::CGSCCAnalysisManager cgscc;
+        llvm::ModuleAnalysisManager modules;
+        llvm::PassBuilder builder(machine_.get());
+        builder.registerModuleAnalyses(modules);
+        builder.registerCGSCCAnalyses(cgscc);
+        builder.registerFunctionAnalyses(functions);
+        builder.registerLoopAnalyses(loops);
+        builder.crossRegisterProxies(loops, functions, cgscc, modules);
+        builder
+            .buildPerModuleDefaultPipeline(pipelineLevel(options_.optimization))
+            .run(*compiled, modules);
+      }
+      return {.kind = BackendArtifactKind::Object,
+              .extension = ".o",
+              .objects = {emitMachineObject(*compiled, *machine_)}};
+    }
+    verify();
+  }
   const auto mode = diagnosticMode(options_.instrumentation);
   {
     const PhaseTimeScope timing("llvm-module-transforms",
@@ -1375,9 +1428,23 @@ BackendArtifact Session::emitObject() {
     llvm::DenseMap<const llvm::Function *, unsigned> owners;
     for (const auto &[id, function] : sourceDefinitions_) {
       const auto *instance = program().findFunctionInstance(id);
-      if (instance)
+      if (!instance)
+        continue;
+      owners[function] =
+          1 + instance->sourceUnit % (options_.codegen.units - 1);
+      if (options_.packageCode &&
+          !options_.packageCode->partitionSources.empty() &&
+          options_.codegen.units >= 4) {
+        const auto &sources = options_.packageCode->partitionSources;
+        const auto source = sources.find(instance->sourceUnit);
         owners[function] =
-            1 + instance->sourceUnit % (options_.codegen.units - 1);
+            source == sources.end()
+                ? 1u
+                : 2u + static_cast<unsigned>(
+                           llvm::xxh3_64bits(
+                               llvm::arrayRefFromStringRef(source->second)) %
+                           (options_.codegen.units - 2));
+      }
     }
     discardDispatchCandidateInventory(module_);
     return emitObjectUnits(
@@ -1385,6 +1452,10 @@ BackendArtifact Session::emitObject() {
         [&](const llvm::Function &function) {
           if (const unsigned owner = owners.lookup(&function))
             return owner;
+          if (options_.packageCode &&
+              !options_.packageCode->partitionSources.empty() &&
+              options_.codegen.units >= 4)
+            return 1u;
           const auto name = function.getName();
           return 1u + static_cast<unsigned>(
                           llvm::xxh3_64bits(

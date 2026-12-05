@@ -272,7 +272,19 @@ BackendArtifact LlvmBackend::generate(LoweredProgram program) {
   // Admission, lowering and emission share one immutable program snapshot.
   const native_llvm::HierarchyStorageScope hierarchyStorage(
       verified->program().mir());
-  const LlvmAdmissionPlan admission = planLlvmAdmission(*verified, options);
+  auto admission = planLlvmAdmission(*verified, options);
+  // Some legal operations are supported only in particular executable
+  // contexts. Uncalled functions are optional native exports. Try a smaller
+  // export closure, always under the ordinary complete admission policy.
+  if (options.packageCode && options.packageCode->producer &&
+      !admission.admitted()) {
+    for (auto roots : {LlvmPackageRoots::StaticCalls, LlvmPackageRoots::None}) {
+      options.packageCode->roots = roots;
+      admission = planLlvmAdmission(*verified, options);
+      if (admission.admitted())
+        break;
+    }
+  }
   if (const auto *unsupported = admission.firstUnsupported()) {
     if (!unsupported->source.source.empty()) {
       throw BackendUnsupportedError(admission.limitation(),

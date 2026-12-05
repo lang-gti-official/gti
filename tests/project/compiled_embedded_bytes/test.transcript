@@ -21,10 +21,10 @@ $ mkdir assets
 $ sh -c "printf poison > assets/data.bin"
 $ gti run --release -v --progress=never
 ? 9
-stderr: gti: cache bypassed
+stderr: gti: cache miss
 $ gti run --release -v --progress=never
 ? 9
-stderr: gti: cache bypassed
+stderr: gti: cache hit
 $ rm -r assets
 $ gti run --release --progress=never
 ? 9

@@ -3,7 +3,10 @@
 #include "gti/backend.h"
 
 #include <cstdint>
+#include <map>
 #include <optional>
+#include <set>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -54,6 +57,25 @@ public:
   virtual void store(const std::string &key, const std::string &object) = 0;
 };
 
+// A package may precompile source functions independently of an application.
+// Reuse requires an exact match against the consumer's checked LLVM body.
+enum class LlvmPackageRoots { Concrete, StaticCalls, None };
+struct LlvmPackageCode {
+  LlvmPackageRoots roots = LlvmPackageRoots::Concrete;
+  bool producer = false;
+  bool allowBindings = false;
+  std::set<std::string> runtimeSymbols;
+  std::map<unsigned, std::string> sourceScopes;
+  std::set<std::string> symbols;
+  // Stable source paths let a consumer isolate its concrete instantiations of
+  // library code from app code in the incremental LLVM object cache.
+  std::map<unsigned, std::string> partitionSources;
+  unsigned objectUnits = 0;
+  unsigned reusedObjectUnits = 0;
+  std::size_t reusedCalls = 0;
+  std::size_t verifiedUnits = 0;
+};
+
 struct LlvmBackendOptions {
   LlvmCodegenOptimization optimization = LlvmCodegenOptimization::None;
   bool debugInfo = false;
@@ -70,6 +92,7 @@ struct LlvmBackendOptions {
   bool distributedLibrary = false;
   // Optional separately linked runtime text for checked managed O0 builds.
   LlvmRuntimeTextPlan *runtimeText = nullptr;
+  LlvmPackageCode *packageCode = nullptr;
 };
 
 // Resolved producer facts for whole-program object caches. LLVM types remain

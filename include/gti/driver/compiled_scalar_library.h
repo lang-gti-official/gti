@@ -20,6 +20,10 @@ struct CompiledLibraryInputs {
   std::vector<CompiledModuleImport> moduleImports;
 };
 
+// Admit selected project libraries before considering executable cache hits.
+[[nodiscard]] CompiledLibraryInputs loadProjectLibraryInputs(
+    const CompilationRequest &, std::span<const CompiledLibraryImport>,
+    const std::filesystem::path &runtime, ProgressObserver *progress);
 // Select installed, compatible standard modules reached by this compilation.
 [[nodiscard]] CompiledLibraryInputs
 loadStandardLibraryInputs(const CompilationRequest &,
@@ -51,6 +55,7 @@ struct CompiledScalarLibraryResult {
   CompilationResult compilation;
   std::string bundle;
   std::vector<std::filesystem::path> sourceFiles;
+  LocalPackageProof packageProof = {};
 };
 class CompiledLibrarySourceConflict final : public std::runtime_error {
 public:
@@ -83,7 +88,8 @@ reusableCompiledScalarLibraryTarget(const CompilationRequest &,
     const CompilationRequest &, const CompiledLibraryTarget &,
     std::span<const CompiledLibraryImport>,
     const std::filesystem::path &runtime, const std::filesystem::path &artifact,
-    std::vector<std::filesystem::path> *sourceFiles = nullptr);
+    std::vector<std::filesystem::path> *sourceFiles = nullptr,
+    LocalPackageProof *packageProof = nullptr);
 struct CompiledScalarConsumerResult {
   CompilationResult compilation;
   std::vector<LibraryBundleMember> objects;
