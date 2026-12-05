@@ -18503,9 +18503,9 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
       !ranges.valid()) {
     return ranges;
   }
-  auto result = verifyMirLoanFlow(body, owner, {}, nullptr, nullptr, {},
-                                  observations, program, analysis, reuse,
-                                  functionKey);
+  auto result =
+      verifyMirLoanFlow(body, owner, {}, nullptr, nullptr, {}, observations,
+                        program, analysis, reuse, functionKey);
   if (!functionKey.empty() && result.valid())
     reuse->rememberVerifiedFunction(std::move(functionKey));
   return result;

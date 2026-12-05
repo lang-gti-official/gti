@@ -1,5 +1,5 @@
-#include "mir_verification_session.h"
 #include "mir_body_verification_key.h"
+#include "mir_verification_session.h"
 
 #include <array>
 #include <atomic>

@@ -164,7 +164,8 @@ GTI_UNIT_TEST(restored_mir_function_checks_snapshot_identity) {
     next.restoreVerifiedFunctionSnapshot(first.verifiedFunctionSnapshot());
     mir_detail::VerificationSession warm(&next, nullptr);
     if (!verifyMirBody(body, currentFn->id, &warm, &edited.mir).valid() ||
-        next.restoredFunctionHits() != 1 || next.restoredFunctionLoanHits() != 1)
+        next.restoredFunctionHits() != 1 ||
+        next.restoredFunctionLoanHits() != 1)
       return 1;
     // The new analysis owns every place. A key left in the old analysis
     // breaks that relationship and must go through the rejecting verifier.
