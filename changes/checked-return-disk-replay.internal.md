@@ -1,0 +1,1 @@
+Incremental LLVM project builds can restore checked scalar return computations and their HIR across compiler processes. Concrete stdlib field accessors can also reuse their checked scalar reads and lowered bodies. Verbose output reports reuse in each phase.

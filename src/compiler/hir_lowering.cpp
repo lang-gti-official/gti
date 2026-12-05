@@ -1,3 +1,5 @@
+#include "function_query_reads.h"
+#include "gti/checked_body_cache.h"
 #include "gti/hir.h"
 #include "gti/hir_expression_cache.h"
 #include <cstdlib>
@@ -19,6 +21,7 @@ public:
         entryDeclarations(scope.entryDeclarations),
         completeDeclarations(std::move(scope.completeDeclarations)),
         borrowCheckedDeclarations(std::move(scope.borrowCheckedDeclarations)),
+        checkedBodies(scope.checkedBodies),
         expressionCache(scope.expressionCache),
         omitLibraryOnlyBodies(scope.omitLibraryOnlyBodies),
         trustedUnits(scope.trustedUnits.begin(), scope.trustedUnits.end()),
@@ -2605,6 +2608,8 @@ private:
     if (declaration == nullptr || declaration->declaration == nullptr) {
       return;
     }
+    FunctionQueryReads reads("hir", *declaration->declaration,
+                             declaration->qualifiedName);
     std::vector<SemanticType> classArguments;
     std::vector<CompileTimeValue> classValueArguments;
     if (snapshot.owner) {
@@ -2736,6 +2741,18 @@ private:
       block = reflected.get();
       output.program.sourceStatementOwners_.push_back(std::move(reflected));
     }
+    const bool cacheableSourceBody =
+        checkedBodies && !concreteInstance && !editedDeclaration && block &&
+        block == bodyDeclaration->body().get() && !constantExpression;
+    std::optional<CheckedInstanceField> instanceField;
+    if (checkedBodies && concreteInstance && concrete && !editedDeclaration &&
+        !constantExpression && block &&
+        block == bodyDeclaration->body().get() &&
+        trustedSources.contains(bodyDeclaration->name().source.text()) &&
+        CheckedBodyCache::instanceFieldSource(*concrete))
+      instanceField = checkedBodies->instanceField(*concrete, *model,
+                                                   currentReceiverType, false);
+    bool restoredBody = false;
     if (constantExpression &&
         snapshot.declaration == constantExpressionFunction) {
       // The compiler-owned staged entry has one return. The expression has
@@ -2751,6 +2768,103 @@ private:
            .source = bodyDeclaration->body()->statements().front().get(),
            .value = result},
           body));
+    } else if (instanceField &&
+               checkedBodies->matchesInstanceField(*instanceField, *model)) {
+      ensurePlaceDomain(body);
+      const auto &read = *instanceField;
+      const auto append = [&](const Expr &source, HirValueKind kind,
+                              SymbolId symbol, std::vector<HirValueId> inputs,
+                              std::optional<TokenKind> operation) {
+        HirValue value{.id = nextValueId++,
+                       .kind = kind,
+                       .source = &source,
+                       .info = *model->findExpression(source),
+                       .symbol = symbol,
+                       .operands = std::move(inputs),
+                       .operation = operation};
+        value.place = qualifyPlace(*model->findPlace(source), body.placeDomain);
+        if (const auto *event = model->findOwnershipEvent(source))
+          value.ownership = qualifyOwnershipEvent(*event, body.placeDomain);
+        auto id = value.id;
+        output.program.sourceValueIds[&source].push_back(id);
+        body.values.push_back(std::move(value));
+        return id;
+      };
+      const auto &program = *read.program;
+      std::array<HirValueId, 2> ids;
+      ids[0] =
+          append(*read.member->object(), program.values[0].kind, 0, {}, {});
+      ids[1] = append(*read.member, program.values[1].kind, read.field,
+                      {ids[program.fieldInput]}, read.member->access().kind);
+      body.roots.push_back(
+          appendStatement({.kind = HirStatementKind::Return,
+                           .source = read.statement,
+                           .value = ids[program.returnedValue]},
+                          body));
+      checkedBodies->keepInstanceField(read);
+      restoredBody = true;
+      ++checkedBodies->loweredInstanceFields;
+    } else if (auto saved =
+                   cacheableSourceBody
+                       ? checkedBodies->lookupForLowering(*declaration, *model)
+                       : std::nullopt) {
+      std::vector<HirValueId> ids;
+      std::size_t guardIndex = 0;
+      std::optional<HirValueId> condition;
+      for (const auto &node : saved->nodes) {
+        // A call or other guard expression gets its current overload, instance
+        // demands and loans. The recorded branch links only its return value.
+        if (guardIndex < saved->guards.size() && !condition) {
+          condition =
+              lowerExpression(saved->guards[guardIndex].branch->condition(),
+                              *model, {}, {}, body);
+          if (!condition) {
+            lifecycleValid = false;
+            return;
+          }
+        }
+        if (node.parameter) {
+          // A parameter's current binding, place and ownership witness are
+          // local.
+          auto id = lowerExpression(*node.source, *model, {}, {}, body);
+          if (!id) {
+            lifecycleValid = false;
+            return;
+          }
+          ids.push_back(*id);
+        } else {
+          HirValue value{.id = nextValueId++,
+                         .kind = node.kind,
+                         .source = node.source,
+                         .info = *model->findExpression(*node.source),
+                         .operation = node.operation};
+          for (auto input : node.operands)
+            value.operands.push_back(ids[input]);
+          ids.push_back(value.id);
+          output.program.sourceValueIds[node.source].push_back(value.id);
+          body.values.push_back(std::move(value));
+        }
+        if (guardIndex < saved->guards.size() &&
+            ids.size() == saved->guards[guardIndex].lastNode + 1) {
+          const auto &guard = saved->guards[guardIndex++];
+          const auto taken = appendStatement({.kind = HirStatementKind::Return,
+                                              .source = guard.taken,
+                                              .value = ids.back()},
+                                             body);
+          body.roots.push_back(appendStatement({.kind = HirStatementKind::If,
+                                                .source = guard.branch,
+                                                .condition = condition,
+                                                .body = taken},
+                                               body));
+          condition.reset();
+        }
+      }
+      body.roots.push_back(appendStatement({.kind = HirStatementKind::Return,
+                                            .source = saved->statement,
+                                            .value = ids.back()},
+                                           body));
+      restoredBody = true;
+      ++checkedBodies->loweredHits;
     } else if (block) {
       body.roots = lowerStatements(block->statements(), *model, classArguments,
                                    classValueArguments, body);
@@ -2873,6 +2987,12 @@ private:
     output.program.functions[index].body = std::move(body);
     output.program.functions[index].parameterBindings =
         std::move(parameterBindings);
+    if (instanceField && !restoredBody)
+      checkedBodies->captureInstanceField(*instanceField, *model,
+                                          output.program.functions[index].body);
+    if (cacheableSourceBody && !restoredBody)
+      checkedBodies->capture(*declaration, *model,
+                             output.program.functions[index].body);
     output.program.functions[index].callableParameters =
         std::move(callableParameters);
     currentReceiverType = enclosingReceiverType;
@@ -8164,6 +8284,7 @@ private:
   std::optional<InstanceCounts> borrowCheckedCounts;
   // Library-only instance bodies are analysed but not lowered; see
   // `HirLoweringScope::omitLibraryOnlyBodies`.
+  CheckedBodyCache *checkedBodies = nullptr;
   HirExpressionCache *expressionCache = nullptr;
   bool omitLibraryOnlyBodies = false;
   std::unordered_set<SourceUnitId> trustedUnits;

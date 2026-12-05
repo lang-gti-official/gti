@@ -1,0 +1,33 @@
+// Fresh project builds replay checked return computations and rebuild them after layout or binding changes.
+$ gti run --verbose
+$ python3 edit.py private
+$ gti run --verbose
+? 1
+stderr: replayed returns in 6 checked functions; reconstructed 6 HIR function bodies
+$ sh -c "cp build/gti/dev/*/app warm-app"
+$ gti run --no-cache
+? 1
+$ sh -c "cmp warm-app build/gti/dev/*/app"
+$ python3 edit.py layout
+$ gti run --verbose
+? 1
+stderr: replayed returns in 5 checked functions; reconstructed 5 HIR function bodies
+$ sh -c "cp build/gti/dev/*/app layout-app"
+$ gti run --no-cache
+? 1
+$ sh -c "cmp layout-app build/gti/dev/*/app"
+$ python3 edit.py operator
+$ gti run --verbose
+? 9
+stderr: replayed returns in 6 checked functions; reconstructed 6 HIR function bodies
+$ python3 edit.py truncate
+$ gti run --verbose
+? 9
+!stderr: reconstructed
+$ python3 edit.py ambiguous
+$ gti build
+? 65
+stderr: GTI-S2013
+$ gti build --no-cache
+? 65
+stderr: GTI-S2013

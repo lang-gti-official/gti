@@ -2493,6 +2493,9 @@ struct SemanticSourceDebugModelTables {
 
 class SemanticModel {
 public:
+  [[nodiscard]] bool isCompleteProjectionDelta(const FunctionDecl &,
+                                               const ReturnStmt &,
+                                               const Get &) const;
   // General constant layout queries describe native GTI storage. Preserve
   // this requirement even when constant evaluation erases the expression.
   [[nodiscard]] bool requiresNativeObjectLayout() const {
@@ -3020,6 +3023,8 @@ public:
 private:
   friend class SemanticVisitor;
   friend struct SemanticModelTestAccess;
+  template <class Self, class F>
+  static void visitOtherInstanceTables(Self &, F &&);
   std::vector<ForeignStorageInfo> foreignStorage_;
 
   struct PendingCallableForwarding {
@@ -3061,6 +3066,7 @@ private:
   // reanalysis records only what it produces instead of copying the whole
   // program's model. Borrow dependency tables deliberately do not fall back -
   // instance analysis derives its own.
+
   void beginInstanceDelta(const SemanticModel &baseModel,
                           SymbolId reservedIdentityCeiling = 0);
 

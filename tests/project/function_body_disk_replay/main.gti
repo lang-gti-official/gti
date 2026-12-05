@@ -1,0 +1,6 @@
+import "helpers.gti";
+int edit() { return 0; }
+int main() {
+    Rect value{};
+    return area(3.0, 2.0) == 6.0 and value.ordered() and same(value, 1.0, 2.0) and smaller(3.0, 2.0) == 2.0 and choose(1, 2) == 1 and choose(4, 2) == 2 and lower(1, 2) ? edit() : 9;
+}

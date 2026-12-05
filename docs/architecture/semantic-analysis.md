@@ -4531,6 +4531,39 @@ substitution marker and return full-expression identity. The verifier checks
 the statement proof, selected constructor, constant, class traits, and absence
 of a runtime constructor schedule before MIR lowering.
 
+## Function query dependency experiment
+
+Setting `GTI_FUNCTION_QUERY_TRACE` to a file path records observations during
+primary body checking and concrete HIR function processing. Each query names
+the source declaration and its byte offset. Its rows distinguish function
+signature reads, class information reads, name lookups (including unsuccessful
+lookups), explicit compile-time evaluations, and work nested under that query.
+Generic instances can share a source declaration. Reading a class record
+can be broader than reading its physical layout. A nested body visit can
+reflect scheduling rather than an input to its parent.
+
+This is an opt-in measurement for comparing rebuilds. The ordinary compiler
+still performs authoritative checking and lowering. In particular the trace
+does not establish a complete lookup candidate set or preserve inferred
+interprocedural contracts, diagnostics, or checked HIR for a future process.
+
+### Rebinding source references from disk
+
+Incremental builds must retain reusable results across compiler process exits.
+The body syntax codec can index the expressions and statements in a parsed
+function body. Its versioned identity encodes syntax with positions relative to
+the body. Equal identities let a reader bind a body-local expression or
+statement ordinal to the current parse tree even when an earlier edit moved the
+function. Unsupported syntax produces a cache miss. The existing template
+archive keeps its original absolute-position encoding.
+
+The index identifies syntax only. A lowered result also needs a concrete
+function identity, validated dependency reads, remapped instance and value IDs,
+and the applicable ownership and diagnostic facts. Ordinary builds still
+perform checking and lowering. A fresh-process acceptance test for whole-body
+reuse must show those phases skipped for unchanged emitted functions and must
+agree with a cache-disabled build on both output and diagnostics.
+
 ## Persistent declaration identity foundation
 
 `persistent_declaration.h` supplies compiler-owned, versioned function keys for

@@ -21,6 +21,16 @@ constexpr unsigned itemLimit = 65536;
 struct Output {
   std::string bytes;
   std::size_t limit = byteLimit;
+  CompiledBodySourceIndex *sourceIndex = nullptr;
+  const SourceSpan *bodyOrigin = nullptr;
+
+  void sourcePosition(std::size_t offset, int line) {
+    if (bodyOrigin && (offset < bodyOrigin->start || offset > bodyOrigin->end ||
+                       line < bodyOrigin->line))
+      invalid("source reference outside indexed body");
+    number(bodyOrigin ? offset - bodyOrigin->start : offset);
+    number(bodyOrigin ? line - bodyOrigin->line : line);
+  }
   void number(std::size_t value) {
     if (value > UINT32_MAX || bytes.size() > limit - 4)
       invalid("field exceeds limit");
@@ -174,8 +184,10 @@ template <class T> void put(Output &out, const T &value) {
         value.configurationFlagReference)
       invalid("unsupported generated token");
     out.number(static_cast<unsigned>(value.kind));
-    out.number(value.position);
-    out.number(value.line);
+    if (out.bodyOrigin && !value.source.text().empty() &&
+        value.source.text() != out.bodyOrigin->source)
+      invalid("token outside indexed source");
+    out.sourcePosition(value.position, value.line);
     out.text(value.lexeme);
   } else if constexpr (std::is_same_v<T, NamePath>)
     put(out, value.segments);
@@ -346,9 +358,17 @@ template <class Node, auto... Getter> struct Shape {
 void writeOrigin(Output &out, const SourceSpan *s) {
   out.number(s != nullptr);
   if (s) {
-    out.number(s->start);
-    out.number(s->end);
-    out.number(s->line);
+    if (out.bodyOrigin) {
+      if ((!s->source.empty() && s->source != out.bodyOrigin->source) ||
+          s->start > s->end || s->end > out.bodyOrigin->end)
+        invalid("source span outside indexed body");
+      out.sourcePosition(s->start, s->line);
+      out.number(s->end - s->start);
+    } else {
+      out.number(s->start);
+      out.number(s->end);
+      out.number(s->line);
+    }
   }
 }
 std::optional<SourceSpan> readOrigin(Input &in) {
@@ -412,8 +432,7 @@ void writeMacroCapture(Output &out, const Call &call) {
         token.expansion || token.configurationFlagReference || token.completion)
       invalid("unsupported transformed macro capture");
   }
-  out.number(capture.start);
-  out.number(start.line);
+  out.sourcePosition(capture.start, start.line);
   out.text(capture.text);
 }
 void readMacroCapture(Input &in, Call &call) {
@@ -436,6 +455,8 @@ void readMacroCapture(Input &in, Call &call) {
   call.setMacroBang(std::move(*bang));
 }
 void writeExpr(Output &out, const Expr &e) {
+  if (out.sourceIndex)
+    out.sourceIndex->expressions.push_back(&e);
   if (auto *u = exprAs<Unary>(&e); u && u->rangeObject())
     invalid("unsupported range operand");
   out.number(static_cast<unsigned>(e.exprKind()));
@@ -684,6 +705,8 @@ CompileCondition readCondition(Input &in) {
   }
 }
 void writeStmt(Output &out, const Stmt &s) {
+  if (out.sourceIndex)
+    out.sourceIndex->statements.push_back(&s);
   out.number(static_cast<unsigned>(s.stmtKind()));
   writeOrigin(out, s.extent() ? &*s.extent() : nullptr);
   if (auto *b = stmtAs<BlockStmt>(&s)) {
@@ -1099,6 +1122,24 @@ void forEachBody(std::span<const StmtPtr> declarations, Visit &visit) {
   }
 }
 } // namespace
+
+std::optional<CompiledBodySourceIndex>
+indexCompiledBodySources(const BlockStmt &body) {
+  if (!body.extent())
+    return std::nullopt;
+  CompiledBodySourceIndex index;
+  Output out;
+  out.sourceIndex = &index;
+  out.bodyOrigin = &*body.extent();
+  out.bytes = "gti.body-source-index.1\n";
+  try {
+    writeStmt(out, body);
+  } catch (const std::invalid_argument &) {
+    return std::nullopt;
+  }
+  index.identity = std::move(out.bytes);
+  return index;
+}
 CompiledTemplateModule
 compileTemplateModule(std::span<const StmtPtr> declarations,
                       std::string_view source, const LifetimeNames &names,

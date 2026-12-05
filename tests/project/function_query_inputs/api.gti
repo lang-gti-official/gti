@@ -1,0 +1,8 @@
+export module api;
+
+export constexpr int factor() { return 3; }
+export int choose<T>(T value) { return 4; }
+export struct Record {
+    mut int payload = 3;
+    Record() = default;
+};

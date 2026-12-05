@@ -1,4 +1,5 @@
 #include "gti/driver/build.h"
+#include "gti/checked_body_cache.h"
 #include "gti/driver/compiled_scalar_library.h"
 #include "gti/driver/embedding_library.h"
 
@@ -2924,12 +2925,13 @@ public:
                           std::string_view producer)
       : policy(*request.managedOutput()) {
     IdentityBuilder id;
-    id.add("frontend-snapshot-v2", producer);
+    id.add("frontend-snapshot-bodies-v1", producer);
     id.add("entry", request.compilation().entry().string());
     key = id.finish();
-    path = request.cache()->root / "frontend-v2" / key;
+    path = request.cache()->root / "frontend-bodies-v1" / key;
   }
   void load(FrontendReuse &reuse) const {
+    reuse.checkedBodies = std::make_shared<CheckedBodyCache>();
     reuse.hirExpressions = std::make_shared<HirExpressionCache>();
     reuse.mir = std::make_shared<MirVerificationCache>();
     reuse.testCatalog = std::make_shared<TestCatalogHint>();
@@ -2939,7 +2941,7 @@ public:
     if (std::filesystem::file_size(path, ec) > 15 * 1024 * 1024 || ec)
       return;
     std::optional<std::string> warning;
-    auto parts = readCompilationObjects(path, key, 3, warning);
+    auto parts = readCompilationObjects(path, key, 4, warning);
     if (!parts)
       return;
     if (parts->front().starts_with("M"))
@@ -2947,7 +2949,9 @@ public:
           std::string_view(parts->front()).substr(1));
     if ((*parts)[1].starts_with("H"))
       reuse.hirExpressions->restore(std::string_view((*parts)[1]).substr(1));
-    auto &catalog = parts->back();
+    if (parts->back().starts_with("C"))
+      reuse.checkedBodies->restore(std::string_view(parts->back()).substr(1));
+    auto &catalog = (*parts)[2];
     if (catalog.size() > 256 * 1024 || !catalog.starts_with("T\n"))
       return;
     std::istringstream lines(catalog.substr(2));
@@ -2976,7 +2980,9 @@ public:
     }
     auto payload = compilationObjectsPayload(
         {"M" + reuse.mir->boundarySnapshot(),
-         "H" + reuse.hirExpressions->snapshot(), std::move(catalog)});
+         "H" + reuse.hirExpressions->snapshot(), std::move(catalog),
+         compiled.diagnostics.empty() ? "C" + reuse.checkedBodies->snapshot()
+                                      : "C"});
     std::string error;
     publishTextAtomically(path, key + digestText(payload) + payload, error);
   }
@@ -5125,6 +5131,12 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     if (frontendSnapshot) {
       const auto &reuse = compilation.frontendReuse();
       frontendSnapshot->save(reuse, result.compilation);
+      result.cache.checkedInstanceFields =
+          reuse.checkedBodies->checkedInstanceFields;
+      result.cache.loweredInstanceFields =
+          reuse.checkedBodies->loweredInstanceFields;
+      result.cache.restoredCheckedFunctions = reuse.checkedBodies->checkedHits;
+      result.cache.restoredLoweredFunctions = reuse.checkedBodies->loweredHits;
       result.cache.reusedHirExpressions = reuse.hirExpressions->restoredHits();
       result.cache.reusedTestCatalog = reuse.testCatalog->reused;
       result.cache.reusedParsedUnits = reuse.bodyStore->reusedUnits;

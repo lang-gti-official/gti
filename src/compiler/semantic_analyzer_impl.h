@@ -1,3 +1,4 @@
+#include "function_query_reads.h"
 #include "gti/mir_procedural.h"
 #pragma once
 
@@ -5,6 +6,7 @@
 
 #include "diagnostic_registry.h"
 #include "gti/ast_clone.h"
+#include "gti/checked_body_cache.h"
 #include "gti/compiled_scalar_signature.h"
 #include "gti/frontend_work.h"
 #include "gti/generic_instantiation_limits.h"
@@ -301,6 +303,10 @@ public:
   bool reuseConstantEvaluations = true;
   // FrontendOptions::deferConstexprBodies: reachableDeferrable accepts
   // trusted constexpr definitions too.
+  CheckedBodyCache *checkedBodies = nullptr;
+  CheckedReturnBody *activeCheckedReturns = nullptr;
+  bool restoreInstanceProjection(const FunctionInfo &);
+  SemanticType checkedReturnValue(const ReturnStmt &stmt);
   bool deferConstexprBodies = true;
   bool analysisCancelled = false;
   void throwIfCancelled() const {

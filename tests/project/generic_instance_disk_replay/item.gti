@@ -1,0 +1,5 @@
+export module item;
+export struct Item {
+    int value = 7;
+    Item() = default;
+};

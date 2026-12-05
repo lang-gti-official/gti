@@ -1,0 +1,18 @@
+// Fresh compiler processes restore concrete vector accessors and invalidate the instances whose element layout changed.
+$ gti run --verbose
+$ python3 edit.py private
+$ gti run --verbose
+? 1
+stderr: restored generic stdlib field reads in 4 checks and 6 HIR bodies
+$ sh -c "cp build/gti/dev/*/app private-app"
+$ gti run --no-cache
+? 1
+$ sh -c "cmp private-app build/gti/dev/*/app"
+$ python3 edit.py layout
+$ gti run --verbose
+? 1
+stderr: restored generic stdlib field reads in 2 checks and 3 HIR bodies
+$ sh -c "cp build/gti/dev/*/app layout-app"
+$ gti run --no-cache
+? 1
+$ sh -c "cmp layout-app build/gti/dev/*/app"

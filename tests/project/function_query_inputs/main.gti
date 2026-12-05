@@ -1,0 +1,11 @@
+import "api.gti";
+
+int multiply(Record& box) {
+    constexpr int step = factor();
+    return step * box.payload + choose(box.payload);
+}
+
+int main() {
+    Record box{};
+    return multiply(box);
+}

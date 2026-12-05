@@ -7016,6 +7016,7 @@ auto SemanticVisitor::Impl::usingQualifiedName(
 }
 
 auto SemanticVisitor::Impl::resolve(const Token &name) const -> const Symbol * {
+  FunctionQueryReads::lookup(name);
   if (const Symbol *test = resolveGeneratedTestReference(NamePath(name)))
     return test;
   const auto *context = macroContext(name);
@@ -7181,6 +7182,7 @@ auto SemanticVisitor::Impl::resolveNamespacePath(const NamePath &path) const
 
 auto SemanticVisitor::Impl::resolveQualified(const NamePath &path) const
     -> const Symbol * {
+  FunctionQueryReads::lookup(path.last());
   if (const Symbol *test = resolveGeneratedTestReference(path))
     return test;
   if (path.segments.size() < 2) {
@@ -7328,6 +7330,7 @@ auto SemanticVisitor::Impl::resolveNamespacePathGlobally(
 
 auto SemanticVisitor::Impl::resolveGlobally(const Token &name) const
     -> const Symbol * {
+  FunctionQueryReads::lookup(name);
   for (std::size_t depth = currentNamespace.size() + 1; depth > 0; --depth) {
     const auto &namespaceIndex = activeNamespaceSymbols();
     const auto found = namespaceIndex.find(
@@ -9351,16 +9354,21 @@ auto SemanticVisitor::Impl::ownedProgramEntryAppendFunction(
 }
 
 auto SemanticVisitor::Impl::classInfo(ClassId id) -> ClassInfo & {
-  return classes.at(id - 1);
+  auto &info = classes.at(id - 1);
+  FunctionQueryReads::observe("class", info.name);
+  return info;
 }
 
 auto SemanticVisitor::Impl::classInfo(ClassId id) const -> const ClassInfo & {
-  return classes.at(id - 1);
+  auto &info = classes.at(id - 1);
+  FunctionQueryReads::observe("class", info.name);
+  return info;
 }
 
 auto SemanticVisitor::Impl::findMember(const SemanticType &objectType,
                                        const Token &name) const
     -> const MemberInfo * {
+  FunctionQueryReads::lookup(name);
   const ClassInfo *owner = classInfo(objectType);
   if (owner == nullptr) {
     return nullptr;

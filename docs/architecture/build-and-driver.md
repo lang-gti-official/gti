@@ -951,8 +951,34 @@ its previous list of tests to construct the dispatcher before semantic analysis.
 GTI checks the complete current test inventory against that list and retries
 ordinary discovery if a test changed or the speculative check reports a diagnostic.
 
-The semantic checker, HIR and initial MIR lowering still process the current
-target. HIR can restore a body’s full-expression assignments when its current
+On a target miss, an ordinary incremental project build can read previously
+checked scalar return expressions and their HIR from disk. The producing
+compiler records operations after ordinary checking and lowering. Keys include
+the compiler and target configuration, source unit, function name, body syntax,
+parameter and return types, and the ordered fields and access of passive record
+inputs. A fresh compiler binds body-relative source positions to the current
+parse and checks the stored operand links. Statement flow, guard calls, return
+rules and leaf reads still use the current checker. The verbose counts distinguish
+functions with replayed return expressions from reconstructed HIR bodies.
+
+This representation covers non-generic functions returning built-in scalar
+expressions over literals, parameters or passive record fields, optionally after
+guarded returns.
+
+Concrete methods of generic stdlib classes can also reuse a direct
+`return this.field;` across processes. The writer admits a body after checking
+the complete instance-local semantic tables and the lowered receiver, field read
+and return. The key binds the stdlib declaration and concrete type arguments to
+source identities. The next process resolves the current field symbol and
+rechecks the concrete field type and ownership traits. For a scalar result it
+can restore the checked body before starting flow analysis. For a raw pointer
+result the checker still runs. Both can restore HIR, with fresh value IDs and
+body-local places. Changing the source unit that declares an element type
+invalidates that specialization, even when its name stays the same. Verbose
+builds report the generic semantic and HIR counts separately. Other generic
+bodies, including calls and cleanup, still use ordinary checking and lowering.
+A damaged snapshot falls back to a normal build. Initial MIR lowering still
+processes the current target. HIR can restore a body’s full-expression assignments when its current
 value edges and ordered roots match a previous lowering. Root selection and
 cleanup obligations still use the current semantic model. Both the application
 borrow check and executable MIR lowering can restore identical expression-boundary
