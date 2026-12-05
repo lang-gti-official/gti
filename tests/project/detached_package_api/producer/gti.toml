@@ -1,0 +1,13 @@
+manifest-version = 1
+[package]
+name = "forms"
+version = "0.1.0"
+[modules]
+forms = "src/lib.gti"
+"forms.widget" = "src/widget.gti"
+[module-implementations]
+"forms.widget" = ["src/paint.gti"]
+[targets.forms]
+kind = "gti-library"
+root = "src/lib.gti"
+library-profile = "package"

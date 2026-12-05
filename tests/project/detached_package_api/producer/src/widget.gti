@@ -1,0 +1,12 @@
+export module forms.widget;
+export namespace forms {
+    struct Widget {
+        int width = 42;
+        Widget() = default;
+        int draw();
+    };
+    T identity<T>(T value) { return value; }
+    bool complete(int width) { return width == 42; }
+    bool visible(int width) { return complete(width); }
+    int& read(int& value) { return value; }
+}

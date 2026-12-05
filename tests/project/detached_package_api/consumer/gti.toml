@@ -1,0 +1,12 @@
+manifest-version = 1
+[package]
+name = "client"
+version = "0.1.0"
+[targets.client]
+kind = "executable"
+root = "src/main.gti"
+[targets.client.compiled-library]
+package = "forms"
+target = "forms"
+path = "forms.gtilib"
+interface = "forms.gti"

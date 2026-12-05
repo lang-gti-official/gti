@@ -1,0 +1,14 @@
+// An independent app imports a compiled package's generic, implementation unit and embedded data after removing the producer, and still rejects a dangling borrow.
+$ cd producer
+$ gti build forms
+$ sh -c "cp build/gti/dev/*/forms.gtilib ../consumer/forms.gtilib"
+$ cd ../consumer
+$ rm -r ../producer
+$ gti check client
+$ gti run client --verbose
+stderr: reused compiled package code at
+$ test ! -e forms.gti
+$ cp ../escape.gti src/main.gti
+$ gti build client
+? 65
+stderr: GTI-S2017

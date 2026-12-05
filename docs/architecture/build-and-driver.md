@@ -3788,8 +3788,17 @@ target, reuses its `.gtilib` on subsequent app builds, and links its native
 object. The package root can re-export other modules. The archive preserves
 their source declarations so that nominal types, overloads, interfaces, macros,
 generic definitions and borrow contracts retain their ordinary GTI meaning.
-The consumer still needs the package sources and lockfile. Native dependencies
-and authorized build scripts participate in the final executable build.
+A source dependency uses its package manifest and lockfile. An application can
+also distribute the archive on its own and select it with
+`[targets.app.compiled-library]`. Set `package`, `target`, `path` and
+`interface` as for other artifact selections. A consumer can use the ordinary
+package import or quote the selected interface path. The archive records the
+module map, implementation units, dependency names and versions, and the bytes
+read by `embed_bytes`. The consumer supplies the required transitive packages
+and native link inputs. The compiler resolves embedded files against the
+archived inventory and checks the imported GTI using ordinary package rules.
+A local verification receipt for the exact archive permits native code reuse.
+Without that receipt, the consumer generates code from the checked interface.
 
 The compiler verifies the producer before recording its output. Reuse checks
 the compiler, target, profile, sources, embedded inputs, dependencies and exact

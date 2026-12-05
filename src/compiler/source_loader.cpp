@@ -598,6 +598,31 @@ void SourceLoader::loadEmbeddedFiles() {
         return;
       }
       file.lookupPath = authored;
+      if (archivedPackage &&
+          archivedPackage->units.contains(unit.path.string())) {
+        const auto found = archivedPackage->files.find(authored.string());
+        if (found == archivedPackage->files.end()) {
+          file.error = "Embedded input is missing from the compiled package.";
+          return;
+        }
+        auto [record, inserted] = contentsByPath.try_emplace(authored.string());
+        if (inserted) {
+          const auto size = found->second->size();
+          if (size > fileLimit || size > compilationLimit - bytesRead) {
+            record->second.error =
+                "Archived embedded files exceed the compilation limit.";
+          } else {
+            bytesRead += size;
+            record->second.bytes = found->second;
+            record->second.digest = sourceTextDigest(*found->second);
+          }
+        }
+        file.path = authored;
+        file.bytes = record->second.bytes;
+        file.digest = record->second.digest;
+        file.error = record->second.error;
+        return;
+      }
       std::error_code error;
       auto canonical = std::filesystem::canonical(requested, error);
       if (error) {
