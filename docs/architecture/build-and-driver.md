@@ -941,6 +941,12 @@ declarations, each unit's LLVM input, producer, partition and configuration
 identify its cached object. A hit skips the unit's LLVM optimization and
 machine-code generation. An edited body or a changed field access in a caller
 changes the actual input for that unit. Several source files can share a unit.
+Private GTI functions in a hosted executable are named from the source module,
+qualified declaration, and overload and specialization ordinals. Demanding
+another declaration's generic body can then preserve the names used by
+unchanged units. Virtual adapters use their dispatch-table slot, and the
+temporary candidate metadata for optimized dispatch is discarded before
+partitioning at `-O0`. The published and imported native names retain their ABI.
 
 On a target-cache miss, the loader still reads the graph. The frontend can
 restore unchanged parsed function bodies from a project-local cache. It keys

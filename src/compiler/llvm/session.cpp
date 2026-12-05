@@ -1247,6 +1247,58 @@ BackendArtifact emitObjectUnits(
   return artifact;
 }
 
+// A newly demanded generic instance can renumber every later instance in the
+// sealed program. A closed executable may rename its compiler-owned functions,
+// including callbacks invoked by address. Published and imported ABI names
+// remain fixed. An ordinal can shift within one declaration's overloads or
+// specializations; the complete current IR still keys each cached object.
+static void stabilizeExecutableFunctionNames(
+    llvm::Module &module, const LoweredProgram &program,
+    std::span<const std::pair<HirFunctionInstanceId, llvm::Function *>>
+        definitions) {
+  const auto &mir = program.mir();
+  const auto &startup = mir.hostedStartupPlan();
+  if (!startup || program.embeddingPlan() || program.compiledNativeProducer())
+    return;
+  llvm::DenseMap<FunctionId, std::string> declarationNames;
+  llvm::StringMap<unsigned> overloadCounts;
+  for (const auto &row : program.declarations()) {
+    const auto *decl = std::get_if<LoweredFunctionDeclaration>(&row.payload);
+    if (!decl)
+      continue;
+    const auto *unit = mir.failureMetadata().findSource(decl->sourceUnit);
+    std::string identity =
+        unit ? unit->logicalName : std::to_string(decl->sourceUnit);
+    identity.push_back('\0');
+    identity += decl->qualifiedName;
+    const auto bytes = llvm::arrayRefFromStringRef(identity);
+    const auto digest = llvm::xxh3_64bits(bytes.data(), bytes.size());
+    const auto overload = overloadCounts[identity]++;
+    declarationNames[decl->id] =
+        "gti.f." + llvm::utohexstr(digest) + "." + std::to_string(overload);
+  }
+  llvm::DenseMap<FunctionId, unsigned> specializationCounts;
+  for (const auto &[id, function] : definitions) {
+    const auto *source = mir.findFunctionInstance(id);
+    if (!source || source->linkage != LanguageLinkage::Gti ||
+        !source->externalSymbol.empty() || id == startup->entry ||
+        source->entryKind != ProgramEntryKind::None ||
+        program.compiledModuleBinding(id) ||
+        program.compiledScalarBinding(id) ||
+        function->hasDLLExportStorageClass() || function->hasComdat())
+      continue;
+    const auto declaration = declarationNames.find(source->declaration);
+    if (declaration == declarationNames.end())
+      continue;
+    const auto ordinal = specializationCounts[source->declaration]++;
+    const auto base = declaration->second + "." + std::to_string(ordinal);
+    std::string name = base;
+    for (unsigned conflict = 0; module.getNamedValue(name); ++conflict)
+      name = base + "." + std::to_string(conflict);
+    function->setName(name);
+  }
+}
+
 BackendArtifact Session::emitObject() {
   if (emissionStarted_)
     throw std::logic_error("LLVM emission sessions are single-use");
@@ -1319,6 +1371,7 @@ BackendArtifact Session::emitObject() {
   }
   if (canOptimizeIncrementalUnits(module_, options_)) {
     verify();
+    stabilizeExecutableFunctionNames(module_, program(), sourceDefinitions_);
     llvm::DenseMap<const llvm::Function *, unsigned> owners;
     for (const auto &[id, function] : sourceDefinitions_) {
       const auto *instance = program().findFunctionInstance(id);
@@ -1326,6 +1379,7 @@ BackendArtifact Session::emitObject() {
         owners[function] =
             1 + instance->sourceUnit % (options_.codegen.units - 1);
     }
+    discardDispatchCandidateInventory(module_);
     return emitObjectUnits(
         module_, program().target(), options_, {},
         [&](const llvm::Function &function) {

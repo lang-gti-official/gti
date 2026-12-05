@@ -367,7 +367,8 @@ void Dispatch::preflightState(HirClassInstanceId activeClass) {
 
 llvm::Function *Dispatch::adjustment(HirClassInstanceId activeClass,
                                      HirClassInstanceId sourceView,
-                                     HirFunctionInstanceId root) {
+                                     HirFunctionInstanceId root,
+                                     std::size_t physicalSlot) {
   const auto planned = planAdjustment(activeClass, sourceView, root);
   const auto &plans = planned.abi;
   const auto &selected = planned.selected;
@@ -382,10 +383,17 @@ llvm::Function *Dispatch::adjustment(HirClassInstanceId activeClass,
   if (const auto found = adjustments_.find(key); found != adjustments_.end())
     return found->second;
   auto *callee = session.abi().declareFunction(target->id);
+  const auto options = session.options();
+  const bool stableSlots =
+      options.codegen.incremental &&
+      options.optimization == LlvmCodegenOptimization::None &&
+      !options.debugInfo && !options.textualIr;
+  const auto identity = stableSlots ? "slot" + std::to_string(physicalSlot)
+                                    : std::to_string(root);
   auto *function = llvm::Function::Create(
       plans.entry.type, llvm::GlobalValue::InternalLinkage,
       "__gti_dispatch_adjust_" + std::to_string(activeClass) + "_" +
-          std::to_string(sourceView) + "_" + std::to_string(root),
+          std::to_string(sourceView) + "_" + identity,
       session.module());
   plans.entry.applyTo(*function);
   llvm::IRBuilder<> ir(
@@ -524,7 +532,8 @@ llvm::GlobalVariable *Dispatch::table(HirClassInstanceId activeClass,
   tables_.emplace(key, table);
   std::vector<llvm::Constant *> slots;
   for (const auto &slot : view->slots)
-    slots.push_back(adjustment(activeClass, view->profileOwner, slot.root));
+    slots.push_back(
+        adjustment(activeClass, view->profileOwner, slot.root, slots.size()));
   auto *offsetType = llvm::cast<llvm::IntegerType>(type->getElementType(0));
   auto *offset = llvm::ConstantInt::getSigned(
       offsetType, -static_cast<std::int64_t>(view->location.owner.offset));
@@ -880,6 +889,11 @@ std::size_t promoteGuardedDispatchCalls(llvm::Module &module) {
   for (const auto &site : sites)
     for (auto *target : site.targets)
       (void)llvm::promoteCallWithIfThenElse(*site.call, target);
+  discardDispatchCandidateInventory(module);
+  return sites.size();
+}
+
+void discardDispatchCandidateInventory(llvm::Module &module) {
   // These temporary inventories must not cause a second optimization/emission
   // request to repeatedly promote the fallback or retain otherwise dead tables.
   for (auto &global : module.globals())
@@ -888,7 +902,6 @@ std::size_t promoteGuardedDispatchCalls(llvm::Module &module) {
     for (auto &block : function)
       for (auto &instruction : block)
         instruction.setMetadata("gti.dispatch.root", nullptr);
-  return sites.size();
 }
 
 } // namespace lang::native_llvm

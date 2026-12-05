@@ -81,6 +81,13 @@ public:
   static void resetCleanupSharingStatistics();
 
 private:
+  friend class Frontend;
+  // The frontend supplies the root prefix captured during this same HIR
+  // lowering, and the complete, successfully checked application MIR.
+  [[nodiscard]] std::optional<MirProgram>
+  takeReachablePrefix(MirProgram &&program, const HirProgram &reachable,
+                      const FailureMetadata &metadata) const;
+
   mir_detail::VerificationSession *verification = nullptr;
   // Function and lambda bodies share identical failure-cleanup suffixes
   // unless this is cleared, which lowers one cleanup chain per failure edge.

@@ -96,6 +96,9 @@ struct FrontendWorkMetrics {
   // whatever body-local checking MIR performs. Zero when analysis stopped
   // before MIR.
   std::size_t mirMicroseconds = 0;
+  // Application MIRs reused when narrowing the checked program to its roots.
+  std::size_t mirReachablePrefixReuses = 0;
+  std::size_t mirReachablePrefixFallbacks = 0;
   std::size_t mirRoundBodyLowerings = 0;
   std::size_t mirRoundBodyReuses = 0;
   // Bodies verified directly after deriving their scoped loan endpoints.
@@ -174,6 +177,7 @@ struct FrontendWorkMetrics {
     semanticEffectQueryRecords = 0;
     hirOmittedInstanceBodies = 0;
     mirMicroseconds = 0;
+    mirReachablePrefixReuses = mirReachablePrefixFallbacks = 0;
     mirRoundBodyLowerings = mirRoundBodyReuses = mirEndpointBodyReuses = 0;
     mirDominanceReuses = mirBoundaryQueries = mirBoundaryReuses = 0;
     semanticTextFieldOwnerQueries = 0;

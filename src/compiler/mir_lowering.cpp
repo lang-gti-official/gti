@@ -146,6 +146,48 @@ lowerUnionLayout(const HirClassInstance &instance) {
   return found != units.end() && found->role != SourceUnitRole::Application;
 }
 
+bool exactDefinedFailureSummaries(const MirDefinedFailureEffects &effects,
+                                  const MirProgram &program) {
+  const auto matches = [](const auto &flags, const auto &rows) {
+    return std::ranges::equal(
+        flags, rows, {}, std::identity{},
+        [](const auto &row) { return row.mayRaiseDefinedFailure; });
+  };
+  return matches(effects.functions, program.functionInstances()) &&
+         matches(effects.constructors, program.constructorInstances()) &&
+         matches(effects.destructors, program.destructorInstances());
+}
+
+// A site's compact identity depends on all the sites included in an artifact.
+// Resolve each retained instruction's original descriptor in the new table.
+bool rebindFailureSites(MirProgram &program, const FailureMetadata &metadata) {
+  for (const auto address : enumerateMirBodyAddresses(program)) {
+    auto *body = findMirBody(program, address);
+    if (!body)
+      return false;
+    for (auto &block : body->blocks) {
+      for (auto &instruction : block.instructions) {
+        const auto &origins = instruction.definedFailure.localOrigins;
+        if (origins.size() != instruction.localFailureSites.size())
+          return false;
+        for (std::size_t i = 0; i < origins.size(); ++i) {
+          const auto site = metadata.siteFor(origins[i]);
+          if (!site)
+            return false;
+          instruction.localFailureSites[i] = *site;
+        }
+        if (instruction.callerLocation) {
+          const auto site = metadata.callerSiteFor(*instruction.callerLocation);
+          if (!site)
+            return false;
+          instruction.callerLocationSite = *site;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 } // namespace
 
 thread_local bool MirLowerer::shareExitCleanup_ = true;
@@ -163,6 +205,68 @@ const MirCleanupSharingStatistics &MirLowerer::cleanupSharingStatistics() {
 
 void MirLowerer::resetCleanupSharingStatistics() {
   cleanupSharingStatistics_ = {};
+}
+
+std::optional<MirProgram>
+MirLowerer::takeReachablePrefix(MirProgram &&program,
+                                const HirProgram &reachable,
+                                const FailureMetadata &metadata) const {
+  if (!program.valid() || !reachable.valid() ||
+      program.semanticSnapshot() != reachable.analysisSeal().programSnapshot)
+    return std::nullopt;
+  // HIR captures executable roots before adding unreachable application
+  // instances. Every retained body and concrete instance has its original ID.
+  const auto trim = [](auto &rows, std::size_t count) {
+    if (count > rows.size())
+      return false;
+    rows.resize(count);
+    return true;
+  };
+  const auto payloads =
+      std::ranges::count_if(reachable.enumDeclarations(),
+                            [](const HirEnum &row) { return row.payload; });
+  if (!trim(program.integralEnums_,
+            reachable.enumDeclarations().size() - payloads) ||
+      !trim(program.payloadEnums_, payloads) ||
+      !trim(program.classes, reachable.classInstances().size()) ||
+      !trim(program.functions, reachable.functionInstances().size()) ||
+      !trim(program.nativeCallbacks,
+            reachable.nativeCallbackAdapters().size()) ||
+      !trim(program.threadTasks, reachable.threadTaskAdapters().size()) ||
+      !trim(program.constructors, reachable.constructorInstances().size()) ||
+      !trim(program.destructors, reachable.destructorInstances().size()) ||
+      !trim(program.lambdas, reachable.lambdaInstances().size()))
+    return std::nullopt;
+  std::erase_if(program.noAmbientStorageImports_,
+                [&](auto id) { return id > program.functions.size(); });
+
+  // The hosted wrapper's domain and native-thread startup depend on the final
+  // set of bodies. Reconstruct it against that exact domain and metadata.
+  program.hostedStartupBody.reset();
+  program.hostedStartupPlan_.reset();
+  if (program.failureMetadata_ != metadata) {
+    if (!rebindFailureSites(program, metadata))
+      return std::nullopt;
+    program.failureMetadata_ = metadata;
+  }
+  if (!lowerHostedStartup(reachable, metadata, program))
+    return std::nullopt;
+
+  // Recompute the failure fixed point and reverify all borrow, storage,
+  // cleanup and whole-program contracts in the final closed world. A
+  // changed proof input can always fall back to ordinary reachable lowering.
+  mir_detail::discardRecentMirVerifications();
+  {
+    MirCarrierAnalysis analysis(program);
+    const MirCarrierAnalysisScope scope(analysis);
+    if (!exactDefinedFailureSummaries(deriveMirDefinedFailureEffects(program),
+                                      program) ||
+        !verifyMirProgram(program, requiredMirVerificationComponents,
+                          verification)
+             .valid())
+      return std::nullopt;
+  }
+  return std::move(program);
 }
 
 MirLoweringResult
@@ -324,26 +428,7 @@ MirLowerer::lowerVerified(const HirProgram &source,
   provisional = {};
   const bool exactSummaries =
       effects == finalEffects &&
-      effects.functions.size() == result.program.functionInstances().size() &&
-      effects.constructors.size() ==
-          result.program.constructorInstances().size() &&
-      effects.destructors.size() ==
-          result.program.destructorInstances().size() &&
-      std::equal(effects.functions.begin(), effects.functions.end(),
-                 result.program.functionInstances().begin(),
-                 [](bool mayRaise, const MirFunctionInstance &function) {
-                   return mayRaise == function.mayRaiseDefinedFailure;
-                 }) &&
-      std::equal(effects.constructors.begin(), effects.constructors.end(),
-                 result.program.constructorInstances().begin(),
-                 [](bool mayRaise, const MirConstructorInstance &constructor) {
-                   return mayRaise == constructor.mayRaiseDefinedFailure;
-                 }) &&
-      std::equal(effects.destructors.begin(), effects.destructors.end(),
-                 result.program.destructorInstances().begin(),
-                 [](bool mayRaise, const MirDestructorInstance &destructor) {
-                   return mayRaise == destructor.mayRaiseDefinedFailure;
-                 });
+      exactDefinedFailureSummaries(effects, result.program);
   const auto verifyResult = [&] {
     if (retention == ProofRetention::Discard)
       return mir_detail::verifyMirProgramWithVerifiedBodies(
@@ -960,10 +1045,6 @@ MirLoweringResult MirLowerer::lowerProgram(
          .scoped = adapter.scoped,
          .scopeArgument = adapter.scopeArgument});
   }
-  if (result.program.hostedStartupBody &&
-      result.program.sourceDebugProfile() == SourceDebugProfile::LexicalV1)
-    result.program.hostedStartupBody->sourceDebug.collection =
-        SourceDebugCollection::NotApplicable;
   result.program.valid_ = valid;
   const MirProgramEffectSummaries effectSummaries =
       deriveMirProgramEffectSummaries(result.program);

@@ -2447,6 +2447,7 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
   mir_detail::VerificationSession verification(
       options.mirVerificationCache.get(), options.workMetrics);
   MirLowerer lowerer(verification.enabled() ? &verification : nullptr);
+  std::optional<MirProgram> checkedApplication;
   if (hir.reachable && !options.retainApplicationBodies) {
     const PhaseTimeScope applicationMirTimeScope(
         "gti-mir-application-diagnostics");
@@ -2495,6 +2496,8 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
           result.mirValid = false;
           return;
         }
+      } else {
+        checkedApplication.emplace(std::move(complete.program));
       }
     }
   }
@@ -2528,7 +2531,21 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
 
   const PhaseTimeScope mirTimeScope("gti-mir-lowering");
   ProgressScope mirProgress(options.progress, ProgressPhase::MirLowering);
-  MirLoweringResult mir = lowerer.lower(result.hir, result.failureMetadata);
+  MirLoweringResult mir = [&]() -> MirLoweringResult {
+    if (checkedApplication) {
+      auto prefix = lowerer.takeReachablePrefix(
+          std::move(*checkedApplication), result.hir, result.failureMetadata);
+      checkedApplication.reset();
+      if (prefix) {
+        if (options.workMetrics)
+          ++options.workMetrics->mirReachablePrefixReuses;
+        return {.program = std::move(*prefix)};
+      }
+      if (options.workMetrics)
+        ++options.workMetrics->mirReachablePrefixFallbacks;
+    }
+    return lowerer.lower(result.hir, result.failureMetadata);
+  }();
   mirProgress.finish();
   if (rawAudit && !rawAudited)
     for (Diagnostic &diagnostic :
