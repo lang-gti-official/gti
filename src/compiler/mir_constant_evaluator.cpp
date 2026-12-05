@@ -1,5 +1,6 @@
 #include "gti/mir_constant_evaluator.h"
 #include "gti/failure.h"
+#include "gti/mir_lowering.h"
 #include "gti/mir_procedural.h"
 #include "gti/mir_verifier.h"
 #include "gti/support.h"

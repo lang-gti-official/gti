@@ -119,7 +119,8 @@ struct FrontendWorkMetrics {
   // in the same request instead of lowering it again.
   std::size_t constexprClosureReuses = 0;
   std::size_t semanticRawAuditQueries = 0;
-  // Within the verified constant and procedural closures prepared during semantics.
+  // Within the verified constant and procedural closures prepared during
+  // semantics.
   std::size_t stagedMirBodyLowerings = 0;
   std::size_t stagedMirBodyReuses = 0;
 

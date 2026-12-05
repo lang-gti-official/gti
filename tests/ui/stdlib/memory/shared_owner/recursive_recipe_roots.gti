@@ -1,0 +1,22 @@
+// Cleanup entered at a node and at its shared-owner field destroys every node exactly once.
+//@ run-pass
+//@ stdout: 1
+//@ stdout: 2
+//@ stdout: 3
+import std.memory;
+
+struct Node {
+  int id;
+  std::shared_ptr<Node> child{};
+  Node(int id) : id(id) {}
+  Node(int id, std::shared_ptr<Node> child)
+      : id(id), child(std::move(child)) {}
+  ~Node() { std::println(id); }
+};
+
+int main() {
+  auto leaf = std::make_shared<Node>(3);
+  auto middle = std::make_shared<Node>(2, std::move(leaf));
+  Node root{1, std::move(middle)};
+  return 0;
+}

@@ -1,0 +1,17 @@
+// A speculative requirement preserves a previously checked callee's read of later program storage.
+struct Key { Key() = default; };
+int measure(Key& key) { return 1; }
+concept Measured<T> = requires(T& key) { { measure(key) } -> int; };
+int measured<T>(T& key) requires Measured<T> { return measure(key); }
+
+struct Globals {
+  static int read_later() { return Globals::later; }
+  static int combined() {
+    Key key{};
+    int saved = Globals::read_later();
+    return saved + measured(key);
+  }
+  static mut int first = Globals::combined();  //~ ERROR GTI-S2068
+  static mut int later = 7;
+};
+int main() { return Globals::first; }

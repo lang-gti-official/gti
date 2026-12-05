@@ -3270,8 +3270,8 @@ MirCarrierFlow deriveMirCarrierFlow(const MirBody &body,
 void indexMirCarrierFlowUses(MirBody &body) {
   // Use liveness pruning only with a complete index, including value-rooted
   // and projected places. An unfinished body may still lack some definitions.
-  if (body.blocks.size() >= minCarrierLivenessBlocks &&
-      !body.values.empty() && !rebuildMirValueUses(body))
+  if (body.blocks.size() >= minCarrierLivenessBlocks && !body.values.empty() &&
+      !rebuildMirValueUses(body))
     body.valueUses.clear();
 }
 

@@ -770,17 +770,15 @@ auto SemanticVisitor::Impl::copyRequestSessionForSpeculativeModel(Impl &probe)
   // the caller's pending cleanup. Avoid copying those growing caches, but
   // keep ordinary matched session/model copies unchanged. No semantic work
   // runs while this guard temporarily removes the caller's expression state.
-  // The effects the enclosing body has recorded so far and the request's
-  // C-thread call uses grow with every call analysed, and a probe reads them
-  // only through ranges it opens itself: its expression cache starts empty,
-  // and its results are never published. It starts with none of either, so a
-  // constraint check does not cost the length of the body around it.
+  // An expression probe reads effects through ranges it opens itself. The
+  // caller's accumulated effect edges, storage uses and C-thread call uses
+  // belong to the eventual program plan, which a probe never finalizes.
+  // Its own effect ranges must start empty, retaining prior invalid owners.
   struct RestoreCallerExpressionState {
     RequestSessionContext &caller;
     ProgramExpressionCache expressionCache;
     std::vector<ProgramFullExpressionState> frames;
-    ProgramEffectSummary *ownerEffects = nullptr;
-    ProgramEffectSummary heldEffects;
+    decltype(caller.programEffects) effects;
     std::vector<CThreadCallUse> heldCThreadCallUses;
 
     explicit RestoreCallerExpressionState(RequestSessionContext &caller)
@@ -789,13 +787,7 @@ auto SemanticVisitor::Impl::copyRequestSessionForSpeculativeModel(Impl &probe)
       static_assert(noexcept(frames.swap(caller.fullExpressionStates)));
       std::swap(expressionCache, caller.programExpressionCache);
       frames.swap(caller.fullExpressionStates);
-      const auto found =
-          caller.programEffects.find(caller.currentProgramEffectOwner);
-      if (found != caller.programEffects.end()) {
-        ownerEffects = &found->second;
-        std::swap(heldEffects, *ownerEffects);
-        ownerEffects->invalidBody = heldEffects.invalidBody;
-      }
+      effects.swap(caller.programEffects);
       heldCThreadCallUses.swap(caller.cThreadCallUses);
     }
     RestoreCallerExpressionState(const RestoreCallerExpressionState &) = delete;
@@ -804,14 +796,16 @@ auto SemanticVisitor::Impl::copyRequestSessionForSpeculativeModel(Impl &probe)
     ~RestoreCallerExpressionState() noexcept {
       std::swap(expressionCache, caller.programExpressionCache);
       frames.swap(caller.fullExpressionStates);
-      if (ownerEffects != nullptr)
-        std::swap(heldEffects, *ownerEffects);
+      effects.swap(caller.programEffects);
       heldCThreadCallUses.swap(caller.cThreadCallUses);
     }
   } restore(requestSession);
   // Copying context is value/container cloning, not semantic analysis. Its
   // active binding dependencies, flow and counters are retained in the probe.
   static_cast<RequestSessionContext &>(probe.requestSession) = requestSession;
+  for (const auto &[owner, summary] : restore.effects)
+    if (summary.invalidBody)
+      probe.programEffects[owner].invalidBody = true;
 } // Restore the caller before creating or executing any probe model.
 
 auto SemanticVisitor::Impl::adoptCallableTypeDiscovery(const Impl &probe,
