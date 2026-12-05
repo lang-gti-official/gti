@@ -10194,7 +10194,12 @@ private:
               valuePlaces.insert_or_assign(*receiver, shell.place);
             return shell.place;
           }
-          return canonicalBorrowSource(placeForValue(*receiver));
+          // A temporary receiver, such as the call result in make()[0], has
+          // no place of its own. The call materializes its shell as the
+          // receiver operand, which the receiver selection below names.
+          if (const MirPlaceId place = placeForValue(*receiver);
+              place != 0 || !call.receiver)
+            return canonicalBorrowSource(place);
         }
       } else if (value.borrowOrigin == BorrowOriginKind::Argument) {
         const auto arguments = callArgumentValues(value);

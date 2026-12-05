@@ -866,8 +866,18 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
   // The values a block can leave facts for: those live into it and those it
   // defines. Only these need checking on its outgoing edges.
   std::vector<std::vector<MirValueId>> carried;
-  // Small bodies carry little state; pruning only pays off on long ones.
-  if (body.valueUses.size() == body.values.size() &&
+  // Small bodies carry little state; pruning only pays off on long ones. A
+  // body still being lowered (MirBodyLowerer's loan-end query) has no use
+  // index yet, like a prefix snapshot (deriveMirPrefixCarrierFlow): build the
+  // same index here. An invalid index disables pruning rather than
+  // authorizing it.
+  std::vector<std::vector<MirValueUse>> collectedUses;
+  const std::vector<std::vector<MirValueUse>> *valueUses = &body.valueUses;
+  if (body.valueUses.size() != body.values.size() &&
+      body.blocks.size() >= minCarrierLivenessBlocks &&
+      collectMirValueUses(body, collectedUses))
+    valueUses = &collectedUses;
+  if (valueUses->size() == body.values.size() &&
       body.blocks.size() >= minCarrierLivenessBlocks) {
     const std::size_t blockCount = body.blocks.size();
     alwaysLive.assign(body.values.size() + 1, false);
@@ -885,8 +895,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         if (instruction.result)
           defs[block.id].insert(*instruction.result);
     }
-    for (const auto &valueUses : body.valueUses)
-      for (const auto &use : valueUses) {
+    for (const auto &usesOfValue : *valueUses)
+      for (const auto &use : usesOfValue) {
         if (use.value == 0 || use.value > body.values.size())
           continue;
         if (use.block == 0 || use.block > blockCount)

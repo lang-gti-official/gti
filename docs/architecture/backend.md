@@ -6670,7 +6670,9 @@ TLS, and startup and shutdown data.
 
 A managed, uninstrumented O0 executable without debug information can place
 runtime text in a separate native data object. The frontend identifies a
-written literal and its concrete body and HIR value uses. Each matching source
+written literal and its concrete body and HIR value uses. The driver passes
+those sites to LLVM through a data-only header. The frontend owns the query
+that derives them from a checked program. Each matching source
 literal in MIR loads its counted view from a site-specific hidden symbol. LLVM
 reports a site as replaceable only after it emitted all identified uses. The
 data object defines the view with the target's ordinary pointer and length

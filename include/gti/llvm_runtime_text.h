@@ -1,6 +1,6 @@
 #pragma once
 
-#include "gti/runtime_text_literals.h"
+#include "gti/runtime_text_sites.h"
 
 #include <string>
 #include <vector>

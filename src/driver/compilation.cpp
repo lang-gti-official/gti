@@ -16,6 +16,7 @@
 #include "gti/mir_backend.h"
 #include "gti/mir_printer.h"
 #include "gti/native_header.h"
+#include "gti/runtime_text_literals.h"
 #include "gti/source_loader.h"
 #include "gti/support.h"
 
