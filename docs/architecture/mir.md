@@ -3912,9 +3912,18 @@ proof; the cached effect is not an independent contract. This does not bypass th
 separate typed text-storage checks.
 
 A generated `Drop` does not make a retaining summary incomplete when its exact
-cleanup recipe has no source destructor or polymorphic cleanup. Passive ordinary
+cleanup recipe's effects are private: every source destructor it runs writes
+only the dying receiver or its own locals, with complete effects. Passive ordinary
 records are checked against their exact nominal class and generated destructor
-metadata. This describes absence of retaining writes only: cleanup execution,
+metadata. A polymorphic owner runs whichever complete object's cleanup it holds.
+A MIR program is closed, so its selection is every concrete class instance that
+is or derives from the owner's pointee view, and the owner's cleanup is private
+when each of those recipes is. One implementation with unresolved cleanup keeps
+every owner of its view conservative, including owners that never hold it. A
+class with an unresolved base leaves every selection unknown, and a cycle back
+to a view being proved stays conservative. Summary discovery and unchanged-program
+reuse follow the same selected destructor bodies.
+This describes absence of retaining writes only: cleanup execution,
 loan validity and lifecycle verification remain separate. Replacement cleanup
 can preserve the summary when its exact destination cleanup recipe, paired
 assignment and private destructor effects are established. Program verification

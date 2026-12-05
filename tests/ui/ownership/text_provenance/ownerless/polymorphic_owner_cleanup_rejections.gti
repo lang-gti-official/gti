@@ -1,0 +1,52 @@
+// A polymorphic owner's cleanup is resolved only when every complete object
+// the program can put in it cleans up privately. One implementation whose
+// cleanup has unresolved effects leaves every owner of its interface
+// unresolved, even in a callee that never receives that implementation.
+import std.memory;
+import std.string;
+
+struct Registry {
+  mut std::string_view title = "";
+  Registry() = default;
+};
+
+interface Shape { int32_t sides(); };
+class Triangle : public Shape {
+public:
+  Triangle() = default;
+  int32_t sides() override { return 3; }
+};
+class Logged : public Shape {
+public:
+  Logged() = default;
+  ~Logged() { std::println("dropped"); }
+  int32_t sides() override { return 0; }
+};
+
+class Context {
+  mut Registry& registry;
+
+public:
+  Context(mut Registry& registry) : registry(registry) {}
+  void open(std::string_view title, std::unique_ptr<Shape> shape) mut {}
+};
+
+std::unique_ptr<Shape> triangle() {
+  return std::upcast_unique<Shape, Triangle>(std::make_unique<Triangle>());
+}
+
+void launch<Start>(Start& start) {
+  mut Registry registry{};
+  mut Context cx{registry};
+  start(cx);
+}
+
+int main() {
+  std::string_view name = "Agency";
+  launch([name](mut Context& cx) -> void {
+    cx.open(name, triangle());  //~ ERROR GTI-S2045
+  });
+  std::unique_ptr<Shape> logged =
+      std::upcast_unique<Shape, Logged>(std::make_unique<Logged>());
+  return logged->sides();
+}
