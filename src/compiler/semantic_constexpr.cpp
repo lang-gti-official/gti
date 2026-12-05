@@ -795,7 +795,8 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
   void measureRetention(std::chrono::steady_clock::duration preparation) {
     const auto &mir = staged->program();
     estimatedBytes =
-        sizeof(*this) + sizeof(*staged) + programBytes(hir) + programBytes(mir) +
+        sizeof(*this) + sizeof(*staged) + programBytes(hir) +
+        programBytes(mir) +
         tableBytes(hir.enumDeclarations(), hir.instanceSymbols(),
                    hir.sourceStatementOwners(), mir.payloadEnums(),
                    mir.integralEnums(), mir.failureMetadata().sites(),
@@ -1519,13 +1520,16 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     auto staged = [&] {
       const PhaseTimeScope mirScope("constexpr-staged-mir-lower");
       if (!reuseConstantEvaluations)
-        return StagedMirProgram::lower(hir.program, metadata.metadata, nullptr, mirErrors);
+        return StagedMirProgram::lower(hir.program, metadata.metadata, nullptr,
+                                       mirErrors);
       MirVerificationCache facts;
       std::optional<FrontendWorkMetrics> measured;
       if (workMetrics)
         measured.emplace();
-      mir_detail::VerificationSession reuse(&facts, measured ? &*measured : nullptr);
-      auto result = StagedMirProgram::lower(hir.program, metadata.metadata, &reuse, mirErrors);
+      mir_detail::VerificationSession reuse(&facts,
+                                            measured ? &*measured : nullptr);
+      auto result = StagedMirProgram::lower(hir.program, metadata.metadata,
+                                            &reuse, mirErrors);
       if (measured) {
         workMetrics->stagedMirBodyReuses += measured->mirRoundBodyReuses;
         workMetrics->stagedMirBodyLowerings += measured->mirRoundBodyLowerings;
@@ -1631,7 +1635,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       context.proceduralDiagnostic = std::move(execution.diagnostic);
       return std::move(execution.execution);
     }
-    return closure->staged->evaluate(root, arguments, limits, construction ? std::nullopt : receiver);
+    return closure->staged->evaluate(root, arguments, limits,
+                                     construction ? std::nullopt : receiver);
   }();
   context.work->steps += result.steps;
   if (result.failure == ConstantEvaluationFailure::ResourceLimit &&

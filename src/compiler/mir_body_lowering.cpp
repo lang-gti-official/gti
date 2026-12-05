@@ -741,26 +741,27 @@ public:
     retainReachedProgramConstants();
     // Only loans attached to a binding or an entry can gain a statement or
     // region endpoint. Temporaries still end at their full expression.
-    if (deriveEndsFromMir) {
+    // A failure cleanup only ends previously created loans and drops values.
+    // If there is no scoped loan, the normal final cleanup may run directly,
+    // including its usual sharing and checked fallback.
+    if (deriveEndsFromMir &&
+        std::any_of(output.loans.begin(), output.loans.end(),
+                    needsScopedEndpoint)) {
       reconcileRetainedFailureEndpoints();
-      const bool hasDeferredCleanup = !plannedFailureCleanup.empty();
-      if (hasDeferredCleanup) {
+      const bool canShareCleanup =
+          shareFailureCleanupEnabled && plannedFailureCleanup.size() > 1;
+      if (!plannedFailureCleanup.empty()) {
         auto cleanup = shareCleanupSuffixes(false);
         emitPlannedFailureCleanup(cleanup);
       }
       resolveFullExpressionObligations();
-      MirDerivedLoanEnds ends;
-      if (std::any_of(output.loans.begin(), output.loans.end(),
-                      needsScopedEndpoint)) {
-        if (retainingProgram || retainingAnalysis)
-          indexMirCarrierFlowUses(output);
-        ends = loanEndsFromMir();
-      }
+      if (retainingProgram || retainingAnalysis)
+        indexMirCarrierFlowUses(output);
+      auto ends = loanEndsFromMir();
       // This body already contains the exact instructions demanded by
-      // liveness. Without deferred failure ladders there is also no cleanup
-      // sharing decision left. Run the ordinary final checks on these
-      // instructions and keep them.
-      if (ends.empty() && !hasDeferredCleanup) {
+      // liveness. If the failure ladders cannot share a suffix, the emitted
+      // cleanup is also final. Run the ordinary checks on these instructions.
+      if (ends.empty() && !canShareCleanup) {
         finishBodyVerification();
       } else {
         mirEnds = std::move(ends);

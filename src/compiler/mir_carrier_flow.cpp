@@ -231,25 +231,21 @@ public:
     auto &items = own();
     items.insert(std::lower_bound(items.begin(), items.end(), value), value);
   }
-  template <class Iterator> void insert(Iterator first, Iterator last) {
-    if (first == last)
-      return;
-    if constexpr (std::is_same_v<Iterator, const_iterator>) {
-      // Merging a set whose storage is shared with this one adds nothing.
-      if (shared && &*first == shared->data() &&
-          static_cast<std::size_t>(last - first) == shared->size())
-        return;
+  bool unionWith(const FlatSet &other) {
+    if (shared == other.shared || other.view().empty())
+      return false;
+    if (view().empty()) {
+      shared = other.shared;
+      return true;
     }
-    Items incoming(first, last);
-    std::sort(incoming.begin(), incoming.end());
-    if (std::includes(view().begin(), view().end(), incoming.begin(),
-                      incoming.end()))
-      return;
+    if (std::includes(begin(), end(), other.begin(), other.end()))
+      return false;
     Items merged;
-    merged.reserve(size() + incoming.size());
-    std::set_union(view().begin(), view().end(), incoming.begin(),
-                   incoming.end(), std::back_inserter(merged));
+    merged.reserve(size() + other.size());
+    std::set_union(begin(), end(), other.begin(), other.end(),
+                   std::back_inserter(merged));
     shared = std::make_shared<Items>(std::move(merged));
+    return true;
   }
   void erase(const T &value) {
     if (!contains(value))
@@ -363,10 +359,9 @@ bool join(State &into, const State &from) {
   const bool values = mergePaths(into.values, from.values);
   const bool expiredRoots = mergePaths(into.expiredRoots, from.expiredRoots);
   const bool expiredValues = mergePaths(into.expiredValues, from.expiredValues);
-  const auto endedSize = into.unavailable.size();
-  into.unavailable.insert(from.unavailable.begin(), from.unavailable.end());
+  const bool unavailable = into.unavailable.unionWith(from.unavailable);
   return mergePaths(into.aliases, from.aliases) || values || roots ||
-         expiredRoots || expiredValues || endedSize != into.unavailable.size();
+         expiredRoots || expiredValues || unavailable;
 }
 
 struct Storage {
@@ -2446,8 +2441,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         mergeMap(incoming.expiredRoots, beforeInvoke->expiredRoots);
         // A failed producer cannot authorize direct uses of the new group.
         // Existing carried versions keep the validity of their own path.
-        incoming.unavailable.insert(beforeInvoke->unavailable.begin(),
-                                    beforeInvoke->unavailable.end());
+        incoming.unavailable.unionWith(beforeInvoke->unavailable);
         if (invoked->result) {
           incoming.values[*invoked->result].reset();
           incoming.expiredValues[*invoked->result].reset();

@@ -19,15 +19,18 @@ public:
         std::vector<MirLoweringError> &errors);
 
   [[nodiscard]] const MirProgram &program() const { return program_; }
-  [[nodiscard]] MirConstantEvaluation evaluate(
-      MirBodyAddress root, std::span<const ConstantValue> arguments,
-      MirConstantLimits limits, const std::optional<ConstantValue> &receiver) const;
-  [[nodiscard]] MirProceduralEvaluation evaluateProcedural(
-      HirFunctionInstanceId function, MirProceduralRequest &request,
-      MirConstantLimits limits) const;
+  [[nodiscard]] MirConstantEvaluation
+  evaluate(MirBodyAddress root, std::span<const ConstantValue> arguments,
+           MirConstantLimits limits,
+           const std::optional<ConstantValue> &receiver) const;
+  [[nodiscard]] MirProceduralEvaluation
+  evaluateProcedural(HirFunctionInstanceId function,
+                     MirProceduralRequest &request,
+                     MirConstantLimits limits) const;
 
 private:
-  explicit StagedMirProgram(MirProgram &&program) : program_(std::move(program)) {}
+  explicit StagedMirProgram(MirProgram &&program)
+      : program_(std::move(program)) {}
   const MirProgram program_;
 };
 

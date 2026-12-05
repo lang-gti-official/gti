@@ -3642,9 +3642,10 @@ For large prefixes and for the first lowered body used to compute loan
 endpoints, it builds the SSA value-use index before solving. Each control-flow
 edge then carries only the SSA values that can still be read. If indexing
 fails, the solver carries the full value state. When the derived endpoint
-schedule is empty and the body has no deferred failure cleanups, lowering
-can submit this same body to final verification. Other bodies are lowered
-with their derived endpoints and the usual failure-cleanup schedule.
+schedule is empty and the failure cleanup has its final shape, lowering
+submits this same body to final verification. A body with no scoped loan
+goes straight to its ordinary checked failure cleanup. Other bodies are
+lowered with their derived endpoints and the usual failure-cleanup schedule.
 
 When the nested contents of a factory result are unknown, a direct
 assignment of a shared text result still identifies the physical loan from

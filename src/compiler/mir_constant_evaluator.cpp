@@ -4308,28 +4308,34 @@ private:
 } // namespace
 
 std::unique_ptr<const StagedMirProgram>
-StagedMirProgram::lower(const HirProgram &source, const FailureMetadata &metadata,
+StagedMirProgram::lower(const HirProgram &source,
+                        const FailureMetadata &metadata,
                         mir_detail::VerificationSession *reuse,
                         std::vector<MirLoweringError> &errors) {
   // This path performs every final borrow, cleanup and whole-program check.
-  // The owned result itself witnesses the check, so no second snapshot is needed.
+  // The owned result itself witnesses the check, so no second snapshot is
+  // needed.
   auto result = MirLowerer(reuse).lowerForDiagnostics(source, metadata);
   if (!result.valid()) {
     errors = std::move(result.errors);
     return nullptr;
   }
-  return std::unique_ptr<const StagedMirProgram>(new StagedMirProgram(std::move(result.program)));
+  return std::unique_ptr<const StagedMirProgram>(
+      new StagedMirProgram(std::move(result.program)));
 }
 
-MirConstantEvaluation StagedMirProgram::evaluate(
-    MirBodyAddress root, std::span<const ConstantValue> arguments,
-    MirConstantLimits limits, const std::optional<ConstantValue> &receiver) const {
+MirConstantEvaluation
+StagedMirProgram::evaluate(MirBodyAddress root,
+                           std::span<const ConstantValue> arguments,
+                           MirConstantLimits limits,
+                           const std::optional<ConstantValue> &receiver) const {
   return Evaluation(*this, limits).run(root, arguments, receiver);
 }
 
-MirProceduralEvaluation StagedMirProgram::evaluateProcedural(
-    HirFunctionInstanceId function, MirProceduralRequest &request,
-    MirConstantLimits limits) const {
+MirProceduralEvaluation
+StagedMirProgram::evaluateProcedural(HirFunctionInstanceId function,
+                                     MirProceduralRequest &request,
+                                     MirConstantLimits limits) const {
   return Evaluation(*this, limits, &request).runProcedural(function);
 }
 
