@@ -243,18 +243,18 @@ bool matchesSource(const CheckedBodyNode &node,
                               [&](unsigned i) { return earlier[i].source; });
   };
   if (node.parameter) {
-    if (!node.operands.empty() || node.operation)
+    if (!node.operands.empty())
       return false;
     if (*node.parameter == CheckedBodyNode::literalInput)
-      return node.kind == HirValueKind::Literal &&
+      return node.kind == HirValueKind::Literal && !node.operation &&
              exprAs<LiteralExpr>(node.source);
     const Expr *owner = node.source;
     if (node.kind == HirValueKind::MemberAccess) {
       const auto *member = exprAs<Get>(owner);
-      if (!member)
+      if (!member || node.operation != member->access().kind)
         return false;
       owner = member->object().get();
-    } else if (node.kind != HirValueKind::Variable) {
+    } else if (node.kind != HirValueKind::Variable || node.operation) {
       return false;
     }
     if (*node.parameter == CheckedBodyNode::receiverInput)
