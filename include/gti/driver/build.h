@@ -288,7 +288,8 @@ public:
       std::optional<BuildReportRequest> buildReport = std::nullopt,
       std::optional<CompiledLibraryTarget> compiledLibrary = {},
       std::optional<CompiledLibraryImport> compiledImport = {},
-      std::vector<CompiledLibraryImport> compiledImports = {});
+      std::vector<CompiledLibraryImport> compiledImports = {},
+      unsigned nativeJobs = 1);
 
   [[nodiscard]] const CompilationRequest &compilation() const;
   [[nodiscard]] const ToolchainLayout &toolchain() const;
@@ -297,6 +298,7 @@ public:
   [[nodiscard]] const std::string &nativeCompiler() const;
   [[nodiscard]] const std::optional<std::string> &cCompiler() const;
   [[nodiscard]] const NativeInputs &nativeInputs() const;
+  [[nodiscard]] unsigned nativeJobs() const { return nativeJobLimit; }
   [[nodiscard]] bool keepGeneratedSource() const;
   [[nodiscard]] bool createParentDirectories() const;
   [[nodiscard]] bool captureSuccessfulNativeOutput() const;
@@ -324,6 +326,7 @@ private:
   std::string compilerExecutable;
   std::optional<std::string> cCompilerExecutable;
   NativeInputs additionalNativeInputs;
+  unsigned nativeJobLimit;
   bool retainGeneratedSource;
   bool createParents;
   bool captureSuccessfulOutput;

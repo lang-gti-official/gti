@@ -1,0 +1,11 @@
+manifest-version = 1
+[package]
+name = "parallel-native-sources"
+version = "1.0.0"
+
+[targets.app]
+kind = "executable"
+root = "main.gti"
+
+[package.native]
+c-sources = ["left.c", "right.c"]

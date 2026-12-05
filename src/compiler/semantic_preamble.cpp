@@ -151,7 +151,7 @@ auto SemanticVisitor::Impl::adoptPreambleState() -> void {
                        .functions = catalog.nextFunctionId};
   // The prefix sealed its catalog; the rest of the program registers into it.
   catalog.sealed = false;
-  catalog.sealedShape.clear();
+  catalog.sealedShape.reset();
   // HIR asks for a primary body it does not find analysed; a held-back body
   // is analysed again only in the sense that reaching it reports it.
   for (const FunctionDecl *declaration : requestSession.preambleBodyOrder)

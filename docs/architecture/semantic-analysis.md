@@ -917,6 +917,12 @@ generic recurrence remains conservatively bounded. MIR independently derives
 relocation from concrete instance identities; it does not accept a semantic
 trait simply because a wrapper's name appeared earlier in a query.
 
+Transfer and sharing conditions can query the same nested type many times.
+One nominal visit evaluates each policy subject once and shares both capability
+bits between its conditions. Its enclosing substitution, recursion path and
+thread boundary govern that visit. Queries for borrowed state read the ownership
+classification directly.
+
 `ClassLifecycleInfo::generatedDefaultBaseConstructor` records the exact base
 constructor selected for the bounded executable generated-default family:
 nongeneric owners/bases, no derived instance fields, and an
@@ -986,6 +992,10 @@ Sealing also freezes each nonempty overload set. Copies of those sets in
 value-flow snapshots share read-only candidates. Registration, concrete type
 substitution, and rebinding to a copied catalog edit a private list. Candidate
 declaration pointers in a copied catalog still refer to its own records.
+An expression-requirement worker inherits its caller's namespace bindings and
+flow facts for globals. It refreshes those indexes when registration extends the
+catalog or a snapshot rebinds its callable records. A fork that shares the
+exact catalog seal can use its existing bindings immediately.
 
 Sealing records whether the catalog contains a compiler-recognized thread
 handle, mutex storage, or lock token. On a restricted target, calls and
@@ -4477,6 +4487,13 @@ cost per estimated byte, recent use and reuse frequency. A closure larger than
 the byte budget still executes for its caller. Procedural macros execute each
 new invocation against fresh syntax. Reusing their verified implementation
 preserves the invocation's hygiene, depth and step accounting.
+
+Staged MIR lowering reuses a body between failure-effect refinement rounds when
+its queried callee effects match. The closure owns the immutable program after
+full borrow, cleanup and whole-program verification. Each subsequent constant
+or procedural invocation runs against that same program with its own arguments
+and remaining resource budget. Passing raw MIR to the evaluator still requires
+whole-program verification.
 
 ## Immediate Invocation Publication
 

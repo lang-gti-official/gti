@@ -15,6 +15,7 @@ class VerificationSession final {
 public:
   VerificationSession(MirVerificationCache *cache, FrontendWorkMetrics *work);
   void recordRoundBody(bool reused);
+  void recordEndpointBodyReuse();
   bool enabled() const { return cache != nullptr; }
   VerificationSession(const VerificationSession &) = delete;
   VerificationSession &operator=(const VerificationSession &) = delete;

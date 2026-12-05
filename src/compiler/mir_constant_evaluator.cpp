@@ -4,6 +4,7 @@
 #include "gti/mir_verifier.h"
 #include "gti/support.h"
 #include "mir_verification_queries.h"
+#include "staged_mir_program.h"
 
 #include <algorithm>
 #include <limits>
@@ -83,6 +84,12 @@ public:
              MirProceduralRequest *procedural = nullptr)
       : program(program), limits(limits), procedural(procedural) {}
 
+  Evaluation(const StagedMirProgram &staged, MirConstantLimits limits,
+             MirProceduralRequest *procedural = nullptr)
+      : Evaluation(staged.program(), limits, procedural) {
+    verified = true;
+  }
+
   MirProceduralEvaluation runProcedural(HirFunctionInstanceId root) {
     MirProceduralEvaluation output;
     struct WorkChargeScope {
@@ -142,13 +149,15 @@ public:
   MirConstantEvaluation run(MirBodyAddress root,
                             std::span<const ConstantValue> arguments,
                             const std::optional<ConstantValue> &receiver) {
-    const auto verification = verifyMirProgram(program);
-    if (!verification.valid()) {
-      return {.failure = ConstantEvaluationFailure::UnsupportedExpression,
-              .function = root.kind == MirBodyKind::Function ? root.owner : 0,
-              .body = root,
-              .detail = "Constant execution requires verified MIR: " +
-                        verification.errors.front().message};
+    if (!verified) {
+      const auto verification = verifyMirProgram(program);
+      if (!verification.valid()) {
+        return {.failure = ConstantEvaluationFailure::UnsupportedExpression,
+                .function = root.kind == MirBodyKind::Function ? root.owner : 0,
+                .body = root,
+                .detail = "Constant execution requires verified MIR: " +
+                          verification.errors.front().message};
+      }
     }
     std::vector<ConstantValue> importedArguments;
     std::optional<ConstantValue> importedReceiver;
@@ -4266,6 +4275,7 @@ private:
   }
   const MirProgram &program;
   MirConstantLimits limits;
+  bool verified = false;
   MirProceduralRequest *procedural = nullptr;
   std::unordered_map<const ConstantAggregate *, SyntaxValue> syntaxValues;
   std::vector<std::shared_ptr<const ConstantAggregate>> syntaxNodes;
@@ -4296,6 +4306,32 @@ private:
       declarativeFields;
 };
 } // namespace
+
+std::unique_ptr<const StagedMirProgram>
+StagedMirProgram::lower(const HirProgram &source, const FailureMetadata &metadata,
+                        mir_detail::VerificationSession *reuse,
+                        std::vector<MirLoweringError> &errors) {
+  // This path performs every final borrow, cleanup and whole-program check.
+  // The owned result itself witnesses the check, so no second snapshot is needed.
+  auto result = MirLowerer(reuse).lowerForDiagnostics(source, metadata);
+  if (!result.valid()) {
+    errors = std::move(result.errors);
+    return nullptr;
+  }
+  return std::unique_ptr<const StagedMirProgram>(new StagedMirProgram(std::move(result.program)));
+}
+
+MirConstantEvaluation StagedMirProgram::evaluate(
+    MirBodyAddress root, std::span<const ConstantValue> arguments,
+    MirConstantLimits limits, const std::optional<ConstantValue> &receiver) const {
+  return Evaluation(*this, limits).run(root, arguments, receiver);
+}
+
+MirProceduralEvaluation StagedMirProgram::evaluateProcedural(
+    HirFunctionInstanceId function, MirProceduralRequest &request,
+    MirConstantLimits limits) const {
+  return Evaluation(*this, limits, &request).runProcedural(function);
+}
 
 MirConstantEvaluation evaluateMirConstantFunction(
     const MirProgram &program, HirFunctionInstanceId function,

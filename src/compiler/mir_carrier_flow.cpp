@@ -3273,6 +3273,14 @@ MirCarrierFlow deriveMirCarrierFlow(const MirBody &body,
   return deriveFlow(body, context, false, {.all = includeBlockEntries});
 }
 
+void indexMirCarrierFlowUses(MirBody &body) {
+  // Use liveness pruning only with a complete index, including value-rooted
+  // and projected places. An unfinished body may still lack some definitions.
+  if (body.blocks.size() >= minCarrierLivenessBlocks &&
+      !body.values.empty() && !rebuildMirValueUses(body))
+    body.valueUses.clear();
+}
+
 MirCarrierFlow deriveMirPrefixCarrierFlow(MirBody prefix, MirBlockId target,
                                           const MirProgram *program,
                                           MirCarrierAnalysis *analysis) {
@@ -3281,12 +3289,7 @@ MirCarrierFlow deriveMirPrefixCarrierFlow(MirBody prefix, MirBlockId target,
   for (auto &block : prefix.blocks)
     if (block.terminator.kind == MirTerminatorKind::None)
       block.terminator.kind = MirTerminatorKind::Unreachable;
-  // The lowering builder indexes uses only after finishing the body. Build
-  // from the snapshot itself, including value-rooted and projected places.
-  // A partial index must never authorize dropping an SSA fact.
-  if (prefix.blocks.size() >= minCarrierLivenessBlocks &&
-      !prefix.values.empty() && !rebuildMirValueUses(prefix))
-    prefix.valueUses.clear();
+  indexMirCarrierFlowUses(prefix);
 
   if (!analysis && program)
     analysis = activeMirCarrierAnalysis(*program);

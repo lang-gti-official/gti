@@ -2075,6 +2075,8 @@ int main() { return read(0, 0) - 42; }
   expect(result.canGenerateCode() && metrics.proceduralExecutions == 3 &&
              metrics.proceduralClosureReuses == 2,
          "a late macro prepares once and executes all three distinct inputs");
+  expect(metrics.stagedMirBodyReuses > 0 && metrics.stagedMirBodyLowerings > 0,
+         "verified staged closures reuse unchanged effect-round bodies");
   return failures == 0 ? 0 : 1;
 }
 

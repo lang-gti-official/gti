@@ -235,8 +235,7 @@ auto SemanticVisitor::Impl::analyzeFunctionPointerCall(const Call &expr,
   }
   const auto &result = signature.arguments.front();
   if (!containsOpenTypeParameter(result) &&
-      result.kind != SemanticType::Reference &&
-      typeTraits(result).containsBorrowedState) {
+      result.kind != SemanticType::Reference && containsBorrowedState(result)) {
     report(expr.paren(),
            "A signature-erased borrowed-state result needs a result-origin "
            "contract; this slice carries one for reference results only.",

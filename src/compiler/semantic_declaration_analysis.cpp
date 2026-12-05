@@ -4125,7 +4125,7 @@ auto SemanticVisitor::Impl::metaMethodFacts(const SemanticType &type,
     // A legacy text handle's owner is tracked per value, not by signature.
     facts.resultOutlivesReceiver = false;
   } else if (result.kind != SemanticType::Reference &&
-             !typeTraits(result).containsBorrowedState) {
+             !containsBorrowedState(result)) {
     facts.resultOutlivesReceiver = true;
   } else {
     const auto lifetime = explicitLifetimeResult(
@@ -4675,25 +4675,36 @@ auto SemanticVisitor::Impl::isConstexprDefaultConstructible(
 
 auto SemanticVisitor::Impl::selectExactClassSpecialization(
     SemanticType type) const -> SemanticType {
+  selectExactClassSpecializationInPlace(type);
+  return type;
+}
+
+void SemanticVisitor::Impl::selectExactClassSpecializationInPlace(
+    SemanticType &type) const {
   for (SemanticType &argument : type.arguments) {
-    argument = selectExactClassSpecialization(std::move(argument));
+    selectExactClassSpecializationInPlace(argument);
   }
   type.lambdaContext.transform([&](LambdaEnclosingArguments &context) {
     for (SemanticType &argument : context.classTypes) {
-      argument = selectExactClassSpecialization(std::move(argument));
+      selectExactClassSpecializationInPlace(argument);
     }
     for (SemanticType &argument : context.functionTypes) {
-      argument = selectExactClassSpecialization(std::move(argument));
+      selectExactClassSpecializationInPlace(argument);
     }
   });
   if (type.isAssociatedTypeProjection()) {
-    return reduceAssociatedTypeProjection(std::move(type));
+    type = reduceAssociatedTypeProjection(std::move(type));
+    return;
   }
-  type = rewriteCompilerType(std::move(type));
+  if (type.kind != SemanticType::Class || type.classId == 0 ||
+      type.classId > classes.size())
+    return;
+  if (classInfo(type.classId).compilerType != CompilerTypeKind::None)
+    type = rewriteCompilerType(std::move(type));
   if (type.kind != SemanticType::Class || type.classId == 0 ||
       type.classId > classes.size() ||
       classInfo(type.classId).exactSpecializationPrimary != 0) {
-    return type;
+    return;
   }
   type.classId = selectClassDefinition(type.classId, type.arguments);
   // The root is already a primary, so only its own recorded specializations
@@ -4703,7 +4714,7 @@ auto SemanticVisitor::Impl::selectExactClassSpecialization(
                    [&](const ExactClassSpecialization &candidate) {
                      return candidate.primary == type.classId;
                    })) {
-    return type;
+    return;
   }
   const SemanticType key = canonicalExactSpecializationType(type);
   const auto found = std::find_if(
@@ -4713,9 +4724,8 @@ auto SemanticVisitor::Impl::selectExactClassSpecialization(
                candidate.typeArguments == key.arguments &&
                candidate.valueArguments == key.valueArguments;
       });
-  return found == exactClassSpecializations.end()
-             ? type
-             : SemanticType::classType(found->specialization);
+  if (found != exactClassSpecializations.end())
+    type = SemanticType::classType(found->specialization);
 }
 
 auto SemanticVisitor::Impl::isConcreteExactSpecializationType(
@@ -7856,7 +7866,7 @@ auto SemanticVisitor::Impl::validateStoredReferenceContracts() -> void {
             continue;
           const SemanticType &fieldType = member->second.symbol.type;
           if (fieldType.kind == SemanticType::Reference ||
-              !typeTraits(fieldType).containsBorrowedState)
+              !containsBorrowedState(fieldType))
             continue;
           const ExprPtr *argument = &initializer.arguments.front();
           if (const Call *call = directCall(*argument)) {
@@ -7939,7 +7949,7 @@ auto SemanticVisitor::Impl::validateStoredReferenceContracts() -> void {
       }
       const auto member = owner.members.find(field.declaration->name().lexeme);
       if (member != owner.members.end() &&
-          typeTraits(member->second.symbol.type).containsBorrowedState &&
+          containsBorrowedState(member->second.symbol.type) &&
           !storedReferencePath(SemanticType::classType(owner.id))) {
         report(
             field.declaration->name(),
@@ -9883,7 +9893,7 @@ auto SemanticVisitor::Impl::registerDesignatedConstructors() -> void {
           member->second.symbol.type.kind == SemanticType::Reference ||
           entry.deferredArrayElement ||
           member->second.symbol.type.kind == SemanticType::Array ||
-          typeTraits(member->second.symbol.type).containsBorrowedState) {
+          containsBorrowedState(member->second.symbol.type)) {
         eligible = false;
         break;
       }

@@ -2766,7 +2766,7 @@ auto SemanticVisitor::Impl::classifyExpression(const Expr &expr,
   const auto textDependentType = [&](const SemanticType &candidate) {
     return (candidate.kind == SemanticType::Class ||
             candidate.kind == SemanticType::Enum) &&
-           !typeTraits(candidate).containsBorrowedState;
+           !containsBorrowedState(candidate);
   };
   if (const auto *construction = semanticModel.findConstruction(expr);
       construction != nullptr && construction->dependentTextPublication &&
@@ -4675,7 +4675,7 @@ auto SemanticVisitor::Impl::declarationConstructionApplies(
   if (owner.kind == ClassKind::Union || owner.abstract) {
     return false;
   }
-  if (typeTraits(declaredType).containsBorrowedState) {
+  if (containsBorrowedState(declaredType)) {
     const auto inventory = storedReferenceInventory(declaredType);
     if (!inventory ||
         std::none_of(inventory->begin(), inventory->end(),
@@ -8014,10 +8014,10 @@ auto SemanticVisitor::Impl::analyzePayloadConstruction(
                                           })
                            : decltype(enumeration->enumerators.begin()){};
   // A generic enum's concrete instance publishes like any other.
-  const bool publishable =
-      enumeration && variant != enumeration->enumerators.end() &&
-      !containsOpenTypeParameter(enumerator.symbol.type) &&
-      !typeTraits(enumerator.symbol.type).containsBorrowedState;
+  const bool publishable = enumeration &&
+                           variant != enumeration->enumerators.end() &&
+                           !containsOpenTypeParameter(enumerator.symbol.type) &&
+                           !containsBorrowedState(enumerator.symbol.type);
   std::vector<BorrowedFieldOrigin> textOrigins;
   for (std::size_t index = 0; index < common; ++index) {
     const SemanticType actual = analyzeInitializer(
@@ -8122,7 +8122,7 @@ auto SemanticVisitor::Impl::analyzePayloadConstruction(
                        enumerator.payloadTypes.end(),
                        [&](const SemanticType &field) {
                          return field.kind == SemanticType::Reference ||
-                                typeTraits(field).containsBorrowedState;
+                                containsBorrowedState(field);
                        }))
     report(call.paren(),
            "Borrowed payload construction requires complete, stable dependency "
@@ -8745,7 +8745,7 @@ auto SemanticVisitor::Impl::freshTemporaryValue(const ExprPtr &expression) const
     result.type = construction->constructedType;
     if (construction->kind != ConstructorKind::Ordinary)
       return result;
-    if (typeTraits(result.type).containsBorrowedState ||
+    if (containsBorrowedState(result.type) ||
         construction->dependentTextPublication) {
       result.failure = FreshTemporaryValueFailure::BorrowedState;
       return result;
@@ -9065,7 +9065,7 @@ auto SemanticVisitor::Impl::freshTemporaryMethodSupported(
   return readObservation || receiverClassRegionRelay(function) ||
          (function.returnType.kind != SemanticType::Reference &&
           function.returnBorrowOrigin == BorrowOriginKind::None &&
-          !typeTraits(function.returnType).containsBorrowedState);
+          !containsBorrowedState(function.returnType));
 }
 
 auto SemanticVisitor::Impl::receiverClassRegionRelay(
@@ -9077,9 +9077,8 @@ auto SemanticVisitor::Impl::receiverClassRegionRelay(
   // A carrier result takes the stored reference into one of its own fields.
   const bool referenceResult =
       function.returnType.kind == SemanticType::Reference;
-  const bool carrierResult =
-      function.returnType.kind == SemanticType::Class &&
-      typeTraits(function.returnType).containsBorrowedState;
+  const bool carrierResult = function.returnType.kind == SemanticType::Class &&
+                             containsBorrowedState(function.returnType);
   if (function.receiverMutability != ReceiverMutability::ReadOnly ||
       function.returnBorrowOrigin != BorrowOriginKind::Receiver ||
       (!referenceResult && !carrierResult))
@@ -9230,8 +9229,8 @@ auto SemanticVisitor::Impl::reportMutableReceiverFailure(
   std::string reason;
   if (function.returnType.kind == SemanticType::Reference ||
       function.returnBorrowOrigin != BorrowOriginKind::None ||
-      typeTraits(function.returnType).containsBorrowedState ||
-      (typeTraits(assessment.type).containsBorrowedState &&
+      containsBorrowedState(function.returnType) ||
+      (containsBorrowedState(assessment.type) &&
        !ephemeralBorrowResultSupported(function))) {
     reason = "A temporary receiver cannot produce a reference, pointer-like "
              "value, or value containing tracked borrowed state.";
@@ -9283,7 +9282,7 @@ auto SemanticVisitor::Impl::reportMutableReceiverFailure(
     diagnostic.hints.emplace_back(
         "Keep the borrowed owner in named storage that outlives the complete "
         "expression before creating its service or view.");
-  } else if (typeTraits(assessment.type).containsBorrowedState) {
+  } else if (containsBorrowedState(assessment.type)) {
     diagnostic.hints.emplace_back(
         "Use a named service or view with a valid stored owner dependency; "
         "make the binding 'mut' when the operation requires mutable access.");

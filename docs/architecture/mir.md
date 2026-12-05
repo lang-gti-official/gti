@@ -3638,10 +3638,13 @@ only the pre-loop mapping. The query seals unfinished frontiers in an analysis
 copy of the lowered prefix; it creates no borrow and changes no executable
 edge. At a branch join or loop exit the solver follows all reachable edges to
 convergence and materializes incoming roots only for the requested block.
-On large prefixes it builds the SSA value-use index before solving so dead
-values can be dropped between blocks. If indexing fails, the solver carries
-the full value state. Final borrow and lifetime verification uses the
-completed body.
+For large prefixes and for the first lowered body used to compute loan
+endpoints, it builds the SSA value-use index before solving. Each control-flow
+edge then carries only the SSA values that can still be read. If indexing
+fails, the solver carries the full value state. When the derived endpoint
+schedule is empty and the body has no deferred failure cleanups, lowering
+can submit this same body to final verification. Other bodies are lowered
+with their derived endpoints and the usual failure-cleanup schedule.
 
 When the nested contents of a factory result are unknown, a direct
 assignment of a shared text result still identifies the physical loan from

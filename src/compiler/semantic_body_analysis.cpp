@@ -3260,7 +3260,7 @@ auto SemanticVisitor::Impl::analyzeRangeForStatement(const RangeForStmt &stmt)
   const bool consuming = !hasMember("begin") && !hasMember("begin_mut") &&
                          (hasMember("has_next") || hasMember("take_next"));
   if (consuming) {
-    if (!ownedSource || typeTraits(sourceType).containsBorrowedState) {
+    if (!ownedSource || containsBorrowedState(sourceType)) {
       Diagnostic diagnostic = makeDiagnostic(
           "GTI-S2083", DiagnosticPhase::Semantics, stmt.colon(),
           "Consuming range iteration requires an owned value without stored "
@@ -3342,7 +3342,7 @@ auto SemanticVisitor::Impl::analyzeRangeForStatement(const RangeForStmt &stmt)
         takeNext->returnType.kind == SemanticType::Reference ||
         takeNext->returnType.kind == SemanticType::StringView ||
         takeNext->returnType.kind == SemanticType::CString ||
-        typeTraits(takeNext->returnType).containsBorrowedState ||
+        containsBorrowedState(takeNext->returnType) ||
         takeNext->borrowOrigin != BorrowOriginKind::None ||
         !takeNext->borrowFields.empty() || !takeNext->borrowArguments.empty() ||
         takeNext->borrowPlace || takeNext->dependentTextReturn ||
@@ -3502,7 +3502,7 @@ auto SemanticVisitor::Impl::analyzeRangeForStatement(const RangeForStmt &stmt)
   const bool nonBorrowingEndpoint =
       endFunction != 0 && resolvedEndpoint != nullptr && sentinel != nullptr &&
       resolvedEndpoint->returnType.kind != SemanticType::Reference &&
-      !typeTraits(resolvedEndpoint->returnType).containsBorrowedState &&
+      !containsBorrowedState(resolvedEndpoint->returnType) &&
       resolvedEndpoint->borrowOrigin == BorrowOriginKind::None &&
       resolvedEndpoint->borrowFields.empty() &&
       resolvedEndpoint->borrowArguments.empty() &&
@@ -3521,9 +3521,9 @@ auto SemanticVisitor::Impl::analyzeRangeForStatement(const RangeForStmt &stmt)
   const bool exclusiveInlineProxy =
       mutableElementRequested && iterator != nullptr &&
       iterator->type.kind == SemanticType::Class &&
-      typeTraits(iterator->type).containsBorrowedState &&
+      containsBorrowedState(iterator->type) &&
       elementType.kind == SemanticType::Class &&
-      typeTraits(elementType).containsBorrowedState && dereference != nullptr &&
+      containsBorrowedState(elementType) && dereference != nullptr &&
       dereference->borrowOrigin == BorrowOriginKind::Receiver &&
       dereference->borrowFields.empty();
   if (exclusiveInlineProxy && resolvedEndpoint != nullptr &&
@@ -4161,7 +4161,7 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
                                     currentClass ? openClassType(*currentClass)
                                                  : SemanticType::Unknown) &&
         (result.kind == SemanticType::Reference ||
-         typeTraits(result).containsBorrowedState ||
+         containsBorrowedState(result) ||
          (functionInfo != nullptr &&
           functionInfo->returnBorrowOrigin != BorrowOriginKind::None &&
           !receiverTextFieldResult(result, functionInfo->returnBorrowOrigin,
@@ -6092,7 +6092,7 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
   const bool contextualInitialization =
       recordsDeclarationConversion(*stmt.value());
   recordRawResult(stmt.value());
-  if (typeTraits(currentReturnType).containsBorrowedState) {
+  if (containsBorrowedState(currentReturnType)) {
     validateStoredBorrowReturn(currentReturnType, valueType, stmt.value());
     if (lambdaDepth == 0 && currentFunctionDeclaration != nullptr &&
         currentClass)
@@ -6464,7 +6464,7 @@ auto SemanticVisitor::Impl::analyzeSwitchStatement(const SwitchStmt &stmt)
         for (const auto &payload : pattern.bindings) {
           if (payload.extractionKind !=
               PayloadExtractionKind::TransferReference) {
-            if (typeTraits(payload.binding.type).containsBorrowedState)
+            if (containsBorrowedState(payload.binding.type))
               validHandoff = false;
             continue;
           }
@@ -6951,7 +6951,7 @@ auto SemanticVisitor::Impl::visitStructuredBindingDecl(
         "fresh value.");
   }
   if (!stmt.isRangeProjection() && sourceType != SemanticType::Unknown &&
-      typeTraits(sourceType).containsBorrowedState) {
+      containsBorrowedState(sourceType)) {
     report(stmt.autoKeyword(),
            "Structured bindings cannot decompose values carrying stored "
            "references in the current lifetime model.",
@@ -7031,7 +7031,7 @@ auto SemanticVisitor::Impl::visitStructuredBindingDecl(
         }
         if (!stmt.isRangeProjection() &&
             (resolved.type.kind == SemanticType::Reference ||
-             typeTraits(resolved.type).containsBorrowedState)) {
+             containsBorrowedState(resolved.type))) {
           report(field.declaration->name(),
                  "Structured bindings cannot project a field carrying a "
                  "stored reference in the current lifetime model.",
@@ -7401,7 +7401,7 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
            "Unique owners can only be local bindings, function values, or "
            "class fields.",
            "GTI-S2018");
-  } else if (typeTraits(declaredType).containsBorrowedState && globalStorage &&
+  } else if (containsBorrowedState(declaredType) && globalStorage &&
              !(stmt.isConstexpr() && !stmt.isThreadLocal() &&
                declaredType.kind != SemanticType::Reference &&
                isSupportedConstexprType(declaredType))) {
@@ -7437,7 +7437,7 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
                                                  globalStorage)) {
     // The helper emits the one profile-specific policy diagnostic.
   } else if (instanceField && declaredType.kind != SemanticType::Reference &&
-             typeTraits(declaredType).containsBorrowedState &&
+             containsBorrowedState(declaredType) &&
              (!currentClass ||
               storedReferencePaths(SemanticType::classType(*currentClass))
                   .empty())) {
@@ -7525,7 +7525,7 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
         exprAs<DirectInitializer>(initializer.get()) != nullptr;
     const bool establishesLoan =
         !directInitializer && (declaredType.kind == SemanticType::Reference ||
-                               typeTraits(declaredType).containsBorrowedState);
+                               containsBorrowedState(declaredType));
     if (establishesLoan) {
       ++suppressLoanPlaceAccessDepth;
       ++programStoragePlaceUseDepth;
@@ -7678,7 +7678,7 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
     }
   } else if (initializer) {
     if (initializerType != SemanticType::Unknown &&
-        (typeTraits(declaredType).containsBorrowedState || ownerDependentText ||
+        (containsBorrowedState(declaredType) || ownerDependentText ||
          ownerDependentValue)) {
       validateStoredBorrowInitialization(declaredType, initializer);
       recordRetainedBorrow(stmt, initializer);
@@ -8198,7 +8198,7 @@ auto SemanticVisitor::Impl::analyzeCollectionInitializer(
       insert->parameterTypes.front() != target ||
       insert->parameterTypes.back().kind == SemanticType::Reference ||
       insert->parameterTypes.back().kind == SemanticType::Array ||
-      typeTraits(target).containsBorrowedState || !typeTraits(target).movable) {
+      containsBorrowedState(target) || !typeTraits(target).movable) {
     reject(expr.brace(),
            "Collection initialization requires public, non-overloaded static "
            "functions 'C collection_init(uint64_t count)' and "
@@ -8224,7 +8224,7 @@ auto SemanticVisitor::Impl::analyzeCollectionInitializer(
   if (elementType == SemanticType::Void ||
       elementType.kind == SemanticType::Lambda ||
       elementType.kind == SemanticType::FunctionItem ||
-      typeTraits(elementType).containsBorrowedState) {
+      containsBorrowedState(elementType)) {
     reject(expr.brace(), "Collection elements require scalar, class, or enum "
                          "values without stored borrow dependencies; expected "
                          "values and confined callables are not supported.");
@@ -11697,7 +11697,7 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   validateOwningPayloadEnumByValueBoundary(
       returnType, expr.returnType().name.last(), "lambda return", true);
   if (returnType.kind != SemanticType::Reference &&
-      typeTraits(returnType).containsBorrowedState) {
+      containsBorrowedState(returnType)) {
     report(expr.returnType().name.last(),
            "Lambda return types cannot carry borrowed state until lambda "
            "owner-dependency summaries are supported.",
@@ -11939,7 +11939,7 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
                  "exclusive mutable access.",
                  "GTI-S2017");
       captureDependencies.push_back(std::move(dependency));
-    } else if (typeTraits(captureType).containsBorrowedState) {
+    } else if (containsBorrowedState(captureType)) {
       auto dependencies = storedBorrowDependencies(capture.initializer);
       const auto paths = storedReferencePaths(captureType);
       // Expand the legacy single-reference abbreviation before composing it
@@ -14756,7 +14756,7 @@ auto SemanticVisitor::Impl::analyzeParameterDefaults(
         parameterType == SemanticType::CString ||
         (parameterType != SemanticType::Unknown &&
          parameterType.kind != SemanticType::TypeParameter &&
-         typeTraits(parameterType).containsBorrowedState)) {
+         containsBorrowedState(parameterType))) {
       Diagnostic diagnostic = makeDiagnostic(
           "GTI-S2077", DiagnosticPhase::Semantics, syntax.equal,
           "A default argument must initialize an owned or plain value; "
@@ -16426,8 +16426,7 @@ auto SemanticVisitor::Impl::evaluateConstexprCall(
   const SemanticType result = constexprType(resolved->returnType, context);
   if (context.expressionRoot && &source != context.expressionRoot &&
       !context.executingFunction && !context.executingConstructor &&
-      result.kind == SemanticType::Class &&
-      typeTraits(result).containsBorrowedState &&
+      result.kind == SemanticType::Class && containsBorrowedState(result) &&
       isSupportedConstexprType(constexprType(
           semanticModel.typeOf(*context.expressionRoot), context))) {
     context.expressionNeedsMir = true;
@@ -17834,7 +17833,7 @@ auto SemanticVisitor::Impl::analyzeInferredVariable(
       declaration, inferredType, declaration.initializer(),
       !local || declaration.isThreadLocal(), false);
   if (!type.reference && !rangeOwnerReference && declaration.initializer() &&
-      (typeTraits(inferredType).containsBorrowedState || ownerDependentText ||
+      (containsBorrowedState(inferredType) || ownerDependentText ||
        ownerDependentValue || dependentValueTraits.has_value())) {
     validateStoredBorrowInitialization(inferredType, declaration.initializer());
   }
@@ -17934,7 +17933,7 @@ auto SemanticVisitor::Impl::analyzeInferredVariable(
                                  !isDirectOwnerType(initializerType);
   const bool retainedStoredValue =
       !type.reference && !rangeOwnerReference &&
-      (typeTraits(inferredType).containsBorrowedState || ownerDependentText ||
+      (containsBorrowedState(inferredType) || ownerDependentText ||
        ownerDependentValue || dependentValueTraits.has_value());
   const auto *rangeIteratorCall =
       declaration.isRangeIterator() && declaration.initializer()

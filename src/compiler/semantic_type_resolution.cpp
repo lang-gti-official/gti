@@ -1142,7 +1142,7 @@ auto SemanticVisitor::Impl::ephemeralBorrowResultSupported(
   const bool borrowed = function.returnBorrowOrigin != BorrowOriginKind::None ||
                         function.returnType.kind == SemanticType::Reference ||
                         function.returnType.kind == SemanticType::StringView ||
-                        typeTraits(function.returnType).containsBorrowedState;
+                        containsBorrowedState(function.returnType);
   if (!borrowed)
     return true;
   if (!temporaryParameter)
@@ -1215,7 +1215,7 @@ auto SemanticVisitor::Impl::ephemeralTemporaryArgumentMatches(
   // as selected-call publication does, so import and call order cannot
   // decide whether the temporary observer parameter is accepted.
   if (function.returnBorrowOrigin == BorrowOriginKind::None &&
-      typeTraits(function.returnType).containsBorrowedState) {
+      containsBorrowedState(function.returnType)) {
     const FunctionInfo *target = semanticModel.findFunction(function.id);
     if (!target && instanceBaseModel)
       target = instanceBaseModel->findFunction(function.id);
@@ -2040,8 +2040,7 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
     currentType = SemanticType::Unknown;
     return;
   }
-  if (candidateProbe == nullptr &&
-      typeTraits(constructedType).containsBorrowedState &&
+  if (candidateProbe == nullptr && containsBorrowedState(constructedType) &&
       storedReferencePaths(constructedType).empty()) {
     const bool fieldAlreadyRejected = std::any_of(
         owner.fields.begin(), owner.fields.end(), [&](const FieldInfo &field) {
@@ -2096,14 +2095,14 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
       semanticModel.isFreshClassResult(**arguments.front().expression)) {
     semanticModel.record(
         *construction,
-        ResolvedConstructionInfo{
-            .constructedType = constructedType,
-            .parameterTypes = {constructedType},
-            .borrowOrigin = typeTraits(constructedType).containsBorrowedState
-                                ? BorrowOriginKind::Argument
-                                : BorrowOriginKind::None,
-            .borrowAccess = borrowAccess(constructedType),
-            .directInitialization = true});
+        ResolvedConstructionInfo{.constructedType = constructedType,
+                                 .parameterTypes = {constructedType},
+                                 .borrowOrigin =
+                                     containsBorrowedState(constructedType)
+                                         ? BorrowOriginKind::Argument
+                                         : BorrowOriginKind::None,
+                                 .borrowAccess = borrowAccess(constructedType),
+                                 .directInitialization = true});
     recordSelectedConstructionOccurrence(*construction);
     currentType = constructedType;
     return;
@@ -2341,7 +2340,7 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
           !argument.forwardedPackElement && argument.expression &&
           constructor.kind == ConstructorKind::Ordinary &&
           constructor.declaration && constructor.declaration->body() &&
-          !typeTraits(constructedType).containsBorrowedState &&
+          !containsBorrowedState(constructedType) &&
           argument.type.kind != SemanticType::Lambda &&
           argument.type.kind != SemanticType::FunctionItem &&
           temporaryReadBorrowArgumentMatches(parameterType, argument.type,
@@ -2757,8 +2756,7 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
       selected.constructor->declaration &&
       !selected.constructor->declaration->parameters().empty() &&
       selected.constructor->declaration->parameters().back().type.reference;
-  if (selectedReferencePack &&
-      typeTraits(constructedType).containsBorrowedState) {
+  if (selectedReferencePack && containsBorrowedState(constructedType)) {
     report(paren,
            "A reference parameter pack cannot construct a result with "
            "borrowed state; pack elements cannot escape the call.",
@@ -3142,13 +3140,12 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
       .parameterTypes = selected.parameterTypes,
       .ephemeralBorrowArguments = selected.ephemeralBorrowArguments,
       .defaultArguments = std::move(defaultArguments),
-      .borrowOrigin =
-          storedParameter
-              ? BorrowOriginKind::Argument
-              : (selected.kind != ConstructorKind::Ordinary &&
-                         typeTraits(constructedType).containsBorrowedState
-                     ? BorrowOriginKind::Argument
-                     : BorrowOriginKind::None),
+      .borrowOrigin = storedParameter
+                          ? BorrowOriginKind::Argument
+                          : (selected.kind != ConstructorKind::Ordinary &&
+                                     containsBorrowedState(constructedType)
+                                 ? BorrowOriginKind::Argument
+                                 : BorrowOriginKind::None),
       .borrowArgument = storedParameter.value_or(0),
       .borrowAccess = storedAccess,
       .borrowArguments = std::move(storedParameters),
@@ -3597,7 +3594,7 @@ auto SemanticVisitor::Impl::analyzeStringViewAddition(
         candidate.parameterTypes.size() != 2 ||
         candidate.parameterTypes.front() != SemanticType::StringView ||
         candidate.returnType.kind != SemanticType::Class ||
-        typeTraits(candidate.returnType).containsBorrowedState ||
+        containsBorrowedState(candidate.returnType) ||
         (candidate.parameterTypes[1] != SemanticType::StringView &&
          candidate.parameterTypes[1] !=
              SemanticType::referenceTo(candidate.returnType,
@@ -4811,7 +4808,7 @@ auto SemanticVisitor::Impl::validateType(const TypeRef &type,
     if (element.kind != SemanticType::TypeParameter &&
         ((!isAllocatedScalarType(element) &&
           element.kind != SemanticType::Class) ||
-         typeTraits(element).containsBorrowedState)) {
+         containsBorrowedState(element))) {
       report(type.arguments.front().name.last(),
              "Shared ownership currently requires a class, struct, or scalar "
              "object type without borrowed state.",
@@ -5537,11 +5534,11 @@ auto SemanticVisitor::Impl::validateReferenceBinding(
             : place.root;
     const bool throughReference =
         root != nullptr && root->type.kind == SemanticType::Reference;
-    const bool throughCarrier = root != nullptr && !throughReference &&
-                                typeTraits(root->type).containsBorrowedState &&
-                                !(place.projections.empty() &&
-                                  (typeTraits(referent).containsBorrowedState ||
-                                   receiverStorageBorrow(initializer)));
+    const bool throughCarrier =
+        root != nullptr && !throughReference &&
+        containsBorrowedState(root->type) &&
+        !(place.projections.empty() && (containsBorrowedState(referent) ||
+                                        receiverStorageBorrow(initializer)));
     if (throughReference || throughCarrier) {
       Diagnostic diagnostic = makeDiagnostic(
           "GTI-S2017", DiagnosticPhase::Semantics, expressionToken(initializer),
@@ -8059,36 +8056,49 @@ auto SemanticVisitor::Impl::resolveValueParameter(const Token &name) const
 auto SemanticVisitor::Impl::substituteType(
     const SemanticType &type, const GenericSubstitution &substitution) const
     -> SemanticType {
-  if (type.isAssociatedTypeProjection()) {
-    SemanticType result = type;
+  SemanticType result = type;
+  substituteTypeInPlace(result, substitution);
+  return result;
+}
+
+void SemanticVisitor::Impl::substituteTypeInPlace(
+    SemanticType &result, const GenericSubstitution &substitution) const {
+  if (result.isAssociatedTypeProjection()) {
     for (SemanticType &argument : result.arguments) {
-      argument = substituteType(argument, substitution);
+      substituteTypeInPlace(argument, substitution);
     }
-    return reduceAssociatedTypeProjection(std::move(result));
+    result = reduceAssociatedTypeProjection(std::move(result));
+    return;
   }
-  if (type.kind == SemanticType::TypeParameter ||
-      (type.kind == SemanticType::TypePack && !type.concretePack)) {
-    const auto found = substitution.types.find(type.genericParameterId);
-    return found == substitution.types.end()
-               ? type
-               : selectExactClassSpecialization(found->second);
+  if (result.kind == SemanticType::TypeParameter ||
+      (result.kind == SemanticType::TypePack && !result.concretePack)) {
+    const auto found = substitution.types.find(result.genericParameterId);
+    if (found != substitution.types.end())
+      result = selectExactClassSpecialization(found->second);
+    return;
   }
 
-  SemanticType result = type;
   for (SemanticType &argument : result.arguments) {
-    argument = substituteType(argument, substitution);
+    substituteTypeInPlace(argument, substitution);
   }
   if (result.kind == SemanticType::Reference && result.arguments.size() == 1 &&
       result.arguments.front().kind == SemanticType::TypePack &&
       result.arguments.front().concretePack) {
-    SemanticType pack = result.arguments.front();
+    SemanticType pack = std::move(result.arguments.front());
     for (auto &element : pack.arguments)
       element =
           SemanticType::referenceTo(std::move(element), result.referenceAccess);
-    return pack;
+    result = std::move(pack);
+    return;
   }
-  if (result.kind == SemanticType::Class || result.kind == SemanticType::Enum ||
-      result.kind == SemanticType::FunctionSignature) {
+  if ((result.kind == SemanticType::Class ||
+       result.kind == SemanticType::Enum ||
+       result.kind == SemanticType::FunctionSignature) &&
+      std::any_of(result.arguments.begin(), result.arguments.end(),
+                  [](const SemanticType &argument) {
+                    return argument.kind == SemanticType::TypePack &&
+                           argument.concretePack;
+                  })) {
     std::vector<SemanticType> expanded;
     for (SemanticType &argument : result.arguments) {
       SemanticType::appendExpandedArgument(expanded, std::move(argument));
@@ -8105,10 +8115,10 @@ auto SemanticVisitor::Impl::substituteType(
   };
   result.lambdaContext.transform([&](LambdaEnclosingArguments &context) {
     for (SemanticType &argument : context.classTypes) {
-      argument = substituteType(argument, substitution);
+      substituteTypeInPlace(argument, substitution);
     }
     for (SemanticType &argument : context.functionTypes) {
-      argument = substituteType(argument, substitution);
+      substituteTypeInPlace(argument, substitution);
     }
     substituteValues(context.classValues);
     substituteValues(context.functionValues);
@@ -8124,7 +8134,7 @@ auto SemanticVisitor::Impl::substituteType(
       result.arrayLengthParameterId = found->second.parameterId;
     }
   }
-  return selectExactClassSpecialization(std::move(result));
+  selectExactClassSpecializationInPlace(result);
 }
 
 auto SemanticVisitor::Impl::substituteType(
@@ -9121,8 +9131,7 @@ auto SemanticVisitor::Impl::validateParameterPacks(
       if (result.kind == SemanticType::Reference ||
           result.kind == SemanticType::StringView ||
           result.kind == SemanticType::CString ||
-          (!containsOpenTypeParameter(result) &&
-           typeTraits(result).containsBorrowedState))
+          (!containsOpenTypeParameter(result) && containsBorrowedState(result)))
         report(*parameter.pack,
                "A reference parameter pack requires a result with no borrowed "
                "state; pack elements cannot escape the call.",
@@ -9324,7 +9333,7 @@ auto SemanticVisitor::Impl::validateOperatorDeclaration(
         (lifetime.kind == ExplicitLifetimeResult::Kind::Region &&
          !lifetime.parameters.empty());
     if (!externalResult && (returnType.kind == SemanticType::Reference ||
-                            typeTraits(returnType).containsBorrowedState)) {
+                            containsBorrowedState(returnType))) {
       fail(
           "A consuming operator cannot return borrowed state from its consumed "
           "receiver.");
@@ -9405,7 +9414,7 @@ auto SemanticVisitor::Impl::validateOperatorDeclaration(
   }
   if (valueOperator && (returnType == SemanticType::Void ||
                         returnType.kind == SemanticType::Reference ||
-                        typeTraits(returnType).containsBorrowedState)) {
+                        containsBorrowedState(returnType))) {
     fail(std::string(operatorSourceSpelling(name.kind)) +
          " must return an owned value, not void, a reference, or "
          "receiver-tied borrowed state.");
@@ -9689,7 +9698,7 @@ auto SemanticVisitor::Impl::validateExternCVariable(
          "Foreign variables require a C ABI scalar, "
          "raw pointer, named native function pointer, or passive C ABI record "
          "type.");
-  if (typeTraits(type).containsBorrowedState || requiresActiveCleanupFor(type))
+  if (containsBorrowedState(type) || requiresActiveCleanupFor(type))
     fail(variable.name(),
          "Foreign storage cannot carry GTI loans or cleanup obligations.");
   const auto [previous, inserted] =

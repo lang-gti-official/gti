@@ -184,6 +184,9 @@ private:
   std::unique_ptr<Impl> implementation;
 };
 
+// Populate the transient body's SSA use index when carrier flow uses liveness.
+void indexMirCarrierFlowUses(MirBody &body);
+
 // Solve the entire in-progress CFG, returning entry roots only for the
 // requested block when it is reachable and the fixed point converges.
 [[nodiscard]] MirCarrierFlow

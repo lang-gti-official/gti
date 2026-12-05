@@ -4339,7 +4339,7 @@ private:
     return target.kind == SemanticType::Reference ||
            target.kind == SemanticType::StringView ||
            target.kind == SemanticType::CString ||
-           typeTraits(target).containsBorrowedState;
+           containsBorrowedState(target);
   }
 
   // The conversion operators of the class `source` to exactly `target`.
@@ -4921,6 +4921,9 @@ private:
   substituteType(const SemanticType &type,
                  const GenericSubstitution &substitution) const;
 
+  void substituteTypeInPlace(SemanticType &type,
+                             const GenericSubstitution &substitution) const;
+
   [[nodiscard]] SemanticType
   substituteType(const SemanticType &type,
                  const TypeSubstitution &substitution) const;
@@ -5298,6 +5301,7 @@ private:
 
   [[nodiscard]] SemanticType
   selectExactClassSpecialization(SemanticType type) const;
+  void selectExactClassSpecializationInPlace(SemanticType &type) const;
 
   [[nodiscard]] ClassId
   selectClassDefinition(ClassId id,
@@ -7416,7 +7420,11 @@ private:
     FunctionId nextFunctionId = 1;
     bool sealed = false;
     bool hasThreadGatedClass = false;
-    std::vector<std::size_t> sealedShape;
+    // One seal names the exact immutable declarations and callable records.
+    // A fork sharing those records can retain this identity; a new registration
+    // or independently rebound registry receives a new one.
+    using Seal = std::shared_ptr<const std::vector<std::size_t>>;
+    Seal sealedShape;
 
     SemanticCatalog() = default;
     SemanticCatalog(SemanticCatalog &&) noexcept = default;
@@ -7437,7 +7445,7 @@ private:
 
     void assertUnchangedSinceSeal() const {
       assert(sealed);
-      assert(shape() == sealedShape);
+      assert(sealedShape && shape() == *sealedShape);
     }
 
     [[nodiscard]] CallableDeclaration &
@@ -7534,6 +7542,7 @@ private:
   // Initialization/move state lives in lexical scopes; loop/switch snapshots
   // and their joins are part of the same body-scoped value-flow owner.
   struct ValueFlowState {
+    SemanticCatalog::Seal namespaceSeal;
     ScopeStack scopes;
     std::unordered_map<const Expr *, std::vector<ProjectedRawPointerOrigins>>
         rawOperatorResults;
@@ -7564,6 +7573,7 @@ private:
     // state is released, cleared or reassigned. Keep in step with the
     // members above.
     void assignSharingNamespaces(const ValueFlowState &source) {
+      namespaceSeal = source.namespaceSeal;
       scopes = source.scopes;
       rawOperatorResults = source.rawOperatorResults;
       controlFlow = source.controlFlow;
@@ -7581,6 +7591,7 @@ private:
     }
 
     void clear() {
+      namespaceSeal.reset();
       scopes.clear();
       rawOperatorResults.clear();
       controlFlow.clear();
@@ -7593,6 +7604,7 @@ private:
     }
 
     void beginBody(const SemanticCatalog &catalog) {
+      namespaceSeal.reset();
       namespaceSymbols.clear();
       internalNamespaceSymbols.clear();
       visibleNamespaceSymbols.clear();
@@ -7603,7 +7615,11 @@ private:
     // Refresh complete declaration sets (including overloads and ambiguity)
     // while retaining variable flow facts established by an earlier body
     // phase, such as the trusted prefix adopted by checkResumed.
-    void extendBody(const SemanticCatalog &catalog) {
+    bool extendBody(const SemanticCatalog &catalog) {
+      // A requirement fork inherits all flow facts (including body-declared
+      // globals) with its namespace indexes. Refresh only for a new catalog.
+      if (catalog.sealed && namespaceSeal == catalog.sealedShape)
+        return false;
       const auto refresh = [](DeclarationIndex<Symbol> &current,
                               const DeclarationIndex<Symbol> &complete) {
         if (current.empty()) {
@@ -7666,6 +7682,8 @@ private:
               member.symbol.variableDeclaration != nullptr)
             staticFieldSymbols.try_emplace(member.symbol.variableDeclaration,
                                            member.symbol);
+      namespaceSeal = catalog.sealedShape;
+      return true;
     }
   };
 

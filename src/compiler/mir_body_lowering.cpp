@@ -739,19 +739,32 @@ public:
     }
     reconcileRetainedNormalEndpoints();
     retainReachedProgramConstants();
-    // The discarded first pass still needs a complete CFG for carrier-flow
-    // liveness. Invoke targets with deferred cleanup are unfinished blocks;
-    // analysing them would discard all precise copy/replacement uses. Emit
-    // their unshared cleanup before the query, without verifying or optimizing
-    // this provisional body. The second pass applies the derived loan ends.
+    // Only loans attached to a binding or an entry can gain a statement or
+    // region endpoint. Temporaries still end at their full expression.
     if (deriveEndsFromMir) {
       reconcileRetainedFailureEndpoints();
-      if (!plannedFailureCleanup.empty()) {
+      const bool hasDeferredCleanup = !plannedFailureCleanup.empty();
+      if (hasDeferredCleanup) {
         auto cleanup = shareCleanupSuffixes(false);
         emitPlannedFailureCleanup(cleanup);
       }
       resolveFullExpressionObligations();
-      mirEnds = loanEndsFromMir();
+      MirDerivedLoanEnds ends;
+      if (std::any_of(output.loans.begin(), output.loans.end(),
+                      needsScopedEndpoint)) {
+        if (retainingProgram || retainingAnalysis)
+          indexMirCarrierFlowUses(output);
+        ends = loanEndsFromMir();
+      }
+      // This body already contains the exact instructions demanded by
+      // liveness. Without deferred failure ladders there is also no cleanup
+      // sharing decision left. Run the ordinary final checks on these
+      // instructions and keep them.
+      if (ends.empty() && !hasDeferredCleanup) {
+        finishBodyVerification();
+      } else {
+        mirEnds = std::move(ends);
+      }
       return std::move(output);
     }
     finishFailureCleanupAndVerify();
@@ -980,6 +993,10 @@ public:
 
   // Loan ends derived from this body's MIR loans, by MirLoanId: a body's
   // loans are the same in both lowering passes, so the ids carry over.
+  static bool needsScopedEndpoint(const MirLoan &loan) {
+    return !loan.escapes && (loan.entry || !loan.carriers.empty());
+  }
+
   [[nodiscard]] MirDerivedLoanEnds loanEndsFromMir() const {
     MirDerivedLoanEnds ends = deriveLoanEnds(
         source, mirLoanFacts(), [&](HirBindingId binding) -> std::size_t {
@@ -993,8 +1010,7 @@ public:
     // ends with its full expression, inside lowering.
     const auto scoped = [&](std::size_t id) {
       const MirLoan *loan = output.findLoan(id);
-      return loan != nullptr && !loan->escapes &&
-             (loan->entry || !loan->carriers.empty());
+      return loan && needsScopedEndpoint(*loan);
     };
     const auto keepScoped = [&](auto &lists) {
       for (auto &[point, loans] : lists)
@@ -22012,8 +22028,13 @@ MirBody MirLowerer::lowerBody(
     // those ends materialized as EndBorrow.
     {
       lowerer->deriveEndsFromMir = true;
-      (void)lowerer->lower(prologueValues, initializers);
-      std::optional<MirDerivedLoanEnds> ends = std::move(lowerer->mirEnds);
+      MirBody provisional = lowerer->lower(prologueValues, initializers);
+      if (!lowerer->mirEnds) {
+        if (verification)
+          verification->recordEndpointBodyReuse();
+        return std::pair{std::move(lowerer), std::move(provisional)};
+      }
+      MirDerivedLoanEnds ends = std::move(*lowerer->mirEnds);
       lowerer = std::make_unique<MirBodyLowerer>(
           program, failureMetadata, body, kind, returnType, effectInputs,
           implicitZeroReturn, function, constructor, lambda,
@@ -22024,8 +22045,7 @@ MirBody MirLowerer::lowerBody(
       lowerer->retainingAnalysis = retainingAnalysis;
       lowerer->shareExitCleanupEnabled = shareExitCleanup;
       lowerer->verificationSession = verification;
-      if (ends)
-        lowerer->applyLoanEnds(std::move(*ends));
+      lowerer->applyLoanEnds(std::move(ends));
     }
     MirBody lowered = lowerer->lower(prologueValues, initializers);
     return std::pair{std::move(lowerer), std::move(lowered)};

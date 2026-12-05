@@ -130,6 +130,10 @@ namespace mir_detail {
 VerificationSession::VerificationSession(MirVerificationCache *cache,
                                          FrontendWorkMetrics *work)
     : cache(cache), work(work) {}
+void VerificationSession::recordEndpointBodyReuse() {
+  if (work)
+    ++work->mirEndpointBodyReuses;
+}
 void VerificationSession::recordRoundBody(bool reused) {
   if (cache && reused)
     ++cache->storage->roundReuses;

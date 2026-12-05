@@ -1,0 +1,6 @@
+// Independent native sources overlap during both dependency discovery and object compilation.
+$ python3 compiler.py prepare
+$ gti run --jobs 2 --cc $DIR/compiler.py --verbose
+stderr: reused 0/2 native source objects
+$ gti run --jobs 1 --cc $DIR/compiler.py --verbose
+stderr: cache hit

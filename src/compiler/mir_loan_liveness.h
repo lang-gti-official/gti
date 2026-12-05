@@ -29,6 +29,11 @@ struct MirDerivedLoanEnds {
   // Development: loans left to their region's exit, with the statement whose
   // completion would otherwise have ended them.
   std::unordered_map<MirLoanId, HirStatementId> regionExit;
+
+  [[nodiscard]] bool empty() const {
+    return after.empty() && thenEntry.empty() && elseEntry.empty() &&
+           switchArmEntry.empty() && regionExit.empty();
+  }
 };
 
 // The loan facts liveness reads, independent of which layer recorded them.

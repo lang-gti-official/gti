@@ -972,6 +972,7 @@ add_library(
   "src/driver/build.cpp"
   "src/driver/runtime_text_replay.cpp"
   "src/driver/file_digest.cpp"
+  "src/driver/native_dependency_fingerprints.cpp"
   "src/driver/build_report.cpp"
   "src/driver/borrow_dependencies.cpp"
   "src/driver/compilation.cpp"
