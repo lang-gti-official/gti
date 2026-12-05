@@ -2993,25 +2993,6 @@ public:
       reuse.mir->setStagedMacroStore(std::make_shared<ProjectStagedMacros>(
           policy, path.parent_path().parent_path() / "staged-macros-v1", key));
     reuse.testCatalog = std::make_shared<TestCatalogHint>();
-    reuse.packageDemands = std::make_shared<PackageBodyDemands>();
-    const auto hints = packageDemandPath();
-    if (!managedPathDiagnostic(policy, hints, false)) {
-      std::string error;
-      if (auto data = readTextFile(hints, error, 1024 * 1024)) {
-        std::istringstream lines(*data);
-        std::string line;
-        while (std::getline(lines, line)) {
-          std::istringstream values(line);
-          std::string unit;
-          if (!(values >> unit) || unit.size() != 64)
-            break;
-          auto &offsets = reuse.packageDemands->previous[unit];
-          std::size_t offset;
-          while (values >> offset)
-            offsets.insert(offset);
-        }
-      }
-    }
     if (stamp)
       reuse.mir->restoreVerifiedFunctionSnapshot({});
     if (managedPathDiagnostic(policy, path, false))
@@ -3058,20 +3039,6 @@ public:
             const CompilationResult &compiled) const {
     if (!compiled.succeeded() || managedPathDiagnostic(policy, path, true))
       return;
-    if (reuse.packageDemands && !reuse.packageDemands->current.empty()) {
-      const auto hints = packageDemandPath();
-      std::ostringstream bytes;
-      for (const auto &[unit, offsets] : reuse.packageDemands->current) {
-        bytes << unit;
-        for (auto offset : offsets)
-          bytes << ' ' << offset;
-        bytes << '\n';
-      }
-      std::string error;
-      if (bytes.tellp() <= 1024 * 1024 &&
-          !managedPathDiagnostic(policy, hints, true))
-        publishTextAtomically(hints, bytes.str(), error);
-    }
     std::string catalog = "T\n";
     if (compiled.testCases.size() <= 4096) {
       for (const auto &name : compiled.testCases) {
@@ -3098,9 +3065,6 @@ public:
   }
 
 private:
-  std::filesystem::path packageDemandPath() const {
-    return path.parent_path().parent_path() / "package-body-demands-v1" / key;
-  }
   // Only simple function identifiers enter generated source. Named test rows
   // and other spellings use the original discovery path.
   static bool plainName(std::string_view s) {
@@ -5291,6 +5255,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       result.cache.reusedVerifiedFunctions = reuse.mir->restoredFunctionHits();
       result.cache.reusedProceduralBodies =
           reuse.mir->restoredProceduralBodyHits();
+      result.cache.restoredStagedConstantPrograms =
+          reuse.mir->restoredStagedConstantPrograms();
       result.cache.restoredStagedMacroPrograms =
           reuse.mir->restoredStagedMacroPrograms();
       result.cache.reusedVerifiedLoanChecks =

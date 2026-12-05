@@ -62,18 +62,26 @@ std::string HirExpressionCache::key(const HirBody &body) const {
   return valid ? std::move(bytes) : std::string{};
 }
 bool HirExpressionCache::apply(const std::string &key, HirBody &body) {
-  auto found = rows.find(key);
-  if (found == rows.end() ||
-      found->second.groups.size() != body.values.size() * 4)
+  auto local = rows.find(key);
+  Row *row;
+  if (local != rows.end())
+    row = &local->second;
+  else {
+    auto package = packageRows.find(key);
+    if (package == packageRows.end())
+      return false;
+    row = &package->second;
+  }
+  if (row->groups.size() != body.values.size() * 4)
     return false;
-  std::string_view groups = found->second.groups;
+  std::string_view groups = row->groups;
   for (auto copy = groups; !copy.empty();)
     if (readWord(copy) > body.fullExpressions.size())
       return false;
   for (auto &v : body.values)
     v.fullExpression = readWord(groups);
-  hits += found->second.restored;
-  found->second.used = true;
+  hits += row->restored;
+  row->used = true;
   return true;
 }
 void HirExpressionCache::remember(std::string key, const HirBody &body) {
@@ -128,11 +136,12 @@ void HirExpressionCache::importSnapshot(std::string_view bytes) {
   dependency.restore(bytes);
   for (auto it = dependency.rows.begin(); it != dependency.rows.end();) {
     const auto cost = it->first.size() + it->second.groups.size() + 8;
-    if (rows.size() >= maxEntries || cost > maxTotal - size)
+    if (packageRows.size() >= maxEntries || cost > maxTotal - packageSize)
       break;
     auto node = dependency.rows.extract(it++);
-    if (rows.insert(std::move(node)).inserted)
-      size += cost;
+    if (!rows.contains(node.key()) &&
+        packageRows.insert(std::move(node)).inserted)
+      packageSize += cost;
   }
 }
 } // namespace lang

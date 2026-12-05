@@ -73,7 +73,7 @@ public:
 } // namespace
 struct MirVerificationCache::Storage {
   std::shared_ptr<StagedMacroStore> programs;
-  std::atomic<std::size_t> replayedPrograms{0};
+  std::atomic<std::size_t> replayedPrograms{0}, replayedConstants{0};
   FactTable<MirDominanceInfo> dominance;
   FactTable<std::monostate> boundaries;
   std::atomic<std::size_t> restoredHits{0}, roundReuses{0}, proceduralHits{0};
@@ -99,6 +99,12 @@ const StagedMacroStore *MirVerificationCache::stagedMacroStore() const {
 std::shared_ptr<StagedMacroStore>
 MirVerificationCache::sharedStagedMacroStore() const {
   return storage->programs;
+}
+void MirVerificationCache::recordStagedConstantReplay() {
+  ++storage->replayedConstants;
+}
+std::size_t MirVerificationCache::restoredStagedConstantPrograms() const {
+  return storage->replayedConstants;
 }
 void MirVerificationCache::recordStagedMacroReplay() {
   ++storage->replayedPrograms;

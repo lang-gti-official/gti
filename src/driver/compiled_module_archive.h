@@ -20,7 +20,7 @@ std::string_view takeField(std::string_view &bytes,
 void appendEmbeddedInputs(std::string &, std::span<const EmbeddedFile>);
 std::string moduleSourceIdentity(std::string_view, const SourceUnit &);
 
-inline constexpr std::string_view packageMagic = "gti.package-code.4\n";
+inline constexpr std::string_view packageMagic = "gti.package-code.5\n";
 struct PackageDependency {
   std::string name;
   std::string version;
@@ -29,6 +29,7 @@ struct PackageArchive {
   std::string module;
   std::string checkedClosure;
   std::map<std::string, CheckedPackageFunctions> checkedFunctions;
+  std::map<std::string, CheckedPackageTypes> checkedTypes;
   std::string verifiedBodies;
   std::string hirExpressions;
   std::map<std::string, std::string> stagedPrograms;
@@ -67,12 +68,20 @@ public:
   explicit PackageStagedPrograms(
       std::map<std::string, std::string> rows = {},
       std::shared_ptr<StagedMacroStore> project = {});
+  void includeConstantSource(std::string path) {
+    sources.insert(std::move(path));
+  }
+  bool cachesPackageConstants() const override { return !sources.empty(); }
+  bool containsPackageSource(std::string_view path) const override {
+    return sources.contains(path);
+  }
   std::optional<std::string> read(std::string_view) const override;
   void write(std::string_view, std::string_view) const override;
   void writeRetryHint(std::string_view, std::string_view) const override;
   std::map<std::string, std::string> take() { return std::move(rows); }
 
 private:
+  std::set<std::string, std::less<>> sources;
   mutable std::map<std::string, std::string> rows;
   mutable std::size_t size = 0;
   std::shared_ptr<StagedMacroStore> project;

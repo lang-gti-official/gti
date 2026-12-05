@@ -2726,6 +2726,9 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     if (result.cache.reusedProceduralBodies)
       std::cerr << "; reused " << result.cache.reusedProceduralBodies
                 << " procedural macro body proofs";
+    if (result.cache.restoredStagedConstantPrograms)
+      std::cerr << "; restored " << result.cache.restoredStagedConstantPrograms
+                << " compiled package constexpr programs";
     if (result.cache.restoredStagedMacroPrograms)
       std::cerr << "; restored " << result.cache.restoredStagedMacroPrograms
                 << " compiled procedural macro programs";

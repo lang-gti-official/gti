@@ -26,7 +26,9 @@ private:
     bool used;
   };
   std::unordered_map<std::string, Row> rows;
+  std::unordered_map<std::string, Row> packageRows;
   std::size_t size = 0;
+  std::size_t packageSize = 0;
   std::size_t hits = 0;
 };
 } // namespace lang

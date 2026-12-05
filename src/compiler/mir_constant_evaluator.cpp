@@ -4441,11 +4441,12 @@ StagedMirProgram::lower(const HirProgram &source,
       new StagedMirProgram(std::move(result.program)));
 }
 
-std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareProcedural(
+std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
     const HirProgram &hir, const FailureMetadata &metadata,
     const SourceGraph &graph, const SemanticModel &model,
     MirVerificationCache &cache, mir_detail::VerificationSession &reuse,
-    bool canRetryPending, std::vector<MirLoweringError> &errors) {
+    bool canRetryPending, bool procedural,
+    std::vector<MirLoweringError> &errors) {
   const auto *store = cache.stagedMacroStore();
   if (!store)
     return lower(hir, metadata, &reuse, errors);
@@ -4476,7 +4477,10 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareProcedural(
             mir_detail::verifyMirProgramWithVerifiedBodies(*program, nullptr,
                                                            &reuse)
                 .valid()) {
-          cache.recordStagedMacroReplay();
+          if (procedural)
+            cache.recordStagedMacroReplay();
+          else
+            cache.recordStagedConstantReplay();
           return std::unique_ptr<const StagedMirProgram>(
               new StagedMirProgram(std::move(*program)));
         }

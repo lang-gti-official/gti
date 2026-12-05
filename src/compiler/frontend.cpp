@@ -1575,7 +1575,7 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
   // A source-defined macro has a #macro declaration in its parser input.
   // Avoid constructing per-unit fingerprints on ordinary builds. Missing
   // input or a compiled-only declaration simply makes restoration ineligible.
-  if (macroStore &&
+  if (macroStore && !macroStore->cachesPackageConstants() &&
       !std::ranges::any_of(
           result.sourceGraph.sourceUnits(), [](const SourceUnit &unit) {
             return unit.tokens &&

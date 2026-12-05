@@ -1,0 +1,8 @@
+// Deleting a copy operation in a library invalidates its ownership traits at an unchanged application call site.
+$ cd app
+$ gti run --verbose
+? 7
+$ python3 -c "from pathlib import Path; p = Path('../dep/src/api.gti'); p.write_text(p.read_text().replace('other) = default', 'other) = delete'))"
+$ gti build
+? 65
+stderr: copy

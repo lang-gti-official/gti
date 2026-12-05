@@ -180,6 +180,21 @@ std::string encodePackage(const PackageArchive &archive) {
     field(bytes, "");
   }
   field(bytes, "");
+  for (const auto &[file, types] : archive.checkedTypes) {
+    field(bytes, file);
+    for (const auto &[offset, traits] : types.classes) {
+      field(bytes, std::to_string(offset));
+      const auto &[ownership, drop, copy, move, assign, moveAssign, borrows,
+                   transfer, share, relocation] = traits;
+      const char flags[] = {char(ownership), char(drop),     char(copy),
+                            char(move),      char(assign),   char(moveAssign),
+                            char(borrows),   char(transfer), char(share),
+                            char(relocation)};
+      field(bytes, std::string_view(flags, sizeof(flags)));
+    }
+    field(bytes, "");
+  }
+  field(bytes, "");
   const auto checkedEnd = bytes.size();
   for (const auto &symbol : archive.symbols)
     field(bytes, symbol);
@@ -195,7 +210,8 @@ std::string encodePackage(const PackageArchive &archive) {
 PackageArchive readPackage(const LibraryBundle &bundle) {
   auto bytes = std::string_view(bundle.interfaceMetadata);
   constexpr std::string_view legacyMagic = "gti.package-code.2\n";
-  const bool checked = bytes.starts_with(packageMagic);
+  const bool typed = bytes.starts_with(packageMagic);
+  const bool checked = typed || bytes.starts_with("gti.package-code.4\n");
   const bool detached = checked || bytes.starts_with("gti.package-code.3\n");
   if (!bundle.packageCode || (!detached && !bytes.starts_with(legacyMagic)) ||
       bundle.templateOnly || !bundle.optimizationBodies.empty() ||
@@ -282,6 +298,15 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
         throw std::invalid_argument("invalid compiled package embedded input");
     }
   }
+  auto indexOf = [](std::string_view field, std::size_t bound) {
+    std::size_t value = 0;
+    auto [end, ec] =
+        std::from_chars(field.data(), field.data() + field.size(), value);
+    if (ec != std::errc{} || end != field.data() + field.size() ||
+        value >= bound)
+      throw std::invalid_argument("invalid checked package function index");
+    return value;
+  };
   if (checked) {
     result.verifiedBodies = takeField(bytes, 3U * 1024U * 1024U);
     result.hirExpressions = takeField(bytes, 4U * 1024U * 1024U);
@@ -298,15 +323,6 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
           !result.stagedPrograms.emplace(key, program).second)
         throw std::invalid_argument("invalid compiled package staged program");
     }
-    auto indexOf = [](std::string_view field, std::size_t bound) {
-      std::size_t value = 0;
-      auto [end, ec] =
-          std::from_chars(field.data(), field.data() + field.size(), value);
-      if (ec != std::errc{} || end != field.data() + field.size() ||
-          value >= bound)
-        throw std::invalid_argument("invalid checked package function index");
-      return value;
-    };
     for (;;) {
       std::string path(takeField(bytes));
       if (path.empty())
@@ -338,6 +354,41 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
                 "invalid checked package function contract");
           formals.push_back(index);
         }
+      }
+    }
+  }
+  if (typed) {
+    for (;;) {
+      std::string path(takeField(bytes));
+      if (path.empty())
+        break;
+      auto src = result.sources.find(path);
+      if (result.checkedClosure.empty() || src == result.sources.end() ||
+          result.checkedTypes.contains(path))
+        throw std::invalid_argument("invalid checked package type source");
+      auto &classes = result.checkedTypes[path].classes;
+      for (;;) {
+        auto offset = takeField(bytes);
+        if (offset.empty())
+          break;
+        auto pos = indexOf(offset, src->second.size());
+        auto flags = takeField(bytes, 10);
+        if (flags.size() != 10 ||
+            static_cast<unsigned char>(flags[0]) >
+                unsigned(OwnershipKind::Shared) ||
+            static_cast<unsigned char>(flags[9]) >
+                unsigned(RelocationKind::Bitwise) ||
+            std::ranges::any_of(flags.substr(1, 8),
+                                [](unsigned char c) { return c > 1; }) ||
+            classes.size() >= 65536)
+          throw std::invalid_argument("invalid compiled package type traits");
+        SemanticTypeTraits traits{
+            OwnershipKind(flags[0]), DropKind(flags[1]), bool(flags[2]),
+            bool(flags[3]),          bool(flags[4]),     bool(flags[5]),
+            bool(flags[6]),          bool(flags[7]),     bool(flags[8]),
+            RelocationKind(flags[9])};
+        if (!classes.emplace(pos, traits).second)
+          throw std::invalid_argument("duplicate compiled package type traits");
       }
     }
   }
@@ -514,6 +565,26 @@ void collectCheckedFunctions(PackageArchive &archive,
                              const CompiledLibraryTarget &target,
                              const LlvmPackageCode &code) {
   const auto &owner = packageOwner(frontend.sourceGraph, target);
+  for (const auto &instance : frontend.hir.classInstances()) {
+    const auto *type = frontend.semantics.findClassType(instance.declaration);
+    const auto *unit = frontend.sourceGraph.findUnit(instance.sourceUnit);
+    if (!unit || !code.sourceScopes.contains(unit->id) || !type ||
+        !type->declaration || type->enclosingClass ||
+        type->exactSpecializationPrimary || type->definitionFamilyPrimary ||
+        !type->genericParameters.empty() || !instance.typeArguments.empty() ||
+        !instance.valueArguments.empty() ||
+        type->declaration->name().generated ||
+        type->declaration->name().source.text() != unit->path.native() ||
+        type->traits != instance.traits)
+      continue;
+    auto &rows =
+        archive
+            .checkedTypes[unit->path.lexically_relative(owner.packageRoot)
+                              .generic_string()]
+            .classes;
+    if (rows.size() < 65536)
+      rows.emplace(type->declaration->name().position, type->traits);
+  }
   for (const auto &[id, scope] : code.sourceScopes) {
     const auto *unit = frontend.sourceGraph.findUnit(id);
     const auto path =

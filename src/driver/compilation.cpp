@@ -81,36 +81,15 @@ FrontendResult analyze(const CompilationRequest &request,
     auto &cache = *options.mirVerificationCache;
     for (const auto &rows : inputs.packageFunctionReceipts)
       cache.importVerifiedFunctionSnapshot(rows);
-    if (!inputs.packageStagedPrograms.empty())
-      cache.setStagedMacroStore(
-          std::make_shared<compiled_module::PackageStagedPrograms>(
-              std::move(inputs.packageStagedPrograms),
-              cache.sharedStagedMacroStore()));
-  }
-  auto demands = request.frontendReuse().packageDemands;
-  if (demands) {
-    for (auto &unit : inputs.sourceGraph.sourceUnits()) {
-      if (!unit.checkedFunctions)
-        continue;
-      auto hint = demands->previous.find(unit.checkedUnitIdentity);
-      if (hint != demands->previous.end())
-        inputs.sourceGraph.setPreferredPackageBodies(unit.id, hint->second);
-    }
+    auto programs = std::make_shared<compiled_module::PackageStagedPrograms>(
+        std::move(inputs.packageStagedPrograms),
+        cache.sharedStagedMacroStore());
+    for (const auto &unit : inputs.sourceGraph.sourceUnits())
+      if (unit.verifiedPackageBodies)
+        programs->includeConstantSource(unit.path.string());
+    cache.setStagedMacroStore(std::move(programs));
   }
   const auto finish = [&](FrontendResult result) {
-    if (demands && result.canGenerateCode()) {
-      for (const auto &unit : result.sourceGraph.sourceUnits())
-        if (unit.checkedFunctions)
-          demands->current.try_emplace(unit.checkedUnitIdentity);
-      for (const auto &function : result.hir.functionInstances()) {
-        auto *unit =
-            std::as_const(result.sourceGraph).findUnit(function.sourceUnit);
-        if (unit && unit->checkedFunctions && function.source &&
-            unit->checkedFunctions->contains(function.source->name().position))
-          demands->current[unit->checkedUnitIdentity].insert(
-              function.source->name().position);
-      }
-    }
     // Include-fix trials analyse one-off import graphs. Each would select a
     // trusted prefix of its own, which costs more than the trial; they
     // report the same advice without one.

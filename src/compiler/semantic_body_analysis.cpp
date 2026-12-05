@@ -4676,17 +4676,9 @@ auto SemanticVisitor::Impl::deferTrustedBody(const FunctionDecl &stmt) const
 auto SemanticVisitor::Impl::reachableDeferrable(const FunctionDecl &stmt) const
     -> bool {
   if (sourceGraph == nullptr || currentSourceUnit == 0 ||
-      currentSourceUnit == sourceGraph->entryUnit()) {
+      currentSourceUnit == sourceGraph->entryUnit() ||
+      !sourceGraph->isCompilerTrusted(currentSourceUnit)) {
     return false;
-  }
-  if (!sourceGraph->isCompilerTrusted(currentSourceUnit)) {
-    const auto *unit = sourceGraph->findUnit(currentSourceUnit);
-    if (!unit || !unit->checkedFunctions || !unit->eagerCheckedFunctions ||
-        unit->eagerCheckedFunctions->contains(stmt.name().position) ||
-        stmt.name().generated ||
-        stmt.name().source.text() != unit->path.native() ||
-        !unit->checkedFunctions->contains(stmt.name().position))
-      return false;
   }
   if (stmt.isVirtual() || stmt.isOverride() || stmt.isPure()) {
     return false;

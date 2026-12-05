@@ -947,6 +947,8 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     auto closure =
         packageBodyContext(request, inputs, inputs.sourceGraph.entryUnit());
     auto programs = std::make_shared<compiled_module::PackageStagedPrograms>();
+    for (const auto &path : result.sourceFiles)
+      programs->includeConstantSource(path.string());
     auto reuse = producerRequest.frontendReuse();
     reuse.hirExpressions = std::make_shared<HirExpressionCache>();
     reuse.mir = std::make_shared<MirVerificationCache>();
@@ -1618,6 +1620,7 @@ CompiledLibraryInputs prepareScalarConsumer(
     std::vector<std::filesystem::path> sources;
     std::filesystem::path packageRoot;
     std::map<std::string, CheckedPackageFunctions> functions;
+    std::map<std::string, CheckedPackageTypes> types;
     std::string verifiedBodies;
     std::string hirExpressions;
     std::map<std::string, std::string> stagedPrograms;
@@ -1694,7 +1697,8 @@ CompiledLibraryInputs prepareScalarConsumer(
       coverage.push_back(
           {selected.interfacePath, std::move(package.checkedClosure),
            selected.sourceFiles, root, std::move(package.checkedFunctions),
-           std::move(package.verifiedBodies), std::move(package.hirExpressions),
+           std::move(package.checkedTypes), std::move(package.verifiedBodies),
+           std::move(package.hirExpressions),
            std::move(package.stagedPrograms)});
     verifyCompiledScalarObject(bundle.objects.front().bytes, request.target(),
                                {package.symbols.begin(), package.symbols.end()},
@@ -1776,17 +1780,22 @@ CompiledLibraryInputs prepareScalarConsumer(
         for (const auto &path : record.sources)
           if (auto id = graph.sourceUnitForPath(path.string());
               id && id != graph.entryUnit() && verifiedClosure.contains(id)) {
-            auto rows = record.functions.find(
-                path.lexically_relative(record.packageRoot).generic_string());
+            const auto relative =
+                path.lexically_relative(record.packageRoot).generic_string();
+            auto rows = record.functions.find(relative);
+            auto typeRows = record.types.find(relative);
+            std::shared_ptr<const CheckedPackageTypes> types;
+            if (typeRows != record.types.end())
+              types = std::make_shared<CheckedPackageTypes>(
+                  std::move(typeRows->second));
             std::shared_ptr<const CheckedPackageFunctions> checked;
             if (rows != record.functions.end()) {
               code->checkedFunctions += rows->second.size();
               checked = std::make_shared<CheckedPackageFunctions>(
                   std::move(rows->second));
             }
-            graph.markVerifiedPackageBodies(
-                id, std::move(checked),
-                hash(record.digest + path.generic_string()));
+            graph.markVerifiedPackageBodies(id, std::move(checked),
+                                            std::move(types));
             ++code->verifiedUnits;
           }
       }

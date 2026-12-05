@@ -16,6 +16,8 @@ class VerificationSession;
 class StagedMacroStore {
 public:
   virtual ~StagedMacroStore() = default;
+  virtual bool cachesPackageConstants() const { return false; }
+  virtual bool containsPackageSource(std::string_view) const { return false; }
   virtual std::optional<std::string> read(std::string_view key) const = 0;
   virtual void write(std::string_view key, std::string_view program) const = 0;
   virtual void writeRetryHint(std::string_view key,
@@ -34,6 +36,8 @@ public:
   const StagedMacroStore *stagedMacroStore() const;
   std::shared_ptr<StagedMacroStore> sharedStagedMacroStore() const;
   void recordStagedMacroReplay();
+  void recordStagedConstantReplay();
+  std::size_t restoredStagedConstantPrograms() const;
   std::size_t restoredStagedMacroPrograms() const;
   // Exact, bounded input keys of completed expression-boundary checks. A
   // restored row answers this one structural query only.

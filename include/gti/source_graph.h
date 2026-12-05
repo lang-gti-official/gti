@@ -114,6 +114,7 @@ struct EmbeddedFile {
 
 // Portable results of checking a function body. Formal indices are local to
 // the declaration. No compiler session IDs or authority come from the package.
+struct CheckedPackageTypes;
 struct CheckedPackageFunction {
   bool requiresCThreadRuntime = false;
   std::vector<std::size_t> ownerlessTextParameters;
@@ -173,9 +174,7 @@ struct SourceUnit {
   // package verification. This only affects scheduling unreachable bodies.
   bool verifiedPackageBodies = false;
   std::shared_ptr<const CheckedPackageFunctions> checkedFunctions;
-  std::string checkedUnitIdentity;
-  // A previous consumer's concrete roots only influence analysis order.
-  std::shared_ptr<const std::set<std::size_t>> eagerCheckedFunctions;
+  std::shared_ptr<const CheckedPackageTypes> checkedTypes;
   // Sorted function-name byte offsets in the admitted, generated facade.
   std::vector<std::size_t> noAmbientStorageDeclarations;
   std::vector<EmbeddedFile> embeddedFiles;
@@ -224,10 +223,10 @@ public:
   void
   markCompiledScalarInterface(SourceUnitId id,
                               std::vector<std::size_t> noAmbientStorage = {});
-  void markVerifiedPackageBodies(SourceUnitId,
-                                 std::shared_ptr<const CheckedPackageFunctions>,
-                                 std::string identity);
-  void setPreferredPackageBodies(SourceUnitId, const std::set<std::size_t> &);
+  void
+  markVerifiedPackageBodies(SourceUnitId,
+                            std::shared_ptr<const CheckedPackageFunctions>,
+                            std::shared_ptr<const CheckedPackageTypes> types);
   void clearVerifiedPackageBodies();
   void attachCompiledTemplate(SourceUnitId,
                               std::shared_ptr<const CompiledTemplateModule>);

@@ -3838,17 +3838,20 @@ source independently of app functions, so a change confined to the app can
 reuse their object files. Changes to a public signature or a dependency
 invalidate the corresponding evidence and recheck affected calls.
 
-Package archives also carry portable body-derived call requirements, HIR
-full-expression assignments, and separate receipts for MIR structure and loan
-checks. A locally verified producer may include checked procedural-macro MIR.
+Package archives also carry checked copy, move, borrow and transfer properties
+of concrete classes. Consumers compare these against their resolved class
+declarations before reusing them during body checking. The archive records
+portable call requirements inferred from function bodies, HIR full-expression
+assignments, and separate receipts for MIR structure and loan checks. A locally
+verified producer may include executable MIR for checked constexpr functions,
+constructors, and procedural macros. The consumer verifies the
+restored program and evaluates it with the current arguments and limits.
 A consumer imports these records only after matching the producer's complete
 dependency closure and its local archive receipt. Each query still checks its
 own inputs. Functions whose borrow facts refer to producer-local symbols use
 ordinary analysis. Detached packages, audits, and complete checks use the
-ordinary source path. The previous successful app build can suggest which
-package bodies to visit first. A new call or specialization can demand
-additional bodies, and the final program still goes through interprocedural
-borrow and lifetime verification.
+ordinary source path. The final program goes through interprocedural borrow
+and lifetime verification.
 
 A producer may also select a specific set of exported functions explicitly:
 
