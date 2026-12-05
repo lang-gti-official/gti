@@ -1,0 +1,2 @@
+import forms.print;
+int main() { return printing::pages() == 3 ? 0 : 1; }

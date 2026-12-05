@@ -73,8 +73,33 @@ auto SemanticVisitor::Impl::reportMissingLambdaCapture(const Token &use)
   return true;
 }
 
+auto SemanticVisitor::Impl::checkedPackageTraits(const SemanticType &type) const
+    -> const SemanticTypeTraits * {
+  if (!bodyPhaseActive || !sourceGraph || type.kind != SemanticType::Class ||
+      !type.classId || type.classId > classes.size() ||
+      !type.arguments.empty() || !type.valueArguments.empty())
+    return nullptr;
+  const auto &owner = classInfo(type.classId);
+  const auto *unit = sourceGraph->findUnit(owner.sourceUnit);
+  if (!unit || !unit->checkedTypes || !owner.declaration ||
+      owner.name.generated || owner.name.source.text() != unit->path.native())
+    return nullptr;
+  auto row = unit->checkedTypes->classes.find(owner.name.position);
+  if (row == unit->checkedTypes->classes.end())
+    return nullptr;
+  // The current declaration catalog has resolved all fields and lifecycle
+  // operations. Its independent result must agree with the producer's.
+  const auto *live = semanticModel.findClassType(type.classId);
+  return live && live->declaration == owner.declaration &&
+                 live->traits == row->second
+             ? &row->second
+             : nullptr;
+}
+
 auto SemanticVisitor::Impl::typeTraits(const SemanticType &type) const
     -> SemanticTypeTraits {
+  if (auto *checked = checkedPackageTraits(type))
+    return *checked;
   std::vector<SemanticType> visiting;
   SemanticTypeTraits traits = typeTraits(type, visiting);
   std::vector<SemanticType> capabilityVisiting;
@@ -87,6 +112,8 @@ auto SemanticVisitor::Impl::typeTraits(const SemanticType &type) const
 
 auto SemanticVisitor::Impl::containsBorrowedState(
     const SemanticType &type) const -> bool {
+  if (auto *checked = checkedPackageTraits(type))
+    return checked->containsBorrowedState;
   // Ownership classification is complete before typeTraits adds concurrency
   // transfer and sharing capabilities.
   std::vector<SemanticType> visiting;

@@ -3226,11 +3226,13 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
             "Inferred library target name conflicts with a declared target; "
             "declare the library explicitly."));
       } else {
-        targets.push_back({.name = name,
-                           .kind = ProjectTargetKind::CompiledLibrary,
-                           .root = module->second,
-                           .declaration = package.sourceRootDeclaration,
-                           .libraryModule = module->first});
+        targets.push_back(
+            {.name = name,
+             .kind = ProjectTargetKind::CompiledLibrary,
+             .root = module->second,
+             .declaration = package.sourceRootDeclaration,
+             .libraryModule = module->first,
+             .packageCode = !package.moduleImplementations.empty()});
         package.defaultLibrary = std::move(name);
       }
     }

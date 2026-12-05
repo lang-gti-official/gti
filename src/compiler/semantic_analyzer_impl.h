@@ -2525,6 +2525,8 @@ private:
 
   bool reportMissingLambdaCapture(const Token &use);
 
+  [[nodiscard]] const SemanticTypeTraits *
+  checkedPackageTraits(const SemanticType &) const;
   [[nodiscard]] SemanticTypeTraits typeTraits(const SemanticType &type) const;
   [[nodiscard]] bool containsBorrowedState(const SemanticType &type) const;
   // A readonly iterator can yield an independent ordinary value instead of

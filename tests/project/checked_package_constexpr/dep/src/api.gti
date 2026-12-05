@@ -1,0 +1,5 @@
+export module framework;
+export namespace ui {
+    consteval int triple(int n) { return n * 3; }
+    int initial() { return triple(2); }
+}

@@ -1,0 +1,4 @@
+export module print;
+export namespace printing {
+    int pages() { return 3; }
+}

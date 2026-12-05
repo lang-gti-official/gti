@@ -1,0 +1,9 @@
+export module framework;
+export namespace ui {
+    struct Token {
+        Token() = default;
+        Token(Token& other) = default;
+        int value = 7;
+    };
+    int read(Token& t) { return t.value; }
+}

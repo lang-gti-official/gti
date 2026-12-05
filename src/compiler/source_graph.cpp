@@ -208,16 +208,23 @@ SourceUnitId SourceGraph::sourceUnitForPath(std::string_view path) const {
   return found == unitsByPath.end() ? 0 : found->second;
 }
 
-void SourceGraph::markVerifiedPackageBodies(SourceUnitId id) {
+void SourceGraph::markVerifiedPackageBodies(
+    SourceUnitId id, std::shared_ptr<const CheckedPackageFunctions> functions,
+    std::shared_ptr<const CheckedPackageTypes> types) {
   auto *unit = findUnit(id);
   if (!unit || unit->entry || unit->role != SourceUnitRole::Application ||
       !unit->packageIdentity || unit->compiledScalarInterface)
     throw std::invalid_argument("invalid verified package body provenance");
   unit->verifiedPackageBodies = true;
+  unit->checkedFunctions = std::move(functions);
+  unit->checkedTypes = std::move(types);
 }
 void SourceGraph::clearVerifiedPackageBodies() {
-  for (auto &unit : units)
+  for (auto &unit : units) {
     unit.verifiedPackageBodies = false;
+    unit.checkedFunctions.reset();
+    unit.checkedTypes.reset();
+  }
 }
 bool SourceGraph::isCompilerTrusted(SourceUnitId id) const {
   const SourceUnit *unit = findUnit(id);

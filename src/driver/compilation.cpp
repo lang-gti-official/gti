@@ -1,6 +1,7 @@
 #include "gti/driver/compilation.h"
 
 #include "compilation_pipeline.h"
+#include "compiled_module_archive.h"
 #include "gti/driver/borrow_dependencies.h"
 
 #ifndef GTI_HAS_CPP_BACKEND
@@ -10,6 +11,7 @@
 #include "gti/cpp_backend.h"
 #endif
 #include "gti/frontend.h"
+#include "gti/hir_expression_cache.h"
 #include "gti/llvm_backend.h"
 #include "gti/llvm_runtime_text.h"
 #include "gti/lowered_program_builder.h"
@@ -67,6 +69,26 @@ FrontendResult analyze(const CompilationRequest &request,
   if (!artifact || request.applicationBodies() || request.program().testSuite ||
       options.rawPointerAudit != RawPointerAuditMode::Off)
     inputs.sourceGraph.clearVerifiedPackageBodies();
+  else if (!inputs.packageFunctionReceipts.empty() ||
+           !inputs.packageStagedPrograms.empty() ||
+           !inputs.packageHirExpressions.empty()) {
+    if (!options.hirExpressions)
+      options.hirExpressions = std::make_shared<HirExpressionCache>();
+    for (const auto &rows : inputs.packageHirExpressions)
+      options.hirExpressions->importSnapshot(rows);
+    if (!options.mirVerificationCache)
+      options.mirVerificationCache = std::make_shared<MirVerificationCache>();
+    auto &cache = *options.mirVerificationCache;
+    for (const auto &rows : inputs.packageFunctionReceipts)
+      cache.importVerifiedFunctionSnapshot(rows);
+    auto programs = std::make_shared<compiled_module::PackageStagedPrograms>(
+        std::move(inputs.packageStagedPrograms),
+        cache.sharedStagedMacroStore());
+    for (const auto &unit : inputs.sourceGraph.sourceUnits())
+      if (unit.verifiedPackageBodies)
+        programs->includeConstantSource(unit.path.string());
+    cache.setStagedMacroStore(std::move(programs));
+  }
   const auto finish = [&](FrontendResult result) {
     // Include-fix trials analyse one-off import graphs. Each would select a
     // trusted prefix of its own, which costs more than the trial; they
@@ -423,7 +445,8 @@ CompilationInputs loadCompilationInputs(
         request.entry(), std::nullopt, preludes, overrides,
         {request.standardLibrary().root}, std::nullopt,
         request.packageSources(), request.target(),
-        request.configurationFlags(), request.declaredConfigurationFlags());
+        request.configurationFlags(), request.declaredConfigurationFlags(),
+        request.includesPackageInterfaces());
     loadProgress.update({}, inputs.sourceGraph.sourceUnits().size(),
                         inputs.sourceGraph.sourceUnits().size());
   }

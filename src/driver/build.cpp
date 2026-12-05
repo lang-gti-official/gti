@@ -2921,7 +2921,7 @@ verifiedFunctionStamp(std::string_view key) {
 #endif
 }
 
-// Up to 256 program slots per project. The separately protected, fixed-size
+// Separate pools of 256 slots for macros and package constants. The fixed-size
 // attestation names the compiler/configuration, exact input key and byte hash.
 // Concurrent writers can cause a miss, never acceptance of another payload.
 class ProjectStagedMacros final : public StagedMacroStore {
@@ -2931,8 +2931,7 @@ public:
       : policy(policy), root(std::move(root)), producer(std::move(producer)) {}
   std::optional<std::string> read(std::string_view key) const override {
     const auto id = digestText(producer + std::string(key));
-    const auto path = root / id.substr(0, 2);
-    const auto stamp = stampPath(id);
+    const auto [path, stamp] = slotPaths(key, id);
     std::error_code ec;
     if (!stamp || managedPathDiagnostic(policy, path, false) ||
         !std::filesystem::is_regular_file(
@@ -2952,8 +2951,7 @@ public:
     if (bytes.empty() || bytes.size() > maximumBytes)
       return;
     const auto id = digestText(producer + std::string(key));
-    const auto path = root / id.substr(0, 2);
-    const auto stamp = stampPath(id);
+    const auto [path, stamp] = slotPaths(key, id);
     if (!stamp || managedPathDiagnostic(policy, path, true))
       return;
     std::string error;
@@ -2962,11 +2960,16 @@ public:
   }
 
 private:
-  static std::optional<std::filesystem::path> stampPath(std::string_view id) {
+  std::pair<std::filesystem::path, std::optional<std::filesystem::path>>
+  slotPaths(std::string_view key, const std::string &id) const {
+    const bool constant = key.starts_with(constantKeyPrefix);
+    auto path = root / id.substr(0, 2);
+    if (constant)
+      path += ".constexpr";
     auto stamp = verifiedFunctionStamp(id);
     if (stamp)
-      *stamp += ".macro";
-    return stamp;
+      *stamp += constant ? ".constexpr" : ".macro";
+    return {std::move(path), std::move(stamp)};
   }
   static constexpr size_t maximumBytes = 16 * 1024 * 1024;
   const ManagedOutputPolicy &policy;
@@ -5240,6 +5243,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     if (packageCode) {
       result.cache.packageCalls = packageCode->reusedCalls;
       result.cache.verifiedPackageUnits = packageCode->verifiedUnits;
+      result.cache.checkedPackageFunctions = packageCode->checkedFunctions;
       result.cache.packageObjectUnits = packageCode->objectUnits;
       result.cache.reusedPackageObjectUnits = packageCode->reusedObjectUnits;
     }
@@ -5254,6 +5258,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       result.cache.reusedVerifiedFunctions = reuse.mir->restoredFunctionHits();
       result.cache.reusedProceduralBodies =
           reuse.mir->restoredProceduralBodyHits();
+      result.cache.restoredStagedConstantPrograms =
+          reuse.mir->restoredStagedConstantPrograms();
       result.cache.restoredStagedMacroPrograms =
           reuse.mir->restoredStagedMacroPrograms();
       result.cache.reusedVerifiedLoanChecks =
