@@ -3,7 +3,7 @@ import sys
 
 
 file, before, after = {
-    "entry": ("main.gti", "numbers{held, 1}", "numbers{held, 2}"),
+    "entry": ("main.gti", "numbers{held, 1}", "numbers{held, 1 + 1}"),
     "overlap": ("storage/src/main.gti", "spare = 2;", "first = 2;"),
     "recover": ("storage/src/main.gti", "first = 2;", "spare = 3;"),
     "region": (

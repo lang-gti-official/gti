@@ -211,3 +211,67 @@ GTI_UNIT_TEST(restored_mir_function_checks_current_cleanup) {
   }
   return 1;
 }
+
+GTI_UNIT_TEST(restored_mir_function_source_labels) {
+  using namespace lang;
+  const auto compile = [](std::string first) {
+    first.resize(64, ' '); // Keep the target's source spans fixed.
+    return Frontend().analyze(
+        "labels.gti", first + " int id(int n) { return n; }"
+                              " int target(int n) { return id(n); }"
+                              " int main() { return target(first(3)); }");
+  };
+  const auto original = compile("int first(int n) { return n; }");
+  const auto edited =
+      compile("int first(int n) { if (n > 0) { return n; } return n; }");
+  if (!original.mirValid || !edited.mirValid)
+    return 1;
+  for (const auto &instance : original.hir.functionInstances()) {
+    if (!instance.source || instance.source->name().lexeme != "target")
+      continue;
+    const auto *old = original.mir.findFunctionInstance(instance.id);
+    const auto *current = edited.mir.findFunctionInstance(instance.id);
+    if (!old || !current || old->body.values.empty() ||
+        current->body.values.empty() || old->body.fullExpressions.empty() ||
+        current->body.fullExpressions.empty() ||
+        old->body.values.front().sourceValue ==
+            current->body.values.front().sourceValue ||
+        old->body.fullExpressions.front().statement ==
+            current->body.fullExpressions.front().statement)
+      return 1;
+
+    MirVerificationCache producer;
+    producer.restoreVerifiedFunctionSnapshot({});
+    mir_detail::VerificationSession cold(&producer, nullptr);
+    if (!verifyMirBody(old->body, old->id, &cold, &original.mir).valid())
+      return 1;
+    MirVerificationCache restored;
+    restored.restoreVerifiedFunctionSnapshot(
+        producer.verifiedFunctionSnapshot());
+    mir_detail::VerificationSession warm(&restored, nullptr);
+    if (!verifyMirBody(current->body, current->id, &warm, &edited.mir)
+             .valid() ||
+        restored.restoredFunctionHits() != 1 ||
+        restored.restoredFunctionLoanHits() != 1)
+      return 1;
+
+    // An independent offset on one use must never certify a staged argument
+    // for a different invocation, even with unchanged CFG and callee.
+    auto damaged = current->body;
+    for (auto &block : damaged.blocks) {
+      for (auto &instruction : block.instructions) {
+        if (instruction.kind != MirInstructionKind::CallInput ||
+            !instruction.callSite)
+          continue;
+        instruction.callSite += 37;
+        const auto fresh =
+            verifyMirBody(damaged, current->id, nullptr, &edited.mir);
+        const auto reused =
+            verifyMirBody(damaged, current->id, &warm, &edited.mir);
+        return fresh.valid() || reused.valid() ||
+               fresh.errors.front().message != reused.errors.front().message;
+      }
+    }
+  }
+  return 1;
+}

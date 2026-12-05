@@ -3318,6 +3318,13 @@ assembled program and its cross-body contracts. The optimizer can consume that
 last executable verification in the same process if the complete program still
 compares equal.
 
+HIR assigns source value and statement labels with separate counters shared
+across bodies. For ordinary functions the key records signed distances from
+the first nonzero label in each space. Adding statements to an earlier
+function can renumber a caller while preserving its source relationships.
+Bodies with debug tables, range metadata or program-constant substitutions
+retain exact source labels. Bindings, declarations and MIR IDs remain exact.
+
 Scalar-initialization dataflow checks a local checked `Borrow` at reference
 formation, as well as staged and direct call inputs. Its referent must be
 definitely initialized on every reachable predecessor. Later reads through a

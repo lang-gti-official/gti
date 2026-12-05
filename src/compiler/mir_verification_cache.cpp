@@ -11,6 +11,7 @@
 
 namespace lang {
 namespace {
+constexpr std::string_view functionReceiptFormat = "GTI-MIR-FUNCTIONS-3\n";
 // A collision replaces a slot. Only exact equality can answer a query.
 // Cap both the number and size of rows; bigger inputs are always checked.
 template <class Value> class FactTable {
@@ -96,10 +97,9 @@ void MirVerificationCache::restoreVerifiedFunctionSnapshot(
   storage->currentFunctions.clear();
   storage->functionHits = 0;
   storage->loanHits = 0;
-  constexpr std::string_view format = "GTI-MIR-FUNCTIONS-2\n";
-  if (!authenticated.starts_with(format))
+  if (!authenticated.starts_with(functionReceiptFormat))
     return;
-  authenticated.remove_prefix(format.size());
+  authenticated.remove_prefix(functionReceiptFormat.size());
   if (authenticated.size() % Storage::receiptBytes ||
       authenticated.size() / Storage::receiptBytes > Storage::maxReceipts)
     return;
@@ -119,7 +119,7 @@ std::string MirVerificationCache::verifiedFunctionSnapshot() const {
   std::lock_guard lock(storage->functionMutex);
   if (storage->currentFunctions.empty())
     return {};
-  std::string bytes = "GTI-MIR-FUNCTIONS-2\n";
+  std::string bytes(functionReceiptFormat);
   bytes.reserve(bytes.size() +
                 storage->currentFunctions.size() * Storage::receiptBytes);
   for (const auto &digest : storage->currentFunctions)
