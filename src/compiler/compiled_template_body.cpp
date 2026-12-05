@@ -2,6 +2,7 @@
 #include "gti/lexer.h"
 #include "gti/parser.h"
 #include "gti/source_graph.h"
+#include "staged_syntax_identity.h"
 #include <algorithm>
 #include <climits>
 #include <filesystem>
@@ -21,6 +22,7 @@ constexpr unsigned itemLimit = 65536;
 struct Output {
   std::string bytes;
   std::size_t limit = byteLimit;
+  const StagedSyntaxOrigins *origins = nullptr;
   void number(std::size_t value) {
     if (value > UINT32_MAX || bytes.size() > limit - 4)
       invalid("field exceeds limit");
@@ -170,8 +172,10 @@ Token implicitToken(TokenKind kind, std::string spelling, const Token &anchor) {
 
 template <class T> void put(Output &out, const T &value) {
   if constexpr (std::is_same_v<T, Token>) {
-    if (value.generated || value.completion || value.expansion ||
-        value.configurationFlagReference)
+    if (out.origins)
+      out.origins->token(value);
+    else if (value.generated || value.completion || value.expansion ||
+             value.configurationFlagReference)
       invalid("unsupported generated token");
     out.number(static_cast<unsigned>(value.kind));
     out.number(value.position);
@@ -344,6 +348,8 @@ template <class Node, auto... Getter> struct Shape {
   }
 };
 void writeOrigin(Output &out, const SourceSpan *s) {
+  if (s && out.origins)
+    out.origins->span(*s);
   out.number(s != nullptr);
   if (s) {
     out.number(s->start);
@@ -1352,5 +1358,27 @@ CompiledTemplateModule decodeTemplateModule(std::string_view bytes) {
   if (!in.bytes.empty())
     invalid("invalid method inventory");
   return module;
+}
+std::optional<std::string>
+stagedSyntaxBytes(const Expr &expression, const StagedSyntaxOrigins &origins) {
+  try {
+    Output out;
+    out.origins = &origins;
+    writeExpr(out, expression);
+    return std::move(out.bytes);
+  } catch (const std::invalid_argument &) {
+    return std::nullopt;
+  }
+}
+std::optional<std::string>
+stagedSyntaxBytes(const Stmt &statement, const StagedSyntaxOrigins &origins) {
+  try {
+    Output out;
+    out.origins = &origins;
+    writeStmt(out, statement);
+    return std::move(out.bytes);
+  } catch (const std::invalid_argument &) {
+    return std::nullopt;
+  }
 }
 } // namespace lang

@@ -14,6 +14,7 @@
 #include "gti/source_loader.h"
 #include "gti/source_owner.h"
 #include "gti/support.h"
+#include "mir_body_verification_key.h"
 #include "mir_borrow_audit_diagnostics.h"
 #include "mir_verification_session.h"
 #include <cstdint>
@@ -1568,6 +1569,21 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
           result.sourceGraph.findUnit(result.sourceGraph.entryUnit())->tokens;
     }
   }
+  auto *macroStore = options.mirVerificationCache
+                         ? options.mirVerificationCache->stagedMacroStore()
+                         : nullptr;
+  // A source-defined macro has a #macro declaration in its parser input.
+  // Avoid constructing per-unit fingerprints on ordinary builds. Missing
+  // input or a compiled-only declaration simply makes restoration ineligible.
+  if (macroStore &&
+      !std::ranges::any_of(
+          result.sourceGraph.sourceUnits(), [](const SourceUnit &unit) {
+            return unit.tokens &&
+                   std::ranges::any_of(*unit.tokens, [](const Token &token) {
+                     return token.kind == TokenKind::HASH_MACRO;
+                   });
+          }))
+    macroStore = nullptr;
   const auto parseStart = std::chrono::steady_clock::now();
   {
     const PhaseTimeScope timeScope("gti-parse");
@@ -1596,6 +1612,9 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
               : std::nullopt;
       std::string bodyKey;
       const auto *bodySource = result.sources.find(unit->path.string());
+      if (macroStore && bodySource)
+        unit->stagedMacroSourceKey =
+            mir_detail::stagedSourceKey(*unit, *bodySource);
       if (!cached && options.bodyStore && !unit->compiledTemplate &&
           unit->embeddedFiles.empty() && unit->tokens && bodySource &&
           bodySource->size() <= compiledTemplateSyntaxLimit &&
@@ -2015,6 +2034,7 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
     semantic.setMemberCompletionQuery(options.memberCompletionQuery &&
                                       options.completionOffset.has_value());
     semantic.setConstantEvaluationReuse(options.reuseConstantEvaluations);
+    semantic.setProceduralVerificationCache(options.mirVerificationCache);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);
     if (preamble != nullptr) {
       semantic.adoptPreamble(preamble,

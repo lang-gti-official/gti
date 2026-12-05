@@ -1,0 +1,26 @@
+// Restore a checked macro in a new process and expand fresh inputs. Changed helpers and corrupt artifacts require a rebuild.
+$ gti run --verbose
+? 15
+!stderr: compiled procedural macro programs
+$ python3 edit.py caller
+$ gti run --verbose
+? 16
+stderr: compiled procedural macro programs
+$ python3 edit.py tokens
+$ gti run --verbose
+? 10
+stderr: compiled procedural macro programs
+$ python3 edit.py damage
+$ gti run --verbose
+? 12
+!stderr: compiled procedural macro programs
+$ python3 edit.py helper
+$ gti run --verbose
+? 34
+!stderr: compiled procedural macro programs
+$ gti run --no-cache
+? 34
+$ python3 edit.py borrow
+$ gti build
+? 65
+stderr: error[GTI-S2017]

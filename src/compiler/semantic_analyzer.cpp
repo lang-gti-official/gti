@@ -28,6 +28,7 @@ auto SemanticVisitor::Impl::freshRequest() const -> std::unique_ptr<Impl> {
   fresh->cancellation = cancellation;
   fresh->memberCompletionQuery = memberCompletionQuery;
   fresh->reuseConstantEvaluations = reuseConstantEvaluations;
+  fresh->proceduralVerificationCache = proceduralVerificationCache;
   fresh->deferConstexprBodies = deferConstexprBodies;
   fresh->requiredFunctionBodies = requiredFunctionBodies;
   return fresh;
@@ -98,6 +99,11 @@ void SemanticVisitor::setCancellation(const std::atomic<bool> *cancellation) {
 
 void SemanticVisitor::setConstantEvaluationReuse(bool reuse) {
   impl->reuseConstantEvaluations = reuse;
+}
+
+void SemanticVisitor::setProceduralVerificationCache(
+    std::shared_ptr<MirVerificationCache> cache) {
+  impl->proceduralVerificationCache = std::move(cache);
 }
 
 void SemanticVisitor::setConstexprBodyDeferral(bool defer) {

@@ -13,7 +13,8 @@ namespace lang::mir_detail {
 // revisions, while the counters belong to this invocation.
 class VerificationSession final {
 public:
-  VerificationSession(MirVerificationCache *cache, FrontendWorkMetrics *work);
+  VerificationSession(MirVerificationCache *cache, FrontendWorkMetrics *work,
+                      bool procedural = false);
   void recordRoundBody(bool reused);
   void recordEndpointBodyReuse();
   bool enabled() const { return cache != nullptr; }
@@ -33,6 +34,7 @@ public:
 private:
   MirVerificationCache *cache;
   FrontendWorkMetrics *work;
+  bool procedural;
 };
 // Called after the body verifier validates block, expression and instruction
 // identities and derives marker counts from the current executable body.

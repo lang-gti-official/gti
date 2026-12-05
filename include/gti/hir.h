@@ -20,6 +20,9 @@
 #include <vector>
 
 namespace lang {
+namespace mir_detail {
+struct StagedProgramIdentity;
+}
 
 class SemanticInstanceProvider;
 
@@ -1074,6 +1077,7 @@ public:
 
 private:
   std::vector<ForeignStorageInfo> foreignStorage_;
+  friend struct mir_detail::StagedProgramIdentity;
   std::vector<std::shared_ptr<const Stmt>> sourceStatementOwners_;
   friend class HirLowerer;
 

@@ -17,6 +17,10 @@
 #include <vector>
 
 namespace lang {
+namespace mir_detail {
+struct StagedProgramIdentity;
+struct StagedProgramCodec;
+} // namespace mir_detail
 
 using MirBlockId = std::size_t;
 using MirPlaceId = std::size_t;
@@ -2223,6 +2227,8 @@ private:
   std::vector<ForeignStorageInfo> foreignStorage_;
   friend class MirLowerer;
   friend struct MirProgramTestAccess;
+  friend struct mir_detail::StagedProgramIdentity;
+  friend struct mir_detail::StagedProgramCodec;
 
   bool nativeObjectLayout_ = false;
   std::uint64_t semanticSnapshot_ = 0;
