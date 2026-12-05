@@ -1937,7 +1937,8 @@ live is rejected, while references to disjoint fields stay independent. A
 capture list borrows a named local, parameter, or the current method receiver,
 not a capture of an enclosing lambda. Copy
 and move captures retain any checked dependencies already present in the
-captured value; a lambda's text over a captured view is for local use (see
+captured value; a lambda's text over a captured view that does not hold
+ownerless text is for local use (see
 [Text a lambda captured](#text-a-lambda-captured)). Shared environments can
 be copied when all their other fields can; an exclusive borrowed capture makes
 the environment noncopyable. Moving the environment transfers its dependencies
@@ -3307,13 +3308,33 @@ cannot erase a dynamic operand's dependency.
 ### Text a lambda captured
 
 A copy or move capture of a `std::string_view` or `c_string` holds the view its
-closure copied, and a capture is never a lifetime origin. A lambda that returns
-such text, directly, through a local view, through a call that relays it or
-through another lambda over it, therefore produces text whose owner the
-compiler cannot name, whether the captured view was dynamic or literal-backed.
-Callers use that result locally: in an expression, a local binding or a copy
-of one, and a call that only reads it or relays it back for the same local
-use.
+closure copied, and a capture is never a lifetime origin. When the captured
+binding holds ownerless text, the capture holds that same ownerless text. A
+binding holds ownerless text when it is an immutable local view whose
+initializer is a string literal, static or thread-local text, or another such
+binding, through grouping, `std::move` and both arms of a conditional. A copy
+or move capture of such a binding, including a capture of another such
+capture, holds ownerless text too.
+
+Inside the lambda that text is like any other literal: it may be stored, passed
+to a call that keeps it, and returned. A lambda that returns it produces
+ownerless text, which its callers may store and return as well.
+
+```gti
+std::string_view name = "Agency";
+auto get = [name]() -> std::string_view { return name; };
+mut std::string_view kept = "";
+kept = get();                          // valid: the result is ownerless
+```
+
+Every other captured view keeps an owner the compiler cannot name. That
+includes a view of an owner, a formal or a local copy of one, and a mutable
+local view, even while it holds a literal. A lambda that returns such text,
+directly, through a local view, through a call that relays it or through
+another lambda over it, therefore produces text whose owner the compiler
+cannot name. Callers use that result locally: in an expression, a local binding
+or a copy of one, and a call that only reads it or relays it back for the same
+local use.
 
 A closure over a dynamic view keeps that view's owner borrowed for each use of
 the closure, and so does each call result, local or copy that holds its
@@ -3321,9 +3342,8 @@ captured text, exactly as a copy of the view itself would. The owner may
 change once the last of those uses is done; changing, moving or replacing it
 while one is still used reports `GTI-S2017`. Like a dynamic view, such text
 cannot be assigned into an existing binding (`GTI-S2045`), so it can never
-outlive its owner through a binding of a wider scope. Text captured from a
-literal-backed view has no owner to keep borrowed and may be reassigned
-locally.
+outlive its owner through a binding of a wider scope. Ownerless captured text
+has no owner to keep borrowed and is not restricted this way.
 
 ```gti
 mut std::string owner{"dynamic"};
@@ -3348,7 +3368,7 @@ Returning it from a function, storing it in a field, an array element
 (`{name()}` included), a payload alternative, an optional, a global or
 thread-local, or through a reference, and passing it to a parameter that
 requires ownerless text each report `GTI-S2045` at that site; so does a lambda
-body that stores its captured view. A generic function that returns what a
+body that stores a captured view that does not hold ownerless text. A generic function that returns what a
 callable argument returns rejects that return in the instance that receives
 such a lambda, and forming a GTI invocation pointer from it, as
 `std::function_ref` does, is rejected because the erased call has no
@@ -3357,6 +3377,13 @@ text holds it for its whole scope, so an escape of that view is rejected even
 where it precedes the assignment. A lambda that returns a literal or other
 ownerless text, such as a captured record's text field, stays storable and
 returnable.
+
+Owner decision (2026-12-05): a capture of a binding that holds ownerless text
+holds ownerless text, as a borrowed reference with a static lifetime does
+across a closure boundary in Rust. This replaces the earlier rule that every
+captured view, literal-backed included, had an owner the compiler cannot name.
+A mutable local view stays conservative until value-flow tracking can show that
+it only ever holds ownerless text.
 
 Owner decision (2026-10-27): a lambda's result over a captured view keeps that
 capture's owner borrowed, with the non-lexical extent the view itself has, so

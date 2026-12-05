@@ -38,7 +38,8 @@ std::string_view looped(std::string_view v) {
   auto f = [fixed]() -> std::string_view { return fixed; };
   mut std::string_view out = "x";
   for (mut int i = 0; i < 2; i += 1) {
-    if (i == 1) { return out; }  //~ ERROR GTI-S2045
+    // A capture of literal-backed text is ownerless (L-OWN-02).
+    if (i == 1) { return out; }
     out = f();
   }
   return "y";
