@@ -1990,6 +1990,8 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
       locator.add("source.package", unit.packageIdentity.value_or(""));
       runtimeText->localById[unit.id] =
           entry && unit.packageIdentity == entry->packageIdentity &&
+          (!inputs.packageCode ||
+           !inputs.packageCode->sourceScopes.contains(unit.id)) &&
           unit.role == SourceUnitRole::Application &&
           pathIsWithin(root, normalizedAbsolute(unit.path));
     }
@@ -4637,13 +4639,14 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   std::vector<CompiledModuleImport> moduleImports;
   if (compiledLibrary) {
     try {
-      auto reused = request.cache()
-                        ? reusableCompiledScalarLibrarySnapshot(
-                              request.compilation(), *request.compiledLibrary(),
-                              request.compiledImports(),
-                              request.toolchain().runtimeLibrary,
-                              request.output(), &result.compiledSourceFiles)
-                        : CompiledLibrarySnapshot{};
+      auto reused =
+          request.cache()
+              ? reusableCompiledScalarLibrarySnapshot(
+                    request.compilation(), *request.compiledLibrary(),
+                    request.compiledImports(),
+                    request.toolchain().runtimeLibrary, request.output(),
+                    &result.compiledSourceFiles, &result.compiledPackageProof)
+              : CompiledLibrarySnapshot{};
       if (reused) {
         result.status = ExecutableBuildStatus::Success;
         result.compilation.status = CompilationStatus::Success;
@@ -4660,6 +4663,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           request.toolchain().runtimeLibrary, request.compiledImports());
       result.libraryInterfaceNeedsSource = built.interfaceNeedsSource;
       result.compiledSourceFiles = std::move(built.sourceFiles);
+      result.compiledPackageProof = std::move(built.packageProof);
       result.compilation = std::move(built.compilation);
       compiledBundle = std::move(built.bundle);
     } catch (const CompiledLibrarySourceConflict &conflict) {
@@ -4807,12 +4811,20 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     return true;
   };
 
+  // Project-package admission bound all imported object bytes into the cache
+  // key before reaching this point. Keep the admitted objects for the final
+  // link even when the app can reuse its checked runtime-text plan.
+  const bool packageObjects =
+      compilationInputs.packageCode &&
+      !compilationInputs.projectLibraryBundleDigest.empty() &&
+      std::ranges::all_of(request.compiledImports(),
+                          [](const auto &input) { return input.packageCode; });
   const bool allowsRuntimeText =
       codegen.incremental && request.managedOutput() &&
       !request.keepGeneratedSource() && !library && !compiledLibrary &&
-      !compiledImport && standardImports.empty() && moduleImports.empty() &&
-      importedObjects.empty() && nativeObjectCache(request) &&
-      !request.nativeInputs().instrumentation &&
+      standardImports.empty() && moduleImports.empty() &&
+      ((!compiledImport && importedObjects.empty()) || packageObjects) &&
+      nativeObjectCache(request) && !request.nativeInputs().instrumentation &&
       !request.compilation().program().testSuite && !request.buildReport() &&
       !request.compilation().optimizationOutputs().requested() &&
       !request.compilation().debugInfo() &&
@@ -4838,8 +4850,10 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     if (compiledLibrary) {
       result.cache.status = BuildCacheStatus::Bypassed;
       result.cache.detail =
-          "compiled-library artifacts are explicitly selected; automatic "
-          "artifact caching is not enabled";
+          request.compiledLibrary()->packageCode
+              ? "building the compiled package"
+              : "compiled-library artifacts are explicitly selected; automatic "
+                "artifact caching is not enabled";
     } else if (request.buildReport()) {
       result.cache.status = BuildCacheStatus::Bypassed;
       result.cache.detail =
@@ -5135,6 +5149,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     if (!unitProducer.empty() && (cacheEntry || objectEntry))
       units.emplace(request.cache()->root / "codegen-unit-v1",
                     *request.managedOutput(), std::move(unitProducer));
+    auto packageCode = compilationInputs.packageCode;
     if (standardImports.empty() && moduleImports.empty())
       result.compilation = compileToSelectedBackend(
           compilation, std::move(compilationInputs), progress,
@@ -5147,6 +5162,12 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           progress, units ? &*units : nullptr, std::move(moduleImports));
     hasRuntimeData =
         result.compilation.succeeded() && !runtimePlan.sites.empty();
+    if (packageCode) {
+      result.cache.packageCalls = packageCode->reusedCalls;
+      result.cache.verifiedPackageUnits = packageCode->verifiedUnits;
+      result.cache.packageObjectUnits = packageCode->objectUnits;
+      result.cache.reusedPackageObjectUnits = packageCode->reusedObjectUnits;
+    }
     if (frontendSnapshot) {
       const auto &reuse = compilation.frontendReuse();
       frontendSnapshot->save(reuse, result.compilation);
@@ -5830,6 +5851,53 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
 
 } // namespace
 
+// Package source may live in a writable checkout. Only receipts created by a
+// successful compiler run outside it permit reuse of package machine code.
+class CompiledPackageProof final {
+public:
+  explicit CompiledPackageProof(std::string_view verified) : digest(verified) {}
+  const std::string digest;
+};
+
+bool compiledPackageMatches(const LocalPackageProof &proof,
+                            std::string_view digest) {
+  return proof && proof->digest == digest;
+}
+
+static std::optional<std::filesystem::path>
+packageStamp(const std::string &key) {
+  if (auto slot = verifiedFunctionStamp(key))
+    return slot->parent_path() / ("package-" + slot->filename().string());
+  return {};
+}
+
+LocalPackageProof findLocalCompiledPackage(std::string_view digest) {
+  if (digest.size() != 64)
+    return {};
+  auto key = digestText("gti.local-package.1:" + std::string(digest));
+  auto stamp = packageStamp(key);
+  std::error_code ec;
+  if (!stamp ||
+      !std::filesystem::is_regular_file(
+          std::filesystem::symlink_status(*stamp, ec)) ||
+      std::filesystem::file_size(*stamp, ec) != key.size() || ec)
+    return {};
+  std::string error;
+  return readTextFile(*stamp, error) == key
+             ? std::make_shared<CompiledPackageProof>(digest)
+             : nullptr;
+}
+LocalPackageProof recordLocalCompiledPackage(std::string_view digest) {
+  auto key = digestText("gti.local-package.1:" + std::string(digest));
+  if (auto stamp = packageStamp(key)) {
+    std::string error;
+    publishTextAtomically(*stamp, key, error);
+  }
+  // Keep this build's exact admission alive even if a different process
+  // replaces the bounded on-disk slot before the consumer runs.
+  return std::make_shared<CompiledPackageProof>(digest);
+}
+
 ExecutableBuildResult buildExecutable(const ExecutableBuildRequest &request,
                                       ProgressObserver *progress) {
   ExecutableBuildResult result;
@@ -5858,7 +5926,7 @@ ExecutableBuildResult buildExecutable(const ExecutableBuildRequest &request,
           return rejectCompiled("output must not overwrite the selected "
                                 "artifact or virtual interface");
     }
-    if (request.compiledLibrary()) {
+    if (request.compiledLibrary() && !request.compiledLibrary()->packageCode) {
       if (auto diagnostic =
               compiledScalarProducerInputDiagnostic(request.nativeInputs())) {
         result.libraryInterfaceNeedsSource = true;

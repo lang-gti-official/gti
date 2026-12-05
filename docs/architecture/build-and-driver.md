@@ -3772,6 +3772,37 @@ An explicit request to build that
 library reports the unsupported interface. Read-only source checks can resolve
 ordinary imports before any library has been built.
 
+### Compiled packages with a source interface
+
+A framework can use a named module as its complete public interface. For example:
+
+```toml
+[targets.glazier]
+kind = "gti-library"
+root = "src/lib.gti"
+library-profile = "package"
+```
+
+An executable writes `import glazier;`. The project driver builds the selected
+target, reuses its `.gtilib` on subsequent app builds, and links its native
+object. The package root can re-export other modules. The archive preserves
+their source declarations so that nominal types, overloads, interfaces, macros,
+generic definitions and borrow contracts retain their ordinary GTI meaning.
+The consumer still needs the package sources and lockfile. Native dependencies
+and authorized build scripts participate in the final executable build.
+
+The compiler verifies the producer before recording its output. Reuse checks
+the compiler, target, profile, sources, embedded inputs, dependencies and exact
+artifact bytes. Reachable app calls and concrete specializations are checked
+in the consumer. A warning-free verification of the same complete source
+closure also covers unused concrete package bodies. The LLVM backend reuses a
+native function when the consumer's checked implementation matches its archived
+implementation. Address-sensitive uses keep their original identity. In
+incremental development builds, package specializations are partitioned by
+source independently of app functions, so a change confined to the app can
+reuse their object files. Changes to a public signature or a dependency
+invalidate the corresponding evidence and recheck affected calls.
+
 A producer may also select a specific set of exported functions explicitly:
 
 ```toml

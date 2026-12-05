@@ -124,6 +124,10 @@ struct BuildCacheResult {
   unsigned nativeSources = 0;
   unsigned reusedNativeSources = 0;
   std::size_t reusedParsedUnits = 0;
+  std::size_t packageCalls = 0;
+  std::size_t verifiedPackageUnits = 0;
+  unsigned packageObjectUnits = 0;
+  unsigned reusedPackageObjectUnits = 0;
   std::size_t reusedHirExpressions = 0;
   bool reusedTestCatalog = false;
   std::size_t restoredMirBoundaryChecks = 0;
@@ -395,6 +399,7 @@ struct ExecutableBuildResult {
   CompiledLibrarySnapshot compiledLibrarySnapshot = {};
   bool libraryInterfaceNeedsSource = false;
   std::vector<std::filesystem::path> compiledSourceFiles;
+  LocalPackageProof compiledPackageProof = {};
   std::filesystem::path sourceFallbackManifest;
 
   [[nodiscard]] bool succeeded() const {

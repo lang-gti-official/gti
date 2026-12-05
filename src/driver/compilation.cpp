@@ -64,6 +64,9 @@ FrontendResult analyze(const CompilationRequest &request,
   options.lowerReachableOnly = true;
   options.lowerLibraryReachableOnly = artifact;
   options.retainApplicationBodies = artifact && request.applicationBodies();
+  if (!artifact || request.applicationBodies() || request.program().testSuite ||
+      options.rawPointerAudit != RawPointerAuditMode::Off)
+    inputs.sourceGraph.clearVerifiedPackageBodies();
   const auto finish = [&](FrontendResult result) {
     // Include-fix trials analyse one-off import graphs. Each would select a
     // trusted prefix of its own, which costs more than the trial; they
@@ -74,11 +77,12 @@ FrontendResult analyze(const CompilationRequest &request,
                           {request.standardLibrary().prelude}, {},
                           {request.standardLibrary().root},
                           request.packageSources());
-    std::erase_if(result.diagnostics, [&](const Diagnostic &diagnostic) {
-      return request.warnings().suppresses(diagnostic) ||
-             request.packageWarnings().suppresses(diagnostic,
-                                                  result.sourceGraph);
-    });
+    result.hadSuppressedDiagnostics =
+        std::erase_if(result.diagnostics, [&](const Diagnostic &diagnostic) {
+          return request.warnings().suppresses(diagnostic) ||
+                 request.packageWarnings().suppresses(diagnostic,
+                                                      result.sourceGraph);
+        }) != 0;
     detail::restoreInstalledDiagnosticSources(result);
     return result;
   };
@@ -532,7 +536,8 @@ namespace {
 std::unique_ptr<Backend>
 selectedBackend(const CompilationRequest &request,
                 LlvmCodegenUnitCache *unitCache = nullptr,
-                LlvmRuntimeTextPlan *runtimeText = nullptr) {
+                LlvmRuntimeTextPlan *runtimeText = nullptr,
+                LlvmPackageCode *packageCode = nullptr) {
   switch (request.backend()) {
   case BackendKind::Cpp:
     return makeCppBackend(request);
@@ -540,6 +545,7 @@ selectedBackend(const CompilationRequest &request,
     auto options = llvmBackendOptions(request);
     options.unitCache = unitCache;
     options.runtimeText = runtimeText;
+    options.packageCode = packageCode;
     return std::make_unique<LlvmBackend>(options);
   }
   }
@@ -561,13 +567,15 @@ CompilationResult compileToSelectedBackend(const CompilationRequest &request,
                                            LlvmCodegenUnitCache *unitCache,
                                            LlvmRuntimeTextPlan *runtimeText) {
   auto compile = request.withDefinitionClosure();
+  auto packageCode = inputs.packageCode;
   FrontendResult frontend =
       detail::analyzeForArtifact(compile, std::move(inputs), progress);
   if (runtimeText) {
     *runtimeText = {};
     runtimeText->sites = verifiedRuntimeTextLiterals(frontend);
   }
-  auto backend = selectedBackend(compile, unitCache, runtimeText);
+  auto backend =
+      selectedBackend(compile, unitCache, runtimeText, packageCode.get());
   return detail::generateArtifact(compile, std::move(frontend), *backend,
                                   progress);
 }

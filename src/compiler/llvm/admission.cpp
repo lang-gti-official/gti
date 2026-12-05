@@ -6594,7 +6594,7 @@ LlvmAdmissionPlan planLlvmAdmission(VerifiedLoweredProgram program,
   const auto before = hierarchyStorage.statistics();
   const auto closure = [&] {
     const PhaseTimeScope closureTime("llvm-admission-closure");
-    return native_llvm::reachableProgram(input);
+    return native_llvm::reachableProgram(input, options.packageCode);
   }();
   plan.closure_ = closure.conservative
                       ? LlvmAdmissionClosure::AllExecutableBodies

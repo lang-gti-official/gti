@@ -1,0 +1,15 @@
+export module framework.values;
+export namespace ui {
+    struct Window {
+        int width = 40;
+        Window() = default;
+        int read() { return width; }
+    };
+    T copy_value<T>(T value) { return value; }
+    bool same(int value) { return value == 40; }
+    bool accept(int value) { return same(value); }
+    mut int counter = 0;
+    int advance() { ++counter; return counter; }
+    int twice() { auto first = advance(); return first + advance(); }
+    int& read(int& value) { return value; }
+}

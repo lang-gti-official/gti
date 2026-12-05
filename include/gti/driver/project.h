@@ -177,7 +177,7 @@ public:
       std::vector<std::string> compiledFunctions = {},
       std::optional<CompiledLibraryImport> compiledImport = {},
       std::vector<CompiledLibraryImport> compiledImports = {},
-      std::optional<MacosBundleSettings> bundle = {});
+      std::optional<MacosBundleSettings> bundle = {}, bool packageCode = false);
 
   const std::optional<MacosBundleSettings> &macosBundle() const {
     return bundleSettings;
@@ -267,6 +267,7 @@ private:
   ResolvedProjectToolchain resolvedToolchain;
   std::vector<ProjectExport> resolvedExports;
   std::vector<std::string> resolvedCompiledFunctions;
+  bool packageCode = false;
   std::vector<CompiledLibraryImport> resolvedCompiledImports;
   std::vector<ProjectBuildPlan> compiledBuildPlans;
   std::optional<CompiledLibraryImport> resolvedCompiledImport;

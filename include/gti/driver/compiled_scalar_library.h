@@ -55,6 +55,7 @@ struct CompiledScalarLibraryResult {
   CompilationResult compilation;
   std::string bundle;
   std::vector<std::filesystem::path> sourceFiles;
+  LocalPackageProof packageProof = {};
 };
 class CompiledLibrarySourceConflict final : public std::runtime_error {
 public:
@@ -87,7 +88,8 @@ reusableCompiledScalarLibraryTarget(const CompilationRequest &,
     const CompilationRequest &, const CompiledLibraryTarget &,
     std::span<const CompiledLibraryImport>,
     const std::filesystem::path &runtime, const std::filesystem::path &artifact,
-    std::vector<std::filesystem::path> *sourceFiles = nullptr);
+    std::vector<std::filesystem::path> *sourceFiles = nullptr,
+    LocalPackageProof *packageProof = nullptr);
 struct CompiledScalarConsumerResult {
   CompilationResult compilation;
   std::vector<LibraryBundleMember> objects;

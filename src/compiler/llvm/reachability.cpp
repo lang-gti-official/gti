@@ -1,4 +1,5 @@
 #include "reachability.h"
+#include "gti/llvm_backend.h"
 #include "gti/mir_effects.h"
 #include "native_c_contract.h"
 
@@ -68,7 +69,64 @@ dynamicOwnerAllocation(const MirProgram &program,
   return selected->id;
 }
 
-Reachability reachableProgram(const LoweredProgram &program) {
+namespace {
+// Package compilation has no hosted entry. Start from concrete definitions
+// with a statically known call closure. The ordinary reachability walk and
+// normal LLVM admission still validate every selected instruction.
+std::vector<MirBodyAddress> packageRoots(const LoweredProgram &program,
+                                         const LlvmPackageCode &package) {
+  const auto &mir = program.mir();
+  std::map<HirFunctionInstanceId, std::vector<HirFunctionInstanceId>>
+      candidates;
+  for (const auto &fn : mir.functionInstances()) {
+    const auto *decl = program.findFunctionDeclaration(fn.declaration);
+    if (!decl || !package.sourceScopes.contains(decl->sourceUnit))
+      continue;
+    const auto *body = findMirBody(mir, {MirBodyKind::Function, fn.id});
+    if (!body || !body->dropObligations.empty())
+      continue;
+    std::vector<HirFunctionInstanceId> calls;
+    const bool supported =
+        std::ranges::all_of(body->blocks, [&](const auto &block) {
+          return std::ranges::all_of(block.instructions, [&](const auto &i) {
+            if (i.tombstone)
+              return true;
+            if (i.lambdaTarget || i.constructorTarget ||
+                i.functionPointerFunctionTarget ||
+                i.functionPointerLambdaTarget || i.nativeCalleeType ||
+                i.nativeCallbackAdapter || i.callableInvocation ||
+                i.replacementCleanup || i.dispatch == CallDispatch::Virtual ||
+                i.threadTaskAdapter || !i.scopedThreadTasks.empty())
+              return false;
+            if (i.functionTarget)
+              calls.push_back(*i.functionTarget);
+            return true;
+          });
+        });
+    if (supported)
+      candidates.emplace(fn.id, std::move(calls));
+  }
+  std::set<HirFunctionInstanceId> selected;
+  std::vector<MirBodyAddress> result;
+  for (unsigned round = 0; round < 8; ++round) {
+    const auto previousSize = selected.size();
+    for (const auto &[fn, calls] : candidates)
+      if (!selected.contains(fn) && std::ranges::all_of(calls, [&](auto id) {
+            return selected.contains(id);
+          })) {
+        selected.insert(fn);
+        result.push_back({MirBodyKind::Function, fn});
+      }
+    if (previousSize == selected.size())
+      break;
+  }
+  return result;
+}
+
+} // namespace
+
+Reachability reachableProgram(const LoweredProgram &program,
+                              const LlvmPackageCode *packageCode) {
   Reachability result;
   const auto &mir = program.mir();
   auto body = [&](MirBodyAddress address) {
@@ -147,6 +205,21 @@ Reachability reachableProgram(const LoweredProgram &program) {
     }
   };
   body({MirBodyKind::Module, 0});
+  if (packageCode && packageCode->producer) {
+    if (packageCode->roots == LlvmPackageRoots::Concrete) {
+      for (const auto &function : mir.functionInstances()) {
+        const auto *decl =
+            program.findFunctionDeclaration(function.declaration);
+        if (decl && packageCode->sourceScopes.contains(decl->sourceUnit) &&
+            !function.proceduralFunction && !function.pureVirtual &&
+            function.definitionKind == MirDefinitionKind::Source)
+          body({MirBodyKind::Function, function.id});
+      }
+    } else if (packageCode->roots == LlvmPackageRoots::StaticCalls) {
+      for (auto root : packageRoots(program, *packageCode))
+        body(root);
+    }
+  }
   for (const auto &binding : program.compiledModuleBindings())
     if (!binding.imported)
       body({MirBodyKind::Function, binding.function});
@@ -356,7 +429,8 @@ Reachability reachableProgram(const LoweredProgram &program) {
   // turn an otherwise bounded producer into a whole-module conservative root.
   // Truly rootless units and unmodeled dependencies still retain everything.
   if (!mir.hostedStartupPlan() && !program.embeddingPlan() &&
-      !program.compiledNativeProducer())
+      !program.compiledNativeProducer() &&
+      !(packageCode && packageCode->producer))
     result.conservative = true;
   if (result.conservative) {
     for (const auto &row : program.bodies())

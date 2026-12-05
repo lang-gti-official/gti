@@ -236,6 +236,7 @@ struct CompilationInputs {
   bool sourceValid = false;
   std::string standardLibraryBundleDigest;
   std::string projectLibraryBundleDigest;
+  std::shared_ptr<LlvmPackageCode> packageCode;
 
   [[nodiscard]] bool succeeded() const { return sourceValid; }
 };
