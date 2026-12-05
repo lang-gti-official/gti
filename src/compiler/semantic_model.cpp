@@ -1,5 +1,5 @@
-#include "function_query_reads.h"
 #include "gti/semantic_model.h"
+#include "function_query_reads.h"
 
 #include <algorithm>
 #include <atomic>
@@ -2192,100 +2192,142 @@ SemanticModel::findDestructor(const DestructorDecl &declaration) const {
   return base == nullptr ? nullptr : base->findDestructor(declaration);
 }
 
+// All per-instance tables outside the receiver projection format must be
+// empty for a complete disk record. Share the inventory with cold reset so
+// collection and replay reject additional facts instead of dropping them.
+template <class Self, class F>
+void SemanticModel::visitOtherInstanceTables(Self &m, F &&visit) {
+  visit(m.foreignStorage_);
+  visit(m.analyzedFunctionBodies);
+  visit(m.preambleRecoveryLocals);
+  visit(m.constructorFullExpressions);
+  visit(m.constants);
+  visit(m.immediateInvocations);
+  visit(m.immediateVoidCompletions);
+  visit(m.unsafeOperations);
+  visit(m.rawReferenceAssertions);
+  visit(m.definedFailures);
+  visit(m.callerLocations);
+  visit(m.programConstantSubstitutions);
+  visit(m.implicitReturnMoves);
+  visit(m.placeSelections);
+  visit(m.compilerCapabilityTypes);
+  visit(m.arrayExtents);
+  visit(m.variableBindings);
+  visit(m.parameterBindings);
+  visit(m.payloadBindings);
+  visit(m.packStoredEntries);
+  visit(m.expressionBorrowDependencies);
+  visit(m.captureBorrowDependencies);
+  visit(m.constexprBranches);
+  visit(m.constexprForExpansions);
+  visit(m.reflectedBodies);
+  visit(m.macroExpansions);
+  visit(m.macroValueExpansions);
+  visit(m.macroValueDeclarations);
+  visit(m.macroDeclarations);
+  visit(m.macroDefaults);
+  visit(m.macroIntegerLiteralTypes);
+  visit(m.declarationAttributes);
+  visit(m.expressionAliases);
+  visit(m.staticAssertResults);
+  visit(m.structuredBindings);
+  visit(m.rangeIterations);
+  visit(m.functionDeclarations);
+  visit(m.lambdas);
+  visit(m.lambdasById);
+  visit(m.lambdaTypeDiscoveries);
+  visit(m.classTypes);
+  visit(m.classTypesById);
+  visit(m.exactClassSpecializations);
+  visit(m.typeAliases);
+  visit(m.enumTypes);
+  visit(m.enumInstanceTypes);
+  visit(m.enumTypesById);
+  visit(m.enumerators);
+  visit(m.switchCases);
+  visit(m.exhaustiveSwitches);
+  visit(m.consumedSwitchSubjects);
+  visit(m.payloadConstructions);
+  visit(m.payloadPatterns);
+  visit(m.calls);
+  visit(m.suppressedInheritedCalls);
+  visit(m.packFolds);
+  visit(m.lambdaCalls);
+  visit(m.deferredCallableCalls);
+  visit(m.pendingCallableForwardings);
+  visit(m.operators);
+  visit(m.projectionOperators);
+  visit(m.contextualConversions);
+  visit(m.contextualIntegerOperands);
+  visit(m.classLifecycles);
+  visit(m.implicitFieldInitializers);
+  visit(m.sharedImplicitFieldInitializers);
+  visit(m.designatedConstructors);
+  visit(m.constructions);
+  visit(m.contextualConstructions);
+  visit(m.contextualConstructionSites);
+  visit(m.emptyReturnConstructions);
+  visit(m.collections);
+  visit(m.protocolConcepts);
+  visit(m.tryablePropagations);
+  visit(m.constructorInitializers);
+  visit(m.frozenBaseLambdas);
+  visit(m.frozenBaseAnchors);
+}
+
+bool SemanticModel::isCompleteProjectionDelta(const FunctionDecl &function,
+                                              const ReturnStmt &statement,
+                                              const Get &field) const {
+  if (!base || sourceDebugProfile_ != SourceDebugProfile::None ||
+      nativeObjectLayout_ || completion ||
+      semanticDatabase.symbolIdentityCeiling() !=
+          semanticDatabase.instanceIdentityFloor() ||
+      !semanticDatabase.occurrencesByUnit.empty() || functions.size() != 1 ||
+      functionsById.size() != 1 || !functions.contains(&function) ||
+      expressions.size() != 2 || !expressions.contains(&field) ||
+      !expressions.contains(field.object().get()) || places.size() != 2 ||
+      !places.contains(&field) || !places.contains(field.object().get()) ||
+      ownershipEvents.size() != 1 || !ownershipEvents.contains(&field) ||
+      ownershipEventOrder.size() != 1 ||
+      ownershipEventOrder.front() != &field || resolvedSymbols.size() != 1 ||
+      !resolvedSymbols.contains(&field) ||
+      suppressedInheritedOperators.size() != 2 ||
+      !suppressedInheritedOperators.contains(&field) ||
+      !suppressedInheritedOperators.contains(field.object().get()) ||
+      statementFullExpressions.size() != 1 ||
+      !statementFullExpressions.contains(&statement) ||
+      fullExpressionOrder.size() != 1 ||
+      fullExpressionOrder.front().statement != &statement ||
+      fullExpressionOrder.front().roots.size() != 1 ||
+      fullExpressionOrder.front().roots.front() != &field)
+    return false;
+  bool empty = true;
+  visitOtherInstanceTables(
+      *this, [&](const auto &table) { empty = empty && table.empty(); });
+  return empty;
+}
+
 void SemanticModel::clear() {
   nativeObjectLayout_ = false;
   sourceDebug_ = {};
   sourceDebugProfile_ = SourceDebugProfile::None;
-  foreignStorage_.clear();
-  analyzedFunctionBodies.clear();
-  preambleRecoveryLocals.clear();
+  visitOtherInstanceTables(*this, [](auto &table) { table.clear(); });
   expressions.clear();
   statementFullExpressions.clear();
-  constructorFullExpressions.clear();
   fullExpressionOrder.clear();
   semanticAnalysisSeal = {};
-  constants.clear();
-  immediateInvocations.clear();
-  immediateVoidCompletions.clear();
-  unsafeOperations.clear();
-  rawReferenceAssertions.clear();
-  definedFailures.clear();
-  callerLocations.clear();
   programInitialization = {};
   threadLocalInitialization = {};
   hostedProgramEntry.reset();
   programKind_ = ProgramKind::Executable;
   embeddingPlan_.reset();
-  programConstantSubstitutions.clear();
   places.clear();
   ownershipEvents.clear();
-  implicitReturnMoves.clear();
   ownershipEventOrder.clear();
-  placeSelections.clear();
-  compilerCapabilityTypes.clear();
-  arrayExtents.clear();
-  variableBindings.clear();
-  parameterBindings.clear();
-  payloadBindings.clear();
-  packStoredEntries.clear();
-  expressionBorrowDependencies.clear();
-  captureBorrowDependencies.clear();
-  constexprBranches.clear();
-  constexprForExpansions.clear();
-  reflectedBodies.clear();
-  macroExpansions.clear();
-  macroValueExpansions.clear();
-  macroValueDeclarations.clear();
-  macroDeclarations.clear();
-  macroDefaults.clear();
-  macroIntegerLiteralTypes.clear();
-  declarationAttributes.clear();
-  expressionAliases.clear();
-  staticAssertResults.clear();
-  structuredBindings.clear();
-  rangeIterations.clear();
   functions.clear();
   functionsById.clear();
-  functionDeclarations.clear();
-  lambdas.clear();
-  lambdasById.clear();
-  lambdaTypeDiscoveries.clear();
-  classTypes.clear();
-  classTypesById.clear();
-  exactClassSpecializations.clear();
-  typeAliases.clear();
-  enumTypes.clear();
-  enumInstanceTypes.clear();
-  enumTypesById.clear();
-  enumerators.clear();
-  switchCases.clear();
-  exhaustiveSwitches.clear();
-  consumedSwitchSubjects.clear();
-  payloadConstructions.clear();
-  payloadPatterns.clear();
-  calls.clear();
-  suppressedInheritedCalls.clear();
-  packFolds.clear();
-  lambdaCalls.clear();
-  deferredCallableCalls.clear();
-  pendingCallableForwardings.clear();
-  operators.clear();
   suppressedInheritedOperators.clear();
-  projectionOperators.clear();
-  contextualConversions.clear();
-  contextualIntegerOperands.clear();
-  classLifecycles.clear();
-  implicitFieldInitializers.clear();
-  sharedImplicitFieldInitializers.clear();
-  designatedConstructors.clear();
-  constructions.clear();
-  contextualConstructions.clear();
-  contextualConstructionSites.clear();
-  emptyReturnConstructions.clear();
-  collections.clear();
-  protocolConcepts.clear();
-  tryablePropagations.clear();
-  constructorInitializers.clear();
   resolvedSymbols.clear();
   semanticDatabase.clear();
   completion.reset();
@@ -2293,8 +2335,6 @@ void SemanticModel::clear() {
   placeSnapshot_ = 0;
   base = nullptr;
   reuseJournal.reset();
-  frozenBaseLambdas.clear();
-  frozenBaseAnchors.clear();
 }
 
 std::vector<std::string> SemanticModel::verifySourceDebug() const {

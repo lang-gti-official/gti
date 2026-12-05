@@ -4441,6 +4441,57 @@ auto SemanticVisitor::Impl::reflectedEnumBody(const FunctionDecl &method,
   return finish();
 }
 
+// Registration, concrete substitution, declaration requirements, and class
+// assertions execute normally. This shortcut restores all body-local writes of
+// an already checked instance before allocating its flow-analysis state.
+bool SemanticVisitor::Impl::restoreInstanceProjection(
+    const FunctionInfo &function) {
+  if (!checkedBodies || !instanceAnalysisActive || !function.ownerClass ||
+      !isPassiveScalarValueType(function.returnType) || function.neverReturns ||
+      !trustedUnit(function.sourceUnit) ||
+      !CheckedBodyCache::instanceFieldSource(function))
+    return false;
+  const auto receiver = substituteType(
+      openClassType(function.ownerClass),
+      {.types = instanceTypeSubstitution, .values = instanceValueSubstitution});
+  const auto restored =
+      checkedBodies->instanceField(function, semanticModel, receiver, true);
+  if (!restored || restored->type != function.returnType)
+    return false;
+  const auto &r = *restored;
+  const auto &ownerOp = r.program->values.front(),
+             &fieldOp = r.program->values.back();
+  const auto ownerTraits = typeTraits(r.receiver),
+             fieldTraits = typeTraits(r.type);
+  if (CheckedBodyCache::traitIdentity(ownerTraits) != ownerOp.traits ||
+      CheckedBodyCache::traitIdentity(fieldTraits) != fieldOp.traits)
+    return false;
+  const Expr &owner = *r.member->object();
+  const PlaceKey ownerPlace{
+      .domain = {.snapshot = semanticModel.placeSnapshot()}, .receiver = true};
+  auto memberPlace = ownerPlace;
+  memberPlace.projections.push_back(
+      {.kind = PlaceProjectionKind::Field, .field = r.field});
+  semanticModel.record(owner, {.type = r.receiver,
+                               .category = ownerOp.category,
+                               .access = ownerOp.access,
+                               .traits = ownerTraits});
+  semanticModel.record(*r.member, {.type = r.type,
+                                   .category = fieldOp.category,
+                                   .access = fieldOp.access,
+                                   .traits = fieldTraits});
+  semanticModel.recordPlace(owner, ownerPlace);
+  semanticModel.recordPlace(*r.member, memberPlace);
+  semanticModel.recordResolvedSymbol(*r.member, r.field);
+  semanticModel.recordOwnershipEvent(
+      *r.member, {.kind = OwnershipEventKind::Read, .place = memberPlace});
+  semanticModel.suppressInheritedOperator(owner);
+  semanticModel.suppressInheritedOperator(*r.member);
+  semanticModel.recordFullExpression(*r.statement, *r.member);
+  ++checkedBodies->checkedInstanceFields;
+  return true;
+}
+
 auto SemanticVisitor::Impl::analyzeFunctionBody(
     const FunctionDecl &stmt, const FunctionInfo *functionInfo,
     bool declarationErrors, bool constexprDeclarationValid,
@@ -4448,6 +4499,10 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
   FunctionQueryReads reads("check", stmt,
                            functionInfo ? functionInfo->qualifiedName
                                         : stmt.name().lexeme);
+  if (!editedBody && functionInfo && !declarationErrors &&
+      constexprDeclarationValid && !explainMissingReturnAfterBody &&
+      restoreInstanceProjection(*functionInfo))
+    return;
   struct SyntaxTypeScope {
     bool &flag;
     bool saved;

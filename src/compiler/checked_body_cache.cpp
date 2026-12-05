@@ -1,6 +1,7 @@
 #include "gti/checked_body_cache.h"
 #include "gti/compiled_template_body.h"
 #include "gti/hir.h"
+#include "gti/source_graph.h"
 #include <algorithm>
 
 namespace lang {
@@ -492,6 +493,296 @@ void CheckedBodyCache::capture(const FunctionInfo &function,
   }
   keep(std::move(identity), std::move(recipe));
 }
+
+std::uint32_t CheckedBodyCache::traitIdentity(const SemanticTypeTraits &t) {
+  // Ownership, destruction and relocation are distinct from pass-by-value
+  // spelling. Losing a capability on a concrete type invalidates the row.
+  return (static_cast<unsigned>(t.ownership) << 24) |
+         (static_cast<unsigned>(t.drop) << 16) |
+         (static_cast<unsigned>(t.relocation) << 8) |
+         (static_cast<unsigned>(t.copyable) << 6) |
+         (static_cast<unsigned>(t.movable) << 5) |
+         (static_cast<unsigned>(t.copyAssignable) << 4) |
+         (static_cast<unsigned>(t.moveAssignable) << 3) |
+         (static_cast<unsigned>(t.containsBorrowedState) << 2) |
+         (static_cast<unsigned>(t.transferCapable) << 1) |
+         static_cast<unsigned>(t.shareCapable);
+}
+
+void CheckedBodyCache::bindSources(const SourceGraph &graph) {
+  units.clear();
+  for (const auto &unit : graph.sourceUnits())
+    if (unit.sourceDigest && unit.syntaxDigest)
+      units.emplace(unit.path.string(),
+                    UnitIdentity{unit.sourceDigest, unit.syntaxDigest,
+                                 graph.isCompilerTrusted(unit.id)});
+}
+
+const Get *CheckedBodyCache::instanceFieldSource(const FunctionInfo &f) {
+  auto *d = f.declaration;
+  if (!f.ownerClass || !d || d != f.bodyDeclaration() || !d->body() ||
+      !d->parameters().empty() || !f.genericParameters.empty() ||
+      f.staticMember || f.virtualMethod || f.overrideMethod ||
+      f.proceduralOnly || f.intrinsic != IntrinsicKind::None ||
+      f.tracksCaller || f.macroExpansion || d->isConsteval() ||
+      d->receiverMutability() == ReceiverMutability::Consuming ||
+      d->body()->statements().size() != 1)
+    return nullptr;
+  auto *ret = stmtAs<ReturnStmt>(d->body()->statements().front().get());
+  auto *get = ret && ret->value() ? exprAs<Get>(ret->value().get()) : nullptr;
+  return get && get->access().kind == TokenKind::DOT &&
+                 exprAs<This>(get->object().get()) && !get->name().generated &&
+                 !get->name().expansion
+             ? get
+             : nullptr;
+}
+
+std::optional<CheckedInstanceField> CheckedBodyCache::instanceField(
+    const FunctionInfo &f, const SemanticModel &model,
+    const SemanticType &receiver, bool restoring) const {
+  const auto *get = instanceFieldSource(f);
+  if (!get || receiver.kind != SemanticType::Class ||
+      receiver.classId != f.ownerClass ||
+      (restoring && !savedNames.contains(f.qualifiedName)))
+    return {};
+  auto *owner = model.findClassType(receiver.classId);
+  if (!owner || !owner->declaration || owner->genericParameters.empty() ||
+      !owner->bases.empty() || !owner->declaration->attributes().empty() ||
+      owner->compilerCapability != CompilerCapabilityTypeKind::None ||
+      (owner->kind != ClassKind::Class && owner->kind != ClassKind::Struct) ||
+      owner->genericParameters.size() != receiver.arguments.size() ||
+      !receiver.valueArguments.empty())
+    return {};
+  const auto &name = f.declaration->name();
+  auto unit = units.find(name.source.text());
+  if (unit == units.end() || !unit->second.trusted || name.generated ||
+      name.expansion)
+    return {};
+  std::string key = "instance-projection-v1/" + declarationPrefix(f);
+  // Names and source identities survive process exit. A changed argument
+  // declaration invalidates its instance even if numeric compiler IDs match.
+  const auto scalar = [&](std::uint64_t value) {
+    integer(key, static_cast<unsigned>(value));
+    integer(key, static_cast<unsigned>(value >> 32));
+  };
+  auto source = [&](const Token &t) {
+    auto i = units.find(t.source.text());
+    if (i == units.end() || t.generated || t.expansion)
+      return false;
+    key += t.source.text();
+    key.push_back(0);
+    scalar(i->second.source);
+    scalar(i->second.syntax);
+    scalar(t.position);
+    return true;
+  };
+  auto typeKey = [&](const auto &self, const SemanticType &type,
+                     unsigned depth) -> bool {
+    if (depth > 16 || key.size() > maxKeyBytes)
+      return false;
+    integer(key, type.kind);
+    if (plainScalar(type) || type == SemanticType::Void)
+      return true;
+    if (type.kind == SemanticType::RawPointer && type.arguments.size() == 1 &&
+        type == SemanticType::rawPointerTo(type.arguments.front(),
+                                           type.pointerAccess)) {
+      integer(key, static_cast<unsigned>(type.pointerAccess));
+      return self(self, type.arguments.front(), depth + 1);
+    }
+    if (type.kind == SemanticType::Class &&
+        type == SemanticType::classType(type.classId, type.arguments,
+                                        type.valueArguments)) {
+      auto *cls = model.findClassType(type.classId);
+      if (!cls || !cls->declaration || !source(cls->declaration->name()))
+        return false;
+    } else if (type.kind == SemanticType::Enum &&
+               type == SemanticType::enumType(type.enumId, type.arguments,
+                                              type.valueArguments)) {
+      auto *e = model.findEnumType(type.enumId);
+      if (!e || !e->declaration || !source(e->declaration->name()))
+        return false;
+    } else
+      return false;
+    integer(key, type.arguments.size());
+    for (const auto &arg : type.arguments)
+      if (!self(self, arg, depth + 1))
+        return false;
+    integer(key, type.valueArguments.size());
+    for (const auto &arg : type.valueArguments) {
+      if (arg.kind != CompileTimeValue::UInt64 || arg.expression)
+        return false;
+      scalar(arg.value);
+    }
+    return true;
+  };
+  if (!source(name) || !typeKey(typeKey, receiver, 0))
+    return {};
+  GenericSubstitution sub;
+  for (std::size_t i = 0; i < receiver.arguments.size(); ++i) {
+    const auto &p = owner->genericParameters[i];
+    if (p.pack || p.value || !p.typeArgumentPath.empty())
+      return {};
+    sub.types.emplace(p.id, receiver.arguments[i]);
+  }
+  for (const auto &field : owner->fields) {
+    const auto *d = field.declaration;
+    if (!d || d->name().lexeme != get->name().lexeme)
+      continue;
+    auto b = model.findBinding(*d);
+    if (!b || !b->symbol || !source(d->name()))
+      return {};
+    auto type = substituteSemanticType(field.type, sub, &model);
+    if ((!plainScalar(type) && type.kind != SemanticType::RawPointer) ||
+        type != f.returnType || !typeKey(typeKey, type, 0) ||
+        key.size() > maxKeyBytes)
+      return {};
+    auto *ret =
+        stmtAs<ReturnStmt>(f.declaration->body()->statements().front().get());
+    CheckedInstanceField result{.function = f.declaration,
+                                .statement = ret,
+                                .member = get,
+                                .receiver = receiver,
+                                .type = type,
+                                .field = b->symbol,
+                                .key = std::move(key)};
+    const auto saved = previous.find(result.key);
+    if (saved != previous.end() && saved->second.size() == 16) {
+      std::string_view bytes = saved->second;
+      InstanceProjectionProgram program{};
+      for (auto &v : program.values) {
+        v.kind =
+            static_cast<HirValueKind>(static_cast<unsigned char>(bytes[0]));
+        v.category =
+            static_cast<ValueCategory>(static_cast<unsigned char>(bytes[1]));
+        v.access =
+            static_cast<AccessMode>(static_cast<unsigned char>(bytes[2]));
+        bytes.remove_prefix(3);
+        v.traits = *readInteger(bytes);
+      }
+      program.fieldInput = static_cast<unsigned char>(bytes[0]);
+      program.returnedValue = static_cast<unsigned char>(bytes[1]);
+      const bool places =
+          std::ranges::all_of(program.values, [](const auto &v) {
+            return v.category == ValueCategory::Place &&
+                   (v.access == AccessMode::Mutable ||
+                    v.access == AccessMode::ReadOnly);
+          });
+      if (places && program.values.front().kind == HirValueKind::This &&
+          program.values.back().kind == HirValueKind::MemberAccess &&
+          program.fieldInput == 0 && program.returnedValue == 1)
+        result.program = program;
+    }
+    if (restoring && !result.program)
+      return {};
+    return result;
+  }
+  return {};
+}
+
+namespace {
+bool projectionFacts(const CheckedInstanceField &r,
+                     const SemanticModel &model) {
+  const Expr &owner = *r.member->object(), &field = *r.member;
+  const auto *oi = model.findExpression(owner),
+             *fi = model.findExpression(field);
+  const auto *op = model.findPlace(owner), *fp = model.findPlace(field);
+  const auto *event = model.findOwnershipEvent(field);
+  return oi && fi && oi->type == r.receiver && fi->type == r.type &&
+         oi->category == ValueCategory::Place &&
+         fi->category == ValueCategory::Place &&
+         oi->updateArithmeticType == UpdateArithmeticDomain{} &&
+         fi->updateArithmeticType == UpdateArithmeticDomain{} &&
+         !model.findResolvedSymbol(owner) &&
+         model.findResolvedSymbol(field) == r.field && op && op->receiver &&
+         !op->root && op->projections.empty() &&
+         op->domain == PlaceDomain{.snapshot = model.placeSnapshot()} && fp &&
+         fp->domain == op->domain && fp->receiver && !fp->root &&
+         fp->projections ==
+             std::vector<PlaceProjection>{
+                 {.kind = PlaceProjectionKind::Field, .field = r.field}} &&
+         !model.findOwnershipEvent(owner) && event &&
+         event->kind == OwnershipEventKind::Read && event->place == *fp &&
+         event->before == OwnershipStateSet::Available &&
+         event->after == OwnershipStateSet::Available && event->reachable &&
+         !model.findConstant(owner) && !model.findConstant(field) &&
+         !model.findContextualConversion(field) && !model.findOperator(field) &&
+         model.unsafeOperation(field) == UnsafeOperationKind::None;
+}
+} // namespace
+
+bool CheckedBodyCache::matchesInstanceField(const CheckedInstanceField &r,
+                                            const SemanticModel &model) const {
+  if (!r.program || !projectionFacts(r, model))
+    return false;
+  const std::array<const Expr *, 2> sources{
+      r.member->object().get(), static_cast<const Expr *>(r.member)};
+  for (unsigned i = 0; i < sources.size(); ++i) {
+    auto *info = model.findExpression(*sources[i]);
+    const auto &v = r.program->values[i];
+    if (info->category != v.category || info->access != v.access ||
+        traitIdentity(info->traits) != v.traits)
+      return false;
+  }
+  return true;
+}
+
+void CheckedBodyCache::captureInstanceField(const CheckedInstanceField &r,
+                                            const SemanticModel &model,
+                                            const HirBody &body) {
+  if (!model.isCompleteProjectionDelta(*r.function, *r.statement, *r.member))
+    return;
+  if (body.values.size() != 2 || body.statements.size() != 1 ||
+      body.roots.size() != 1 || !body.bindings.empty() ||
+      !body.dropObligations.empty() || !body.directInitializations.empty() ||
+      !body.contextualConstructions.empty() ||
+      !body.emptyReturnConstructions.empty() ||
+      !body.immediateVoidCompletions.empty() || !body.sourceAliases.empty() ||
+      !projectionFacts(r, model))
+    return;
+  const auto &owner = body.values[0], &field = body.values[1];
+  const auto &ret = body.statements[0];
+  if (owner.kind != HirValueKind::This ||
+      owner.source != r.member->object().get() || owner.symbol ||
+      !owner.operands.empty() || field.kind != HirValueKind::MemberAccess ||
+      field.symbol != r.field || field.source != r.member ||
+      field.operands != std::vector<HirValueId>{owner.id} ||
+      field.operation != TokenKind::DOT ||
+      ret.kind != HirStatementKind::Return || ret.source != r.statement ||
+      ret.value != field.id || body.roots.front() != ret.id)
+    return;
+  std::string bytes;
+  for (auto *v : {&owner, &field}) {
+    if (v->info != *model.findExpression(*v->source) ||
+        v->unsafeOperation != UnsafeOperationKind::None ||
+        v->intrinsic != IntrinsicKind::None || v->receiver || v->constant ||
+        !v->definedFailure.empty() || v->borrowDependencies ||
+        v->dropObligation || !v->sequencedInputs.empty() || v->callPlan ||
+        v->functionTarget || v->regionBody || !v->defaultArguments.empty() ||
+        !v->parameterTypes.empty() || v->literal ||
+        v->programConstantSubstitution || v->intrinsicCallContractProof ||
+        v->objectLayoutType || v->neverReturns ||
+        v->noNormalBorrowResultProof || v->tracksCaller || v->callerLocation ||
+        v->callerLocationProof || v->sourceLocation ||
+        v->synchronization != SynchronizationOperation{} ||
+        v->borrowOrigin != BorrowOriginKind::None || v->borrowPlace ||
+        !v->borrowArguments.empty() || !v->borrowFields.empty() ||
+        !v->captureBorrowDependencies.empty() || v->storedReferenceAccess ||
+        v->retainedReceiverProjection || v->retainedReceiverOwner ||
+        v->propagation)
+      return;
+    bytes.push_back(static_cast<char>(v->kind));
+    bytes.push_back(static_cast<char>(v->info.category));
+    bytes.push_back(static_cast<char>(v->info.access));
+    integer(bytes, traitIdentity(v->info.traits));
+  }
+  bytes.push_back(0); // source-relative input of the field instruction
+  bytes.push_back(1); // source-relative input of the return instruction
+  keep(r.key, std::move(bytes));
+}
+void CheckedBodyCache::keepInstanceField(const CheckedInstanceField &r) {
+  keep(r.key, previous.at(r.key));
+}
+
 void CheckedBodyCache::keep(std::string identity, std::string recipe) {
   if (used.size() >= maxRows)
     return;

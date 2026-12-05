@@ -2744,6 +2744,14 @@ private:
     const bool cacheableSourceBody =
         checkedBodies && !concreteInstance && !editedDeclaration && block &&
         block == bodyDeclaration->body().get() && !constantExpression;
+    std::optional<CheckedInstanceField> instanceField;
+    if (checkedBodies && concreteInstance && concrete && !editedDeclaration &&
+        !constantExpression && block &&
+        block == bodyDeclaration->body().get() &&
+        trustedSources.contains(bodyDeclaration->name().source.text()) &&
+        CheckedBodyCache::instanceFieldSource(*concrete))
+      instanceField = checkedBodies->instanceField(*concrete, *model,
+                                                   currentReceiverType, false);
     bool restoredBody = false;
     if (constantExpression &&
         snapshot.declaration == constantExpressionFunction) {
@@ -2760,6 +2768,42 @@ private:
            .source = bodyDeclaration->body()->statements().front().get(),
            .value = result},
           body));
+    } else if (instanceField &&
+               checkedBodies->matchesInstanceField(*instanceField, *model)) {
+      ensurePlaceDomain(body);
+      const auto &read = *instanceField;
+      const auto append = [&](const Expr &source, HirValueKind kind,
+                              SymbolId symbol, std::vector<HirValueId> inputs,
+                              std::optional<TokenKind> operation) {
+        HirValue value{.id = nextValueId++,
+                       .kind = kind,
+                       .source = &source,
+                       .info = *model->findExpression(source),
+                       .symbol = symbol,
+                       .operands = std::move(inputs),
+                       .operation = operation};
+        value.place = qualifyPlace(*model->findPlace(source), body.placeDomain);
+        if (const auto *event = model->findOwnershipEvent(source))
+          value.ownership = qualifyOwnershipEvent(*event, body.placeDomain);
+        auto id = value.id;
+        output.program.sourceValueIds[&source].push_back(id);
+        body.values.push_back(std::move(value));
+        return id;
+      };
+      const auto &program = *read.program;
+      std::array<HirValueId, 2> ids;
+      ids[0] =
+          append(*read.member->object(), program.values[0].kind, 0, {}, {});
+      ids[1] = append(*read.member, program.values[1].kind, read.field,
+                      {ids[program.fieldInput]}, read.member->access().kind);
+      body.roots.push_back(
+          appendStatement({.kind = HirStatementKind::Return,
+                           .source = read.statement,
+                           .value = ids[program.returnedValue]},
+                          body));
+      checkedBodies->keepInstanceField(read);
+      restoredBody = true;
+      ++checkedBodies->loweredInstanceFields;
     } else if (auto saved =
                    cacheableSourceBody
                        ? checkedBodies->lookupForLowering(*declaration, *model)
@@ -2943,6 +2987,9 @@ private:
     output.program.functions[index].body = std::move(body);
     output.program.functions[index].parameterBindings =
         std::move(parameterBindings);
+    if (instanceField && !restoredBody)
+      checkedBodies->captureInstanceField(*instanceField, *model,
+                                          output.program.functions[index].body);
     if (cacheableSourceBody && !restoredBody)
       checkedBodies->capture(*declaration, *model,
                              output.program.functions[index].body);

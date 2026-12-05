@@ -304,6 +304,7 @@ public:
   // trusted constexpr definitions too.
   CheckedBodyCache *checkedBodies = nullptr;
   CheckedReturnBody *activeCheckedReturns = nullptr;
+  bool restoreInstanceProjection(const FunctionInfo &);
   SemanticType checkedReturnValue(const ReturnStmt &stmt);
   bool deferConstexprBodies = true;
   bool analysisCancelled = false;

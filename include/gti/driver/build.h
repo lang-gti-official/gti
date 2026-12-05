@@ -124,6 +124,8 @@ struct BuildCacheResult {
   unsigned nativeSources = 0;
   unsigned reusedNativeSources = 0;
   std::size_t reusedParsedUnits = 0;
+  std::size_t checkedInstanceFields = 0;
+  std::size_t loweredInstanceFields = 0;
   std::size_t restoredCheckedFunctions = 0;
   std::size_t restoredLoweredFunctions = 0;
   std::size_t reusedHirExpressions = 0;

@@ -2,6 +2,7 @@
 #include "gti/ast_clone.h"
 
 #include "diagnostic_registry.h"
+#include "gti/checked_body_cache.h"
 #include "gti/compiled_template_body.h"
 #include "gti/diagnostic.h"
 #include "gti/hir.h"
@@ -2025,8 +2026,10 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
                                       options.completionOffset.has_value());
     semantic.setConstantEvaluationReuse(options.reuseConstantEvaluations);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);
-    if (usesCheckedBodyCache(options))
+    if (usesCheckedBodyCache(options)) {
+      options.checkedBodies->bindSources(result.sourceGraph);
       semantic.setCheckedBodyCache(options.checkedBodies.get());
+    }
     if (preamble != nullptr) {
       semantic.adoptPreamble(preamble,
                              semanticPreambleDeclarationCount(*preamble));

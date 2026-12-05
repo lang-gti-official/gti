@@ -2706,6 +2706,10 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
                 << " checked functions; reconstructed "
                 << result.cache.restoredLoweredFunctions
                 << " HIR function bodies";
+    if (result.cache.checkedInstanceFields || result.cache.loweredInstanceFields)
+      std::cerr << "; restored generic stdlib field reads in "
+                << result.cache.checkedInstanceFields << " checks and "
+                << result.cache.loweredInstanceFields << " HIR bodies";
     if (result.cache.reusedHirExpressions)
       std::cerr << "; restored HIR full-expression assignments for "
                 << result.cache.reusedHirExpressions << " bodies";

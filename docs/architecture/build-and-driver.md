@@ -963,8 +963,20 @@ functions with replayed return expressions from reconstructed HIR bodies.
 
 This representation covers non-generic functions returning built-in scalar
 expressions over literals, parameters or passive record fields, optionally after
-guarded returns. Other statements, ownership-bearing values, generic instances
-and operations with defined-failure records use ordinary checking and lowering.
+guarded returns.
+
+Concrete methods of generic stdlib classes can also reuse a direct
+`return this.field;` across processes. The writer admits a body after checking
+the complete instance-local semantic tables and the lowered receiver, field read
+and return. The key binds the stdlib declaration and concrete type arguments to
+source identities. The next process resolves the current field symbol and
+rechecks the concrete field type and ownership traits. For a scalar result it
+can restore the checked body before starting flow analysis. For a raw pointer
+result the checker still runs. Both can restore HIR, with fresh value IDs and
+body-local places. Changing the source unit that declares an element type
+invalidates that specialization, even when its name stays the same. Verbose
+builds report the generic semantic and HIR counts separately. Other generic
+bodies, including calls and cleanup, still use ordinary checking and lowering.
 A damaged snapshot falls back to a normal build. Initial MIR lowering still
 processes the current target. HIR can restore a body’s full-expression assignments when its current
 value edges and ordered roots match a previous lowering. Root selection and

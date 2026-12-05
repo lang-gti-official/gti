@@ -4928,6 +4928,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     if (frontendSnapshot) {
       const auto &reuse = compilation.frontendReuse();
       frontendSnapshot->save(reuse, result.compilation);
+      result.cache.checkedInstanceFields = reuse.checkedBodies->checkedInstanceFields;
+      result.cache.loweredInstanceFields = reuse.checkedBodies->loweredInstanceFields;
       result.cache.restoredCheckedFunctions = reuse.checkedBodies->checkedHits;
       result.cache.restoredLoweredFunctions = reuse.checkedBodies->loweredHits;
       result.cache.reusedHirExpressions = reuse.hirExpressions->restoredHits();
