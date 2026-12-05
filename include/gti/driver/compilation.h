@@ -235,6 +235,7 @@ struct CompilationInputs {
   std::vector<Diagnostic> diagnostics;
   bool sourceValid = false;
   std::string standardLibraryBundleDigest;
+  std::string projectLibraryBundleDigest;
 
   [[nodiscard]] bool succeeded() const { return sourceValid; }
 };

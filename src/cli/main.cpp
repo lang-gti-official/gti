@@ -268,8 +268,7 @@ struct ProjectOptions {
     // Apply the default after resolving the target. Library producers and
     // provenance reports retain their own artifact/publication contracts.
     const bool eligible =
-        plan && !buildReport && plan->compiledImports().empty() &&
-        plan->backend() == lang::BackendKind::Llvm &&
+        plan && !buildReport && plan->backend() == lang::BackendKind::Llvm &&
         (plan->targetKind() == lang::driver::ProjectTargetKind::Executable ||
          plan->targetKind() == lang::driver::ProjectTargetKind::Test);
     const bool enabled = incremental.value_or(eligible && !codegenUnits);

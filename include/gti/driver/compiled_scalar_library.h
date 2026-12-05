@@ -20,6 +20,10 @@ struct CompiledLibraryInputs {
   std::vector<CompiledModuleImport> moduleImports;
 };
 
+// Admit selected project libraries before considering executable cache hits.
+[[nodiscard]] CompiledLibraryInputs loadProjectLibraryInputs(
+    const CompilationRequest &, std::span<const CompiledLibraryImport>,
+    const std::filesystem::path &runtime, ProgressObserver *progress);
 // Select installed, compatible standard modules reached by this compilation.
 [[nodiscard]] CompiledLibraryInputs
 loadStandardLibraryInputs(const CompilationRequest &,

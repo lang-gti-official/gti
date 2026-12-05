@@ -1568,6 +1568,12 @@ CompiledLibraryInputs prepareScalarConsumer(
                     : CompiledLibraryInputs{loadCompilationInputs(
                           effective, sourceLoader, progress, overlays)};
   CompiledLibraryInputs inputs{std::move(loaded.compilation)};
+  std::string receipt;
+  for (const auto &bundle : bundles) {
+    field(receipt, bundle.path.generic_string());
+    field(receipt, bundle.digest);
+  }
+  inputs.compilation.projectLibraryBundleDigest = hash(receipt);
   std::move(admitted).bind(inputs);
   std::ranges::move(loaded.imports, std::back_inserter(inputs.imports));
   std::ranges::move(loaded.moduleImports,
@@ -1819,6 +1825,15 @@ loadExecutableInputs(const CompilationRequest &request,
 } // namespace
 
 CompiledLibraryInputs
+loadProjectLibraryInputs(const CompilationRequest &request,
+                         std::span<const CompiledLibraryImport> imports,
+                         const std::filesystem::path &runtime,
+                         ProgressObserver *progress) {
+  return prepareScalarConsumer(request, imports, runtime, progress,
+                               StandardLibraryInput::Installed);
+}
+
+CompiledLibraryInputs
 loadStandardLibraryInputs(const CompilationRequest &request,
                           const std::filesystem::path &runtime,
                           ProgressObserver *progress) {
@@ -1836,8 +1851,11 @@ CompilationResult compileWithLibraryImports(
   ScalarBackend backend(std::move(imports), native);
   backend.importModuleEntries(std::move(moduleImports),
                               request.standardLibrary().root.string());
-  return compileWithBackend(request.withDefinitionClosure(), std::move(inputs),
-                            backend, progress);
+  auto checkedRequest = inputs.projectLibraryBundleDigest.empty()
+                            ? request.withDefinitionClosure()
+                            : request.forExecutable();
+  return compileWithBackend(checkedRequest, std::move(inputs), backend,
+                            progress);
 }
 
 CheckResult compiledScalarCheckResult(CompilationResult result) {

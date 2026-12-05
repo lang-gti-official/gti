@@ -81,7 +81,7 @@ def main():
         target = next(t for t in metadata["targets"] if t["name"] == "app")
         assert [i["package"] for i in target["compiledLibraries"]] == ["compiled-left", "compiled-right"]
         assert "compiledLibrary" not in target
-        run(consumer, command, "build-two-libraries", contains="cache bypassed")
+        run(consumer, command, "build-two-libraries", contains="cache miss")
         run(consumer, ["run", "app", "--release", "--no-build"], "execute-two-libraries")
         for name in ("left.gti", "right.gti"):
             assert not (consumer / name).exists(), "virtual interface leaked to disk"
