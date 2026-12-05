@@ -1,0 +1,14 @@
+// Borrowing captures of text views: a lambda cannot store text that borrows a
+// local owner through a view it captured by reference.
+import std.string;
+
+int main() {
+  mut std::string owner{"dynamic"};
+  mut std::string_view kept = "";
+  mut auto keep = [mut &kept, &owner]() -> void {
+    kept = owner.view();  //~ ERROR GTI-S2045
+  };
+  keep();
+  std::println(kept);
+  return 0;
+}

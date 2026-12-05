@@ -5964,6 +5964,15 @@ a method of an accessor's result keeps that transient accessor chain alive,
 child-first, up to the semantic owner, exactly as an accessor result passed to
 a constructor does.
 
+A capture whose referent is text, or holds stored references, also gets the
+abstract caller-owned `Stored` entry a reference formal gets. The capture's
+`Parameter` entry names that entry as its stored dependency, so a view read,
+edited or replaced through `[&view]` or `[mut &view]` has the same exact shell
+owner a view reached through a `std::string_view&` formal has. The shell check
+matches the entry to its own capture slot; another capture of the same lambda
+never supplies it. Forming a closure over a view that borrows a local owner
+remains a separate enclosing-body limitation.
+
 The closure environment, not a binding, holds a capture's entry loan for the
 whole call, so that loan has no carriers and a body-local reference alias never
 joins it as a formal's alias joins the formal's entry. The alias carries its

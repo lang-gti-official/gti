@@ -9369,10 +9369,12 @@ private:
     case EntryCarrier::BorrowCapture: {
       if (type.kind != SemanticType::Reference || type.arguments.size() != 1)
         return result;
+      // A borrowing capture is a reference to the enclosing body's carrier,
+      // as a reference formal is to its caller's: a referent holding stored
+      // references or text keeps an abstract caller-owned stored entry.
       const SemanticType &referent = type.arguments.front();
-      const bool dependency = !storedReferenceEntries(referent).empty() &&
-                              stored(referent, true, true);
-      (void)dependency;
+      if (!storedReferenceEntries(referent).empty() || isText(referent))
+        (void)stored(referent, true, true);
       result.push_back(
           {.kind = MirLoanKind::Parameter, .access = type.referenceAccess});
       return result;

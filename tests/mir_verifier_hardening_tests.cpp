@@ -272,9 +272,61 @@ void checkProvenanceOnlyCarrierOwners() {
   expect(forged >= 10, "#341 fixture exercises the carrier selections");
 }
 
+// A lambda's borrowing capture of a text view is a reference to the enclosing
+// body's view, as a reference formal is to its caller's: its shell loan keeps
+// that capture's own abstract text entry, never another capture's.
+void checkBorrowCaptureTextEntries() {
+  const auto frontend = analyzeWithStandardLibrary(
+      "capture-text-entries.gti",
+      "import std.string;\n"
+      "int main() {\n"
+      "  mut std::string_view first = \"one\";\n"
+      "  std::string_view second = \"two\";\n"
+      "  mut auto both = [mut &first, &second]() -> std::size_t {\n"
+      "    first = \"three\";\n"
+      "    return first.size() + second.size();\n"
+      "  };\n"
+      "  return both() == 8 ? 0 : 1;\n"
+      "}\n");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "borrowing text captures verify");
+  if (!frontend.canGenerateCode())
+    return;
+  std::size_t forged = 0;
+  for (const auto &lambda : frontend.mir.lambdaInstances()) {
+    std::vector<std::pair<std::size_t, lang::MirLoanId>> shells;
+    for (const auto &loan : lambda.body.loans) {
+      const auto *source = lambda.body.findPlace(loan.source);
+      if (loan.entry && loan.kind == lang::MirLoanKind::Parameter &&
+          loan.storedDependency != 0 && source != nullptr &&
+          source->capture != 0)
+        shells.emplace_back(loan.id - 1, loan.storedDependency);
+    }
+    if (shells.size() != 2)
+      continue;
+    const auto rejects = [&](std::size_t index, lang::MirLoanId dependency) {
+      auto malformed = frontend.mir;
+      auto &body = writable(*malformed.findLambda(lambda.id)).body;
+      body.loans[shells[index].first].storedDependency = dependency;
+      ++forged;
+      return !lang::verifyMirProgram(malformed).valid();
+    };
+    for (std::size_t index = 0; index < shells.size(); ++index) {
+      expect(rejects(index, 0),
+             "a capture's text shell without its stored entry is rejected");
+      expect(rejects(index, shells[1 - index].second),
+             "a capture's text shell over another capture's entry is "
+             "rejected");
+    }
+  }
+  expect(forged == 4, "the fixture forges both capture text shells");
+}
+
 } // namespace
 
 int main() {
+  checkBorrowCaptureTextEntries();
   checkProvenanceOnlyCarrierOwners();
   checkConstructorFieldStages();
   checkPlaceProjectionTypes();
