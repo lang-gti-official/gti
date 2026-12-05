@@ -5150,16 +5150,28 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       units.emplace(request.cache()->root / "codegen-unit-v1",
                     *request.managedOutput(), std::move(unitProducer));
     auto packageCode = compilationInputs.packageCode;
-    if (standardImports.empty() && moduleImports.empty())
-      result.compilation = compileToSelectedBackend(
-          compilation, std::move(compilationInputs), progress,
-          units ? &*units : nullptr,
-          allowsRuntimeText && (cacheEntry || !request.cache()) ? &runtimePlan
-                                                                : nullptr);
-    else
-      result.compilation = compileWithLibraryImports(
-          compilation, std::move(compilationInputs), std::move(standardImports),
-          progress, units ? &*units : nullptr, std::move(moduleImports));
+    try {
+      if (standardImports.empty() && moduleImports.empty())
+        result.compilation = compileToSelectedBackend(
+            compilation, std::move(compilationInputs), progress,
+            units ? &*units : nullptr,
+            allowsRuntimeText && (cacheEntry || !request.cache()) ? &runtimePlan
+                                                                  : nullptr);
+      else
+        result.compilation = compileWithLibraryImports(
+            compilation, std::move(compilationInputs),
+            std::move(standardImports), progress, units ? &*units : nullptr,
+            std::move(moduleImports));
+    } catch (const std::invalid_argument &error) {
+      // Project template recipes are validated against the ordinary syntax
+      // during parsing, after the archive and object have been admitted.
+      if (!compiledImport)
+        throw;
+      result.status = ExecutableBuildStatus::CompilationFailure;
+      result.driverDiagnostic =
+          "gti: compiled library: " + std::string(error.what());
+      return result;
+    }
     hasRuntimeData =
         result.compilation.succeeded() && !runtimePlan.sites.empty();
     if (packageCode) {
