@@ -1,0 +1,22 @@
+// A borrowed temporary and a returned record held in a local each drop exactly once.
+//@ run-pass
+mut int drops = 0;
+
+struct Guard {
+  int value;
+  Guard(int n) : value(n) {}
+  ~Guard() { drops = drops + 1; }
+};
+
+int inspect(Guard& guard) { return guard.value; }
+Guard make(int value) { return Guard(value); }
+
+int use() {
+  Guard local = make(7);
+  return inspect(Guard(4)) + local.value;
+}
+
+int main() {
+  int observed = use();
+  return observed == 11 && drops == 2 ? 0 : 1;
+}

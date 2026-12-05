@@ -1,7 +1,8 @@
-// An entry edit restores a check in an uncalled import, and a changed callee still invalidates its caller's borrow.
+// An edited uncalled function restores its unchanged boundary check, and a changed callee still invalidates its caller's borrow.
 $ gti build --verbose
 !stderr: restored MIR boundary checks
 $ python3 edit.py entry
+$ python3 edit.py body
 $ gti run --verbose
 ? 1
 stderr: restored MIR boundary checks

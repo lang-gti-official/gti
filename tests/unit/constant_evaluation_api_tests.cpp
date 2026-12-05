@@ -742,6 +742,14 @@ int main() { return staged_expected() - 42; }
               candidate.intrinsicCallContract = foreignContract;
         expect(!lang::verifyMirProgram(malformed).valid(),
                "staged intrinsic contracts reject a foreign semantic snapshot");
+        const auto raw =
+            lang::evaluateMirConstantFunction(malformed, function.id, {});
+        expect(raw.failure ==
+                       lang::ConstantEvaluationFailure::UnsupportedExpression &&
+                   raw.detail.starts_with(
+                       "Constant execution requires verified MIR"),
+               "raw constant evaluation verifies its own program before "
+               "execution");
         ++mutations;
       }
   }
@@ -2036,6 +2044,52 @@ GTI_UNIT_TEST(staged_closure_journal_limits) {
   value = std::make_shared<const int>(1);
   expect(!journal.reserve(value, 11) && journal.reserve(value, 10),
          "an oversized implementation cannot displace an exact-fit write");
+  return failures == 0 ? 0 : 1;
+}
+
+GTI_UNIT_TEST(procedural_expansion_portable_reuse) {
+  // Equal written arguments are evaluated once per analysis wherever they
+  // appear. Different arguments, and every invocation when reuse is disabled,
+  // still execute.
+  const std::string library = R"(
+export module portable_reuse;
+import std.syntax;
+export #macro(proc) std::syntax::expr identity(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(
+      input, uint64_t(1), std::syntax::size(input) - uint64_t(1)));
+}
+)";
+  const std::string source = R"(
+import "library.gti";
+int first(int value) { return identity!({value}); }
+int second(int value) {
+  int other = value;
+  return other + identity!({value});
+}
+int third(int value) { return identity!({value + 1}); }
+int main() { return first(0) + second(0) + third(-1); }
+)";
+  const auto executions = [&](bool reuse) {
+    lang::FrontendWorkMetrics metrics;
+    lang::FrontendOptions options;
+    options.workMetrics = &metrics;
+    options.reuseConstantEvaluations = reuse;
+    gti_test::TemporaryDirectory project;
+    const auto result = lang::Frontend(options).analyze(
+        project.root() / "main.gti", source, {standardLibraryPrelude()},
+        {{(project.root() / "library.gti").string(), library}},
+        {standardLibraryRoot()});
+    return std::tuple{result.canGenerateCode(), metrics.proceduralExecutions,
+                      metrics.proceduralExpansionReuses};
+  };
+  const auto reused = executions(true);
+  expect(std::get<0>(reused) && std::get<1>(reused) == 2 &&
+             std::get<2>(reused) >= 1,
+         "equal arguments at two invocations execute the macro once");
+  const auto independent = executions(false);
+  expect(std::get<0>(independent) && std::get<1>(independent) >= 3 &&
+             std::get<2>(independent) == 0,
+         "disabling reuse executes every invocation");
   return failures == 0 ? 0 : 1;
 }
 

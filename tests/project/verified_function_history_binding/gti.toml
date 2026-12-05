@@ -1,0 +1,10 @@
+manifest-version = 1
+[package]
+name = "verified-history-binding"
+version = "0.1.0"
+[targets.reader]
+kind = "executable"
+root = "main.gti"
+[targets.donor]
+kind = "executable"
+root = "donor.gti"

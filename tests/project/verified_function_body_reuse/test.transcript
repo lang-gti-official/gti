@@ -1,0 +1,29 @@
+// Reuse an unchanged record reader, recheck a caller after a transitive write changes, and match a fresh build.
+$ gti run --verbose
+? 6
+$ python3 edit.py entry
+$ gti run --verbose
+? 7
+stderr: verified function bodies
+!stderr: reused 0 verified function bodies
+$ python3 edit.py overlap
+$ gti build
+? 65
+stderr: main.gti:6:14: error[GTI-S2045]
+stderr: The conflicting transitive storage access occurs here.
+$ gti build --no-cache
+? 65
+stderr: main.gti:6:14: error[GTI-S2045]
+stderr: The conflicting transitive storage access occurs here.
+$ python3 edit.py recover
+$ gti run
+? 7
+$ gti run --no-cache
+? 7
+$ python3 edit.py region
+$ gti build
+? 65
+stderr: middle.gti:6:37: error[GTI-S2127]
+$ gti build --no-cache
+? 65
+stderr: middle.gti:6:37: error[GTI-S2127]

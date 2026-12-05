@@ -3,6 +3,7 @@
 #include "../../src/compiler/mir_verification_session.h"
 #include "gti/frontend.h"
 #include "gti/mir_lowering.h"
+#include "gti/mir_verifier.h"
 #include "unit_test.h"
 
 #include <iostream>
@@ -97,6 +98,19 @@ GTI_UNIT_TEST(incremental_mir_boundary_inputs) {
   };
   if (restoredConflict() || restored.restoredBoundaryHits() != 1)
     return 1;
+  // Unsigned partial rows cannot be promoted by restoring them alongside
+  // a function snapshot, even if nobody visits their associated bodies.
+  MirVerificationCache collecting;
+  collecting.restoreBoundarySnapshot(cache.boundarySnapshot());
+  collecting.restoreVerifiedFunctionSnapshot({});
+  if (!collecting.boundarySnapshot().empty())
+    return 1;
+  mir_detail::VerificationSession checked(&collecting, nullptr);
+  auto dom = computeMirDominance(body, &checked);
+  if (mir_detail::conflictingExpressionBoundaries(body, {2}, *dom, &checked) ||
+      collecting.restoredBoundaryHits() != 0 ||
+      collecting.boundarySnapshot().empty())
+    return 1;
   // Identical edges and markers. Moving the restart to after the marker
   // makes both markers reachable in one evaluation.
   std::swap(body.blocks[2].instructions[0], body.blocks[2].instructions[1]);
@@ -114,4 +128,150 @@ GTI_UNIT_TEST(incremental_mir_boundary_inputs) {
   // A malformed target can never hit a previously verified dominance tree.
   body.blocks[1].terminator.target = 12;
   return computeMirDominance(body, &session) ? 1 : 0;
+}
+
+GTI_UNIT_TEST(restored_mir_function_checks_snapshot_identity) {
+  using namespace lang;
+  const auto compile = [] {
+    return Frontend().analyze("snapshot.gti",
+                              "int main() { int n = 4; return n; }");
+  };
+  const auto original = compile();
+  const auto edited = compile();
+  if (!original.mirValid || !edited.mirValid)
+    return 1;
+  const auto &functions = original.mir.functionInstances();
+  for (const auto &originalFn : functions) {
+    const auto *currentFn = edited.mir.findFunctionInstance(originalFn.id);
+    if (!currentFn || currentFn->body.places.empty())
+      continue;
+    auto body = currentFn->body;
+    auto keyed =
+        std::find_if(body.places.begin(), body.places.end(),
+                     [](const auto &place) { return place.key.has_value(); });
+    if (keyed == body.places.end())
+      continue;
+    if (!body.placeDomain.snapshot ||
+        body.placeDomain.snapshot == originalFn.body.placeDomain.snapshot)
+      return 1;
+    MirVerificationCache first;
+    first.restoreVerifiedFunctionSnapshot({});
+    mir_detail::VerificationSession cold(&first, nullptr);
+    if (!verifyMirBody(originalFn.body, originalFn.id, &cold, &original.mir)
+             .valid())
+      return 1;
+    MirVerificationCache next;
+    next.restoreVerifiedFunctionSnapshot(first.verifiedFunctionSnapshot());
+    mir_detail::VerificationSession warm(&next, nullptr);
+    if (!verifyMirBody(body, currentFn->id, &warm, &edited.mir).valid() ||
+        next.restoredFunctionHits() != 1 ||
+        next.restoredFunctionLoanHits() != 1)
+      return 1;
+    // The new analysis owns every place. A key left in the old analysis
+    // breaks that relationship and must go through the rejecting verifier.
+    keyed->key->domain.snapshot = originalFn.body.placeDomain.snapshot;
+    return verifyMirBody(body, currentFn->id, &warm, &edited.mir).valid() ? 1
+                                                                          : 0;
+  }
+  return 1;
+}
+
+GTI_UNIT_TEST(restored_mir_function_checks_current_cleanup) {
+  using namespace lang;
+  const auto result = Frontend().analyze(
+      "cleanup.gti", "struct Owner { Owner() {} ~Owner() {} }; "
+                     "int main() { Owner live{}; return 1; }");
+  if (!result.mirValid || !result.diagnostics.empty())
+    return 1;
+  for (const auto &fn : result.mir.functionInstances()) {
+    if (fn.body.dropObligations.empty())
+      continue;
+    MirVerificationCache first;
+    first.restoreVerifiedFunctionSnapshot({});
+    mir_detail::VerificationSession cold(&first, nullptr);
+    if (!verifyMirBody(fn.body, fn.id, &cold, &result.mir).valid())
+      return 1;
+    auto snapshot = first.verifiedFunctionSnapshot();
+    if (snapshot.empty())
+      return 1;
+    MirVerificationCache next;
+    next.restoreVerifiedFunctionSnapshot(snapshot);
+    mir_detail::VerificationSession warm(&next, nullptr);
+    if (!verifyMirBody(fn.body, fn.id, &warm, &result.mir).valid() ||
+        next.restoredFunctionHits() != 1)
+      return 1;
+    // Leave every declaration, instruction and edge alone. Discard only the
+    // verified cleanup inventory. A receipt from the original body must miss.
+    auto damaged = fn.body;
+    damaged.dropObligations.clear();
+    return verifyMirBody(damaged, fn.id, &warm, &result.mir).valid() ||
+                   next.restoredFunctionHits() != 1
+               ? 1
+               : 0;
+  }
+  return 1;
+}
+
+GTI_UNIT_TEST(restored_mir_function_source_labels) {
+  using namespace lang;
+  const auto compile = [](std::string first) {
+    first.resize(64, ' '); // Keep the target's source spans fixed.
+    return Frontend().analyze(
+        "labels.gti", first + " int id(int n) { return n; }"
+                              " int target(int n) { return id(n); }"
+                              " int main() { return target(first(3)); }");
+  };
+  const auto original = compile("int first(int n) { return n; }");
+  const auto edited =
+      compile("int first(int n) { if (n > 0) { return n; } return n; }");
+  if (!original.mirValid || !edited.mirValid)
+    return 1;
+  for (const auto &instance : original.hir.functionInstances()) {
+    if (!instance.source || instance.source->name().lexeme != "target")
+      continue;
+    const auto *old = original.mir.findFunctionInstance(instance.id);
+    const auto *current = edited.mir.findFunctionInstance(instance.id);
+    if (!old || !current || old->body.values.empty() ||
+        current->body.values.empty() || old->body.fullExpressions.empty() ||
+        current->body.fullExpressions.empty() ||
+        old->body.values.front().sourceValue ==
+            current->body.values.front().sourceValue ||
+        old->body.fullExpressions.front().statement ==
+            current->body.fullExpressions.front().statement)
+      return 1;
+
+    MirVerificationCache producer;
+    producer.restoreVerifiedFunctionSnapshot({});
+    mir_detail::VerificationSession cold(&producer, nullptr);
+    if (!verifyMirBody(old->body, old->id, &cold, &original.mir).valid())
+      return 1;
+    MirVerificationCache restored;
+    restored.restoreVerifiedFunctionSnapshot(
+        producer.verifiedFunctionSnapshot());
+    mir_detail::VerificationSession warm(&restored, nullptr);
+    if (!verifyMirBody(current->body, current->id, &warm, &edited.mir)
+             .valid() ||
+        restored.restoredFunctionHits() != 1 ||
+        restored.restoredFunctionLoanHits() != 1)
+      return 1;
+
+    // An independent offset on one use must never certify a staged argument
+    // for a different invocation, even with unchanged CFG and callee.
+    auto damaged = current->body;
+    for (auto &block : damaged.blocks) {
+      for (auto &instruction : block.instructions) {
+        if (instruction.kind != MirInstructionKind::CallInput ||
+            !instruction.callSite)
+          continue;
+        instruction.callSite += 37;
+        const auto fresh =
+            verifyMirBody(damaged, current->id, nullptr, &edited.mir);
+        const auto reused =
+            verifyMirBody(damaged, current->id, &warm, &edited.mir);
+        return fresh.valid() || reused.valid() ||
+               fresh.errors.front().message != reused.errors.front().message;
+      }
+    }
+  }
+  return 1;
 }

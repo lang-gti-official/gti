@@ -2708,6 +2708,12 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     if (result.cache.reusedMirRoundBodies)
       std::cerr << "; " << result.cache.reusedMirRoundBodies
                 << " MIR bodies reused between lowering rounds";
+    if (result.cache.reusedVerifiedFunctions)
+      std::cerr << "; reused " << result.cache.reusedVerifiedFunctions
+                << " verified function bodies";
+    if (result.cache.reusedVerifiedLoanChecks)
+      std::cerr << "; reused " << result.cache.reusedVerifiedLoanChecks
+                << " function borrow checks";
     std::cerr << '\n';
   }
   for (const lang::driver::NativeCCompilationResult &compilation :

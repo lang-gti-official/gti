@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -42,6 +43,7 @@
 
 #if !defined(_WIN32)
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace lang::driver {
@@ -2886,36 +2888,74 @@ private:
   std::filesystem::path root;
   std::string producer;
 };
+// The project owns its cache files. Only a digest recorded outside that
+// directory by a successful compiler run can attest a verification result.
+// One fixed-size stamp per bucket bounds storage across projects and versions.
+std::optional<std::filesystem::path>
+verifiedFunctionStamp(std::string_view key) {
+#if defined(__APPLE__) || defined(__linux__)
+  const auto uid = ::geteuid();
+  const auto directory = std::filesystem::path("/tmp") /
+                         ("gti-verified-functions-" + std::to_string(uid));
+  if (::mkdir(directory.c_str(), 0700) != 0 && errno != EEXIST)
+    return std::nullopt;
+  struct stat st{};
+  if (::lstat(directory.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) ||
+      st.st_uid != uid || (st.st_mode & 0777) != 0700)
+    return std::nullopt;
+  return directory / key.substr(0, 3);
+#else
+  (void)key;
+  return std::nullopt;
+#endif
+}
+
 class ProjectFrontendSnapshot {
 public:
   ProjectFrontendSnapshot(const ExecutableBuildRequest &request,
                           std::string_view producer)
       : policy(*request.managedOutput()) {
     IdentityBuilder id;
-    id.add("frontend-snapshot-v2", producer);
+    id.add("frontend-snapshot-v3", producer);
     id.add("entry", request.compilation().entry().string());
     key = id.finish();
-    path = request.cache()->root / "frontend-v2" / key;
+    path = request.cache()->root / "frontend-v3" / key;
+    stamp = verifiedFunctionStamp(key);
   }
   void load(FrontendReuse &reuse) const {
     reuse.hirExpressions = std::make_shared<HirExpressionCache>();
     reuse.mir = std::make_shared<MirVerificationCache>();
     reuse.testCatalog = std::make_shared<TestCatalogHint>();
+    if (stamp)
+      reuse.mir->restoreVerifiedFunctionSnapshot({});
     if (managedPathDiagnostic(policy, path, false))
       return;
     std::error_code ec;
-    if (std::filesystem::file_size(path, ec) > 15 * 1024 * 1024 || ec)
+    if (std::filesystem::file_size(path, ec) > 18 * 1024 * 1024 || ec)
       return;
     std::optional<std::string> warning;
-    auto parts = readCompilationObjects(path, key, 3, warning);
+    auto parts = readCompilationObjects(path, key, 4, warning);
     if (!parts)
       return;
-    if (parts->front().starts_with("M"))
-      reuse.mir->restoreBoundarySnapshot(
-          std::string_view(parts->front()).substr(1));
     if ((*parts)[1].starts_with("H"))
       reuse.hirExpressions->restore(std::string_view((*parts)[1]).substr(1));
-    auto &catalog = parts->back();
+    const std::string_view boundaries = parts->front();
+    const std::string_view functions = (*parts)[3];
+    bool authenticated = false;
+    if (stamp && boundaries.starts_with("M") && functions.starts_with("F") &&
+        functions.size() > 1 &&
+        std::filesystem::is_regular_file(
+            std::filesystem::symlink_status(*stamp, ec)) &&
+        std::filesystem::file_size(*stamp, ec) == key.size() + 128 && !ec) {
+      std::string error;
+      authenticated = readTextFile(*stamp, error) ==
+                      key + digestText(boundaries) + digestText(functions);
+    }
+    if (authenticated)
+      reuse.mir->restoreVerifiedFunctionSnapshot(functions.substr(1), true);
+    if ((authenticated || !stamp) && boundaries.starts_with("M"))
+      reuse.mir->restoreBoundarySnapshot(boundaries.substr(1));
+    auto &catalog = (*parts)[2];
     if (catalog.size() > 256 * 1024 || !catalog.starts_with("T\n"))
       return;
     std::istringstream lines(catalog.substr(2));
@@ -2942,11 +2982,19 @@ public:
         catalog += name + "\n";
       }
     }
+    auto functions = std::string("F");
+    if (stamp)
+      functions += reuse.mir->verifiedFunctionSnapshot();
+    auto boundaries = "M" + reuse.mir->boundarySnapshot();
     auto payload = compilationObjectsPayload(
-        {"M" + reuse.mir->boundarySnapshot(),
-         "H" + reuse.hirExpressions->snapshot(), std::move(catalog)});
+        {boundaries, "H" + reuse.hirExpressions->snapshot(), std::move(catalog),
+         functions});
     std::string error;
-    publishTextAtomically(path, key + digestText(payload) + payload, error);
+    if (publishTextAtomically(path, key + digestText(payload) + payload,
+                              error) &&
+        stamp && functions.size() > 1)
+      publishTextAtomically(
+          *stamp, key + digestText(boundaries) + digestText(functions), error);
   }
 
 private:
@@ -2976,6 +3024,7 @@ private:
   const ManagedOutputPolicy &policy;
   std::string key;
   std::filesystem::path path;
+  std::optional<std::filesystem::path> stamp;
 };
 class ProjectCodegenUnitCache final : public LlvmCodegenUnitCache {
 public:
@@ -5101,6 +5150,9 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       result.cache.reusedParsedUnits = reuse.bodyStore->reusedUnits;
       result.cache.restoredMirBoundaryChecks =
           reuse.mir->restoredBoundaryHits();
+      result.cache.reusedVerifiedFunctions = reuse.mir->restoredFunctionHits();
+      result.cache.reusedVerifiedLoanChecks =
+          reuse.mir->restoredFunctionLoanHits();
       result.cache.reusedMirRoundBodies = reuse.mir->reusedLowerings();
     }
     if (units && units->attempts) {

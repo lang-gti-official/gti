@@ -1,0 +1,14 @@
+// Transplanting a valid second target's function history with a repaired project checksum still requires a fresh body check.
+$ gti run reader --verbose
+? 6
+$ python3 record.py remember
+$ gti run donor --verbose
+? 10
+$ python3 record.py transplant
+$ gti run reader --verbose
+? 8
+!stderr: verified function bodies
+stderr: Diagnostics: 0 errors, 0 warnings
+$ gti run reader --no-cache
+? 8
+stderr: Diagnostics: 0 errors, 0 warnings

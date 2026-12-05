@@ -1,0 +1,37 @@
+// A reused expansion of equal arguments reports at the invocation it replays.
+//@ check-fail
+// --- main.gti
+import "library.gti";
+int first(int value) { return identity!({value}); }
+int second() {
+  return identity!({value});  //~ ERROR GTI-S2001
+}
+int third(int value) {
+  return identity!({value}) + first(value);
+}
+int fourth() {
+  int other = 1;
+  return other +
+         identity!({value});  //~ ERROR GTI-S2001
+}
+int fifth(int value) {
+  return identity!({
+    value
+  });
+}
+int sixth() {
+  int other = 2;
+  return other + identity!({
+    value  //~ ERROR GTI-S2001
+  });
+}
+int main() {
+  return first(0) + second() + third(0) + fourth() + fifth(0) + sixth();
+}
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr identity(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(
+      input, uint64_t(1), std::syntax::size(input) - uint64_t(1)));
+}

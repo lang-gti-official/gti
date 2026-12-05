@@ -6399,10 +6399,23 @@ private:
     std::size_t retainedBytes = 0;
     std::size_t steps = 0;
     std::vector<Diagnostic> warnings;
+    // The written invocation this result was produced for: its source, the
+    // byte range of its captured arguments and the line of their first token.
+    // A portable reuse moves every location inside that range to the new
+    // invocation; `portableKey` is empty when the result cannot move.
+    std::string portableKey;
+    TokenSourceName source;
+    std::size_t sourceBegin = 0, sourceEnd = 0;
+    int sourceLine = 0;
   };
-  // Exact-source/context reuse within this analysis only; no editor-preamble or
-  // process cache retains these frontend contexts. Bound retained cache memory.
+  // Reuse within this analysis only; no editor-preamble or process cache
+  // retains these frontend contexts. Bound retained cache memory. An exact
+  // key names one invocation in its lexical context. A portable key names
+  // only what a procedural body can observe (the definition, the limits and
+  // the written argument tokens relative to their start), so equal arguments
+  // written elsewhere replay one evaluation at their own locations.
   std::vector<ProceduralCachedExpansion> proceduralExpansions;
+  std::unordered_map<std::string, std::size_t> proceduralPortableExpansions;
   std::size_t proceduralCacheBytes = 0;
 
   std::vector<std::pair<FunctionId, std::string>> proceduralActive;

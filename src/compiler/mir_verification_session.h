@@ -17,6 +17,9 @@ public:
   void recordRoundBody(bool reused);
   void recordEndpointBodyReuse();
   bool enabled() const { return cache != nullptr; }
+  bool functionReceiptsEnabled() const;
+  bool reuseVerifiedFunction(const std::string &key);
+  void rememberVerifiedFunction(std::string key);
   VerificationSession(const VerificationSession &) = delete;
   VerificationSession &operator=(const VerificationSession &) = delete;
 

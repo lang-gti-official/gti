@@ -3298,6 +3298,33 @@ test the others. Cache hits require exact equality and only reuse that proof.
 Current loan origins, callee contracts, drop coverage and cleanup ordering
 still pass through their owning verifiers. A rejected proof is never cached.
 
+Project builds can also retain the successful structural verification of a
+source function across compiler runs. The receipt binds the complete current
+MIR body, including places, uses, source and lifecycle metadata, and the
+callee predicate used to validate a copied reference argument. A structured
+encoding feeds BLAKE3-256. The encoding preserves a place's membership in
+the current analysis even when the next process allocates a different snapshot
+number. Foreign snapshot references take the ordinary verification path.
+A change to the member count of a serialized record
+requires updating its encoder. Only compiler-authenticated receipts can
+answer this query. Oversized inputs and missing receipts take the full path.
+The compiler derives carrier flow from the current program and callees before
+looking up a second receipt for the local loan check. This receipt binds the
+structural key and every converged carrier fact, including unknown dependencies,
+retaining writes and their destinations. A changed result reruns the loan check
+on the unchanged caller. Persistent-storage checks and queries that observe
+intermediate lifetime facts still run. Whole-program verification validates the
+assembled program and its cross-body contracts. The optimizer can consume that
+last executable verification in the same process if the complete program still
+compares equal.
+
+HIR assigns source value and statement labels with separate counters shared
+across bodies. For ordinary functions the key records signed distances from
+the first nonzero label in each space. Adding statements to an earlier
+function can renumber a caller while preserving its source relationships.
+Bodies with debug tables, range metadata or program-constant substitutions
+retain exact source labels. Bindings, declarations and MIR IDs remain exact.
+
 Scalar-initialization dataflow checks a local checked `Borrow` at reference
 formation, as well as staged and direct call inputs. Its referent must be
 definitely initialized on every reachable predecessor. Later reads through a
@@ -3500,12 +3527,15 @@ program verifier checks this independently of semantics.
 
 Loan liveness is a MIR analysis, after rustc's NLL and Polonius: loans are
 facts, and a loan stays live while any binding or value carrying it (directly
-or through a child loan) is still used. Lowering a body takes two passes. The
-first decides no loan ends; `deriveLoanEnds` (`mir_loan_liveness.cpp`) then
-reads that pass's loans as `LoanFacts` (carriers, parent, stored and owner
-dependencies, entry, lifecycle binding, access, borrowed root) and plans each
-end over the body's statement tree; the second pass lowers again with those
-ends materialized as `EndBorrow`. A loan whose carrier was moved away ends at
+or through a child loan) is still used. The first lowering pass emits the
+full-expression and lexical scope ends. If the body has no deferred failure
+cleanup, writes no program initialization plan, and none of its nonescaping
+loans are entry loans or have a binding carrier, this pass can finalize and
+verify the body immediately. Otherwise `deriveLoanEnds`
+(`mir_loan_liveness.cpp`) reads that pass's loans as `LoanFacts` (carriers,
+parent, stored and owner dependencies, entry, lifecycle binding, access,
+borrowed root) and plans each end over the body's statement tree. A second
+pass lowers the body with those ends materialized as `EndBorrow`. A loan whose carrier was moved away ends at
 the move, since its authority went with it. Liveness also flows by type, as
 NLL's region liveness does: a binding that carries no loan of its own, whose
 type can hold a borrow (a reference, a text view, a lambda, or a value with
