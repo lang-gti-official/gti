@@ -2208,6 +2208,16 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         expiredProduced = checkedCallEffects && modeledCallReturn
                               ? expiredCallReturned
                               : Fact{};
+        // Syntax inspection copies its text into an owning constant in the
+        // verified-MIR executor and lends no view into the input arena (see
+        // the matching text-contract rule). The view it returns holds no
+        // dependency, as a string literal does not.
+        if ((instruction.intrinsic == IntrinsicKind::SyntaxText ||
+             instruction.intrinsic == IntrinsicKind::SyntaxKind) &&
+            instruction.info.type == SemanticType::StringView) {
+          produced = empty();
+          expiredProduced = empty();
+        }
       }
       if (!produced)
         result.complete = false;

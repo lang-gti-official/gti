@@ -1,0 +1,26 @@
+// A view reassigned in an `if` lends every owner it may hold to a later borrowing call on it.
+//@ run-pass
+import std.string;
+import std.string_view;
+
+bool head_is(std::string_view one, std::string_view two, bool second,
+             std::string_view expected) {
+  mut std::string_view source = one;
+  if (second) source = two;
+  return source.substr(0u64, 1u64) == expected;
+}
+
+uint64_t tail_size(std::string_view entry, bool local) {
+  std::string owned{"local"};
+  mut std::string_view source = entry;
+  if (local) source = owned.view();
+  return source.substr(1u64).size();
+}
+
+int main() {
+  if (!head_is("ab", "cd", true, "c")) return 1;
+  if (!head_is("ab", "cd", false, "a")) return 2;
+  if (tail_size("xy", true) != 4u64) return 3;
+  if (tail_size("xy", false) != 1u64) return 4;
+  return 0;
+}
