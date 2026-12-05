@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "base": "96af88b0419f9a91a5f16d4fbe7adccfa9af95b4",
+  "members": [
+    {
+      "pr": 806,
+      "head": "98ddc173806e21197f854ab579eed1d42758b3b3",
+      "plan": {
+        "tier": "T2",
+        "rationale": "Rollup member #806: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate",
+        "regressions": [
+          "gti_test_ui",
+          "gti_unit_tests"
+        ],
+        "owning": [
+          "cleanup_bound_borrow_mutations",
+          "reference_parameter_pack_mir",
+          "source_sparse_storage_contract",
+          "text_address_bridge_contract"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #806; a rollup reproduces no member failure"
+        },
+        "broader": [
+          "cleanup_bound_borrow_mutations",
+          "reference_parameter_pack_mir",
+          "source_sparse_storage_contract",
+          "text_address_bridge_contract"
+        ]
+      }
+    },
+    {
+      "pr": 809,
+      "head": "ba1d5d381844852c66a79238f3b29e76feeabdf7",
+      "plan": {
+        "tier": "T2",
+        "rationale": "Rollup member #809: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate",
+        "regressions": [
+          "mir_verifier_hardening"
+        ],
+        "owning": [
+          "gti_unit_tests",
+          "cleanup_bound_borrow_mutations",
+          "reference_parameter_pack_mir",
+          "source_sparse_storage_contract",
+          "text_address_bridge_contract"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #809; a rollup reproduces no member failure"
+        },
+        "broader": [
+          "gti_unit_tests",
+          "cleanup_bound_borrow_mutations",
+          "reference_parameter_pack_mir",
+          "source_sparse_storage_contract",
+          "text_address_bridge_contract"
+        ]
+      }
+    }
+  ]
+}
