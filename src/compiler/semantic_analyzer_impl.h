@@ -299,6 +299,7 @@ public:
   // FrontendOptions::reuseConstantEvaluations; workers share the request's
   // StagedConstantResults, which carries it.
   bool reuseConstantEvaluations = true;
+  std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
   // FrontendOptions::deferConstexprBodies: reachableDeferrable accepts
   // trusted constexpr definitions too.
   bool deferConstexprBodies = true;
@@ -2213,6 +2214,7 @@ private:
     // FrontendOptions::reuseConstantEvaluations: false disables both caches,
     // so tests can prove a program means the same with and without them.
     bool enabled = true;
+    std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
     // Interned environments: whether a concrete reanalysis is open, then the
     // definitions and constructors a worker may execute and those HIR may
     // lower, each sorted.

@@ -31,6 +31,7 @@ public:
                                        bool authenticatedBoundaries = false);
   [[nodiscard]] std::string verifiedFunctionSnapshot() const;
   [[nodiscard]] std::size_t restoredFunctionHits() const;
+  [[nodiscard]] std::size_t restoredProceduralBodyHits() const;
   [[nodiscard]] std::size_t restoredFunctionLoanHits() const;
 
 private:

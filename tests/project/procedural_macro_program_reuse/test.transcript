@@ -1,0 +1,15 @@
+// A new compiler process reuses macro proofs and expands current input against fresh caller and helper semantics.
+$ gti run --verbose
+? 15
+$ python3 edit.py caller
+$ gti run --verbose
+? 16
+stderr: procedural macro body proofs
+$ python3 edit.py tokens
+$ gti run
+? 10
+$ python3 edit.py helper
+$ gti run
+? 32
+$ gti run --no-cache
+? 32

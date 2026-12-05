@@ -244,6 +244,8 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
       std::make_shared<ProgramConcreteEffectState>();
   requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
   requestSession.stagedConstants->enabled = reuseConstantEvaluations;
+  requestSession.stagedConstants->proceduralVerificationCache =
+      proceduralVerificationCache;
   requestSession.cThreadCallUses.clear();
   requestSession.rawBorrowCallUses.clear();
   requestSession.rawResultQueries.reset();

@@ -1354,6 +1354,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   if (!requestSession.stagedConstants) {
     requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
     requestSession.stagedConstants->enabled = reuseConstantEvaluations;
+    requestSession.stagedConstants->proceduralVerificationCache =
+        proceduralVerificationCache;
   }
   const auto stagedConstants = requestSession.stagedConstants;
   const auto &concreteEffects = requestSession.programConcreteEffects;
@@ -1526,8 +1528,14 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       std::optional<FrontendWorkMetrics> measured;
       if (workMetrics)
         measured.emplace();
-      mir_detail::VerificationSession reuse(&facts,
-                                            measured ? &*measured : nullptr);
+      // A staged body may use the same exact, authenticated structural and
+      // loan receipts as an executable body. The whole-program checks run.
+      const bool projectMacro =
+          context.procedural && stagedConstants->proceduralVerificationCache;
+      mir_detail::VerificationSession reuse(
+          projectMacro ? stagedConstants->proceduralVerificationCache.get()
+                       : &facts,
+          measured ? &*measured : nullptr, projectMacro);
       auto result = StagedMirProgram::lower(hir.program, metadata.metadata,
                                             &reuse, mirErrors);
       if (measured) {
