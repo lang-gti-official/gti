@@ -1,4 +1,5 @@
 #include "mir_verification_session.h"
+#include "mir_body_verification_key.h"
 
 #include <array>
 #include <atomic>
@@ -75,12 +76,12 @@ struct MirVerificationCache::Storage {
   std::atomic<std::size_t> restoredHits{0}, roundReuses{0};
   // Restore once before analysis. Retain only functions reached and proven by
   // this invocation when publishing the next receipt set.
-  static constexpr std::size_t maxFunctions = 32768, digestBytes = 32;
+  static constexpr std::size_t maxReceipts = 65536, receiptBytes = 33;
   bool collectFunctions = false;
   bool authenticatedBoundaries = false;
   mutable std::mutex functionMutex;
   std::set<std::string> restoredFunctions, currentFunctions;
-  std::size_t functionHits = 0;
+  std::size_t functionHits = 0, loanHits = 0;
 };
 MirVerificationCache::MirVerificationCache()
     : storage(std::make_unique<Storage>()) {}
@@ -94,17 +95,23 @@ void MirVerificationCache::restoreVerifiedFunctionSnapshot(
   storage->restoredFunctions.clear();
   storage->currentFunctions.clear();
   storage->functionHits = 0;
-  constexpr std::string_view format = "GTI-MIR-FUNCTIONS-1\n";
+  storage->loanHits = 0;
+  constexpr std::string_view format = "GTI-MIR-FUNCTIONS-2\n";
   if (!authenticated.starts_with(format))
     return;
   authenticated.remove_prefix(format.size());
-  if (authenticated.size() % Storage::digestBytes ||
-      authenticated.size() / Storage::digestBytes > Storage::maxFunctions)
+  if (authenticated.size() % Storage::receiptBytes ||
+      authenticated.size() / Storage::receiptBytes > Storage::maxReceipts)
     return;
   while (!authenticated.empty()) {
+    if (authenticated.front() != mir_detail::structureReceiptTag &&
+        authenticated.front() != mir_detail::loanReceiptTag) {
+      storage->restoredFunctions.clear();
+      return;
+    }
     storage->restoredFunctions.emplace(
-        authenticated.substr(0, Storage::digestBytes));
-    authenticated.remove_prefix(Storage::digestBytes);
+        authenticated.substr(0, Storage::receiptBytes));
+    authenticated.remove_prefix(Storage::receiptBytes);
   }
 }
 
@@ -112,9 +119,9 @@ std::string MirVerificationCache::verifiedFunctionSnapshot() const {
   std::lock_guard lock(storage->functionMutex);
   if (storage->currentFunctions.empty())
     return {};
-  std::string bytes = "GTI-MIR-FUNCTIONS-1\n";
+  std::string bytes = "GTI-MIR-FUNCTIONS-2\n";
   bytes.reserve(bytes.size() +
-                storage->currentFunctions.size() * Storage::digestBytes);
+                storage->currentFunctions.size() * Storage::receiptBytes);
   for (const auto &digest : storage->currentFunctions)
     bytes += digest;
   return bytes;
@@ -123,6 +130,10 @@ std::string MirVerificationCache::verifiedFunctionSnapshot() const {
 std::size_t MirVerificationCache::restoredFunctionHits() const {
   std::lock_guard lock(storage->functionMutex);
   return storage->functionHits;
+}
+std::size_t MirVerificationCache::restoredFunctionLoanHits() const {
+  std::lock_guard lock(storage->functionMutex);
+  return storage->loanHits;
 }
 
 std::string MirVerificationCache::boundarySnapshot() const {
@@ -193,9 +204,12 @@ bool VerificationSession::reuseVerifiedFunction(const std::string &key) {
     return true;
   if (!s.restoredFunctions.contains(key))
     return false;
-  if (s.currentFunctions.size() < s.maxFunctions) {
+  if (s.currentFunctions.size() < s.maxReceipts) {
     s.currentFunctions.insert(key);
-    ++s.functionHits;
+    if (key.front() == structureReceiptTag)
+      ++s.functionHits;
+    else
+      ++s.loanHits;
   }
   return true;
 }
@@ -203,7 +217,7 @@ bool VerificationSession::reuseVerifiedFunction(const std::string &key) {
 void VerificationSession::rememberVerifiedFunction(std::string key) {
   auto &s = *cache->storage;
   std::lock_guard lock(s.functionMutex);
-  if (s.currentFunctions.size() < s.maxFunctions)
+  if (s.currentFunctions.size() < s.maxReceipts)
     s.currentFunctions.insert(std::move(key));
 }
 void VerificationSession::recordRoundBody(bool reused) {

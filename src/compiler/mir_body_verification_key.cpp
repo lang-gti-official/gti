@@ -1,4 +1,5 @@
 #include "mir_body_verification_key.h"
+#include "mir_carrier_flow.h"
 #include "mir_verification_queries.h"
 
 #include <llvm/ADT/ArrayRef.h>
@@ -17,6 +18,10 @@ namespace {
 // require each concrete record's complete member list.
 class BodyKeyWriter {
 public:
+  BodyKeyWriter() = default;
+  BodyKeyWriter(const MirBody &body, const MirProgram *program)
+      : placeSnapshot(body.placeDomain.snapshot),
+        semanticSnapshot(program ? program->semanticSnapshot() : 0) {}
   llvm::SmallVector<char, 2048> bytes;
   bool complete = true;
 
@@ -38,13 +43,24 @@ public:
   void write(T value) {
     write(static_cast<std::underlying_type_t<T>>(value));
   }
-  void write(const std::string &value) {
+  void write(const std::string &value) { write(std::string_view(value)); }
+  void write(std::string_view value) {
     write(value.size());
     if (value.size() > maxBytes || bytes.size() > maxBytes - value.size()) {
       complete = false;
       return;
     }
     bytes.append(value.begin(), value.end());
+  }
+  template <typename K, typename V> void write(const std::map<K, V> &values) {
+    write(values.size());
+    for (const auto &[key, value] : values) {
+      if (!complete || bytes.size() > maxBytes) {
+        complete = false;
+        return;
+      }
+      fields(key, value);
+    }
   }
   void write(std::monostate) {}
   void write(std::nullptr_t) {}
@@ -95,11 +111,42 @@ public:
 
   void write(const FunctionControlContract &value) {
     fields(value.declaration(), value.intrinsic(), value.neverReturns(),
-           value.tracksCaller(), value.snapshot());
+           value.tracksCaller());
+    // The declaration seal belongs to the semantic program. Some local
+    // caller-location checks also compare it with the body's place domain.
+    const auto id = value.snapshot();
+    if (!semanticSnapshot || id != semanticSnapshot)
+      complete = false;
+    write(id == placeSnapshot);
   }
   static constexpr std::size_t maxBytes = 4 * 1024 * 1024;
 
+  std::string finish(char tag) const {
+    if (!complete || bytes.size() > maxBytes)
+      return {};
+    auto digest = llvm::BLAKE3::hash(llvm::ArrayRef(
+        reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size()));
+    std::string key(1, tag);
+    key.append(reinterpret_cast<const char *>(digest.data()), digest.size());
+    return key;
+  }
+
 private:
+  // Snapshot numbers are fresh per analysis. Within a verified body, their
+  // meaning is equality with the current domain. Keep zero distinct and let
+  // the normal verifier handle any reference to another snapshot.
+  std::uint64_t placeSnapshot = 0;
+  std::uint64_t semanticSnapshot = 0;
+  void writeSnapshot(std::uint64_t id) {
+    if (id && id != placeSnapshot)
+      complete = false;
+    write(id != 0);
+  }
+  void write(const PlaceDomain &domain) {
+    const auto &[snapshotId, body, revision] = domain;
+    writeSnapshot(snapshotId);
+    fields(body, revision);
+  }
   unsigned depth = 0;
 #define MIR_RECEIPT_FIELDS(Type, ...)                                          \
   void write(const Type &record) {                                             \
@@ -108,6 +155,14 @@ private:
   }
   MIR_RECEIPT_FIELDS(SourceDebugRecord<MirSourceDebugTables>, collection,
                      tables)
+  MIR_RECEIPT_FIELDS(MirCarrierRoot, kind, identity, packElement)
+  MIR_RECEIPT_FIELDS(MirCarrierFlow, entryRoots, reads, unavailableReads,
+                     receiverReads, unavailableReceiverReads,
+                     resultSourceContents, unavailableResultSourceContents,
+                     stores, storeInputs, storeTargets, storeInputsByTarget,
+                     retainingInputs, returned, copiedCallResults,
+                     unavailableCopiedCallResults, exits, unavailableExits,
+                     complete, effectsComplete, incompleteEffectInstructions)
   MIR_RECEIPT_FIELDS(BinaryFloat, bits, format)
   MIR_RECEIPT_FIELDS(BorrowAlternativePath, conditions)
   MIR_RECEIPT_FIELDS(BorrowDependencyCondition, subobject, enumeration, variant)
@@ -248,7 +303,6 @@ private:
                      edgeTarget, edgeIndex, operandIndex)
   MIR_RECEIPT_FIELDS(OwnershipEvent, kind, place, before, after, reachable)
   MIR_RECEIPT_FIELDS(OwnershipStateSet, bits)
-  MIR_RECEIPT_FIELDS(PlaceDomain, snapshot, body, revision)
   MIR_RECEIPT_FIELDS(PlaceKey, domain, root, receiver, projections)
   MIR_RECEIPT_FIELDS(PlaceProjection, kind, field, index, selection)
   MIR_RECEIPT_FIELDS(RestoredBorrowField, fields, referenceType)
@@ -290,20 +344,23 @@ bool copiedReferenceCallResult(const MirInstruction &producer,
 
 std::string functionBodyVerificationKey(const MirBody &body,
                                         const MirProgram *program) {
-  BodyKeyWriter writer;
-  writer.fields(body);
+  BodyKeyWriter writer(body, program);
+  writer.fields(structureReceiptTag, body);
   if (!writer.complete || writer.bytes.size() > writer.maxBytes)
     return {};
-  // This is the only callee-body fact the structural pass queries. Loan
-  // flow and all whole-program checks run with their current inputs on hits.
+  // This is the only callee-body fact the structural pass queries.
   for (const auto &block : body.blocks)
     for (const auto &inst : block.instructions)
       if (inst.kind == MirInstructionKind::Call && inst.functionTarget &&
           inst.borrowOrigin != BorrowOriginKind::None)
         writer.write(copiedReferenceCallResult(inst, program));
-  auto digest = llvm::BLAKE3::hash(
-      llvm::ArrayRef(reinterpret_cast<const uint8_t *>(writer.bytes.data()),
-                     writer.bytes.size()));
-  return {reinterpret_cast<const char *>(digest.data()), digest.size()};
+  return writer.finish(structureReceiptTag);
+}
+
+std::string functionLoanVerificationKey(std::string_view structuralKey,
+                                        const MirCarrierFlow &carried) {
+  BodyKeyWriter writer;
+  writer.fields(loanReceiptTag, structuralKey, carried);
+  return writer.finish(loanReceiptTag);
 }
 } // namespace lang::mir_detail

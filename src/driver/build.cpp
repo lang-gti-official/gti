@@ -5180,6 +5180,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       result.cache.restoredMirBoundaryChecks =
           reuse.mir->restoredBoundaryHits();
       result.cache.reusedVerifiedFunctions = reuse.mir->restoredFunctionHits();
+      result.cache.reusedVerifiedLoanChecks =
+          reuse.mir->restoredFunctionLoanHits();
       result.cache.reusedMirRoundBodies = reuse.mir->reusedLowerings();
     }
     if (units && units->attempts) {

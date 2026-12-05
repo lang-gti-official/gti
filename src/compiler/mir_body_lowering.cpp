@@ -744,6 +744,15 @@ public:
     // analysing them would discard all precise copy/replacement uses. Emit
     // their unshared cleanup before the query, without verifying or optimizing
     // this provisional body. The second pass applies the derived loan ends.
+    if (deriveEndsFromMir && !loweredProgramInitialization &&
+        plannedFailureCleanup.empty() &&
+        std::none_of(output.loans.begin(), output.loans.end(),
+                     admitsStatementEndpoint)) {
+      // No statement can acquire an EndBorrow in the second pass. All
+      // full-expression and scope-exit ends are already in this body.
+      finishFailureCleanupAndVerify();
+      return std::move(output);
+    }
     if (deriveEndsFromMir) {
       reconcileRetainedFailureEndpoints();
       if (!plannedFailureCleanup.empty()) {
@@ -978,6 +987,10 @@ public:
     return facts;
   }
 
+  static bool admitsStatementEndpoint(const MirLoan &loan) {
+    return !loan.escapes && (loan.entry || !loan.carriers.empty());
+  }
+
   // Loan ends derived from this body's MIR loans, by MirLoanId: a body's
   // loans are the same in both lowering passes, so the ids carry over.
   [[nodiscard]] MirDerivedLoanEnds loanEndsFromMir() const {
@@ -993,8 +1006,7 @@ public:
     // ends with its full expression, inside lowering.
     const auto scoped = [&](std::size_t id) {
       const MirLoan *loan = output.findLoan(id);
-      return loan != nullptr && !loan->escapes &&
-             (loan->entry || !loan->carriers.empty());
+      return loan && admitsStatementEndpoint(*loan);
     };
     const auto keepScoped = [&](auto &lists) {
       for (auto &[point, loans] : lists)
@@ -22012,7 +22024,11 @@ MirBody MirLowerer::lowerBody(
     // those ends materialized as EndBorrow.
     {
       lowerer->deriveEndsFromMir = true;
-      (void)lowerer->lower(prologueValues, initializers);
+      {
+        auto first = lowerer->lower(prologueValues, initializers);
+        if (!lowerer->mirEnds)
+          return std::pair{std::move(lowerer), std::move(first)};
+      }
       std::optional<MirDerivedLoanEnds> ends = std::move(lowerer->mirEnds);
       lowerer = std::make_unique<MirBodyLowerer>(
           program, failureMetadata, body, kind, returnType, effectInputs,

@@ -11,6 +11,7 @@
 #include "mir_text_contracts.h"
 #include "mir_thread_local.h"
 #include "mir_verification_queries.h"
+#include "mir_verification_session.h"
 #include "mir_verification_support.h"
 #include <cstdlib>
 #include <iostream>
@@ -25850,9 +25851,21 @@ MirVerificationResult verifyMirProgram(const MirProgram &program,
          .message = "MIR verification component set is incomplete or invalid"});
     return result;
   }
-  if (reuse)
-    return mir_detail::verifyMirProgramWithVerifiedBodies(program, nullptr,
-                                                          reuse);
+  if (reuse) {
+    auto result =
+        mir_detail::verifyMirProgramWithVerifiedBodies(program, nullptr, reuse);
+    // The optimizer checks this same executable immediately after lowering.
+    // Hand it the normal exact-program proof, including all caller contracts.
+    // Diagnostic-only lowering and editor sessions do not retain this copy.
+    if (reuse->functionReceiptsEnabled() && result.valid() && program.valid() &&
+        program.programKind() == ProgramKind::Executable &&
+        program.hostedStartupPlan()) {
+      auto &recent = recentMirVerifications();
+      recent.clear();
+      recent.push_front({program, result});
+    }
+    return result;
+  }
   // Reuse only an exactly equal program, including all callee contracts.
   auto &recent = recentMirVerifications();
   for (const auto &entry : recent)

@@ -3235,27 +3235,19 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
 }
 
 [[nodiscard]] MirVerificationResult
-verifyMirLoanFlow(const MirBody &body, std::size_t owner,
-                  std::span<const MirPersistentStorageAccess> hidden = {},
-                  std::vector<MirPersistentStorageAccess> *direct = nullptr,
-                  const MirPersistentStorageEffectQuery *query = nullptr,
-                  std::span<const SymbolId> persistent = {},
-                  MirPlaceObservationSink *observations = nullptr,
-                  const MirProgram *program = nullptr,
-                  MirCarrierAnalysis *analysis = nullptr) {
-  const mir_detail::MirBodyReadScope readScope(body);
+verifyMirLoanState(const MirBody &body, std::size_t owner,
+                   const MirCarrierFlow &carried,
+                   std::span<const MirPersistentStorageAccess> hidden,
+                   std::vector<MirPersistentStorageAccess> *direct,
+                   const MirPersistentStorageEffectQuery *query,
+                   std::span<const SymbolId> persistent,
+                   MirPlaceObservationSink *observations) {
   std::unordered_set<MirLoanId> baseCarrierLoans;
   if (body.kind == MirBodyKind::Constructor)
     for (const auto &block : body.blocks)
       for (const auto &instruction : block.instructions)
         if (publishesForwardedBaseCarrier(body, block, instruction))
           baseCarrierLoans.insert(*instruction.loan);
-  // Reconstruct replacement uses from actual stores, not MirLoan::carriers.
-  // The carrier list is a lowering aid and must not let an early EndBorrow
-  // hide a later read of the value that was stored. Unknown flow adds no
-  // permission; existing checks remain responsible for unsupported paths.
-  const auto carried =
-      analysis ? analysis->flow(body) : deriveMirCarrierFlow(body, program);
   const auto plainStoredDependency = [&](MirLoanId id) {
     const auto *loan = body.findLoan(id);
     return loan && loan->kind == MirLoanKind::Stored &&
@@ -7304,6 +7296,36 @@ verifyMirLoanFlow(const MirBody &body, std::size_t owner,
     }
   }
   return {};
+}
+
+[[nodiscard]] MirVerificationResult
+verifyMirLoanFlow(const MirBody &body, std::size_t owner,
+                  std::span<const MirPersistentStorageAccess> hidden = {},
+                  std::vector<MirPersistentStorageAccess> *direct = nullptr,
+                  const MirPersistentStorageEffectQuery *query = nullptr,
+                  std::span<const SymbolId> persistent = {},
+                  MirPlaceObservationSink *observations = nullptr,
+                  const MirProgram *program = nullptr,
+                  MirCarrierAnalysis *analysis = nullptr,
+                  mir_detail::VerificationSession *reuse = nullptr,
+                  std::string_view structuralKey = {}) {
+  const mir_detail::MirBodyReadScope readScope(body);
+  // Always reconstruct what each value carries from actual stores and the
+  // current callees. The lowering inventory alone cannot establish lifetime.
+  const auto carried =
+      analysis ? analysis->flow(body) : deriveMirCarrierFlow(body, program);
+  std::string loanKey;
+  if (reuse && !structuralKey.empty() && hidden.empty() && !direct && !query &&
+      persistent.empty() && !observations) {
+    loanKey = mir_detail::functionLoanVerificationKey(structuralKey, carried);
+    if (!loanKey.empty() && reuse->reuseVerifiedFunction(loanKey))
+      return {};
+  }
+  auto result = verifyMirLoanState(body, owner, carried, hidden, direct, query,
+                                   persistent, observations);
+  if (!loanKey.empty() && result.valid())
+    reuse->rememberVerifiedFunction(std::move(loanKey));
+  return result;
 }
 
 using MirLifecycleState = std::vector<OwnershipStateSet>;
@@ -12348,7 +12370,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
     functionKey = mir_detail::functionBodyVerificationKey(body, program);
     if (!functionKey.empty() && reuse->reuseVerifiedFunction(functionKey))
       return verifyMirLoanFlow(body, owner, {}, nullptr, nullptr, {},
-                               observations, program, analysis);
+                               observations, program, analysis, reuse,
+                               functionKey);
   }
   if (auto sourceDebug = verifyMirSourceDebugStructure(body, owner);
       !sourceDebug.valid())
@@ -18481,7 +18504,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
     return ranges;
   }
   auto result = verifyMirLoanFlow(body, owner, {}, nullptr, nullptr, {},
-                                  observations, program, analysis);
+                                  observations, program, analysis, reuse,
+                                  functionKey);
   if (!functionKey.empty() && result.valid())
     reuse->rememberVerifiedFunction(std::move(functionKey));
   return result;

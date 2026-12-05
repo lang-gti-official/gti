@@ -963,8 +963,10 @@ application check still verifies the current program and its call contracts.
 Across invocations, an incremental executable or test build on macOS or Linux
 can also reuse the structural verification of a function body. The verifier
 keys the proof on the lowered body and the callee facts its structural checks
-consult. It still checks loan flow against the current program, including the
-effects of changed callees on unchanged callers. The driver publishes proofs
+consult. The verifier reconstructs the current flow of borrowed values through
+calls and storage. It can reuse a successful body-local borrow check when that
+flow also matches. A change to a callee can invalidate its unchanged callers.
+Whole-program lifetime and persistent-storage checks still run. The driver publishes proofs
 only after a successful compilation. A bounded set of per-user stamps in the
 system temporary directory ties each project record and its expression-boundary
 facts to the compiler configuration that produced them. A missing, replaced

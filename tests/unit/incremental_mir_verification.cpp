@@ -130,6 +130,51 @@ GTI_UNIT_TEST(incremental_mir_boundary_inputs) {
   return computeMirDominance(body, &session) ? 1 : 0;
 }
 
+GTI_UNIT_TEST(restored_mir_function_checks_snapshot_identity) {
+  using namespace lang;
+  const auto compile = [] {
+    return Frontend().analyze("snapshot.gti",
+                              "int main() { int n = 4; return n; }");
+  };
+  const auto original = compile();
+  const auto edited = compile();
+  if (!original.mirValid || !edited.mirValid)
+    return 1;
+  const auto &functions = original.mir.functionInstances();
+  for (const auto &originalFn : functions) {
+    const auto *currentFn = edited.mir.findFunctionInstance(originalFn.id);
+    if (!currentFn || currentFn->body.places.empty())
+      continue;
+    auto body = currentFn->body;
+    auto keyed =
+        std::find_if(body.places.begin(), body.places.end(),
+                     [](const auto &place) { return place.key.has_value(); });
+    if (keyed == body.places.end())
+      continue;
+    if (!body.placeDomain.snapshot ||
+        body.placeDomain.snapshot == originalFn.body.placeDomain.snapshot)
+      return 1;
+    MirVerificationCache first;
+    first.restoreVerifiedFunctionSnapshot({});
+    mir_detail::VerificationSession cold(&first, nullptr);
+    if (!verifyMirBody(originalFn.body, originalFn.id, &cold, &original.mir)
+             .valid())
+      return 1;
+    MirVerificationCache next;
+    next.restoreVerifiedFunctionSnapshot(first.verifiedFunctionSnapshot());
+    mir_detail::VerificationSession warm(&next, nullptr);
+    if (!verifyMirBody(body, currentFn->id, &warm, &edited.mir).valid() ||
+        next.restoredFunctionHits() != 1 || next.restoredFunctionLoanHits() != 1)
+      return 1;
+    // The new analysis owns every place. A key left in the old analysis
+    // breaks that relationship and must go through the rejecting verifier.
+    keyed->key->domain.snapshot = originalFn.body.placeDomain.snapshot;
+    return verifyMirBody(body, currentFn->id, &warm, &edited.mir).valid() ? 1
+                                                                          : 0;
+  }
+  return 1;
+}
+
 GTI_UNIT_TEST(restored_mir_function_checks_current_cleanup) {
   using namespace lang;
   const auto result = Frontend().analyze(
