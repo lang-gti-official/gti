@@ -3009,6 +3009,11 @@ soleInvokePredecessor(const MirBlockPredecessors &predecessors,
   // A checked text reference borrows two things: the view object and its
   // caller-owned text. Text has an opaque owner dependency, not a nominal
   // reference-field path. Whole-program verification checks the exact formal.
+  // A lambda's borrowing capture is such a reference to the enclosing body's
+  // view.
+  const bool borrowCapture = body.kind == MirBodyKind::Lambda &&
+                             source->root == MirPlaceRootKind::Symbol &&
+                             source->capture != 0;
   const SemanticType *textLeaf = source->type.kind == SemanticType::Reference &&
                                          source->type.arguments.size() == 1
                                      ? &source->type.arguments.front()
@@ -3016,7 +3021,8 @@ soleInvokePredecessor(const MirBlockPredecessors &predecessors,
   while (textLeaf && textLeaf->kind == SemanticType::Array &&
          textLeaf->arguments.size() == 1)
     textLeaf = &textLeaf->arguments.front();
-  if (source->root == MirPlaceRootKind::Binding && textLeaf &&
+  if ((source->root == MirPlaceRootKind::Binding || borrowCapture) &&
+      textLeaf &&
       (textLeaf->kind == SemanticType::StringView ||
        textLeaf->kind == SemanticType::CString))
     return loan.access == AccessMode::ReadOnly &&
