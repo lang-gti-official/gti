@@ -37,6 +37,9 @@ struct AstCloneOptions {
   std::function<ExprPtr(const Expr &)> expression;
   std::function<std::optional<ExprList>(const PackExpansion &)> pack;
   std::function<Token(const Token &)> token;
+  // Applied to each copied macro-argument capture after its tokens, for the
+  // source facts a capture keeps beside them (origins and start).
+  std::function<void(SyntaxCapture &)> capture;
 };
 
 // `expansion`, when nonzero, is stamped on every copied token

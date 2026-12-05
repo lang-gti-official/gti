@@ -272,6 +272,8 @@ private:
         auto input = std::make_shared<SyntaxCapture>(*node.capturedArguments());
         for (auto &token : input->tokens)
           token = tok(token);
+        if (options && options->capture)
+          options->capture(*input);
         copy->setCapturedArguments(std::move(input));
       }
       return copy;

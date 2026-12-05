@@ -2039,6 +2039,52 @@ GTI_UNIT_TEST(staged_closure_journal_limits) {
   return failures == 0 ? 0 : 1;
 }
 
+GTI_UNIT_TEST(procedural_expansion_portable_reuse) {
+  // Equal written arguments are evaluated once per analysis wherever they
+  // appear. Different arguments, and every invocation when reuse is disabled,
+  // still execute.
+  const std::string library = R"(
+export module portable_reuse;
+import std.syntax;
+export #macro(proc) std::syntax::expr identity(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(
+      input, uint64_t(1), std::syntax::size(input) - uint64_t(1)));
+}
+)";
+  const std::string source = R"(
+import "library.gti";
+int first(int value) { return identity!({value}); }
+int second(int value) {
+  int other = value;
+  return other + identity!({value});
+}
+int third(int value) { return identity!({value + 1}); }
+int main() { return first(0) + second(0) + third(-1); }
+)";
+  const auto executions = [&](bool reuse) {
+    lang::FrontendWorkMetrics metrics;
+    lang::FrontendOptions options;
+    options.workMetrics = &metrics;
+    options.reuseConstantEvaluations = reuse;
+    gti_test::TemporaryDirectory project;
+    const auto result = lang::Frontend(options).analyze(
+        project.root() / "main.gti", source, {standardLibraryPrelude()},
+        {{(project.root() / "library.gti").string(), library}},
+        {standardLibraryRoot()});
+    return std::tuple{result.canGenerateCode(), metrics.proceduralExecutions,
+                      metrics.proceduralExpansionReuses};
+  };
+  const auto reused = executions(true);
+  expect(std::get<0>(reused) && std::get<1>(reused) == 2 &&
+             std::get<2>(reused) >= 1,
+         "equal arguments at two invocations execute the macro once");
+  const auto independent = executions(false);
+  expect(std::get<0>(independent) && std::get<1>(independent) >= 3 &&
+             std::get<2>(independent) == 0,
+         "disabling reuse executes every invocation");
+  return failures == 0 ? 0 : 1;
+}
+
 GTI_UNIT_TEST(staged_macro_cache_admission) {
   // Each different template argument needs a distinct verified closure. The
   // macro arrives after the cache has already seen its full entry capacity.

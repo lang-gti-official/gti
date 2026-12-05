@@ -88,6 +88,16 @@ have separate configurable bounds. Cancellation is checked at instruction and
 syntax traversal boundaries. A library failure retains invocation and definition
 traces, and a resource failure identifies its configurable limit.
 
+A successful procedural result is reused within one analysis. A procedural body
+observes only its definition, the compile limits and its argument tokens (kinds,
+spellings, adjacency and opaque spans), so arguments written contiguously in one
+source replay one evaluation wherever the same text appears. The replay charges
+the recorded work and storage, allocates new hygiene contexts, moves every
+location inside the producing invocation's arguments to the new invocation, and
+is then analysed in its own scope like any other expansion. Generated or already
+expanded arguments are reused only for the exact invocation and context that
+produced them. Failed expansions are never retained.
+
 Successful expansions may be reused only inside the same immutable semantic
 snapshot. The key includes declaration, exact input and origins, caller lookup,
 generic substitutions and limits; module/configuration/target identities belong
