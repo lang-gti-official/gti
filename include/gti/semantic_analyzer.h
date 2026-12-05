@@ -11,6 +11,7 @@
 namespace lang {
 
 class InstanceAnalysisCache;
+class MirVerificationCache;
 class SemanticPreamble;
 class SourceManager;
 class SemanticInstanceProvider;
@@ -121,6 +122,8 @@ public:
   void setEnumSwitchCaseSuggestions(bool enabled);
   // FrontendOptions::reuseConstantEvaluations. Set before check().
   void setConstantEvaluationReuse(bool reuse);
+  void
+  setProceduralVerificationCache(std::shared_ptr<MirVerificationCache> cache);
   // FrontendOptions::deferConstexprBodies (test-only). Set before check() or
   // buildPreamble().
   void setConstexprBodyDeferral(bool defer);

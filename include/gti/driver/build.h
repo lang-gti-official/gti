@@ -132,6 +132,8 @@ struct BuildCacheResult {
   bool reusedTestCatalog = false;
   std::size_t restoredMirBoundaryChecks = 0;
   std::size_t reusedVerifiedFunctions = 0;
+  std::size_t reusedProceduralBodies = 0;
+  std::size_t restoredStagedMacroPrograms = 0;
   std::size_t reusedVerifiedLoanChecks = 0;
   std::size_t reusedMirRoundBodies = 0;
   BuildCacheStatus status = BuildCacheStatus::NotConfigured;

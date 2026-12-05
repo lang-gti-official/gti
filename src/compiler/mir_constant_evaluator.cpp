@@ -2,9 +2,13 @@
 #include "gti/failure.h"
 #include "gti/mir_lowering.h"
 #include "gti/mir_procedural.h"
+#include "gti/mir_verification_cache.h"
 #include "gti/mir_verifier.h"
 #include "gti/support.h"
+#include "mir_body_verification_key.h"
+#include "mir_staged_program_codec.h"
 #include "mir_verification_queries.h"
+#include "mir_verification_support.h"
 #include "staged_mir_program.h"
 
 #include <algorithm>
@@ -4435,6 +4439,61 @@ StagedMirProgram::lower(const HirProgram &source,
   }
   return std::unique_ptr<const StagedMirProgram>(
       new StagedMirProgram(std::move(result.program)));
+}
+
+std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareProcedural(
+    const HirProgram &hir, const FailureMetadata &metadata,
+    const SourceGraph &graph, const SemanticModel &model,
+    MirVerificationCache &cache, mir_detail::VerificationSession &reuse,
+    bool canRetryPending, std::vector<MirLoweringError> &errors) {
+  const auto *store = cache.stagedMacroStore();
+  if (!store)
+    return lower(hir, metadata, &reuse, errors);
+  const auto key = [&] {
+    const PhaseTimeScope phase("staged-program-input-key");
+    return mir_detail::stagedInputKey(hir, metadata, graph, model);
+  }();
+  constexpr std::string_view pendingHint =
+      "retry-incomplete-procedural-closure-v1";
+  if (!key.empty()) {
+    if (const auto entry = store->read(key)) {
+      if (*entry == pendingHint) {
+        if (canRetryPending) {
+          // The same incomplete HIR previously failed ordinary lowering. The
+          // caller registers live body needs and retries in a new HIR closure.
+          const PhaseTimeScope phase("staged-program-wait-on-current-helper");
+          return nullptr;
+        }
+      } else if (entry->size() > mir_detail::stagedDigestSize) {
+        const PhaseTimeScope phase("staged-program-restore-and-verify");
+        const std::string_view view(*entry);
+        auto program = mir_detail::StagedProgramCodec::decode(
+            view.substr(mir_detail::stagedDigestSize), hir, metadata, model);
+        if (program && program->valid() &&
+            mir_detail::stagedProgramVerificationKey(*program) ==
+                view.substr(0, mir_detail::stagedDigestSize) &&
+            verifyFailureMetadata(metadata).valid() &&
+            mir_detail::verifyMirProgramWithVerifiedBodies(*program, nullptr,
+                                                           &reuse)
+                .valid()) {
+          cache.recordStagedMacroReplay();
+          return std::unique_ptr<const StagedMirProgram>(
+              new StagedMirProgram(std::move(*program)));
+        }
+      }
+    }
+  }
+  auto result = lower(hir, metadata, &reuse, errors);
+  if (!result && canRetryPending && !key.empty())
+    store->write(key, pendingHint);
+  if (result && !key.empty()) {
+    const PhaseTimeScope phase("staged-program-encode");
+    auto checksum = mir_detail::stagedProgramVerificationKey(result->program());
+    auto bytes = mir_detail::StagedProgramCodec::encode(result->program());
+    if (!checksum.empty() && !bytes.empty())
+      store->write(key, checksum + bytes);
+  }
+  return result;
 }
 
 MirConstantEvaluation
