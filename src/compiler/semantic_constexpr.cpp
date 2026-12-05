@@ -1333,6 +1333,12 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   }
   // Building keys reads every definition's record; that is not a demand.
   std::vector<FunctionId> keyCompleted;
+  const bool trackPendingMacro =
+      context.procedural && !expressionRoot && requestSession.stagedConstants &&
+      requestSession.stagedConstants->proceduralVerificationCache &&
+      requestSession.stagedConstants->proceduralVerificationCache
+          ->stagedMacroStore();
+  std::unordered_map<FunctionId, const FunctionDecl *> pendingMacroDefinitions;
   {
     const FunctionDemandScope pauseStaging(stagingModel, nullptr);
     const FunctionDemandScope pauseCanonical(semanticModel, nullptr);
@@ -1345,8 +1351,11 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       completed.push_back(info->id);
     keyCompleted = completed;
     for (const FunctionDecl *declaration : pendingConstexprDefinitions())
-      if (const auto *candidate = stagingModel.findFunction(*declaration))
+      if (const auto *candidate = stagingModel.findFunction(*declaration)) {
         keyCompleted.push_back(candidate->id);
+        if (trackPendingMacro)
+          pendingMacroDefinitions.emplace(candidate->id, declaration);
+      }
   }
   // A success this request already proved is replayed (see
   // StagedConstantResults), unless the outer authority has since closed a
@@ -1536,8 +1545,27 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
           projectMacro ? stagedConstants->proceduralVerificationCache.get()
                        : &facts,
           measured ? &*measured : nullptr, projectMacro);
-      auto result = StagedMirProgram::lower(hir.program, metadata.metadata,
-                                            &reuse, mirErrors);
+      // A known unlowerable closure can wait for its current body needs.
+      // Only this macro path retries without interpreting MIR diagnostics.
+      const auto &bodyContext = requestSession.bodyContext;
+      const bool canRetryPending =
+          projectMacro && !expressionRoot && bodyContext &&
+          !pendingMacroDefinitions.empty() &&
+          std::ranges::any_of(
+              hir.program.functionInstances(), [&](const auto &instance) {
+                const auto pending =
+                    pendingMacroDefinitions.find(instance.declaration);
+                return pending != pendingMacroDefinitions.end() &&
+                       bodyContext->pending(pending->second);
+              });
+      auto result =
+          projectMacro
+              ? StagedMirProgram::prepareProcedural(
+                    hir.program, metadata.metadata, *sourceGraph, stagingModel,
+                    *stagedConstants->proceduralVerificationCache, reuse,
+                    canRetryPending, mirErrors)
+              : StagedMirProgram::lower(hir.program, metadata.metadata, &reuse,
+                                        mirErrors);
       if (measured) {
         workMetrics->stagedMirBodyReuses += measured->mirRoundBodyReuses;
         workMetrics->stagedMirBodyLowerings += measured->mirRoundBodyLowerings;

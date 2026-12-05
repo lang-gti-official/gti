@@ -1029,8 +1029,9 @@ bool addPathDirectorySequence(IdentityBuilder &identity, std::string_view label,
   return true;
 }
 
-std::optional<std::string> readTextFile(const std::filesystem::path &path,
-                                        std::string &errorMessage);
+std::optional<std::string> readTextFile(
+    const std::filesystem::path &path, std::string &errorMessage,
+    std::size_t maximumBytes = std::numeric_limits<std::size_t>::max());
 bool publishTextAtomically(const std::filesystem::path &destination,
                            std::string_view contents,
                            std::string &errorMessage);
@@ -2314,7 +2315,8 @@ struct CacheLookupResult {
 };
 
 std::optional<std::string> readTextFile(const std::filesystem::path &path,
-                                        std::string &errorMessage) {
+                                        std::string &errorMessage,
+                                        std::size_t maximumBytes) {
   std::ifstream input(path, std::ios::binary);
   if (!input) {
     errorMessage = "cannot read '" + path.string() + "'";
@@ -2324,7 +2326,12 @@ std::optional<std::string> readTextFile(const std::filesystem::path &path,
   std::array<char, 64 * 1024> buffer{};
   while (input) {
     input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-    contents.append(buffer.data(), static_cast<std::size_t>(input.gcount()));
+    const auto count = static_cast<std::size_t>(input.gcount());
+    if (count > maximumBytes - contents.size()) {
+      errorMessage = "file exceeds read limit";
+      return std::nullopt;
+    }
+    contents.append(buffer.data(), count);
   }
   if (input.bad()) {
     errorMessage = "cannot finish reading '" + path.string() + "'";
@@ -2910,6 +2917,59 @@ verifiedFunctionStamp(std::string_view key) {
 #endif
 }
 
+// Up to 256 program slots per project. The separately protected, fixed-size
+// attestation names the compiler/configuration, exact input key and byte hash.
+// Concurrent writers can cause a miss, never acceptance of another payload.
+class ProjectStagedMacros final : public StagedMacroStore {
+public:
+  ProjectStagedMacros(const ManagedOutputPolicy &policy,
+                      std::filesystem::path root, std::string producer)
+      : policy(policy), root(std::move(root)), producer(std::move(producer)) {}
+  std::optional<std::string> read(std::string_view key) const override {
+    const auto id = digestText(producer + std::string(key));
+    const auto path = root / id.substr(0, 2);
+    const auto stamp = stampPath(id);
+    std::error_code ec;
+    if (!stamp || managedPathDiagnostic(policy, path, false) ||
+        !std::filesystem::is_regular_file(
+            std::filesystem::symlink_status(path, ec)) ||
+        ec || std::filesystem::file_size(path, ec) > maximumBytes || ec ||
+        !std::filesystem::is_regular_file(
+            std::filesystem::symlink_status(*stamp, ec)) ||
+        ec || std::filesystem::file_size(*stamp, ec) != 128 || ec)
+      return {};
+    std::string error;
+    auto bytes = readTextFile(path, error, maximumBytes);
+    if (!bytes || readTextFile(*stamp, error, 128) != id + digestText(*bytes))
+      return {};
+    return bytes;
+  }
+  void write(std::string_view key, std::string_view bytes) const override {
+    if (bytes.empty() || bytes.size() > maximumBytes)
+      return;
+    const auto id = digestText(producer + std::string(key));
+    const auto path = root / id.substr(0, 2);
+    const auto stamp = stampPath(id);
+    if (!stamp || managedPathDiagnostic(policy, path, true))
+      return;
+    std::string error;
+    if (publishTextAtomically(path, std::string(bytes), error))
+      publishTextAtomically(*stamp, id + digestText(bytes), error);
+  }
+
+private:
+  static std::optional<std::filesystem::path> stampPath(std::string_view id) {
+    auto stamp = verifiedFunctionStamp(id);
+    if (stamp)
+      *stamp += ".macro";
+    return stamp;
+  }
+  static constexpr size_t maximumBytes = 16 * 1024 * 1024;
+  const ManagedOutputPolicy &policy;
+  std::filesystem::path root;
+  std::string producer;
+};
+
 class ProjectFrontendSnapshot {
 public:
   ProjectFrontendSnapshot(const ExecutableBuildRequest &request,
@@ -2925,6 +2985,9 @@ public:
   void load(FrontendReuse &reuse) const {
     reuse.hirExpressions = std::make_shared<HirExpressionCache>();
     reuse.mir = std::make_shared<MirVerificationCache>();
+    if (stamp)
+      reuse.mir->setStagedMacroStore(std::make_shared<ProjectStagedMacros>(
+          policy, path.parent_path().parent_path() / "staged-macros-v1", key));
     reuse.testCatalog = std::make_shared<TestCatalogHint>();
     if (stamp)
       reuse.mir->restoreVerifiedFunctionSnapshot({});
@@ -5153,6 +5216,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       result.cache.reusedVerifiedFunctions = reuse.mir->restoredFunctionHits();
       result.cache.reusedProceduralBodies =
           reuse.mir->restoredProceduralBodyHits();
+      result.cache.restoredStagedMacroPrograms =
+          reuse.mir->restoredStagedMacroPrograms();
       result.cache.reusedVerifiedLoanChecks =
           reuse.mir->restoredFunctionLoanHits();
       result.cache.reusedMirRoundBodies = reuse.mir->reusedLowerings();

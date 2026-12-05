@@ -163,6 +163,9 @@ struct SourceUnit {
   std::vector<std::size_t> noAmbientStorageDeclarations;
   std::vector<EmbeddedFile> embeddedFiles;
   std::shared_ptr<const CompiledTemplateModule> compiledTemplate;
+  // Strong identity of this unit's admitted syntax before its tokens are
+  // consumed. Set only for a build that can restore staged macro programs.
+  std::string stagedMacroSourceKey;
 };
 
 // Loading provenance, not a dependency or visibility edge. An interface may

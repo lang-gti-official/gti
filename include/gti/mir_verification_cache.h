@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -10,12 +11,25 @@ namespace mir_detail {
 class VerificationSession;
 }
 
+// Disk-backed project storage for authenticated interpreter programs. No
+// ordinary cache file is authority for executable staged code.
+class StagedMacroStore {
+public:
+  virtual ~StagedMacroStore() = default;
+  virtual std::optional<std::string> read(std::string_view key) const = 0;
+  virtual void write(std::string_view key, std::string_view bytes) const = 0;
+};
+
 // Bounded verification facts shared by editor snapshots or project builds.
 // Whole-program and interprocedural verification remain separate.
 class MirVerificationCache final {
 public:
   MirVerificationCache();
   ~MirVerificationCache();
+  void setStagedMacroStore(std::shared_ptr<StagedMacroStore> store);
+  const StagedMacroStore *stagedMacroStore() const;
+  void recordStagedMacroReplay();
+  std::size_t restoredStagedMacroPrograms() const;
   // Exact, bounded input keys of completed expression-boundary checks. A
   // restored row answers this one structural query only.
   std::string boundarySnapshot() const;

@@ -72,6 +72,8 @@ public:
 };
 } // namespace
 struct MirVerificationCache::Storage {
+  std::shared_ptr<StagedMacroStore> programs;
+  std::atomic<std::size_t> replayedPrograms{0};
   FactTable<MirDominanceInfo> dominance;
   FactTable<std::monostate> boundaries;
   std::atomic<std::size_t> restoredHits{0}, roundReuses{0}, proceduralHits{0};
@@ -87,6 +89,19 @@ struct MirVerificationCache::Storage {
 MirVerificationCache::MirVerificationCache()
     : storage(std::make_unique<Storage>()) {}
 MirVerificationCache::~MirVerificationCache() = default;
+void MirVerificationCache::setStagedMacroStore(
+    std::shared_ptr<StagedMacroStore> store) {
+  storage->programs = std::move(store);
+}
+const StagedMacroStore *MirVerificationCache::stagedMacroStore() const {
+  return storage->programs.get();
+}
+void MirVerificationCache::recordStagedMacroReplay() {
+  ++storage->replayedPrograms;
+}
+std::size_t MirVerificationCache::restoredStagedMacroPrograms() const {
+  return storage->replayedPrograms;
+}
 
 void MirVerificationCache::restoreVerifiedFunctionSnapshot(
     std::string_view authenticated, bool authenticatedBoundaries) {

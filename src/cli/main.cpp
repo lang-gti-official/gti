@@ -2714,6 +2714,9 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     if (result.cache.reusedProceduralBodies)
       std::cerr << "; reused " << result.cache.reusedProceduralBodies
                 << " procedural macro body proofs";
+    if (result.cache.restoredStagedMacroPrograms)
+      std::cerr << "; restored " << result.cache.restoredStagedMacroPrograms
+                << " compiled procedural macro programs";
     if (result.cache.reusedVerifiedLoanChecks)
       std::cerr << "; reused " << result.cache.reusedVerifiedLoanChecks
                 << " function borrow checks";

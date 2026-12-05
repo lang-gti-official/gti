@@ -979,6 +979,24 @@ facts to the compiler configuration that produced them. A missing, replaced
 or damaged stamp sends the function through normal verification.
 Verbose output counts restored function proofs, expression boundaries and
 reuse between lowering rounds separately.
+Project builds on macOS and Linux can also restore a verified procedural macro
+program from an earlier compiler process. The frontend checks the current
+macro and its reachable helpers and constructs their HIR. The cache key covers
+the checked HIR, admitted source bytes and parser tokens of its source
+dependencies, type and borrow contracts, target and failure metadata. The
+driver binds the artifact digest and its input key to a separate private
+per-user stamp for this compiler, entry and configuration. The interpreter
+restores a bounded MIR representation and rebinds snapshot-scoped contracts
+against the current semantic model. It checks the reconstructed program digest
+and reruns whole-program and borrow verification before interpretation. Edited
+helpers, unsupported inputs, damaged artifacts and missing attestations take
+the ordinary lowering path. If an incomplete closure previously failed to
+lower, an authenticated retry hint can reschedule it while one of its actual
+constexpr helpers is still pending. Checking resumes with current definitions.
+Every invocation supplies its own token arena,
+source locations, hygiene and execution limits. Verbose builds report
+restored macro programs separately from body proofs.
+
 GTI still generates initial LLVM IR on a target miss.
 Optimized builds, debug information
 and LLVM constructs requiring whole-module treatment keep the whole-module

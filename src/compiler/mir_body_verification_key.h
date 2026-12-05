@@ -4,9 +4,18 @@
 
 namespace lang {
 struct MirCarrierFlow;
-}
+struct SourceUnit;
+} // namespace lang
 namespace lang::mir_detail {
+// A domain tag followed by a 256-bit BLAKE3 digest.
+inline constexpr std::size_t stagedDigestSize = 33;
 inline constexpr char structureReceiptTag = 'S', loanReceiptTag = 'L';
+std::string stagedSourceKey(const SourceUnit &, std::string_view);
+std::string stagedInputKey(const HirProgram &hir,
+                           const FailureMetadata &metadata,
+                           const SourceGraph &graph,
+                           const SemanticModel &model);
+std::string stagedProgramVerificationKey(const MirProgram &program);
 std::string functionBodyVerificationKey(const MirBody &body,
                                         const MirProgram *program);
 std::string functionLoanVerificationKey(std::string_view structuralKey,
