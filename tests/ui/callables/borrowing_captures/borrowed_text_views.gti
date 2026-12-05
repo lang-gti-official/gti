@@ -1,0 +1,23 @@
+// Borrowing captures of text views: a lambda reads, edits and replaces a view
+// it captured by reference, as a function does through a view reference
+// parameter. The captured view holds ownerless text.
+//@ run-pass
+import std.string;
+
+mut std::string_view label = "static";
+
+int main() {
+  mut std::string_view kept = "first";
+  auto size = [&kept]() -> std::size_t { return kept.size(); };
+  std::println(size());
+  mut auto replace = [mut &kept]() -> void { kept = "second"; };
+  replace();
+  std::println(kept);
+  mut auto trim = [mut &kept]() -> void { kept.remove_prefix(3); };
+  trim();
+  std::println(kept);
+  mut auto relabel = [mut &kept]() -> void { kept = label; };
+  relabel();
+  std::println(kept);
+  return 0;
+}
