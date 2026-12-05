@@ -7405,7 +7405,9 @@ verifyCarrierShellDependencies(const MirProgram &program, const MirBody &body,
           findMirTemporaryCarrierDependency(body, *dependencySource);
       expected = temporary ? temporary.loan->id : 0;
     } else if (dependencySource->root == MirPlaceRootKind::Binding ||
-               dependencySource->root == MirPlaceRootKind::This) {
+               dependencySource->root == MirPlaceRootKind::This ||
+               (dependencySource->root == MirPlaceRootKind::Symbol &&
+                dependencySource->capture != 0)) {
       for (const auto &candidate : body.loans) {
         const auto *entrySource = body.findPlace(candidate.source);
         // verifyStoredEntryPaths has already independently checked every
@@ -7416,6 +7418,7 @@ verifyCarrierShellDependencies(const MirProgram &program, const MirBody &body,
             entrySource != nullptr &&
             entrySource->root == dependencySource->root &&
             entrySource->binding == dependencySource->binding &&
+            entrySource->capture == dependencySource->capture &&
             (entrySource->projections.empty() ||
              (entrySource->projections.size() == 1 &&
               entrySource->projections.front().kind ==
