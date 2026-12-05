@@ -126,6 +126,7 @@ struct BuildCacheResult {
   std::size_t reusedParsedUnits = 0;
   std::size_t packageCalls = 0;
   std::size_t verifiedPackageUnits = 0;
+  std::size_t checkedPackageFunctions = 0;
   unsigned packageObjectUnits = 0;
   unsigned reusedPackageObjectUnits = 0;
   std::size_t reusedHirExpressions = 0;
@@ -134,6 +135,7 @@ struct BuildCacheResult {
   std::size_t reusedVerifiedFunctions = 0;
   std::size_t reusedProceduralBodies = 0;
   std::size_t restoredStagedMacroPrograms = 0;
+  std::size_t restoredStagedConstantPrograms = 0;
   std::size_t reusedVerifiedLoanChecks = 0;
   std::size_t reusedMirRoundBodies = 0;
   BuildCacheStatus status = BuildCacheStatus::NotConfigured;

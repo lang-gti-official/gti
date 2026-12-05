@@ -942,6 +942,12 @@ struct SemanticTypeTraits {
                          const SemanticTypeTraits &) = default;
 };
 
+// Producer-checked properties of concrete package declarations, indexed by
+// their name offset within a source unit whose complete closure was matched.
+struct CheckedPackageTypes {
+  std::map<std::size_t, SemanticTypeTraits> classes;
+};
+
 // Nominal class traits require collected field metadata. Semantic analysis
 // records those resolved traits in ExpressionInfo and BindingInfo.
 [[nodiscard]] SemanticTypeTraits semanticTraits(const SemanticType &type);

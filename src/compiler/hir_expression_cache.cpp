@@ -1,6 +1,7 @@
 #include "gti/hir_expression_cache.h"
 #include "gti/hir.h"
 #include <limits>
+#include <map>
 
 namespace lang {
 namespace {
@@ -61,18 +62,26 @@ std::string HirExpressionCache::key(const HirBody &body) const {
   return valid ? std::move(bytes) : std::string{};
 }
 bool HirExpressionCache::apply(const std::string &key, HirBody &body) {
-  auto found = rows.find(key);
-  if (found == rows.end() ||
-      found->second.groups.size() != body.values.size() * 4)
+  auto local = rows.find(key);
+  Row *row;
+  if (local != rows.end())
+    row = &local->second;
+  else {
+    auto package = packageRows.find(key);
+    if (package == packageRows.end())
+      return false;
+    row = &package->second;
+  }
+  if (row->groups.size() != body.values.size() * 4)
     return false;
-  std::string_view groups = found->second.groups;
+  std::string_view groups = row->groups;
   for (auto copy = groups; !copy.empty();)
     if (readWord(copy) > body.fullExpressions.size())
       return false;
   for (auto &v : body.values)
     v.fullExpression = readWord(groups);
-  hits += found->second.restored;
-  found->second.used = true;
+  hits += row->restored;
+  row->used = true;
   return true;
 }
 void HirExpressionCache::remember(std::string key, const HirBody &body) {
@@ -89,13 +98,15 @@ void HirExpressionCache::remember(std::string key, const HirBody &body) {
 std::string HirExpressionCache::snapshot() const {
   std::string bytes;
   bytes.reserve(size);
-  for (const auto &[key, row] : rows) {
-    if (!row.used)
-      continue;
+  std::map<std::string_view, std::string_view> used;
+  for (const auto &[key, row] : rows)
+    if (row.used)
+      used.emplace(key, row.groups);
+  for (const auto &[key, groups] : used) {
     word(bytes, static_cast<std::uint32_t>(key.size()));
-    word(bytes, static_cast<std::uint32_t>(row.groups.size()));
+    word(bytes, static_cast<std::uint32_t>(groups.size()));
     bytes += key;
-    bytes += row.groups;
+    bytes += groups;
   }
   return bytes;
 }
@@ -119,5 +130,18 @@ void HirExpressionCache::restore(std::string_view bytes) {
     bytes.remove_prefix(k + v);
   }
   *this = std::move(next);
+}
+void HirExpressionCache::importSnapshot(std::string_view bytes) {
+  HirExpressionCache dependency;
+  dependency.restore(bytes);
+  for (auto it = dependency.rows.begin(); it != dependency.rows.end();) {
+    const auto cost = it->first.size() + it->second.groups.size() + 8;
+    if (packageRows.size() >= maxEntries || cost > maxTotal - packageSize)
+      break;
+    auto node = dependency.rows.extract(it++);
+    if (!rows.contains(node.key()) &&
+        packageRows.insert(std::move(node)).inserted)
+      packageSize += cost;
+  }
 }
 } // namespace lang

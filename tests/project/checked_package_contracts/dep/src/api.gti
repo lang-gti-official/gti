@@ -1,0 +1,6 @@
+export module framework;
+import std.string;
+export namespace ui {
+    mut std::string_view held = "";
+    uint64_t width(std::string_view input) { return input.size(); }
+}

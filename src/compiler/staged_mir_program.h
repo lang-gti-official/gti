@@ -20,12 +20,11 @@ public:
         std::vector<MirLoweringError> &errors);
 
   [[nodiscard]] static std::unique_ptr<const StagedMirProgram>
-  prepareProcedural(const HirProgram &hir, const FailureMetadata &metadata,
-                    const SourceGraph &graph, const SemanticModel &model,
-                    MirVerificationCache &cache,
-                    mir_detail::VerificationSession &reuse,
-                    bool canRetryPending,
-                    std::vector<MirLoweringError> &errors);
+  prepareCached(const HirProgram &hir, const FailureMetadata &metadata,
+                const SourceGraph &graph, const SemanticModel &model,
+                MirVerificationCache &cache,
+                mir_detail::VerificationSession &reuse, bool canRetryPending,
+                bool procedural, std::vector<MirLoweringError> &errors);
 
   [[nodiscard]] const MirProgram &program() const { return program_; }
   [[nodiscard]] MirConstantEvaluation

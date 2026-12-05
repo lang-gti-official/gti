@@ -1,0 +1,2 @@
+import ui;
+int main() { return ui::width("test") == 4 ? 0 : 1; }

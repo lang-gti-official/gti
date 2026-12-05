@@ -1541,9 +1541,22 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       // loan receipts as an executable body. The whole-program checks run.
       const bool projectMacro =
           context.procedural && stagedConstants->proceduralVerificationCache;
+      const auto *store =
+          stagedConstants->proceduralVerificationCache
+              ? stagedConstants->proceduralVerificationCache->stagedMacroStore()
+              : nullptr;
+      const auto *definition = function && *function ? &(*function)->name()
+                               : construction && construction->declaration
+                                   ? &construction->declaration->name()
+                                   : nullptr;
+      const bool packageConstant =
+          !context.procedural && store &&
+          (store->containsPackageSource(callSite.source.text()) ||
+           (definition &&
+            store->containsPackageSource(definition->source.text())));
+      const bool stored = projectMacro || packageConstant;
       mir_detail::VerificationSession reuse(
-          projectMacro ? stagedConstants->proceduralVerificationCache.get()
-                       : &facts,
+          stored ? stagedConstants->proceduralVerificationCache.get() : &facts,
           measured ? &*measured : nullptr, projectMacro);
       // A known unlowerable closure can wait for its current body needs.
       // Only this macro path retries without interpreting MIR diagnostics.
@@ -1559,11 +1572,11 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                        bodyContext->pending(pending->second);
               });
       auto result =
-          projectMacro
-              ? StagedMirProgram::prepareProcedural(
+          stored
+              ? StagedMirProgram::prepareCached(
                     hir.program, metadata.metadata, *sourceGraph, stagingModel,
                     *stagedConstants->proceduralVerificationCache, reuse,
-                    canRetryPending, mirErrors)
+                    canRetryPending, projectMacro, mirErrors)
               : StagedMirProgram::lower(hir.program, metadata.metadata, &reuse,
                                         mirErrors);
       if (measured) {

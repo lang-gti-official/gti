@@ -2703,6 +2703,9 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     if (result.cache.verifiedPackageUnits)
       std::cerr << "; reused package body verification for "
                 << result.cache.verifiedPackageUnits << " source units";
+    if (result.cache.checkedPackageFunctions)
+      std::cerr << "; loaded checked body contracts for "
+                << result.cache.checkedPackageFunctions << " package functions";
     if (result.cache.reusedParsedUnits)
       std::cerr << "; restored parsed bodies in "
                 << result.cache.reusedParsedUnits << " source units";
@@ -2723,6 +2726,9 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     if (result.cache.reusedProceduralBodies)
       std::cerr << "; reused " << result.cache.reusedProceduralBodies
                 << " procedural macro body proofs";
+    if (result.cache.restoredStagedConstantPrograms)
+      std::cerr << "; restored " << result.cache.restoredStagedConstantPrograms
+                << " compiled package constexpr programs";
     if (result.cache.restoredStagedMacroPrograms)
       std::cerr << "; restored " << result.cache.restoredStagedMacroPrograms
                 << " compiled procedural macro programs";

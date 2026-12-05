@@ -3792,7 +3792,13 @@ ordinary imports before any library has been built.
 
 ### Compiled packages with a source interface
 
-A framework can use a named module as its complete public interface. For example:
+A package that registers separate module implementation units and exposes a
+conventional `src/lib.gti` gets a package-profile library by default. The
+archive carries the mapping from each interface to its implementation units.
+This also applies to packages fetched from the registry. An explicit library
+target chooses its own profile, and `default-library = false` disables inference.
+
+A framework can also select the package profile explicitly:
 
 ```toml
 [targets.glazier]
@@ -3806,8 +3812,19 @@ target, reuses its `.gtilib` on subsequent app builds, and links its native
 object. The package root can re-export other modules. The archive preserves
 their source declarations so that nominal types, overloads, interfaces, macros,
 generic definitions and borrow contracts retain their ordinary GTI meaning.
-The consumer still needs the package sources and lockfile. Native dependencies
-and authorized build scripts participate in the final executable build.
+A source dependency uses its package manifest and lockfile. An application can
+also distribute the archive on its own and select it with
+`[targets.app.compiled-library]`. Set `package`, `target`, `path` and
+`interface` as for other artifact selections. A consumer can use the ordinary
+package import or quote the selected interface path. The producer verifies and archives independently importable public submodules
+alongside the root. An import of the root exposes its own exports and explicit
+re-exports. A consumer can import a submodule directly. The archive records the
+module map, implementation units, dependency names and versions, and the bytes
+read by `embed_bytes`. The consumer supplies the required transitive packages
+and native link inputs. The compiler resolves embedded files against the
+archived inventory and checks the imported GTI using ordinary package rules.
+A local verification receipt for the exact archive permits native code reuse.
+Without that receipt, the consumer generates code from the checked interface.
 
 The compiler verifies the producer before recording its output. Reuse checks
 the compiler, target, profile, sources, embedded inputs, dependencies and exact
@@ -3820,6 +3837,21 @@ incremental development builds, package specializations are partitioned by
 source independently of app functions, so a change confined to the app can
 reuse their object files. Changes to a public signature or a dependency
 invalidate the corresponding evidence and recheck affected calls.
+
+Package archives also carry checked copy, move, borrow and transfer properties
+of concrete classes. Consumers compare these against their resolved class
+declarations before reusing them during body checking. The archive records
+portable call requirements inferred from function bodies, HIR full-expression
+assignments, and separate receipts for MIR structure and loan checks. A locally
+verified producer may include executable MIR for checked constexpr functions,
+constructors, and procedural macros. The consumer verifies the
+restored program and evaluates it with the current arguments and limits.
+A consumer imports these records only after matching the producer's complete
+dependency closure and its local archive receipt. Each query still checks its
+own inputs. Functions whose borrow facts refer to producer-local symbols use
+ordinary analysis. Detached packages, audits, and complete checks use the
+ordinary source path. The final program goes through interprocedural borrow
+and lifetime verification.
 
 A producer may also select a specific set of exported functions explicitly:
 

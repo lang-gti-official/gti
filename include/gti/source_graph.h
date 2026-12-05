@@ -11,8 +11,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -110,6 +112,15 @@ struct EmbeddedFile {
   [[nodiscard]] Token storageName() const;
 };
 
+// Portable results of checking a function body. Formal indices are local to
+// the declaration. No compiler session IDs or authority come from the package.
+struct CheckedPackageTypes;
+struct CheckedPackageFunction {
+  bool requiresCThreadRuntime = false;
+  std::vector<std::size_t> ownerlessTextParameters;
+};
+using CheckedPackageFunctions = std::map<std::size_t, CheckedPackageFunction>;
+
 struct SourceUnit {
   SourceUnitId id = 0;
   ModuleId moduleId = 0;
@@ -162,6 +173,8 @@ struct SourceUnit {
   // The driver matched this unit's full closure to a local, warning-free
   // package verification. This only affects scheduling unreachable bodies.
   bool verifiedPackageBodies = false;
+  std::shared_ptr<const CheckedPackageFunctions> checkedFunctions;
+  std::shared_ptr<const CheckedPackageTypes> checkedTypes;
   // Sorted function-name byte offsets in the admitted, generated facade.
   std::vector<std::size_t> noAmbientStorageDeclarations;
   std::vector<EmbeddedFile> embeddedFiles;
@@ -210,7 +223,10 @@ public:
   void
   markCompiledScalarInterface(SourceUnitId id,
                               std::vector<std::size_t> noAmbientStorage = {});
-  void markVerifiedPackageBodies(SourceUnitId);
+  void
+  markVerifiedPackageBodies(SourceUnitId,
+                            std::shared_ptr<const CheckedPackageFunctions>,
+                            std::shared_ptr<const CheckedPackageTypes> types);
   void clearVerifiedPackageBodies();
   void attachCompiledTemplate(SourceUnitId,
                               std::shared_ptr<const CompiledTemplateModule>);

@@ -4441,17 +4441,21 @@ StagedMirProgram::lower(const HirProgram &source,
       new StagedMirProgram(std::move(result.program)));
 }
 
-std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareProcedural(
+std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
     const HirProgram &hir, const FailureMetadata &metadata,
     const SourceGraph &graph, const SemanticModel &model,
     MirVerificationCache &cache, mir_detail::VerificationSession &reuse,
-    bool canRetryPending, std::vector<MirLoweringError> &errors) {
+    bool canRetryPending, bool procedural,
+    std::vector<MirLoweringError> &errors) {
   const auto *store = cache.stagedMacroStore();
   if (!store)
     return lower(hir, metadata, &reuse, errors);
   const auto key = [&] {
     const PhaseTimeScope phase("staged-program-input-key");
-    return mir_detail::stagedInputKey(hir, metadata, graph, model);
+    auto key = mir_detail::stagedInputKey(hir, metadata, graph, model);
+    if (!procedural && !key.empty())
+      key.insert(0, StagedMacroStore::constantKeyPrefix);
+    return key;
   }();
   constexpr std::string_view pendingHint =
       "retry-incomplete-procedural-closure-v1";
@@ -4476,7 +4480,10 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareProcedural(
             mir_detail::verifyMirProgramWithVerifiedBodies(*program, nullptr,
                                                            &reuse)
                 .valid()) {
-          cache.recordStagedMacroReplay();
+          if (procedural)
+            cache.recordStagedMacroReplay();
+          else
+            cache.recordStagedConstantReplay();
           return std::unique_ptr<const StagedMirProgram>(
               new StagedMirProgram(std::move(*program)));
         }
@@ -4485,7 +4492,7 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareProcedural(
   }
   auto result = lower(hir, metadata, &reuse, errors);
   if (!result && canRetryPending && !key.empty())
-    store->write(key, pendingHint);
+    store->writeRetryHint(key, pendingHint);
   if (result && !key.empty()) {
     const PhaseTimeScope phase("staged-program-encode");
     auto checksum = mir_detail::stagedProgramVerificationKey(result->program());

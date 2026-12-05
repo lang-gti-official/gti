@@ -74,6 +74,7 @@ struct LlvmPackageCode {
   unsigned reusedObjectUnits = 0;
   std::size_t reusedCalls = 0;
   std::size_t verifiedUnits = 0;
+  std::size_t checkedFunctions = 0;
 };
 
 struct LlvmBackendOptions {

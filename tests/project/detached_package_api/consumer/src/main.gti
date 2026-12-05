@@ -1,0 +1,5 @@
+import forms;
+int main() {
+    forms::Widget widget{};
+    return forms::visible(forms::identity(widget.draw())) ? 0 : 1;
+}

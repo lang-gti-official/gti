@@ -8,6 +8,7 @@
 #include "gti/compiled_scalar_unit.h"
 #include "gti/compiled_template_body.h"
 #include "gti/driver/project.h"
+#include "gti/hir_expression_cache.h"
 #include "gti/persistent_declaration.h"
 #include "gti/project_template.h"
 #include "gti/source_loader.h"
@@ -825,11 +826,11 @@ producerSelection(const FrontendResult &frontend,
 }
 
 enum class StandardLibraryInput { Source, Installed };
-CompiledLibraryInputs
-loadExecutableInputs(const CompilationRequest &, const std::filesystem::path &,
-                     ProgressObserver *,
-                     std::unordered_map<std::string, std::string> overlays,
-                     std::span<const std::string> archivedInputs = {});
+CompiledLibraryInputs loadExecutableInputs(
+    const CompilationRequest &, const std::filesystem::path &,
+    ProgressObserver *, std::unordered_map<std::string, std::string> overlays,
+    std::span<const std::string> archivedInputs = {},
+    std::shared_ptr<const ArchivedPackageInputs> detachedInputs = {});
 CompiledLibraryInputs prepareScalarConsumer(
     const CompilationRequest &, std::span<const CompiledLibraryImport>,
     const std::filesystem::path &, ProgressObserver *progress = nullptr,
@@ -908,10 +909,15 @@ std::string producerSources(const CompilationRequest &request,
   }
   return hash(sources);
 }
-CompiledScalarLibraryResult buildScalarLibrary(
-    const CompilationRequest &request, const std::vector<std::string> &keys,
-    const std::filesystem::path &runtime, const CompiledLibraryTarget *target,
-    std::span<const CompiledLibraryImport> imports = {}) {
+CompiledScalarLibraryResult
+buildScalarLibrary(const CompilationRequest &originalRequest,
+                   const std::vector<std::string> &keys,
+                   const std::filesystem::path &runtime,
+                   const CompiledLibraryTarget *target,
+                   std::span<const CompiledLibraryImport> imports = {}) {
+  const auto request = target && target->packageCode
+                           ? originalRequest.withPackageInterfaces()
+                           : originalRequest;
   auto signatures =
       target ? std::vector<CompiledScalarSignature>{} : legacySignatures(keys);
   if (!target) {
@@ -940,11 +946,26 @@ CompiledScalarLibraryResult buildScalarLibrary(
     options.packageCode = &code;
     auto closure =
         packageBodyContext(request, inputs, inputs.sourceGraph.entryUnit());
-    auto frontend =
-        detail::analyzeForArtifact(producerRequest, std::move(inputs), nullptr);
+    auto programs = std::make_shared<compiled_module::PackageStagedPrograms>();
+    for (const auto &path : result.sourceFiles)
+      programs->includeConstantSource(path.string());
+    auto reuse = producerRequest.frontendReuse();
+    reuse.hirExpressions = std::make_shared<HirExpressionCache>();
+    reuse.mir = std::make_shared<MirVerificationCache>();
+    reuse.mir->restoreVerifiedFunctionSnapshot({});
+    reuse.mir->setStagedMacroStore(programs);
+    auto frontend = detail::analyzeForArtifact(
+        producerRequest.withFrontendReuse(reuse), std::move(inputs), nullptr);
     if (request.rawPointerAudit() == RawPointerAuditMode::Off &&
-        frontend.diagnostics.empty() && !frontend.hadSuppressedDiagnostics)
+        frontend.canGenerateCode() && !closure.empty() &&
+        frontend.diagnostics.empty() && !frontend.hadSuppressedDiagnostics) {
       archive.checkedClosure = std::move(closure);
+      archive.verifiedBodies = reuse.mir->verifiedFunctionSnapshot();
+      archive.hirExpressions = reuse.hirExpressions->snapshot();
+      archive.stagedPrograms = programs->take();
+      compiled_module::collectCheckedFunctions(archive, frontend, *target,
+                                               code);
+    }
     LlvmBackend native(options);
     result.compilation = detail::generateArtifact(
         producerRequest, std::move(frontend), native, nullptr);
@@ -1597,28 +1618,54 @@ CompiledLibraryInputs prepareScalarConsumer(
     std::filesystem::path root;
     std::string digest;
     std::vector<std::filesystem::path> sources;
+    std::filesystem::path packageRoot;
+    std::map<std::string, CheckedPackageFunctions> functions;
+    std::map<std::string, CheckedPackageTypes> types;
+    std::string verifiedBodies;
+    std::string hirExpressions;
+    std::map<std::string, std::string> stagedPrograms;
   };
   std::vector<BodyCoverage> coverage;
   std::vector<LibraryBundleMember> packageObjects;
   std::vector<LibraryBundleDependency> packageDependencies;
   auto code = std::make_shared<LlvmPackageCode>();
-  SourceOwnerRegistry owners(request.packageSources());
+  auto packageOwners = request.packageSources();
+  auto detachedInputs = std::make_shared<ArchivedPackageInputs>();
+  compiled_module::DetachedPackageGraph detachedDependencies;
   std::erase_if(bundles, [&](auto &input) {
     auto &bundle = input.bundle;
     if (!bundle.packageCode)
       return false;
-    if (!input.selected || !input.selected->packageCode ||
-        input.selected->sourceFiles.empty() ||
-        (!compiledPackageMatches(input.selected->packageProof, input.digest) &&
-         !findLocalCompiledPackage(input.digest)))
+    if (!input.selected)
+      throw std::invalid_argument(
+          "compiled package requires a manifest selection");
+    const auto &selected = *input.selected;
+    const bool detached = !selected.packageCode && !selected.automatic &&
+                          !selected.interfacePath.empty() &&
+                          selected.moduleName.empty();
+    const bool mayLink =
+        compiledPackageMatches(selected.packageProof, input.digest) ||
+        findLocalCompiledPackage(input.digest);
+    if (!detached &&
+        (!selected.packageCode || selected.sourceFiles.empty() || !mayLink))
       throw std::invalid_argument(
           "package code requires a locally verified package target");
-    const auto &selected = *input.selected;
-    const auto *owner = owners.ownerForPath(selected.interfacePath);
     auto package = readPackage(bundle);
-    if (!owner || owner->name != selected.package ||
-        package.module != selected.moduleName)
-      throw std::invalid_argument("compiled package module owner mismatch");
+    std::filesystem::path root;
+    if (detached) {
+      root = registerDetachedPackage(package, selected, input.digest,
+                                     packageOwners, overlays, *detachedInputs,
+                                     detachedDependencies);
+    } else {
+      const SourceOwnerRegistry registry(packageOwners);
+      const auto *owner = registry.ownerForPath(selected.interfacePath);
+      if (!owner || owner->name != selected.package ||
+          package.module != selected.moduleName)
+        throw std::invalid_argument("compiled package module owner mismatch");
+      root = owner->packageRoot;
+    }
+    const SourceOwnerRegistry registry(packageOwners);
+    const auto *owner = registry.ownerForPath(root);
     auto expected = system.identity;
     expected.library =
         templateLibraryIdentity({selected.package, selected.target, {}});
@@ -1633,11 +1680,12 @@ CompiledLibraryInputs prepareScalarConsumer(
     requireLibraryBundleCompatibility(bundle, expected, dependencies);
     std::set<std::filesystem::path> files(selected.sourceFiles.begin(),
                                           selected.sourceFiles.end());
-    if (!files.contains(selected.interfacePath))
+    if (!detached && !files.contains(selected.interfacePath))
       throw std::invalid_argument("compiled package omitted its module root");
     for (auto &[name, source] : package.sources) {
-      auto path = owner->packageRoot / name;
-      if (owners.ownerForPath(path) != owner || !files.erase(path) ||
+      auto path = root / name;
+      if (!owner || registry.ownerForPath(path) != owner ||
+          (!detached && !files.erase(path)) ||
           !overlays.emplace(path.string(), std::move(source)).second)
         throw std::invalid_argument(
             "compiled package contains an unregistered source");
@@ -1645,24 +1693,38 @@ CompiledLibraryInputs prepareScalarConsumer(
     }
     if (!files.empty())
       throw std::invalid_argument("compiled package source inventory mismatch");
-    if (!package.checkedClosure.empty())
-      coverage.push_back({selected.interfacePath,
-                          std::move(package.checkedClosure),
-                          selected.sourceFiles});
+    if (!detached && !package.checkedClosure.empty())
+      coverage.push_back(
+          {selected.interfacePath, std::move(package.checkedClosure),
+           selected.sourceFiles, root, std::move(package.checkedFunctions),
+           std::move(package.checkedTypes), std::move(package.verifiedBodies),
+           std::move(package.hirExpressions),
+           std::move(package.stagedPrograms)});
     verifyCompiledScalarObject(bundle.objects.front().bytes, request.target(),
                                {package.symbols.begin(), package.symbols.end()},
                                system.runtimeSymbols);
-    code->symbols.insert(package.symbols.begin(), package.symbols.end());
-    packageObjects.push_back(std::move(bundle.objects.front()));
+    // A foreign archive supplies ordinary source. Only a native object with
+    // an exact producer receipt is eligible to replace checked consumer code.
+    if (mayLink) {
+      code->symbols.insert(package.symbols.begin(), package.symbols.end());
+      packageObjects.push_back(std::move(bundle.objects.front()));
+    }
     if (selected.directDependency)
       packageDependencies.push_back({expected.library, input.digest});
     return true;
   });
-  auto admitted = bundles.empty()
-                      ? AdmittedLibraries{request.packageSources()}
-                      : admitScalarLibraries(request, bundles, system);
+  compiled_module::resolveDetachedDependencies(packageOwners,
+                                               detachedDependencies);
+  const auto registeredRequest =
+      request.withPackageSources(std::move(packageOwners));
+  SourceOwnerRegistry owners(registeredRequest.packageSources());
+  auto admitted =
+      bundles.empty()
+          ? AdmittedLibraries{registeredRequest.packageSources()}
+          : admitScalarLibraries(registeredRequest, bundles, system);
   std::vector<std::string> archivedInputs;
   SourceLoader sourceLoader;
+  sourceLoader.useArchivedPackageInputs(detachedInputs);
   for (auto &facade : admitted.facades) {
     if (facade.recipe) {
       archivedInputs.push_back(facade.path);
@@ -1677,7 +1739,8 @@ CompiledLibraryInputs prepareScalarConsumer(
   // can link the installed standard library alongside its project libraries.
   auto loaded = standardLibrary == StandardLibraryInput::Installed
                     ? loadExecutableInputs(effective, runtime, progress,
-                                           std::move(overlays), archivedInputs)
+                                           std::move(overlays), archivedInputs,
+                                           detachedInputs)
                     : CompiledLibraryInputs{loadCompilationInputs(
                           effective, sourceLoader, progress, overlays)};
   CompiledLibraryInputs inputs{std::move(loaded.compilation)};
@@ -1700,16 +1763,39 @@ CompiledLibraryInputs prepareScalarConsumer(
         request.rawPointerAudit() == RawPointerAuditMode::Off &&
         !request.program().testSuite) {
       auto &graph = inputs.compilation.sourceGraph;
-      for (const auto &record : coverage) {
+      for (auto &record : coverage) {
+        std::set<SourceUnitId> verifiedClosure;
         auto root = graph.sourceUnitForPath(record.root.string());
         if (!root || root == graph.entryUnit() ||
-            packageBodyContext(request, inputs.compilation, root) !=
-                record.digest)
+            packageBodyContext(request, inputs.compilation, root,
+                               &verifiedClosure) != record.digest)
           continue;
+        if (!record.verifiedBodies.empty())
+          inputs.compilation.packageFunctionReceipts.push_back(
+              std::move(record.verifiedBodies));
+        if (!record.hirExpressions.empty())
+          inputs.compilation.packageHirExpressions.push_back(
+              std::move(record.hirExpressions));
+        inputs.compilation.packageStagedPrograms.merge(record.stagedPrograms);
         for (const auto &path : record.sources)
           if (auto id = graph.sourceUnitForPath(path.string());
-              id && id != graph.entryUnit()) {
-            graph.markVerifiedPackageBodies(id);
+              id && id != graph.entryUnit() && verifiedClosure.contains(id)) {
+            const auto relative =
+                path.lexically_relative(record.packageRoot).generic_string();
+            auto rows = record.functions.find(relative);
+            auto typeRows = record.types.find(relative);
+            std::shared_ptr<const CheckedPackageTypes> types;
+            if (typeRows != record.types.end())
+              types = std::make_shared<CheckedPackageTypes>(
+                  std::move(typeRows->second));
+            std::shared_ptr<const CheckedPackageFunctions> checked;
+            if (rows != record.functions.end()) {
+              code->checkedFunctions += rows->second.size();
+              checked = std::make_shared<CheckedPackageFunctions>(
+                  std::move(rows->second));
+            }
+            graph.markVerifiedPackageBodies(id, std::move(checked),
+                                            std::move(types));
             ++code->verifiedUnits;
           }
       }
@@ -1801,13 +1887,14 @@ public:
   }
 };
 
-CompiledLibraryInputs
-loadExecutableInputs(const CompilationRequest &request,
-                     const std::filesystem::path &runtime,
-                     ProgressObserver *progress,
-                     std::unordered_map<std::string, std::string> overlays,
-                     std::span<const std::string> archivedInputs) {
+CompiledLibraryInputs loadExecutableInputs(
+    const CompilationRequest &request, const std::filesystem::path &runtime,
+    ProgressObserver *progress,
+    std::unordered_map<std::string, std::string> overlays,
+    std::span<const std::string> archivedInputs,
+    std::shared_ptr<const ArchivedPackageInputs> detachedInputs) {
   SourceLoader loader;
+  loader.useArchivedPackageInputs(std::move(detachedInputs));
   for (const auto &path : archivedInputs)
     loader.useArchivedEmbeddedInputs(path);
   const auto source = [&] {
@@ -2093,15 +2180,17 @@ CompiledLibrarySnapshot reusableCompiledScalarLibrarySnapshot(
     auto bundle = decodeLibraryBundle(*bytes);
     if (target.packageCode) {
       if (!bundle.packageCode ||
-          !bundle.interfaceMetadata.starts_with(packageMagic))
+          (!bundle.interfaceMetadata.starts_with(packageMagic) &&
+           !bundle.interfaceMetadata.starts_with("gti.package-code.3\n")))
         return {};
       auto proof = findLocalCompiledPackage(hash(*bytes));
       if (!proof)
         return {};
+      const auto packageRequest = request.withPackageInterfaces();
       auto prepared =
           imports.empty()
-              ? CompiledLibraryInputs{loadCompilationInputs(request)}
-              : prepareScalarConsumer(request, imports, runtime);
+              ? CompiledLibraryInputs{loadCompilationInputs(packageRequest)}
+              : prepareScalarConsumer(packageRequest, imports, runtime);
       if (!prepared.compilation.succeeded())
         return {};
       auto expected = environment(request, runtime);
