@@ -1,0 +1,12 @@
+// An archive imports another selected archive under its original dependency alias, independent of the consumer's selection order.
+$ cd theme
+$ gti build theme
+$ sh -c "cp build/gti/dev/*/theme.gtilib ../client/theme.gtilib"
+$ sh -c "cp build/gti/packages/palette/dev/*/palette.gtilib ../client/palette.gtilib"
+$ cd ../client
+$ rm -r ../theme ../palette
+$ gti run client
+$ cp ../missing.toml gti.toml
+$ gti build client
+? 65
+stderr: dependency

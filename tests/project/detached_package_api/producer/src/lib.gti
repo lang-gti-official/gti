@@ -1,0 +1,2 @@
+export module forms;
+export import "widget.gti";

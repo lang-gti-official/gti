@@ -24,6 +24,13 @@ namespace lang {
 
 using SourceDiagnostic = Diagnostic;
 
+// A detached package reads embedded data only from its artifact. Paths have
+// been relocated into that package's virtual source tree by the driver.
+struct ArchivedPackageInputs {
+  std::unordered_set<std::string> units;
+  std::unordered_map<std::string, std::shared_ptr<const std::string>> files;
+};
+
 class SourceLoader {
 public:
   explicit SourceLoader(
@@ -48,7 +55,8 @@ public:
        const std::vector<PackageSourceRoot> &packageSourceRoots = {},
        TargetInfo target = TargetInfo::host(),
        ConfigurationFlags configurationFlags = {},
-       ConfigurationFlags declaredConfigurationFlags = {});
+       ConfigurationFlags declaredConfigurationFlags = {},
+       bool includePackageInterfaces = false);
 
   // A virtual import can materialize its text only when the graph reaches it.
   void deferSource(std::string canonicalPath,
@@ -69,6 +77,10 @@ public:
   // This removes input authority; it never grants trust to an overlay.
   void useArchivedEmbeddedInputs(std::string canonicalPath) {
     archivedEmbeddedInputs.insert(std::move(canonicalPath));
+  }
+  void useArchivedPackageInputs(
+      std::shared_ptr<const ArchivedPackageInputs> inputs) {
+    archivedPackage = std::move(inputs);
   }
   void setErrorLimit(std::size_t limit) { errorLimit = limit; }
   [[nodiscard]] bool hadError() const;
@@ -132,6 +144,7 @@ private:
   void report(const Token &token, std::string message,
               std::string code = "GTI-I0000");
 
+  std::shared_ptr<const ArchivedPackageInputs> archivedPackage;
   std::size_t errorLimit = 0;
   std::vector<SourceDiagnostic> diagnostics;
   SourceGraph graph;

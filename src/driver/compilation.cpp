@@ -423,7 +423,8 @@ CompilationInputs loadCompilationInputs(
         request.entry(), std::nullopt, preludes, overrides,
         {request.standardLibrary().root}, std::nullopt,
         request.packageSources(), request.target(),
-        request.configurationFlags(), request.declaredConfigurationFlags());
+        request.configurationFlags(), request.declaredConfigurationFlags(),
+        request.includesPackageInterfaces());
     loadProgress.update({}, inputs.sourceGraph.sourceUnits().size(),
                         inputs.sourceGraph.sourceUnits().size());
   }

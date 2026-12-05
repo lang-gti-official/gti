@@ -1,0 +1,8 @@
+module forms.widget;
+import std.span;
+namespace forms {
+    int Widget::draw() {
+        auto label = embed_bytes("title.txt");
+        return label[0] == uint8_t(71) ? this.width : 0;
+    }
+}
