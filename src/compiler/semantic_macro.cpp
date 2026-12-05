@@ -271,13 +271,59 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     }
     const GenericSubstitution genericContext{
         .types = instanceTypeSubstitution, .values = instanceValueSubstitution};
-    const auto reused = std::find_if(
+    // A procedural body observes its definition, the limits and the argument
+    // tokens: their kinds, spellings, adjacency and opaque spans. Arguments
+    // written contiguously in one source therefore produce the same result
+    // wherever they appear, at locations displaced with them. Generated or
+    // already expanded arguments keep only their exact identity.
+    const auto &written = *call.capturedArguments();
+    const auto &first = written.tokens.front();
+    std::string portableKey;
+    bool portable = written.textRanges.size() == written.tokens.size() &&
+                    written.start == first.position;
+    for (std::size_t i = 0; portable && i < written.tokens.size(); ++i) {
+      const auto &token = written.tokens[i];
+      portable = !token.generated && token.expansion == 0 &&
+                 token.source == first.source &&
+                 token.position >= written.start &&
+                 written.textRanges[i].first == token.position - written.start;
+    }
+    if (portable) {
+      const auto portablePart = [&](std::string_view value) {
+        portableKey += std::to_string(value.size()) + ":";
+        portableKey += value;
+      };
+      portablePart(std::to_string(function->id));
+      portablePart(compileLimitsIdentity(compileLimits));
+      portablePart(written.text);
+      for (const auto &token : written.tokens) {
+        throwIfCancelled();
+        portablePart(std::to_string(token.position - written.start));
+        portablePart(std::to_string(token.line - first.line));
+        portablePart(std::to_string(token.sourceLength));
+        portablePart(std::to_string(static_cast<unsigned>(token.kind)));
+        portablePart(token.lexeme);
+      }
+    }
+    auto reused = std::find_if(
         proceduralExpansions.begin(), proceduralExpansions.end(),
         [&](const auto &entry) {
           return reuseConstantEvaluations && entry.key == key &&
                  entry.genericContext.types == genericContext.types &&
                  entry.genericContext.values == genericContext.values;
         });
+    // Displacement of this invocation from the one a portable result was
+    // produced for. An exact reuse stays where it is.
+    bool relocated = false;
+    if (reused == proceduralExpansions.end() && reuseConstantEvaluations &&
+        portable) {
+      if (const auto found = proceduralPortableExpansions.find(portableKey);
+          found != proceduralPortableExpansions.end()) {
+        reused = proceduralExpansions.begin() +
+                 static_cast<std::ptrdiff_t>(found->second);
+        relocated = true;
+      }
+    }
     std::optional<ProceduralCachedExpansion> pendingCache;
     std::optional<SealedSyntaxExpression> sealed;
     if (reused != proceduralExpansions.end()) {
@@ -309,22 +355,68 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         macroLookup.at(fresh).localBindingIdentity = fresh;
         contexts.emplace(old, fresh);
       }
+      // Every location a procedural result carries derives from a span of
+      // its arguments. Those inside the producing invocation's arguments
+      // move with them; any other location names fixed source.
+      const auto &producerSource = reused->source.text();
+      const auto within = [&](const std::string &source, std::size_t position) {
+        return relocated && source == producerSource &&
+               position >= reused->sourceBegin && position <= reused->sourceEnd;
+      };
+      const auto moved = [&](std::size_t position) {
+        return position - reused->sourceBegin + written.start;
+      };
+      const auto movedLine = [&](int line) {
+        return line - reused->sourceLine + first.line;
+      };
+      const auto relocateSpan = [&](SourceSpan &span) {
+        if (!within(span.source, span.start))
+          return;
+        span.source = first.source.text();
+        span.end = moved(span.end);
+        span.start = moved(span.start);
+        span.line = movedLine(span.line);
+      };
+      const auto relocateCapture = [&](SyntaxCapture &capture) {
+        for (auto &origin : capture.origins)
+          relocateSpan(origin);
+        if (!capture.tokens.empty())
+          capture.start = capture.tokens.front().position;
+      };
       const auto remap = [&](const Token &original) {
         throwIfCancelled();
         Token copy = original;
         if (const auto found = contexts.find(copy.expansion);
             found != contexts.end())
           copy.expansion = found->second;
+        if (within(copy.source.text(), copy.position)) {
+          copy.source = first.source;
+          copy.position = moved(copy.position);
+          copy.line = movedLine(copy.line);
+        }
         return copy;
       };
       auto syntax = std::make_shared<SyntaxCapture>(*reused->sealed.syntax);
       for (auto &token : syntax->tokens)
         token = remap(token);
+      relocateCapture(*syntax);
+      auto trace = reused->sealed.expansionTrace;
+      for (auto &related : trace)
+        relocateSpan(related.span);
       sealed = SealedSyntaxExpression{
-          cloneExpr(*reused->sealed.expression, 0, {.token = remap}),
-          std::move(syntax), reused->sealed.expansionTrace};
+          cloneExpr(*reused->sealed.expression, 0,
+                    {.token = remap, .capture = relocateCapture}),
+          std::move(syntax), std::move(trace)};
+      const auto warningsBegin = diagnostics.size();
       diagnostics.insert(diagnostics.end(), reused->warnings.begin(),
                          reused->warnings.end());
+      for (auto i = warningsBegin; i < diagnostics.size(); ++i) {
+        relocateSpan(diagnostics[i].primary);
+        for (auto &related : diagnostics[i].related)
+          relocateSpan(related.span);
+        for (auto &fix : diagnostics[i].fixes)
+          relocateSpan(fix.span);
+      }
     } else {
       const auto stepsBefore = proceduralWork->steps;
       const auto storageBefore = *proceduralSyntaxBudget;
@@ -378,7 +470,12 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
             .retainedBytes = retainedBytes,
             .steps = proceduralWork->steps - stepsBefore,
             .warnings = std::vector<Diagnostic>(
-                diagnostics.begin() + warningsBefore, diagnostics.end())};
+                diagnostics.begin() + warningsBefore, diagnostics.end()),
+            .portableKey = std::move(portableKey),
+            .source = first.source,
+            .sourceBegin = written.start,
+            .sourceEnd = written.start + written.text.size(),
+            .sourceLine = first.line};
       }
     }
     const auto expression = sealed->expression;
@@ -398,6 +495,9 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     }
     if (pendingCache) {
       proceduralCacheBytes += pendingCache->retainedBytes;
+      if (!pendingCache->portableKey.empty())
+        proceduralPortableExpansions.try_emplace(pendingCache->portableKey,
+                                                 proceduralExpansions.size());
       proceduralExpansions.push_back(std::move(*pendingCache));
     }
     semanticModel.recordExpressionAlias(call, expression);

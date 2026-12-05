@@ -142,13 +142,18 @@ public:
   MirConstantEvaluation run(MirBodyAddress root,
                             std::span<const ConstantValue> arguments,
                             const std::optional<ConstantValue> &receiver) {
-    const auto verification = verifyMirProgram(program);
-    if (!verification.valid()) {
-      return {.failure = ConstantEvaluationFailure::UnsupportedExpression,
-              .function = root.kind == MirBodyKind::Function ? root.owner : 0,
-              .body = root,
-              .detail = "Constant execution requires verified MIR: " +
-                        verification.errors.front().message};
+    if (!limits.programVerified ||
+        !limits.programVerified->load(std::memory_order_acquire)) {
+      const auto verification = verifyMirProgram(program);
+      if (!verification.valid()) {
+        return {.failure = ConstantEvaluationFailure::UnsupportedExpression,
+                .function = root.kind == MirBodyKind::Function ? root.owner : 0,
+                .body = root,
+                .detail = "Constant execution requires verified MIR: " +
+                          verification.errors.front().message};
+      }
+      if (limits.programVerified)
+        limits.programVerified->store(true, std::memory_order_release);
     }
     std::vector<ConstantValue> importedArguments;
     std::optional<ConstantValue> importedReceiver;
@@ -343,20 +348,79 @@ private:
            isErasedObject(observedType(type));
   }
 
+  // Whether a place is storable depends only on its immutable MIR type and
+  // access, so one answer serves every instruction that touches the place.
+  // Places live in the program's bodies for the whole request.
   bool supportedPlace(const MirPlace &place) const {
-    return observedStorageType(place.type) ||
-           (place.access == AccessMode::ReadOnly && isErasedObject(place.type));
+    const auto [found, inserted] = supportedPlaces.try_emplace(&place, false);
+    if (inserted) {
+      const bool supported =
+          observedStorageType(place.type) ||
+          (place.access == AccessMode::ReadOnly && isErasedObject(place.type));
+      // Computing the answer may have rehashed the table.
+      supportedPlaces[&place] = supported;
+      return supported;
+    }
+    return found->second;
+  }
+
+  // Every evaluated place access asks for its record. Instances are grouped
+  // by a structural digest once, so a lookup compares complete types only
+  // among its few digest-equal candidates instead of the whole program.
+  // A structural digest of the identities equal types must share. It need
+  // not separate every pair of unequal types: each use confirms a candidate
+  // with complete type equality.
+  static std::uint64_t typeDigest(const SemanticType &type) {
+    const auto mix = [](std::uint64_t seed, std::uint64_t value) {
+      return (seed ^ value) * 0x9E3779B97F4A7C15ull + (seed >> 29);
+    };
+    auto digest = mix(static_cast<std::uint64_t>(type.kind), type.classId);
+    digest = mix(digest, type.enumId);
+    digest = mix(digest, type.lambdaId);
+    digest = mix(digest, type.arrayLength);
+    digest = mix(digest, static_cast<std::uint64_t>(type.referenceAccess));
+    for (const auto &argument : type.arguments)
+      digest = mix(digest, typeDigest(argument));
+    return digest;
   }
 
   const MirClassInstance *record(const SemanticType &type) const {
-    for (const auto &instance : program.classInstances()) {
-      if (instance.type == type)
-        return &instance;
+    if (!recordsIndexed) {
+      recordsIndexed = true;
+      const auto &instances = program.classInstances();
+      records.reserve(instances.size());
+      for (const auto &instance : instances)
+        records[typeDigest(instance.type)].push_back(&instance);
+    }
+    const auto group = records.find(typeDigest(type));
+    if (group == records.end())
+      return nullptr;
+    // Program order decides between equal types, as the linear search did.
+    for (const auto *instance : group->second) {
+      if (instance->type == type)
+        return instance;
     }
     return nullptr;
   }
 
+  // The answer for a whole type is fixed for a request, and aggregates ask
+  // for it on each access. Nested queries carry a depth bound and are not
+  // shared, so a remembered answer is exactly the uncached one.
   bool storageType(const SemanticType &type, std::size_t depth = 0) const {
+    if (depth != 0)
+      return storageTypeUncached(type, depth);
+    auto &known = storageTypes[typeDigest(type)];
+    for (const auto &[candidate, storable] : known) {
+      if (candidate == type)
+        return storable;
+    }
+    const bool storable = storageTypeUncached(type, 0);
+    // The nested queries above never add to this table.
+    known.emplace_back(type, storable);
+    return storable;
+  }
+
+  bool storageTypeUncached(const SemanticType &type, std::size_t depth) const {
     if (const auto *instance = record(type);
         instance && instance->syntaxKind != CompileTimeSyntaxKind::None)
       return syntaxType(type);
@@ -621,6 +685,20 @@ private:
   // array never creates a mutable alias to another binding.
   MirPlaceId cell(const Frame &frame, MirPlaceId id) const {
     const auto *place = frame.body.findPlace(id);
+    if (place == nullptr)
+      return 0;
+    // The canonical root of a place is a property of its body alone.
+    const auto [found, inserted] = canonicalCells.try_emplace(place, 0);
+    if (inserted) {
+      const auto canonical = canonicalCell(frame, *place);
+      canonicalCells[place] = canonical;
+      return canonical;
+    }
+    return found->second;
+  }
+
+  MirPlaceId canonicalCell(const Frame &frame, const MirPlace &input) const {
+    const auto *place = &input;
     if (place == nullptr || !supportedPlace(*place) ||
         (place->root != MirPlaceRootKind::Binding &&
          place->root != MirPlaceRootKind::Temporary)) {
@@ -4297,6 +4375,15 @@ private:
   const MirProgram &program;
   MirConstantLimits limits;
   MirProceduralRequest *procedural = nullptr;
+  mutable bool recordsIndexed = false;
+  mutable std::unordered_map<std::uint64_t,
+                             std::vector<const MirClassInstance *>>
+      records;
+  mutable std::unordered_map<std::uint64_t,
+                             std::vector<std::pair<SemanticType, bool>>>
+      storageTypes;
+  mutable std::unordered_map<const MirPlace *, bool> supportedPlaces;
+  mutable std::unordered_map<const MirPlace *, MirPlaceId> canonicalCells;
   std::unordered_map<const ConstantAggregate *, SyntaxValue> syntaxValues;
   std::vector<std::shared_ptr<const ConstantAggregate>> syntaxNodes;
   std::optional<Diagnostic> syntaxDiagnostic;

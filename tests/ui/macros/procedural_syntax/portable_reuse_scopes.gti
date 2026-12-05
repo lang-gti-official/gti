@@ -1,0 +1,37 @@
+// Equal arguments in different scopes share one evaluation but bind locally.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+int near() {
+  int left = 1;
+  int right = 2;
+  return sum!({left + right});
+}
+int far() {
+  int left = 10;
+  int right = 20;
+  return sum!({left + right});
+}
+struct Pair {
+  int left;
+  int right;
+  int total() { return sum!({left + right}); }
+};
+int spread() {
+  int left = 3;
+  int right = 4;
+  return sum!({left
+      + right});
+}
+int main() {
+  Pair pair{.left = 3, .right = 4};
+  bool same = near() == 3 && far() == 30 && pair.total() == 7 && spread() == 7;
+  return same ? 0 : 1;
+}
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr sum(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(
+      input, uint64_t(1), std::syntax::size(input) - uint64_t(1)));
+}

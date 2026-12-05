@@ -2,6 +2,7 @@
 
 #include "gti/object_layout.h"
 
+#include <atomic>
 #include <functional>
 
 #include "gti/compile_limits.h"
@@ -25,6 +26,11 @@ struct MirConstantLimits {
   // Target object layout for layout queries and raw-region typing. Supplied by
   // the frontend's checked layout evaluation; absent, layout queries fail.
   std::function<std::optional<ObjectLayout>(const SemanticType &)> objectLayout;
+  // Verification proof owned by the holder of an immutable program. A request
+  // that finds it set executes that same program without verifying it again;
+  // one that verifies the program successfully sets it. Absent, every request
+  // verifies. The holder must reset it if the program can change.
+  std::atomic<bool> *programVerified = nullptr;
 };
 
 struct MirConstantEvaluation {

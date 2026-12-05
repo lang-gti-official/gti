@@ -6,6 +6,7 @@
 #include "gti/mir_lowering.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <span>
@@ -787,6 +788,18 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
   bool nativeObjectLayout = false;
   std::size_t estimatedBytes = 0;
   double preparationCostPerByte = 0;
+  // Set once `mir` has passed verification for execution. The program never
+  // changes after lowering, so later executions of this closure, on any
+  // worker, reuse the proof. A copy owns an unproven program.
+  struct VerificationProof {
+    VerificationProof() = default;
+    VerificationProof(const VerificationProof &) {}
+    VerificationProof &operator=(const VerificationProof &) {
+      verified.store(false, std::memory_order_release);
+      return *this;
+    }
+    mutable std::atomic<bool> verified{false};
+  } mirProof;
 
   void measureRetention(std::chrono::steady_clock::duration preparation) {
     estimatedBytes =
@@ -1592,6 +1605,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                std::min(context.work->steps, compileLimits.constexprSteps),
       .callDepth =
           compileLimits.constexprDepth - context.work->stagingDepth + 1};
+  limits.programVerified = &closure->mirProof.verified;
   // Layout queries and raw-region typing use the frontend's checked target
   // layout, the same facts a sizeof/alignof query observes.
   limits.objectLayout =
