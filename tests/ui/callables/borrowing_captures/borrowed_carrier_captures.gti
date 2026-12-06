@@ -1,0 +1,36 @@
+// Borrowing captures of local carriers: a lambda can capture by reference a
+// view of a local owner, a class holding a reference, or another lambda that
+// borrows. The closure keeps the carrier's owners borrowed while it lives, so
+// the owner can change again once the closure is no longer used.
+//@ run-pass
+import std.string;
+
+struct Box {
+  int& value;
+  Box(int& value) : value(value) {}
+};
+
+int main() {
+  mut std::string owner{"dynamic"};
+  std::string_view view = owner.view();
+  std::string_view label = "label";
+  auto size = [&view]() -> std::size_t { return view.size(); };
+  auto both = [&label, &view]() -> std::size_t {
+    return label.size() + view.size();
+  };
+  std::println(size());
+  std::println(both());
+  owner.append("!");
+  std::println(owner);
+
+  mut int count = 4;
+  Box box{count};
+  auto boxed = [&box]() -> int { return box.value; };
+  auto inner = [&count]() -> int { return count + 1; };
+  auto outer = [&inner]() -> int { return inner(); };
+  std::println(boxed());
+  std::println(outer());
+  count = 6;
+  std::println(count);
+  return 0;
+}

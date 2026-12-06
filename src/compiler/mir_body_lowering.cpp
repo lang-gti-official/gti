@@ -16179,10 +16179,57 @@ private:
                 PlaceKey{.domain = output.placeDomain, .root = source->symbol};
             sourcePlace = appendPlace(std::move(keyed));
           }
-          dependencies.push_back({.source = sourcePlace,
-                                  .parent = operandLoan,
-                                  .designatedFields = {capture.bindingSymbol},
-                                  .access = capture.type.referenceAccess});
+          // A local shell with borrowed state, such as a view of an owner or
+          // a carrier of stored references, carries the Stored loan
+          // protecting its owners, not the shell's own storage. Borrowing the
+          // shell lends its storage as an owned local does, and each stored
+          // owner stays protected under that loan for as long as the closure
+          // lives, as for a reference to the shell.
+          const HirValue *operandValue = findValue(value->operands[index]);
+          const MirLoan *shell = output.findLoan(operandLoan);
+          if (shell != nullptr && shell->kind != MirLoanKind::Stored &&
+              shell->storedDependency != 0)
+            shell = output.findLoan(shell->storedDependency);
+          if (shell != nullptr && shell->kind == MirLoanKind::Stored &&
+              !shell->entry && operandValue != nullptr &&
+              source->capture == 0 &&
+              source->root == MirPlaceRootKind::Binding &&
+              source->projections.empty() &&
+              source->traits.containsBorrowedState &&
+              operandValue->info.category == ValueCategory::Place &&
+              (operandValue->info.type.kind == SemanticType::Class ||
+               operandValue->info.type.kind == SemanticType::Lambda ||
+               operandValue->info.type.kind == SemanticType::StringView ||
+               operandValue->info.type.kind == SemanticType::CString) &&
+              operandValue->info.traits.containsBorrowedState) {
+            const auto prefixed = [&](const std::vector<SymbolId> &fields) {
+              std::vector<SymbolId> result{capture.bindingSymbol};
+              result.insert(result.end(), fields.begin(), fields.end());
+              return result;
+            };
+            dependencies.push_back({.source = sourcePlace,
+                                    .designatedFields = {capture.bindingSymbol},
+                                    .access = capture.type.referenceAccess});
+            dependencies.push_back(
+                {.source = shell->source,
+                 .parent = shell->id,
+                 .designatedFields = prefixed(shell->designatedFields),
+                 .access = shell->access,
+                 .conditions = shell->conditions});
+            for (const auto &nested : shell->additionalDependencies)
+              if (nested.source != 0)
+                dependencies.push_back(
+                    {.source = nested.source,
+                     .parent = shell->id,
+                     .designatedFields = prefixed(nested.designatedFields),
+                     .access = nested.access,
+                     .conditions = nested.conditions});
+          } else {
+            dependencies.push_back({.source = sourcePlace,
+                                    .parent = operandLoan,
+                                    .designatedFields = {capture.bindingSymbol},
+                                    .access = capture.type.referenceAccess});
+          }
         } else if (capture.type.kind == SemanticType::Reference) {
           // A copied reference keeps the loan it was copied from.
           const MirLoan *retained = output.findLoan(operandLoan);

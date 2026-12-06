@@ -3927,6 +3927,35 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
                       .source = instruction.operands[index].place,
                       .designatedFields = {lambda->captureSymbols[index]},
                       .access = lambda->captureTypes[index].referenceAccess});
+              // A borrowed local shell with borrowed state also keeps each
+              // owner its Stored loan protects, under that loan.
+              const auto *place =
+                  body.findPlace(instruction.operands[index].place);
+              const auto found = place != nullptr
+                                     ? bindingLoans.find(place->binding)
+                                     : bindingLoans.end();
+              const MirLoan *shell =
+                  found != bindingLoans.end() && !found->second.empty()
+                      ? body.findLoan(found->second.front())
+                      : nullptr;
+              if (shell != nullptr && shell->kind != MirLoanKind::Stored &&
+                  shell->storedDependency != 0)
+                shell = body.findLoan(shell->storedDependency);
+              if (place != nullptr && shell != nullptr &&
+                  shell->kind == MirLoanKind::Stored && !shell->entry &&
+                  place->root == MirPlaceRootKind::Binding &&
+                  place->capture == 0 && place->projections.empty() &&
+                  place->traits.containsBorrowedState &&
+                  (place->type.kind == SemanticType::Class ||
+                   place->type.kind == SemanticType::Lambda ||
+                   place->type.kind == SemanticType::StringView ||
+                   place->type.kind == SemanticType::CString))
+                for (auto dependency : concreteDependencies(*shell)) {
+                  dependency.designatedFields.insert(
+                      dependency.designatedFields.begin(),
+                      lambda->captureSymbols[index]);
+                  borrows.emplace_back(index, std::move(dependency));
+                }
               continue;
             }
             const auto paths = findStoredCarrierReferences(

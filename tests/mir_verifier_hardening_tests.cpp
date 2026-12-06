@@ -323,9 +323,64 @@ void checkBorrowCaptureTextEntries() {
   expect(forged == 4, "the fixture forges both capture text shells");
 }
 
+// A lambda's borrowing capture of a local view of an owner borrows the view
+// itself and keeps the owner its Stored loan protects, under that loan. The
+// closure's loan must name both; dropping or redirecting the owner fails.
+void checkBorrowedShellCaptureOwners() {
+  const auto frontend = analyzeWithStandardLibrary(
+      "capture-shell-owners.gti",
+      "import std.string;\n"
+      "int main() {\n"
+      "  std::string owner{\"dynamic\"};\n"
+      "  std::string_view view = owner.view();\n"
+      "  auto size = [&view]() -> std::size_t { return view.size(); };\n"
+      "  return size() == 7 ? 0 : 1;\n"
+      "}\n");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "a borrowing capture of a borrowing view verifies");
+  if (!frontend.canGenerateCode())
+    return;
+  std::size_t forged = 0;
+  for (std::size_t function = 0;
+       function < frontend.mir.functionInstances().size(); ++function) {
+    const auto &body = frontend.mir.functionInstances()[function].body;
+    for (const auto &loan : body.loans) {
+      if (loan.kind != lang::MirLoanKind::Stored ||
+          loan.additionalDependencies.size() != 1 ||
+          loan.additionalDependencies.front().parent == 0)
+        continue;
+      const auto rejects = [&](const auto &change) {
+        auto malformed = frontend.mir;
+        auto &forgedBody =
+            writable(malformed.functionInstances()[function]).body;
+        change(forgedBody.loans[loan.id - 1]);
+        ++forged;
+        return !lang::verifyMirProgram(malformed).valid();
+      };
+      expect(rejects([](lang::MirLoan &closure) {
+               closure.additionalDependencies.clear();
+             }),
+             "a closure without its captured view's owner is rejected");
+      expect(rejects([](lang::MirLoan &closure) {
+               closure.additionalDependencies.front().source = closure.source;
+             }),
+             "a closure naming the view, not its owner, is rejected");
+      expect(rejects([](lang::MirLoan &closure) {
+               closure.parent = closure.additionalDependencies.front().parent;
+               closure.additionalDependencies.clear();
+             }),
+             "a closure borrowing the view under its owner's loan is "
+             "rejected");
+    }
+  }
+  expect(forged == 3, "the fixture forges the closure's owner dependency");
+}
+
 } // namespace
 
 int main() {
+  checkBorrowedShellCaptureOwners();
   checkBorrowCaptureTextEntries();
   checkProvenanceOnlyCarrierOwners();
   checkConstructorFieldStages();
