@@ -31,7 +31,9 @@ struct CallRetention {
 struct MirFunctionSummary {
   const MirFunctionContract &contract;
   std::optional<std::size_t> copiedReferenceParameter;
-  CallRetention retention;
+  // Disengaged means the solver has not run. Even a known incomplete
+  // projection may contain obligations that a caller must inherit.
+  std::optional<CallRetention> retention;
   OwnedContentInputs ownedContents;
   MirStorageSummary storage;
 

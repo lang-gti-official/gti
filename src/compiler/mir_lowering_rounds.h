@@ -19,15 +19,21 @@ struct FailureInput {
 class BodyFailureInputs {
 public:
   BodyFailureInputs(const MirDefinedFailureEffects &effects,
-                    std::vector<FailureInput> *reads)
-      : effects(effects), reads(reads) {}
+                    std::vector<FailureInput> *reads,
+                    std::span<const MirFunctionSummary> functions = {})
+      : effects(effects), reads(reads), functions(functions) {}
 
   bool mayRaise(FailureTarget kind, std::size_t id) const {
     const auto &table = kind == FailureTarget::Function ? effects.functions
                         : kind == FailureTarget::Constructor
                             ? effects.constructors
                             : effects.destructors;
-    const bool result = !id || id > table.size() || table[id - 1];
+    // Lowering reads the published contract. Convergence checks compare it
+    // against a fresh solution before the group becomes visible to callers.
+    const bool result =
+        kind == FailureTarget::Function && id && id <= functions.size()
+            ? functions[id - 1].contract.mayRaiseDefinedFailure
+            : !id || id > table.size() || table[id - 1];
     if (reads)
       reads->push_back({kind, id, result});
     return result;
@@ -36,6 +42,7 @@ public:
 private:
   const MirDefinedFailureEffects &effects;
   std::vector<FailureInput> *reads;
+  std::span<const MirFunctionSummary> functions;
 };
 
 struct LoweringInputs {

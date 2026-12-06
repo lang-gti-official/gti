@@ -3288,7 +3288,11 @@ Calls outside the known graph retain conservative effects.
 Each acyclic body is scheduled once. Only a recursive group starts with
 provisional bodies and iterates against its previous results. Publication
 requires stable bodies, opaque owner reads and all observed failure answers.
-Failure to converge rejects the program. Module and thread-local initialization
+Failure to converge rejects the program. Once workers join, an acyclic
+batch can publish the closed retaining relations it computed for earlier
+bodies. An unfinished dependency prevents publication. Recursive attempts
+discard their local relations. Downstream reads solve the finished cycle.
+Module and thread-local initialization
 follow their callees. A rejected shared cleanup schedule can still trigger the
 existing unshared fallback.
 

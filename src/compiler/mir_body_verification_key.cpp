@@ -790,7 +790,10 @@ std::string functionSummaryKey(const MirFunctionSummary &summary) {
     values.erase(std::unique(values.begin(), values.end()), values.end());
     return values;
   };
-  const auto &retention = summary.retention;
+  // Never mint an identity for uncomputed retaining obligations.
+  if (!summary.retention)
+    return {};
+  const auto &retention = *summary.retention;
   writer.fields(std::string_view("mir-function-summary-v1"), summary.contract,
                 summary.copiedReferenceParameter,
                 summary.ownedContents.receiver,

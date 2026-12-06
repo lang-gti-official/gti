@@ -860,6 +860,8 @@ public:
 
   const mir_detail::CallRetention &
   callRetention(const MirFunctionInstance &target) {
+    if (auto *summary = summaryFor(target.id); summary && summary->retention)
+      return *summary->retention;
     auto [cached, fresh] = retainingCallEffects.try_emplace(target.id);
     if (fresh) {
       const auto proof =
@@ -22080,8 +22082,10 @@ MirBody MirLowerer::lowerBody(
     const HirDestructorInstance *destructor) const {
   if (verification)
     verification->recordRoundBody(false);
-  mir_detail::BodyFailureInputs effectInputs(definedFailureEffects,
-                                             inputs ? &inputs->reads : nullptr);
+  mir_detail::BodyFailureInputs effectInputs(
+      definedFailureEffects, inputs ? &inputs->reads : nullptr,
+      inputs ? inputs->functions
+             : std::span<const mir_detail::MirFunctionSummary>{});
   const auto lowerWith = [&](bool shareExitCleanup) {
     auto lowerer = std::make_unique<MirBodyLowerer>(
         program, failureMetadata, body, kind, returnType, effectInputs,

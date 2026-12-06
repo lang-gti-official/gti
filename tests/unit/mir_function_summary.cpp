@@ -14,12 +14,16 @@ GTI_UNIT_TEST(mir_function_summary) {
 
   MirFunctionInstance function;
   MirFunctionSummary input{.contract = function};
+  if (!functionSummaryKey(input).empty())
+    return 1;
+  input.retention.emplace();
   const auto key = functionSummaryKey(input);
   if (key.empty())
     return 1;
   const auto changes = [&](auto mutate) {
     auto changed = function;
     MirFunctionSummary summary{.contract = changed};
+    summary.retention.emplace();
     mutate(changed, summary);
     const auto result = functionSummaryKey(summary);
     return !result.empty() && result != key;
@@ -58,14 +62,14 @@ GTI_UNIT_TEST(mir_function_summary) {
       !changes([](auto &, auto &s) { s.ownedContents.receiver = true; }) ||
       !changes(
           [](auto &, auto &s) { s.ownedContents.parameters.push_back(0); }) ||
-      !changes([](auto &, auto &s) { s.retention.complete = true; }) ||
+      !changes([](auto &, auto &s) { s.retention->complete = true; }) ||
       !changes(
-          [](auto &, auto &s) { s.retention.returnedOrigins.emplace(); }) ||
+          [](auto &, auto &s) { s.retention->returnedOrigins.emplace(); }) ||
       !changes([](auto &, auto &s) {
-        s.retention.formals[{.identity = 1, .packElement = 0}] = 0;
+        s.retention->formals[{.identity = 1, .packElement = 0}] = 0;
       }) ||
       !changes([](auto &, auto &s) {
-        s.retention.effects.push_back({.source = {.identity = 2}});
+        s.retention->effects.push_back({.source = {.identity = 2}});
       }) ||
       !changes([](auto &, auto &s) { s.storage.unknown = false; }) ||
       !changes([](auto &, auto &s) {
@@ -75,12 +79,12 @@ GTI_UNIT_TEST(mir_function_summary) {
     return 1;
   }
   input.storage.accesses = {{.symbol = 1}, {.symbol = 2}};
-  input.retention.returnedOrigins =
+  input.retention->returnedOrigins =
       std::vector<MirCarrierRoot>{{.identity = 1}, {.identity = 2}};
   const auto ordered = functionSummaryKey(input);
   std::swap(input.storage.accesses[0], input.storage.accesses[1]);
-  std::swap(input.retention.returnedOrigins->front(),
-            input.retention.returnedOrigins->back());
+  std::swap(input.retention->returnedOrigins->front(),
+            input.retention->returnedOrigins->back());
   if (ordered.empty() || ordered != functionSummaryKey(input))
     return 1;
   input.storage.accesses[0].access = AccessMode::Mutable;

@@ -840,13 +840,17 @@ MirLowerer::lowerProgram(const HirProgram &source,
           std::max<std::size_t>(*peakFunctionWorkers, workers);
     const auto shareExits = shareExitCleanup_,
                shareFailures = shareFailureCleanup_;
-    for (std::size_t round = 0; round < group.size() + 10; ++round) {
+    // Allow a dependency to travel around the entire cycle, plus the
+    // original refinement budget for interactions with cleanup and loans.
+    constexpr std::size_t refinementBudget = 10;
+    for (std::size_t round = 0; round < group.size() + refinementBudget;
+         ++round) {
       const bool seed = recursive && round == 0;
       std::vector<Completion> next(group.size());
       {
         std::optional<MirCarrierAnalysis> snapshot;
         if (!seed)
-          snapshot.emplace(result.program);
+          snapshot.emplace(result.program).readPredecessors(summaries);
         auto run = [&](std::size_t i, MirCarrierAnalysis *analysis) {
           auto &slot = next[i];
           if (workers != 1) {
@@ -867,6 +871,10 @@ MirLowerer::lowerProgram(const HirProgram &source,
           MirBodyWorkers::run(workers, group.size(), parent,
                               MirBodyWorkers::Input::Detached, run);
         }
+        // Recursive attempts can see a provisional peer. Discard those
+        // relations and let a downstream reader solve the closed component.
+        if (!recursive)
+          snapshot->publishPredecessors(summaries);
       }
       bool stable = !seed;
       for (std::size_t i = 0; i < group.size(); ++i) {
@@ -995,6 +1003,7 @@ MirLowerer::lowerProgram(const HirProgram &source,
   // Module initialization and TLS are roots. Lower them after their callees.
   mir_detail::LoweringInputs roots{.functions = summaries};
   MirCarrierAnalysis rootAnalysis(result.program);
+  rootAnalysis.readPredecessors(summaries);
   auto *retainingAnalysis = &rootAnalysis;
   const auto *retainingProgram = &result.program;
   result.program.moduleBody = lowerBody(
