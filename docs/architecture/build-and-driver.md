@@ -945,10 +945,12 @@ identify its cached object. A hit skips the unit's LLVM optimization and
 machine-code generation. An edited body or a changed field access in a caller
 changes the actual input for that unit. Several source files can share a unit.
 Private GTI functions in a hosted executable are named from the source module,
-qualified declaration, and overload and specialization ordinals. Demanding
-another declaration's generic body can then preserve the names used by
-unchanged units. Virtual adapters use their dispatch-table slot, and the
-temporary candidate metadata for optimized dispatch is discarded before
+qualified declaration, concrete signature, and owner and function arguments.
+Demanding an earlier overload or specialization can then preserve the names
+used by unchanged callers. The module assigns distinct suffixes to colliding
+names. The full LLVM input still determines reuse. Virtual adapters use their
+dispatch-table slot. The backend discards temporary candidate metadata for
+optimized dispatch before
 partitioning at `-O0`. The published and imported native names retain their ABI.
 
 On a target-cache miss, the loader still reads the graph. The frontend can
@@ -3891,8 +3893,11 @@ incremental development builds, package specializations are partitioned by
 source independently of app functions, so a change confined to the app can
 reuse their object files. With at least six code generation units, the
 backend also separates generated helpers and library support functions
-from application definitions. It checks each unit's contents before
-reusing its object. Changes to a public signature or a dependency
+from application definitions. It divides the remaining units between support
+functions, grouped by symbol, and package code, grouped by source. A new
+standard library specialization can leave other support units untouched.
+It checks each unit's contents before reusing its object. Changes to a
+public signature or a dependency
 invalidate the corresponding evidence and recheck affected calls.
 
 Package archives also carry checked copy, move, borrow and transfer properties

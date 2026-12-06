@@ -1,0 +1,4 @@
+export module ops;
+export [[noinline]] uint64_t pick(uint64_t value) { return value + 1; }
+export [[noinline]] int pick(int value) { return value + 2; }
+export [[noinline]] T echo<T>(T value) { return value; }
