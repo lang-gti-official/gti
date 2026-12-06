@@ -6,6 +6,7 @@
 #include "gti/optimization/coverage.h"
 #include "gti/optimization/safety.h"
 #include "gti/optimization/sccp.h"
+#include "gti/work_census.h"
 #include "mir_body_verification_key.h"
 #include "mir_carrier_flow.h"
 #include "mir_source_debug.h"
@@ -12378,6 +12379,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                   const MirProgram *program = nullptr,
                   MirCarrierAnalysis *analysis = nullptr,
                   mir_detail::VerificationSession *reuse = nullptr) {
+  countWork(WorkKind::MirBodyVerification);
   const mir_detail::MirBodyReadScope readScope(body);
   std::string functionKey;
   if (!observations && body.kind == MirBodyKind::Function && reuse &&

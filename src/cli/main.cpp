@@ -20,6 +20,7 @@
 #include "gti/module_name.h"
 #include "gti/support.h"
 #include "gti/target.h"
+#include "gti/work_census.h"
 #include "project_presentation.h"
 #include "registry_input.h"
 #include "terminal_style.h"
@@ -4023,7 +4024,29 @@ int runProjectAttempt(
   return exitCode(ExitStatus::Success);
 }
 
+// One line of per-body work for the whole command; see gti/work_census.h.
+// A cache hit reports zeros, which is the evidence that nothing was rebuilt.
+struct WorkCensusReport {
+  bool enabled;
+  ~WorkCensusReport() {
+    if (!enabled)
+      return;
+    const lang::WorkCensus work = lang::workCensus();
+    using lang::WorkKind;
+    std::cerr << "gti: work: analysed " << work[WorkKind::SemanticFunctionBody]
+              << " function bodies ("
+              << work[WorkKind::SemanticFunctionInstance]
+              << " generic instance analyses); lowered "
+              << work[WorkKind::HirFunction] << " functions to HIR; lowered "
+              << work[WorkKind::MirBody] << " MIR bodies in "
+              << work[WorkKind::MirProgramRound] << " program passes; checked "
+              << work[WorkKind::MirBodyVerification] << " MIR bodies; emitted "
+              << work[WorkKind::LlvmBody] << " LLVM functions\n";
+  }
+};
+
 int runProject(const ProjectOptions &options, const char *driver) {
+  const WorkCensusReport workReport{options.verbose};
   std::vector<std::filesystem::path> sourceOnlyLibraries;
   while (true) {
     std::filesystem::path unsupported;
@@ -4189,6 +4212,7 @@ int runProjectVerify(const ProjectOptions &options, const char *driver) {
 }
 
 int runProjectTests(const ProjectOptions &options, const char *driver) {
+  const WorkCensusReport workReport{options.verbose};
   auto failure = [&](int status, std::string message) {
     if (options.testJson) {
       lang::driver::TestRunSummary summary;

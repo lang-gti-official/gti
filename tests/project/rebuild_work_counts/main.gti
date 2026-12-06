@@ -1,0 +1,11 @@
+import "report.gti";
+import std.string;
+import std.utility;
+import std.vector;
+
+int main() {
+  mut std::vector<report::Entry> entries{};
+  entries.emplace_back(std::string("rent"), 9);
+  entries.emplace_back(std::string(""), 2);
+  return report::sum(entries) + report::count_named(entries);
+}
