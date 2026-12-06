@@ -437,11 +437,13 @@ std::string stagedQueryIdentity(StagedConstantQuery q) {
     mir_detail::Archive<false> out;
     std::ranges::sort(q.functions);
     std::ranges::sort(q.constructors);
+    std::ranges::sort(q.visibleFunctions);
+    std::ranges::sort(q.visibleConstructors);
     out.fields(q.unit, q.offset, q.function, q.constructor, q.constructedType,
                q.typeArguments, q.valueArguments, q.parameterTypes, q.kind,
                q.directInitialization, q.arguments, q.receiver, q.concrete,
-               q.declarationOrder, q.functions, q.constructors, q.limits,
-               q.bindings);
+               q.visibleFunctions, q.visibleConstructors, q.functions,
+               q.constructors, q.limits, q.bindings);
     const auto substitution = [&](const auto &map) {
       std::vector<GenericParameterId> keys;
       for (const auto &[id, _] : map)

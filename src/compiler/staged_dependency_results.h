@@ -39,7 +39,10 @@ struct StagedConstantQuery {
   const std::vector<ConstantValue> &arguments;
   const std::optional<ConstantValue> &receiver;
   bool concrete;
-  std::size_t declarationOrder;
+  // The worker sees the definitions preceding this request. A local added
+  // in an unrelated body can shift the absolute statement counter.
+  std::vector<FunctionId> visibleFunctions;
+  std::vector<ConstructorId> visibleConstructors;
   std::vector<FunctionId> functions;
   std::vector<ConstructorId> constructors;
   std::string limits;

@@ -4505,7 +4505,10 @@ can therefore produce a new diagnostic even when the expansion is reused.
 
 In an incremental project build, a successful, warning-free imported
 constant invocation can also supply a value across processes. The caller
-checks the selected declaration and the exact inputs again. Class, enum and
+checks the selected declaration and the exact inputs again. The key includes
+the sets of functions and constructors visible to the evaluation worker.
+An unrelated local declaration can shift statement numbers while leaving
+those sets unchanged. Class, enum and
 field identities in structural constants must resolve to their original
 locations in fixed dependencies. A hit charges the recorded work only when
 the remaining step and depth budgets suffice, and propagates any requirement

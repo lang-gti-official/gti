@@ -1402,11 +1402,25 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   } depthGuard{*context.work, enclosingDepth};
   context.work->stagingDepth += context.callDepth + 1;
   context.work->stagingChain.push_back(stagedTarget);
+  const auto &verificationCache =
+      requestSession.stagedConstants
+          ? requestSession.stagedConstants->proceduralVerificationCache
+          : proceduralVerificationCache;
+  const auto cache =
+      verificationCache ? verificationCache->stagedDependencies : nullptr;
+  const bool trackVisibility = cache && !context.procedural &&
+                               !expressionRoot && !enclosingDepth &&
+                               !concreteReanalysis();
+  std::vector<FunctionId> visibleFunctions;
+  std::vector<ConstructorId> visibleConstructors;
   std::vector<FunctionId> completed;
   std::vector<ConstructorId> constructors;
   for (const auto *declaration : constexprConstructorsAnalyzed) {
-    if (const auto *candidate = stagingModel.findConstructor(*declaration))
+    if (const auto *candidate = stagingModel.findConstructor(*declaration)) {
       constructors.push_back(candidate->id);
+      if (trackVisibility && declaredBeforeCurrent(declaration))
+        visibleConstructors.push_back(candidate->id);
+    }
   }
   // Building keys reads every definition's record; that is not a demand.
   std::vector<FunctionId> keyCompleted;
@@ -1422,6 +1436,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     for (const auto *declaration : constexprDefinitionsAnalyzed) {
       if (const auto *candidate = stagingModel.findFunction(*declaration)) {
         completed.push_back(candidate->id);
+        if (trackVisibility && declaredBeforeCurrent(declaration))
+          visibleFunctions.push_back(candidate->id);
       }
     }
     if (expressionRoot)
@@ -1430,6 +1446,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     for (const FunctionDecl *declaration : pendingConstexprDefinitions())
       if (const auto *candidate = stagingModel.findFunction(*declaration)) {
         keyCompleted.push_back(candidate->id);
+        if (trackVisibility && declaredBeforeCurrent(declaration))
+          visibleFunctions.push_back(candidate->id);
         if (trackPendingMacro)
           pendingMacroDefinitions.emplace(candidate->id, declaration);
       }
@@ -1485,10 +1503,6 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   // Before preparing a worker, HIR or MIR, check whether this exact imported
   // invocation already ran. A nested staging request can depend on the
   // enclosing execution, so it stays on the ordinary path.
-  const auto cache =
-      stagedConstants->proceduralVerificationCache
-          ? stagedConstants->proceduralVerificationCache->stagedDependencies
-          : nullptr;
   const auto dependencyKey = [&]() -> std::string {
     if (!cache || !stagedConstants->enabled || !reuseKey ||
         context.procedural || enclosingDepth || !storageDependencies.empty() ||
@@ -1520,8 +1534,12 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     for (const auto &v : k.valueArguments)
       if (!bindings.concrete(v))
         return {};
-    for (const auto &[_, t] : k.substitution.types)
-      if (!bindings.type(t))
+    std::vector<GenericParameterId> typeParameters;
+    for (const auto &[id, _] : k.substitution.types)
+      typeParameters.push_back(id);
+    std::ranges::sort(typeParameters);
+    for (auto id : typeParameters)
+      if (!bindings.type(k.substitution.types.at(id)))
         return {};
     for (const auto &[_, v] : k.substitution.values)
       if (!bindings.concrete(v))
@@ -1531,14 +1549,26 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         return {};
     if (k.receiver && !bindings.value(*k.receiver))
       return {};
-    return stagedQueryIdentity(
-        {unit, name->position, k.function, k.constructor, k.constructedType,
-         k.typeArguments, k.valueArguments, k.parameterTypes, k.kind,
-         k.directInitialization, k.substitution, k.arguments, k.receiver,
-         concreteReanalysis(),
-         concreteReanalysis() ? 0 : currentDeclarationOrder, keyCompleted,
-         constructors, compileLimitsIdentity(compileLimits),
-         std::move(bindings.identity)});
+    return stagedQueryIdentity({unit,
+                                name->position,
+                                k.function,
+                                k.constructor,
+                                k.constructedType,
+                                k.typeArguments,
+                                k.valueArguments,
+                                k.parameterTypes,
+                                k.kind,
+                                k.directInitialization,
+                                k.substitution,
+                                k.arguments,
+                                k.receiver,
+                                concreteReanalysis(),
+                                std::move(visibleFunctions),
+                                std::move(visibleConstructors),
+                                keyCompleted,
+                                constructors,
+                                compileLimitsIdentity(compileLimits),
+                                std::move(bindings.identity)});
   }();
   if (!dependencyKey.empty()) {
     const auto saved = cache->find(dependencyKey);
