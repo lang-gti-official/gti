@@ -1,0 +1,40 @@
+// A subscript store commits the class value its right side computed from copies of the container's elements.
+//@ run-pass
+import std.vector;
+
+struct Pixel {
+  mut float alpha = 0.0;
+  Pixel() = default;
+};
+
+Pixel keep(Pixel value) { return value; }
+
+Pixel over(Pixel source, Pixel target) {
+  mut Pixel result{};
+  result.alpha = source.alpha + target.alpha * 2.0;
+  return result;
+}
+
+int main() {
+  mut std::vector<Pixel> values{};
+  values.push_back(Pixel());
+  values.push_back(Pixel());
+  values[0].alpha = 1.5;
+  values[1].alpha = 4.0;
+  values[1] = keep(values[0]);
+  if (values[1].alpha != 1.5) {
+    return 1;
+  }
+  values[0] = over(values[1], values[0]);
+  if (values[0].alpha != 4.5) {
+    return 2;
+  }
+  if (values[1].alpha != 1.5) {
+    return 3;
+  }
+  values[1] = over(values[0], values[1]);
+  if (values[1].alpha != 7.5) {
+    return 4;
+  }
+  return 0;
+}

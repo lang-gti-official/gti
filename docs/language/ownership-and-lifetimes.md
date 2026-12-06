@@ -1136,6 +1136,11 @@ children. The reservation itself cannot be used as a reference, stored,
 returned, synchronized across, or exposed to raw memory. After every
 overlapping right-operand child ends, one explicit activation suspends the
 mutable parent and must be followed immediately by the committing assignment.
+A right operand that completes to an owned value without borrowed state ends
+its temporary reads before that activation, whether it loaded a scalar or
+copied a class into a call: `values[i] = keep(values[i])` is accepted for a
+copyable `Pixel`, while moving the element out still requires an explicit
+whole-value move the language does not yet admit for indexed places.
 Failure cleanup may end an unactivated reservation without ever publishing
 write authority. Ordinary retained references, symbol-rooted globals, and
 calls outside this compiler-generated store schedule do not gain two-phase

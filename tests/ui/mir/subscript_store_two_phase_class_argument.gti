@@ -1,0 +1,27 @@
+// A subscript store ends the right side's read loan, held by a class copied into an argument, before activating its write loan.
+//@ check-pass
+//@ snapshot: mir
+//@ mir-function: main
+// CHECK: loan1 kind=1 {{.*}} two-phase=1
+// CHECK: call {{.*}} loan=1 {{.*}}
+// CHECK: call {{.*}} loan=2 {{.*}}
+// CHECK-NOT: activate-borrow {{.*}} loan=1
+// CHECK: end-borrow {{.*}} loan=2
+// CHECK: activate-borrow {{.*}} loan=1
+// CHECK-NEXT: assign
+// CHECK-NEXT: end-borrow {{.*}} loan=1
+import std.vector;
+
+struct Pixel {
+  mut float alpha = 0.0;
+  Pixel() = default;
+};
+
+Pixel keep(Pixel value) { return value; }
+
+int main() {
+  mut std::vector<Pixel> values{};
+  values.push_back(Pixel());
+  values[std::size_t(0)] = keep(values[std::size_t(0)]);
+  return 0;
+}
