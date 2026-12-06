@@ -153,6 +153,7 @@ paths = [
   "include/gti/frontend.h",
   "include/gti/frontend_cache.h",
   "include/gti/frontend_work.h",
+  "include/gti/work_census.h",
   "include/gti/instance_analysis_cache.h",
   "include/gti/program_request.h",
   "include/gti/progress.h",
