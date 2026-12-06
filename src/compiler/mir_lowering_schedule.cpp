@@ -129,12 +129,12 @@ std::vector<LoweringLevel> loweringSchedule(const HirProgram &source,
             edge(Kind::StaticFieldInitializers, cl->id);
         }
       }
-      if (t->kind == SemanticType::UniqueOwner ||
-          t->kind == SemanticType::SharedPointer ||
-          t->kind == SemanticType::Class || t->kind == SemanticType::Lambda)
-        if (auto cleanup = mirUniqueCleanupType(signatures, *t))
-          for (auto target : mirDropDestructorTargets(*cleanup))
-            edge(Kind::Destructor, target);
+      // Cleanup may reach a destructor through any aggregate, including
+      // payload enums, closure captures and nested owners. Ask the same
+      // recipe used by verification rather than filtering the outer kind.
+      if (auto cleanup = mirUniqueCleanupType(signatures, *t))
+        for (auto target : mirDropDestructorTargets(*cleanup))
+          edge(Kind::Destructor, target);
     };
     for (const auto &value : node.source->values) {
       if (value.functionTarget)

@@ -3266,6 +3266,10 @@ IDs are body-local and start at one.
 ## Lowering And Verification
 
 The compiler builds one signature table before lowering any implementation.
+It registers the native callback types and thread-local data initializers
+at this point so the failure analysis can distinguish creating a callback
+from invoking it, and a data read from running an initializer. Each callback
+receives its target's failure effect once the target is solved.
 `MirFunctionContract` holds the resolved return type, calling convention,
 reference and text dependencies, effect traits, escapes and failure policy.
 `MirFunctionSummary` combines this contract with whole-value copying through
@@ -3278,7 +3282,9 @@ and preserves ordered argument and projection sequences. Its identity is
 local to the current instance numbering. It grants no verification authority.
 
 `mir_lowering_schedule.cpp` derives dependencies from concrete HIR calls,
-initializers and cleanup obligations. An iterative strongly connected component
+initializers and cleanup obligations. A cleanup depends on every destructor
+in its recipe, including destructors of enum payloads and closure captures.
+An iterative strongly connected component
 walk orders callees before callers, including constructors, destructors, field
 initializers and lambdas. Independent bodies at one depth can run concurrently.
 Workers read an immutable inventory and produce detached bodies. The coordinator
@@ -3292,9 +3298,8 @@ Failure to converge rejects the program. Once workers join, an acyclic
 batch can publish the closed retaining relations it computed for earlier
 bodies. An unfinished dependency prevents publication. Recursive attempts
 discard their local relations. Downstream reads solve the finished cycle.
-Module and thread-local initialization
-follow their callees. A rejected shared cleanup schedule can still trigger the
-existing unshared fallback.
+Module and thread-local initializer bodies follow their callees. A rejected
+shared cleanup schedule can still trigger the existing unshared fallback.
 
 The verifier independently derives failure and escape information on the
 complete program and checks call contracts, carrier flow, storage, cleanup and

@@ -717,6 +717,52 @@ MirLowerer::lowerProgram(const HirProgram &source,
     result.program.valid_ = false;
     return result;
   }
+  // Forming a callback needs the adapter identity and type, even in a
+  // component unrelated to the target. Fill the target effect once solved.
+  result.program.nativeCallbacks.reserve(
+      source.nativeCallbackAdapters().size());
+  for (const HirNativeCallbackAdapter &adapter :
+       source.nativeCallbackAdapters()) {
+    const MirFunctionInstance *target =
+        result.program.findFunctionInstance(adapter.target);
+    if (target == nullptr) {
+      valid = false;
+      continue;
+    }
+    result.program.nativeCallbacks.push_back(
+        {.id = adapter.id,
+         .target = adapter.target,
+         .type = adapter.type,
+         .cThreadCallback = adapter.cThreadCallback,
+         .failurePolicy = MirNativeCallbackFailurePolicy::TerminateInvocation,
+         .catchesNativeExceptions = true});
+  }
+
+  // EnsureThreadLocal can be proved failure-free for data initializers.
+  // Publish these storage contracts before solving the first component.
+  // Executable initializer bodies are roots and still follow their callees.
+  result.program.threadLocalStorage_.reserve(
+      source.threadLocalStorage().size());
+  for (const HirThreadLocalStorage &storage : source.threadLocalStorage()) {
+    MirThreadLocalStorage lowered{.symbol = storage.symbol,
+                                  .sourceUnit = storage.sourceUnit,
+                                  .type = storage.type,
+                                  .traits = storage.traits,
+                                  .access = storage.access,
+                                  .requiresActiveCleanup =
+                                      storage.requiresActiveCleanup,
+                                  .dataInitializer = storage.dataInitializer};
+    const auto cleanup = mirUniqueCleanupType(result.program, storage.type);
+    if (!cleanup && storage.requiresActiveCleanup) {
+      valid = false;
+    } else if (cleanup) {
+      lowered.cleanup = *cleanup;
+    } else {
+      lowered.cleanup.type = storage.type;
+    }
+    result.program.threadLocalStorage_.push_back(std::move(lowered));
+  }
+
   const auto lowerOne = [&](MirBodyAddress address,
                             mir_detail::LoweringInputs &inputs,
                             MirCarrierAnalysis *analysis, bool &bodyValid,
@@ -980,25 +1026,9 @@ MirLowerer::lowerProgram(const HirProgram &source,
     }
   }
 
-  result.program.nativeCallbacks.reserve(
-      source.nativeCallbackAdapters().size());
-  for (const HirNativeCallbackAdapter &adapter :
-       source.nativeCallbackAdapters()) {
-    const MirFunctionInstance *target =
-        result.program.findFunctionInstance(adapter.target);
-    if (target == nullptr) {
-      valid = false;
-      continue;
-    }
-    result.program.nativeCallbacks.push_back(
-        {.id = adapter.id,
-         .target = adapter.target,
-         .type = adapter.type,
-         .cThreadCallback = adapter.cThreadCallback,
-         .targetMayRaiseDefinedFailure = target->mayRaiseDefinedFailure,
-         .failurePolicy = MirNativeCallbackFailurePolicy::TerminateInvocation,
-         .catchesNativeExceptions = true});
-  }
+  for (auto &adapter : result.program.nativeCallbacks)
+    adapter.targetMayRaiseDefinedFailure =
+        summaries[adapter.target - 1].contract.mayRaiseDefinedFailure;
 
   // Module initialization and TLS are roots. Lower them after their callees.
   mir_detail::LoweringInputs roots{.functions = summaries};
@@ -1013,29 +1043,14 @@ MirLowerer::lowerProgram(const HirProgram &source,
       nullptr, nullptr, &source.programInitializationPlan(),
       &result.program.programInitialization);
 
-  for (const HirThreadLocalStorage &storage : source.threadLocalStorage()) {
-    MirThreadLocalStorage lowered{.symbol = storage.symbol,
-                                  .sourceUnit = storage.sourceUnit,
-                                  .type = storage.type,
-                                  .traits = storage.traits,
-                                  .access = storage.access,
-                                  .requiresActiveCleanup =
-                                      storage.requiresActiveCleanup,
-                                  .dataInitializer = storage.dataInitializer};
+  for (std::size_t i = 0; i < source.threadLocalStorage().size(); ++i) {
+    const auto &storage = source.threadLocalStorage()[i];
+    auto &lowered = result.program.threadLocalStorage_[i];
     lowered.initializer =
         lowerBody(&roots, source, failureMetadata, storage.initializer,
                   MirBodyKind::ThreadLocalInitializer, storage.type, {},
                   definedFailureEffects, retainingProgram, retainingAnalysis,
                   valid, result.errors, storage.symbol);
-    const auto cleanup = mirUniqueCleanupType(result.program, storage.type);
-    if (!cleanup && storage.requiresActiveCleanup) {
-      valid = false;
-    } else if (cleanup) {
-      lowered.cleanup = *cleanup;
-    } else {
-      lowered.cleanup.type = storage.type;
-    }
-    result.program.threadLocalStorage_.push_back(std::move(lowered));
   }
   valid = lowerHostedStartup(source, failureMetadata, result.program) && valid;
   result.program.threadTasks.reserve(source.threadTaskAdapters().size());

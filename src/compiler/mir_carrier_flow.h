@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/mir.h"
+#include "gti/mir_lowering.h"
 
 #include <compare>
 #include <cstdint>
