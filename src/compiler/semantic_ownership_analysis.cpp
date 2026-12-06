@@ -5488,7 +5488,18 @@ auto SemanticVisitor::Impl::completeBorrowQuery(
   // As in raw-result queries, namespace indexes detach before any edit.
   // The parent resumes only after this worker releases its shared indexes.
   worker->valueFlow.assignSharingNamespaces(valueFlow);
-  worker->valueFlow.rebindCallables(worker->catalog);
+  // A shared catalog seal identifies the exact frozen overload records.
+  // An independent snapshot or an extended preamble gets a different seal
+  // and must rebind. Local bindings and static fields are always checked.
+  const bool sameNamespaceSeal =
+      catalog.sealed && valueFlow.namespaceSeal == catalog.sealedShape &&
+      worker->catalog.sealedShape == catalog.sealedShape &&
+      worker->catalog.callableRegistryIdentity() ==
+          catalog.callableRegistryIdentity();
+  worker->valueFlow.rebindCallables(
+      worker->catalog, [sameNamespaceSeal](const DeclarationIndex<Symbol> &) {
+        return sameNamespaceSeal;
+      });
   for (const auto *definition : constexprDefinitionsAnalyzed)
     if (declaredBeforeCurrent(definition))
       worker->constexprDefinitionsAnalyzed.insert(definition);

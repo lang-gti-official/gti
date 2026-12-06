@@ -1286,7 +1286,10 @@ exact owner/type/value arguments. During a synchronous query the caller pauses.
 The worker reads the caller's current model through the usual instance delta,
 including when that model is itself a delta. Writes and borrow tables stay
 local. Function lookups still record late body demands. Namespace indexes
-detach on the first edit. The worker and its delta die before the caller
+detach on the first edit. When the caller, its namespace bindings and the
+worker share an exact catalog seal, they already share the same frozen
+overload records. Other snapshots rebind the namespace callables as usual.
+The worker and its delta die before the caller
 resumes, and only the normalized result enters the summary table. Workers
 retained across calls, such as staged constant evaluators, own their snapshots.
 

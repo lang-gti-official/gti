@@ -45,17 +45,20 @@ void testNestedBorrowSummaryBases() {
                                            std::move(source));
   };
   const std::string program = R"(
+namespace api {
 struct View<T> {
   T& value;
   View(T& owner) : value(owner) {}
 };
 View<T> wrap<T>(T& owner) { return View<T>(owner); }
+int wrap(int first, int second) { return first + second; }
 View<T> relay<T>(T& owner) { return wrap(owner); }
+}
 
 int main() {
   mut int first = 1;
   mut int second = 2;
-  auto view = relay(first);
+  auto view = api::relay(first);
 )";
   const auto valid = analyze(program + "second = 3; return view.value; }");
   expect(valid.canGenerateCode() &&
