@@ -1728,7 +1728,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           if (event.kind != MirLifecycleEventKind::Drop || !obligation ||
               instruction.destination != obligation->place)
             return false;
-          auto exact = uniqueCleanupType(obligation->dropType.type);
+          const auto &recipe = uniqueCleanupType(obligation->dropType.type);
+          const MirDropType *exact = recipe ? &*recipe : nullptr;
           // The active-cleanup query intentionally has no recipe for a
           // passive ordinary class. Its complete recipe is just its exact
           // nominal identity, with no destructor or active subobjects.
@@ -1738,9 +1739,10 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             if (owner && owner->type == obligation->dropType.type &&
                 owner->compilerCapability == CompilerCapabilityTypeKind::None &&
                 !owner->requiresActiveCleanup && !owner->destructor &&
-                owner->destructorStatus == SpecialMemberStatus::Generated)
-              exact =
-                  MirDropType{.type = owner->type, .classInstance = owner->id};
+                owner->destructorStatus == SpecialMemberStatus::Generated &&
+                obligation->dropType == MirDropType{.type = owner->type,
+                                                    .classInstance = owner->id})
+              exact = &obligation->dropType;
           }
           if (!exact || *exact != obligation->dropType)
             return false;
@@ -1760,8 +1762,9 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             instruction.rawMemoryAccess)
           return false;
         const auto *place = body.findPlace(*instruction.destination);
-        const auto exact =
-            place ? uniqueCleanupType(place->type) : std::nullopt;
+        if (!place)
+          return false;
+        const auto &exact = uniqueCleanupType(place->type);
         if (!exact || instruction.replacementCleanup != exact ||
             !privateCleanupEffects(*exact, context))
           return false;
@@ -2766,7 +2769,7 @@ conservativeMirRetentions(const MirCarrierFlow &flow) {
 
 namespace {
 MirRetainingStoreEffects deriveSourceEffects(
-    const MirBody &source, const std::vector<SemanticType> &parameterTypes,
+    const MirBody &input, const std::vector<SemanticType> &parameterTypes,
     const std::vector<HirBindingId> &parameterBindings,
     std::optional<HirClassInstanceId> ownerId, AnalysisContext &context) {
   MirRetainingStoreEffects result;
@@ -2775,11 +2778,14 @@ MirRetainingStoreEffects deriveSourceEffects(
   // and ordinary by-value aggregates can carry caller-supplied contents.
   // These tokens live only in this private analysis copy. They are never
   // emitted, verified as capabilities, or returned in concrete carrier flow.
-  MirBody body = source;
+  // Most formals already have authoritative carrier relations. Keep the
+  // source immutable and copy its CFG only if a token is actually missing.
+  std::optional<MirBody> symbolic;
   const auto seed = [&](MirPlaceRootKind kind, HirBindingId binding,
                         const SemanticType &type) {
+    const auto &current = symbolic ? *symbolic : input;
     const bool represented = std::any_of(
-        body.loans.begin(), body.loans.end(), [&](const auto &loan) {
+        current.loans.begin(), current.loans.end(), [&](const auto &loan) {
           // An existing carrier relation is authoritative even when its loan
           // is not an entry. Synthesizing a new entry would conceal an
           // unavailable/local origin and certify a false formal dependency.
@@ -2788,11 +2794,14 @@ MirRetainingStoreEffects deriveSourceEffects(
                              binding) != loan.carriers.end();
           if (!loan.entry)
             return false;
-          const auto *place = body.findPlace(loan.source);
+          const auto *place = current.findPlace(loan.source);
           return place && place->root == kind && place->projections.empty();
         });
     if (represented)
       return;
+    if (!symbolic)
+      symbolic.emplace(input);
+    auto &body = *symbolic;
     MirPlaceId source = 0;
     for (const auto &place : body.places)
       if (place.root == kind && place.projections.empty() &&
@@ -2828,6 +2837,7 @@ MirRetainingStoreEffects deriveSourceEffects(
   if (context.program && ownerId)
     if (const auto *owner = context.program->findClassInstance(*ownerId))
       seed(MirPlaceRootKind::This, 0, owner->type);
+  const auto &body = symbolic ? *symbolic : input;
   const auto flow = deriveFlow(body, context, true);
   bool completeEffects = flow.effectsComplete;
   if (parameterBindings.size() != parameterTypes.size() &&

@@ -998,6 +998,16 @@ void directRetainingEffects() {
   auto effects = deriveMirRetainingStoreEffects(function);
   expect(effects.complete && effects.effects.size() == 2,
          "a receiver store retains either input across a branch");
+  // The first input has an entry loan. Only the second needs a private
+  // summary token, so both paths through the lazy snapshot must agree.
+  auto partial = function;
+  partial.body.loans.pop_back();
+  const auto original = partial.body;
+  const auto seeded = deriveMirRetainingStoreEffects(partial);
+  expect(seeded.complete && seeded.effects == effects.effects &&
+             seeded.writeEffects == effects.writeEffects &&
+             partial.body == original,
+         "symbolic retention preserves existing loans and leaves MIR intact");
   expect(effects.effects[0].destination ==
                  MirCarrierRoot{MirPlaceRootKind::This, 0} &&
              effects.effects[0].source ==

@@ -3703,7 +3703,10 @@ verification still establishes origin, activity and carried-value availability,
 including later enclosing-loop backedges. Block-entry maps are collected only
 when requested, avoiding their storage in ordinary verification queries.
 Late failure-cleanup reconciliation must also establish that a retained group's
-producer can reach the failure edge without an intervening retirement. A
+producer can reach the failure edge without an intervening retirement.
+Lowering indexes the producers once and walks the fixed graph once per group,
+starting immediately after each producer. All cleanup plans consult the
+resulting reachable block entries in their original loan order. A
 carrier's lexical visibility alone cannot justify ending a group created later
 in a straight-line execution. The reachability query follows loop backedges so
 an earlier source-order failure can still clean up a previous iteration's
