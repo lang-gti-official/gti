@@ -268,6 +268,20 @@ void VerificationSession::rememberVerifiedFunction(std::string key) {
 static void incrementMetric(std::size_t &value) {
   std::atomic_ref(value).fetch_add(1, std::memory_order_relaxed);
 }
+bool VerificationSession::hasLoweringProof(const MirProgram *program,
+                                           const MirBody &body,
+                                           std::size_t owner) const {
+  if (!lowered || &lowered->program != program ||
+      body.kind != MirBodyKind::Function || !owner ||
+      owner > lowered->functions.size() || !lowered->functions[owner - 1])
+    return false;
+  const auto *fn = program->findFunctionInstance(owner);
+  if (!fn || &fn->body != &body)
+    return false;
+  if (work)
+    incrementMetric(work->mirLoweringProofReuses);
+  return true;
+}
 void VerificationSession::recordEndpointBodyReuse() {
   if (work)
     incrementMetric(work->mirEndpointBodyReuses);
