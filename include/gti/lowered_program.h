@@ -1005,7 +1005,7 @@ private:
   std::vector<CompiledInterfaceUnit> compiledInterfaceUnits_;
   friend class CompiledScalarUnitBuilder;
 
-  // Rebuilds the lookup hints from the completed declaration and symbol rows.
+  // Rebuilds lookup hints from completed body, declaration and symbol rows.
   void indexDeclarations();
 
   TargetInfo target_;
@@ -1026,6 +1026,7 @@ private:
   // contract. A lookup uses a hint only after confirming that its row still
   // carries the requested identity, and otherwise scans, so emission does
   // not repeatedly scan every declaration of an imported library.
+  std::map<std::pair<MirBodyKind, std::size_t>, std::size_t> bodyRows_;
   std::unordered_map<std::size_t, std::size_t> classRows_;
   std::unordered_map<std::size_t, std::size_t> functionRows_;
   std::unordered_map<std::size_t, std::size_t> constructorRows_;

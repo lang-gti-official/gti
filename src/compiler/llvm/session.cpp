@@ -1153,6 +1153,21 @@ materializeBodyInputs(llvm::Module &module, const LlvmBodyQueries &queries,
   return inputs;
 }
 
+void prunePartitionDeclarations(llvm::Module &unit) {
+  llvm::SmallVector<llvm::GlobalValue *, 64> unused;
+  for (auto &value : unit.global_values()) {
+    if (!value.isDeclaration() || !value.use_empty() ||
+        value.isUsedByMetadata())
+      continue;
+    if (auto *object = llvm::dyn_cast<llvm::GlobalObject>(&value);
+        object && object->hasMetadata())
+      continue;
+    unused.push_back(&value);
+  }
+  for (auto *value : unused)
+    value->eraseFromParent();
+}
+
 // Partitioning and bitcode serialization take place on the owning thread.
 BackendArtifact emitObjectUnits(
     llvm::Module &module, const TargetInfo &target, LlvmBackendOptions options,
@@ -1227,6 +1242,11 @@ BackendArtifact emitObjectUnits(
       if (!value.use_empty())
         crossesUnit.insert(value.getName());
     }
+    // CloneModule copies every declaration. Once cross-unit uses are known
+    // for this clone, avoid serializing and parsing its unused prototypes.
+    // Workers still handle dead constant users and restore original linkage.
+    if (sourcePartition)
+      prunePartitionDeclarations(*part);
     auto &unit = units.at(nextPartition);
     if (sourcePartition && options.packageCode &&
         !options.packageCode->producer &&

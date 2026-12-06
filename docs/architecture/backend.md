@@ -6684,7 +6684,14 @@ becomes equal to a fixed C string. For an admitted edit the driver regenerates
 the data object with LLVM and passes it and the original code objects to the
 native linker.
 
-The owning thread serializes each partition to bitcode. Bounded workers parse
+LLVM reachability looks up lowered bodies by kind and owner. The completed
+inventory supplies row numbers. Each lookup checks the row’s current address
+and falls back to the inventory scan if the hint is missing or stale.
+
+After recording cross-unit uses, the owning thread prunes unused declarations
+from source-partition clones before writing bitcode. Definitions, IR uses,
+metadata references and attached metadata survive this early pruning. The
+ordinary worker cleanup and linkage restoration still run. Bounded workers parse
 one unit at a time into their own LLVM contexts and create their own target
 machines. They run machine-code generation without a second IR optimization
 pipeline. The driver links and caches the resulting objects in unit order.
