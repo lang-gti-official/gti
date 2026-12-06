@@ -700,6 +700,7 @@ add_library(
   "src/compiler/process_memory_runtime.cpp"
   "src/compiler/semantic_model.cpp"
   "src/compiler/persistent_declaration.cpp"
+  "src/compiler/instance_identities.cpp"
   "src/compiler/compiled_mir.cpp"
   "src/compiler/compiled_scalar_unit.cpp"
   "src/compiler/compiled_template_body.cpp"

@@ -2101,6 +2101,7 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
 
   LoweredProgram lowered;
   lowered.target_ = target;
+  lowered.identities_ = persistentInstanceIdentities(semantics, hir);
   lowered.programKind_ = optimizedMir.programKind();
   if (const std::optional<MirEmbeddingPlan> &embedding =
           optimizedMir.embeddingPlan()) {

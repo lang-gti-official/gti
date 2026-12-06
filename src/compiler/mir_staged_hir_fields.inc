@@ -181,7 +181,7 @@ MIR_RECEIPT_FIELDS(SemanticSourceGraphSeal, entry, preludeRoots, units,
 MIR_RECEIPT_FIELDS(SemanticSourceUnitSeal, id, path, declarationStart,
                    declarationCount, standardLibraryName, packageIdentity,
                    packageRelativePath, role, entry, prelude,
-                   compiledScalarInterface, noAmbientStorageDeclarations)
+                   compiledScalarInterface, noAmbientStorageDeclarations, moduleName)
 MIR_RECEIPT_FIELDS(SymbolRecord, id, kind, name, qualifiedName, sourceUnit,
                    expansion, nameSpan, declarationSpan, definitionSpan, type,
                    traits, access, mutableBinding, defaultLibrary, staticMember,

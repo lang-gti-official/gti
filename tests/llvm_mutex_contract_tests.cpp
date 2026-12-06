@@ -445,9 +445,7 @@ void checkSourceComposition(const std::filesystem::path &root,
       if (!nativeReference)
         continue;
       const auto *function = session.module().getFunction(
-          "__gti_native_v1_body_" +
-          std::to_string(static_cast<unsigned>(MirBodyKind::Constructor)) +
-          "_" + std::to_string(constructor.id));
+          session.privateSymbol({MirBodyKind::Constructor, constructor.id}));
       require(function,
               "stored native reference has its exact source constructor");
       for (const auto &block : *function)
