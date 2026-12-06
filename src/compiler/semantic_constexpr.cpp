@@ -1333,11 +1333,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   }
   // Building keys reads every definition's record; that is not a demand.
   std::vector<FunctionId> keyCompleted;
-  const bool trackPendingMacro =
-      context.procedural && !expressionRoot && requestSession.stagedConstants &&
-      requestSession.stagedConstants->proceduralVerificationCache &&
-      requestSession.stagedConstants->proceduralVerificationCache
-          ->stagedMacroStore();
+  const bool trackPendingMacro = context.procedural && !expressionRoot;
   std::unordered_map<FunctionId, const FunctionDecl *> pendingMacroDefinitions;
   {
     const FunctionDemandScope pauseStaging(stagingModel, nullptr);
@@ -1510,6 +1506,28 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
             "The concrete constexpr instance failed semantic analysis.");
       }
       return std::nullopt;
+    }
+    // A procedural closure can reach deferred standard-library definitions
+    // through concrete instances. Resolve this frontier together before
+    // lowering an incomplete program. The owning attempt restores its charges
+    // and rebuilds HIR with the normal body checks. A worker, a held-back
+    // preamble or the final attempt must still produce an ordinary result.
+    if (const auto &bodies = requestSession.bodyContext;
+        !pendingMacroDefinitions.empty() && bodies && bodies->ownedBy(this) &&
+        bodies->canRescheduleAttempt()) {
+      bool requested = false;
+      for (const auto &instance : hir.program.functionInstances()) {
+        auto found = pendingMacroDefinitions.find(instance.declaration);
+        if (found == pendingMacroDefinitions.end() ||
+            bodies->state(found->second) != BodyState::Deferred ||
+            !deferredBodyIndex.contains(found->second) ||
+            !sourceGraph->isCompilerTrusted(instance.sourceUnit))
+          continue;
+        noteBodyNeed(found->second);
+        requested = true;
+      }
+      if (requested)
+        return std::nullopt;
     }
     appendStagedWarnings(hir.diagnostics);
     if (hir.program.requiresNativeObjectLayout())

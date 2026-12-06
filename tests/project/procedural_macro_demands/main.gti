@@ -1,0 +1,3 @@
+import "macro.gti";
+
+int main() { return first!({42}) - 42; }

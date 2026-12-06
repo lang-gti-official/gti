@@ -20,7 +20,9 @@ std::string_view takeField(std::string_view &bytes,
 void appendEmbeddedInputs(std::string &, std::span<const EmbeddedFile>);
 std::string moduleSourceIdentity(std::string_view, const SourceUnit &);
 
-inline constexpr std::string_view packageMagic = "gti.package-code.5\n";
+inline constexpr std::string_view packageMagic = "gti.package-code.6\n";
+inline constexpr std::size_t maxCheckedUnits = 8192;
+inline constexpr std::string_view typedPackageMagic = "gti.package-code.5\n";
 struct PackageDependency {
   std::string name;
   std::string version;
@@ -28,6 +30,7 @@ struct PackageDependency {
 struct PackageArchive {
   std::string module;
   std::string checkedClosure;
+  std::set<std::string> checkedUnits;
   std::map<std::string, CheckedPackageFunctions> checkedFunctions;
   std::map<std::string, CheckedPackageTypes> checkedTypes;
   std::string verifiedBodies;
@@ -57,10 +60,14 @@ std::filesystem::path registerDetachedPackage(
     ArchivedPackageInputs &embedded, DetachedPackageGraph &dependencies);
 std::string encodePackage(const PackageArchive &);
 PackageArchive readPackage(const LibraryBundle &);
-std::string
-packageBodyContext(const CompilationRequest &, const CompilationInputs &,
-                   SourceUnitId,
-                   std::set<SourceUnitId> *verifiedClosure = nullptr);
+struct PackageBodyContext {
+  std::string digest;
+  std::set<std::string> units;
+  std::set<SourceUnitId> closure;
+};
+PackageBodyContext packageBodyContext(const CompilationRequest &,
+                                      const CompilationInputs &,
+                                      std::vector<SourceUnitId> roots);
 // Only verified bytecode is retained. Unfinished staging attempts never
 // become part of a reusable package.
 class PackageStagedPrograms final : public StagedMacroStore {

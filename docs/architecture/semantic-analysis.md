@@ -1164,11 +1164,13 @@ meet; every other worker shares its creator's. Only an owner changes a state.
   recorded and the facts are unavailable.
 - A query or staged evaluation runs as an attempt (`withBodyDemands`). Its
   needs are the ones recorded while it is open, by any analyzer sharing the
-  context. A need arises only where a body-derived fact is read or a body
-  would execute: `requireBody` at the readers, a staged closure's pending
-  primary body, a pending constexpr callee the staged evaluator reaches at run
-  time, and, when a staged closure cannot be lowered or verified, each pending
-  constexpr callee it would have executed. Looking a function up, for example
+  context. Needs include reads of body-derived facts, a staged closure's
+  pending primary body, and constexpr callees reached during execution or
+  needed to repair an incomplete lowering. For a procedural macro, the owner
+  can also request the deferred compiler-trusted definitions selected by
+  concrete HIR together, before lowering MIR. This requires a repeatable
+  attempt and excludes held-back and in-progress definitions. Each retry
+  constructs fresh HIR, and only verified MIR can execute. Looking a function up, for example
   as an overload candidate, is not a need. An attempt with none is clean. A
   resolving attempt restores one
   `AttemptCheckpoint` (diagnostics, constexpr steps and exhaustion,

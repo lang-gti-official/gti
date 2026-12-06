@@ -8477,7 +8477,9 @@ private:
     for (std::size_t round = 0;; ++round) {
       const AttemptCheckpoint checkpoint = captureAttemptCheckpoint();
       const std::uint64_t startRevision = context->revision();
-      BodyContext::AttemptNeeds needs{.resolving = resolving};
+      BodyContext::AttemptNeeds needs{
+          .resolving = resolving,
+          .canReschedule = resolving && round + 1 < bodyDemandRoundLimit};
       auto result = [&] {
         const BodyAttemptScope scope(*context, needs);
         return attempt();

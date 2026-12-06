@@ -57,17 +57,20 @@ std::string moduleSourceIdentity(std::string_view source,
 // A producer verifies all its concrete source bodies. A consumer may schedule
 // those bodies on demand only when the producer's entire visible input closure
 // is the same. Incoming imports from the new app are intentionally irrelevant.
-std::string packageBodyContext(const CompilationRequest &request,
-                               const CompilationInputs &inputs,
-                               SourceUnitId root,
-                               std::set<SourceUnitId> *verifiedClosure) {
+PackageBodyContext packageBodyContext(const CompilationRequest &request,
+                                      const CompilationInputs &inputs,
+                                      std::vector<SourceUnitId> pending) {
+  if (pending.empty())
+    return {};
   const auto &graph = inputs.sourceGraph;
-  std::vector<SourceUnitId> pending{root};
   std::map<std::string, std::string> rows;
   std::set<SourceUnitId> seen;
+  std::set<std::string> preludes;
   for (const auto &unit : graph.sourceUnits())
-    if (unit.prelude)
+    if (unit.prelude) {
       pending.push_back(unit.id);
+      preludes.insert(unit.path.string());
+    }
   while (!pending.empty()) {
     auto id = pending.back();
     pending.pop_back();
@@ -116,15 +119,26 @@ std::string packageBodyContext(const CompilationRequest &request,
     }
     rows.emplace(name, hash(row));
   }
+  // Direct imports can omit the umbrella module. Bind each row to the
+  // configuration and implicit roots as well as its explicit outgoing edges.
+  // Matching *all* rows in the transitive walk then covers cycles too.
+  PackageBodyContext result;
+  const auto limits = compileLimitsIdentity(request.compileLimits());
+  std::string context = "gti.package-body-unit.1";
+  field(context, limits);
+  for (const auto &name : preludes)
+    field(context, name);
+  const auto prefix = hash(context);
   std::string bytes = "gti.package-body-closure.1";
-  field(bytes, compileLimitsIdentity(request.compileLimits()));
+  field(bytes, limits);
   for (const auto &[name, digest] : rows) {
     field(bytes, name);
     field(bytes, digest);
+    result.units.insert(hash(prefix + name + digest));
   }
-  if (verifiedClosure)
-    *verifiedClosure = std::move(seen);
-  return hash(bytes);
+  result.closure = std::move(seen);
+  result.digest = hash(bytes);
+  return result;
 }
 
 std::string encodePackage(const PackageArchive &archive) {
@@ -161,6 +175,9 @@ std::string encodePackage(const PackageArchive &archive) {
   }
   field(bytes, "");
   const auto checkedBegin = bytes.size();
+  for (const auto &unit : archive.checkedUnits)
+    field(bytes, unit);
+  field(bytes, "");
   field(bytes, archive.verifiedBodies);
   field(bytes, archive.hirExpressions);
   for (const auto &[key, program] : archive.stagedPrograms) {
@@ -210,7 +227,8 @@ std::string encodePackage(const PackageArchive &archive) {
 PackageArchive readPackage(const LibraryBundle &bundle) {
   auto bytes = std::string_view(bundle.interfaceMetadata);
   constexpr std::string_view legacyMagic = "gti.package-code.2\n";
-  const bool typed = bytes.starts_with(packageMagic);
+  const bool indexed = bytes.starts_with(packageMagic);
+  const bool typed = indexed || bytes.starts_with(typedPackageMagic);
   const bool checked = typed || bytes.starts_with("gti.package-code.4\n");
   const bool detached = checked || bytes.starts_with("gti.package-code.3\n");
   if (!bundle.packageCode || (!detached && !bytes.starts_with(legacyMagic)) ||
@@ -307,6 +325,18 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
       throw std::invalid_argument("invalid checked package function index");
     return value;
   };
+  if (indexed) {
+    for (;;) {
+      auto digest = takeField(bytes, 64);
+      if (digest.empty())
+        break;
+      if (result.checkedClosure.empty() || digest.size() != 64 ||
+          digest.find_first_not_of("0123456789abcdef") != digest.npos ||
+          result.checkedUnits.size() >= maxCheckedUnits ||
+          !result.checkedUnits.emplace(digest).second)
+        throw std::invalid_argument("invalid checked package unit digest");
+    }
+  }
   if (checked) {
     result.verifiedBodies = takeField(bytes, 3U * 1024U * 1024U);
     result.hirExpressions = takeField(bytes, 4U * 1024U * 1024U);

@@ -3846,9 +3846,18 @@ assignments, and separate receipts for MIR structure and loan checks. A locally
 verified producer may include executable MIR for checked constexpr functions,
 constructors, and procedural macros. The consumer verifies the
 restored program and evaluates it with the current arguments and limits.
-A consumer imports these records only after matching the producer's complete
-dependency closure and its local archive receipt. Each query still checks its
-own inputs. Functions whose borrow facts refer to producer-local symbols use
+A consumer imports these records only with a matching local archive receipt.
+When the package root is present, the complete producer closure must match.
+For direct imports that omit the root, version 6 stores a digest for each
+verified source unit. The consumer walks all imported package units, their
+transitive imports, module implementations and the prelude. Every row must
+match, including its source, embedded inputs, configured tokens, owner,
+outgoing edges, implicit roots and compile limits. Missing evidence or a
+path back to the application entry keeps ordinary source checking. The
+producer checks unreachable bodies in transitive source dependencies too.
+Matching these units covers only that scheduling decision. Their symbols
+and contracts still belong to their respective packages. Each query checks
+its own inputs. Functions whose borrow facts refer to producer-local symbols use
 ordinary analysis. Detached packages, audits, and complete checks use the
 ordinary source path. The final program goes through interprocedural borrow
 and lifetime verification.
