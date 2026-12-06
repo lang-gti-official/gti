@@ -651,13 +651,13 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
     const std::vector<SemanticType> &functionTypeArguments,
     const std::vector<CompileTimeValue> &functionValueArguments)
     -> SemanticInstanceAnalysis {
-  const FunctionInfo *function = semanticModel.findFunction(functionId);
   InstanceAnalysisScope scope(*this, {.kind = InstanceAnalysisKind::Function,
                                       .declaration = functionId,
                                       .classTypes = classTypeArguments,
                                       .classValues = classValueArguments,
                                       .types = functionTypeArguments,
                                       .values = functionValueArguments});
+  const FunctionInfo *function = scope.baseModel.findFunction(functionId);
   if (function == nullptr || function->declaration == nullptr) {
     return scope.finish();
   }

@@ -3465,6 +3465,11 @@ auto SemanticVisitor::Impl::selectClassDefinition(
   }
   const auto primary = classInfo(id).definitionFamilyPrimary;
   const auto &family = classInfo(primary == 0 ? id : primary);
+  // With no alternative definition every argument profile selects id.
+  if (family.definitionFamilyMembers.empty() ||
+      (family.definitionFamilyMembers.size() == 1 &&
+       family.definitionFamilyMembers.front() == id))
+    return id;
   ClassId fallback = 0;
   for (ClassId member : family.definitionFamilyMembers) {
     const auto profile = classArgumentProfile(*classInfo(member).declaration);
@@ -4709,13 +4714,8 @@ void SemanticVisitor::Impl::selectExactClassSpecializationInPlace(
   type.classId = selectClassDefinition(type.classId, type.arguments);
   // The root is already a primary, so only its own recorded specializations
   // can match; skip canonicalizing the full key for every nested class.
-  if (std::none_of(exactClassSpecializations.begin(),
-                   exactClassSpecializations.end(),
-                   [&](const ExactClassSpecialization &candidate) {
-                     return candidate.primary == type.classId;
-                   })) {
+  if (!classInfo(type.classId).hasExactSpecializations)
     return;
-  }
   const SemanticType key = canonicalExactSpecializationType(type);
   const auto found = std::find_if(
       exactClassSpecializations.begin(), exactClassSpecializations.end(),
@@ -4992,6 +4992,7 @@ auto SemanticVisitor::Impl::registerClassSpecializations(
         .transferPolicySource = capabilityPolicies.transferSource,
         .sharePolicySource = capabilityPolicies.shareSource,
         .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value()});
+    classInfo(*primaryId).hasExactSpecializations = true;
     exactClassSpecializations.push_back(
         {.primary = *primaryId,
          .specialization = specializationId,

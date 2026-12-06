@@ -87,6 +87,9 @@ struct FrontendWorkMetrics {
   std::size_t semanticQueryNamespaceReuses = 0;
   // Isolated probes borrowing the suspended analyzer's namespace indexes.
   std::size_t semanticQueryNamespaceShares = 0;
+  // Concrete result workers that analyzed a private delta directly over
+  // the suspended caller's model.
+  std::size_t semanticBorrowSummaryBaseReuses = 0;
   // Concrete initializer-effect queries answered from, and added to, the
   // adopted preamble's shared effect results.
   std::size_t semanticEffectQueryReuses = 0;
@@ -179,6 +182,7 @@ struct FrontendWorkMetrics {
     semanticQueryCatalogReuses = 0;
     semanticQueryNamespaceReuses = 0;
     semanticQueryNamespaceShares = 0;
+    semanticBorrowSummaryBaseReuses = 0;
     semanticEffectQueryReuses = 0;
     semanticEffectQueryRecords = 0;
     hirOmittedInstanceBodies = 0;
