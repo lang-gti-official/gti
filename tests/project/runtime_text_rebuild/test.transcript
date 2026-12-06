@@ -31,6 +31,17 @@ $ gti run --verbose
 ? 8
 stdout: green
 !stderr: reused verified code for runtime text edits
+$ python3 edit.py generic
+$ gti run --verbose
+? 8
+stdout: revised label
+!stdout: anchor
+stderr: reused verified code for runtime text edits
+$ python3 edit.py save
+$ gti run --no-cache --incremental
+? 8
+stdout: revised label
+$ python3 edit.py compare
 $ python3 edit.py invalid
 $ gti build --verbose
 ? 65

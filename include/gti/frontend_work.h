@@ -85,6 +85,8 @@ struct FrontendWorkMetrics {
   std::size_t semanticQueryCatalogReuses = 0;
   // Expression requirements inheriting namespace flow from the exact seal.
   std::size_t semanticQueryNamespaceReuses = 0;
+  // Isolated probes borrowing the suspended analyzer's namespace indexes.
+  std::size_t semanticQueryNamespaceShares = 0;
   // Concrete initializer-effect queries answered from, and added to, the
   // adopted preamble's shared effect results.
   std::size_t semanticEffectQueryReuses = 0;
@@ -113,6 +115,7 @@ struct FrontendWorkMetrics {
   std::size_t semanticBorrowSummaryCandidateInspections = 0;
   std::size_t semanticBorrowSummaryFunctions = 0;
   std::size_t constexprMirExecutions = 0;
+  std::size_t constexprSourceTableBuilds = 0;
   std::size_t proceduralExecutions = 0;
   // Procedural invocations executing previously verified MIR on fresh input.
   std::size_t proceduralClosureReuses = 0;
@@ -175,6 +178,7 @@ struct FrontendWorkMetrics {
     semanticQueryWorkers = 0;
     semanticQueryCatalogReuses = 0;
     semanticQueryNamespaceReuses = 0;
+    semanticQueryNamespaceShares = 0;
     semanticEffectQueryReuses = 0;
     semanticEffectQueryRecords = 0;
     hirOmittedInstanceBodies = 0;
@@ -187,6 +191,7 @@ struct FrontendWorkMetrics {
     semanticBorrowSummaryCandidateInspections = 0;
     semanticBorrowSummaryFunctions = 0;
     constexprMirExecutions = 0;
+    constexprSourceTableBuilds = 0;
     proceduralExecutions = 0;
     proceduralClosureReuses = 0;
     proceduralExpansionReuses = 0;

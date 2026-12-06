@@ -218,6 +218,9 @@ public:
     // such an attempt is open, a sharing worker records a pending body
     // instead of analysing it privately.
     bool resolving = false;
+    // Only a bounded, repeatable attempt owned by the active analyzer may
+    // stop before producing a result to request helpers for staged HIR.
+    bool canReschedule = false;
     // Cache writes made while the attempt is open. They take effect only if
     // it ends clean (see commitWrites), so a result computed while a needed
     // body was unavailable never enters a cache.
@@ -293,6 +296,9 @@ public:
   }
   [[nodiscard]] bool resolvingAttemptOpen() const {
     return resolvingAttempts != 0;
+  }
+  [[nodiscard]] bool canRescheduleAttempt() const {
+    return !openAttempts.empty() && openAttempts.back()->canReschedule;
   }
   [[nodiscard]] std::size_t needCount() const { return recordedNeeds.size(); }
   [[nodiscard]] const std::vector<const FunctionDecl *> &needs() const {

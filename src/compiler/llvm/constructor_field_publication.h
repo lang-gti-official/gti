@@ -13,7 +13,7 @@ enum class UnstagedConstructorFieldPublicationTransport {
   None,
   ExactValue,
   // A source null literal published into a field represented by one pointer:
-  // a unique owner of a complete object, a C string or a raw pointer.
+  // a unique owner, a C string, a raw pointer or a native callback.
   NullPointer,
 };
 

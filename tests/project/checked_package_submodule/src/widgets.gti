@@ -1,0 +1,5 @@
+export module framework.widgets;
+import text;
+export namespace ui {
+    uint64_t width(std::string_view text) { return measure(text); }
+}

@@ -1028,6 +1028,13 @@ and records their concrete uses. LLVM gives each eligible source position a
 descriptor in a separate data object. Equal strings still share their backing
 storage, and editing one occurrence can give it a different value.
 
+A direct string argument may also bind to a bare by-value type parameter
+when the selected type argument and the concrete parameter are both
+`std::string_view`. Only the type participates in that deduction. The
+compiler excludes reference bindings, conversions, packs and value parameters
+from this rule. Constant evaluation and macro inputs retain their ordinary
+checks.
+
 On a subsequent build the driver checks the complete source graph, compiler,
 configuration and native inputs. It reconstructs the previous source identity
 by substituting the recorded bytes at the certified positions. A match lets it
@@ -3882,7 +3889,10 @@ native function when the consumer's checked implementation matches its archived
 implementation. Address-sensitive uses keep their original identity. In
 incremental development builds, package specializations are partitioned by
 source independently of app functions, so a change confined to the app can
-reuse their object files. Changes to a public signature or a dependency
+reuse their object files. With at least six code generation units, the
+backend also separates generated helpers and library support functions
+from application definitions. It checks each unit's contents before
+reusing its object. Changes to a public signature or a dependency
 invalidate the corresponding evidence and recheck affected calls.
 
 Package archives also carry checked copy, move, borrow and transfer properties
@@ -3893,10 +3903,22 @@ assignments, and separate receipts for MIR structure and loan checks. A locally
 verified producer may include executable MIR for checked constexpr functions,
 constructors, and procedural macros. The consumer verifies the
 restored program and evaluates it with the current arguments and limits.
-A consumer imports these records only after matching the producer's complete
-dependency closure and its local archive receipt. Each query still checks its
-own inputs. Functions whose borrow facts refer to producer-local symbols use
-ordinary analysis. Detached packages, audits, and complete checks use the
+A consumer imports these records only with a matching local archive receipt.
+When the package root is present, the complete producer closure must match.
+For direct imports that omit the root, version 6 stores a digest for each
+verified source unit. The consumer walks all imported package units, their
+transitive imports, module implementations and the prelude. Every row must
+match, including its source, embedded inputs, configured tokens, owner,
+outgoing edges, implicit roots and compile limits. Missing evidence or a
+path back to the application entry keeps ordinary source checking. The
+producer checks unreachable bodies in transitive source dependencies too.
+Matching these units covers only that scheduling decision. Their symbols
+and contracts still belong to their respective packages. Each query checks
+its own inputs. The consumer registers the portable call requirements up
+front and checks eligible ordinary function bodies when demanded by a
+caller, an initializer or concrete instantiation. Functions whose borrow
+facts refer to producer-local symbols use ordinary analysis. Detached
+packages, audits, and complete checks use the
 ordinary source path. The final program goes through interprocedural borrow
 and lifetime verification.
 

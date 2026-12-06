@@ -70,6 +70,8 @@ struct LlvmPackageCode {
   // Stable source paths let a consumer isolate its concrete instantiations of
   // library code from app code in the incremental LLVM object cache.
   std::map<unsigned, std::string> partitionSources;
+  // Only a placement hint. These definitions have no native package binding.
+  std::set<unsigned> dependencySources;
   unsigned objectUnits = 0;
   unsigned reusedObjectUnits = 0;
   std::size_t reusedCalls = 0;

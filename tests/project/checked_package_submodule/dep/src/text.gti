@@ -1,0 +1,6 @@
+export module main;
+import std.string;
+export namespace ui {
+    mut std::string_view held = "";
+    uint64_t measure(std::string_view text) { return text.size(); }
+}

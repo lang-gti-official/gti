@@ -1,0 +1,16 @@
+manifest-version = 1
+[package]
+name = "framework"
+version = "1.0.0"
+
+[dependencies]
+text = { path = "dep" }
+
+[targets.framework]
+kind = "gti-library"
+root = "src/lib.gti"
+library-profile = "package"
+
+[targets.client]
+kind = "executable"
+root = "examples/client.gti"

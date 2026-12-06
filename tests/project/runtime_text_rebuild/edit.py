@@ -20,6 +20,7 @@ else:
         "second": ('"blue", "grey"', '"blue", "blue"'),
         "resize": ('"blue", "blue"', '"amber", "blue"'),
         "repair": ('"amber", "blue"', '"green", "blue"'),
+        "generic": ('"anchor"', '"revised label"'),
         "invalid": ("return compare(", "return missing_function("),
     }
     source = Path("main.gti")

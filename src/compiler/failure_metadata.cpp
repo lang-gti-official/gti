@@ -1,5 +1,6 @@
 #include "gti/failure_metadata.h"
 
+#include "failure_metadata_session.h"
 #include "gti/diagnostic.h"
 #include "gti/hir.h"
 #include "gti/source_graph.h"
@@ -567,12 +568,12 @@ verifyFailureMetadata(const FailureMetadata &metadata) {
 FailureMetadataBuildResult FailureMetadataBuilder::build(
     const SourceGraph &sourceGraph, const SourceManager &sources,
     const HirProgram &hir, const std::filesystem::path &entryPath) const {
+  return Session(sourceGraph, sources, entryPath).build(hir);
+}
+
+FailureMetadataBuildResult
+FailureMetadataBuilder::Session::build(const HirProgram &hir) {
   FailureMetadataBuildResult result;
-  const SourceUnit *entry = sourceGraph.findUnit(sourceGraph.entryUnit());
-  const std::filesystem::path directRoot =
-      entry == nullptr ? entryPath.parent_path() : entry->path.parent_path();
-  const std::unordered_map<SourceUnitId, SourceRoute> routes =
-      selectRoutes(sourceGraph);
 
   std::map<OriginKey, PendingOrigin> origins;
   std::map<OriginKey, CallerLocationOrigin> callers;
@@ -589,15 +590,15 @@ FailureMetadataBuildResult FailureMetadataBuilder::build(
                               " cannot be resolved to exact source bytes");
       return false;
     }
-    const std::size_t precedingLines = static_cast<std::size_t>(
-        std::count(source->begin(), source->begin() + origin.start, '\n'));
-    if (precedingLines >=
-        static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+    const auto line =
+        sources.locate({.source = unit->path.string(), .start = origin.start})
+            .line;
+    if (line > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
       result.errors.push_back(std::string(purpose) +
                               " line exceeds the metadata line-number range");
       return false;
     }
-    const int exactLine = 1 + static_cast<int>(precedingLines);
+    const int exactLine = static_cast<int>(line);
     if (origin.line != exactLine) {
       result.errors.push_back(std::string(purpose) +
                               " line does not match its exact source bytes");
@@ -691,30 +692,27 @@ FailureMetadataBuildResult FailureMetadataBuilder::build(
     sortAndUniqueOutcomes(pending.outcomes);
   }
 
-  std::unordered_map<SourceUnitId, std::string> logicalNames;
   // This source table also supplies nominal declaration identity to lowering
   // and representation. Units without a failure site need the same identity.
-  for (const SourceUnit &unit : sourceGraph.sourceUnits()) {
-    std::optional<std::string> name =
-        logicalName(unit, entry, directRoot, sources, routes, result.errors);
-    if (name) {
-      logicalNames.emplace(unit.id, std::move(*name));
+  if (sourceTable.empty()) {
+    const auto *entry = sourceGraph.findUnit(sourceGraph.entryUnit());
+    const auto directRoot =
+        entry == nullptr ? entryPath.parent_path() : entry->path.parent_path();
+    const auto routes = selectRoutes(sourceGraph);
+    std::vector<FailureSourceDescriptor> table;
+    table.reserve(sourceGraph.sourceUnits().size());
+    for (const SourceUnit &unit : sourceGraph.sourceUnits()) {
+      if (auto name = logicalName(unit, entry, directRoot, sources, routes,
+                                  result.errors))
+        table.push_back(
+            {.sourceUnit = unit.id, .logicalName = std::move(*name)});
     }
+    if (!result.errors.empty())
+      return result;
+    std::ranges::sort(table, {}, &FailureSourceDescriptor::sourceUnit);
+    sourceTable = std::move(table);
   }
-  if (!result.errors.empty()) {
-    return result;
-  }
-
-  result.metadata.sources.reserve(logicalNames.size());
-  for (const auto &[sourceUnit, name] : logicalNames) {
-    result.metadata.sources.push_back(
-        {.sourceUnit = sourceUnit, .logicalName = name});
-  }
-  std::sort(result.metadata.sources.begin(), result.metadata.sources.end(),
-            [](const FailureSourceDescriptor &left,
-               const FailureSourceDescriptor &right) {
-              return left.sourceUnit < right.sourceUnit;
-            });
+  result.metadata.sources = sourceTable;
 
   struct PendingSite {
     FailureSiteDescriptor descriptor;
@@ -723,13 +721,17 @@ FailureMetadataBuildResult FailureMetadataBuilder::build(
   std::vector<PendingSite> pendingSites;
   pendingSites.reserve(reportingSites.size());
   for (const auto &[key, origin] : reportingSites) {
-    pendingSites.push_back(
-        {.descriptor = {.logicalSource = logicalNames.at(key.sourceUnit),
-                        .line = origin.line,
-                        .start = key.start,
-                        .end = key.end,
-                        .outcomes = origin.outcomes},
-         .origin = origin});
+    const auto *source = result.metadata.findSource(key.sourceUnit);
+    if (!source) {
+      result.errors.push_back("failure site has no matching source descriptor");
+      return result;
+    }
+    pendingSites.push_back({.descriptor = {.logicalSource = source->logicalName,
+                                           .line = origin.line,
+                                           .start = key.start,
+                                           .end = key.end,
+                                           .outcomes = origin.outcomes},
+                            .origin = origin});
   }
   std::sort(pendingSites.begin(), pendingSites.end(),
             [](const PendingSite &left, const PendingSite &right) {

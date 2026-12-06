@@ -1743,6 +1743,9 @@ void testConstantEvaluationReuse() {
     repeated += "  require_total(uint64_t(100), uint64_t(5050));\n";
   repeated += "}";
   const auto identical = both(repeated, defaultSteps);
+  expect(identical.first.metrics.constexprSourceTableBuilds == 1 &&
+             identical.second.metrics.constexprSourceTableBuilds >= 20,
+         "staged calls share the source table only inside a reusable request");
   expect(identical.first.result.canGenerateCode() &&
              identical.first.metrics.constexprStagedReuses >= 19 &&
              identical.first.metrics.constexprMirExecutions <
