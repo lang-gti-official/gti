@@ -217,6 +217,21 @@ void Places::receiver(llvm::Value *address, const SemanticType &type) {
                    field.type});
 }
 llvm::Value *Places::loan(MirLoanId id) {
+  // A closure's entry loan of one of its captures is held by the closure
+  // environment for the whole call, and no ABI lane publishes it. Its
+  // address is the capture slot, or the referent a borrowing capture holds;
+  // neither changes during the call.
+  if (const auto *record = body.findLoan(id);
+      record && record->entry && record->kind == MirLoanKind::Parameter &&
+      record->carriers.empty())
+    if (const auto *source = body.findPlace(record->source);
+        source && source->root == MirPlaceRootKind::Symbol &&
+        source->capture != 0 && source->projections.empty()) {
+      auto *slot = address(source->id);
+      return source->type.kind == SemanticType::Reference
+                 ? load(slot, source->type)
+                 : slot;
+    }
   return ir.CreateLoad(session.layouts().pointer(), loans.at(id));
 }
 void Places::publish(MirLoanId id, llvm::Value *address) {

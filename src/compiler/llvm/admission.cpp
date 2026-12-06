@@ -450,7 +450,8 @@ public:
                 place.projections.empty()) &&
               !hierarchyContainer(place.type)) ||
              (place.root == MirPlaceRootKind::Symbol && !programObject(place) &&
-              !ownedCapture(body, place)) ||
+              !ownedCapture(body, place) &&
+              !borrowedCaptureReferent(body, place)) ||
              place.foreignStorage ||
              (place.type.kind != SemanticType::Class && place.capture &&
               !(place.type.kind == SemanticType::Lambda &&
@@ -1008,6 +1009,25 @@ public:
                place.capture <= lambda.captureSymbols.size() &&
                lambda.captureSymbols[place.capture - 1] == place.symbol &&
                !isBorrowingCapture(lambda.captureModes[place.capture - 1]);
+    return false;
+  }
+  // An object selected through a borrowing capture in its closure's own
+  // body: the capture slot holds only the address of an object the closure
+  // does not own, so this names the caller's complete object in place, like
+  // a dereferenced reference parameter. Its operations keep their own proofs.
+  bool borrowedCaptureReferent(const MirBody &body,
+                               const MirPlace &place) const {
+    if (body.kind != MirBodyKind::Lambda || !place.capture ||
+        place.root != MirPlaceRootKind::Symbol || place.foreignStorage ||
+        place.projections.empty() ||
+        place.projections.front().kind != MirProjectionKind::Dereference)
+      return false;
+    for (const auto &lambda : program.lambdaInstances())
+      if (&lambda.body == &body)
+        return place.capture <= lambda.captureModes.size() &&
+               place.capture <= lambda.captureSymbols.size() &&
+               lambda.captureSymbols[place.capture - 1] == place.symbol &&
+               isBorrowingCapture(lambda.captureModes[place.capture - 1]);
     return false;
   }
   // A selected place of a payload enum: a local, field, element, parameter
@@ -2621,6 +2641,7 @@ private:
            place->root != MirPlaceRootKind::Loan && !freshTemporary(*place) &&
            !raw && !hidden && !programObject(*place) &&
            !ownedCapture(body, *place) &&
+           !borrowedCaptureReferent(body, *place) &&
            !(place->root == MirPlaceRootKind::Value &&
              payloadView(body, place->value))) ||
           std::any_of(place->projections.begin() + (raw ? 1 : 0),
