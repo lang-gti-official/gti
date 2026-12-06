@@ -73,6 +73,8 @@ struct FrontendWorkMetrics {
   // Time spent looking up, validating and copying reusable entries (part of
   // HIR time, like the analyses they replace).
   std::size_t semanticInstanceReuseMicroseconds = 0;
+  // Concrete queries that matched package, declaration and lifecycle traits.
+  std::size_t semanticPackageInstanceTraitReuses = 0;
   // Requirements answered from, and proofs added to, the adopted preamble's
   // shared concept proofs (see SemanticPreamble::ConceptProofKey).
   std::size_t semanticConceptProofReuses = 0;
@@ -173,6 +175,7 @@ struct FrontendWorkMetrics {
     semanticInstanceReuseIneligible = 0;
     semanticInstanceReuseStores = 0;
     semanticInstanceReuseMicroseconds = 0;
+    semanticPackageInstanceTraitReuses = 0;
     semanticConceptProofReuses = 0;
     semanticConceptProofRecords = 0;
     semanticQueryWorkers = 0;
