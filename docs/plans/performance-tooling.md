@@ -44,7 +44,7 @@ generic library costs:
 | Functions lowered to HIR | 182 | 151 |
 | MIR bodies lowered | 1,451 | 1,142 |
 | MIR program passes | 16 | 13 |
-| MIR bodies checked | 1,473 | 1,055 |
+| MIR bodies checked | 1,322 | 904 |
 | LLVM functions emitted | 173 | 173 |
 
 The test bounds each count about a quarter above the edit column. The bounds

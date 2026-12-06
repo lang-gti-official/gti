@@ -15,7 +15,7 @@ BOUNDS = {
     "functions lowered to HIR": 190,  # measured 151
     "MIR bodies lowered": 1430,  # measured 1142
     "MIR program passes": 17,  # measured 13
-    "MIR bodies checked": 1320,  # measured 1055
+    "MIR bodies checked": 1130,  # measured 904
     "LLVM functions emitted": 217,  # measured 173
 }
 

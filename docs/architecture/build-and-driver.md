@@ -925,7 +925,7 @@ staged evaluations) is best read as a count and a total.
 line of per-body work for the whole command:
 
 ```text
-gti: work: analysed 518 function bodies (284 generic instance analyses); lowered 151 functions to HIR; lowered 1142 MIR bodies in 13 program passes; checked 1055 MIR bodies; emitted 173 LLVM functions
+gti: work: analysed 518 function bodies (284 generic instance analyses); lowered 151 functions to HIR; lowered 1142 MIR bodies in 13 program passes; checked 904 MIR bodies; emitted 173 LLVM functions
 ```
 
 The counts come from `gti/work_census.h`. They are process-wide and cover
