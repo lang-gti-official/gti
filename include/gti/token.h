@@ -93,6 +93,8 @@ enum class TokenKind : std::uint8_t {
   // Keywords. AND and OR also represent their symbolic aliases.
   AND,
   ALIGNOF,
+  ASYNC,
+  AWAIT,
   BREAK,
   CASE,
   CLASS,
@@ -543,6 +545,10 @@ inline constexpr std::string_view to_string(TokenKind kind) {
     return "AND";
   case TokenKind::ALIGNOF:
     return "ALIGNOF";
+  case TokenKind::ASYNC:
+    return "ASYNC";
+  case TokenKind::AWAIT:
+    return "AWAIT";
   case TokenKind::BREAK:
     return "BREAK";
   case TokenKind::CASE:

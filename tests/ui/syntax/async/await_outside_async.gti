@@ -1,0 +1,12 @@
+// 'await' in an ordinary function is rejected at the operator.
+struct Reply {
+  int32_t code;
+};
+Reply answer() {
+  Reply reply{.code = 7};
+  return reply;
+}
+int main() {
+  Reply reply = await answer();  //~ ERROR GTI-S2132 'await' is only allowed inside an async function
+  return reply.code;
+}

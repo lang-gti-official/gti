@@ -1,0 +1,14 @@
+// An async function is rejected before HIR; an await in its body is covered
+// by that one error.
+struct Reply {
+  int32_t code;
+};
+async Reply answer() {  //~ ERROR GTI-S2131 Async functions are not implemented yet
+  Reply reply{.code = 42};
+  return reply;
+}
+async int32_t first_code() {  //~ ERROR GTI-S2131
+  Reply reply = await answer();
+  return reply.code;
+}
+int main() { return 0; }

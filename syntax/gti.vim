@@ -31,7 +31,7 @@ syntax keyword gtiNamespaceKeyword namespace module nextgroup=gtiNamespaceDeclar
 syntax keyword gtiTypeAliasKeyword using nextgroup=gtiTypeAliasName skipwhite
 syntax keyword gtiTypeAliasKeyword typename nextgroup=gtiTypeAliasName skipwhite
 syntax keyword gtiConceptKeyword concept nextgroup=gtiConceptName skipwhite
-syntax keyword gtiStorageClass const constexpr consteval export extern implicit mut override static thread_local virtual
+syntax keyword gtiStorageClass async const constexpr consteval export extern implicit mut override static thread_local virtual
 syntax keyword gtiOperatorKeyword operator
 syntax match gtiMacroKeyword "#macro\>"
 syntax match gtiMacroKeyword "#macro\s*(proc)"
@@ -40,7 +40,7 @@ syntax match gtiMacroName "\%(#macro\s*(proc)\s\+[^{};()]*\s\)\@<=\h\w*\ze\s*("
 syntax match gtiMacroName "\<\h\w*\ze\s*\%(<[^{};()]*>\s*\)\?!\s*("
 syntax keyword gtiInclude import
 syntax keyword gtiStatement break continue return
-syntax keyword gtiOperator alignof and or sizeof
+syntax keyword gtiOperator alignof and await or sizeof
 syntax keyword gtiType auto bool char double float int int8_t int16_t int32_t int64_t int8 int16 int32 int64 nullptr_t uint uint8_t uint16_t uint32_t uint64_t uint8 uint16 uint32 uint64 void
 syntax keyword gtiKeyword requires unsafe embed_bytes
 syntax keyword gtiBoolean false true

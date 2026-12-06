@@ -1,0 +1,8 @@
+// Async member, static member and out-of-class member functions are rejected.
+struct Counter {
+  int32_t value;
+  async int32_t read();  //~ ERROR GTI-S2131
+  static async int32_t zero() { return 0; }  //~ ERROR GTI-S2131
+};
+async int32_t Counter::read() { return this.value; }  //~ ERROR GTI-S2131
+int main() { return 0; }

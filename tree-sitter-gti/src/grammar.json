@@ -3879,6 +3879,22 @@
           "members": [
             {
               "type": "FIELD",
+              "name": "async",
+              "content": {
+                "type": "STRING",
+                "value": "async"
+              }
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "FIELD",
               "name": "return_mutable",
               "content": {
                 "type": "STRING",
@@ -4813,6 +4829,22 @@
                     "value": "consteval"
                   }
                 ]
+              }
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "FIELD",
+              "name": "async",
+              "content": {
+                "type": "STRING",
+                "value": "async"
               }
             },
             {
@@ -8855,6 +8887,10 @@
                 {
                   "type": "STRING",
                   "value": "?"
+                },
+                {
+                  "type": "STRING",
+                  "value": "await"
                 }
               ]
             }

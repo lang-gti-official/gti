@@ -207,6 +207,24 @@
     "arguments": 0
   },
   {
+    "id": "AsyncFunctionNotImplemented",
+    "code": "GTI-S2131",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "async",
+    "format": "Async functions are not implemented yet; 'async' is reserved for draft RFC 0015.",
+    "arguments": 0
+  },
+  {
+    "id": "AwaitOutsideAsyncFunction",
+    "code": "GTI-S2132",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "async",
+    "format": "'await' is only allowed inside an async function.",
+    "arguments": 0
+  },
+  {
     "id": "AnalysisErrorLimit",
     "code": "GTI-D0002",
     "phase": "Driver",

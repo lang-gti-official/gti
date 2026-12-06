@@ -1,0 +1,9 @@
+// A generic async function is rejected without being instantiated.
+struct Box {
+  int32_t value;
+};
+async T keep<T>(T value) { return value; }  //~ ERROR GTI-S2131
+int main() {
+  Box box{.value = 1};
+  return 0;
+}

@@ -37,6 +37,14 @@ about the argument shape or span import. The path literal anchors file lookup,
 containment, file-kind, and resource-limit errors. Compilation and the editor
 use the same loaded snapshot for these diagnostics.
 
+`GTI-S2131` and `GTI-S2132` hold back the syntax of draft RFC 0015 until it
+has semantics. `GTI-S2131` marks the `async` keyword of every async function;
+`GTI-S2132` marks an `await` that is not directly inside an async function.
+An `await` inside an async function gets no second error, so one async
+function yields one diagnostic however many `await`s it contains. Misplaced
+`async` and `await` used as a name are parser diagnostics (`GTI-P0001`,
+`GTI-P0002`). See [lexical syntax](../language/lexical-and-syntax.md#23-tokens-and-identifiers).
+
 Status: Current infrastructure and conventions.
 
 `GTI-S2057` also diagnoses failed immediate invocations. The invocation is the

@@ -1,0 +1,44 @@
+==================
+Async declarations and prefix await
+==================
+
+async int32_t answer() { return 42; }
+struct Client {
+  static async int32_t fetch(int32_t id) { return ?await answer(); }
+};
+
+---
+
+(source_file
+  (function_declaration
+    (type
+      (primitive_type))
+    (identifier)
+    (parameter_clause)
+    (block
+      (return_statement
+        (initializer_expression
+          (primary_expression
+            (literal
+              (integer_literal)))))))
+  (class_declaration
+    (identifier)
+    (class_body
+      (method_declaration
+        (type
+          (primitive_type))
+        (identifier)
+        (parameter_clause
+          (parameter
+            (type
+              (primitive_type))
+            (identifier)))
+        (block
+          (return_statement
+            (initializer_expression
+              (unary_expression
+                (unary_expression
+                  (call_expression
+                    (primary_expression
+                      (identifier))
+                    (argument_list)))))))))))

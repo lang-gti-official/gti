@@ -3707,6 +3707,12 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
            "The hosted entry point cannot require an unsafe caller.",
            "GTI-S2055");
   }
+  // Draft RFC 0015: `async` is parsed but has no semantics yet, so every
+  // async declaration stops here, before HIR. An `await` in its body is
+  // covered by this error and is not diagnosed again.
+  if (stmt.asyncKeyword())
+    diagnostics.push_back(makeDiagnostic(
+        DiagnosticId::AsyncFunctionNotImplemented, *stmt.asyncKeyword()));
   const bool intrinsicDeclaration =
       functionInfo != nullptr && functionInfo->intrinsic != IntrinsicKind::None;
   const auto reportContract = [&](const Token &where, std::string message) {
@@ -13900,6 +13906,22 @@ auto SemanticVisitor::Impl::visitUnaryExpr(const Unary &expr) -> void {
       return;
     }
     currentType = analyzeTryablePropagation(expr, operandType);
+    return;
+  }
+  if (expr.oper().kind == TokenKind::AWAIT) {
+    // Draft RFC 0015 gives `await` no type yet. Inside an async function
+    // the function's own GTI-S2131 already stops compilation, so only an
+    // `await` with no async function around it (a non-async function, a
+    // lambda, an initializer) is reported here. The operand is still
+    // checked and the result is Unknown, which suppresses cascades.
+    const bool insideAsyncFunction = lambdaDepth == 0 &&
+                                     currentFunctionDeclaration != nullptr &&
+                                     currentFunctionDeclaration->isAsync();
+    if (!insideAsyncFunction)
+      diagnostics.push_back(
+          makeDiagnostic(DiagnosticId::AwaitOutsideAsyncFunction, expr.oper()));
+    (void)analyze(expr.right());
+    currentType = SemanticType::Unknown;
     return;
   }
   if (contextualOperatorIntegerType &&

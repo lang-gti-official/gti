@@ -91,6 +91,30 @@ conformance block rather than a loop ([protocol
 concepts](concepts.md#protocol-concepts-and-conformance-blocks)). `typename`
 was already reserved as a C++ spelling, so no valid program changes meaning.
 
+`async` and `await` are keywords reserved for asynchronous functions, which
+are proposed by the draft
+[RFC 0015](https://github.com/lang-gti-official/rfcs/pull/16) and not
+implemented. Neither may be used as an identifier (`GTI-P0002`). The compiler
+parses the proposed syntax only so that it can reject it precisely:
+
+- `async` is a function declaration specifier in the position of `constexpr`
+  and `consteval`, after `unsafe`, `virtual` and `static` and before `mut` and
+  the return type. It applies to free functions, member functions (including
+  out-of-class definitions) and `main`. It cannot be repeated, combined with
+  `constexpr` or `consteval`, or written on a variable, field, native
+  declaration, constructor, destructor, operator overload or conversion
+  operator; each of these is a syntax error. Async lambdas, written with
+  `async` before the capture list, are a syntax error too: the RFC defers them.
+- `await operand` is a prefix operator with the precedence of the other
+  prefix operators, so `?await x` is `?(await x)` and `await a + b` is
+  `(await a) + b`. `await` with no operand is a syntax error.
+
+Semantic analysis rejects every async function (`GTI-S2131`) and every
+`await` that is not directly inside an async function (`GTI-S2132`), including
+one in a lambda, an initializer or a default argument. An `await` directly in
+an async function's body is covered by that function's `GTI-S2131` and is not
+reported again. No async program reaches HIR, MIR or a backend.
+
 `sizeof` and `alignof` are reserved word operators. They cannot be used as
 identifiers and are accepted only in the parenthesized type forms
 `sizeof(type)` and `alignof(type)`. They do not introduce expression-operand
