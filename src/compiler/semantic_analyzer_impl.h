@@ -14,6 +14,7 @@
 #include "gti/object_layout.h"
 #include "gti/standard_library.h"
 #include "gti/support.h"
+#include "gti/work_census.h"
 #include "semantic_body_context.h"
 #include "semantic_declaration_index.h"
 #include "semantic_diagnostics.h"

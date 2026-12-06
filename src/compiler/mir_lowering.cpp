@@ -2,6 +2,7 @@
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 #include "gti/mir_verifier.h"
+#include "gti/work_census.h"
 #include "mir_carrier_flow.h"
 #include "mir_lowering_rounds.h"
 #include "mir_source_debug.h"
@@ -466,6 +467,7 @@ MirLoweringResult MirLowerer::lowerProgram(
     bool includeHostedStartup, mir_detail::LoweringRounds *rounds,
     const MirProgram *retainingProgram,
     MirCarrierAnalysis *sharedRetainingAnalysis) const {
+  countWork(WorkKind::MirProgramRound);
   // Calls are interpreted against the previous, immutable MIR snapshot, never
   // the output program being assembled by this lowering pass. Rounds over
   // one snapshot share its analysis and call summaries.

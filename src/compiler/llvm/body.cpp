@@ -9,6 +9,7 @@
 #include "dispatch.h"
 #include "embedding.h"
 #include "failure.h"
+#include "gti/work_census.h"
 #include "hosted.h"
 #include "lifetimes.h"
 #include "memory.h"
@@ -2724,6 +2725,7 @@ private:
          constructor->definitionKind != MirDefinitionKind::Source))
       throw BackendUnsupportedError("LLVM polymorphic construction requires "
                                     "its verified active-class schedule");
+    countWork(WorkKind::LlvmBody);
     auto *entry =
         llvm::BasicBlock::Create(session.context(), "entry", &function);
     ir.SetInsertPoint(entry);

@@ -6,6 +6,7 @@
 #include "gti/generic_instantiation_limits.h"
 #include "gti/semantic_analyzer.h"
 #include "gti/support.h"
+#include "gti/work_census.h"
 
 #include <unordered_set>
 
@@ -2588,6 +2589,7 @@ private:
   }
 
   void processFunction(std::size_t index) {
+    countWork(WorkKind::HirFunction);
     const HirFunctionInstance snapshot = output.program.functions[index];
     if (std::find(constantUnavailableFunctions.begin(),
                   constantUnavailableFunctions.end(),

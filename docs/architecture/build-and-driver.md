@@ -919,6 +919,32 @@ evaluation (`constexpr-staged-*`, `constexpr-for`), the safety analysis
 totals, attributes cost; a region that runs many times (instance analyses,
 staged evaluations) is best read as a count and a total.
 
+### Work census
+
+`gti build --verbose`, `gti run --verbose` and `gti test --verbose` end with one
+line of per-body work for the whole command:
+
+```text
+gti: work: analysed 518 function bodies (284 generic instance analyses); lowered 151 functions to HIR; lowered 1142 MIR bodies in 13 program passes; checked 904 MIR bodies; emitted 173 LLVM functions
+```
+
+The counts come from `gti/work_census.h`. They are process-wide and cover
+every frontend the command ran, so staged constant and macro programs and
+isolated body checks are included. A count rises when the work runs, whether
+or not a later step reuses its result: a MIR body lowered in three program
+passes counts three times, and a body the verifier starts on counts even when
+a stored receipt answers part of the check. A body the verifier returns
+without examining, because the lowerer already checked it in the same batch,
+does not count. A build served from the cache reports zeros.
+
+Elapsed time on a shared machine cannot separate a small saving from noise.
+These counts are deterministic for one compiler, host and source tree, so a
+reuse mechanism is judged by them: after an edit, the work should follow what
+the edit can affect and not the size of the program.
+`tests/project/rebuild_work_counts` holds a one-body edit to recorded bounds
+that may only be lowered. The counts on an example are an illustration; the
+bounds in that test are the record.
+
 ### LLVM code generation units
 
 `gti app.gti --codegen-units 8 --codegen-threads 4` splits machine-code
