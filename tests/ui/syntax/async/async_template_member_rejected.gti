@@ -1,0 +1,7 @@
+// An async member of a class template is rejected even when the template is
+// never instantiated.
+struct Holder<T> {
+  T value;
+  async T take() { return this.value; }  //~ ERROR GTI-S2131
+};
+int main() { return 0; }

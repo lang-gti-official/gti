@@ -2549,10 +2549,93 @@ verifyHirProgramPlans(const SemanticModel &semantics,
     }
   };
 
+  // `await` keeps the semantic selection: await_suspend borrows the owned
+  // operand (the moved local's place, or the temporary) with the frame's
+  // waker, and await_resume consumes it (the local's move, or a move out of
+  // the temporary), all in the await's full expression. A generic instance's
+  // plan lives in its own analysis; the shape is checked for both.
+  std::unordered_set<HirValueId> awaitWakers;
+  const auto verifyAwait = [&](const HirBody &body, const HirValue &value) {
+    const auto *unary =
+        value.source == nullptr ? nullptr : exprAs<Unary>(value.source);
+    const ResolvedAwaitInfo *selected =
+        unary == nullptr ? nullptr : semantics.findAwait(*unary);
+    if (value.kind != HirValueKind::Await || !value.await || unary == nullptr ||
+        unary->oper().kind != TokenKind::AWAIT) {
+      result.errors.emplace_back("await lost its selected semantic plan");
+      return;
+    }
+    const HirAwaitPlan &plan = *value.await;
+    const HirValue *operand = body.findValue(plan.operand);
+    const HirValue *waker = body.findValue(plan.waker);
+    const HirValue *suspend = body.findValue(plan.suspend);
+    const HirValue *resume = body.findValue(plan.resume);
+    if (operand == nullptr || waker == nullptr || suspend == nullptr ||
+        resume == nullptr ||
+        value.operands != std::vector<HirValueId>{plan.operand, plan.waker,
+                                                  plan.suspend, plan.resume}) {
+      result.errors.emplace_back("await references missing protocol steps");
+      return;
+    }
+    awaitWakers.insert(plan.waker);
+    const bool moved =
+        plan.movedPlace != 0 && operand->kind == HirValueKind::Move &&
+        operand->operands == std::vector<HirValueId>{plan.movedPlace};
+    const auto call = [&](const HirValue &step, const ResolvedCallInfo *chosen,
+                          std::size_t arguments) {
+      const HirFunctionInstance *target =
+          step.functionTarget
+              ? program.findFunctionInstance(*step.functionTarget)
+              : nullptr;
+      return step.kind == HirValueKind::Call && step.source == nullptr &&
+             step.intrinsic == IntrinsicKind::None && target != nullptr &&
+             (chosen == nullptr || (target->declaration == chosen->function &&
+                                    step.info.type == chosen->returnType)) &&
+             !step.receiver && step.callPlan && !step.callPlan->receiver &&
+             step.callPlan->arguments.size() == arguments &&
+             step.operands.size() == arguments &&
+             step.fullExpression == value.fullExpression;
+    };
+    const HirCallInputKind borrowKind =
+        moved ? HirCallInputKind::ReadBorrow
+              : HirCallInputKind::ReadTemporaryBorrow;
+    const HirValue *consumed = resume->operands.size() == 1
+                                   ? body.findValue(resume->operands.front())
+                                   : nullptr;
+    const bool consumes =
+        consumed != nullptr &&
+        (moved
+             ? consumed->id == operand->id
+             : consumed->kind == HirValueKind::Move &&
+                   consumed->operands == std::vector<HirValueId>{operand->id} &&
+                   consumed->fullExpression == value.fullExpression);
+    if ((plan.movedPlace != 0 && !moved) ||
+        operand->info.category != ValueCategory::Value ||
+        waker->kind != HirValueKind::AsyncCurrentWaker ||
+        waker->info.category != ValueCategory::Value ||
+        !call(*suspend, selected ? &selected->suspend : nullptr, 2) ||
+        suspend->info.type != SemanticType::Bool ||
+        suspend->operands[0] != (moved ? plan.movedPlace : plan.operand) ||
+        suspend->operands[1] != plan.waker ||
+        suspend->callPlan->arguments[0].kind != borrowKind ||
+        !call(*resume, selected ? &selected->resume : nullptr, 1) ||
+        resume->info.type != value.info.type || !consumes ||
+        value.info.category != ValueCategory::Value ||
+        (selected != nullptr && (selected->movesLocal != moved ||
+                                 operand->info.type != selected->operandType ||
+                                 value.info.type != selected->resultType))) {
+      result.errors.emplace_back(
+          "await lost its selected block calls, operand ownership, or waker");
+    }
+  };
+
   const auto verifyCallableValues = [&](const HirBody &body) {
     for (const HirValue &value : body.values) {
       if (value.kind == HirValueKind::Propagation || value.propagation) {
         verifyPropagation(body, value);
+      }
+      if (value.kind == HirValueKind::Await || value.await) {
+        verifyAwait(body, value);
       }
       const HirFunctionInstance *contractTarget =
           value.kind == HirValueKind::Call && value.functionTarget
@@ -2701,18 +2784,39 @@ verifyHirProgramPlans(const SemanticModel &semantics,
     verifyCallableValues(instance.fieldInitializers);
     verifyCallableValues(instance.staticFieldInitializers);
   }
+  // An await, and the waker it passes, exist only in an async instance.
+  const auto verifyAsyncValues = [&](const HirBody &body, bool async) {
+    for (const HirValue &value : body.values) {
+      if ((value.kind == HirValueKind::Await && !async) ||
+          (value.kind == HirValueKind::AsyncCurrentWaker &&
+           (!async || !awaitWakers.contains(value.id))))
+        result.errors.emplace_back(
+            "await or async waker outside an async function body");
+    }
+  };
   for (const HirFunctionInstance &instance : program.functionInstances()) {
     verifyCallableValues(instance.body);
+    verifyAsyncValues(instance.body, instance.async);
+    if (instance.async &&
+        (instance.returnType.kind != SemanticType::Class ||
+         instance.returnType.arguments !=
+             std::vector<SemanticType>{instance.asyncResultType}))
+      result.errors.emplace_back(
+          "async function instance lost its task call type");
   }
+  verifyAsyncValues(program.module(), false);
   for (const HirConstructorInstance &instance :
        program.constructorInstances()) {
     verifyCallableValues(instance.body);
+    verifyAsyncValues(instance.body, false);
   }
   for (const HirDestructorInstance &instance : program.destructorInstances()) {
     verifyCallableValues(instance.body);
+    verifyAsyncValues(instance.body, false);
   }
   for (const HirLambda &instance : program.lambdaInstances()) {
     verifyCallableValues(instance.body);
+    verifyAsyncValues(instance.body, false);
   }
 
   std::vector<std::size_t> threadTaskRoots(program.threadTaskAdapters().size(),

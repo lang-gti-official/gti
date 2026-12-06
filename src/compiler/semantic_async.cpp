@@ -1,0 +1,333 @@
+// Async functions and prefix `await` (draft RFC 0015, slice 1).
+//
+// `async T f(...)` has call type `std::task<T>`; its body returns T. The
+// compiler binds two prelude declarations by trusted identity: the class
+// `std::task` (capability AsyncTask) and the protocol concept
+// `std::awaitable`. `await` knows nothing about the types that conform: it
+// calls the selected block's `await_suspend` and `await_resume` functions as
+// ordinary calls. Frame operations are prelude intrinsics; the run queue is
+// ordinary prelude source.
+#include "semantic_analyzer_impl.h"
+
+#include <algorithm>
+
+namespace lang {
+
+auto SemanticVisitor::Impl::asyncTaskClass() const -> ClassId {
+  for (const ClassInfo &candidate : classes)
+    if (candidate.compilerCapability == CompilerCapabilityTypeKind::AsyncTask &&
+        isPreludeUnit(candidate.sourceUnit))
+      return candidate.id;
+  return 0;
+}
+
+auto SemanticVisitor::Impl::asyncTaskType(SemanticType result) const
+    -> SemanticType {
+  const ClassId task = asyncTaskClass();
+  if (task == 0 || result == SemanticType::Unknown)
+    return SemanticType::Unknown;
+  return SemanticType::classType(task, {std::move(result)});
+}
+
+auto SemanticVisitor::Impl::isAsyncTaskType(const SemanticType &type) const
+    -> bool {
+  if (type.kind != SemanticType::Class || type.classId == 0 ||
+      type.classId > classes.size())
+    return false;
+  return classInfo(type.classId).compilerCapability ==
+         CompilerCapabilityTypeKind::AsyncTask;
+}
+
+auto SemanticVisitor::Impl::awaitableConcept() const
+    -> std::optional<ConceptId> {
+  for (std::size_t index = 0; index < concepts.size(); ++index) {
+    const RegisteredConcept &conceptInfo = concepts[index];
+    if (conceptInfo.protocol && conceptInfo.qualifiedName == "std::awaitable" &&
+        isPreludeUnit(conceptInfo.sourceUnit))
+      return index + 1;
+  }
+  return std::nullopt;
+}
+
+// The slice-1 boundary of async declarations. Every rejected form is a
+// structural shape, not a type: members (no frame-owning receiver contract
+// yet), the program entry (RFC 0015 Q11), packs, linkage-bound forms, and
+// reference parameters (task loans are a later step; without them a task
+// could outlive what it borrows).
+auto SemanticVisitor::Impl::checkAsyncDeclaration(
+    const FunctionDecl &stmt, const FunctionInfo *functionInfo) -> void {
+  if (!stmt.asyncKeyword() || instanceAnalysisActive)
+    return;
+  const Token &site = *stmt.asyncKeyword();
+  const auto unsupported = [&](std::string message) {
+    diagnostics.push_back(
+        makeDiagnostic(DiagnosticId::AsyncFormNotSupported, site, {message}));
+  };
+  if (functionInfo == nullptr)
+    return;
+  if (functionInfo->ownerClass != 0 || stmt.definitionOwner()) {
+    unsupported("Async member functions are not supported yet; declare a "
+                "namespace-scope async function.");
+    return;
+  }
+  if (functionInfo->entryPoint) {
+    unsupported("'main' cannot be async yet; an async entry point is an open "
+                "question of draft RFC 0015.");
+    return;
+  }
+  if (functionInfo->parameterPack) {
+    unsupported("Async functions with parameter packs are not supported yet.");
+    return;
+  }
+  if (functionInfo->macroExpansion || stmt.macroKeyword() ||
+      functionInfo->testFunction) {
+    unsupported("A macro or test function cannot be async.");
+    return;
+  }
+  if (functionInfo->linkage != LanguageLinkage::Gti ||
+      !functionInfo->externalSymbol.empty() ||
+      functionInfo->threadConfinedCallback) {
+    unsupported("An async function cannot have native linkage or be a native "
+                "callback.");
+    return;
+  }
+  if (functionInfo->returnType == SemanticType::Unknown) {
+    if (asyncTaskClass() == 0)
+      unsupported("Async functions need the prelude's 'std::task'.");
+    return;
+  }
+  for (std::size_t index = 0; index < stmt.parameters().size() &&
+                              index < functionInfo->parameterTypes.size();
+       ++index) {
+    const SemanticType &parameter = functionInfo->parameterTypes[index];
+    if (parameter.kind == SemanticType::Reference ||
+        containsBorrowedState(parameter)) {
+      diagnostics.push_back(makeDiagnostic(
+          DiagnosticId::AsyncFormNotSupported, stmt.parameters()[index].name,
+          {"Async functions cannot take reference parameters or values that "
+           "hold borrows yet; pass an owned value."}));
+    }
+  }
+  const SemanticType result = functionInfo->asyncResultType();
+  if (result.kind == SemanticType::Reference || containsBorrowedState(result)) {
+    Diagnostic diagnostic = makeDiagnostic(DiagnosticId::AsyncResultBorrowed,
+                                           site, {typeSpelling(result)});
+    diagnostic.hints.emplace_back("Return an owned value.");
+    diagnostics.emplace_back(std::move(diagnostic));
+  }
+}
+
+auto SemanticVisitor::Impl::analyzeAwait(const Unary &expr,
+                                         const SemanticType &operandType)
+    -> SemanticType {
+  const Token &site = expr.oper();
+  const std::string operand = typeSpelling(operandType);
+  const auto reject = [&](std::string message) {
+    diagnostics.push_back(
+        makeDiagnostic(DiagnosticId::AwaitNotAwaitable, site, {message}));
+    return SemanticType(SemanticType::Unknown);
+  };
+  if (operandType == SemanticType::Unknown)
+    return SemanticType::Unknown;
+  const std::optional<ConceptId> awaitable = awaitableConcept();
+  if (!awaitable)
+    return reject("'await' needs the prelude's 'std::awaitable' concept.");
+  const RegisteredConcept &conceptInfo = concepts[*awaitable - 1];
+  const auto operation = [&](std::string_view name) {
+    const auto found = std::find_if(
+        conceptInfo.operations.begin(), conceptInfo.operations.end(),
+        [&](const auto &candidate) { return candidate.name == name; });
+    return found == conceptInfo.operations.end()
+               ? std::optional<std::size_t>{}
+               : static_cast<std::size_t>(found -
+                                          conceptInfo.operations.begin());
+  };
+  const auto resultMember =
+      std::find(conceptInfo.associatedTypes.begin(),
+                conceptInfo.associatedTypes.end(), "result_type");
+  const std::optional<std::size_t> suspend = operation("await_suspend");
+  const std::optional<std::size_t> resume = operation("await_resume");
+  if (resultMember == conceptInfo.associatedTypes.end() || !suspend || !resume)
+    return reject("The prelude's 'std::awaitable' concept lacks a member that "
+                  "'await' uses.");
+
+  // The operand is owned by the await. A temporary is consumed in place; a
+  // named local or by-value parameter is moved, so it is unavailable
+  // afterwards. Any other place (a field, a referent, global storage) would
+  // leave its owner without the value across a suspension.
+  const ExpressionInfo *operandInfo =
+      semanticModel.findExpression(*expr.right());
+  bool movesLocal = false;
+  if (operandInfo != nullptr && operandInfo->category == ValueCategory::Place) {
+    const Variable *variable = movedVariable(expr.right());
+    const Symbol *symbol =
+        variable == nullptr ? nullptr : resolve(variable->name());
+    const SemanticPlace place = semanticPlace(expr.right());
+    const bool local =
+        symbol != nullptr &&
+        (symbol->bindingKind == SemanticBindingKind::LocalVariable ||
+         symbol->bindingKind == SemanticBindingKind::Parameter) &&
+        symbol->type.kind != SemanticType::Reference &&
+        (symbol->variableDeclaration == nullptr ||
+         (!symbol->variableDeclaration->isThreadLocal() &&
+          !structuredBindingElements.contains(symbol->variableDeclaration))) &&
+        place.root != nullptr && place.projections.empty() && !place.receiver;
+    if (!local) {
+      diagnostics.push_back(
+          makeDiagnostic(DiagnosticId::AwaitOperandPlace, site));
+      return SemanticType::Unknown;
+    }
+    if (symbol->valueState != ValueState::Available)
+      return SemanticType::Unknown; // The use itself was reported.
+    Symbol *mutableSymbol = resolveMutable(variable->name());
+    if (mutableSymbol == nullptr)
+      return SemanticType::Unknown;
+    const ValueState before = mutableSymbol->valueState;
+    mutableSymbol->completeBorrowSet.reset();
+    invalidateRawPointerOrigins(placeForSymbol(*mutableSymbol));
+    mutableSymbol->valueState = ValueState::Moved;
+    mutableSymbol->moveOrigins = {tokenSpan(variable->name())};
+    if (mutableSymbol->variableDeclaration != nullptr)
+      semanticModel.recordExplicitMove(*mutableSymbol->variableDeclaration);
+    else if (mutableSymbol->parameterDeclaration != nullptr)
+      semanticModel.recordExplicitMove(*mutableSymbol->parameterDeclaration);
+    semanticModel.recordOwnershipEvent(
+        *expr.right(), {.kind = OwnershipEventKind::Move,
+                        .place = placeKey(placeForSymbol(*mutableSymbol)),
+                        .before = before,
+                        .after = ValueState::Moved});
+    semanticModel.recordImplicitReturnMove(
+        *expr.right(), {.borrowOrigin = BorrowOriginKind::None,
+                        .borrowAccess = AccessMode::ReadOnly});
+    movesLocal = true;
+  }
+  if (!typeTraits(operandType).movable)
+    return reject("'await' owns its operand, but '" + operand +
+                  "' is not movable.");
+
+  const std::vector<SemanticType> arguments{operandType};
+  if (containsOpenTypeParameter(operandType)) {
+    // Each concrete instance selects the block and records the plan.
+    if (isAsyncTaskType(operandType) && operandType.arguments.size() == 1)
+      return operandType.arguments.front();
+    if (firstConceptApplicationFailure(
+            {.conceptId = *awaitable, .arguments = arguments}))
+      return reject("'await' on '" + operand + "' requires 'requires " +
+                    "std::awaitable<" + operand +
+                    ">' on the enclosing declaration.");
+    return associatedTypeProjection(
+        *awaitable,
+        static_cast<std::uint32_t>(resultMember -
+                                   conceptInfo.associatedTypes.begin()),
+        arguments);
+  }
+  const std::optional<ConformanceMatch> match =
+      matchConformance(*awaitable, arguments);
+  if (!match)
+    return reject("'await' needs an awaitable operand, such as the task an "
+                  "async function returns, but received '" +
+                  operand + "'.");
+  if (const std::optional<ConstraintFailure> failure =
+          protocolConformanceFailure(
+              {.conceptId = *awaitable, .arguments = arguments})) {
+    reportConstraintFailure(site, *failure);
+    return SemanticType::Unknown;
+  }
+  const RegisteredConformance &conformance =
+      conformances[match->conformance - 1];
+  for (const std::size_t index : {*suspend, *resume})
+    if (index < conformance.operations.size() &&
+        conformance.operations[index].overloads.size() == 1)
+      (void)requireBody(
+          conformance.operations[index].overloads.front().bodyDeclaration());
+  std::optional<ResolvedCallInfo> suspendCall =
+      protocolOperationCall(conformance, match->binding, *suspend);
+  std::optional<ResolvedCallInfo> resumeCall =
+      protocolOperationCall(conformance, match->binding, *resume);
+  if (!suspendCall || !resumeCall)
+    return SemanticType::Unknown; // The incomplete block was reported.
+  for (const std::size_t index : {*suspend, *resume})
+    requireFunctionDefinition(conformance.operations[index].overloads.front(),
+                              site);
+  const SemanticType resultType = resumeCall->returnType;
+  if (suspendCall->returnType != SemanticType::Bool ||
+      suspendCall->parameterTypes.size() != 2 ||
+      resumeCall->parameterTypes.size() != 1 ||
+      resultType.kind == SemanticType::Reference ||
+      containsBorrowedState(resultType))
+    return reject("The 'std::awaitable' block for '" + operand +
+                  "' must return an owned result.");
+  semanticModel.recordAwait(expr, {.operandType = operandType,
+                                   .resultType = resultType,
+                                   .movesLocal = movesLocal,
+                                   .suspend = std::move(*suspendCall),
+                                   .resume = std::move(*resumeCall)});
+  return resultType;
+}
+
+// Frame intrinsics are checked against their prelude signatures, with the
+// task's result type inferred from the task argument.
+auto SemanticVisitor::Impl::analyzeAsyncIntrinsicCall(
+    const Call &expr, const CallableCandidate &declaration) -> void {
+  const IntrinsicKind intrinsic = declaration.record().intrinsic;
+  std::vector<SemanticType> argumentTypes;
+  for (const ExprPtr &argument : expr.arguments())
+    argumentTypes.push_back(analyze(argument));
+  for (const TypeRef &argument : expr.typeArguments())
+    validateType(argument);
+  const auto reject = [&](std::string message) {
+    report(expr.paren(), std::move(message), "GTI-S2019");
+    currentType = SemanticType::Unknown;
+  };
+  const auto valueType = [](SemanticType type) {
+    if (type.kind == SemanticType::Reference && type.arguments.size() == 1)
+      return type.arguments.front();
+    return type;
+  };
+  const auto &generics = declaration.record().genericParameters;
+  std::vector<SemanticType> typeArguments;
+  GenericSubstitution substitution;
+  if (!generics.empty()) {
+    if (generics.size() != 1 || argumentTypes.empty())
+      return reject("A task operation needs a task argument.");
+    const SemanticType task = valueType(argumentTypes.front());
+    if (!isAsyncTaskType(task) || task.arguments.size() != 1)
+      return reject("A task operation needs a 'std::task' argument.");
+    typeArguments.push_back(task.arguments.front());
+    substitution.types.emplace(generics.front().id, task.arguments.front());
+  }
+  std::vector<SemanticType> parameters;
+  for (const SemanticType &parameter : declaration.parameterTypes)
+    parameters.push_back(substituteType(parameter, substitution));
+  const SemanticType result =
+      substituteType(declaration.returnType, substitution);
+  if (parameters.size() != argumentTypes.size())
+    return reject("A frame operation received the wrong number of arguments.");
+  for (std::size_t index = 0; index < parameters.size(); ++index) {
+    const SemanticType &parameter = parameters[index];
+    const ExpressionInfo *info =
+        semanticModel.findExpression(*expr.arguments()[index]);
+    if (valueType(argumentTypes[index]) != valueType(parameter) ||
+        info == nullptr)
+      return reject("A frame operation received an argument of the wrong "
+                    "type.");
+    if (parameter.kind == SemanticType::Reference) {
+      if (info->category != ValueCategory::Place ||
+          (parameter.referenceAccess == AccessMode::Mutable &&
+           info->access != AccessMode::Mutable))
+        return reject("A frame operation needs stable storage for its task.");
+    } else if (!typeTraits(parameter).copyable &&
+               info->category != ValueCategory::Value) {
+      return reject("A frame operation consumes its task; pass "
+                    "std::move(task).");
+    }
+  }
+  currentType = result;
+  semanticModel.record(
+      expr, ResolvedCallInfo{.returnType = result,
+                             .parameterTypes = std::move(parameters),
+                             .typeArguments = std::move(typeArguments),
+                             .intrinsic = intrinsic});
+}
+
+} // namespace lang

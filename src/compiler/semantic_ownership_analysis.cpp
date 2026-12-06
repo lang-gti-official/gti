@@ -839,6 +839,36 @@ auto SemanticVisitor::Impl::typeTraits(
                                                 ? RelocationKind::Bitwise
                                                 : RelocationKind::Unavailable};
   }
+  if (owner.compilerCapability == CompilerCapabilityTypeKind::AsyncTask) {
+    // One frame pointer. Its cleanup obligation is tracked so MIR can prove
+    // every task is consumed; it never crosses a thread. Task loans (borrowed
+    // state carried for reference parameters) are a later slice; until then
+    // async functions take no reference parameters.
+    visiting.pop_back();
+    return SemanticTypeTraits{.ownership = OwnershipKind::Unique,
+                              .drop = DropKind::Lexical,
+                              .copyable = false,
+                              .movable = true,
+                              .copyAssignable = false,
+                              .moveAssignable = false,
+                              .containsBorrowedState = false,
+                              .transferCapable = false,
+                              .shareCapable = false,
+                              .relocation = RelocationKind::Bitwise};
+  }
+  if (owner.compilerCapability == CompilerCapabilityTypeKind::AsyncWaker) {
+    visiting.pop_back();
+    return SemanticTypeTraits{.ownership = OwnershipKind::Value,
+                              .drop = DropKind::Trivial,
+                              .copyable = true,
+                              .movable = true,
+                              .copyAssignable = true,
+                              .moveAssignable = true,
+                              .containsBorrowedState = false,
+                              .transferCapable = false,
+                              .shareCapable = false,
+                              .relocation = RelocationKind::Bitwise};
+  }
   if (owner.compilerCapability == CompilerCapabilityTypeKind::ThreadHandle) {
     visiting.pop_back();
     return SemanticTypeTraits{.ownership = OwnershipKind::Unique,
@@ -8257,6 +8287,22 @@ auto SemanticVisitor::Impl::trustedIntrinsicKind(
   if (name == "index_bounds_check") {
     return IntrinsicKind::StorageBoundsCheck;
   }
+  {
+    static constexpr std::pair<std::string_view, IntrinsicKind> async[] = {
+        {"async_task_ready", IntrinsicKind::AsyncTaskReady},
+        {"async_task_set_waiter", IntrinsicKind::AsyncTaskSetWaiter},
+        {"async_task_take", IntrinsicKind::AsyncTaskTake},
+        {"async_task_abandon", IntrinsicKind::AsyncTaskAbandon},
+        {"async_waker_none", IntrinsicKind::AsyncWakerNone},
+        {"async_waker_is_none", IntrinsicKind::AsyncWakerIsNone},
+        {"async_waker_next", IntrinsicKind::AsyncWakerNext},
+        {"async_waker_set_next", IntrinsicKind::AsyncWakerSetNext},
+        {"async_waker_resume", IntrinsicKind::AsyncWakerResume},
+    };
+    for (const auto &[spelling, intrinsic] : async)
+      if (name == spelling)
+        return intrinsic;
+  }
   if (name == "restoring_exchange") {
     return IntrinsicKind::RestoringExchange;
   }
@@ -14762,6 +14808,12 @@ auto SemanticVisitor::Impl::analyzeIntrinsicCall(
       intrinsic == IntrinsicKind::PolymorphicStorageReadMut ||
       intrinsic == IntrinsicKind::PolymorphicStorageReset) {
     analyzePolymorphicStorageIntrinsicCall(expr, intrinsic);
+    bindIntrinsicCallDeclaration(expr, declaration);
+    return;
+  }
+  if (intrinsic >= IntrinsicKind::AsyncTaskReady &&
+      intrinsic <= IntrinsicKind::AsyncWakerResume) {
+    analyzeAsyncIntrinsicCall(expr, declaration);
     bindIntrinsicCallDeclaration(expr, declaration);
     return;
   }

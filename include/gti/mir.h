@@ -20,6 +20,7 @@ namespace lang {
 namespace mir_detail {
 struct StagedProgramIdentity;
 struct StagedProgramCodec;
+struct AsyncFrameLowering;
 } // namespace mir_detail
 
 using MirBlockId = std::size_t;
@@ -92,6 +93,10 @@ enum class MirTransformKind {
   PromotePlace,
   DischargeSafetyCheck,
   DevirtualizeCall,
+  // Draft RFC 0015: the mandatory frame lowering of one async function. The
+  // record names the function's body; coherence re-runs the deterministic
+  // transform on source MIR and requires the identical result.
+  AsyncFrame,
   Count,
 };
 
@@ -109,6 +114,9 @@ enum class MirTransformProofKind {
   // The receiver is a caller-provided reference parameter whose referent
   // class is exact on every visible call of a closed function.
   ExactParameterReceiver,
+  // Replaying the frame lowering on source MIR reproduces this body, frame
+  // table and record exactly.
+  AsyncFrameReplay,
   Count,
 };
 
@@ -297,6 +305,11 @@ struct MirPlace {
   std::optional<PlaceKey> key;
   bool foreignStorage = false;
   bool initiallyAvailable = false;
+  // Draft RFC 0015: after frame lowering, the storage of this place's root
+  // lives in this slot of the async frame (`MirAsyncFrame::slots`). Storage
+  // class only: roots, loans and debug identity are unchanged. Every place
+  // with the same root names the same slot.
+  std::optional<std::uint32_t> frameSlot;
 
   friend bool operator==(const MirPlace &, const MirPlace &) = default;
 };
@@ -607,6 +620,19 @@ enum class MirInstructionKind {
   BeginThreadLocals,
   RetireProgramStorage,
   CleanupProgramStorage,
+  // Draft RFC 0015: the running async frame's waker. Only an async body's
+  // await lowering produces it.
+  AsyncCurrentWaker,
+  // Frame lowering (draft RFC 0015), only in a resume body. AsyncLoadState
+  // reads the frame's state number for the entry dispatch. AsyncStoreState
+  // records the state, its one constant operand, that the next resumption
+  // enters; it immediately precedes that suspension's SuspendReturn.
+  // AsyncComplete immediately precedes each Return: that Return publishes its
+  // value into the frame's result, marks the frame done and schedules a
+  // waiting awaiter through `functionTarget`, the recorded schedule function.
+  AsyncLoadState,
+  AsyncStoreState,
+  AsyncComplete,
   Count,
 };
 
@@ -958,6 +984,23 @@ enum class MirTerminatorKind {
   // continuation as its active record and propagates the incoming failure
   // unchanged.
   ContinueFailure,
+  // Draft RFC 0015: an async body suspends at an await. `hirValue` names the
+  // await; `target` is the resume block, entered when the frame is next
+  // resumed. Within the body the edge behaves like `Goto`; across it, code
+  // outside the frame runs, so it counts as an unknown GTI call for storage.
+  Suspend,
+  // Frame lowering (draft RFC 0015), only in a resume body. ResumeDispatch
+  // ends the resume entry: `value` is the loaded state; state 0 continues to
+  // `target`, the original entry, and state k to the resume block its frame
+  // table row names. SuspendReturn ends a suspension: the resume function
+  // returns, and `target` names the resume block entered next. Ownership,
+  // loan, dominance and every other MIR proof follow the virtual CFG these
+  // terminators present: a dispatch continues only to `target` (the state
+  // edges are not terminator edges), a suspension continues to its resume
+  // block. That is the body's CFG before lowering, so its proofs apply to
+  // the resume body unchanged; only a backend executes the state edges.
+  ResumeDispatch,
+  SuspendReturn,
 };
 
 struct MirSwitchTarget {
@@ -1219,6 +1262,12 @@ struct MirBody {
   // exemption for that dormant wrapper body, never as executable profile
   // authority.
   bool compilerTrustedSynchronization = false;
+  // Draft RFC 0015: the body of an async function. Before frame lowering only
+  // such a body may contain `Suspend` and `AsyncCurrentWaker`.
+  bool async = false;
+  // Frame lowering made this async body its frame's resume body: it may
+  // contain the frame instructions and terminators, and no `Suspend`.
+  bool asyncResume = false;
   PlaceDomain placeDomain;
   MirBlockId entry = 0;
   SemanticType returnType = SemanticType::Void;
@@ -1506,6 +1555,81 @@ struct MirCallableParameter {
                          const MirCallableParameter &) = default;
 };
 
+// Draft RFC 0015 frame lowering. An async function's frame is one heap
+// allocation: a header (resume entry, intrusive queue link, waiter, state,
+// done flag), the result, then these slots in order. MIR fixes slot order and
+// types; a backend computes bytes.
+enum class MirAsyncSlotKind {
+  // A by-value parameter the ramp moves into the frame; `place` is its root.
+  Parameter,
+  // The root storage of a binding or temporary.
+  Place,
+  // The address a loan publishes.
+  Loan,
+  // An SSA value live across a suspension: it resides in the frame from its
+  // definition, so every suspension path has spilled it and every use after a
+  // resumption reads it there.
+  Value,
+};
+
+struct MirAsyncSlot {
+  MirAsyncSlotKind kind = MirAsyncSlotKind::Place;
+  HirBindingId binding = 0;
+  MirPlaceId place = 0;
+  MirLoanId loan = 0;
+  MirValueId value = 0;
+  SemanticType type = SemanticType::Unknown;
+
+  friend bool operator==(const MirAsyncSlot &, const MirAsyncSlot &) = default;
+};
+
+// State k >= 1 resumes after the await `await`: its suspension block stores
+// k and returns, and the dispatch enters `resumeBlock`. State 0 is the entry.
+struct MirAsyncState {
+  std::uint32_t index = 0;
+  HirValueId await = 0;
+  MirBlockId suspendBlock = 0;
+  MirBlockId resumeBlock = 0;
+
+  friend bool operator==(const MirAsyncState &,
+                         const MirAsyncState &) = default;
+};
+
+struct MirAsyncFrame {
+  std::vector<MirAsyncSlot> slots;
+  // States 1..n in order; state 0 enters `initialBlock`. The dispatch block
+  // is the resume body's entry; a backend switches on the loaded state.
+  std::vector<MirAsyncState> states;
+  MirBlockId dispatchBlock = 0;
+  MirBlockId initialBlock = 0;
+
+  friend bool operator==(const MirAsyncFrame &,
+                         const MirAsyncFrame &) = default;
+};
+
+// The ramp is the function's call entry. Its shape is fixed: allocate the
+// frame, move each by-value parameter into `parameterSlots[i]`, run the resume
+// body until it first suspends or completes, and return the task over the
+// frame. It has no source code, so MIR records it rather than a body.
+struct MirAsyncRamp {
+  std::vector<std::uint32_t> parameterSlots;
+
+  friend bool operator==(const MirAsyncRamp &, const MirAsyncRamp &) = default;
+};
+
+struct MirAsyncFunction {
+  SemanticType resultType = SemanticType::Unknown;
+  MirAsyncRamp ramp;
+  MirAsyncFrame frame;
+  // The function that enqueues a waiting awaiter, bound by trusted
+  // declaration identity. Absent until a program declares one (async slice
+  // 1e); code generation then refuses the frame.
+  std::optional<HirFunctionInstanceId> scheduleTarget;
+
+  friend bool operator==(const MirAsyncFunction &,
+                         const MirAsyncFunction &) = default;
+};
+
 enum class MirDefinitionKind {
   Source,
   RuntimeBinding,
@@ -1574,6 +1698,8 @@ struct MirFunctionInstance {
   // O-MIR-02 effect dimensions.
   bool mayRaiseDefinedFailure = true;
   MirEffectSummary effectSummary;
+  // Present after frame lowering: `body` is then the frame's resume body.
+  std::optional<MirAsyncFunction> async;
   MirBody body;
 
   friend bool operator==(const MirFunctionInstance &,
@@ -2227,6 +2353,7 @@ private:
   std::vector<ForeignStorageInfo> foreignStorage_;
   friend class MirLowerer;
   friend struct MirProgramTestAccess;
+  friend struct mir_detail::AsyncFrameLowering;
   friend struct mir_detail::StagedProgramIdentity;
   friend struct mir_detail::StagedProgramCodec;
 
@@ -2280,6 +2407,13 @@ struct MirConstantAddress {
 resolveMirConstantAddress(const MirProgram &program,
                           const ConstantStorageAddress &address,
                           const SemanticType &type);
+
+// Draft RFC 0015: lowers every async function body that still suspends into
+// its frame's resume body and records the frame. Deterministic, so
+// optimization coherence replays it on source MIR. Returns one AsyncFrame
+// record per lowered function, in body order.
+[[nodiscard]] std::vector<MirTransformRecord>
+lowerMirAsyncFrames(MirProgram &program);
 
 [[nodiscard]] const MirBody *findMirBody(const MirProgram &program,
                                          MirBodyAddress address);

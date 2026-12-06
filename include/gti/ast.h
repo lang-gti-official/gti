@@ -2621,6 +2621,13 @@ public:
   [[nodiscard]] const std::optional<Token> &implicitKeyword() const {
     return implicitKeyword_;
   }
+  // The `async` declaration specifier (draft RFC 0015). It is parsed and
+  // recorded only; semantic analysis rejects every async function.
+  void setAsyncKeyword(Token keyword) { asyncKeyword_ = std::move(keyword); }
+  [[nodiscard]] const std::optional<Token> &asyncKeyword() const {
+    return asyncKeyword_;
+  }
+  [[nodiscard]] bool isAsync() const { return asyncKeyword_.has_value(); }
 
   void accept(StmtVisitor &visitor) const override {
     visitor.visitFunctionDecl(*this);
@@ -2775,6 +2782,7 @@ private:
   std::string generatedTestCaseName_;
   const FunctionDecl *generatedTestCaseTarget_ = nullptr;
   std::optional<Token> implicitKeyword_;
+  std::optional<Token> asyncKeyword_;
   std::optional<Token> macroKeyword_;
   std::optional<Token> proceduralMacro_;
 };

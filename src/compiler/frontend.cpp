@@ -2459,6 +2459,14 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
                                               const HirProgram &source) {
     if (!check.diagnostics.empty())
       return;
+    // A still-owned task is the program's error, anchored at the task.
+    if (auto tasks =
+            mirTaskConsumptionDiagnostics(program, source, entryPath.string());
+        !tasks.empty()) {
+      check.internal = false;
+      check.diagnostics = std::move(tasks);
+      return;
+    }
     auto storage =
         mirPersistentStorageDiagnostics(program, source, entryPath.string());
     if (storage.empty())

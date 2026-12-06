@@ -1,0 +1,22 @@
+// 'await' needs an awaitable, owned operand: a user class is not awaitable
+// (GTI-S2134), and a field cannot be awaited in place (GTI-S2135).
+struct Reply {
+  int32_t code;
+};
+struct Pending {
+  std::task<Reply> task;
+};
+async Reply answer() {
+  Reply reply{.code = 42};
+  return reply;
+}
+async int32_t plain() {
+  Reply reply{.code = 1};
+  Reply copy = await reply;  //~ ERROR GTI-S2134 needs an awaitable operand
+  return copy.code;
+}
+async int32_t field(Pending pending) {
+  Reply reply = await pending.task;  //~ ERROR GTI-S2135
+  return reply.code;
+}
+int main() { return 0; }

@@ -3047,6 +3047,16 @@
     "type": "function_declaration",
     "named": true,
     "fields": {
+      "async": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "async",
+            "named": false
+          }
+        ]
+      },
       "attribute": {
         "multiple": true,
         "required": false,
@@ -4539,6 +4549,16 @@
     "type": "method_declaration",
     "named": true,
     "fields": {
+      "async": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "async",
+            "named": false
+          }
+        ]
+      },
       "attribute": {
         "multiple": true,
         "required": false,
@@ -6485,6 +6505,10 @@
             "named": false
           },
           {
+            "type": "await",
+            "named": false
+          },
+          {
             "type": "~",
             "named": false
           }
@@ -6971,7 +6995,15 @@
     "named": false
   },
   {
+    "type": "async",
+    "named": false
+  },
+  {
     "type": "auto",
+    "named": false
+  },
+  {
+    "type": "await",
     "named": false
   },
   {

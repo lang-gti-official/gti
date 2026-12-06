@@ -1,0 +1,14 @@
+// A generic async function is accepted and instantiated through an await; the
+// task's result type follows the instance.
+//@ check-pass
+struct Box {
+  int32_t value;
+};
+async T keep<T>(T value) { return value; }
+async int32_t unbox() {
+  Box box{.value = 1};
+  Box kept = await keep(box);
+  int32_t direct = await keep<int32_t>(2);
+  return kept.value + direct;
+}
+int main() { return 0; }

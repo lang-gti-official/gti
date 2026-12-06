@@ -37,6 +37,31 @@ about the argument shape or span import. The path literal anchors file lookup,
 containment, file-kind, and resource-limit errors. Compilation and the editor
 use the same loaded snapshot for these diagnostics.
 
+`GTI-S2131` through `GTI-S2139` belong to draft RFC 0015 (async slice 1).
+Misplaced `async` and `await` used as a name are parser diagnostics
+(`GTI-P0001`, `GTI-P0002`). See
+[lexical syntax](../language/lexical-and-syntax.md#23-tokens-and-identifiers).
+
+- `GTI-S2131` marks an async form that slice 1 does not support, at its
+  `async` keyword: a member, `main`, a parameter pack, a macro or test, native
+  linkage or a native callback. A reference parameter, or a parameter that
+  holds borrows, is rejected at the parameter until task loans exist. An
+  artifact whose program would carry an async body stops with `GTI-S2131`
+  after optimization has lowered and verified its frame, because no backend
+  generates code for a frame yet.
+- `GTI-S2132` marks an `await` that is not directly inside an async function.
+- `GTI-S2133` rejects an async result that is a reference or holds borrows.
+- `GTI-S2134` rejects an operand that does not satisfy `std::awaitable`, and
+  an `std::awaitable` block outside the standard library.
+- `GTI-S2135` rejects an `await` operand that is a place other than a whole
+  local or by-value parameter; `await` consumes its operand.
+- `GTI-S2136` rejects an expression statement that discards a task.
+- `GTI-S2137` and `GTI-S2138` come from MIR's task-consumption audit. A
+  normal path that may destroy a still-owned task anchors at the task's
+  creation, with the exit as related information. A `?` exit that leaves one
+  owned anchors at the `?`.
+- `GTI-S2139` rejects an async function used as a function value.
+
 Status: Current infrastructure and conventions.
 
 `GTI-S2057` also diagnoses failed immediate invocations. The invocation is the

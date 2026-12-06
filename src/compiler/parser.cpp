@@ -413,6 +413,7 @@ private:
     if (check(TokenKind::UNSAFE) || isTypedDeclaration()) {
       return typedDeclaration(true);
     }
+    rejectAsyncKeywordDeclarationName();
 
     throw error(peek(), "Expect a namespace, concept, enum, class, struct, "
                         "interface, union, function, or variable declaration.");
@@ -456,7 +457,7 @@ private:
       } else if (kind == TokenKind::UNSAFE || kind == TokenKind::VIRTUAL ||
                  kind == TokenKind::STATIC || kind == TokenKind::THREAD_LOCAL ||
                  kind == TokenKind::CONSTEXPR || kind == TokenKind::CONSTEVAL ||
-                 kind == TokenKind::MUT) {
+                 kind == TokenKind::ASYNC || kind == TokenKind::MUT) {
         ++offset;
       } else {
         break;
@@ -1689,8 +1690,40 @@ private:
                   "Runtime-bound functions cannot be declared static.");
     }
     std::optional<Token> constexprKeyword;
-    if (match({TokenKind::CONSTEXPR, TokenKind::CONSTEVAL})) {
-      constexprKeyword = previous();
+    std::optional<Token> asyncKeyword;
+    // `async` (draft RFC 0015) shares the constant specifier's position,
+    // in either order, so a combination is reported rather than misparsed.
+    while (
+        match({TokenKind::CONSTEXPR, TokenKind::CONSTEVAL, TokenKind::ASYNC})) {
+      auto &keyword =
+          previous().kind == TokenKind::ASYNC ? asyncKeyword : constexprKeyword;
+      if (keyword)
+        throw redundantTokenError(previous(),
+                                  previous().kind == TokenKind::ASYNC
+                                      ? "A function cannot repeat 'async'."
+                                      : "A declaration cannot repeat a "
+                                        "constant specifier.");
+      keyword = previous();
+    }
+    if (asyncKeyword && constexprKeyword) {
+      const Token &later = asyncKeyword->position > constexprKeyword->position
+                               ? *asyncKeyword
+                               : *constexprKeyword;
+      throw error(later, "An async function cannot be '" +
+                             constexprKeyword->lexeme +
+                             "'; async functions are not usable in constant "
+                             "evaluation.");
+    }
+    if (asyncKeyword &&
+        (!allowFunction || runtimeBinding || linkage != LanguageLinkage::Gti)) {
+      throw error(*asyncKeyword,
+                  !allowFunction
+                      ? "'async' must modify a function declaration."
+                      : "An async declaration requires a GTI function or "
+                        "method, not a native binding.");
+    }
+    if (asyncKeyword && check(TokenKind::OPERATOR)) {
+      throw error(*asyncKeyword, "A conversion operator cannot be async.");
     }
     std::optional<Token> mutKeyword;
     if (match({TokenKind::MUT})) {
@@ -1707,6 +1740,9 @@ private:
                     "Operator overloads can only be declared as class or "
                     "struct members.");
       }
+      // Reported, then parsed so recovery consumes the member.
+      if (asyncKeyword)
+        (void)error(*asyncKeyword, "An operator overload cannot be async.");
       operatorName = overloadedOperatorName(previous());
       name = syntheticOperatorName(*operatorName);
     } else {
@@ -1791,7 +1827,7 @@ private:
                     "be static.");
       }
       conformanceRequirement = std::move(blockRequirement);
-      return functionDeclaration(
+      StmtPtr function = functionDeclaration(
           std::move(type), name, std::move(genericParameters),
           std::move(runtimeBinding),
           allowMutableReceiver || definitionOwner.has_value(), mutability,
@@ -1800,6 +1836,10 @@ private:
           std::move(nativeCArray), std::move(nativeLinkName),
           std::move(unsafeKeyword), std::move(functionAttributes),
           std::move(definitionOwner));
+      if (asyncKeyword)
+        static_cast<FunctionDecl &>(*function).setAsyncKeyword(
+            std::move(*asyncKeyword));
+      return function;
     }
 
     if (definitionOwner) {
@@ -1842,6 +1882,8 @@ private:
     if (constexprKeyword && constexprKeyword->kind == TokenKind::CONSTEVAL)
       throw error(*constexprKeyword,
                   "Only functions and constructors may be consteval.");
+    if (asyncKeyword)
+      throw error(*asyncKeyword, "'async' must modify a function declaration.");
 
     parseArrayDeclaratorSuffix(type);
     return variableDeclaration(
@@ -2698,6 +2740,18 @@ private:
   }
 
   bool isLifecycleDeclarationStart() const {
+    // `async` is not a lifecycle modifier; recognizing it here lets
+    // lifecycleDeclaration report it and still consume the member.
+    if (check(TokenKind::ASYNC)) {
+      const Token &next = peekAt(1);
+      return next.kind == TokenKind::TILDE || isConstructorStart(1) ||
+             ((next.kind == TokenKind::CONSTEXPR ||
+               next.kind == TokenKind::CONSTEVAL ||
+               next.kind == TokenKind::UNSAFE ||
+               (next.kind == TokenKind::IDENTIFIER &&
+                next.lexeme == "implicit")) &&
+              isConstructorStart(2));
+    }
     return check(TokenKind::TILDE) || implicitConstructorModifiers() ||
            isConstructorStart() ||
            ((check(TokenKind::CONSTEXPR) || check(TokenKind::CONSTEVAL)) &&
@@ -2710,6 +2764,11 @@ private:
   }
 
   StmtPtr lifecycleDeclaration(std::vector<FunctionAttribute> attributes = {}) {
+    if (match({TokenKind::ASYNC})) {
+      (void)error(previous(), check(TokenKind::TILDE)
+                                  ? "A destructor cannot be async."
+                                  : "A constructor cannot be async.");
+    }
     if (match({TokenKind::TILDE}))
       return destructorDeclaration(previous(), std::move(attributes));
     if (const auto modifiers = implicitConstructorModifiers())
@@ -2740,6 +2799,8 @@ private:
         Token parameterName;
         if (check(TokenKind::IDENTIFIER)) {
           parameterName = advance();
+        } else if (check(TokenKind::ASYNC) || check(TokenKind::AWAIT)) {
+          throw asyncKeywordNameError(peek());
         }
         parseArrayDeclaratorSuffix(parameterType);
         std::optional<ParameterDefault> defaultArgument;
@@ -3508,6 +3569,11 @@ private:
         return conversionOperatorDeclaration(std::move(operatorKeyword),
                                              std::move(virtualKeyword));
       }
+      if (check(TokenKind::ASYNC) && peekAt(1).kind == TokenKind::OPERATOR) {
+        // Reported, then parsed so recovery consumes the member.
+        (void)error(advance(), "A conversion operator cannot be async.");
+        return conversionOperatorDeclaration(advance());
+      }
       if (isStructuredBindingPrefix()) {
         throw error(peek(),
                     "Structured bindings cannot declare class or struct "
@@ -3516,6 +3582,7 @@ private:
       if (isTypedDeclaration()) {
         return typedDeclaration(true, std::nullopt, true, true);
       }
+      rejectAsyncKeywordDeclarationName();
       throw error(peek(), "Expect a class member declaration.");
     }
 
@@ -4402,9 +4469,17 @@ private:
   ExprPtr unary() {
     if (match({TokenKind::BANG, TokenKind::MINUS, TokenKind::PLUS,
                TokenKind::PLUS_PLUS, TokenKind::MINUS_MINUS, TokenKind::STAR,
-               TokenKind::AMPERSAND, TokenKind::TILDE, TokenKind::QUESTION})) {
+               TokenKind::AMPERSAND, TokenKind::TILDE, TokenKind::QUESTION,
+               TokenKind::AWAIT})) {
       const NestingGuard nesting = enterNesting(peek());
       Token oper = previous();
+      // `await` (draft RFC 0015) is an ordinary prefix operator, so
+      // `?await x` is `?(await x)`; semantic analysis rejects it for now.
+      if (oper.kind == TokenKind::AWAIT &&
+          (check(TokenKind::SEMICOLON) || check(TokenKind::RIGHT_PAREN) ||
+           check(TokenKind::RIGHT_BRACE) || check(TokenKind::RIGHT_BRACKET) ||
+           check(TokenKind::COMMA) || isAtEnd()))
+        throw error(peek(), "Expect an operand after 'await'.");
       return std::make_unique<Unary>(oper, unary());
     }
     return postfix();
@@ -4997,6 +5072,16 @@ private:
     if (match({TokenKind::THIS})) {
       return std::make_unique<This>(previous());
     }
+    if (check(TokenKind::ASYNC)) {
+      if (peekAt(1).kind != TokenKind::LEFT_BRACKET)
+        throw error(peek(), "'async' is a function declaration specifier, "
+                            "not an expression.");
+      // Draft RFC 0015 defers async lambdas (its question 12). The lambda
+      // is still parsed so recovery resumes after it.
+      (void)error(advance(), "Async lambdas are not supported; declare a "
+                             "named async function instead.");
+      return primary();
+    }
     if (match({TokenKind::LEFT_PAREN})) {
       Token leftParen = previous();
       ExprPtr expr = assignment();
@@ -5119,8 +5204,9 @@ private:
            peekAt(offset).kind == TokenKind::THREAD_LOCAL) {
       ++offset;
     }
-    if (peekAt(offset).kind == TokenKind::CONSTEXPR ||
-        peekAt(offset).kind == TokenKind::CONSTEVAL) {
+    while (peekAt(offset).kind == TokenKind::CONSTEXPR ||
+           peekAt(offset).kind == TokenKind::CONSTEVAL ||
+           peekAt(offset).kind == TokenKind::ASYNC) {
       ++offset;
     }
     if (peekAt(offset).kind == TokenKind::MUT) {
@@ -5663,6 +5749,9 @@ private:
     if (reservedIdentifierError(peek())) {
       throw ParseError{};
     }
+    if (kind == TokenKind::IDENTIFIER &&
+        (check(TokenKind::ASYNC) || check(TokenKind::AWAIT)))
+      throw asyncKeywordNameError(peek());
     missingTokenError = true;
     Diagnostic diagnostic = makeDiagnostic(
         "GTI-P0001", DiagnosticPhase::Parsing, peek(), std::string(message));
@@ -5754,6 +5843,26 @@ private:
     diagnostics.push_back(makeDiagnostic("GTI-P0003", DiagnosticPhase::Parsing,
                                          token, std::string(message)));
     return ParseError{};
+  }
+
+  ParseError asyncKeywordNameError(const Token &keyword) {
+    missingTokenError = false;
+    diagnostics.push_back(makeDiagnostic(
+        "GTI-P0002", DiagnosticPhase::Parsing, keyword,
+        "'" + keyword.lexeme +
+            "' is a keyword reserved for async functions (draft RFC 0015) "
+            "and cannot be used as a GTI identifier."));
+    return ParseError{};
+  }
+
+  // In a declaration-only context, `Type async` or `Type await` is a
+  // declaration naming a keyword. (In a block, `a * await b` is an
+  // expression, so block statements do not use this.)
+  void rejectAsyncKeywordDeclarationName() {
+    const std::optional<std::size_t> end = typeEnd(0);
+    if (end && (peekAt(*end).kind == TokenKind::ASYNC ||
+                peekAt(*end).kind == TokenKind::AWAIT))
+      throw asyncKeywordNameError(peekAt(*end));
   }
 
   bool reservedIdentifierError(const Token &token) {

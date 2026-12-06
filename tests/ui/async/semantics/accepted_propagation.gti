@@ -1,0 +1,22 @@
+// Prefix '?' composes with 'await': the awaited result propagates through
+// std::tryable like any other value, and a task already awaited is no longer
+// owned at the '?' exit.
+//@ check-pass
+struct Reply {
+  int32_t code;
+};
+async expected<Reply, int32_t> fetch(int32_t input) {
+  if (input > 0) {
+    Reply reply{.code = input};
+    return reply;
+  }
+  return unexpected(input);
+}
+async expected<int32_t, int32_t> run(int32_t input) {
+  Reply reply = ?await fetch(input);
+  std::task<expected<Reply, int32_t>> second = fetch(input + 1);
+  expected<Reply, int32_t> outcome = await second;
+  Reply next = ?outcome;
+  return reply.code + next.code;
+}
+int main() { return 0; }

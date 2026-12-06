@@ -193,4 +193,55 @@ mirPersistentStorageDiagnostics(const MirProgram &program,
   return diagnostics;
 }
 
+std::vector<Diagnostic>
+mirTaskConsumptionDiagnostics(const MirProgram &program, const HirProgram &hir,
+                              const std::string &fallbackSource) {
+  std::vector<Diagnostic> diagnostics;
+  for (const auto &finding : auditMirTaskConsumption(program)) {
+    const BodySource source = hirBody(hir, finding.body);
+    const HirValue *exit = source.body == nullptr || finding.exitValue == 0
+                               ? nullptr
+                               : source.body->findValue(finding.exitValue);
+    std::optional<SourceSpan> created =
+        source.body == nullptr ? std::nullopt
+                               : valueSpan(*source.body, finding.taskOrigin);
+    if (!created && source.body != nullptr)
+      for (const HirBinding &binding : source.body->bindings)
+        if (finding.taskBinding != 0 && binding.id == finding.taskBinding &&
+            binding.variable != nullptr)
+          created = tokenSpan(binding.variable->name());
+    const std::optional<SourceSpan> destroyed = findingSpan(hir, finding);
+    const SourceSpan fallback{fallbackSource, 0, 0, 1};
+    if (exit != nullptr && exit->kind == HirValueKind::Propagation) {
+      Diagnostic diagnostic = makeDiagnostic(
+          DiagnosticId::TaskOwnedAtPropagation,
+          valueSpan(*source.body, exit->id)
+              .value_or(destroyed.value_or(created.value_or(fallback))),
+          {});
+      addRelated(diagnostic, created, "The task is created here.");
+      addUnique(diagnostics, std::move(diagnostic));
+      continue;
+    }
+    Diagnostic diagnostic = makeDiagnostic(
+        DiagnosticId::TaskNotConsumed,
+        created.value_or(destroyed.value_or(fallback)),
+        {"This task may still be owned where its owner is destroyed; await "
+         "it, or move it to another owner, before then."});
+    // Name the exit this path takes, else where the owner is destroyed.
+    std::optional<SourceSpan> path =
+        exit == nullptr ? std::nullopt : valueSpan(*source.body, exit->id);
+    if (!path && source.body != nullptr)
+      path = statementSpan(*source.body, finding.exitStatement);
+    if (!path && destroyed != created)
+      path = destroyed;
+    addRelated(diagnostic, path,
+               "On this path the task is still owned when its scope ends.");
+    diagnostic.hints.emplace_back(
+        "Discarding a running task would cancel it, and task cancellation is "
+        "not available yet.");
+    addUnique(diagnostics, std::move(diagnostic));
+  }
+  return diagnostics;
+}
+
 } // namespace lang

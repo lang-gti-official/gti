@@ -1,0 +1,10 @@
+// A lambda is never async, so 'await' in one is rejected even when the
+// enclosing function is async.
+async int32_t outer() {
+  auto inner = [](int32_t value) -> int32_t { return await value; };  //~ ERROR GTI-S2132
+  return inner(1);
+}
+int main() {
+  auto plain = [](int32_t value) -> int32_t { return await value; };  //~ ERROR GTI-S2132
+  return plain(0);
+}

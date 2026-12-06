@@ -1,0 +1,8 @@
+// Async lambdas are deferred by draft RFC 0015; the lambda is still parsed so
+// recovery continues after it.
+//@ parse-fail
+int32_t run() {
+  auto task = async [](int32_t value) -> int32_t { return value; };  //~ ERROR GTI-P0001 Async lambdas are not supported
+  int32_t ok = 1;
+  return ok;
+}

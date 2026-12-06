@@ -615,7 +615,10 @@ deriveMirFunctionDefinedFailureEffects(const MirProgram &program,
         !function.virtualRoots.empty() ||
         function.entryKind != ProgramEntryKind::None ||
         body.kind != MirBodyKind::Function || body.blocks.empty() ||
-        body.entry == 0)
+        body.entry == 0 ||
+        // An async body's failures end in its frame. Nothing is proved for
+        // it, so its fact is the same before and after frame lowering.
+        body.async)
       return false;
     const auto provedCall = [&](const MirInstruction &instruction) {
       if (instruction.kind != MirInstructionKind::Call ||
@@ -685,6 +688,10 @@ deriveMirFunctionDefinedFailureEffects(const MirProgram &program,
       case MirTerminatorKind::Exit:
       case MirTerminatorKind::ContainFailure:
       case MirTerminatorKind::TerminateCleanupFailure:
+      // An async body proves nothing (see above).
+      case MirTerminatorKind::Suspend:
+      case MirTerminatorKind::ResumeDispatch:
+      case MirTerminatorKind::SuspendReturn:
         return false;
       }
     }
@@ -1317,6 +1324,10 @@ deriveMirFunctionDefinedFailureEffects(const MirProgram &program,
                   instruction.definedFailure.empty();
           break;
         }
+        case MirInstructionKind::AsyncCurrentWaker:
+        case MirInstructionKind::AsyncLoadState:
+        case MirInstructionKind::AsyncStoreState:
+        case MirInstructionKind::AsyncComplete:
         case MirInstructionKind::DrainThreadLocals:
         case MirInstructionKind::BeginThreadLocals:
         case MirInstructionKind::CleanupProgramStorage:
@@ -1396,6 +1407,9 @@ deriveMirFunctionDefinedFailureEffects(const MirProgram &program,
       case MirTerminatorKind::Exit:
       case MirTerminatorKind::ContainFailure:
       case MirTerminatorKind::TerminateCleanupFailure:
+      case MirTerminatorKind::Suspend:
+      case MirTerminatorKind::ResumeDispatch:
+      case MirTerminatorKind::SuspendReturn:
         valid = false;
         break;
       }
@@ -2159,6 +2173,10 @@ bool MirOwnedFailureClosure::proveBody(const MirBody &body, MirBodyKind kind,
           return false;
         break;
       }
+      case MirInstructionKind::AsyncCurrentWaker:
+      case MirInstructionKind::AsyncLoadState:
+      case MirInstructionKind::AsyncStoreState:
+      case MirInstructionKind::AsyncComplete:
       case MirInstructionKind::DrainThreadLocals:
       case MirInstructionKind::BeginThreadLocals:
       case MirInstructionKind::CleanupProgramStorage:
@@ -2216,6 +2234,9 @@ bool MirOwnedFailureClosure::proveBody(const MirBody &body, MirBodyKind kind,
     case MirTerminatorKind::Exit:
     case MirTerminatorKind::ContainFailure:
     case MirTerminatorKind::TerminateCleanupFailure:
+    case MirTerminatorKind::Suspend:
+    case MirTerminatorKind::ResumeDispatch:
+    case MirTerminatorKind::SuspendReturn:
       return false;
     }
   }

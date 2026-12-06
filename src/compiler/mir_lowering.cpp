@@ -725,9 +725,12 @@ MirLoweringResult MirLowerer::lowerProgram(
              definedFailureEffects.functions[instance.id - 1],
          .body = lowerBody(
              rounds, source, failureMetadata, instance.body,
-             MirBodyKind::Function, instance.returnType, {},
-             definedFailureEffects, retainingProgram, retainingAnalysis, valid,
-             result.errors, instance.id, implicitZeroReturn, nullptr,
+             MirBodyKind::Function,
+             // An async body returns its result into the frame; the call
+             // returns the task (draft RFC 0015).
+             instance.async ? instance.asyncResultType : instance.returnType,
+             {}, definedFailureEffects, retainingProgram, retainingAnalysis,
+             valid, result.errors, instance.id, implicitZeroReturn, nullptr,
              signatureOnly ? &*signatureOnly : &instance, nullptr, nullptr,
              nullptr, nullptr,
              compilerTrustedSourceUnit(source, instance.sourceUnit))});

@@ -143,6 +143,9 @@ SignaturePrinter::function(const FunctionInfo &info,
   if (declaration != nullptr && declaration->isConstexpr()) {
     result += declaration->isConsteval() ? "consteval " : "constexpr ";
   }
+  if (declaration != nullptr && declaration->isAsync()) {
+    result += "async ";
+  }
   const bool conversion =
       declaration != nullptr && declaration->operatorName() &&
       (declaration->operatorName()->kind == OverloadedOperator::Conversion ||

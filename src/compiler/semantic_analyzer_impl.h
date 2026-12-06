@@ -5418,6 +5418,17 @@ private:
   [[nodiscard]] bool analyzeProtocolOperationCall(const Call &expr,
                                                   const QualifiedName &callee,
                                                   ConceptId id);
+  // Draft RFC 0015 (semantic_async.cpp).
+  [[nodiscard]] ClassId asyncTaskClass() const;
+  [[nodiscard]] SemanticType asyncTaskType(SemanticType result) const;
+  [[nodiscard]] bool isAsyncTaskType(const SemanticType &type) const;
+  [[nodiscard]] std::optional<ConceptId> awaitableConcept() const;
+  [[nodiscard]] SemanticType analyzeAwait(const Unary &expr,
+                                          const SemanticType &operandType);
+  void checkAsyncDeclaration(const FunctionDecl &stmt,
+                             const FunctionInfo *functionInfo);
+  void analyzeAsyncIntrinsicCall(const Call &expr,
+                                 const CallableCandidate &declaration);
   // Prefix `?` through the prelude's `std::tryable` protocol concept.
   [[nodiscard]] std::optional<ConceptId> tryableConcept() const;
   [[nodiscard]] std::optional<ResolvedCallInfo>

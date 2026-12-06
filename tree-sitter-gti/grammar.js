@@ -638,6 +638,8 @@ module.exports = grammar({
         optional(field("virtual", "virtual")),
         optional(field("storage", "static")),
         optional(field("constant", choice("constexpr", "consteval"))),
+        // Draft RFC 0015: parsed, and rejected by the compiler for now.
+        optional(field("async", "async")),
         optional(field("return_mutable", "mut")),
         $._method_declaration_body,
       ),
@@ -765,6 +767,8 @@ module.exports = grammar({
         optional(field("virtual", "virtual")),
         optional(field("storage", "static")),
         optional(field("constant", choice("constexpr", "consteval"))),
+        // Draft RFC 0015: parsed, and rejected by the compiler for now.
+        optional(field("async", "async")),
         optional(field("return_mutable", "mut")),
         $._function_declaration_body,
       ),
@@ -1344,7 +1348,7 @@ module.exports = grammar({
         seq(
           field(
             "operator",
-            choice("!", "+", "-", "*", "&", "~", "++", "--", "?"),
+            choice("!", "+", "-", "*", "&", "~", "++", "--", "?", "await"),
           ),
           field(
             "argument",

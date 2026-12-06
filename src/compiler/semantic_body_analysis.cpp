@@ -3099,6 +3099,18 @@ auto SemanticVisitor::Impl::visitExpressionStmt(const ExpressionStmt &stmt)
   consumeTextDependentValue(stmt.expression());
   const Call *call = directCall(stmt.expression());
 
+  // Draft RFC 0015: a task must be awaited, so dropping one unobserved is an
+  // error even under [[discard]].
+  if (isAsyncTaskType(resultType)) {
+    const ExpressionInfo *info =
+        semanticModel.findExpression(*stmt.expression());
+    if (info != nullptr && info->category == ValueCategory::Value) {
+      diagnostics.push_back(makeDiagnostic(
+          DiagnosticId::DiscardedTask,
+          call != nullptr ? call->paren() : stmt.expressionStart()));
+      return;
+    }
+  }
   if (stmt.discardAttribute()) {
     if (call == nullptr) {
       report(*stmt.discardAttribute(),
@@ -3707,6 +3719,9 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
            "The hosted entry point cannot require an unsafe caller.",
            "GTI-S2055");
   }
+  // Draft RFC 0015 slice 1: reject the async declaration forms it does not
+  // support yet; the body is analyzed either way.
+  checkAsyncDeclaration(stmt, functionInfo);
   const bool intrinsicDeclaration =
       functionInfo != nullptr && functionInfo->intrinsic != IntrinsicKind::None;
   const auto reportContract = [&](const Token &where, std::string message) {
@@ -13900,6 +13915,23 @@ auto SemanticVisitor::Impl::visitUnaryExpr(const Unary &expr) -> void {
       return;
     }
     currentType = analyzeTryablePropagation(expr, operandType);
+    return;
+  }
+  if (expr.oper().kind == TokenKind::AWAIT) {
+    // Draft RFC 0015: `await` is allowed directly in an async function body;
+    // a lambda is never async. Outside one the operand is still checked and
+    // the result is Unknown, which suppresses cascades.
+    const bool insideAsyncFunction = lambdaDepth == 0 &&
+                                     currentFunctionDeclaration != nullptr &&
+                                     currentFunctionDeclaration->isAsync();
+    const SemanticType operandType = analyze(expr.right());
+    if (!insideAsyncFunction) {
+      diagnostics.push_back(
+          makeDiagnostic(DiagnosticId::AwaitOutsideAsyncFunction, expr.oper()));
+      currentType = SemanticType::Unknown;
+      return;
+    }
+    currentType = analyzeAwait(expr, operandType);
     return;
   }
   if (contextualOperatorIntegerType &&

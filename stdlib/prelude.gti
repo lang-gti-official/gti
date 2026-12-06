@@ -26,6 +26,9 @@ namespace gti_internal {
   class c_ptrdiff_t {};
   class c_intptr_t {};
   class c_uintptr_t {};
+  // The wake handle of a suspended async frame (draft RFC 0015): a copyable,
+  // possibly empty reference to the frame header. Bound like the types above.
+  class async_waker {};
 
   // The identity-bound public logical-size check raises index_out_of_bounds
   // when `index >= size`, so container indexing reports the logical bound
@@ -262,6 +265,28 @@ namespace std {
     To from(From value);
   };
 
+  /// The running or finished body of a call to an `async` function returning
+  /// `T` (draft RFC 0015). A task is move-only and stays on the thread that
+  /// started it; it must be awaited before its scope ends. Its representation
+  /// is the compiler-owned frame, so the declaration is deliberately empty.
+  [[no_transfer, no_share]] class task<T> {
+  public:
+    task(task<T>& other) = delete;
+    ~task() = default;
+  };
+
+  /// The protocol of prefix `await`. `await operand` evaluates the operand once
+  /// and owns it. `await_suspend` borrows it with the current frame's waker:
+  /// it returns false when the result is already available, or true after it
+  /// arranged for the waker to be scheduled once the result is ready, in which
+  /// case the frame suspends. `await_resume` then consumes the operand and
+  /// produces the value of `await`. Only standard units declare blocks.
+  concept awaitable<T> {
+    typename result_type;
+    bool await_suspend(T& operand, gti_internal::async_waker waker);
+    result_type await_resume(T operand);
+  };
+
   /// Writes `value` to standard output without adding a newline.
   [[track_caller]]
   void print(string_view value) {
@@ -375,6 +400,24 @@ namespace std {
     print(value);
     print("\n");
   }
+}
+
+// Async frames (draft RFC 0015). The intrinsics operate on compiler-owned
+// frames; the waker links are the vocabulary of a source-level run queue.
+namespace gti_internal {
+  bool async_task_ready<T>(std::task<T>& task);
+  // Records `waker` as the task's awaiter unless the task already finished;
+  // true means the awaiter must suspend and will be scheduled on completion.
+  bool async_task_set_waiter<T>(std::task<T>& task, gti_internal::async_waker waker);
+  // Moves the finished result out and releases the frame.
+  T async_task_take<T>(std::task<T> task);
+  void async_task_abandon<T>(std::task<T> task);
+  gti_internal::async_waker async_waker_none();
+  bool async_waker_is_none(gti_internal::async_waker waker);
+  gti_internal::async_waker async_waker_next(gti_internal::async_waker waker);
+  void async_waker_set_next(gti_internal::async_waker waker, gti_internal::async_waker next);
+  // Runs the frame until it next suspends or completes.
+  void async_waker_resume(gti_internal::async_waker waker);
 }
 
 // Results are ordinary source classes in the global prelude vocabulary.
@@ -717,5 +760,20 @@ for <T, E, F> concept std::from<expected<T, F>, std::unexpected_value<E>>
     requires std::from<F, E> {
   constexpr expected<T, F> from(std::unexpected_value<E> failure) {
     return unexpected(std::from<F, E>::from(std::move(failure).error()));
+  }
+};
+
+// Awaiting a task waits for its body to finish and takes its result.
+for <T> concept std::awaitable<std::task<T>> {
+  using result_type = T;
+  bool await_suspend(std::task<T>& operand, gti_internal::async_waker waker) {
+    return gti_internal::async_task_set_waiter(operand, waker);
+  }
+  result_type await_resume(std::task<T> operand) {
+    if constexpr (std::meta::type<T>().is_void()) {
+      gti_internal::async_task_take(std::move(operand));
+    } else {
+      return gti_internal::async_task_take(std::move(operand));
+    }
   }
 };

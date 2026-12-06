@@ -700,7 +700,7 @@ destructor-declaration = { function-contract-attribute } "~" IDENTIFIER "(" ")"
                          ( block | default-member-specifier ) ;
 
 method-declaration     = [ unsafe-function-modifier ]
-                         [ "virtual" ] [ "static" ] [ "constexpr" | "consteval" ]
+                         [ "virtual" ] [ "static" ] [ constant-or-async-specifier ]
                          [ "mut" ] type IDENTIFIER
                          [ generic-parameter-clause ]
                          parameter-clause [ call-receiver-qualifier ] [ requires-clause ]
@@ -750,10 +750,22 @@ non-call-overloadable-operator
                        | "==" | "!=" | "<" | "<=" | ">" | ">=" ;
 
 function-declaration   = [ unsafe-function-modifier ] [ "static" ]
-                         [ "constexpr" | "consteval" ] [ "mut" ] type IDENTIFIER
+                         [ constant-or-async-specifier ] [ "mut" ] type IDENTIFIER
                          [ generic-parameter-clause ]
                          parameter-clause [ requires-clause ]
                          ( block | ";" ) ;
+
+constant-or-async-specifier
+                       = "constexpr" | "consteval" | "async" ;
+(* `async` is proposed by draft RFC 0015
+   (https://github.com/lang-gti-official/rfcs/pull/16) and is not implemented.
+   It is parsed on free functions, methods, out-of-class method definitions
+   and `main` only so that semantic analysis can reject every async function
+   (GTI-S2131) before HIR. The parser also accepts it in either order with
+   one `constexpr` or `consteval`, to report that combination; a repeated
+   `async`, and `async` on a variable, field, native declaration,
+   constructor, destructor, operator overload, conversion operator or lambda,
+   are syntax errors. *)
 
 macro-declaration      = "#macro" [ type ] IDENTIFIER [ generic-parameter-clause ]
                          parameter-clause [ requires-clause ] block ;
@@ -774,7 +786,7 @@ macro-declaration      = "#macro" [ type ] IDENTIFIER [ generic-parameter-clause
 requires-clause        = "requires" constraint-expression ;
 
 out-of-class-method-definition
-                       = [ unsafe-function-modifier ] [ "constexpr" | "consteval" ]
+                       = [ unsafe-function-modifier ] [ constant-or-async-specifier ]
                          [ "mut" ] type qualified-name "::" IDENTIFIER
                          parameter-clause [ "mut" | "&&" ] block ;
 (* An existing ordinary method of a non-generic class/struct, or a static
@@ -1587,9 +1599,14 @@ multiplicative-expression
                        = unary-expression
                          { ( "*" | "/" | "%" ) unary-expression } ;
 
-unary-expression       = ( "!" | "+" | "-" | "*" | "&" | "~" | "++" | "--" | "?" )
+unary-expression       = ( "!" | "+" | "-" | "*" | "&" | "~" | "++" | "--" | "?"
+                         | "await" )
                          unary-expression
                        | postfix-expression ;
+(* `await` (draft RFC 0015, not implemented) shares the prefix operators'
+   precedence: `?await x` is `?(await x)`. Semantic analysis rejects an
+   `await` that is not directly inside an async function (GTI-S2132); one
+   inside an async function is covered by that function's GTI-S2131. *)
 
 postfix-expression     = primary-expression { postfix-suffix } ;
 

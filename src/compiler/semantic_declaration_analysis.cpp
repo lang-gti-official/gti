@@ -3198,6 +3198,11 @@ auto SemanticVisitor::Impl::registerClasses(const StmtList &statements,
       const bool trustedPreludeCapabilityScope =
           isPreludeUnit(currentSourceUnit) &&
           scope == std::vector<std::string>{"gti_internal"};
+      // Draft RFC 0015 binds the public task type itself: it has no
+      // source-visible representation to wrap.
+      const bool trustedPreludeStdScope =
+          isPreludeUnit(currentSourceUnit) &&
+          scope == std::vector<std::string>{"std"};
       const bool trustedThreadCapabilityScope =
           isThreadLibraryUnit(currentSourceUnit) &&
           scope == std::vector<std::string>{"gti_internal"};
@@ -3263,6 +3268,13 @@ auto SemanticVisitor::Impl::registerClasses(const StmtList &statements,
                  classDecl->genericParameters().empty() &&
                  parseNativeCScalarKind(classDecl->name().lexeme)) {
         compilerCapability = CompilerCapabilityTypeKind::NativeCScalar;
+      } else if (trustedPreludeCapabilityScope && generics.empty() &&
+                 classDecl->name().lexeme == "async_waker") {
+        compilerCapability = CompilerCapabilityTypeKind::AsyncWaker;
+      } else if (trustedPreludeStdScope && generics.size() == 1 &&
+                 !generics.front().valueType && !generics.front().pack &&
+                 classDecl->name().lexeme == "task") {
+        compilerCapability = CompilerCapabilityTypeKind::AsyncTask;
       } else if (trustedThreadCapabilityScope &&
                  classDecl->genericParameters().empty() &&
                  classDecl->name().lexeme == "thread_handle") {
@@ -5590,9 +5602,11 @@ auto SemanticVisitor::Impl::bindOutOfClassDefinitions(
            &declaration.name());
       continue;
     }
-    if (!sameSignatureType(selected->returnType,
-                           selected->record().genericParameters, result,
-                           writtenGenerics) ||
+    // An async declaration's call type is the task over its written result.
+    if (!sameSignatureType(
+            selected->returnType, selected->record().genericParameters,
+            definition->isAsync() ? asyncTaskType(result) : result,
+            writtenGenerics) ||
         declaration.isConstexpr() != definition->isConstexpr() ||
         declaration.isConsteval() != definition->isConsteval() ||
         declaration.unsafeKeyword().has_value() !=
@@ -10796,6 +10810,7 @@ auto SemanticVisitor::Impl::projectCallableDeclaration(
       .macroExpansion = declaration.macroExpansion,
       .threadConfinedCallback = declaration.threadConfinedCallback,
       .testFunction = declaration.testFunction,
+      .isAsync = declaration.syntax != nullptr && declaration.syntax->isAsync(),
       .cThreadOperation = declaration.cThreadOperation,
       .processMemoryOperation = declaration.processMemoryOperation,
       .requiresCThreadRuntime =
