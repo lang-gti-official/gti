@@ -415,6 +415,24 @@ instructions through the last such site when collecting proofs. Its solver
 still follows predecessor blocks to establish the incoming facts. Contextual
 collection also visits check-free bodies and instructions for call discovery.
 
+A callee's context joins the contexts of every way its body can be entered,
+not only the closed calls discovered from analysis roots. Lambda bodies,
+destructors (scope exit, field drops and failure cleanup) and every body the
+analysis rejects (virtual and pure-virtual methods, native callback and
+thread-task targets, bodies with synchronization, recursive cycles, non-source
+or foreign-linkage functions) are never analyzed with their true inputs, so
+each closed callee they call receives the unknown-inputs context: reached,
+with an observed receiver and arguments that carry no fact. A body named other
+than as the exact target of a closed call receives that context itself: a
+function item formed into a function pointer or erased callable, a base
+constructor run in place by `InitializeBase`, and a construction the
+closed-call vocabulary does not admit, such as `std::make_unique`. A body that
+exhausts its analysis budget passes the same context to its callees. These
+contexts come from call instructions alone, so the source program and the
+optimized candidate derive the same contexts and replay is unchanged.
+`tests/slow/optimizer/open_entry_contexts/` keeps one O3 overflow for each
+entry kind.
+
 Block transfer retains a pre-instruction abstract-state snapshot only for the
 instruction named by an `Invoke` terminator. Its failure edge consumes that
 snapshot; normal edges consume the completed block state. Other intermediate
