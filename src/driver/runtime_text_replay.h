@@ -3,6 +3,10 @@
 #include "build_source_identity.h"
 #include "gti/llvm_runtime_text.h"
 
+namespace lang {
+struct FrontendResult;
+}
+
 namespace lang::driver {
 class CompilationRequest;
 }
@@ -24,6 +28,16 @@ struct RuntimeTextInputs {
 struct RuntimeTextReceipt {
   std::string sourceFingerprint;
   LlvmRuntimeTextPlan plan;
+};
+
+// Compared after parsing, when declaration and body extents are known, and
+// before the frontend selects the roots for whole-application diagnostics.
+struct VerifiedUnitQueries {
+  const RuntimeTextInputs &inputs;
+  std::string previous;
+  std::string current;
+  std::size_t reused = 0;
+  void schedule(FrontendResult &parsed);
 };
 
 inline constexpr std::size_t maxRuntimeTextRecordBytes = 128 * 1024 * 1024;

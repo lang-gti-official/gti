@@ -1,0 +1,21 @@
+// Only unaffected imports retain checks. Even an unreachable transitive caller must respect a new write.
+$ gti run --verbose
+? 2
+$ sh -c "sed 's/return observe();/if (observe() == 2) return 9; return 1;/' main.gti > changed && mv changed main.gti"
+$ gti run --verbose
+? 9
+stderr: reused application checks for 4 unchanged source units
+$ sh -c "sed 's/return state;/return state ^ 3;/' leaf.gti > changed && mv changed leaf.gti"
+$ gti run --verbose
+? 1
+stderr: reused application checks for 1 unchanged source unit
+$ sh -c "sed 's/return state/state = 3; return state/' leaf.gti > changed && mv changed leaf.gti"
+$ gti build --verbose
+? 65
+stderr: unused.gti
+stderr: GTI-S2045
+stderr: overlapping path
+$ gti build --no-cache
+? 65
+stderr: unused.gti
+stderr: GTI-S2045

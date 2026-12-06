@@ -2701,23 +2701,40 @@ std::string compilationObjectsPayload(const std::vector<std::string> &objects) {
   return payload;
 }
 
+// A project record that feeds the compiler (rather than just the linker)
+// also needs a private stamp for the exact bytes about to be decoded.
+struct CompilationObjectFile {
+  const std::filesystem::path &path;
+  const std::filesystem::path *stamp;
+
+  CompilationObjectFile(const std::filesystem::path &path,
+                        const std::filesystem::path *stamp = nullptr)
+      : path(path), stamp(stamp) {}
+};
+
 std::optional<std::vector<std::string>>
-readCompilationObjects(const std::filesystem::path &entry, std::string_view key,
+readCompilationObjects(CompilationObjectFile file, std::string_view key,
                        std::size_t expectedObjects,
-                       std::optional<std::string> &warning,
-                       std::string *checkedHeader = nullptr) {
+                       std::optional<std::string> &warning) {
   std::error_code error;
-  if (!std::filesystem::is_regular_file(entry, error))
+  if (!std::filesystem::is_regular_file(file.path, error))
     return std::nullopt;
   std::string detail;
   auto record =
-      readTextFile(entry, detail,
-                   checkedHeader ? detail::maxRuntimeTextRecordBytes
-                                 : std::numeric_limits<std::size_t>::max());
+      readTextFile(file.path, detail,
+                   file.stamp ? detail::maxRuntimeTextRecordBytes
+                              : std::numeric_limits<std::size_t>::max());
   constexpr std::size_t digestLength = 64;
   const auto headerSize = key.size() + digestLength;
   if (record && record->size() > headerSize && record->starts_with(key)) {
     const auto bytes = std::string_view(*record);
+    if (file.stamp &&
+        (!std::filesystem::is_regular_file(
+             std::filesystem::symlink_status(*file.stamp, error)) ||
+         error ||
+         readTextFile(*file.stamp, detail, headerSize) !=
+             bytes.substr(0, headerSize)))
+      return std::nullopt;
     auto payload = bytes.substr(headerSize);
     if (digestText(payload) == bytes.substr(key.size(), digestLength)) {
       const auto length = [&]() -> std::optional<std::size_t> {
@@ -2742,16 +2759,13 @@ readCompilationObjects(const std::filesystem::path &entry, std::string_view key,
           objects.emplace_back(payload.substr(0, *size));
           payload.remove_prefix(*size);
         }
-        if (objects.size() == *count && payload.empty()) {
-          if (checkedHeader)
-            *checkedHeader = bytes.substr(0, headerSize);
+        if (objects.size() == *count && payload.empty())
           return objects;
-        }
       }
     }
   }
   warning = "gti: ignored corrupt compiled GTI object cache entry '" +
-            entry.string() + "'";
+            file.path.string() + "'";
   return std::nullopt;
 }
 
@@ -2774,7 +2788,7 @@ public:
   bool load(const CompilationInputs &current, BackendArtifact &artifact,
             BuildCacheResult &cache, LlvmRuntimeTextPlan &next) const {
     std::error_code error;
-    if (!current.diagnostics.empty() ||
+    if (!stamp || !current.diagnostics.empty() ||
         managedPathDiagnostic(*request.managedOutput(), path, false) ||
         std::filesystem::file_size(path, error) >
             detail::maxRuntimeTextRecordBytes ||
@@ -2782,18 +2796,9 @@ public:
       return false;
     std::optional<std::string> warning;
     const auto count = request.compilation().llvmCodegenUnits().units;
-    std::string header;
     auto parts =
-        readCompilationObjects(path, inputs.key, count + 1, warning, &header);
+        readCompilationObjects({path, &*stamp}, inputs.key, count + 1, warning);
     if (!parts)
-      return false;
-    // Never send unauthenticated project bytes to LLVM. The stamp covers the
-    // exact in-memory plan, prior objects and bitcode, even across a rename.
-    std::string stampError;
-    if (!stamp ||
-        !std::filesystem::is_regular_file(
-            std::filesystem::symlink_status(*stamp, error)) ||
-        error || readTextFile(*stamp, stampError, header.size()) != header)
       return false;
     auto receipt = detail::decodeRuntimeTextReceipt(parts->back());
     if (!receipt || !detail::matchRuntimeTextSources(inputs, current.sources,
@@ -2811,7 +2816,9 @@ public:
       const auto options = llvmBackendOptions(request.compilation());
       const auto &target = request.compilation().target();
       if (!changedBodies.empty()) {
-        if (!detail::checkChangedBodies(request.compilation(), queries))
+        if (request.compilation().rawPointerAudit() !=
+                RawPointerAuditMode::Off ||
+            !detail::checkChangedBodies(request.compilation(), queries))
           return false;
         auto edited = rebuildLlvmBodyUnits(target, options, queries, *parts);
         if (!edited || !*edited)
@@ -2977,13 +2984,15 @@ verifiedFunctionStamp(std::string_view key) {
 #endif
 }
 
-// Separate pools of 256 slots for macros and package constants. The fixed-size
-// attestation names the compiler/configuration, exact input key and byte hash.
-// Concurrent writers can cause a miss, never acceptance of another payload.
-class ProjectStagedMacros final : public StagedMacroStore {
+// Separate pools of 256 slots for macros, constants and unit checks. The
+// fixed-size attestation names the compiler/configuration, exact input key and
+// byte hash. Concurrent writers can cause a miss, never acceptance of another
+// payload.
+class ProjectCheckedInputs final : public StagedMacroStore {
 public:
-  ProjectStagedMacros(const ManagedOutputPolicy &policy,
-                      std::filesystem::path root, std::string producer)
+  static constexpr std::string_view unitKey = "verified-unit-closure-v1";
+  ProjectCheckedInputs(const ManagedOutputPolicy &policy,
+                       std::filesystem::path root, std::string producer)
       : policy(policy), root(std::move(root)), producer(std::move(producer)) {}
   std::optional<std::string> read(std::string_view key) const override {
     const auto id = digestText(producer + std::string(key));
@@ -3018,13 +3027,15 @@ public:
 private:
   std::pair<std::filesystem::path, std::optional<std::filesystem::path>>
   slotPaths(std::string_view key, const std::string &id) const {
-    const bool constant = key.starts_with(constantKeyPrefix);
     auto path = root / id.substr(0, 2);
-    if (constant)
-      path += ".constexpr";
+    const auto suffix = key == unitKey                       ? ".units"
+                        : key.starts_with(constantKeyPrefix) ? ".constexpr"
+                                                             : ".macro";
+    if (key == unitKey || key.starts_with(constantKeyPrefix))
+      path += suffix;
     auto stamp = verifiedFunctionStamp(id);
     if (stamp)
-      *stamp += constant ? ".constexpr" : ".macro";
+      *stamp += suffix;
     return {std::move(path), std::move(stamp)};
   }
   static constexpr size_t maximumBytes = 16 * 1024 * 1024;
@@ -3049,7 +3060,7 @@ public:
     reuse.hirExpressions = std::make_shared<HirExpressionCache>();
     reuse.mir = std::make_shared<MirVerificationCache>();
     if (stamp)
-      reuse.mir->setStagedMacroStore(std::make_shared<ProjectStagedMacros>(
+      reuse.mir->setStagedMacroStore(std::make_shared<ProjectCheckedInputs>(
           policy, path.parent_path().parent_path() / "staged-macros-v1", key));
     reuse.testCatalog = std::make_shared<TestCatalogHint>();
     if (stamp)
@@ -5272,6 +5283,18 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       units.emplace(request.cache()->root / "codegen-unit-v1",
                     *request.managedOutput(), std::move(unitProducer));
     auto packageCode = compilationInputs.packageCode;
+    std::optional<ProjectCheckedInputs> unitStore;
+    detail::VerifiedUnitQueries unitQueries{.inputs = runtimeInputs};
+    if (runtimeSnapshot && !corruptCacheEntry &&
+        !compilation.applicationBodies() &&
+        compilation.rawPointerAudit() == RawPointerAuditMode::Off) {
+      unitStore.emplace(*request.managedOutput(),
+                        request.cache()->root / "verified-units-v1",
+                        runtimeInputs.key);
+      unitQueries.previous =
+          unitStore->read(ProjectCheckedInputs::unitKey).value_or("");
+      compilationInputs.unitQueries = &unitQueries;
+    }
     try {
       if (standardImports.empty() && moduleImports.empty())
         result.compilation = compileToSelectedBackend(
@@ -5296,6 +5319,17 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     }
     hasRuntimeData =
         result.compilation.succeeded() && !runtimePlan.sites.empty();
+    if (unitStore && result.compilation.succeeded() &&
+        result.compilation.diagnostics.empty() &&
+        !unitQueries.current.empty()) {
+      unitStore->write(ProjectCheckedInputs::unitKey, unitQueries.current);
+      if (unitQueries.reused)
+        result.cache.detail =
+            "reused application checks for " +
+            std::to_string(unitQueries.reused) +
+            (unitQueries.reused == 1 ? " unchanged source unit"
+                                     : " unchanged source units");
+    }
     if (packageCode) {
       result.cache.packageCalls = packageCode->reusedCalls;
       result.cache.verifiedPackageUnits = packageCode->verifiedUnits;

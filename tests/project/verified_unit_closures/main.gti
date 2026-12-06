@@ -1,0 +1,6 @@
+import "unused.gti";
+import "bridge.gti";
+
+int main() {
+    return observe();
+}

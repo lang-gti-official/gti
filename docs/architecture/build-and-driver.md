@@ -960,8 +960,23 @@ its previous list of tests to construct the dispatcher before semantic analysis.
 GTI checks the complete current test inventory against that list and retries
 ordinary discovery if a test changed or the speculative check reports a diagnostic.
 
-The semantic checker, HIR and initial MIR lowering still process the current
-target. HIR can restore a body’s full-expression assignments when its current
+When an edit needs the ordinary frontend, the semantic checker processes the
+current target. A clean incremental build also records the source digest of
+each unit and a digest of all inputs outside eligible function bodies. The
+parser supplies the body boundaries. Signatures, dispatch declarations,
+templates, compile-time code, embedded assets and the import graph stay in
+the shared digest. A change to that digest requires a fresh application check.
+
+On a match, GTI walks the reverse import graph from every changed unit.
+An interface and its implementations invalidate each other. The entry unit,
+changed units and their transitive importers still contribute all their
+declarations to HIR and MIR checking, including unreachable callers. Other
+units can reuse the previous check of their unused declarations. The current
+executable roots still demand and check every reachable instance. A private
+compiler stamp authenticates the entire record. Tests, raw-pointer audits
+and cache-disabled builds take the complete path.
+
+HIR can restore a body’s full-expression assignments when its current
 value edges and ordered roots match a previous lowering. Root selection and
 cleanup obligations still use the current semantic model. Both the application
 borrow check and executable MIR lowering can restore identical expression-boundary

@@ -1,0 +1,4 @@
+export module leaf;
+import "storage.gti";
+
+export int read() { return state; }

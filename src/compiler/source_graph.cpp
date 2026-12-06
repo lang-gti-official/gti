@@ -219,9 +219,16 @@ void SourceGraph::markVerifiedPackageBodies(
   unit->checkedFunctions = std::move(functions);
   unit->checkedTypes = std::move(types);
 }
+void SourceGraph::markVerifiedProjectBodies(SourceUnitId id) {
+  auto *unit = findUnit(id);
+  if (!unit || unit->entry || unit->role != SourceUnitRole::Application)
+    throw std::invalid_argument("invalid verified project body provenance");
+  unit->verifiedProjectBodies = true;
+}
 void SourceGraph::clearVerifiedPackageBodies() {
   for (auto &unit : units) {
     unit.verifiedPackageBodies = false;
+    unit.verifiedProjectBodies = false;
     unit.checkedFunctions.reset();
     unit.checkedTypes.reset();
   }
