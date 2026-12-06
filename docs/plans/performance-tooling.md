@@ -34,7 +34,7 @@ receipts by the lowered MIR body (`src/compiler/mir_body_verification_key.cpp`)
 and code generation units by their bitcode (`LlvmCodegenUnitCache`).
 
 `tests/project/rebuild_work_counts` records the same shape at small scale on
-`2ee05c009`. A one-body edit to its five-function application over a local
+`8e18eff19`. A one-body edit to its five-function application over a local
 generic library costs:
 
 | Work | Full build | After the edit |
