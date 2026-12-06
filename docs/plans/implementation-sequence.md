@@ -2330,7 +2330,7 @@ this slice does not establish a compile-time limit.
 
 ### C-TIME-05: Work Done By A One-Body Edit
 
-**State:** measurement and gate delivered; reuse design is draft
+**State:** measurement and gate delivered; reuse design is accepted
 [RFC 0016](https://github.com/lang-gti-official/rfcs/pull/17), not implemented.
 
 A one-token edit to one function body in the Glazier Notes example analysed

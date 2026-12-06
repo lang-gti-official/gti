@@ -1,0 +1,3 @@
+import "ops.gti";
+import "consumer.gti";
+int main() { return existing(1); }

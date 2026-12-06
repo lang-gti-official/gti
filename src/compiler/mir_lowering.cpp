@@ -321,6 +321,18 @@ MirLoweringResult MirLowerer::lower(const HirProgram &source,
   return lowerVerified(source, failureMetadata, retention);
 }
 
+MirVerificationResult mir_detail::LoweringRounds::verifyProvisional(
+    const MirProgram &program, VerificationSession *session) const {
+  // Workers checked each completed body against the immutable seed. Only
+  // whole-program equality permits borrowing those proofs for this snapshot.
+  const VerificationSession::LoweringProofs proofs{program, checkedFunctions};
+  const VerificationSession::ProofScope proofScope(previous ? session : nullptr,
+                                                   proofs);
+  // This construction snapshot never reaches the optimizer. Run all program
+  // checks without retaining another copy in the whole-program cache.
+  return verifyMirProgramWithVerifiedBodies(program, nullptr, session);
+}
+
 MirLoweringResult
 MirLowerer::lowerVerified(const HirProgram &source,
                           const FailureMetadata &failureMetadata,
@@ -352,6 +364,8 @@ MirLowerer::lowerVerified(const HirProgram &source,
     // Hosted entry metadata is published with the startup plan in the final
     // rounds. The provisional snapshot can therefore be verified in place.
     MirCarrierAnalysis seedAnalysis(seed.program);
+    if (reuse)
+      rounds.checkedFunctions.resize(source.functionInstances().size());
     provisional =
         lowerProgram(source, failureMetadata, MirDefinedFailureEffects{}, false,
                      reuse, &seed.program, &seedAnalysis);
@@ -367,11 +381,9 @@ MirLowerer::lowerVerified(const HirProgram &source,
 
   const auto provisionalProof = [&] {
     const MirCarrierAnalysisScope scope(*provisionalAnalysis);
-    // Run all checks. This construction snapshot is never submitted to the
-    // optimizer, so do not retain another copy in the whole-program cache.
-    return mir_detail::verifyMirProgramWithVerifiedBodies(
-        provisional.program, nullptr, verification);
+    return rounds.verifyProvisional(provisional.program, verification);
   }();
+  rounds.checkedFunctions.clear();
   if (!provisionalProof.valid()) {
     for (const auto &error : provisionalProof.errors)
       provisional.errors.push_back({.body = {error.bodyKind, error.owner},

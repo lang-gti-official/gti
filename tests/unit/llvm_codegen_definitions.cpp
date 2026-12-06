@@ -1,3 +1,5 @@
+// Partition preparation preserves definitions, metadata, linkage and
+// diagnostics.
 #include "../../src/compiler/llvm/session.h"
 #include "gti/target.h"
 #include "unit_test.h"
@@ -25,6 +27,35 @@ void define(llvm::Module &module, llvm::StringRef name,
 }
 
 } // namespace
+
+GTI_UNIT_TEST(llvm_codegen_partition_declarations) {
+  llvm::LLVMContext context;
+  llvm::Module unit("partition", context);
+  const auto declaration = [&](llvm::StringRef name) {
+    auto *type = llvm::FunctionType::get(llvm::Type::getVoidTy(context), false);
+    return llvm::Function::Create(type, llvm::GlobalValue::ExternalLinkage,
+                                  name, unit);
+  };
+  declaration("unused");
+  auto *referenced = declaration("callee");
+  auto *metadata = declaration("metadata");
+  auto *marked = declaration("marked");
+  marked->setMetadata("gti.test", llvm::MDNode::get(context, {}));
+  unit.getOrInsertNamedMetadata("gti.references")
+      ->addOperand(
+          llvm::MDNode::get(context, llvm::ValueAsMetadata::get(metadata)));
+  define(unit, "caller", llvm::GlobalValue::ExternalLinkage);
+  auto *caller = unit.getFunction("caller");
+  llvm::IRBuilder<> builder(caller->getEntryBlock().getTerminator());
+  builder.CreateCall(referenced);
+  lang::native_llvm::prunePartitionDeclarations(unit);
+  require(!unit.getFunction("unused") && unit.getFunction("caller") == caller &&
+              unit.getFunction("callee") == referenced &&
+              unit.getFunction("metadata") == metadata &&
+              unit.getFunction("marked") == marked,
+          "pruning must preserve definitions, references and metadata");
+  return 0;
+}
 
 GTI_UNIT_TEST(llvm_codegen_definition_inventory) {
   using namespace lang::native_llvm;

@@ -36,6 +36,10 @@ makeMachine(const TargetInfo &target, LlvmBackendOptions options);
     llvm::function_ref<void(unsigned, llvm::LLVMContext &)> testProbe = {},
     llvm::function_ref<unsigned(const llvm::Function &)> sourcePartition = {});
 
+// Drop unused declarations from a source-partition clone before writing it.
+// Keep definitions and references from either IR or metadata.
+void prunePartitionDeclarations(llvm::Module &unit);
+
 // Partition validation consumes each expected definition once. The final
 // empty inventory proves that the units contain every expected symbol.
 using CodegenDefinitionInventory =

@@ -932,8 +932,10 @@ The counts come from `gti/work_census.h`. They are process-wide and cover
 every frontend the command ran, so staged constant and macro programs and
 isolated body checks are included. A count rises when the work runs, whether
 or not a later step reuses its result: a MIR body lowered in three program
-passes counts three times, and a body given to the verifier counts even when
-a stored receipt answers. A build served from the cache reports zeros.
+passes counts three times, and a body the verifier starts on counts even when
+a stored receipt answers part of the check. A body the verifier returns
+without examining, because the lowerer already checked it in the same batch,
+does not count. A build served from the cache reports zeros.
 
 Elapsed time on a shared machine cannot separate a small saving from noise.
 These counts are deterministic for one compiler, host and source tree, so a
@@ -969,10 +971,12 @@ identify its cached object. A hit skips the unit's LLVM optimization and
 machine-code generation. An edited body or a changed field access in a caller
 changes the actual input for that unit. Several source files can share a unit.
 Private GTI functions in a hosted executable are named from the source module,
-qualified declaration, and overload and specialization ordinals. Demanding
-another declaration's generic body can then preserve the names used by
-unchanged units. Virtual adapters use their dispatch-table slot, and the
-temporary candidate metadata for optimized dispatch is discarded before
+qualified declaration, concrete signature, and owner and function arguments.
+Demanding an earlier overload or specialization can then preserve the names
+used by unchanged callers. The module assigns distinct suffixes to colliding
+names. The full LLVM input still determines reuse. Virtual adapters use their
+dispatch-table slot. The backend discards temporary candidate metadata for
+optimized dispatch before
 partitioning at `-O0`. The published and imported native names retain their ABI.
 
 On a target-cache miss, the loader still reads the graph. The frontend can
@@ -3945,18 +3949,26 @@ incremental development builds, package specializations are partitioned by
 source independently of app functions, so a change confined to the app can
 reuse their object files. With at least six code generation units, the
 backend also separates generated helpers and library support functions
-from application definitions. It checks each unit's contents before
-reusing its object. Changes to a public signature or a dependency
+from application definitions. It divides the remaining units between support
+functions, grouped by symbol, and package code, grouped by source. A new
+standard library specialization can leave other support units untouched.
+It checks each unit's contents before reusing its object. Changes to a
+public signature or a dependency
 invalidate the corresponding evidence and recheck affected calls.
 
 Package archives also carry checked copy, move, borrow and transfer properties
 of concrete classes. Consumers compare these against their resolved class
-declarations before reusing them during body checking. The archive records
-portable call requirements inferred from function bodies, HIR full-expression
-assignments, and separate receipts for MIR structure and loan checks. A locally
-verified producer may include executable MIR for checked constexpr functions,
-constructors, and procedural macros. The consumer verifies the
-restored program and evaluates it with the current arguments and limits.
+declarations before reusing them during body checking. A concrete instance
+can also reuse a top-level, nongeneric class's properties when its sealed
+catalog and final lifecycle agree with the producer. Instances requested
+during registration may see only an early class identity. Missing or
+conflicting facts require structural analysis.
+
+The archive records portable call requirements inferred from function bodies,
+HIR full-expression assignments, and separate receipts for MIR structure and
+loan checks. A locally verified producer may include executable MIR for checked
+constexpr functions, constructors, and procedural macros. The consumer verifies
+the restored program and evaluates it with the current arguments and limits.
 A consumer imports these records only with a matching local archive receipt.
 When the package root is present, the complete producer closure must match.
 For direct imports that omit the root, version 6 stores a digest for each

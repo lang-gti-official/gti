@@ -21,6 +21,7 @@
 #include <llvm/Transforms/Utils/Cloning.h>
 
 #include <llvm/ADT/DenseMap.h>
+#include <llvm/ADT/SmallString.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/ADT/StringMap.h>
 #include <llvm/ADT/StringSet.h>
@@ -1018,7 +1019,11 @@ static void optimizeIncrementalUnit(llvm::Module &unit,
 // room for at least two package buckets, isolate generated functions and
 // dependency support code too. They otherwise dominate a small app edit.
 static unsigned firstPackageUnit(unsigned count) {
-  return count >= 6 ? 4u : 2u;
+  // With room for dedicated dependency units, divide the space after data,
+  // application code and helpers between support code and the package.
+  if (count < 6)
+    return 2;
+  return 3 + (count - 3) / 2;
 }
 
 static constexpr auto bodyMarker = "gti.body.input";
@@ -1148,6 +1153,21 @@ materializeBodyInputs(llvm::Module &module, const LlvmBodyQueries &queries,
   return inputs;
 }
 
+void prunePartitionDeclarations(llvm::Module &unit) {
+  llvm::SmallVector<llvm::GlobalValue *, 64> unused;
+  for (auto &value : unit.global_values()) {
+    if (!value.isDeclaration() || !value.use_empty() ||
+        value.isUsedByMetadata())
+      continue;
+    if (auto *object = llvm::dyn_cast<llvm::GlobalObject>(&value);
+        object && object->hasMetadata())
+      continue;
+    unused.push_back(&value);
+  }
+  for (auto *value : unused)
+    value->eraseFromParent();
+}
+
 // Partitioning and bitcode serialization take place on the owning thread.
 BackendArtifact emitObjectUnits(
     llvm::Module &module, const TargetInfo &target, LlvmBackendOptions options,
@@ -1222,6 +1242,11 @@ BackendArtifact emitObjectUnits(
       if (!value.use_empty())
         crossesUnit.insert(value.getName());
     }
+    // CloneModule copies every declaration. Once cross-unit uses are known
+    // for this clone, avoid serializing and parsing its unused prototypes.
+    // Workers still handle dead constant users and restore original linkage.
+    if (sourcePartition)
+      prunePartitionDeclarations(*part);
     auto &unit = units.at(nextPartition);
     if (sourcePartition && options.packageCode &&
         !options.packageCode->producer &&
@@ -1417,11 +1442,59 @@ BackendArtifact emitObjectUnits(
   return artifact;
 }
 
-// A newly demanded generic instance can renumber every later instance in the
-// sealed program. A closed executable may rename its compiler-owned functions,
-// including callbacks invoked by address. Published and imported ABI names
-// remain fixed. An ordinal can shift within one declaration's overloads or
-// specializations; the complete current IR still keys each cached object.
+// This is a placement and naming hint, never a cache key or ABI. Describe
+// types with source names instead of the dense IDs of reachable declarations.
+// Unusual shapes (e.g. anonymous callables) can share a hint. The module
+// collision check below keeps their symbols distinct, and the complete
+// current IR still keys each object.
+static void appendInstanceType(llvm::raw_ostream &out,
+                               const LoweredProgram &program,
+                               const SemanticType &type) {
+  out << '(' << unsigned(type.kind) << ',' << unsigned(type.nativeCScalar)
+      << ',' << unsigned(type.referenceAccess) << ','
+      << unsigned(type.pointerAccess) << ',' << type.arrayLength;
+  if (type.classId)
+    if (auto *decl = program.findClassDeclaration(type.classId))
+      out << ':' << decl->qualifiedName;
+  if (type.enumId)
+    if (auto *decl = program.findEnumDeclaration(type.enumId))
+      out << ':' << decl->qualifiedName;
+  for (const auto &argument : type.arguments)
+    appendInstanceType(out, program, argument);
+  for (const auto &argument : type.valueArguments)
+    out << '#' << argument.value;
+  out << ')';
+}
+
+static std::string instanceName(const LoweredProgram &program,
+                                const MirFunctionInstance &source,
+                                llvm::StringRef declaration) {
+  llvm::SmallString<256> identity;
+  llvm::raw_svector_ostream out(identity);
+  out << declaration << ':' << unsigned(source.receiverMutability);
+  const auto arguments = [&](const auto &instance) {
+    out << '<';
+    for (const auto &type : instance.typeArguments)
+      appendInstanceType(out, program, type);
+    for (const auto &value : instance.valueArguments)
+      out << '#' << value.value;
+    out << '>';
+  };
+  if (source.owner)
+    if (auto *owner = program.findClassInstance(*source.owner))
+      arguments(*owner);
+  arguments(source);
+  for (const auto &type : source.parameterTypes)
+    appendInstanceType(out, program, type);
+  out << '=';
+  appendInstanceType(out, program, source.returnType);
+  return "gti.f." + llvm::utohexstr(llvm::xxh3_64bits(
+                        llvm::arrayRefFromStringRef(out.str())));
+}
+
+// A newly demanded overload or specialization can precede an existing one in
+// the consumer. Keep references to the existing definition stable across that
+// edit. Only compiler-owned names in closed executables are eligible.
 static void stabilizeExecutableFunctionNames(
     llvm::Module &module, const LoweredProgram &program,
     std::span<const std::pair<HirFunctionInstanceId, llvm::Function *>>
@@ -1431,7 +1504,6 @@ static void stabilizeExecutableFunctionNames(
   if (!startup || program.embeddingPlan() || program.compiledNativeProducer())
     return;
   llvm::DenseMap<FunctionId, std::string> declarationNames;
-  llvm::StringMap<unsigned> overloadCounts;
   for (const auto &row : program.declarations()) {
     const auto *decl = std::get_if<LoweredFunctionDeclaration>(&row.payload);
     if (!decl)
@@ -1441,13 +1513,8 @@ static void stabilizeExecutableFunctionNames(
         unit ? unit->logicalName : std::to_string(decl->sourceUnit);
     identity.push_back('\0');
     identity += decl->qualifiedName;
-    const auto bytes = llvm::arrayRefFromStringRef(identity);
-    const auto digest = llvm::xxh3_64bits(bytes.data(), bytes.size());
-    const auto overload = overloadCounts[identity]++;
-    declarationNames[decl->id] =
-        "gti.f." + llvm::utohexstr(digest) + "." + std::to_string(overload);
+    declarationNames[decl->id] = std::move(identity);
   }
-  llvm::DenseMap<FunctionId, unsigned> specializationCounts;
   for (const auto &[id, function] : definitions) {
     const auto *source = mir.findFunctionInstance(id);
     if (!source || source->linkage != LanguageLinkage::Gti ||
@@ -1460,8 +1527,7 @@ static void stabilizeExecutableFunctionNames(
     const auto declaration = declarationNames.find(source->declaration);
     if (declaration == declarationNames.end())
       continue;
-    const auto ordinal = specializationCounts[source->declaration]++;
-    const auto base = declaration->second + "." + std::to_string(ordinal);
+    const auto base = instanceName(program, *source, declaration->second);
     std::string name = base;
     for (unsigned conflict = 0; module.getNamedValue(name); ++conflict)
       name = base + "." + std::to_string(conflict);
@@ -1624,13 +1690,14 @@ BackendArtifact Session::emitObject() {
                           llvm::xxh3_64bits(
                               llvm::arrayRefFromStringRef(source->second)) %
                           (options_.codegen.units - first));
-        } else {
-          owners[function] =
-              first == 4 && options_.packageCode->dependencySources.contains(
-                                instance->sourceUnit)
-                  ? 3u
-                  : 1u;
-        }
+        } else if (first > 3 &&
+                   options_.packageCode->dependencySources.contains(
+                       instance->sourceUnit)) {
+          // A newly demanded overload should only disturb one support unit.
+          const auto name = llvm::arrayRefFromStringRef(function->getName());
+          owners[function] = 3 + llvm::xxh3_64bits(name) % (first - 3);
+        } else
+          owners[function] = 1;
       }
     }
     discardDispatchCandidateInventory(module_);
@@ -1642,7 +1709,7 @@ BackendArtifact Session::emitObject() {
           if (options_.packageCode &&
               !options_.packageCode->partitionSources.empty() &&
               options_.codegen.units >= 4)
-            return firstPackageUnit(options_.codegen.units) == 4 ? 2u : 1u;
+            return firstPackageUnit(options_.codegen.units) > 3 ? 2u : 1u;
           const auto name = function.getName();
           return firstBucket +
                  static_cast<unsigned>(
