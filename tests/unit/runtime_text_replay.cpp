@@ -1,6 +1,7 @@
 // Rebuild receipts preserve all non-literal source bytes and reject corrupt,
 // overlapping, unproved and out-of-project edit ranges.
 #include "../../src/driver/runtime_text_replay.h"
+#include "gti/runtime_text_sites.h"
 #include "unit_test.h"
 
 #include <stdexcept>
@@ -25,6 +26,18 @@ BuildSourceMaterialRecord material(SourceUnitId id, std::string path,
           .sha256 = hash.finishHex()};
 }
 } // namespace
+
+// Replay clients can validate a recorded scalar without the frontend query.
+GTI_UNIT_TEST(body_query_input_value) {
+  require(checkedBodyInputValue(SemanticType::Bool, "false") == 0 &&
+              checkedBodyInputValue(SemanticType::Int32, "42") == 42,
+          "replay rejected a canonical scalar input");
+  require(!checkedBodyInputValue(SemanticType::Bool, "0") &&
+              !checkedBodyInputValue(SemanticType::Int32, "042") &&
+              !checkedBodyInputValue(SemanticType::Int32, "2147483648"),
+          "replay accepted an input that needs a new type check");
+  return 0;
+}
 
 GTI_UNIT_TEST(runtime_text_source_receipt) {
   const std::string source = R"(f("old", "old", "last");)";

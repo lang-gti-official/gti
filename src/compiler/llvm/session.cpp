@@ -7,7 +7,7 @@
 #include "debug_info.h"
 #include "dispatch.h"
 #include "gti/llvm_runtime_text.h"
-#include "gti/runtime_text_literals.h"
+#include "gti/runtime_text_sites.h"
 #include "gti/support.h"
 #include "instrumentation.h"
 #include "loop_invariants.h"

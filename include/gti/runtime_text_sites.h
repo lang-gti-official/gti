@@ -3,6 +3,7 @@
 #include "gti/mir.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -54,5 +55,10 @@ struct RuntimeTextLiteral {
 };
 
 [[nodiscard]] bool isPlainRuntimeText(std::string_view bytes);
+
+// Replay can check a token against its recorded scalar type without access
+// to the frontend. The frontend still decides which inputs may be replayed.
+[[nodiscard]] std::optional<std::uint64_t>
+checkedBodyInputValue(SemanticType::Kind type, std::string_view spelling);
 
 } // namespace lang

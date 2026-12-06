@@ -1,6 +1,6 @@
 #include "abi.h"
 #include "gti/llvm_runtime_text.h"
-#include "gti/runtime_text_literals.h"
+#include "gti/runtime_text_sites.h"
 #include "layout.h"
 #include "session.h"
 
