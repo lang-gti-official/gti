@@ -6588,7 +6588,18 @@ private:
     const bool storedParent =
         parent != nullptr && parent->kind == MirLoanKind::Stored;
     for (auto &owner : loan.additionalDependencies) {
-      if (owner.parent == 0 && storedParent)
+      // A local carrier's own shell (a task keeps a reference argument to it
+      // itself) is body-owned storage, not a referent the parent group
+      // protects: like any owned local input it needs no parent loan.
+      const MirPlace *owned = output.findPlace(owner.source);
+      const bool carrierShell = storedParent && owned != nullptr &&
+                                owned->root == MirPlaceRootKind::Binding &&
+                                owned->projections.empty() &&
+                                owned->type.kind != SemanticType::Reference &&
+                                owned->traits.containsBorrowedState &&
+                                owner.source != loan.source &&
+                                owner.source != parent->source;
+      if (owner.parent == 0 && storedParent && !carrierShell)
         owner.parent = loan.parent;
       // An owner named through a reference formal reborrows its entry loan.
       if (owner.parent == 0)
@@ -9318,6 +9329,18 @@ private:
                          return owner.type == type.arguments.front() &&
                                 owner.compilerCapability ==
                                     CompilerCapabilityTypeKind::ErasedObject;
+                       });
+  }
+
+  // Draft RFC 0015: std::task<T>, whose frame keeps its call's arguments.
+  [[nodiscard]] bool asyncTaskType(const SemanticType &type) const {
+    return type.kind == SemanticType::Class &&
+           std::any_of(program.classInstances().begin(),
+                       program.classInstances().end(),
+                       [&](const HirClassInstance &owner) {
+                         return owner.type == type &&
+                                owner.compilerCapability ==
+                                    CompilerCapabilityTypeKind::AsyncTask;
                        });
   }
 
@@ -12388,13 +12411,25 @@ private:
         // access, but keeps its own record when it lends that place at a
         // different one (two tasks that read one owner, relayed through a
         // result whose type grants exclusive access).
+        // A reference to a local carrier relays the referent of the carrier's
+        // own Stored group: it reborrows through that group, not through the
+        // primary supplier's (async slice 3f).
+        MirLoanId through = 0;
+        if (parameter < arguments.size() &&
+            parameter < value.parameterTypes.size() &&
+            value.parameterTypes[parameter].kind == SemanticType::Reference)
+          if (const MirLoan *held =
+                  output.findLoan(loanForValue(arguments[parameter]));
+              held != nullptr && held->kind == MirLoanKind::Stored &&
+              !held->entry && held->source == source && !held->carriers.empty())
+            through = held->id;
         if (source != 0 &&
             (source != origin ||
              ((value.borrowOrigin != BorrowOriginKind::Argument ||
                parameter != value.borrowArgument) &&
               access != output.loans[loan - 1].access))) {
           output.loans[loan - 1].additionalDependencies.push_back(
-              {.source = source, .access = access});
+              {.source = source, .parent = through, .access = access});
         }
         if (inherited != 0 && inherited <= output.loans.size()) {
           const auto inheritedDependencies =
@@ -12723,6 +12758,44 @@ private:
           resultDependencies = MirBorrowDependencySet{
               .possibleAlternatives = instantiated->possibleAlternatives};
         resultDependencies->dependencies = std::move(complete);
+      }
+      // A task keeps its call's reference arguments themselves (draft RFC
+      // 0015): its frame can reach the referent of each one, not only what
+      // that referent stores. A reference to a borrow carrier therefore also
+      // lends the carrier's own storage at the reference's access, beside the
+      // carrier's external referents relayed above.
+      if (kind == MirLoanKind::Stored &&
+          value.borrowOrigin == BorrowOriginKind::Argument &&
+          asyncTaskType(value.info.type)) {
+        std::vector<std::size_t> suppliers = value.borrowArguments;
+        if (suppliers.empty())
+          suppliers.push_back(value.borrowArgument);
+        for (const std::size_t parameter : suppliers) {
+          if (parameter >= arguments.size() ||
+              parameter >= value.parameterTypes.size() ||
+              parameter >= originCall.operands.size())
+            continue;
+          const SemanticType &type = value.parameterTypes[parameter];
+          const HirValue *input = findValue(arguments[parameter]);
+          if (type.kind != SemanticType::Reference ||
+              type.arguments.size() != 1 || input == nullptr ||
+              !input->info.traits.containsBorrowedState)
+            continue;
+          const MirPlaceId shell = originCall.operands[parameter].place;
+          if (shell == 0) {
+            valid = false;
+            continue;
+          }
+          auto &published = output.loans[loan - 1];
+          const MirLoanDependency dependency{.source = shell,
+                                             .access = type.referenceAccess};
+          if ((published.source != shell ||
+               published.access != type.referenceAccess) &&
+              std::find(published.additionalDependencies.begin(),
+                        published.additionalDependencies.end(),
+                        dependency) == published.additionalDependencies.end())
+            published.additionalDependencies.push_back(dependency);
+        }
       }
       // A direct read-only reference publishes shared access to each possible
       // referent, even when the call borrowed a supplier exclusively.
@@ -14769,6 +14842,27 @@ private:
         const std::vector<Scope> incomingScopes = scopes;
         const std::vector<TemporaryDrop> incomingTemporaryDrops =
             temporaryDrops;
+        // An await consumes its task binding, so the loans the task held
+        // end with it here, before the next wait: a task waited later may
+        // be one this task borrowed. (Liveness alone would keep them to the
+        // end of the `?` statement, where every wait uses its binding.)
+        std::vector<MirLoanId> consumed;
+        for (const HirValue &candidate : source.values) {
+          if (candidate.fullExpression != waitValue->fullExpression ||
+              candidate.kind != HirValueKind::Move ||
+              candidate.operands.size() != 1)
+            continue;
+          const HirValue *moved = findValue(candidate.operands.front());
+          const auto binding = moved == nullptr
+                                   ? localSymbols.end()
+                                   : localSymbols.find(moved->symbol);
+          if (binding == localSymbols.end())
+            continue;
+          if (const auto held = bindingLoans.find(binding->second);
+              held != bindingLoans.end())
+            consumed.insert(consumed.end(), held->second.groups.begin(),
+                            held->second.groups.end());
+        }
         emitValue(wait, true);
         if (terminated()) {
           valid = false;
@@ -14776,6 +14870,7 @@ private:
         }
         endFullExpressionLoans(incomingScopes);
         emitTemporaryDrops(incomingTemporaryDrops, wait, boundary->statement);
+        endSemanticLoansIfActive(consumed, boundary->statement);
       }
       emitScopeExit(0);
       publishReturnOwnership(returnedValue);

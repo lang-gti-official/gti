@@ -5614,6 +5614,21 @@ it to `async_task_take`) or by `std::async::run`. So the caller cannot use a
 borrowed owner in a conflicting way while the task lives, and the frame's own
 uses of the parameter, across its suspensions, need no rule of their own: the
 referent is unavailable to everyone else until the frame has completed.
+A reference parameter is kept by the frame itself, so when its referent is a
+borrow carrier (a task, or any type with `containsBorrowedState`) the task
+lends the carrier's own storage too, not only what the carrier references:
+the call's relay (`borrowedSourcePlace`) records the carried referents, and
+the call-result loan also gets a dependency on the argument's place at the
+reference's access (the carrier shell). A relayed referent reached through a
+reference parameter is recorded at the primary's declared access when it is
+the primary supplier and at the reference's access otherwise, with the
+argument's own non-entry loan as its parent. In `deriveRetainedShape` the
+shell dependency keeps no parent, because the shell is not storage the
+carried referent's loan protects. The program verifier checks the shell with
+a physical canonical origin (`canonicalBorrowOrigin(..., true)`), so a
+contract that drops it or weakens its access is rejected; a synchronous call
+needs no such rule, because its result can hold the reference only as a
+field of matching type (`storesCarrierReference`).
 `std::task<T>` is a borrow carrier (`containsBorrowedState`) whose one
 mutable stored-reference field the prelude declares, never initialized or
 read, so the existing carrier vocabulary names its loans; the representation
@@ -5728,7 +5743,12 @@ cancel calls first, then each await, whose `Suspend` is an ordinary edge, so
 borrow checking, carrier flow, the task audit and frame lowering need no
 rule of their own: the awaits consume the tasks (with drop flags cleared, as
 for any move), the audit still proves no other task survives, and frame
-lowering numbers their suspensions like any other. The formed residual stays
+lowering numbers their suspensions like any other. Loan liveness is
+statement-granular, so each exit await ends the loans of the tasks its full
+expression moves before the next wait begins; a task waited for after a task
+that borrows it is therefore free. A task mutably borrowed by another live
+task stays a conflict (`GTI-S2017`): its cancel request, issued before any
+await, uses it while the borrower lives. The formed residual stays
 live across those suspensions, so its return slot gets the fallible-return
 rollback lifetime a cleanup that may fail would give it. A reference to a
 waited task that is still live conflicts with the await's move (`GTI-S2017`);

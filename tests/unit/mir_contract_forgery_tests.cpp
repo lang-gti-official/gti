@@ -4625,6 +4625,230 @@ GTI_UNIT_TEST(async_task_suppliers) {
   return async_suppliers::failures == 0 ? 0 : 1;
 }
 
+// Async slice 3f: a task keeps its reference arguments themselves, so a
+// reference to a borrow carrier lends the carrier's own storage at the
+// reference's access, beside the carrier's external referent it relays at
+// the call's access. The program verifier reconstructs both.
+namespace async_carrier_references {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+constexpr std::string_view source = R"(
+import std.async;
+struct Buffer {
+  mut int32_t size;
+};
+class Peek {
+public:
+  Buffer& buffer;
+  Peek(Buffer& buffer) : buffer(buffer) {}
+};
+async int32_t look(Peek& peek) { return peek.buffer.size; }
+async int32_t held() {
+  Buffer buffer{.size = 1};
+  Peek peek = Peek(buffer);
+  return await look(peek);
+}
+int main() { return 0; }
+)";
+
+lang::FrontendResult analyze() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-carrier-references/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+// The call of `look`: its task loan relays the buffer and holds the `Peek`
+// shell as one shared additional dependency.
+struct Shell {
+  lang::MirLoan *loan = nullptr;
+  lang::MirLoanDependency *shell = nullptr;
+};
+
+Shell findShell(lang::MirProgram &program) {
+  for (auto &function : lang::MirProgramTestAccess::functions(program)) {
+    if (!function.body.async)
+      continue;
+    for (auto &block : function.body.blocks)
+      for (auto &instruction : block.instructions) {
+        if (instruction.kind != lang::MirInstructionKind::Call ||
+            !instruction.loan)
+          continue;
+        for (auto &loan : function.body.loans) {
+          if (loan.id != *instruction.loan ||
+              loan.kind != lang::MirLoanKind::Stored)
+            continue;
+          for (auto &dependency : loan.additionalDependencies) {
+            const auto *place = function.body.findPlace(dependency.source);
+            if (place != nullptr &&
+                place->root == lang::MirPlaceRootKind::Binding &&
+                place->projections.empty() &&
+                place->type.kind == lang::SemanticType::Class &&
+                dependency.source != loan.source)
+              return {&loan, &dependency};
+          }
+        }
+      }
+  }
+  return {};
+}
+
+void carrierShells() {
+  const lang::FrontendResult frontend = analyze();
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(),
+         "the carrier-reference fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
+         "the unmodified carrier-reference program verifies");
+  {
+    lang::MirProgram program = frontend.mir;
+    const auto found = findShell(program);
+    expect(found.shell != nullptr &&
+               found.shell->access == lang::AccessMode::ReadOnly &&
+               found.loan->access == lang::AccessMode::ReadOnly,
+           "the task holds the carrier shell and its referent shared");
+  }
+  const auto forged = [&](const char *message, auto &&mutate) {
+    lang::MirProgram program = frontend.mir;
+    const auto found = findShell(program);
+    expect(found.shell != nullptr, message);
+    if (found.shell == nullptr)
+      return;
+    mutate(found);
+    expect(!lang::verifyMirProgram(program).valid(), message);
+  };
+  forged("MIR rejects a task loan that drops the carrier shell it references",
+         [](const Shell &found) {
+           const lang::MirLoanDependency dropped = *found.shell;
+           std::erase(found.loan->additionalDependencies, dropped);
+         });
+  forged("MIR rejects a shared carrier shell held as exclusive",
+         [](const Shell &found) {
+           found.shell->access = lang::AccessMode::Mutable;
+         });
+}
+
+} // namespace
+} // namespace async_carrier_references
+
+GTI_UNIT_TEST(async_task_carrier_references) {
+  async_carrier_references::carrierShells();
+  return async_carrier_references::failures == 0 ? 0 : 1;
+}
+
+// Async slice 3f: an async function returning a class while a local's
+// destructor may fail keeps the result in its return slot until cleanup
+// succeeds. Its ReturnResult transfer is the last instruction before the
+// frame completes, and AsyncComplete stays immediately before the return.
+namespace async_return_slot {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+constexpr std::string_view source = R"(
+import std.async;
+class Tracked {
+  int32_t id;
+public:
+  Tracked(int32_t id) : id(id) {}
+  ~Tracked() { std::println(this.id); }
+};
+async Tracked make(int32_t id) {
+  Tracked result{id};
+  Tracked local{id + 100};
+  await std::async::yield_now();
+  return result;
+}
+int main() { return 0; }
+)";
+
+lang::FrontendResult analyze() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-return-slot/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+void returnSlot() {
+  const lang::FrontendResult frontend = analyze();
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(), "the return-slot fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  for (const auto level :
+       {lang::OptimizationLevel::O0, lang::OptimizationLevel::O3}) {
+    lang::OptimizedProgram optimized = lang::OptimizationPipeline().run(
+        lang::OptimizationRequest{.hir = frontend.hir,
+                                  .mir = frontend.mir,
+                                  .level = level,
+                                  .target = lang::TargetInfo::host()});
+    for (const auto &error : optimized.report.outputVerification.errors)
+      std::cerr << "  error: " << error.message << '\n';
+    expect(optimized.valid(), "the lowered return-slot frame verifies");
+    if (!optimized.valid())
+      continue;
+    // Swap the completion ahead of the result's transfer out of its slot.
+    bool swapped = false;
+    for (auto &function :
+         lang::MirProgramTestAccess::functions(optimized.mir)) {
+      if (!function.body.asyncResume)
+        continue;
+      for (auto &block : function.body.blocks) {
+        auto &instructions = block.instructions;
+        if (block.terminator.kind != lang::MirTerminatorKind::Return ||
+            instructions.size() < 2 ||
+            instructions.back().kind !=
+                lang::MirInstructionKind::AsyncComplete ||
+            instructions[instructions.size() - 2].kind !=
+                lang::MirInstructionKind::Lifecycle)
+          continue;
+        std::swap(instructions.back(), instructions[instructions.size() - 2]);
+        swapped = true;
+      }
+    }
+    expect(swapped, "the frame transfers its result just before completion");
+    expect(!lang::verifyMirProgram(optimized.mir).valid(),
+           "MIR rejects a frame completed before its result leaves the "
+           "return slot");
+  }
+}
+
+} // namespace
+} // namespace async_return_slot
+
+GTI_UNIT_TEST(async_return_slot_completion) {
+  async_return_slot::returnSlot();
+  return async_return_slot::failures == 0 ? 0 : 1;
+}
+
 GTI_UNIT_TEST(async_frame_lowering) {
   const lang::FrontendResult frontend = async_frames::analyze();
   for (const auto &diagnostic : frontend.diagnostics)

@@ -15111,6 +15111,18 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
         }
         return false;
       };
+  // The final instruction before a return. An async resume body completes
+  // its frame (`AsyncComplete`) after it, immediately before the return; the
+  // result was already published into the frame before that completion.
+  const auto lastBeforeReturn = [&](const MirBlock &block,
+                                    const MirInstruction &instruction) {
+    const auto &instructions = block.instructions;
+    if (&instruction == &instructions.back())
+      return true;
+    return body.asyncResume && instructions.size() >= 2 &&
+           &instruction == &instructions[instructions.size() - 2] &&
+           instructions.back().kind == MirInstructionKind::AsyncComplete;
+  };
   const auto prematureReturnTransfer =
       [&](const MirBlock &block, const MirInstruction &instruction,
           const MirDropObligation &obligation) {
@@ -15934,7 +15946,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                (instruction.kind == MirInstructionKind::Lifecycle &&
                 source->kind == MirDropObligationKind::ReturnResult &&
                 instruction.hirValue == source->value &&
-                &instruction == &block.instructions.back() &&
+                lastBeforeReturn(block, instruction) &&
                 block.terminator.kind == MirTerminatorKind::Return &&
                 block.terminator.value &&
                 block.terminator.value->kind == MirOperandKind::Value &&

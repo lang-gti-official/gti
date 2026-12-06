@@ -377,6 +377,35 @@ async int32_t caller() {
 }
 ```
 
+A reference argument stays a reference in the task's frame, so the task
+borrows the referenced object itself as well as anything that object refers
+to. Passing a reference to a borrow carrier, such as a view or another task,
+therefore keeps the carrier borrowed at the reference's access: moving,
+replacing or mutating it, or awaiting a referenced task, while the borrowing
+task lives is `GTI-S2017`. Through a shared reference the task can only read
+what the carrier refers to, even when the carrier itself could write it:
+
+```gti
+async int32_t answer() {
+  await std::async::yield_now();
+  return 41;
+}
+
+async int32_t watch(std::task<int32_t>& task) {
+  await std::async::yield_now();
+  return 1;
+}
+
+async int32_t pair() {
+  std::task<int32_t> first = answer();
+  auto second = watch(first);
+  // int32_t a = await first;  // GTI-S2017: second still borrows first
+  int32_t b = await second;
+  int32_t a = await first;     // accepted: second was consumed
+  return a + b;
+}
+```
+
 Each such argument keeps its own access in the task, except that the task's
 first borrowing argument is held at the task's own access: exclusive when any
 borrowing parameter's type grants exclusive access. A `std::task<T>` grants

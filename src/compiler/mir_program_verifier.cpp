@@ -6089,6 +6089,10 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
       }
       {
         std::vector<MirLoanDependency> expectedSources;
+        // Carrier shells a task's reference arguments lend (draft RFC 0015):
+        // physical places, compared without resolving them to the external
+        // referents their carriers hold.
+        std::vector<MirLoanDependency> expectedShells;
         const auto appendSources = [&](const MirOperand &operand,
                                        const SemanticType *parameter = nullptr,
                                        bool primary = false) {
@@ -6115,8 +6119,41 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
               source.access = loan->kind == MirLoanKind::CallResult
                                   ? instruction.borrowAccess
                                   : parameter->referenceAccess;
+          // A task keeps its reference arguments themselves (draft RFC
+          // 0015). Through a reference to a borrow carrier it reaches what
+          // the carrier stores only as far as that reference allows, as the
+          // call's declared access does for its primary supplier; it lends
+          // the carrier's own storage at the reference's access too.
+          const bool taskCarrierReference =
+              parameter != nullptr &&
+              parameter->kind == SemanticType::Reference &&
+              parameter->arguments.size() == 1 &&
+              loan->kind == MirLoanKind::Stored &&
+              exactMirCapabilityClass(program, instruction.info.type,
+                                      CompilerCapabilityTypeKind::AsyncTask) &&
+              isPotentiallyBorrowedCarrier(program,
+                                           parameter->arguments.front());
+          if (taskCarrierReference)
+            for (auto &source : sources)
+              source.access = primary ? instruction.borrowAccess
+                                      : parameter->referenceAccess;
           expectedSources.insert(expectedSources.end(), sources.begin(),
                                  sources.end());
+          if (taskCarrierReference) {
+            const MirOperand *staged = &operand;
+            for (std::size_t guard = 0; staged->kind == MirOperandKind::Value &&
+                                        guard <= body.values.size();
+                 ++guard) {
+              const auto *stage = definitionFor(body, staged->value);
+              if (stage == nullptr || stage->operands.size() != 1 ||
+                  (stage->kind != MirInstructionKind::CallInput &&
+                   stage->kind != MirInstructionKind::Move))
+                break;
+              staged = &stage->operands.front();
+            }
+            expectedShells.push_back({.source = staged->place,
+                                      .access = parameter->referenceAccess});
+          }
         };
         if (instruction.borrowOrigin == BorrowOriginKind::Receiver &&
             instruction.receiver) {
@@ -6145,6 +6182,23 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
         if (inlineSources)
           expectedSources = *inlineSources;
         const auto actualSources = concreteDependencies(*loan);
+        for (const auto &shell : expectedShells) {
+          const auto physical =
+              canonicalBorrowOrigin(body, shell.source, bindingLoans, true);
+          if (std::none_of(actualSources.begin(), actualSources.end(),
+                           [&](const MirLoanDependency &candidate) {
+                             return candidate.access == shell.access &&
+                                    sameCanonicalPlace(
+                                        physical, canonicalBorrowOrigin(
+                                                      body, candidate.source,
+                                                      bindingLoans, true));
+                           }))
+            return verificationFailure(
+                body, owner,
+                "task loan does not hold the carrier its reference argument "
+                "lends at that reference's access",
+                block.id, instruction.id);
+        }
         if (!mappedCallSources.empty()) {
           expectedSources = mappedCallSources;
           expectedSources.insert(expectedSources.end(),
