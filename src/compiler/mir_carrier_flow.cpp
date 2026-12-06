@@ -5,10 +5,15 @@
 #include "mir_flow_map.h"
 #include "mir_verification_queries.h"
 
+#include <llvm/Support/thread.h>
+
 #include <algorithm>
+#include <atomic>
 #include <deque>
+#include <exception>
 #include <functional>
 #include <iterator>
+#include <mutex>
 #include <set>
 #include <tuple>
 #include <type_traits>
@@ -189,8 +194,16 @@ cleanupDestructorReach(const MirProgram &program,
   result.erase(std::unique(result.begin(), result.end()), result.end());
   return result;
 }
+struct AnalysisContext;
+struct SharedCallEffects {
+  AnalysisContext *parent;
+  std::mutex mutex;
+  std::exception_ptr failure;
+};
+
 struct AnalysisContext {
   const MirProgram *program = nullptr;
+  SharedCallEffects *shared = nullptr;
   std::unordered_map<const SemanticType *, bool> scalarLayouts;
   // Constructor recursion cannot certify itself as having no outward stores.
   std::set<HirConstructorInstanceId> activeConstructors;
@@ -3145,6 +3158,24 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
     const auto *function = root && root->id == id
                                ? root
                                : context.program->findFunctionInstance(id);
+    if (auto *shared = context.shared; shared && function) {
+      // Solve an entire reachable graph under one lock. No worker can read
+      // a recursive provisional fact, even if an exceptional solve aborts.
+      std::lock_guard lock(shared->mutex);
+      if (shared->failure)
+        std::rethrow_exception(shared->failure);
+      auto &parent = *shared->parent;
+      try {
+        if (!parent.callEffects.contains(id))
+          solveCallEffects(function->body, parent, function);
+      } catch (...) {
+        shared->failure = std::current_exception();
+        throw;
+      }
+      context.callEffects.emplace(id, parent.callEffects.at(id));
+      context.changed(id);
+      return;
+    }
     functions.emplace(id, function);
     context.callEffects.emplace(
         id, MirRetainingStoreEffects{.returnedOrigins = std::vector<Root>{},
@@ -3330,6 +3361,76 @@ const MirClassInstance *findMirClassByType(const MirProgram &program,
 std::uint64_t activeMirCarrierSession(const MirProgram &program) {
   const auto *analysis = activeMirCarrierAnalysis(program);
   return analysis ? analysis->implementation->session : 0;
+}
+
+unsigned MirBodyWorkers::count(std::size_t functions, unsigned jobs) {
+  return functions < 64 ? 1u : std::clamp(jobs, 1u, 4u);
+}
+
+void MirBodyWorkers::run(
+    unsigned workers, std::size_t bodies, MirCarrierAnalysis *parent,
+    Input input,
+    const std::function<void(std::size_t, MirCarrierAnalysis *)> &process) {
+  struct Lane {
+    std::unique_ptr<MirCarrierAnalysis> analysis;
+    std::size_t index = 0;
+    std::exception_ptr failure;
+  };
+  std::vector<Lane> lanes(workers);
+  SharedCallEffects shared{.parent = parent ? &parent->implementation->context
+                                            : nullptr};
+  std::atomic<std::size_t> next = 0;
+  const auto run = [&](unsigned i) {
+    auto &lane = lanes[i];
+    try {
+      std::optional<MirCarrierAnalysisScope> scope;
+      if (parent) {
+        lane.analysis = std::make_unique<MirCarrierAnalysis>(parent->program());
+        lane.analysis->implementation->context.shared = &shared;
+        if (input == Input::Program)
+          scope.emplace(*lane.analysis);
+      }
+      for (;;) {
+        lane.index = next.fetch_add(1, std::memory_order_relaxed);
+        if (lane.index >= bodies)
+          break;
+        process(lane.index, lane.analysis.get());
+      }
+    } catch (...) {
+      lane.failure = std::current_exception();
+    }
+  };
+  std::vector<llvm::thread> threads;
+  threads.reserve(workers);
+  const auto join = [&] {
+    for (auto &thread : threads)
+      thread.join();
+  };
+  try {
+    for (unsigned i = 0; i < workers; ++i)
+      threads.emplace_back(std::optional<unsigned>{8u << 20}, run, i);
+  } catch (...) {
+    join();
+    throw;
+  }
+  join();
+  const Lane *failed = nullptr;
+  for (const auto &lane : lanes)
+    if (lane.failure && (!failed || lane.index < failed->index))
+      failed = &lane;
+  if (failed)
+    std::rethrow_exception(failed->failure);
+
+  // Later program contracts consume the same body flows as serial checking.
+  // Detached caller bodies may change or disappear and are never retained.
+  if (parent && input == Input::Program) {
+    auto &target = *parent->implementation;
+    for (auto &lane : lanes) {
+      auto &from = *lane.analysis->implementation;
+      target.flows.merge(from.flows);
+      target.programlessFlows.merge(from.programlessFlows);
+    }
+  }
 }
 
 MirCarrierAnalysis::MirCarrierAnalysis(const MirProgram &program)
