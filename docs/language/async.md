@@ -1,6 +1,6 @@
 # Async Functions and Await
 
-Status: Working draft of slices 1 and 2, and steps 3a to 3d of slice 3, of the draft
+Status: Working draft of slices 1 and 2, and steps 3a to 3e of slice 3, of the draft
 [RFC 0015](https://github.com/lang-gti-official/rfcs/pull/16). The RFC is not
 an accepted design; this chapter records what the reference compiler
 implements today and marks the RFC's other parts as future work.
@@ -9,7 +9,8 @@ An async function is a function whose body can pause at an `await` and
 continue later, without a thread of its own. Calling one starts a **task**;
 awaiting the task waits for its body to finish and takes its result. Tasks
 run on one thread with a deterministic scheduler, which can also suspend a
-task until a deadline (section 5). There is no I/O or cancellation yet.
+task until a deadline (section 5) and ask a task to stop early (section 6).
+There is no I/O yet.
 
 ## 1. Declaring an async function
 
@@ -60,8 +61,8 @@ The compiler rejects:
   `break` or `continue` while the task is still owned, including through an
   aggregate, payload, capture or container that owns it (`GTI-S2137`); the
   diagnostic points at the task's creation and names the exit;
-- a `?` exit while a task is still owned (`GTI-S2138`). Waiting for such a
-  task first requires cancellation, which slice 1 does not have.
+- a `?` exit while a task is still owned (`GTI-S2138`). Request its
+  cancellation and await it before the `?` (section 6).
 
 ## 3. Await
 
@@ -78,8 +79,9 @@ The protocol has three operations, all called by the compiler or the
 scheduler, never written by programs: `await_suspend(T&, waker)` reports
 whether the awaiting task must suspend and arranges its wake-up;
 `await_resume(T, waker)` consumes the operand and produces the result;
-`await_cancel(T&)` asks the awaited operation to end early. Cancellation is
-not implemented yet (section 8), so every `await_cancel` does nothing.
+`await_cancel(T&)` asks the awaited operation to end early (section 6): for a
+task it requests the task's cancellation; a yield, a sleep and a cancellation
+query hold no state of their own, so theirs does nothing.
 
 `await` owns its operand. A temporary is consumed in place, and a named local
 or by-value parameter is moved, so it is unavailable afterwards. Awaiting any
@@ -137,7 +139,7 @@ hook, which wakes its awaiter.
 
 `std::async::run` panics when no task is runnable and no timer is pending
 before `task` finishes, when it is called from inside a task that `run` is
-already driving, and when it is called during failure cleanup (section 7).
+already driving, and when it is called during failure cleanup (section 8).
 
 ## 5. Timers
 
@@ -157,9 +159,8 @@ Both return a `std::async::sleep_awaitable`. Awaiting it suspends the task
 until the deadline has passed and produces
 `expected<void, std::async::wait_error>`. Every wait that can last a
 caller-chosen time is fallible, so that cancellation can end it early with
-`wait_error::cancelled`. Nothing produces that value yet: cancellation is
-future work, and today a sleep always succeeds. A sleeping function is
-therefore fallible or handles the result where it sleeps:
+`wait_error::cancelled` (section 6); otherwise a sleep succeeds. A sleeping
+function is therefore fallible or handles the result where it sleeps:
 
 ```gti
 import std.async;
@@ -175,8 +176,9 @@ async expected<int32_t, std::async::wait_error> poll() {
 `std::from` conformance, as for any other error
 ([expected](expected.md)).
 
-A sleep always suspends, even when its deadline has already passed or its
-duration is zero or negative. The task is never resumed before its deadline.
+A sleep suspends even when its deadline has already passed or its duration
+is zero or negative. The task is never resumed before its deadline, unless
+it is asked to cancel (section 6).
 
 **Scheduling.** `std::async::run` works in rounds. At the start of each
 round it reads the clock, if any timer is pending, and schedules every task
@@ -234,7 +236,57 @@ returns `now()`, `sleep` and `run` use the steady clock again.
 `run_with_virtual_clock` panics where `run` does, including when it is called
 from inside a running task.
 
-## 6. Borrowing
+## 6. Cancellation
+
+Cancellation is a request, never a teardown: a cancelled task keeps running
+and returns from its body as usual, and nothing is destroyed at an `await`.
+The request makes the task's current wait, or its next one, end early with
+that operation's `cancelled` error, which the task propagates with `?` or
+handles.
+
+- `std::task<T> std::async::cancel<T>(std::task<T> task)` requests and returns
+  the same task, which must still be consumed. `await
+  std::async::cancel(std::move(task))` produces the task's own result: the
+  `cancelled` error that `?` carried out of it, a value it chose to return
+  after handling the error, or the value of a task that had already finished.
+  A request never removes a result. `cancel` is an ordinary synchronous
+  function, so synchronous code can request and then `run` the task. The
+  returned task keeps the loans of the original (section 7).
+- The request is **sticky**: it stays set for the rest of the task. A task
+  asleep wakes at once with `wait_error::cancelled`; a sleep started later
+  fails at once, without suspending. A task awaiting another task passes the
+  request on to it, and so on down the chain of awaits, to the sleep at the
+  bottom; the tasks above stay suspended until the task they await returns.
+- `yield_now()` ignores the request: a yield always completes promptly.
+- `await std::async::cancellation_requested()` never suspends and produces
+  whether the current task has been asked to cancel, for a computation that
+  polls between steps instead of waiting on a cancellable operation.
+- Requests are idempotent: a repeated request, or one on a finished task,
+  changes nothing.
+
+```gti
+import std.async;
+import std.chrono;
+
+async expected<int32_t, std::async::wait_error> poll() {
+  ?await std::async::sleep(std::chrono::hours(1));
+  return 1;
+}
+
+async int32_t caller() {
+  auto pending = poll();
+  await std::async::yield_now();
+  auto result = await std::async::cancel(std::move(pending));
+  return result.has_value() ? 1 : 0;  // 0: the sleep ended with cancelled
+}
+```
+
+The outcome depends only on the order of events: a sleep whose deadline had
+already passed when the request arrived, and that is waiting to run, still
+succeeds; the task's next sleep fails. A task cannot request its own
+cancellation, because it does not own its task.
+
+## 7. Borrowing
 
 Each local of an async function lives in the task's frame, which does not
 move while the task is suspended. References between locals therefore stay
@@ -281,7 +333,7 @@ access: a caller may read what `b` reads, but not what `a` reads, until the
 combined task is consumed. Two arguments that borrow one owner in conflicting
 ways are rejected at the call (`GTI-S2017`).
 
-## 7. Failure
+## 8. Failure
 
 A failure inside a task is contained there: the task's live locals are
 cleaned up and the process terminates with the failure report, as for any
@@ -299,15 +351,15 @@ failing process ends: heap memory outlives a managed worker thread, so a
 worker's failure, which re-raises when the worker is joined, does not reclaim
 it.
 
-## 8. Not yet supported
+## 9. Not yet supported
 
 These parts of RFC 0015 are future work:
 
 - async member functions, async `main`, async lambdas, and async functions
   with parameter packs;
-- cancellation, task groups and the awaited `cancel()` (slice 3), which will
-  also allow a `?` exit while a task is owned and make a sleep end early with
-  `wait_error::cancelled`;
+- a `?` exit while a task is owned, which will request the task's
+  cancellation and wait for it; task groups; and the combinators `all`,
+  `race` and `timeout` (the rest of slice 3);
 - async sockets, HTTP and processes (slices 4 and 5);
 - multi-threaded scheduling, and sending tasks between threads;
 - user-defined awaitable types;

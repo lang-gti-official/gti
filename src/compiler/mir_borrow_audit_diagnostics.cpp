@@ -237,8 +237,9 @@ mirTaskConsumptionDiagnostics(const MirProgram &program, const HirProgram &hir,
     addRelated(diagnostic, path,
                "On this path the task is still owned when its scope ends.");
     diagnostic.hints.emplace_back(
-        "Discarding a running task would cancel it, and task cancellation is "
-        "not available yet.");
+        "A running task is never discarded; to stop it early, request "
+        "cancellation and wait for it with "
+        "'await std::async::cancel(std::move(task))'.");
     addUnique(diagnostics, std::move(diagnostic));
   }
   return diagnostics;

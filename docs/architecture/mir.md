@@ -5702,6 +5702,23 @@ never queued twice. `async_enqueue` appends to the run queue;
 `async_wake(waiter, finisher)` queues a parked waiter and ignores a running or
 queued one.
 
+Cancellation (slice 3e) is source policy over the same fields and adds no
+compiler contract. `async_cancel(frame)` ignores a done frame and one whose
+sticky cancel-requested flag bit is already set; otherwise it sets the bit
+and ends the frame's current wait: a frame parked on a task forwards the
+request to that task (a loop down the chain of awaits), a frame parked on a
+timer leaves the timer heap, gets the interrupted flag bit, has its park kind
+cleared and is queued, and a running or queued frame keeps only the flag. A
+sleep's `await_suspend` under a set flag marks the wait interrupted and does
+not suspend; a task await under a set flag forwards the request before it
+parks; `await_resume` of a sleep reads and clears the interrupted bit and
+reports `wait_error::cancelled`. Each parked sleeper's `wait_token` holds its
+timer heap index, rewritten on every swap, so removal is swap-with-last and a
+sift up or down, O(log n). A request never resumes, frees or tears down a
+frame; it only queues one whose park it cleared, so the state invariant
+holds. A frame cannot reach its own task (its owner holds it), so no request
+targets the running frame except through that frame's own flag.
+
 `std::awaitable` is declared by `std.async` too, with its blocks, and the
 compiler binds `await` to it by declaration identity in that unit. A unit that
 writes `await` without `std.async` visible (imported) is rejected with
@@ -5728,8 +5745,8 @@ rejoins normal execution, so every later call to `run` on that thread is
 inside a scope until the process or managed worker ends. A failure inside a
 task `run` drives is contained in that frame and terminates without returning
 to the loop. The abandoned frames are never released; the failing process
-ends first (a managed worker's failure re-raises when it is joined). Slice 3's
-cancellation does not change this: a cancelled frame must run to observe its
+ends first (a managed worker's failure re-raises when it is joined).
+Cancellation does not change this: a cancelled frame must run to observe its
 error, and failure cleanup cannot suspend.
 
 The LLVM backend's frame representation is described in

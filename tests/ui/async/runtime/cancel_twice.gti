@@ -1,0 +1,64 @@
+// A repeated request changes nothing: cancelling a sleeping task twice, or a
+// task parked on a child twice, queues each frame once, so each resumes
+// exactly once and the frame state stays consistent. Cancelling the
+// returned task again after it was cancelled while queued is also a no-op.
+//@ run-pass
+//@ stdout: sleeper resumes once
+//@ stdout: leaf resumes once
+//@ stdout: sleeper result cancelled
+//@ stdout: chain result cancelled
+//@ stdout: queued result 3
+//@ stdout: resumes 2
+import std.async;
+import std.chrono;
+
+thread_local mut int32_t resumes = 0;
+
+async expected<int32_t, std::async::wait_error> sleeper(
+    std::string_view name) {
+  auto slept = await std::async::sleep(std::chrono::hours(1));
+  resumes += 1;
+  std::print(name);
+  std::println(" resumes once");
+  ?slept;
+  return 1;
+}
+
+async expected<int32_t, std::async::wait_error> chain() {
+  int32_t value = ?await sleeper("leaf");
+  return value + 1;
+}
+
+async int32_t queued() {
+  await std::async::yield_now();
+  return 3;
+}
+
+async int32_t parent() {
+  auto lone = sleeper("sleeper");
+  auto nested = chain();
+  auto busy = queued();
+  await std::async::yield_now();
+  auto lone_twice = std::async::cancel(std::async::cancel(std::move(lone)));
+  auto first_request = std::async::cancel(std::move(nested));
+  auto second_request = std::async::cancel(std::move(first_request));
+  auto busy_twice = std::async::cancel(std::async::cancel(std::move(busy)));
+  auto a = await lone_twice;
+  if (!a.has_value() && a.error() == std::async::wait_error::cancelled) {
+    std::println("sleeper result cancelled");
+  }
+  auto b = await second_request;
+  if (!b.has_value() && b.error() == std::async::wait_error::cancelled) {
+    std::println("chain result cancelled");
+  }
+  int32_t c = await std::async::cancel(std::move(busy_twice));
+  std::print("queued result ");
+  std::println(c);
+  std::print("resumes ");
+  std::println(resumes);
+  return resumes == 2 && c == 3 && !a.has_value() && !b.has_value() ? 0 : 1;
+}
+
+int main() {
+  return std::async::run_with_virtual_clock(parent());
+}

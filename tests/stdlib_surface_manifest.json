@@ -3884,6 +3884,56 @@
       ]
     },
     {
+      "id": "async.cancellation",
+      "source": "stdlib/std/async.gti",
+      "status": "executable",
+      "operations": [
+        "gti_internal::async_cancel",
+        "gti_internal::async_cancel_requested",
+        "gti_internal::async_flag_cancel_requested",
+        "gti_internal::async_flag_interrupted",
+        "gti_internal::async_mark_interrupted",
+        "gti_internal::async_take_interrupted",
+        "gti_internal::async_timer_remove",
+        "gti_internal::async_timer_sift_down",
+        "gti_internal::async_timer_sift_up",
+        "std::async::cancel",
+        "std::async::cancellation_query",
+        "std::async::cancellation_requested"
+      ],
+      "test_paths": [
+        "tests/ui/async/runtime/cancel_before_first_sleep.gti",
+        "tests/ui/async/runtime/cancel_every_suspend_point.gti",
+        "tests/ui/async/runtime/cancel_finished_task.gti",
+        "tests/ui/async/runtime/cancel_forwarded_chain.gti",
+        "tests/ui/async/runtime/cancel_ignored.gti",
+        "tests/ui/async/runtime/cancel_query_loop.gti",
+        "tests/ui/async/runtime/cancel_real_clock.gti",
+        "tests/ui/async/runtime/cancel_sleeping_task.gti",
+        "tests/ui/async/runtime/cancel_timer_heap_many.gti",
+        "tests/ui/async/runtime/cancel_timer_heap_middle.gti",
+        "tests/ui/async/runtime/cancel_twice.gti"
+      ],
+      "required_instantiations": [
+        "a sleeping task resuming at once with wait_error::cancelled at the exact virtual time of the request",
+        "a request forwarded down a chain of three awaits to the sleeping leaf",
+        "a sticky request on a queued task failing every later sleep without suspending",
+        "cancel of a finished task and repeated cancels leaving results and resume counts unchanged",
+        "a task ignoring the request and returning its value",
+        "cancellation_requested polled in a yield loop",
+        "a request at every suspend point with exact destructor counts",
+        "timer heap removal at the root, the middle and a leaf keeping exact wake order"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "stdlib/std/async.gti",
+        "tests/slow/async/cancel_every_suspend_point_o3.gti",
+        "tests/slow/async/cancel_timer_heap_many_o3.gti",
+        "tests/ui/async/borrow/cancel_keeps_loans.gti",
+        "tests/ui/async/semantics/cancel_rejections.gti"
+      ]
+    },
+    {
       "id": "async.run_queue",
       "source": "stdlib/std/async.gti",
       "status": "executable",

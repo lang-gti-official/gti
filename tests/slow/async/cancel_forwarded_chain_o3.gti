@@ -1,0 +1,84 @@
+// A request on a task that awaits a task that awaits a task asleep reaches
+// the sleeper three awaits down: the frames above stay parked until the task
+// they await returns, then each observes the error from below through `?`.
+// Every frame local is destroyed exactly once, innermost first.
+//@ slow
+//@ opt: O3
+//@ reason: optimized frames must keep the unoptimized program's cancellation order, wake times and destructor counts
+//@ run-pass
+//@ stdout: top waits
+//@ stdout: middle waits
+//@ stdout: leaf sleeps
+//@ stdout: cancel at 1000000
+//@ stdout: leaf cancelled at 1000000
+//@ stdout: drop leaf
+//@ stdout: drop middle
+//@ stdout: drop top
+//@ stdout: top result cancelled at 1000000
+import std.async;
+import std.chrono;
+
+thread_local mut int64_t origin = 0;
+
+int64_t elapsed() {
+  return std::async::now().time_since_origin().count() - origin;
+}
+
+class Tracked {
+  std::string_view name;
+public:
+  Tracked(std::string_view name) : name(name) {}
+  ~Tracked() {
+    std::print("drop ");
+    std::println(this.name);
+  }
+};
+
+async expected<int32_t, std::async::wait_error> leaf() {
+  Tracked local{"leaf"};
+  std::println("leaf sleeps");
+  auto slept = await std::async::sleep(std::chrono::hours(1));
+  if (!slept.has_value()) {
+    std::print("leaf cancelled at ");
+    std::println(elapsed());
+  }
+  ?slept;
+  return 1;
+}
+
+async expected<int32_t, std::async::wait_error> middle() {
+  Tracked local{"middle"};
+  std::println("middle waits");
+  int32_t value = ?await leaf();
+  std::println("middle continued");
+  return value + 1;
+}
+
+async expected<int32_t, std::async::wait_error> top() {
+  Tracked local{"top"};
+  std::println("top waits");
+  int32_t value = ?await middle();
+  std::println("top continued");
+  return value + 1;
+}
+
+async int32_t driver() {
+  await std::async::yield_now();
+  origin = std::async::now().time_since_origin().count();
+  auto running = top();
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(1));
+  std::print("cancel at ");
+  std::println(elapsed());
+  auto result = await std::async::cancel(std::move(running));
+  if (result.has_value() ||
+      result.error() != std::async::wait_error::cancelled) {
+    return 1;
+  }
+  std::print("top result cancelled at ");
+  std::println(elapsed());
+  return 0;
+}
+
+int main() {
+  return std::async::run_with_virtual_clock(driver());
+}

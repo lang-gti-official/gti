@@ -53,8 +53,9 @@ bool ownsTask(const MirProgram &program, const SemanticType &type,
 
 // A drop obligation that may destroy a task. Ending one on a normal path
 // would discard a running computation, which may still hold loans on its
-// caller's storage; until task cancellation exists, every task must be
-// awaited or moved away first, including a task an aggregate owns.
+// caller's storage. Cancellation is a request, not a teardown, so every
+// task must still be awaited or moved away first, including a task an
+// aggregate owns.
 bool taskObligation(const MirProgram &program,
                     const MirDropObligation &obligation) {
   std::vector<SemanticType> visiting;

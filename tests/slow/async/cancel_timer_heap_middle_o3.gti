@@ -1,0 +1,130 @@
+// Cancelling sleepers whose timers sit at the root, in the middle and at a
+// leaf of the timer heap removes exactly those entries: the cancelled
+// sleepers resume at once, and every other sleeper still wakes in deadline
+// order at exactly its deadline. Later sleeps reuse the heap normally. The
+// second run builds the heap 1, 10, 2, 11, 12, 3, 4 and cancels 11, whose
+// replacement 4 must move up past 10; later timers 20 to 22 keep it from
+// being the last entry, so a removal that only sifted down would wake 10
+// before 4.
+//@ slow
+//@ opt: O3
+//@ reason: optimized frames must keep the unoptimized program's cancellation order, wake times and destructor counts
+//@ run-pass
+//@ stdout: cancelled 1 at 0
+//@ stdout: cancelled 4 at 0
+//@ stdout: cancelled 9 at 0
+//@ stdout: woke 2 at 2000000
+//@ stdout: woke 3 at 3000000
+//@ stdout: woke 5 at 5000000
+//@ stdout: woke 6 at 6000000
+//@ stdout: woke 7 at 7000000
+//@ stdout: woke 8 at 8000000
+//@ stdout: woke 10 at 10000000
+//@ stdout: late sleeper at 12000000
+//@ stdout: sum 41
+//@ stdout: cancelled 11 at 0
+//@ stdout: woke 1 at 1000000
+//@ stdout: woke 2 at 2000000
+//@ stdout: woke 3 at 3000000
+//@ stdout: woke 4 at 4000000
+//@ stdout: woke 10 at 10000000
+//@ stdout: woke 12 at 12000000
+//@ stdout: woke 20 at 20000000
+//@ stdout: woke 21 at 21000000
+//@ stdout: woke 22 at 22000000
+//@ stdout: sum 95
+import std.async;
+import std.chrono;
+
+thread_local mut int64_t origin = 0;
+
+int64_t elapsed() {
+  return std::async::now().time_since_origin().count() - origin;
+}
+
+async expected<int32_t, std::async::wait_error> sleeper(int32_t id) {
+  auto slept = await std::async::sleep_until(std::chrono::steady_time_point(
+      std::chrono::nanoseconds(origin + int64_t(id) * 1000000i64)));
+  if (!slept.has_value()) {
+    std::print("cancelled ");
+    std::print(id);
+    std::print(" at ");
+    std::println(elapsed());
+    return 0;
+  }
+  std::print("woke ");
+  std::print(id);
+  std::print(" at ");
+  std::println(elapsed());
+  return id;
+}
+
+async int32_t parent() {
+  await std::async::yield_now();
+  origin = std::async::now().time_since_origin().count();
+  // Started out of deadline order, so the heap is not a sorted array.
+  auto s7 = sleeper(7);
+  auto s3 = sleeper(3);
+  auto s9 = sleeper(9);
+  auto s1 = sleeper(1);
+  auto s10 = sleeper(10);
+  auto s5 = sleeper(5);
+  auto s2 = sleeper(2);
+  auto s8 = sleeper(8);
+  auto s4 = sleeper(4);
+  auto s6 = sleeper(6);
+  auto c1 = std::async::cancel(std::move(s1));
+  auto c4 = std::async::cancel(std::move(s4));
+  auto c9 = std::async::cancel(std::move(s9));
+  mut int32_t sum = 0;
+  sum += (await c1).value();
+  sum += (await c4).value();
+  sum += (await c9).value();
+  sum += (await s10).value();
+  sum += (await s2).value();
+  sum += (await s8).value();
+  sum += (await s3).value();
+  sum += (await s7).value();
+  sum += (await s5).value();
+  sum += (await s6).value();
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(2));
+  std::print("late sleeper at ");
+  std::println(elapsed());
+  std::print("sum ");
+  std::println(sum);
+  return sum == 41 ? 0 : 1;
+}
+
+async int32_t sift_up_case() {
+  await std::async::yield_now();
+  origin = std::async::now().time_since_origin().count();
+  auto s1 = sleeper(1);
+  auto s10 = sleeper(10);
+  auto s2 = sleeper(2);
+  auto s11 = sleeper(11);
+  auto s12 = sleeper(12);
+  auto s3 = sleeper(3);
+  auto s4 = sleeper(4);
+  auto c11 = std::async::cancel(std::move(s11));
+  auto s20 = sleeper(20);
+  auto s21 = sleeper(21);
+  auto s22 = sleeper(22);
+  mut int32_t sum = (await c11).value();
+  sum += (await s22).value();
+  sum += (await s1).value();
+  sum += (await s10).value();
+  sum += (await s2).value();
+  sum += (await s12).value();
+  sum += (await s3).value();
+  sum += (await s4).value();
+  sum += (await s20).value();
+  sum += (await s21).value();
+  std::print("sum ");
+  std::println(sum);
+  return sum == 95 ? 0 : 1;
+}
+
+int main() {
+  int32_t first = std::async::run_with_virtual_clock(parent());
+  return first + std::async::run_with_virtual_clock(sift_up_case());
+}
