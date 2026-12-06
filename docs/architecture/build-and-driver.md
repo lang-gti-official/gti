@@ -1009,6 +1009,13 @@ and records their concrete uses. LLVM gives each eligible source position a
 descriptor in a separate data object. Equal strings still share their backing
 storage, and editing one occurrence can give it a different value.
 
+A direct string argument may also bind to a bare by-value type parameter
+when the selected type argument and the concrete parameter are both
+`std::string_view`. Only the type participates in that deduction. The
+compiler excludes reference bindings, conversions, packs and value parameters
+from this rule. Constant evaluation and macro inputs retain their ordinary
+checks.
+
 On a subsequent build the driver checks the complete source graph, compiler,
 configuration and native inputs. It reconstructs the previous source identity
 by substituting the recorded bytes at the certified positions. A match lets it

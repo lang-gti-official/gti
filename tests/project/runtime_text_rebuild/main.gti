@@ -1,4 +1,16 @@
 // The executable observes both argument positions after a data edit.
+import std.meta;
+
+struct Label {
+    Label() = default;
+
+    void show<T>(T value) && {
+        if constexpr (std::meta::is_same<T, std::string_view>()) {
+            std::println(value);
+        }
+    }
+};
+
 int compare(std::string_view left, std::string_view right) {
     std::println(left);
     std::println(right);
@@ -6,5 +18,6 @@ int compare(std::string_view left, std::string_view right) {
 }
 
 int main() {
+    Label().show("anchor");
     return compare("grey", "grey");
 }
