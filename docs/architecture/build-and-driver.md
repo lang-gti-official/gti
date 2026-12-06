@@ -1082,7 +1082,9 @@ the normal compilation pipeline.
 
 For a closed function on `int` and `bool`, the input is the entire body
 and its environment consists of the declared value parameters. Only
-built-in scalar operations and local control flow are eligible. GTI checks
+built-in scalar operations and local control flow are eligible. GTI excludes
+files with source directives or lexer errors from this check. A hash inside
+a comment or a string literal does not count as a directive. GTI checks
 the changed body through the frontend, including MIR verification, and
 compares its result type, parameter types, failure ABI and effects with
 the previous contract. A new lookup, borrow, possible defined failure or
