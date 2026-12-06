@@ -1,5 +1,5 @@
 // Expression requirements inherit the complete names and overloads of their
-// exact sealed catalog.
+// exact sealed catalog without copying every visible namespace.
 #include "gti/frontend.h"
 #include "unit_test.h"
 
@@ -22,5 +22,8 @@ int main() { Number value{}; return read(value); }
     throw std::runtime_error(
         "a sealed requirement worker must resolve the correct overload without "
         "rebuilding its namespace indexes");
+  if (!work.semanticQueryNamespaceShares)
+    throw std::runtime_error(
+        "sealed probes copied all namespace symbols before lookup");
   return 0;
 }

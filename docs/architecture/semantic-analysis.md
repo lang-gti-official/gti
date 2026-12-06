@@ -3147,6 +3147,12 @@ instead of copying the catalog again. Sealed worker copies share the callable
 records, their syntax index and frozen overload lists. The pool checks the
 registry identity and catalog shape before reuse. A preamble resumed for
 further registration gets independent records and rebinds its overloads to them.
+While a nested unevaluated query suspends its caller, a worker with the
+same sealed namespace view reads the caller's namespace indexes in place.
+Each index takes a private copy on first mutable access. Local scopes, loop
+evidence and static field state stay private. The worker releases the indexes
+before the caller resumes. Registration and editor queries over published
+snapshots keep independent copies.
 The creator's catalog is only moved
 aside, never copied, while the rest of the session is copied. The trusted facts
 a query retains for the type parameters in its arguments are the caller's
