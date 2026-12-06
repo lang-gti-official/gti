@@ -4,6 +4,7 @@
 #include "gti/mir_verifier.h"
 #include "gti/support.h"
 #include "mir_carrier_flow.h"
+#include "mir_function_summary.h"
 #include "mir_loan_liveness.h"
 #include "mir_lowering_rounds.h"
 #include "mir_source_debug.h"
@@ -848,8 +849,28 @@ public:
   bool deriveEndsFromMir = false;
   const MirProgram *retainingProgram = nullptr;
   MirCarrierAnalysis *retainingAnalysis = nullptr;
-  std::unordered_map<HirFunctionInstanceId, MirRetainingStoreEffects>
+  std::span<const mir_detail::MirFunctionSummary> summaries;
+  mir_detail::OwnedContentInputs ownedContents;
+  const mir_detail::MirFunctionSummary *
+  summaryFor(HirFunctionInstanceId id) const {
+    return id && id <= summaries.size() ? &summaries[id - 1] : nullptr;
+  }
+  std::unordered_map<HirFunctionInstanceId, mir_detail::CallRetention>
       retainingCallEffects;
+
+  const mir_detail::CallRetention &
+  callRetention(const MirFunctionInstance &target) {
+    auto [cached, fresh] = retainingCallEffects.try_emplace(target.id);
+    if (fresh) {
+      const auto proof =
+          retainingAnalysis
+              ? retainingAnalysis->retainingStores(target.id)
+              : deriveMirRetainingStoreEffects(target, retainingProgram);
+      cached->second =
+          mir_detail::MirFunctionSummary::projectRetention(target, proof);
+    }
+    return cached->second;
+  }
   std::optional<MirDerivedLoanEnds> mirEnds;
 
   void applyLoanEnds(MirDerivedLoanEnds ends) {
@@ -1029,7 +1050,6 @@ public:
   }
 
   [[nodiscard]] bool isValid() const { return valid; }
-  [[nodiscard]] bool checkedFunction() const { return functionProof; }
   // Whether any exit was lowered through the shared exit ladders, and
   // whether one of them joined another exit's cleanup.
   [[nodiscard]] bool usedExitSharing() const { return exitSharingUsed; }
@@ -3834,7 +3854,6 @@ private:
                                        verificationSession)
                        : verifyMirBody(output, owner, verificationSession,
                                        retainingProgram);
-    functionProof = owner && retainingAnalysis && verification.valid();
     valid = verification.valid() && valid;
   }
 
@@ -10815,19 +10834,11 @@ private:
       const auto *binding = findBinding(place->binding);
       if (!binding || binding->info.type.kind == SemanticType::Reference)
         return operand;
-      auto [cached, fresh] = retainingCallEffects.try_emplace(target->id);
-      if (fresh)
-        cached->second =
-            retainingAnalysis
-                ? retainingAnalysis->retainingStores(target->id)
-                : deriveMirRetainingStoreEffects(*target, retainingProgram);
-      if (!cached->second.complete ||
-          std::none_of(cached->second.effects.begin(),
-                       cached->second.effects.end(), [&](const auto &effect) {
-                         return mirRetainingParameterIndex(
-                                    target->body, target->parameterTypes,
-                                    target->parameterBindings,
-                                    effect.source) == index;
+      const auto &effects = callRetention(*target);
+      if (!effects.complete ||
+          std::none_of(effects.effects.begin(), effects.effects.end(),
+                       [&](const auto &effect) {
+                         return effects.parameter(effect.source) == index;
                        }))
         return operand;
       const auto source = operand.place;
@@ -11707,7 +11718,9 @@ private:
       const auto *target =
           retainingProgram->findFunctionInstance(*value.functionTarget);
       const auto parameter =
-          target ? mir_detail::copiedReferenceParameter(*target) : std::nullopt;
+          target && summaryFor(target->id)
+              ? summaryFor(target->id)->copiedReferenceParameter
+              : std::nullopt;
       if (parameter && *parameter < arguments.size()) {
         auto contents = copiedContentsForValue(arguments[*parameter]);
         if (!contents.groups.empty() &&
@@ -11744,13 +11757,8 @@ private:
       const auto *target =
           retainingProgram->findFunctionInstance(*value.functionTarget);
       if (target && target->returnType.kind != SemanticType::Reference) {
-        auto [cached, fresh] = retainingCallEffects.try_emplace(target->id);
-        if (fresh)
-          cached->second =
-              retainingAnalysis
-                  ? retainingAnalysis->retainingStores(target->id)
-                  : deriveMirRetainingStoreEffects(*target, retainingProgram);
-        const auto &effects = cached->second;
+        const auto &effects = callRetention(*target);
+
         if (effects.complete && effects.returnedOrigins) {
           BindingLoanSet contents;
           bool represented = true;
@@ -11759,9 +11767,7 @@ private:
             if (root.kind == MirPlaceRootKind::This) {
               actual = receiverValue(value);
             } else if (root.kind == MirPlaceRootKind::Binding) {
-              const auto index = mirRetainingParameterIndex(
-                  target->body, target->parameterTypes,
-                  target->parameterBindings, root);
+              const auto index = effects.parameter(root);
               if (index && *index < arguments.size())
                 actual = arguments[*index];
             }
@@ -15382,9 +15388,7 @@ private:
         return receiverValue(value);
       if (root.kind != MirPlaceRootKind::Binding)
         return std::nullopt;
-      const auto index =
-          mirRetainingParameterIndex(target->body, target->parameterTypes,
-                                     target->parameterBindings, root);
+      const auto index = callRetention(*target).parameter(root);
       return index && *index < arguments.size()
                  ? std::optional<HirValueId>{arguments[*index]}
                  : std::nullopt;
@@ -15398,19 +15402,14 @@ private:
       carries = carries || !loansForValue(*receiver).groups.empty();
     if (!carries)
       return;
-    auto [cached, fresh] = retainingCallEffects.try_emplace(target->id);
-    if (fresh)
-      cached->second =
-          retainingAnalysis
-              ? retainingAnalysis->retainingStores(target->id)
-              : deriveMirRetainingStoreEffects(*target, retainingProgram);
+    const auto &effects = callRetention(*target);
     // Partial summaries only add obligations. They never grant storage or
     // return permission, but an unrelated unknown effect cannot erase a
     // witnessed transfer into caller-owned storage.
-    if (!cached->second.complete && cached->second.effects.empty())
+    if (!effects.complete && effects.effects.empty())
       return;
     std::vector<std::pair<HirBindingId, BindingLoanSet>> writes;
-    for (const auto &effect : cached->second.effects) {
+    for (const auto &effect : effects.effects) {
       const auto destination = actual(effect.destination);
       const auto input = actual(effect.source);
       if (!destination || !input)
@@ -17693,12 +17692,11 @@ private:
     return appendPackElementPlace(std::move(element));
   }
 
-  // Follow source helper calls to the explicit owner-content primitive.
-  // This seeds candidate entries only; MIR independently reconstructs the
-  // same call/formal chain before granting opaque contents authority.
-  [[nodiscard]] bool
-  readsOwnedContents(const HirBody &body, SymbolId symbol,
-                     std::vector<HirFunctionInstanceId> &path) const {
+  // Inspect only this body. Callee summaries relay the owner-content
+  // primitive through static calls. These candidates are still proved
+  // independently by the executable MIR verifier.
+  [[nodiscard]] bool readsOwnedContents(SymbolId symbol) const {
+    const auto &body = source;
     for (const auto &read : body.values) {
       const bool direct = read.intrinsic == IntrinsicKind::ObjectBorrowOwned ||
                           read.intrinsic == IntrinsicKind::ObjectBorrowOwnedMut;
@@ -17738,40 +17736,20 @@ private:
         continue;
       if (direct)
         return true;
-      const auto *callee = program.findFunctionInstance(*read.functionTarget);
-      if (!callee || callee->bodyOmitted ||
-          (!viaReceiver && index >= callee->parameterBindings.size()) ||
-          std::find(path.begin(), path.end(), callee->id) != path.end())
+      const auto *callee = summaryFor(*read.functionTarget);
+      if (!callee ||
+          callee->contract.definitionKind != MirDefinitionKind::Source)
         continue;
-      if (viaReceiver) {
-        if (!callee->owner || callee->staticMember)
-          continue;
-        path.push_back(callee->id);
-        const bool found = readsOwnedContents(callee->body, 0, path);
-        path.pop_back();
-        if (found)
-          return true;
-        continue;
-      }
-      const auto formal =
-          std::find_if(callee->body.bindings.begin(),
-                       callee->body.bindings.end(), [&](const auto &binding) {
-                         return binding.id == callee->parameterBindings[index];
-                       });
-      if (formal == callee->body.bindings.end() ||
-          formal->info.type.kind != SemanticType::Reference)
-        continue;
-      path.push_back(callee->id);
-      const bool found =
-          readsOwnedContents(callee->body, formal->info.symbol, path);
-      path.pop_back();
-      if (found)
+      const auto &owned = callee->ownedContents;
+      if (viaReceiver ? owned.receiver
+                      : std::ranges::find(owned.parameters, index) !=
+                            owned.parameters.end())
         return true;
     }
     return false;
   }
 
-  [[nodiscard]] std::vector<EntryCarrierSite> entryCarrierSites() const {
+  [[nodiscard]] std::vector<EntryCarrierSite> entryCarrierSites() {
     std::vector<EntryCarrierSite> sites;
     const HirClassInstance *owner = nullptr;
     if (function != nullptr && function->owner && !function->staticMember &&
@@ -17783,9 +17761,9 @@ private:
       owner = &program.classInstances()[destructor->owner - 1];
     if (owner != nullptr && output.kind != MirBodyKind::Constructor) {
       auto loans = deriveEntryLoans(owner->type, EntryCarrier::Receiver, false);
-      std::vector<HirFunctionInstanceId> contentPath;
-      if (loans.empty() && function && function->source &&
-          readsOwnedContents(source, 0, contentPath))
+      ownedContents.receiver =
+          function && function->source && readsOwnedContents(0);
+      if (loans.empty() && ownedContents.receiver)
         loans.push_back(
             {.kind = MirLoanKind::Stored, .access = AccessMode::ReadOnly});
       sites.push_back(
@@ -17864,10 +17842,10 @@ private:
       // Owner-aware raw access has an explicit content contract even when the
       // owner's representation is opaque bytes/pointers. Keep this abstract
       // content set separate from the ordinary reference parameter's shell.
-      std::vector<HirFunctionInstanceId> contentPath;
-      const bool readsContents =
-          type.kind == SemanticType::Reference &&
-          readsOwnedContents(source, binding->info.symbol, contentPath);
+      const bool readsContents = type.kind == SemanticType::Reference &&
+                                 readsOwnedContents(binding->info.symbol);
+      if (readsContents)
+        ownedContents.parameters.push_back(index);
       if (readsContents &&
           std::none_of(loans.begin(), loans.end(), [](const auto &loan) {
             return loan.kind == MirLoanKind::Stored;
@@ -21959,7 +21937,6 @@ private:
 
   const HirProgram &program;
   MirVerificationResult verification;
-  bool functionProof = false;
   std::optional<std::pair<HirValueId, std::string>> firstRejection;
   const FailureMetadata &failureMetadata;
   const HirBody &source;
@@ -22086,7 +22063,7 @@ private:
 thread_local bool MirLowerer::shareFailureCleanup_ = true;
 
 MirBody MirLowerer::lowerBody(
-    mir_detail::LoweringRounds *rounds, const HirProgram &program,
+    mir_detail::LoweringInputs *inputs, const HirProgram &program,
     const FailureMetadata &failureMetadata, const HirBody &body,
     MirBodyKind kind, SemanticType returnType,
     const std::vector<HirValueId> &prologueValues,
@@ -22101,23 +22078,10 @@ MirBody MirLowerer::lowerBody(
     MirProgramInitializationPlan *loweredProgramInitialization,
     bool compilerTrusted, const MirClassInstance *constructorOwner,
     const HirDestructorInstance *destructor) const {
-  // The module also writes the program initialization plan; always rebuild it.
-  std::vector<mir_detail::FailureInput> *inputs = nullptr;
-  if (rounds && !loweredProgramInitialization && kind != MirBodyKind::Module) {
-    if (auto *previous =
-            rounds->reusable({kind, owner}, definedFailureEffects)) {
-      verification->recordRoundBody(true);
-      return std::move(*previous);
-    }
+  if (verification)
     verification->recordRoundBody(false);
-    // Function slots are allocated before dispatch. A worker can only
-    // change its own vector, never the structure of this map.
-    inputs = kind == MirBodyKind::Function
-                 ? &rounds->dependencies.at({kind, owner})
-                 : &rounds->dependencies[{kind, owner}];
-    inputs->clear();
-  }
-  mir_detail::BodyFailureInputs effectInputs(definedFailureEffects, inputs);
+  mir_detail::BodyFailureInputs effectInputs(definedFailureEffects,
+                                             inputs ? &inputs->reads : nullptr);
   const auto lowerWith = [&](bool shareExitCleanup) {
     auto lowerer = std::make_unique<MirBodyLowerer>(
         program, failureMetadata, body, kind, returnType, effectInputs,
@@ -22127,6 +22091,8 @@ MirBody MirLowerer::lowerBody(
     lowerer->shareFailureCleanupEnabled = shareFailureCleanup_;
     lowerer->retainingProgram = retainingProgram;
     lowerer->retainingAnalysis = retainingAnalysis;
+    if (inputs)
+      lowerer->summaries = inputs->functions;
     lowerer->shareExitCleanupEnabled = shareExitCleanup;
     lowerer->verificationSession = verification;
     // Loan liveness is a MIR analysis: lower once without deciding loan
@@ -22149,6 +22115,8 @@ MirBody MirLowerer::lowerBody(
       lowerer->shareFailureCleanupEnabled = shareFailureCleanup_;
       lowerer->retainingProgram = retainingProgram;
       lowerer->retainingAnalysis = retainingAnalysis;
+      if (inputs)
+        lowerer->summaries = inputs->functions;
       lowerer->shareExitCleanupEnabled = shareExitCleanup;
       lowerer->verificationSession = verification;
       lowerer->applyLoanEnds(std::move(ends));
@@ -22176,6 +22144,8 @@ MirBody MirLowerer::lowerBody(
     lowerer = std::move(unshared.first);
     result = std::move(unshared.second);
   }
+  if (inputs)
+    inputs->owned = std::move(lowerer->ownedContents);
   if (lowerer->joinedExits()) {
     ++cleanupSharingStatistics_.exitSharingBodies;
   }
@@ -22349,13 +22319,6 @@ MirBody MirLowerer::lowerBody(
                                    "before program initialization"});
   }
   valid = valid && lowerer->isValid();
-  // The synchronization marker is assigned after body verification. Only
-  // publish a proof when that assignment left the checked body unchanged.
-  if (rounds && !result.compilerTrustedSynchronization &&
-      kind == MirBodyKind::Function && owner &&
-      owner <= rounds->checkedFunctions.size() && function &&
-      function->id == owner && lowerer->isValid() && lowerer->checkedFunction())
-    rounds->checkedFunctions[owner - 1] = 1;
   return result;
 }
 

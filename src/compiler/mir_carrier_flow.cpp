@@ -3,6 +3,7 @@
 #include "gti/mir_effects.h"
 #include "gti/optimization/dataflow.h"
 #include "mir_flow_map.h"
+#include "mir_function_summary.h"
 #include "mir_verification_queries.h"
 
 #include <llvm/Support/thread.h>
@@ -1499,7 +1500,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             }
           }
           if (const auto parameter =
-                  mir_detail::copiedReferenceParameter(*callee);
+                  mir_detail::MirFunctionSummary::copiedParameter(*callee);
               effects.complete && parameter &&
               *parameter < instruction.operands.size()) {
             const auto &input = instruction.operands[*parameter];

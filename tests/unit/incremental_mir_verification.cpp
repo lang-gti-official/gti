@@ -26,13 +26,20 @@ GTI_UNIT_TEST(incremental_mir_verification) {
         "int main() { Owner local{3}; return local.value; }";
     const auto compiled = Frontend(options).analyze("reuse.gti", source);
     if (!compiled.mirValid || !compiled.diagnostics.empty() ||
-        !work.mirRoundBodyReuses || !work.mirRoundBodyLowerings ||
+        work.mirRoundBodyReuses ||
+        work.mirRoundBodyLowerings !=
+            1 + compiled.hir.functionInstances().size() +
+                compiled.hir.constructorInstances().size() +
+                compiled.hir.destructorInstances().size() +
+                compiled.hir.lambdaInstances().size() +
+                compiled.hir.classInstances().size() * 2 +
+                compiled.hir.threadLocalStorage().size() ||
         !work.mirEndpointBodyReuses || !work.mirDominanceReuses ||
-        !work.mirLoweringProofReuses) {
+        work.mirLoweringProofReuses) {
       for (const auto &error : compiled.diagnostics)
         std::cerr << error.message << '\n';
-      std::cerr
-          << "Expected fully verified MIR with both fresh and reused bodies.\n";
+      std::cerr << "Expected exactly one lowering per acyclic body and fresh "
+                   "final verification.\n";
       return 1;
     }
     bool checkedCaller = false;

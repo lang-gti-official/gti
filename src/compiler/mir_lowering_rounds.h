@@ -1,10 +1,7 @@
 #pragma once
 
 #include "gti/mir_effects.h"
-#include "gti/mir_verifier.h"
-
-#include <map>
-#include <utility>
+#include "mir_function_summary.h"
 
 namespace lang::mir_detail {
 
@@ -41,32 +38,9 @@ private:
   std::vector<FailureInput> *reads;
 };
 
-// Lives inside one lowerVerified invocation: HIR, failure sites, signatures,
-// cleanup-sharing mode and source identities stay fixed. Only the queried
-// callee effects can change between rounds. An earlier valid program hands
-// off its body by move, before any optimizer or editor can mutate it.
-struct LoweringRounds {
-  MirVerificationResult verifyProvisional(const MirProgram &program,
-                                          VerificationSession *session) const;
-  using Address = std::pair<MirBodyKind, std::size_t>;
-  std::map<Address, std::vector<FailureInput>> dependencies;
-  // One byte per dense function ID. Each lowering worker writes only its
-  // own result. An unvisited function never acquires proof by default.
-  std::vector<unsigned char> checkedFunctions;
-  MirProgram *previous = nullptr;
-
-  MirBody *reusable(MirBodyAddress address,
-                    const MirDefinedFailureEffects &effects) const {
-    if (!previous || !previous->valid())
-      return nullptr;
-    auto inputs = dependencies.find({address.kind, address.owner});
-    if (inputs == dependencies.end())
-      return nullptr;
-    BodyFailureInputs current(effects, nullptr);
-    for (const auto &input : inputs->second)
-      if (current.mayRaise(input.kind, input.id) != input.mayRaise)
-        return nullptr;
-    return findMirBody(*previous, address);
-  }
+struct LoweringInputs {
+  std::span<const MirFunctionSummary> functions;
+  OwnedContentInputs owned;
+  std::vector<FailureInput> reads;
 };
 } // namespace lang::mir_detail

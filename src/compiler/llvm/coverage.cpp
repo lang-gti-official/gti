@@ -56,6 +56,15 @@ static_assert(std::variant_size_v<LoweredGeneratedItemPayload> == 7,
 #include "input_fields.def"
 #undef LLVM_INPUT_FIELDS
 
+// Structured bindings check the contract above. The derived record must
+// contain just that contract and its implementation.
+template <class T>
+concept HasExtraFunctionInput =
+    requires { T{MirFunctionContract{}, MirBody{}, {}}; };
+static_assert(std::is_aggregate_v<MirFunctionInstance> && requires {
+  MirFunctionInstance{MirFunctionContract{}, MirBody{}};
+} && !HasExtraFunctionInput<MirFunctionInstance>);
+
 // Unlike an enum-count comparison this also catches insertions into enums
 // without a Count sentinel. Keep this diagnostic local to the ledger switches.
 #if defined(__clang__)
