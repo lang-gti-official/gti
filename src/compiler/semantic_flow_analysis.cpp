@@ -597,6 +597,9 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
                 rawPointerAudit, requireFunctionDefinitions, trustedBodies,
                 sourceDebugProfile, compileLimits);
             worker->deferConstexprBodies = deferConstexprBodies;
+            // This isolated initializer-effect query also forks the deferred
+            // body table. Keep its read-only scheduling evidence with it.
+            worker->dependencyContracts = dependencyContracts;
             worker->catalog = catalog.snapshotForInstanceAnalysis();
             worker->semanticModel = semanticModel;
             worker->macroLookup = macroLookup;

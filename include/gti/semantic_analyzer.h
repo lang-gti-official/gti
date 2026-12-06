@@ -11,6 +11,7 @@
 namespace lang {
 
 class InstanceAnalysisCache;
+class DependencyCallContracts;
 class MirVerificationCache;
 class SemanticPreamble;
 class SourceManager;
@@ -127,6 +128,7 @@ public:
   // FrontendOptions::deferConstexprBodies (test-only). Set before check() or
   // buildPreamble().
   void setConstexprBodyDeferral(bool defer);
+  void setDependencyCallContracts(const DependencyCallContracts *contracts);
   [[nodiscard]] bool cancelled() const;
   // Trusted prefix preamble (see SemanticPreambleCache). buildPreamble
   // analyses `prefix`, a program made of a larger program's leading

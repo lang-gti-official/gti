@@ -25,6 +25,7 @@ struct StagedProgramIdentity;
 }
 
 class SemanticInstanceProvider;
+class DependencyBodies;
 
 using HirValueId = std::size_t;
 using HirBindingId = std::size_t;
@@ -752,6 +753,12 @@ struct HirFunctionInstance {
   // parameter bindings, the signature facts above are recorded as usual, and
   // MIR lowers the instance as a signature-only declaration.
   bool bodyOmitted = false;
+  // A checked dependency supplies a concrete definition directly at the
+  // HIR/MIR boundary. A missing definition is a lowering error.
+  bool storedDefinition = false;
+  // Replay every source anchor, including calls and operations elided in
+  // MIR, so artifact-local failure sites are allocated in the current table.
+  std::vector<DefinedFailureOrigin> storedFailureOrigins;
   std::optional<SourceSpan> instantiationSite;
   bool staticMember = false;
   bool internalLinkage = false;
@@ -1184,6 +1191,7 @@ struct HirLoweringScope {
   // other code, with the library location kept as related information.
   std::vector<std::string> trustedSources;
   HirExpressionCache *expressionCache = nullptr;
+  DependencyBodies *dependencyBodies = nullptr;
 };
 
 class HirLowerer {

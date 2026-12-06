@@ -621,6 +621,9 @@ FailureMetadataBuilder::Session::build(const HirProgram &hir) {
     pending.outcomes.insert(pending.outcomes.end(), origin.outcomes.begin(),
                             origin.outcomes.end());
   };
+  for (const auto &function : hir.functionInstances())
+    for (const auto &origin : function.storedFailureOrigins)
+      collectOrigin(origin);
   forEachHirBody(hir, [&](const HirBody &body) {
     for (const HirValue &value : body.values) {
       for (const DefinedFailureOrigin &origin :

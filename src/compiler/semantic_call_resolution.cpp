@@ -5021,10 +5021,8 @@ auto SemanticVisitor::Impl::validateConfinedCallableArguments(
     const FunctionInfo *target = semanticModel.findFunction(candidate.id);
     if (target == nullptr && instanceBaseModel != nullptr)
       target = instanceBaseModel->findFunction(candidate.id);
-    if (target != nullptr) {
-      ensureBodyAnalyzed(*target);
-      (void)requireBody(target->bodyDeclaration());
-    }
+    if (target != nullptr)
+      requireCallFacts(*target);
   }
   bool valid = true;
   for (std::size_t index = 0; index < argumentTypes.size(); ++index) {
@@ -8347,15 +8345,10 @@ auto SemanticVisitor::Impl::recordResolvedCall(
     concreteDeclaration->returnedTextReference =
         textReferenceReturnSummary(*concreteDeclaration, textRelayOwner);
   }
-  // Whether the callee returns a moved parameter is a body-derived fact; ask
-  // for the body first so the answer is the same whatever the source order.
-  // ensureBodyAnalyzed also advances the lexical pass to an application
-  // body; requireBody is the readiness contract for a deferred or held-back
-  // trusted body, and records a need where this context cannot complete it.
-  if (declarationInfo != nullptr) {
-    ensureBodyAnalyzed(*declarationInfo);
-    (void)requireBody(declarationInfo->bodyDeclaration());
-  }
+  // Resolve the moved-parameter and restoration contracts before reading
+  // them, independent of source order.
+  if (declarationInfo != nullptr)
+    requireCallFacts(*declarationInfo);
   // Restoration authority is a checked-body fact, not part of the sealed
   // overload signature. Refresh it after an on-demand body, and materialize
   // the selected concrete referent's field dependencies at this call.

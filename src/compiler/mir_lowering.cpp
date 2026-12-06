@@ -1,4 +1,5 @@
 #include "gti/mir_lowering.h"
+#include "gti/dependency_bodies.h"
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 #include "gti/mir_verifier.h"
@@ -162,30 +163,34 @@ bool exactDefinedFailureSummaries(const MirDefinedFailureEffects &effects,
 
 // A site's compact identity depends on all the sites included in an artifact.
 // Resolve each retained instruction's original descriptor in the new table.
+bool rebindFailureSites(MirBody &body, const FailureMetadata &metadata) {
+  for (auto &block : body.blocks) {
+    for (auto &instruction : block.instructions) {
+      const auto &origins = instruction.definedFailure.localOrigins;
+      if (origins.size() != instruction.localFailureSites.size())
+        return false;
+      for (std::size_t i = 0; i < origins.size(); ++i) {
+        const auto site = metadata.siteFor(origins[i]);
+        if (!site)
+          return false;
+        instruction.localFailureSites[i] = *site;
+      }
+      if (instruction.callerLocation) {
+        const auto site = metadata.callerSiteFor(*instruction.callerLocation);
+        if (!site)
+          return false;
+        instruction.callerLocationSite = *site;
+      }
+    }
+  }
+  return true;
+}
+
 bool rebindFailureSites(MirProgram &program, const FailureMetadata &metadata) {
   for (const auto address : enumerateMirBodyAddresses(program)) {
     auto *body = findMirBody(program, address);
-    if (!body)
+    if (!body || !rebindFailureSites(*body, metadata))
       return false;
-    for (auto &block : body->blocks) {
-      for (auto &instruction : block.instructions) {
-        const auto &origins = instruction.definedFailure.localOrigins;
-        if (origins.size() != instruction.localFailureSites.size())
-          return false;
-        for (std::size_t i = 0; i < origins.size(); ++i) {
-          const auto site = metadata.siteFor(origins[i]);
-          if (!site)
-            return false;
-          instruction.localFailureSites[i] = *site;
-        }
-        if (instruction.callerLocation) {
-          const auto site = metadata.callerSiteFor(*instruction.callerLocation);
-          if (!site)
-            return false;
-          instruction.callerLocationSite = *site;
-        }
-      }
-    }
   }
   return true;
 }
@@ -330,8 +335,19 @@ MirLowerer::lowerVerified(const HirProgram &source,
     for (const auto &instance : source.functionInstances())
       rounds.dependencies.try_emplace(mir_detail::LoweringRounds::Address{
           MirBodyKind::Function, instance.id});
-  MirLoweringResult seed = lowerProgram(
-      source, failureMetadata, MirDefinedFailureEffects{}, false, nullptr);
+  // The stored bodies already have their failure edges normalized. Use
+  // their exact flags when lowering callers, leaving every other declaration
+  // conservative. The ordinary verifier and fixed point below independently
+  // reconstruct failure, retaining and loan facts from the current MIR.
+  MirDefinedFailureEffects initial;
+  if (dependencyBodies && dependencyBodies->hits()) {
+    initial.functions.assign(source.functionInstances().size(), true);
+    for (const auto &fn : source.functionInstances())
+      if (const auto *saved = dependencyBodies->definition(fn.id))
+        initial.functions[fn.id - 1] = saved->mayRaise;
+  }
+  MirLoweringResult seed =
+      lowerProgram(source, failureMetadata, initial, false, nullptr);
   // Borrow publication in the seed may be incomplete: callees have not yet
   // supplied retaining effects, so a copied container element can still name
   // its physical accessor instead of its external contents. Such a seed is
@@ -351,9 +367,8 @@ MirLowerer::lowerVerified(const HirProgram &source,
     // Hosted entry metadata is published with the startup plan in the final
     // rounds. The provisional snapshot can therefore be verified in place.
     MirCarrierAnalysis seedAnalysis(seed.program);
-    provisional =
-        lowerProgram(source, failureMetadata, MirDefinedFailureEffects{}, false,
-                     reuse, &seed.program, &seedAnalysis);
+    provisional = lowerProgram(source, failureMetadata, initial, false, reuse,
+                               &seed.program, &seedAnalysis);
     if (!provisional.valid())
       return provisional;
     provisionalAnalysis =
@@ -611,6 +626,27 @@ MirLoweringResult MirLowerer::lowerProgram(
                                  MirCarrierAnalysis *analysis, bool &bodyValid,
                                  std::vector<MirLoweringError> &errors) {
     const auto &instance = functions[index];
+    if (instance.storedDefinition) {
+      const auto *restored = dependencyBodies
+                                 ? dependencyBodies->definition(instance.id)
+                                 : nullptr;
+      if (!restored ||
+          restored->body.placeDomain != instance.body.placeDomain ||
+          restored->body.returnType != instance.returnType) {
+        bodyValid = false;
+        errors.push_back({.body = {MirBodyKind::Function, instance.id},
+                          .message = "missing checked dependency definition"});
+        return;
+      }
+      auto &body = result.program.functions[index].body;
+      body = restored->body;
+      if (!rebindFailureSites(body, failureMetadata)) {
+        bodyValid = false;
+        errors.push_back({.body = {MirBodyKind::Function, instance.id},
+                          .message = "missing dependency failure site"});
+      }
+      return;
+    }
     // An instance whose body HIR omitted (see `HirFunctionInstance::
     // bodyOmitted`) lowers as a signature-only declaration: its MIR body is
     // the canonical bodyless skeleton over its parameter bindings, and its
@@ -1101,7 +1137,9 @@ MirLoweringResult MirLowerer::lowerProgram(
   }
   result.program.valid_ = valid;
   const MirProgramEffectSummaries effectSummaries =
-      deriveMirProgramEffectSummaries(result.program);
+      dependencyBodies && dependencyBodies->hits()
+          ? dependencyBodies->loweringEffects(result.program)
+          : deriveMirProgramEffectSummaries(result.program);
   const bool completeEffects =
       effectSummaries.functions.size() == result.program.functions.size() &&
       effectSummaries.constructors.size() ==

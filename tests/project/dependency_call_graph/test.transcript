@@ -1,0 +1,48 @@
+// Restore a whole dependency graph with loans and writes after renumbering. Recheck changed callers and changed leaves.
+$ gti run --verbose
+? 9
+$ sh -c "sed 's/return compute/return extra() + compute/' main.gti > next && mv next main.gti"
+$ gti run --verbose
+? 11
+stderr: restored 6 dependency bodies before lowering (6 before primary body analysis)
+$ gti run --no-cache
+? 11
+$ cp main.gti valid.gti
+$ sh -c "sed 's/write(input);/write(input); input = 2147483647;/;s/extra() + compute/compute/' valid.gti > main.gti"
+$ gti run --verbose
+? 70
+stderr: restored 6 dependency bodies before lowering
+stderr: integer_overflow in addition
+stderr: bridge.gti
+$ sh -c "sed 's/return extra/write(input); return extra/' valid.gti > main.gti"
+$ gti build --verbose
+? 65
+stderr: GTI-S2017
+$ gti build --no-cache
+? 65
+stderr: GTI-S2017
+$ sh -c "sed 's/relay(outer)/relay(local)/' valid.gti > main.gti"
+$ gti build --verbose
+? 65
+stderr: GTI-S2017
+stderr: Returned reference must derive
+$ gti build --no-cache
+? 65
+stderr: GTI-S2017
+stderr: Returned reference must derive
+$ mv valid.gti main.gti
+$ cp leaf.gti original.gti
+$ sh -c "sed 's/return 1;/state = 2; return 1;/' original.gti > leaf.gti"
+$ gti build --verbose
+? 65
+stderr: GTI-S2045
+$ gti build --no-cache
+? 65
+stderr: GTI-S2045
+$ mv original.gti leaf.gti
+$ sh -c "sed 's/input = 7/input = 9/' leaf.gti > next && mv next leaf.gti"
+$ gti run --verbose
+? 13
+!stderr: restored 6 dependency bodies
+$ gti run --no-cache
+? 13

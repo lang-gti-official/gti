@@ -5351,6 +5351,15 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
             std::to_string(unitQueries.reused) +
             (unitQueries.reused == 1 ? " unchanged source unit"
                                      : " unchanged source units");
+      if (auto hits = unitQueries.bodies.hits())
+        result.cache.detail =
+            (result.cache.detail ? *result.cache.detail + "; " : "") +
+            "restored " + std::to_string(hits) +
+            " dependency bodies before lowering (" +
+            std::to_string(unitQueries.bodies.deferredHits()) +
+            " before primary body analysis), " +
+            std::to_string(unitQueries.bodies.callingHits()) + " with calls, " +
+            std::to_string(unitQueries.bodies.borrowingHits()) + " with loans";
     }
     if (packageCode) {
       result.cache.packageCalls = packageCode->reusedCalls;

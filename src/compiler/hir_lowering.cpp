@@ -1,3 +1,4 @@
+#include "gti/dependency_bodies.h"
 #include "gti/hir.h"
 #include "gti/hir_expression_cache.h"
 #include <cstdlib>
@@ -11,6 +12,19 @@
 
 namespace lang {
 
+SourceSpan DependencyBodies::callSite(const Call &call) {
+  const Expr *callee = call.callee().get();
+  while (const auto *group = exprAs<Grouping>(callee))
+    callee = group->expression().get();
+  if (const auto *name = exprAs<Variable>(callee))
+    return tokenSpan(name->name());
+  if (const auto *name = exprAs<QualifiedName>(callee))
+    return tokenSpan(name->name().last());
+  if (const auto *member = exprAs<Get>(callee))
+    return tokenSpan(member->name());
+  return tokenSpan(call.leftParen() ? *call.leftParen() : call.paren());
+}
+
 class HirLowerer::Impl {
 public:
   explicit Impl(TargetInfo target, HirLoweringScope scope)
@@ -20,6 +34,7 @@ public:
         completeDeclarations(std::move(scope.completeDeclarations)),
         borrowCheckedDeclarations(std::move(scope.borrowCheckedDeclarations)),
         expressionCache(scope.expressionCache),
+        dependencyBodies(scope.dependencyBodies),
         omitLibraryOnlyBodies(scope.omitLibraryOnlyBodies),
         trustedUnits(scope.trustedUnits.begin(), scope.trustedUnits.end()),
         trustedSources(scope.trustedSources.begin(),
@@ -168,6 +183,8 @@ public:
     // own declarations and never seeds the rest. Otherwise every declaration
     // is seeded first, which keeps the complete program's established
     // instance order.
+    if (dependencyBodies)
+      dependencyBodies->begin(*baseModel);
     if (entryDeclarations) {
       seedProgramRoots(source.declarations());
       const StmtList &declarations = source.declarations();
@@ -2618,6 +2635,35 @@ private:
     const bool omitBody = omitInstanceBody(
         declaration->sourceUnit, classArguments, classValueArguments,
         snapshot.typeArguments, snapshot.valueArguments);
+    if (dependencyBodies && !omitBody &&
+        !functionAnalyses.contains(snapshot.id)) {
+      DependencyBodies::Cursor cursor{nextValueId,
+                                      nextStatementId,
+                                      nextBindingId,
+                                      {placeSnapshotId, nextPlaceBodyId}};
+      // Replay discovery through normal interning, recursion and limit checks.
+      // Enqueuing can reallocate the instance vector.
+      const auto enqueue = [&](const DependencyBodies::Target &target,
+                               const SourceSpan &site) {
+        const auto &signature = target.signature;
+        const auto id = enqueueFunction(
+            *baseModel->findFunction(signature.function),
+            target.owner.arguments, target.owner.valueArguments, target.types,
+            target.values, signature.result, signature.parameters, site);
+        if (!id)
+          lifecycleValid = false;
+        return id;
+      };
+      if (dependencyBodies->restore(output.program.functions[index],
+                                    output.program, *baseModel, cursor,
+                                    enqueue)) {
+        nextValueId = cursor.value;
+        nextStatementId = cursor.statement;
+        nextBindingId = cursor.binding;
+        ++nextPlaceBodyId;
+        return;
+      }
+    }
     if (!omitBody && !requirePrimaryBody(*declaration))
       return;
     const SemanticType enclosingReceiverType = currentReceiverType;
@@ -5314,19 +5360,6 @@ private:
                                              : call.paren());
   }
 
-  [[nodiscard]] static SourceSpan callInstantiationSite(const Call &call) {
-    const Expr *callee = call.callee().get();
-    while (const auto *group = exprAs<Grouping>(callee))
-      callee = group->expression().get();
-    if (const auto *name = exprAs<Variable>(callee))
-      return tokenSpan(name->name());
-    if (const auto *name = exprAs<QualifiedName>(callee))
-      return tokenSpan(name->name().last());
-    if (const auto *member = exprAs<Get>(callee))
-      return tokenSpan(member->name());
-    return tokenSpan(call.leftParen() ? *call.leftParen() : call.paren());
-  }
-
   // An overloaded operator or contextual conversion requests its instance
   // where it is written: the operator token, or the converted operand, as a
   // named call requests one at its callee name.
@@ -5336,7 +5369,7 @@ private:
       return std::nullopt;
     switch (expression->exprKind()) {
     case ExprKind::Call:
-      return callInstantiationSite(static_cast<const Call &>(*expression));
+      return DependencyBodies::callSite(static_cast<const Call &>(*expression));
     case ExprKind::Assign:
       return tokenSpan(static_cast<const Assign &>(*expression).oper());
     case ExprKind::Binary:
@@ -7430,7 +7463,7 @@ private:
                                             classValueArguments),
                 resolved->typeArguments, resolved->valueArguments,
                 resolved->returnType, resolved->parameterTypes,
-                callInstantiationSite(*call));
+                DependencyBodies::callSite(*call));
           }
         }
         if (!resolved->defaultArguments.empty() && value.functionTarget &&
@@ -7634,7 +7667,7 @@ private:
       value.constructorKind = construction->kind;
       std::optional<SourceSpan> site;
       if (const auto *call = exprAs<Call>(raw)) {
-        site = callInstantiationSite(*call);
+        site = DependencyBodies::callSite(*call);
       } else if (const auto *initializer = exprAs<DirectInitializer>(raw)) {
         site = tokenSpan(initializer->brace());
       }
@@ -8165,6 +8198,7 @@ private:
   // Library-only instance bodies are analysed but not lowered; see
   // `HirLoweringScope::omitLibraryOnlyBodies`.
   HirExpressionCache *expressionCache = nullptr;
+  DependencyBodies *dependencyBodies = nullptr;
   bool omitLibraryOnlyBodies = false;
   std::unordered_set<SourceUnitId> trustedUnits;
   std::unordered_set<std::string> trustedSources;

@@ -151,10 +151,12 @@ void VerifiedUnitQueries::schedule(FrontendResult &parsed) {
   }
   const auto outline = buildSourceMaterialsSha256(projection);
   current = outline + hashes;
+  const bool matched =
+      previous.size() >= current.size() && previous.starts_with(outline);
 
   // Every importer of a changed unit is affected, transitively, even if its
   // own source did not change. Interface and implementation form one unit
-  // for this purpose. Reachable bodies are always lowered in this build.
+  // for this purpose. Only unchanged closures may supply stored bodies.
   std::vector<std::vector<SourceUnitId>> importers(graph.sourceUnits().size() +
                                                    1);
   for (const auto &edge : graph.dependencyEdges())
@@ -186,13 +188,11 @@ void VerifiedUnitQueries::schedule(FrontendResult &parsed) {
     evaluations->prepare(outline, std::move(fixed), previousEvaluations);
     previousEvaluations.clear();
   }
-  if (previous.size() != current.size() || !previous.starts_with(outline))
-    return;
   std::vector<bool> affected(importers.size());
   std::vector<SourceUnitId> pending;
   std::size_t offset = outline.size();
   for (const auto &record : inputs.materials.units) {
-    if (previous.compare(offset, digestSize, record.sha256) != 0)
+    if (matched && previous.compare(offset, digestSize, record.sha256) != 0)
       pending.push_back(record.id);
     offset += digestSize;
   }
@@ -205,12 +205,28 @@ void VerifiedUnitQueries::schedule(FrontendResult &parsed) {
     pending.insert(pending.end(), importers[id].begin(), importers[id].end());
   }
   for (const auto &unit : graph.sourceUnits()) {
-    if (!affected[unit.id] && !unit.entry && !unit.verifiedPackageBodies &&
-        !graph.isCompilerTrusted(unit.id) && unit.declarationCount) {
+    if (!unit.entry && !affected[unit.id] && unit.declarationCount)
+      bodies.dependencies.insert(unit.id);
+    if (matched && !affected[unit.id] && !unit.entry &&
+        !unit.verifiedPackageBodies && !graph.isCompilerTrusted(unit.id) &&
+        unit.declarationCount) {
       parsed.sourceGraph.markVerifiedProjectBodies(unit.id);
       ++reused;
     }
   }
+  if (matched)
+    bodies.load(std::string_view(previous).substr(current.size()));
+}
+
+void VerifiedUnitQueries::capture(const FrontendResult &checked) {
+  if (current.empty())
+    return;
+  // The last invalidation set applies only to reads. Newly checked units
+  // and their callers are eligible producers for the next edit.
+  for (const auto &unit : checked.sourceGraph.sourceUnits())
+    if (!unit.entry && unit.declarationCount)
+      bodies.dependencies.insert(unit.id);
+  current += bodies.snapshot(checked.hir, checked.mir, checked.semantics);
 }
 
 std::string encodeRuntimeTextReceipt(std::string_view fingerprint,

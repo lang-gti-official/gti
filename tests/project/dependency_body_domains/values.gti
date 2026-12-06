@@ -1,0 +1,12 @@
+export module values;
+import std.meta;
+
+export int extra() { return 6; }
+export int read(int value) { return value; }
+export int label<T>() {
+    if constexpr (std::meta::is_same<T, int>()) {
+        return 4;
+    } else {
+        return 9;
+    }
+}

@@ -1,0 +1,8 @@
+import ui;
+int main() {
+    int& held = ui::state;
+    ui::update();
+    mut ui::Window window{};
+    if (window.read() == 0) { window.set(2); }
+    return window.read() + held + ui::offset();
+}

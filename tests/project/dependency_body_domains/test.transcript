@@ -1,0 +1,19 @@
+// Generic lookup must keep a closed callee deferred even after ownership IDs shift. New specializations still need checking.
+$ gti run --verbose
+? 7
+$ sh -c "sed 's/return via/return extra() + via/' main.gti > next && mv next main.gti"
+$ gti run --verbose
+? 13
+stderr: restored 2 dependency bodies before lowering
+!stderr: (0 before primary body analysis)
+$ sh -c "sed 's/return extra/return label<bool>() + extra/;s/via<int>(3)/via<int>(5)/' main.gti > next && mv next main.gti"
+$ gti run --verbose
+? 24
+stderr: dependency bodies before lowering
+$ gti run --no-cache
+? 24
+$ python3 -c "from pathlib import Path; p = next(Path('build').rglob('*.units')); p.write_bytes(p.read_bytes()[:-1])"
+$ sh -c "sed 's/via<int>(5)/via<int>(7)/' main.gti > next && mv next main.gti"
+$ gti run --verbose
+? 26
+!stderr: dependency bodies before lowering

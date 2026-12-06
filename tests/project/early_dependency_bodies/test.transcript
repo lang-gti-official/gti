@@ -1,0 +1,31 @@
+// Reuse checked dependency definitions after caller renumbering and reject a newly conflicting transitive write.
+$ cd app
+$ gti run --verbose
+? 42
+$ sh -c "sed 's/return window.read()/int extra = 1; return extra + window.read()/' src/main.gti > next && mv next src/main.gti"
+$ gti run --verbose
+? 43
+stderr: dependency bodies before lowering
+!stderr: (0 before primary body analysis)
+$ gti run --no-cache
+? 43
+$ cp src/main.gti valid.gti
+$ python3 -c "from pathlib import Path; Path('src/main.gti').write_text(Path('valid.gti').read_text().replace('int extra = 1;', 'int& extra = window.width; window.set(5);'))"
+$ gti build
+? 65
+stderr: GTI-S2017
+stderr: while a reference borrowed from it may still be live
+$ gti build --no-cache
+? 65
+stderr: GTI-S2017
+$ mv valid.gti src/main.gti
+$ sh -c "sed 's/width = 37/width = 39/' ../dep/src/api.gti > next && mv next ../dep/src/api.gti"
+$ gti run --verbose
+? 45
+$ sh -c "sed 's/spare = 4/state = 4/' ../dep/src/api.gti > next && mv next ../dep/src/api.gti"
+$ gti build
+? 65
+stderr: GTI-S2045
+$ gti build --no-cache
+? 65
+stderr: GTI-S2045
