@@ -1588,7 +1588,7 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
   }
 
   if (runtimeText)
-    identity.add("llvm.runtime-text", "verified-body-queries-v3");
+    identity.add("llvm.runtime-text", "verified-body-queries-v4");
 
   // The independent machine-code producer shares the ordinary compiler,
   // target and policy identity. Its per-unit input is finalized LLVM bitcode.
@@ -2833,6 +2833,8 @@ public:
     }
     if (parts->back().empty())
       return false;
+    // Replayed edits cannot add, remove or redirect a package call.
+    cache.packageCalls = receipt->packageCalls;
     if (rebuilt) {
       for (std::size_t i = 0; i < queries.inputs.size(); ++i)
         if (queries.replacements[i])
@@ -2853,7 +2855,8 @@ public:
     return true;
   }
 
-  void save(const CompilationResult &result, LlvmRuntimeTextPlan &plan) const {
+  void save(const CompilationResult &result, LlvmRuntimeTextPlan &plan,
+            std::size_t packageCalls) const {
     const auto units = request.compilation().llvmCodegenUnits().units;
     if (!stamp || !result.diagnostics.empty() || !result.testCases.empty() ||
         !result.artifact ||
@@ -2865,7 +2868,8 @@ public:
     if (!detail::matchRuntimeTextSources(inputs, result.sources, fingerprint,
                                          plan, false))
       return;
-    auto receipt = detail::encodeRuntimeTextReceipt(fingerprint, plan);
+    auto receipt =
+        detail::encodeRuntimeTextReceipt(fingerprint, plan, packageCalls);
     if (receipt.empty() || receipt.size() > detail::maxRuntimeTextRecordBytes)
       return;
     std::size_t total = receipt.size();
@@ -5997,7 +6001,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
 
   if (runtimeSnapshot && !reusedObject &&
       (!reusedSnapshot || !runtimePlan.bodies.inputs.empty()))
-    runtimeSnapshot->save(result.compilation, runtimePlan);
+    runtimeSnapshot->save(result.compilation, runtimePlan,
+                          result.cache.packageCalls);
 
   if (cacheEntry && !result.cache.key.empty()) {
     std::string cacheStoreError;

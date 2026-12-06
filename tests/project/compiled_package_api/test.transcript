@@ -8,12 +8,14 @@ $ sh -c "cp build/gti/packages/framework/dev/*/framework.gtilib ../before.gtilib
 $ sh -c "sed 's/? 0 : 1/? 0 : 2/' src/main.gti > edit && mv edit src/main.gti"
 $ gti run --verbose
 stderr: compiled library source/configuration/dependency fingerprints match
+stderr: reused verified bodies; changed body queries: 1
 stderr: reused compiled package code at
 $ sh -c "cmp build/gti/packages/framework/dev/*/framework.gtilib ../before.gtilib"
 $ sh -c "sed 's/first/second/' src/main.gti > edit && mv edit src/main.gti"
 $ gti run --verbose
 stdout: second
 stderr: reused verified code for runtime text edits
+stderr: reused compiled package code at
 $ cp src/main.gti valid.gti
 $ cp ../escape.gti src/main.gti
 $ gti build

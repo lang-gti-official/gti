@@ -27,6 +27,7 @@ struct RuntimeTextInputs {
 
 struct RuntimeTextReceipt {
   std::string sourceFingerprint;
+  std::size_t packageCalls = 0;
   LlvmRuntimeTextPlan plan;
 };
 
@@ -44,7 +45,8 @@ inline constexpr std::size_t maxRuntimeTextRecordBytes = 128 * 1024 * 1024;
 
 [[nodiscard]] std::string
 encodeRuntimeTextReceipt(std::string_view sourceFingerprint,
-                         const LlvmRuntimeTextPlan &plan);
+                         const LlvmRuntimeTextPlan &plan,
+                         std::size_t packageCalls = 0);
 [[nodiscard]] std::optional<RuntimeTextReceipt>
 decodeRuntimeTextReceipt(std::string_view contents);
 

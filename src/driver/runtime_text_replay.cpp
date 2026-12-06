@@ -190,7 +190,8 @@ void VerifiedUnitQueries::schedule(FrontendResult &parsed) {
 }
 
 std::string encodeRuntimeTextReceipt(std::string_view fingerprint,
-                                     const LlvmRuntimeTextPlan &plan) {
+                                     const LlvmRuntimeTextPlan &plan,
+                                     std::size_t packageCalls) {
   if ((plan.sites.empty() && plan.bodies.inputs.empty()) ||
       plan.sites.size() > maxEntries ||
       plan.bodies.inputs.size() > maxEntries ||
@@ -199,6 +200,7 @@ std::string encodeRuntimeTextReceipt(std::string_view fingerprint,
     return {};
   std::string out;
   writeString(out, fingerprint);
+  writeNumber(out, packageCalls);
   writeNumber(out, plan.sites.size());
   for (std::size_t i = 0; i < plan.sites.size(); ++i) {
     const auto &site = plan.sites[i];
@@ -262,7 +264,8 @@ decodeRuntimeTextReceipt(std::string_view bytes) {
   Decoder decoder(bytes);
   std::size_t count = 0;
   if (!decoder.string(receipt.sourceFingerprint) ||
-      receipt.sourceFingerprint.size() != 64 || !decoder.number(count) ||
+      receipt.sourceFingerprint.size() != 64 ||
+      !decoder.number(receipt.packageCalls) || !decoder.number(count) ||
       count > maxEntries)
     return std::nullopt;
   for (std::size_t i = 0; i < count; ++i) {
