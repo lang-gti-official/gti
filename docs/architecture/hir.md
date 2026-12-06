@@ -1272,13 +1272,13 @@ cleanup edges, or backend representation policy.
 Draft RFC 0015, slice 1. An async function instance keeps its call type as
 `returnType` (`std::task<T>`), sets `async`, and records the body's result
 type `T` as `asyncResultType`; its return statements produce `T`. When the
-program declares the run queue's schedule function (the identity-bound
-`gti_internal::async_schedule` of `std.async`), instance discovery enqueues it
-beside every async instance and records it as `asyncScheduleTarget`.
+program declares the scheduler's completion hook (the identity-bound
+`gti_internal::async_completed` of `std.async`), instance discovery enqueues
+it beside every async instance and records it as `asyncCompletionTarget`.
 
-Semantic analysis selects the `std::awaitable` conformance block of the
-operand's concrete type and records the plan; HIR lowers it into ordinary
-values. An `Await` value's `HirAwaitPlan` names, in evaluation order:
+Semantic analysis selects the `std::awaitable` conformance block (the
+concept is `std.async`'s) of the operand's concrete type and records the
+plan; HIR lowers it into ordinary values. An `Await` value's `HirAwaitPlan` names, in evaluation order:
 
 - `operand`: the awaited value. A temporary is owned in place; a named local
   or by-value parameter is moved, and `movedPlace` is that place;
@@ -1286,8 +1286,10 @@ values. An `Await` value's `HirAwaitPlan` names, in evaluation order:
   an await plan in an async instance references;
 - `suspend`: the call `await_suspend(operand&, waker)`, a read borrow of the
   moved place or of the materialized temporary;
-- `resume`: the call `await_resume(operand)`, which consumes the moved local or
-  a move out of the temporary and is the await's result.
+- `resumeWaker`: a second `AsyncCurrentWaker` value, evaluated on the join
+  path, so no waker value crosses the suspension;
+- `resume`: the call `await_resume(operand, resumeWaker)`, which consumes the
+  moved local or a move out of the temporary and is the await's result.
 
 Both calls target the selected block's instances like any other call. HIR
 creates no suspension: MIR lowers the plan to a `Suspend` terminator when

@@ -1,5 +1,7 @@
 // The loan follows the task value: after the task moves to another local,
 // the buffer stays borrowed until that local is awaited.
+import std.async;
+
 struct Buffer {
   mut int32_t size;
   void clear() mut { this.size = 0; }

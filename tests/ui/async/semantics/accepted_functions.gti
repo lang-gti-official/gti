@@ -2,6 +2,8 @@
 // calling one yields std::task<T>, its body returns T, and `await` consumes a
 // temporary task, a named local task, or a by-value task parameter.
 //@ check-pass
+import std.async;
+
 struct Reply {
   int32_t code;
 };

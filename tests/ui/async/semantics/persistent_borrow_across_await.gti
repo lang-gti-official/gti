@@ -1,5 +1,7 @@
 // Other code runs while an async body is suspended, so a borrow of
 // persistent storage cannot stay live across an await (GTI-S2045).
+import std.async;
+
 struct Counter {
   mut int32_t value;
 };

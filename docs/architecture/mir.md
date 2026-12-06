@@ -458,7 +458,7 @@ and otherwise rejects represented synchronization in the single-threaded
 profile. Thus unused `<std/thread>` and `<std/atomic>` imports remain valid
 without granting a backend or transform executable concurrent authority.
 
-The combined deterministic serialization is currently `mir-v123`/`mir-body-v95`,
+The combined deterministic serialization is currently `mir-v124`/`mir-body-v96`,
 with `lowered-program-v35` declaration metadata. Function, constructor and
 destructor instances and their sealed
 declarations retain the resolved cold hint and default/hint/never inlining policy;
@@ -5644,8 +5644,9 @@ identities and turns it into the frame's resume body (`asyncResume`):
   the `k`-th suspension, recorded in the frame's state table;
 - each suspension block runs `AsyncStoreState(k)` and ends in `SuspendReturn`,
   whose successor is its resume block;
-- each `Return` block ends with `AsyncComplete`, which publishes the result
-  and wakes the awaiter through the function's recorded `scheduleTarget`;
+- each `Return` block ends with `AsyncComplete`, which publishes the result,
+  marks the frame done and calls the function's recorded `completionTarget`
+  with the frame itself;
 - each `PropagateFailure` becomes `ContainFailure`.
 
 `ResumeDispatch` and `SuspendReturn` present the CFG before lowering, so every
@@ -5659,31 +5660,54 @@ keeps every parameter, binding and temporary root, and every loan, in a frame
 slot; each place of such a root carries its root's `frameSlot`. An SSA value
 gets a slot when it is live into some resume block; a slotted value lives in
 its slot from its definition, so lowering adds no spill or reload. A body that
-never suspends keeps only its parameter slots. `scheduleTarget` names the run
-queue's schedule function, described below.
+never suspends keeps only its parameter slots. `completionTarget` names the
+scheduler's completion hook, described below.
 
 The final verifier checks the record against the body: states `1..n` match
 their `SuspendReturn`, stored state, await and resume block; no `Suspend` and
 no unrecorded `SuspendReturn` remain; the dispatch is the entry; the frame
 instructions appear only in their positions; `PropagateFailure` is absent; and
-the ramp and slot table equal the ones it re-derives from the body. Coherence
+the ramp and slot table equal the ones it re-derives from the body; and the
+record's `completionTarget` is the instance's own. Coherence
 replays the lowering on the source program and requires exactly the recorded
 `AsyncFrame` records (`AsyncFrameReplay`) before replaying the other records.
 
-The run queue (slice 1e) is the standard module `std.async`
+The scheduler (slices 1e and 3d) is the standard module `std.async`
 (`stdlib/std/async.gti`, namespace `std::async`; `async` is a keyword but an
 ordinary name as a later path segment, see the
-[lexical chapter](../language/lexical-and-syntax.md)). Semantic analysis marks exactly one function as the
-schedule function: the non-generic, non-member `gti_internal::async_schedule`
-declared in that standard unit. The mark is the declaration's identity in that
-unit, never a name lookup, so a program that declares the same spelling is not
-the queue. HIR lowering enqueues the schedule function beside every async
-instance and records it as `asyncScheduleTarget`; MIR copies it to the
-instance and frame lowering to `scheduleTarget`. The verifier requires the
-target to exist, to be another, non-async function, to return `void`, and to
-take one waker. Closed-world optimization keeps it as an open root.
+[lexical chapter](../language/lexical-and-syntax.md)). It owns every
+scheduling policy; the compiler provides frame-header storage, plain accessor
+intrinsics for it (prelude `gti_internal::async_*`, each a fixed-offset read
+or write that cannot fail; the program verifier checks each accessor's handle,
+field type, result and empty failure contract), and one call. Semantic
+analysis marks exactly one function as the completion hook: the non-generic,
+non-member `gti_internal::async_completed` declared in that standard unit. The
+mark is the declaration's identity in that unit, never a name lookup, so a
+program that declares the same spelling is not the hook. HIR lowering enqueues
+the hook beside every async instance and records it as
+`asyncCompletionTarget`; MIR copies it to the instance and frame lowering to
+`completionTarget`. The verifier requires the target to exist, to be another,
+non-async function, to return `void`, and to take one waker. Closed-world
+optimization keeps it as an open root. Every completing frame calls the hook
+with itself, unconditionally; the compiler reads no waiter. The hook decides
+whom to wake: today the frame's recorded waiter, if that waiter is parked.
 
-A program that does not import `std.async` has no schedule function. Its async
+The source scheduler keeps one invariant: a frame is exactly one of running,
+queued (its park kind is none and it is linked through `next`), parked (its
+park kind names what it waits for: a task or a timer) or done. A task await
+that must wait records the awaiter as the child's waiter and parks the
+awaiter on the child; a sleep parks on its timer; whoever queues a parked
+frame (`async_wake`, timer expiry) clears its park kind first, so a frame is
+never queued twice. `async_enqueue` appends to the run queue;
+`async_wake(waiter, finisher)` queues a parked waiter and ignores a running or
+queued one.
+
+`std::awaitable` is declared by `std.async` too, with its blocks, and the
+compiler binds `await` to it by declaration identity in that unit. A unit that
+writes `await` without `std.async` visible (imported) is rejected with
+`GTI-S2134`, never an internal error.
+
+A program that does not import `std.async` has no completion hook. Its async
 instances carry no target, and the driver stops an artifact that still holds
 one after optimization with `GTI-S2131`, telling the author to import
 `std.async` and start the outermost task with `std::async::run`. Executables
@@ -5703,9 +5727,10 @@ chain's first instruction and leaves it only to propagate, and a chain never
 rejoins normal execution, so every later call to `run` on that thread is
 inside a scope until the process or managed worker ends. A failure inside a
 task `run` drives is contained in that frame and terminates without returning
-to the loop. The abandoned frames are never released; the failing process or
-worker ends first. Task cancellation (slice 3) replaces this with an awaited
-cancel.
+to the loop. The abandoned frames are never released; the failing process
+ends first (a managed worker's failure re-raises when it is joined). Slice 3's
+cancellation does not change this: a cancelled frame must run to observe its
+error, and failure cleanup cannot suspend.
 
 The LLVM backend's frame representation is described in
 [the backend document](backend.md#llvm-async-frames).

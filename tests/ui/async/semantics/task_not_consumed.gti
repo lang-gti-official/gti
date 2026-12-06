@@ -1,6 +1,8 @@
 // A task that a normal path may still own where its scope ends is rejected
 // (GTI-S2137); awaiting it on only one branch is not enough. The check is
 // MIR's, over the verified lifecycle of the task's owner.
+import std.async;
+
 struct Reply {
   int32_t code;
 };

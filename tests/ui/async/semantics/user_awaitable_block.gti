@@ -1,6 +1,9 @@
-// Only the standard library declares 'std::awaitable' blocks in slice 1; a
-// user block is rejected even for a user-defined type. (Its waker type is
-// compiler-private, so no user block could implement the protocol anyway.)
+// Only the standard library declares 'std::awaitable' blocks; a user block is
+// rejected even for a user-defined type in a unit that imports the protocol.
+// (Its waker type is compiler-private, so no user block could implement the
+// protocol anyway.)
+import std.async;
+
 struct Signal {
   bool ready;
 };

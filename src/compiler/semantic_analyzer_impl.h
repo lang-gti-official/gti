@@ -1092,7 +1092,7 @@ private:
     bool macroExpansion = false;
     bool threadConfinedCallback = false;
     bool testFunction = false;
-    bool asyncSchedule = false;
+    bool asyncCompletion = false;
     CThreadRuntimeOperation cThreadOperation = CThreadRuntimeOperation::None;
     ProcessMemoryRuntimeOperation processMemoryOperation =
         ProcessMemoryRuntimeOperation::None;

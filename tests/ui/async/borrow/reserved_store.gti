@@ -1,6 +1,8 @@
 // A reserved subscript store stays open across the await of its right-hand
 // side. A task that reads the reserved owner may run meanwhile; a task that
 // writes it conflicts with the reservation.
+import std.async;
+
 struct Cell {
   mut int32_t value;
   mut int32_t& operator[](int32_t index) mut { return this.value; }

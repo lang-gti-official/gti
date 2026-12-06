@@ -339,7 +339,7 @@ lowerFunction(MirFunctionInstance &function) {
     return std::nullopt;
 
   MirAsyncFunction lowered{.resultType = body.returnType,
-                           .scheduleTarget = function.asyncScheduleTarget};
+                           .completionTarget = function.asyncCompletionTarget};
   std::vector<MirBlockId> resumes;
   for (const MirBlock &block : body.blocks)
     if (block.terminator.kind == MirTerminatorKind::Suspend) {
@@ -395,7 +395,7 @@ lowerFunction(MirFunctionInstance &function) {
     if (block.terminator.kind == MirTerminatorKind::Return)
       block.instructions.push_back({.id = instruction++,
                                     .kind = MirInstructionKind::AsyncComplete,
-                                    .functionTarget = lowered.scheduleTarget,
+                                    .functionTarget = lowered.completionTarget,
                                     .info = {.type = SemanticType::Void}});
     else if (block.terminator.kind == MirTerminatorKind::PropagateFailure)
       block.terminator.kind = MirTerminatorKind::ContainFailure;
@@ -459,13 +459,19 @@ mir_detail::verifyMirAsyncFrames(const MirProgram &program) {
       reject("an async frame record does not describe its resume body");
       continue;
     }
-    if (async.scheduleTarget) {
-      const MirFunctionInstance *schedule =
-          program.findFunctionInstance(*async.scheduleTarget);
-      if (schedule == nullptr || schedule->returnType != SemanticType::Void ||
-          schedule->parameterTypes.size() != 1 ||
-          schedule->parameterTypes.front().kind != SemanticType::Class) {
-        reject("an async frame names an invalid schedule function");
+    if (async.completionTarget != function.asyncCompletionTarget) {
+      reject("an async frame names another completion hook than its "
+             "function's");
+      continue;
+    }
+    if (async.completionTarget) {
+      const MirFunctionInstance *completion =
+          program.findFunctionInstance(*async.completionTarget);
+      if (completion == nullptr ||
+          completion->returnType != SemanticType::Void ||
+          completion->parameterTypes.size() != 1 ||
+          completion->parameterTypes.front().kind != SemanticType::Class) {
+        reject("an async frame names an invalid completion hook");
         continue;
       }
     }
@@ -533,7 +539,7 @@ mir_detail::verifyMirAsyncFrames(const MirProgram &program) {
             (instruction.kind == MirInstructionKind::AsyncStoreState &&
              !suspensions.contains(block.id)) ||
             (instruction.kind == MirInstructionKind::AsyncComplete &&
-             instruction.functionTarget != async.scheduleTarget))
+             instruction.functionTarget != async.completionTarget))
           reject("an async frame instruction is outside its frame position",
                  block.id, instruction.id);
       }

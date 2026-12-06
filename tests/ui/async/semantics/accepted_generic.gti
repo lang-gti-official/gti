@@ -1,6 +1,8 @@
 // A generic async function is accepted and instantiated through an await; the
 // task's result type follows the instance.
 //@ check-pass
+import std.async;
+
 struct Box {
   int32_t value;
 };

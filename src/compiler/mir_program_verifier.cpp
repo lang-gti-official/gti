@@ -15974,6 +15974,111 @@ exactWrappingAtomicContract(const MirProgram &program, const MirBody &body,
          operand.type == *element && instruction.parameterTypes[1] == *element;
 }
 
+// Draft RFC 0015 frame header operations: each takes the frame's handle (a
+// task reference for AsyncTaskFrame, a waker otherwise) and, for a setter,
+// the field's value; it produces the field's value, or nothing for a setter,
+// and cannot fail. Which field an accessor names is bound semantically, by
+// its prelude declaration, as for every other intrinsic; this contract binds
+// the shape that field has.
+[[nodiscard]] bool
+exactAsyncFrameIntrinsicContract(const MirProgram &program,
+                                 const MirInstruction &instruction) {
+  enum class Value { None, Waker, Bool, UInt8, UInt64 };
+  bool task = false;
+  Value input = Value::None;
+  Value output = Value::None;
+  switch (instruction.intrinsic) {
+  case IntrinsicKind::AsyncTaskFrame:
+    task = true;
+    output = Value::Waker;
+    break;
+  case IntrinsicKind::AsyncWakerDone:
+    output = Value::Bool;
+    break;
+  case IntrinsicKind::AsyncWakerNext:
+  case IntrinsicKind::AsyncWakerWaiter:
+  case IntrinsicKind::AsyncWakerWait:
+  case IntrinsicKind::AsyncWakerSibling:
+    output = Value::Waker;
+    break;
+  case IntrinsicKind::AsyncWakerFlags:
+  case IntrinsicKind::AsyncWakerPark:
+    output = Value::UInt8;
+    break;
+  case IntrinsicKind::AsyncWakerWaitToken:
+  case IntrinsicKind::AsyncWakerGroup:
+    output = Value::UInt64;
+    break;
+  case IntrinsicKind::AsyncWakerSetNext:
+  case IntrinsicKind::AsyncWakerSetWaiter:
+  case IntrinsicKind::AsyncWakerSetWait:
+  case IntrinsicKind::AsyncWakerSetSibling:
+    input = Value::Waker;
+    break;
+  case IntrinsicKind::AsyncWakerSetFlags:
+  case IntrinsicKind::AsyncWakerSetPark:
+    input = Value::UInt8;
+    break;
+  case IntrinsicKind::AsyncWakerSetWaitToken:
+  case IntrinsicKind::AsyncWakerSetGroup:
+    input = Value::UInt64;
+    break;
+  default:
+    return true;
+  }
+  const auto capability = [&](const SemanticType &type,
+                              CompilerCapabilityTypeKind kind) {
+    const MirClassInstance *instance =
+        uniqueMirClassInstanceForType(program, type);
+    return instance != nullptr && instance->sourceUnit != 0 &&
+           instance->compilerCapability == kind;
+  };
+  const auto matches = [&](const SemanticType &type, Value value) {
+    switch (value) {
+    case Value::None:
+      return type == SemanticType::Void;
+    case Value::Waker:
+      return type.kind == SemanticType::Class && type.arguments.empty() &&
+             capability(type, CompilerCapabilityTypeKind::AsyncWaker);
+    case Value::Bool:
+      return type == SemanticType::Bool;
+    case Value::UInt8:
+      return type == SemanticType::UInt8;
+    case Value::UInt64:
+      return type == SemanticType::UInt64;
+    }
+    return false;
+  };
+  const SemanticType &handle = instruction.parameterTypes.empty()
+                                   ? SemanticType::Unknown
+                                   : instruction.parameterTypes.front();
+  const bool handleValid =
+      task ? handle.kind == SemanticType::Reference &&
+                 handle.arguments.size() == 1 &&
+                 capability(handle.arguments.front(),
+                            CompilerCapabilityTypeKind::AsyncTask)
+           : matches(handle, Value::Waker);
+  const std::size_t arity = input == Value::None ? 1 : 2;
+  return instruction.kind == MirInstructionKind::Call &&
+         instruction.operation == MirOperation::None && !instruction.receiver &&
+         !instruction.functionTarget && !instruction.constructorTarget &&
+         !instruction.lambdaTarget && !instruction.bodyTarget &&
+         !instruction.loan && instruction.operands.size() == arity &&
+         instruction.parameterTypes.size() == arity &&
+         std::equal(
+             instruction.parameterTypes.begin(),
+             instruction.parameterTypes.end(), instruction.operands.begin(),
+             [](const SemanticType &parameter, const MirOperand &operand) {
+               return parameter == operand.type;
+             }) &&
+         handleValid &&
+         (arity == 1 || matches(instruction.parameterTypes[1], input)) &&
+         matches(instruction.info.type, output) &&
+         (output == Value::None) != instruction.result.has_value() &&
+         instruction.definedFailure.empty() &&
+         instruction.localFailureSites.empty();
+}
+
 [[nodiscard]] bool
 exactMutexIntrinsicContract(const MirProgram &program, const MirBody &body,
                             const MirInstruction &instruction) {
@@ -21596,6 +21701,16 @@ verifyMirProgramContracts(const MirProgram &program,
             instruction.intrinsic == IntrinsicKind::MutexGuardRead ||
             instruction.intrinsic == IntrinsicKind::MutexGuardReadMut ||
             instruction.intrinsic == IntrinsicKind::MutexLockFailure;
+        if (!exactAsyncFrameIntrinsicContract(program, instruction)) {
+          result.errors.push_back(
+              {.bodyKind = body.kind,
+               .owner = owner,
+               .block = block.id,
+               .instruction = instruction.id,
+               .message = "async frame header operation does not retain its "
+                          "exact handle, field type, result and failure "
+                          "contract"});
+        }
         if (mutexIntrinsic &&
             !exactMutexIntrinsicContract(program, body, instruction)) {
           result.errors.push_back(
@@ -23430,20 +23545,21 @@ verifyMirProgramContracts(const MirProgram &program,
              .message = "program entry point must be a free GTI function"});
       }
     }
-    if (instance.asyncScheduleTarget) {
-      // Draft RFC 0015: only an async function names the run queue's
-      // schedule function, which takes the awaiter's waker and returns void.
-      const MirFunctionInstance *schedule =
-          *instance.asyncScheduleTarget != instance.id
-              ? program.findFunctionInstance(*instance.asyncScheduleTarget)
+    if (instance.asyncCompletionTarget) {
+      // Draft RFC 0015: only an async function names the scheduler's
+      // completion hook, which takes the completed frame's waker and returns
+      // void.
+      const MirFunctionInstance *completion =
+          *instance.asyncCompletionTarget != instance.id
+              ? program.findFunctionInstance(*instance.asyncCompletionTarget)
               : nullptr;
       if ((instance.definitionKind == MirDefinitionKind::Source &&
            !instance.body.async) ||
-          schedule == nullptr || schedule->body.async ||
-          schedule->returnType != SemanticType::Void ||
-          schedule->parameterTypes.size() != 1 || [&] {
+          completion == nullptr || completion->body.async ||
+          completion->returnType != SemanticType::Void ||
+          completion->parameterTypes.size() != 1 || [&] {
             const MirClassInstance *waker = uniqueMirClassInstanceForType(
-                program, schedule->parameterTypes.front());
+                program, completion->parameterTypes.front());
             return waker == nullptr || waker->sourceUnit == 0 ||
                    waker->compilerCapability !=
                        CompilerCapabilityTypeKind::AsyncWaker;
@@ -23451,8 +23567,8 @@ verifyMirProgramContracts(const MirProgram &program,
         result.errors.push_back(
             {.bodyKind = MirBodyKind::Function,
              .owner = instance.id,
-             .message = "async schedule target is not the run queue's "
-                        "schedule function"});
+             .message = "async completion target is not the scheduler's "
+                        "completion hook"});
     }
     if (instance.entryKind == ProgramEntryKind::None &&
         instance.entryArgumentAppendTarget) {

@@ -2552,8 +2552,9 @@ verifyHirProgramPlans(const SemanticModel &semantics,
   // `await` keeps the semantic selection: await_suspend borrows the owned
   // operand (the moved local's place, or the temporary) with the frame's
   // waker, and await_resume consumes it (the local's move, or a move out of
-  // the temporary), all in the await's full expression. A generic instance's
-  // plan lives in its own analysis; the shape is checked for both.
+  // the temporary) with a second read of the frame's waker, all in the
+  // await's full expression. A generic instance's plan lives in its own
+  // analysis; the shape is checked for both.
   std::unordered_set<HirValueId> awaitWakers;
   const auto verifyAwait = [&](const HirBody &body, const HirValue &value) {
     const auto *unary =
@@ -2569,15 +2570,19 @@ verifyHirProgramPlans(const SemanticModel &semantics,
     const HirValue *operand = body.findValue(plan.operand);
     const HirValue *waker = body.findValue(plan.waker);
     const HirValue *suspend = body.findValue(plan.suspend);
+    const HirValue *resumeWaker = body.findValue(plan.resumeWaker);
     const HirValue *resume = body.findValue(plan.resume);
     if (operand == nullptr || waker == nullptr || suspend == nullptr ||
-        resume == nullptr ||
-        value.operands != std::vector<HirValueId>{plan.operand, plan.waker,
-                                                  plan.suspend, plan.resume}) {
+        resumeWaker == nullptr || resume == nullptr ||
+        plan.waker == plan.resumeWaker ||
+        value.operands !=
+            std::vector<HirValueId>{plan.operand, plan.waker, plan.suspend,
+                                    plan.resumeWaker, plan.resume}) {
       result.errors.emplace_back("await references missing protocol steps");
       return;
     }
     awaitWakers.insert(plan.waker);
+    awaitWakers.insert(plan.resumeWaker);
     const bool moved =
         plan.movedPlace != 0 && operand->kind == HirValueKind::Move &&
         operand->operands == std::vector<HirValueId>{plan.movedPlace};
@@ -2599,7 +2604,7 @@ verifyHirProgramPlans(const SemanticModel &semantics,
     const HirCallInputKind borrowKind =
         moved ? HirCallInputKind::ReadBorrow
               : HirCallInputKind::ReadTemporaryBorrow;
-    const HirValue *consumed = resume->operands.size() == 1
+    const HirValue *consumed = resume->operands.size() == 2
                                    ? body.findValue(resume->operands.front())
                                    : nullptr;
     const bool consumes =
@@ -2613,12 +2618,16 @@ verifyHirProgramPlans(const SemanticModel &semantics,
         operand->info.category != ValueCategory::Value ||
         waker->kind != HirValueKind::AsyncCurrentWaker ||
         waker->info.category != ValueCategory::Value ||
+        resumeWaker->kind != HirValueKind::AsyncCurrentWaker ||
+        resumeWaker->info.category != ValueCategory::Value ||
+        resumeWaker->info.type != waker->info.type ||
         !call(*suspend, selected ? &selected->suspend : nullptr, 2) ||
         suspend->info.type != SemanticType::Bool ||
         suspend->operands[0] != (moved ? plan.movedPlace : plan.operand) ||
         suspend->operands[1] != plan.waker ||
         suspend->callPlan->arguments[0].kind != borrowKind ||
-        !call(*resume, selected ? &selected->resume : nullptr, 1) ||
+        !call(*resume, selected ? &selected->resume : nullptr, 2) ||
+        resume->operands[1] != plan.resumeWaker ||
         resume->info.type != value.info.type || !consumes ||
         value.info.category != ValueCategory::Value ||
         (selected != nullptr && (selected->movesLocal != moved ||

@@ -1,0 +1,41 @@
+// The frame header (draft RFC 0015 slice 3) holds the compiler's fields
+// (resume, state, done) and std.async's (next, waiter, flags, park, wait,
+// wait token, sibling, group); the ramp zero-initializes every one. A body
+// that returns marks its frame done and then always calls std.async's
+// completion hook with the frame itself: the compiler reads no waiter and
+// branches on nothing before the call.
+//@ run-pass
+//@ snapshot: llvm-ir
+// CHECK: define {{.*}} ; answer
+// CHECK: store ptr @__gti_native_v1_resume_{{[0-9]+}}, ptr
+// CHECK: { ptr, ptr, ptr, i32, i8, i8, i8, ptr, i64, ptr, i64 }, ptr %{{[0-9]+}}, i32 0, i32 1
+// CHECK-NEXT: store ptr null, ptr
+// CHECK: i32 0, i32 2
+// CHECK-NEXT: store ptr null, ptr
+// CHECK: i32 0, i32 3
+// CHECK-NEXT: store i32 0, ptr
+// CHECK: i32 0, i32 4
+// CHECK-NEXT: store i8 0, ptr
+// CHECK: i32 0, i32 5
+// CHECK-NEXT: store i8 0, ptr
+// CHECK: i32 0, i32 6
+// CHECK-NEXT: store i8 0, ptr
+// CHECK: i32 0, i32 7
+// CHECK-NEXT: store ptr null, ptr
+// CHECK: i32 0, i32 8
+// CHECK-NEXT: store i64 0, ptr
+// CHECK: i32 0, i32 9
+// CHECK-NEXT: store ptr null, ptr
+// CHECK: i32 0, i32 10
+// CHECK-NEXT: store i64 0, ptr
+// CHECK: call void @__gti_native_v1_resume_{{[0-9]+}}(ptr
+// CHECK: define internal void @__gti_native_v1_resume_{{[0-9]+}}(ptr nonnull %0) {{.*}} ; answer
+// CHECK: { ptr, ptr, ptr, i32, i8, i8, i8, ptr, i64, ptr, i64 }, ptr %0, i32 0, i32 4
+// CHECK-NEXT: store i8 1, ptr
+// CHECK-NEXT: store ptr %0, ptr
+// CHECK-NEXT: call i1 @__gti_native_v2_f{{[0-9]+}}(ptr
+import std.async;
+
+async int32_t answer(int32_t base) { return base + 1; }
+
+int main() { return std::async::run(answer(41)) == 42 ? 0 : 1; }

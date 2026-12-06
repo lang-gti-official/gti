@@ -2,6 +2,8 @@
 // call's reference arguments until it is consumed. Clearing the buffer while
 // the task that fills it is live is the ordinary borrow conflict; once the
 // task has been awaited the buffer is free again.
+import std.async;
+
 struct Buffer {
   mut int32_t size;
   void clear() mut { this.size = 0; }

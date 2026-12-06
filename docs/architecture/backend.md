@@ -6665,16 +6665,21 @@ function ([MIR async frames](mir.md#async-frames)) to two functions and uses no
 LLVM coroutine intrinsics.
 
 A task and a waker are one pointer to a heap frame. The frame begins with a
-header `{ptr resume, ptr next, ptr waiter, i32 state, i8 done}`: the resume
-function, the run queue's intrusive link, the waker of the task awaiting this
-one (null when none), the state the resume function dispatches on, and whether
-the body has returned. The result follows at the header size rounded up to the
-result's alignment, then one slot per frame-resident storage location
-(`Layouts::asyncFrame`).
+64-byte header (on 64-bit targets) `{ptr resume, ptr next, ptr waiter, i32
+state, i8 done, i8 flags, i8 park, ptr wait, i64 wait_token, ptr sibling, i64
+group}`. The compiler owns `resume` (the resume function), `state` (what the
+resume function dispatches on) and `done` (whether the body has returned).
+Every other field is `std.async`'s, read and written only through the header
+accessors and never interpreted by the backend: the run-queue link, the
+waker to wake on completion, the cancellation flags, what a parked frame waits
+for and its wait token, a sibling link and a group slot. The result follows at
+the header size rounded up to the result's alignment, then one slot per
+frame-resident storage location (`Layouts::asyncFrame`).
 
 The ramp is the function's ordinary ABI entry. It allocates the frame with the
 aligned allocation helper (`gti_rt_malloc_v1`; exhaustion terminates as a
-contract failure), writes the header with state 0, moves each by-value argument
+contract failure), writes every header field (state 0, every `std.async`
+field zero or null), moves each by-value argument
 into its parameter slot, calls the resume function once, and returns the frame
 address as the task. The internal resume function
 `__gti_native_v1_resume_<function id>` takes the frame address and returns
@@ -6687,8 +6692,10 @@ backend installs the real control flow:
   publication of loans open at entry) runs, and `k` enters the `k`-th resume
   block;
 - each suspension stores its state and returns `void`;
-- a `Return` stores `done`, and when a waiter is recorded, calls the MIR
-  schedule target with it before returning.
+- a `Return` stores `done` and then always calls the MIR completion target,
+  `std.async`'s `gti_internal::async_completed`, with the frame's own
+  address, before returning. The backend reads no waiter and branches on
+  nothing; a failure inside the hook terminates the process.
 
 An SSA value that no longer dominates a use across a suspension is demoted to
 a stack slot in the entry block. Residency is then coarse: in a body that
@@ -6698,13 +6705,15 @@ locals stay valid across suspension; a body that never suspends keeps only its
 parameter slots in the frame. Lifetime markers on moved slots are removed.
 
 The intrinsics operate on the header: `async_task_ready` reads `done`;
-`async_task_set_waiter` records the waker and returns whether the task is
-unfinished; `async_task_take` moves the result out of the frame and releases
-it; the waker operations read and write `next`, and `async_waker_resume` calls
-the stored resume function. `async_failure_cleanup_active` reads the thread's
+`async_task_frame` returns the task's frame address as a waker;
+`async_task_take` moves the result out of the frame and releases it;
+`async_waker_done` reads `done`; the plain accessors
+`async_waker_{next,waiter,wait,sibling,flags,park,wait_token,group}` and their
+`async_waker_set_*` counterparts are one load or store each; and
+`async_waker_resume` calls the stored resume function. `async_failure_cleanup_active` reads the thread's
 failure-cleanup context: the generated thread-local record under managed-worker
 containment, otherwise the runtime's `gti_rt_failure_cleanup_active_v1`.
-`async_task_abandon` is unsupported until async cancellation. With debug information the resume function carries the async
+With debug information the resume function carries the async
 function's line table but no local variables (`DebugInfo::beginAsyncResume`).
 
 ### LLVM code generation units

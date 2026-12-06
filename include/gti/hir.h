@@ -215,13 +215,15 @@ struct HirPropagationPlan {
 // Prefix `await` through `std::awaitable` (draft RFC 0015). The operand is
 // owned by the await: a temporary in place, or a named local through its move
 // (`movedPlace`). `suspend` borrows it with the frame's `waker` and reports
-// whether the frame must suspend; `resume` consumes it on the join path and
+// whether the frame must suspend; `resume` consumes it with the frame's
+// `resumeWaker`, a second read of the frame's identity on the join path, and
 // is the await's result. Both are ordinary calls of the selected block.
 struct HirAwaitPlan {
   HirValueId operand = 0;
   HirValueId movedPlace = 0;
   HirValueId waker = 0;
   HirValueId suspend = 0;
+  HirValueId resumeWaker = 0;
   HirValueId resume = 0;
 };
 
@@ -769,9 +771,9 @@ struct HirFunctionInstance {
   // return statements produce asyncResultType = T.
   bool async = false;
   SemanticType asyncResultType = SemanticType::Unknown;
-  // The run queue's schedule function (FunctionInfo::asyncSchedule), when the
-  // program declares one: completing frames wake their awaiter through it.
-  std::optional<HirFunctionInstanceId> asyncScheduleTarget;
+  // The scheduler's completion hook (FunctionInfo::asyncCompletion), when the
+  // program declares one: every completing frame calls it with itself.
+  std::optional<HirFunctionInstanceId> asyncCompletionTarget;
   HirBody body;
   // HIR omitted this library-only instance's body (see
   // `HirLoweringScope::omitLibraryOnlyBodies`): `body` holds only the

@@ -1,0 +1,8 @@
+// The awaitable protocol belongs to the scheduler module: a unit that writes
+// 'await' without importing std.async is told to import it, for a task's
+// await as for any other.
+async int32_t answer() { return 42; }
+async int32_t outer() {
+  return await answer();  //~ ERROR GTI-S2134 does not import
+}
+int main() { return 0; }

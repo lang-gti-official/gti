@@ -3,6 +3,8 @@
 // owned the task. (A carrier moved between locals keeps its loan to the end
 // of the block that declared it, as any borrow carrier does.)
 //@ check-pass
+import std.async;
+
 struct Buffer {
   mut int32_t size;
   void clear() mut { this.size = 0; }

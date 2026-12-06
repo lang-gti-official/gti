@@ -3308,6 +3308,7 @@ void expect(bool condition, const std::string &message) {
 }
 
 constexpr std::string_view source = R"(
+import std.async;
 struct Reply {
   int32_t code;
 };
@@ -3439,11 +3440,23 @@ void verifiedSuspendForm() {
 // An artifact that would carry an async body but has no run queue (the
 // program does not import std.async) stops at the code-generation boundary
 // with a diagnostic, not an internal error: optimization lowers the frame,
-// and no backend ever receives a frame without a schedule target.
+// and no backend ever receives a frame without a completion target.
 void artifactStopsAtCodeGeneration() {
+  // Without std.async a unit cannot await, but it can still declare async
+  // functions.
+  constexpr std::string_view unqueued = R"(
+struct Reply {
+  int32_t code;
+};
+async Reply answer() {
+  Reply reply{.code = 42};
+  return reply;
+}
+int main() { return 0; }
+)";
   gti_test::TemporaryDirectory temporary("gti-async-artifact");
   const std::filesystem::path entry = temporary.root() / "main.gti";
-  std::ofstream(entry) << source;
+  std::ofstream(entry) << unqueued;
   const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
                                                     .parent_path()
                                                     .parent_path()
@@ -3510,6 +3523,7 @@ void expect(bool condition, const std::string &message) {
 // function that never suspends, and loans open across an await: a borrowed
 // fresh call argument and a reserved subscript store.
 constexpr std::string_view source = R"(
+import std.async;
 struct Reply {
   int32_t code;
 };
@@ -3780,10 +3794,13 @@ void forgedReplay(const lang::FrontendResult &frontend) {
 } // namespace
 } // namespace async_frames
 
-// Draft RFC 0015, async slice 1e: the run queue. Every async function names
-// the std.async schedule function by its declaration identity in that
-// standard unit, never by a name a program could also declare.
-namespace async_schedule {
+// Draft RFC 0015, async slices 1e and 3d: the completion hook. Every async
+// function names std.async's `gti_internal::async_completed` by its
+// declaration identity in that standard unit, never by a name a program
+// could also declare; every frame calls it when its body returns. The frame
+// header's fields are read and written only through plain accessors, each
+// bound to its own prelude declaration.
+namespace async_completion {
 namespace {
 
 int failures = 0;
@@ -3802,13 +3819,13 @@ async int32_t outer() { return await answer(); }
 int main() { return std::async::run(outer()) == 42 ? 0 : 1; }
 )";
 
-// The same spelling, declared by the program instead of std.async.
+// The same spelling, declared by the program, which does not import
+// std.async: its async functions are not bound to it.
 constexpr std::string_view spoofed = R"(
 namespace gti_internal {
-  void async_schedule(gti_internal::async_waker waker) {}
+  void async_completed(gti_internal::async_waker frame) {}
 }
 async int32_t answer() { return 42; }
-async int32_t outer() { return await answer(); }
 int main() { return 0; }
 )";
 
@@ -3819,8 +3836,16 @@ lang::FrontendResult analyze(std::string_view source) {
                                                     .parent_path() /
                                                 "stdlib";
   return lang::Frontend().analyze(
-      "/tmp/gti-async-schedule/main.gti", std::string(source),
+      "/tmp/gti-async-completion/main.gti", std::string(source),
       {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+bool names(const lang::MirVerificationResult &result,
+           std::string_view expected) {
+  return std::any_of(result.errors.begin(), result.errors.end(),
+                     [&](const lang::MirVerificationError &error) {
+                       return error.message.find(expected) != std::string::npos;
+                     });
 }
 
 void boundByIdentity() {
@@ -3836,11 +3861,11 @@ void boundByIdentity() {
     if (!function.body.async)
       continue;
     ++async;
-    expect(function.asyncScheduleTarget.has_value() &&
-               (!target || *target == *function.asyncScheduleTarget),
-           "every async function names the one schedule function");
-    if (function.asyncScheduleTarget)
-      target = function.asyncScheduleTarget;
+    expect(function.asyncCompletionTarget.has_value() &&
+               (!target || *target == *function.asyncCompletionTarget),
+           "every async function names the one completion hook");
+    if (function.asyncCompletionTarget)
+      target = function.asyncCompletionTarget;
   }
   expect(async == 2 && target.has_value(),
          "the fixture's two async functions are bound");
@@ -3848,58 +3873,185 @@ void boundByIdentity() {
   expect(verified.valid(), "the bound program verifies");
   if (!target)
     return;
+  const lang::MirFunctionInstance *hook =
+      frontend.mir.findFunctionInstance(*target);
+  expect(hook != nullptr && hook->parameterTypes.size() == 1 &&
+             hook->returnType == lang::SemanticType::Void && !hook->body.async,
+         "the hook takes the completed frame and returns void");
 
-  // A forged target: the async function itself, then a function of
-  // another signature.
+  // A forged target: the async function itself, then functions of other
+  // signatures: the entry (no parameters, int32_t) and a one-parameter void
+  // function that does not take a waker.
   auto &functions = lang::MirProgramTestAccess::functions(frontend.mir);
   lang::MirFunctionInstance *forged = nullptr;
   std::optional<lang::HirFunctionInstanceId> entry;
+  std::optional<lang::HirFunctionInstanceId> nonWaker;
   for (auto &function : functions) {
     if (function.body.async && forged == nullptr)
       forged = &function;
     if (function.entryKind != lang::ProgramEntryKind::None)
       entry = function.id;
+    if (!nonWaker && hook != nullptr && !function.body.async &&
+        function.returnType == lang::SemanticType::Void &&
+        function.parameterTypes.size() == 1 &&
+        function.parameterTypes.front() != hook->parameterTypes.front())
+      nonWaker = function.id;
   }
-  const auto rejects = [&](lang::HirFunctionInstanceId replacement,
-                           const std::string &message) {
-    const auto saved = forged->asyncScheduleTarget;
-    forged->asyncScheduleTarget = replacement;
-    const auto result = lang::verifyMirProgram(frontend.mir);
-    expect(std::any_of(result.errors.begin(), result.errors.end(),
-                       [](const lang::MirVerificationError &error) {
-                         return error.message.find("schedule target") !=
-                                std::string::npos;
-                       }),
-           message);
-    forged->asyncScheduleTarget = saved;
-  };
-  rejects(forged->id, "MIR rejects an async function scheduling itself");
+  const auto rejects =
+      [&](std::optional<lang::HirFunctionInstanceId> replacement,
+          const std::string &message) {
+        const auto saved = forged->asyncCompletionTarget;
+        forged->asyncCompletionTarget = replacement;
+        expect(names(lang::verifyMirProgram(frontend.mir), "completion target"),
+               message);
+        forged->asyncCompletionTarget = saved;
+      };
+  rejects(forged->id, "MIR rejects an async function completing into itself");
   expect(entry.has_value(), "the fixture has an entry function");
   if (entry)
-    rejects(*entry, "MIR rejects a schedule target of another signature");
+    rejects(*entry, "MIR rejects a completion target of another signature");
+  expect(nonWaker.has_value(), "the fixture has a one-parameter void function "
+                               "that takes no waker");
+  if (nonWaker)
+    rejects(*nonWaker, "MIR rejects a completion hook that takes no waker");
+}
+
+lang::OptimizedProgram lowered(const lang::FrontendResult &frontend) {
+  return lang::OptimizationPipeline().run(
+      lang::OptimizationRequest{.hir = frontend.hir,
+                                .mir = frontend.mir,
+                                .level = lang::OptimizationLevel::O0,
+                                .target = lang::TargetInfo::host()});
+}
+
+// After frame lowering every Return of a resume body calls the hook
+// (AsyncComplete) and the frame record names the instance's own target.
+void completionAfterLowering() {
+  const lang::FrontendResult frontend = analyze(queued);
+  if (!frontend.canGenerateCode())
+    return;
+  const lang::OptimizedProgram optimized = lowered(frontend);
+  expect(optimized.valid() && lang::verifyMirProgram(optimized.mir).valid(),
+         "the lowered run-queue fixture verifies");
+  const auto forge = [&](auto &&edit, std::string_view expected,
+                         const std::string &message) {
+    lang::MirProgram program = optimized.mir;
+    bool edited = false;
+    for (auto &function : lang::MirProgramTestAccess::functions(program))
+      if (!edited && function.async)
+        edited = edit(function);
+    expect(edited, "the forgery found its target: " + message);
+    const auto result = lang::verifyMirProgram(program);
+    expect(!result.valid() && names(result, expected), message);
+  };
+  forge(
+      [](lang::MirFunctionInstance &function) {
+        function.async->completionTarget.reset();
+        return true;
+      },
+      "frame", "MIR rejects a frame record that lost its completion hook");
+  forge(
+      [&](lang::MirFunctionInstance &function) {
+        // Another function of the hook's exact signature would satisfy a
+        // shape check; the record must still name the instance's target.
+        function.async->completionTarget = function.id;
+        return true;
+      },
+      "completion hook",
+      "MIR rejects a frame record naming another completion target");
+  forge(
+      [](lang::MirFunctionInstance &function) {
+        for (auto &block : function.body.blocks)
+          for (auto &instruction : block.instructions)
+            if (instruction.kind == lang::MirInstructionKind::AsyncComplete) {
+              instruction.functionTarget.reset();
+              return true;
+            }
+        return false;
+      },
+      "frame", "MIR rejects a completion that calls no hook");
+  forge(
+      [](lang::MirFunctionInstance &function) {
+        for (auto &block : function.body.blocks)
+          if (!block.instructions.empty() &&
+              block.instructions.back().kind ==
+                  lang::MirInstructionKind::AsyncComplete) {
+            block.instructions.pop_back();
+            return true;
+          }
+        return false;
+      },
+      "completes the frame",
+      "MIR rejects a resume body that returns without completing");
+}
+
+// Each header accessor keeps the shape of the field it names: its handle, the
+// field's type in and out, and no failure. An accessor rewritten into the
+// operation of a field of another shape is rejected. (Which of two fields of
+// one shape an accessor names is bound by its prelude declaration, as for
+// every intrinsic.)
+void accessorsKeepTheirFieldShape() {
+  const lang::FrontendResult frontend = analyze(queued);
+  if (!frontend.canGenerateCode())
+    return;
+  using lang::IntrinsicKind;
+  const std::pair<IntrinsicKind, IntrinsicKind> swaps[] = {
+      {IntrinsicKind::AsyncWakerWaiter, IntrinsicKind::AsyncWakerFlags},
+      {IntrinsicKind::AsyncWakerSetPark, IntrinsicKind::AsyncWakerSetWaitToken},
+      {IntrinsicKind::AsyncWakerSetWaiter, IntrinsicKind::AsyncWakerWaiter},
+      {IntrinsicKind::AsyncTaskFrame, IntrinsicKind::AsyncWakerWait},
+      {IntrinsicKind::AsyncWakerDone, IntrinsicKind::AsyncWakerPark},
+      {IntrinsicKind::AsyncWakerPark, IntrinsicKind::AsyncWakerGroup},
+  };
+  for (const auto &[from, to] : swaps) {
+    lang::MirProgram program = frontend.mir;
+    bool swapped = false;
+    for (const auto address : lang::enumerateMirBodyAddresses(program)) {
+      auto *body = lang::findMirBody(program, address);
+      if (body == nullptr || swapped)
+        continue;
+      for (auto &block : body->blocks)
+        for (auto &instruction : block.instructions)
+          if (!swapped && instruction.kind == lang::MirInstructionKind::Call &&
+              instruction.intrinsic == from) {
+            instruction.intrinsic = to;
+            swapped = true;
+          }
+    }
+    const std::string name =
+        "header accessor " + std::to_string(static_cast<int>(from));
+    expect(swapped, "std.async uses " + name);
+    expect(
+        names(lang::verifyMirProgram(program), "async frame header operation"),
+        "MIR rejects " + name + " rewritten into another field's shape");
+  }
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
+         "the unmodified accessors verify");
 }
 
 void spoofedNameIsNotBound() {
   const lang::FrontendResult frontend = analyze(spoofed);
   if (!frontend.canGenerateCode()) {
     // The program may not declare in gti_internal at all; either way it
-    // cannot become the run queue.
+    // cannot become the completion hook.
     expect(!frontend.diagnostics.empty(),
            "a rejected spoof says why it was rejected");
     return;
   }
   for (const auto &function : frontend.mir.functionInstances())
-    expect(!function.asyncScheduleTarget.has_value(),
-           "a program's own gti_internal::async_schedule is not the queue");
+    expect(!function.asyncCompletionTarget.has_value(),
+           "a program's own gti_internal::async_completed is not the hook");
 }
 
 } // namespace
-} // namespace async_schedule
+} // namespace async_completion
 
-GTI_UNIT_TEST(async_schedule_binding) {
-  async_schedule::boundByIdentity();
-  async_schedule::spoofedNameIsNotBound();
-  return async_schedule::failures == 0 ? 0 : 1;
+GTI_UNIT_TEST(async_completion_binding) {
+  async_completion::boundByIdentity();
+  async_completion::completionAfterLowering();
+  async_completion::accessorsKeepTheirFieldShape();
+  async_completion::spoofedNameIsNotBound();
+  return async_completion::failures == 0 ? 0 : 1;
 }
 
 // Draft RFC 0015, async slice 1f: task loans. An async instance's result
@@ -3921,6 +4073,7 @@ void expect(bool condition, const std::string &message) {
 }
 
 constexpr std::string_view source = R"(
+import std.async;
 struct Buffer {
   mut int32_t size;
 };
@@ -4107,6 +4260,7 @@ void expect(bool condition, const std::string &message) {
 }
 
 constexpr std::string_view source = R"(
+import std.async;
 struct Buffer {
   mut int32_t size;
 };

@@ -77,7 +77,7 @@ MIR_RECEIPT_FIELDS(
     explicitReturnBorrowOrigin, returnBorrowParameter, returnBorrowAccess,
     returnBorrowParameters, returnBorrowFields, completeReturnBorrow,
     returnBorrowPlace, restoresReferenceResult, restoredBorrowFields,
-    ownedPointeeProjection, async, asyncResultType, asyncScheduleTarget, body,
+    ownedPointeeProjection, async, asyncResultType, asyncCompletionTarget, body,
     bodyOmitted, instantiationSite, staticMember, internalLinkage,
     constexprFunction, proceduralFunction, requiresUnsafe, neverReturns,
     tracksCaller, codegenAttributes, cThreadOperation, threadConfinedCallback,
@@ -198,7 +198,8 @@ MIR_RECEIPT_FIELDS(SwitchLabel, keyword, value, colon)
 MIR_RECEIPT_FIELDS(HirPackExpansionElement, type, traits, kind)
 MIR_RECEIPT_FIELDS(HirPackFoldElement, elementType, functionTarget,
                    parameterTypes, call)
-MIR_RECEIPT_FIELDS(HirAwaitPlan, operand, movedPlace, waker, suspend, resume)
+MIR_RECEIPT_FIELDS(HirAwaitPlan, operand, movedPlace, waker, suspend,
+                   resumeWaker, resume)
 MIR_RECEIPT_FIELDS(HirPropagationPlan, operand, movedPlace, test, output,
                    residual, residualReturn, consumesOperand)
 MIR_RECEIPT_FIELDS(HirCallPlan, receiver, arguments)

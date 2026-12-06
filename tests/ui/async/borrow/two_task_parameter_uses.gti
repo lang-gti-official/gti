@@ -2,6 +2,8 @@
 // composed task is live. A task's type grants exclusive access, so the first
 // task's referents are held exclusively even when that task only reads them;
 // the second keeps its own access.
+import std.async;
+
 struct Buffer {
   mut int32_t size;
 };

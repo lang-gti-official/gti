@@ -52,13 +52,15 @@ Misplaced `async` and `await` used as a name are parser diagnostics
   owner is the ordinary `GTI-S2017`. An
   artifact whose program would carry an async body but does not import
   `std.async` stops with `GTI-S2131` after optimization has lowered and
-  verified its frame, because a frame's completion schedules its awaiter on
-  that module's run queue.
+  verified its frame, because every completing frame calls that module's
+  completion hook.
 - `GTI-S2132` marks an `await` that is not directly inside an async function.
 - `GTI-S2133` rejects an async result that is a reference or holds borrows,
   a task among them.
-- `GTI-S2134` rejects an operand that does not satisfy `std::awaitable`, and
-  an `std::awaitable` block outside the standard library.
+- `GTI-S2134` rejects an operand that does not satisfy `std::awaitable`, an
+  `await` in a unit that does not import `std.async` (which declares the
+  concept; the hint names the import), and an `std::awaitable` block outside
+  the standard library.
 - `GTI-S2135` rejects an `await` operand that is a place other than a whole
   local or by-value parameter; `await` consumes its operand.
 - `GTI-S2136` rejects an expression statement that discards a task.

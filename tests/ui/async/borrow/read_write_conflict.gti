@@ -1,5 +1,7 @@
 // A reading task and a writing task over one owner conflict, in either
 // order, and the caller cannot write while a reading task is live.
+import std.async;
+
 struct Buffer {
   mut int32_t size;
 };

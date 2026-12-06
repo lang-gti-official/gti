@@ -3,6 +3,8 @@
 // borrowing a fresh temporary and a reserved subscript store may both stay
 // open across a later await in the same expression.
 //@ check-pass
+import std.async;
+
 struct Reply {
   int32_t code;
 };

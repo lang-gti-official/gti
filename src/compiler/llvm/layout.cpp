@@ -49,10 +49,12 @@ AsyncFrameLayout Layouts::asyncFrame(const SemanticType &result,
                                      std::span<const AsyncFrameSlot> slots) {
   auto &context = session.context();
   AsyncFrameLayout frame;
+  auto *i8 = llvm::Type::getInt8Ty(context);
+  auto *i64 = llvm::Type::getInt64Ty(context);
   frame.header =
       llvm::StructType::get(context, {pointer(), pointer(), pointer(),
-                                      llvm::Type::getInt32Ty(context),
-                                      llvm::Type::getInt8Ty(context)});
+                                      llvm::Type::getInt32Ty(context), i8, i8,
+                                      i8, pointer(), i64, pointer(), i64});
   const auto &data = session.dataLayout();
   const auto alignTo = [](std::uint64_t offset, std::uint64_t alignment) {
     return (offset + alignment - 1) / alignment * alignment;

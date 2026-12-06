@@ -854,12 +854,13 @@ private:
         lifecycleValid = false;
       // Bound by trusted declaration identity. A program without the run
       // queue keeps the target absent; code generation then reports it.
-      if (const FunctionInfo *schedule = baseModel->asyncScheduleFunction()) {
+      if (const FunctionInfo *completion =
+              baseModel->asyncCompletionFunction()) {
         const HirFunctionInstanceId target =
-            enqueueFunction(*schedule, {}, {}, {}, {}, schedule->returnType,
-                            schedule->parameterTypes);
+            enqueueFunction(*completion, {}, {}, {}, {}, completion->returnType,
+                            completion->parameterTypes);
         if (target != 0)
-          output.program.functions[id - 1].asyncScheduleTarget = target;
+          output.program.functions[id - 1].asyncCompletionTarget = target;
       }
     }
     if (declaration.entryKind == ProgramEntryKind::OwnedArguments) {
@@ -5958,7 +5959,7 @@ private:
         operandValue->info.category != ValueCategory::Value ||
         resultInfo->type != plan.resultType ||
         plan.suspend.parameterTypes.size() != 2 ||
-        plan.resume.parameterTypes.size() != 1) {
+        plan.resume.parameterTypes.size() != 2) {
       lifecycleValid = false;
       return std::nullopt;
     }
@@ -6016,14 +6017,22 @@ private:
       return std::nullopt;
     }
     const SemanticType wakerType = plan.suspend.parameterTypes[1];
-    const HirValueId waker = nextValueId++;
-    body.values.push_back(
-        {.id = waker,
-         .kind = HirValueKind::AsyncCurrentWaker,
-         .info = {.type = wakerType,
-                  .category = ValueCategory::Value,
-                  .access = AccessMode::ReadOnly,
-                  .traits = instanceProvider->traitsFor(wakerType)}});
+    if (plan.resume.parameterTypes[1] != wakerType) {
+      lifecycleValid = false;
+      return std::nullopt;
+    }
+    const auto currentWaker = [&] {
+      const HirValueId id = nextValueId++;
+      body.values.push_back(
+          {.id = id,
+           .kind = HirValueKind::AsyncCurrentWaker,
+           .info = {.type = wakerType,
+                    .category = ValueCategory::Value,
+                    .access = AccessMode::ReadOnly,
+                    .traits = instanceProvider->traitsFor(wakerType)}});
+      return id;
+    };
+    const HirValueId waker = currentWaker();
     const HirValueId borrowed = movedPlace != 0 ? movedPlace : *operand;
     std::optional<std::vector<HirCallArgument>> suspendArguments =
         orderedArguments({borrowed, waker}, plan.suspend.parameterTypes, body);
@@ -6054,8 +6063,9 @@ private:
     const HirValueId suspendId = suspend.id;
     body.values.push_back(std::move(suspend));
 
-    // await_resume(operand): the moved local's move, or a move out of the
-    // temporary the suspend step materialized.
+    // await_resume(operand, waker): the moved local's move, or a move out of
+    // the temporary the suspend step materialized, and the frame's waker
+    // read again after the suspension, so no waker value crosses it.
     HirValueId consumed = *operand;
     if (movedPlace == 0) {
       consumed = nextValueId++;
@@ -6068,29 +6078,34 @@ private:
                              .operands = {*operand},
                              .intrinsic = IntrinsicKind::Move});
     }
+    const HirValueId resumeWaker = currentWaker();
     const std::optional<std::vector<HirCallArgument>> resumeArguments =
-        orderedArguments({consumed}, plan.resume.parameterTypes, body);
-    if (!resumeArguments || resumeArguments->size() != 1) {
+        orderedArguments({consumed, resumeWaker}, plan.resume.parameterTypes,
+                         body);
+    if (!resumeArguments || resumeArguments->size() != 2) {
       lifecycleValid = false;
       return std::nullopt;
     }
-    HirValue resume = blockCall(plan.resume, {consumed}, *resumeArguments);
+    HirValue resume =
+        blockCall(plan.resume, {consumed, resumeWaker}, *resumeArguments);
     resume.functionTarget = *resumeTarget;
     const HirValueId resumeId = resume.id;
     body.values.push_back(std::move(resume));
 
     const HirValueId id = nextValueId++;
-    body.values.push_back({.id = id,
-                           .kind = HirValueKind::Await,
-                           .source = &expression,
-                           .info = *resultInfo,
-                           .operands = {*operand, waker, suspendId, resumeId},
-                           .operation = TokenKind::AWAIT,
-                           .await = HirAwaitPlan{.operand = *operand,
-                                                 .movedPlace = movedPlace,
-                                                 .waker = waker,
-                                                 .suspend = suspendId,
-                                                 .resume = resumeId}});
+    body.values.push_back(
+        {.id = id,
+         .kind = HirValueKind::Await,
+         .source = &expression,
+         .info = *resultInfo,
+         .operands = {*operand, waker, suspendId, resumeWaker, resumeId},
+         .operation = TokenKind::AWAIT,
+         .await = HirAwaitPlan{.operand = *operand,
+                               .movedPlace = movedPlace,
+                               .waker = waker,
+                               .suspend = suspendId,
+                               .resumeWaker = resumeWaker,
+                               .resume = resumeId}});
     output.program.sourceValueIds[&expression].push_back(id);
     return id;
   }

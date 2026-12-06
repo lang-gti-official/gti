@@ -1,5 +1,7 @@
 // A '?' exit while a task is still owned is rejected (GTI-S2138) until task
 // cancellation can cancel and wait for it.
+import std.async;
+
 struct Reply {
   int32_t code;
 };

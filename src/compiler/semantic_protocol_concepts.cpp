@@ -467,7 +467,7 @@ auto SemanticVisitor::Impl::registerConformances(const StmtList &statements,
     // per wake, schedule on completion) is not yet a checked source contract,
     // so only standard units declare awaitable blocks for now.
     if (valid && conceptInfo.qualifiedName == "std::awaitable" &&
-        isPreludeUnit(conceptInfo.sourceUnit)) {
+        isAsyncLibraryUnit(conceptInfo.sourceUnit)) {
       const SourceUnit *unit =
           sourceGraph ? sourceGraph->findUnit(currentSourceUnit) : nullptr;
       if (unit == nullptr ||

@@ -3888,16 +3888,23 @@
       "source": "stdlib/std/async.gti",
       "status": "executable",
       "operations": [
+        "gti_internal::async_completed",
+        "gti_internal::async_enqueue",
+        "gti_internal::async_park_none",
+        "gti_internal::async_park_task",
+        "gti_internal::async_park_timer",
         "gti_internal::async_queue_head",
         "gti_internal::async_queue_tail",
         "gti_internal::async_run_one",
         "gti_internal::async_running",
-        "gti_internal::async_schedule",
+        "gti_internal::async_wake",
         "std::async::run",
         "std::async::yield_awaitable",
-        "std::async::yield_now"
+        "std::async::yield_now",
+        "std::awaitable"
       ],
       "test_paths": [
+        "tests/ui/async/codegen/frame_header_completion.gti",
         "tests/ui/async/runtime/await_order.gti",
         "tests/ui/async/runtime/fifo_order.gti",
         "tests/ui/async/runtime/nested_run.gti",

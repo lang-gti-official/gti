@@ -1322,7 +1322,7 @@ private:
         source.parameterBindings != lowered.parameterBindings ||
         source.entryKind != lowered.entryKind ||
         source.entryArgumentAppendTarget != lowered.entryArgumentAppendTarget ||
-        source.asyncScheduleTarget != lowered.asyncScheduleTarget ||
+        source.asyncCompletionTarget != lowered.asyncCompletionTarget ||
         source.staticMember != lowered.staticMember ||
         source.constexprFunction != lowered.constexprFunction ||
         source.requiresUnsafe != lowered.requiresUnsafe ||

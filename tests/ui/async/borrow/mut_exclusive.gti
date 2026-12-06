@@ -1,6 +1,8 @@
 // A `mut` reference parameter gives the task an exclusive loan: while the
 // task is live its caller can neither start another writer nor read the
 // owner.
+import std.async;
+
 struct Buffer {
   mut int32_t size;
 };

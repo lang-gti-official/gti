@@ -1,5 +1,7 @@
 // Two task (or carrier) arguments of one async call cannot hold conflicting
 // borrows of one owner.
+import std.async;
+
 struct Buffer {
   mut int32_t size;
 };

@@ -42,7 +42,7 @@ MIR_RECEIPT_FIELDS(HirSourceLocal, id, scope, binding, symbol, type, name,
 MIR_RECEIPT_FIELDS(LambdaEnclosingArguments, classTypes, functionTypes,
                    classValues, functionValues)
 MIR_RECEIPT_FIELDS(MirAsyncFrame, slots, states, dispatchBlock, initialBlock)
-MIR_RECEIPT_FIELDS(MirAsyncFunction, resultType, ramp, frame, scheduleTarget)
+MIR_RECEIPT_FIELDS(MirAsyncFunction, resultType, ramp, frame, completionTarget)
 MIR_RECEIPT_FIELDS(MirAsyncRamp, parameterSlots)
 MIR_RECEIPT_FIELDS(MirAsyncSlot, kind, binding, place, loan, value, type)
 #define MIR_ASYNC_STATE_MEMBERS(valueId, statementId, valueIds)                \
@@ -284,7 +284,7 @@ MIR_RECEIPT_FIELDS(
     ownedPointeeProjection, linkage, externalSymbol, cArrayCountParameter,
     virtualMethod, pureVirtual, overrideMethod, virtualRoots,
     callableParameters, definitionKind, mayRaiseDefinedFailure, effectSummary,
-    asyncScheduleTarget, async, body)
+    asyncCompletionTarget, async, body)
 MIR_RECEIPT_FIELDS(MirHostedStartupOperation, id, kind, failureBehavior, block,
                    instruction, place, value, dropObligation, failureRecord,
                    cleanupBoundary, terminator)

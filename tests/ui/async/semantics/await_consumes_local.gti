@@ -1,5 +1,7 @@
 // 'await' on a named local moves it: a second await of the same task is a
 // use after move.
+import std.async;
+
 struct Reply {
   int32_t code;
 };

@@ -286,7 +286,7 @@ public:
     const bool classAliases = std::any_of(
         program.classInstances().begin(), program.classInstances().end(),
         [](const auto &instance) { return !instance.typeAliases.empty(); });
-    output << "mir-v123 valid=" << program.valid() << '\n';
+    output << "mir-v124 valid=" << program.valid() << '\n';
     if (program.requiresNativeObjectLayout())
       output << "native-object-layout\n";
     for (const auto &storage : program.foreignStorageDeclarations()) {
@@ -764,8 +764,8 @@ public:
              << " process-memory-operation="
              << static_cast<unsigned>(instance.processMemoryOperation);
       effectSummary(instance.effectSummary);
-      if (instance.asyncScheduleTarget)
-        output << " async-schedule=" << *instance.asyncScheduleTarget;
+      if (instance.asyncCompletionTarget)
+        output << " async-completion=" << *instance.asyncCompletionTarget;
       output << " roots=[";
       list(instance.virtualRoots);
       output << "] callables=[";
@@ -954,8 +954,8 @@ public:
   void asyncFunction(const MirAsyncFunction &value) {
     output << "async-frame result=";
     type(value.resultType);
-    output << " schedule=";
-    optional(value.scheduleTarget);
+    output << " completion=";
+    optional(value.completionTarget);
     output << " dispatch=bb" << value.frame.dispatchBlock << " initial=bb"
            << value.frame.initialBlock << " ramp-parameters=[";
     list(value.ramp.parameterSlots);
@@ -992,7 +992,7 @@ public:
   }
 
   void print(const MirBody &value) {
-    output << "mir-body-v95\n";
+    output << "mir-body-v96\n";
     body(value, 0);
   }
 

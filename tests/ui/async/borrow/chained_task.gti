@@ -1,6 +1,8 @@
 // A task passed by value to another async function carries its loans into
 // that function's task: the outer task keeps the buffer borrowed until it
 // is consumed.
+import std.async;
+
 struct Buffer {
   mut int32_t size;
   void clear() mut { this.size = 0; }

@@ -226,8 +226,8 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
     result.optimizationReport = optimizedProgram.report;
   }
 
-  // Draft RFC 0015, async slice 1: a completing frame wakes its awaiter
-  // through the run queue's schedule function, which `std.async` declares.
+  // Draft RFC 0015: a completing frame calls the scheduler's completion
+  // hook, which `std.async` declares.
   // Synchronous code consumes a task only through `std::async::run`, so an
   // executable whose async bodies are reachable imports that module. A frame
   // without the target (an async body kept for a program that lacks the run
@@ -235,7 +235,7 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
   std::vector<Diagnostic> asyncStops;
   for (const MirFunctionInstance &instance :
        optimizedProgram.mir.functionInstances()) {
-    if (!instance.async || instance.async->scheduleTarget)
+    if (!instance.async || instance.async->completionTarget)
       continue;
     const SourceUnit *entryUnit =
         std::as_const(frontend.sourceGraph)

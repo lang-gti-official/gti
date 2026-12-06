@@ -283,18 +283,6 @@ namespace std {
     ~task() = default;
   };
 
-  /// The protocol of prefix `await`. `await operand` evaluates the operand once
-  /// and owns it. `await_suspend` borrows it with the current frame's waker:
-  /// it returns false when the result is already available, or true after it
-  /// arranged for the waker to be scheduled once the result is ready, in which
-  /// case the frame suspends. `await_resume` then consumes the operand and
-  /// produces the value of `await`. Only standard units declare blocks.
-  concept awaitable<T> {
-    typename result_type;
-    bool await_suspend(T& operand, gti_internal::async_waker waker);
-    result_type await_resume(T operand);
-  };
-
   /// Writes `value` to standard output without adding a newline.
   [[track_caller]]
   void print(string_view value) {
@@ -411,19 +399,38 @@ namespace std {
 }
 
 // Async frames (draft RFC 0015). The intrinsics operate on compiler-owned
-// frames; the waker links are the vocabulary of a source-level run queue.
+// frames: each is a fixed-offset read or write of the frame header and
+// cannot fail. Every scheduling policy (the run queue, who is woken and
+// when) is ordinary `std.async` source over these fields; the compiler only
+// calls that unit's completion hook when a body returns.
 namespace gti_internal {
   bool async_task_ready<T>(std::task<T>& task);
-  // Records `waker` as the task's awaiter unless the task already finished;
-  // true means the awaiter must suspend and will be scheduled on completion.
-  bool async_task_set_waiter<T>(std::task<T>& task, gti_internal::async_waker waker);
+  // The task's frame as a non-owning handle.
+  gti_internal::async_waker async_task_frame<T>(std::task<T>& task);
   // Moves the finished result out and releases the frame.
   T async_task_take<T>(std::task<T> task);
-  void async_task_abandon<T>(std::task<T> task);
   gti_internal::async_waker async_waker_none();
   bool async_waker_is_none(gti_internal::async_waker waker);
+  // Whether the frame's body has returned.
+  bool async_waker_done(gti_internal::async_waker waker);
   gti_internal::async_waker async_waker_next(gti_internal::async_waker waker);
   void async_waker_set_next(gti_internal::async_waker waker, gti_internal::async_waker next);
+  // Header fields that only std.async reads and writes; the compiler
+  // zero-initializes them when it creates a frame.
+  gti_internal::async_waker async_waker_waiter(gti_internal::async_waker waker);
+  void async_waker_set_waiter(gti_internal::async_waker waker, gti_internal::async_waker waiter);
+  gti_internal::async_waker async_waker_wait(gti_internal::async_waker waker);
+  void async_waker_set_wait(gti_internal::async_waker waker, gti_internal::async_waker wait);
+  gti_internal::async_waker async_waker_sibling(gti_internal::async_waker waker);
+  void async_waker_set_sibling(gti_internal::async_waker waker, gti_internal::async_waker sibling);
+  uint8_t async_waker_flags(gti_internal::async_waker waker);
+  void async_waker_set_flags(gti_internal::async_waker waker, uint8_t flags);
+  uint8_t async_waker_park(gti_internal::async_waker waker);
+  void async_waker_set_park(gti_internal::async_waker waker, uint8_t park);
+  uint64_t async_waker_wait_token(gti_internal::async_waker waker);
+  void async_waker_set_wait_token(gti_internal::async_waker waker, uint64_t token);
+  uint64_t async_waker_group(gti_internal::async_waker waker);
+  void async_waker_set_group(gti_internal::async_waker waker, uint64_t group);
   // Runs the frame until it next suspends or completes.
   void async_waker_resume(gti_internal::async_waker waker);
   // Whether this thread is running failure cleanup.
@@ -770,20 +777,5 @@ for <T, E, F> concept std::from<expected<T, F>, std::unexpected_value<E>>
     requires std::from<F, E> {
   constexpr expected<T, F> from(std::unexpected_value<E> failure) {
     return unexpected(std::from<F, E>::from(std::move(failure).error()));
-  }
-};
-
-// Awaiting a task waits for its body to finish and takes its result.
-for <T> concept std::awaitable<std::task<T>> {
-  using result_type = T;
-  bool await_suspend(std::task<T>& operand, gti_internal::async_waker waker) {
-    return gti_internal::async_task_set_waiter(operand, waker);
-  }
-  result_type await_resume(std::task<T> operand) {
-    if constexpr (std::meta::type<T>().is_void()) {
-      gti_internal::async_task_take(std::move(operand));
-    } else {
-      return gti_internal::async_task_take(std::move(operand));
-    }
   }
 };

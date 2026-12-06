@@ -2,6 +2,8 @@
 // std::tryable like any other value, and a task already awaited is no longer
 // owned at the '?' exit.
 //@ check-pass
+import std.async;
+
 struct Reply {
   int32_t code;
 };

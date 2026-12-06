@@ -1,5 +1,7 @@
 // 'await' needs an awaitable, owned operand: a user class is not awaitable
 // (GTI-S2134), and a field cannot be awaited in place (GTI-S2135).
+import std.async;
+
 struct Reply {
   int32_t code;
 };

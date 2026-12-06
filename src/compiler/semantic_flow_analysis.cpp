@@ -3623,13 +3623,27 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
         // Frame operations cannot fail. A frame resumed by AsyncWakerResume
         // contains its own failures (slice 1 terminates after cleanup).
         case IntrinsicKind::AsyncTaskReady:
-        case IntrinsicKind::AsyncTaskSetWaiter:
+        case IntrinsicKind::AsyncTaskFrame:
         case IntrinsicKind::AsyncTaskTake:
-        case IntrinsicKind::AsyncTaskAbandon:
         case IntrinsicKind::AsyncWakerNone:
         case IntrinsicKind::AsyncWakerIsNone:
+        case IntrinsicKind::AsyncWakerDone:
         case IntrinsicKind::AsyncWakerNext:
         case IntrinsicKind::AsyncWakerSetNext:
+        case IntrinsicKind::AsyncWakerWaiter:
+        case IntrinsicKind::AsyncWakerSetWaiter:
+        case IntrinsicKind::AsyncWakerWait:
+        case IntrinsicKind::AsyncWakerSetWait:
+        case IntrinsicKind::AsyncWakerSibling:
+        case IntrinsicKind::AsyncWakerSetSibling:
+        case IntrinsicKind::AsyncWakerFlags:
+        case IntrinsicKind::AsyncWakerSetFlags:
+        case IntrinsicKind::AsyncWakerPark:
+        case IntrinsicKind::AsyncWakerSetPark:
+        case IntrinsicKind::AsyncWakerWaitToken:
+        case IntrinsicKind::AsyncWakerSetWaitToken:
+        case IntrinsicKind::AsyncWakerGroup:
+        case IntrinsicKind::AsyncWakerSetGroup:
         case IntrinsicKind::AsyncWakerResume:
         case IntrinsicKind::AsyncFailureCleanupActive:
         case IntrinsicKind::AtomicLoad:

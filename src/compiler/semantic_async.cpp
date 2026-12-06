@@ -1,12 +1,13 @@
-// Async functions and prefix `await` (draft RFC 0015, slice 1).
+// Async functions and prefix `await` (draft RFC 0015).
 //
 // `async T f(...)` has call type `std::task<T>`; its body returns T. The
-// compiler binds two prelude declarations by trusted identity: the class
+// compiler binds two declarations by trusted identity: the prelude class
 // `std::task` (capability AsyncTask) and the protocol concept
-// `std::awaitable`. `await` knows nothing about the types that conform: it
-// calls the selected block's `await_suspend` and `await_resume` functions as
-// ordinary calls. Frame operations are prelude intrinsics; the run queue is
-// ordinary prelude source.
+// `std::awaitable` of the standard unit `std/async`. `await` knows nothing
+// about the types that conform: it calls the selected block's
+// `await_suspend` and `await_resume` functions as ordinary calls. Frame
+// operations are prelude intrinsics; the scheduler is ordinary `std.async`
+// source.
 #include "semantic_analyzer_impl.h"
 
 #include <algorithm>
@@ -43,7 +44,7 @@ auto SemanticVisitor::Impl::awaitableConcept() const
   for (std::size_t index = 0; index < concepts.size(); ++index) {
     const RegisteredConcept &conceptInfo = concepts[index];
     if (conceptInfo.protocol && conceptInfo.qualifiedName == "std::awaitable" &&
-        isPreludeUnit(conceptInfo.sourceUnit))
+        isAsyncLibraryUnit(conceptInfo.sourceUnit))
       return index + 1;
   }
   return std::nullopt;
@@ -117,9 +118,20 @@ auto SemanticVisitor::Impl::analyzeAwait(const Unary &expr,
   };
   if (operandType == SemanticType::Unknown)
     return SemanticType::Unknown;
+  // The protocol belongs to the scheduler: a unit that awaits imports it,
+  // whether or not another unit of the program already loaded it.
   const std::optional<ConceptId> awaitable = awaitableConcept();
-  if (!awaitable)
-    return reject("'await' needs the prelude's 'std::awaitable' concept.");
+  if (!awaitable || concepts[*awaitable - 1].declaration == nullptr ||
+      !declarationVisible(concepts[*awaitable - 1].sourceUnit,
+                          concepts[*awaitable - 1].declaration->name())) {
+    Diagnostic diagnostic = makeDiagnostic(
+        DiagnosticId::AwaitNotAwaitable, site,
+        {"'await' needs the 'std::awaitable' protocol of the standard module "
+         "'std.async', which this unit does not import."});
+    diagnostic.hints.emplace_back("Add 'import std.async;' to this unit.");
+    diagnostics.push_back(std::move(diagnostic));
+    return SemanticType::Unknown;
+  }
   const RegisteredConcept &conceptInfo = concepts[*awaitable - 1];
   const auto operation = [&](std::string_view name) {
     const auto found = std::find_if(
@@ -136,8 +148,8 @@ auto SemanticVisitor::Impl::analyzeAwait(const Unary &expr,
   const std::optional<std::size_t> suspend = operation("await_suspend");
   const std::optional<std::size_t> resume = operation("await_resume");
   if (resultMember == conceptInfo.associatedTypes.end() || !suspend || !resume)
-    return reject("The prelude's 'std::awaitable' concept lacks a member that "
-                  "'await' uses.");
+    return reject("The 'std::awaitable' concept lacks a member that 'await' "
+                  "uses.");
 
   // The operand is owned by the await. A temporary is consumed in place; a
   // named local or by-value parameter is moved, so it is unavailable
@@ -240,7 +252,7 @@ auto SemanticVisitor::Impl::analyzeAwait(const Unary &expr,
   const SemanticType resultType = resumeCall->returnType;
   if (suspendCall->returnType != SemanticType::Bool ||
       suspendCall->parameterTypes.size() != 2 ||
-      resumeCall->parameterTypes.size() != 1 ||
+      resumeCall->parameterTypes.size() != 2 ||
       resultType.kind == SemanticType::Reference ||
       containsBorrowedState(resultType))
     return reject("The 'std::awaitable' block for '" + operand +

@@ -1,6 +1,8 @@
 // The accepted half of RFC 0015's example: the task's loan ends when `await`
 // consumes the task, so the caller may use the buffer again.
 //@ check-pass
+import std.async;
+
 struct Buffer {
   mut int32_t size;
   void clear() mut { this.size = 0; }

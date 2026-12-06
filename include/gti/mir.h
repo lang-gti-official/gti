@@ -628,8 +628,8 @@ enum class MirInstructionKind {
   // records the state, its one constant operand, that the next resumption
   // enters; it immediately precedes that suspension's SuspendReturn.
   // AsyncComplete immediately precedes each Return: that Return publishes its
-  // value into the frame's result, marks the frame done and schedules a
-  // waiting awaiter through `functionTarget`, the recorded schedule function.
+  // value into the frame's result, marks the frame done and calls
+  // `functionTarget`, the recorded completion hook, with the frame itself.
   AsyncLoadState,
   AsyncStoreState,
   AsyncComplete,
@@ -1621,10 +1621,11 @@ struct MirAsyncFunction {
   SemanticType resultType = SemanticType::Unknown;
   MirAsyncRamp ramp;
   MirAsyncFrame frame;
-  // The function that enqueues a waiting awaiter, bound by trusted
-  // declaration identity. Absent until a program declares one (async slice
-  // 1e); code generation then refuses the frame.
-  std::optional<HirFunctionInstanceId> scheduleTarget;
+  // The scheduler's completion hook, called with the frame once its body
+  // has returned, bound by trusted declaration identity. Absent when the
+  // program does not import std.async; code generation then refuses the
+  // frame.
+  std::optional<HirFunctionInstanceId> completionTarget;
 
   friend bool operator==(const MirAsyncFunction &,
                          const MirAsyncFunction &) = default;
@@ -1698,9 +1699,9 @@ struct MirFunctionInstance {
   // O-MIR-02 effect dimensions.
   bool mayRaiseDefinedFailure = true;
   MirEffectSummary effectSummary;
-  // Draft RFC 0015: HirFunctionInstance::asyncScheduleTarget of an async
-  // function; frame lowering records it as the frame's scheduleTarget.
-  std::optional<HirFunctionInstanceId> asyncScheduleTarget;
+  // Draft RFC 0015: HirFunctionInstance::asyncCompletionTarget of an async
+  // function; frame lowering records it as the frame's completionTarget.
+  std::optional<HirFunctionInstanceId> asyncCompletionTarget;
   // Present after frame lowering: `body` is then the frame's resume body.
   std::optional<MirAsyncFunction> async;
   MirBody body;

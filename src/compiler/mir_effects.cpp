@@ -510,21 +510,37 @@ constexpr auto intrinsicEffects = std::to_array<MirEffectTraits>({
     // task/waker handle, outside any modeled place.
     MirEffectTraits{.readsUnknownMemory = true}, // AsyncTaskReady
     MirEffectTraits{.readsUnknownMemory = true,
-                    .writesUnknownMemory = true}, // AsyncTaskSetWaiter
+                    .initializesValue = true}, // AsyncTaskFrame
     MirEffectTraits{.readsUnknownMemory = true,
                     .writesUnknownMemory = true,
                     .invokesRuntime = true,
                     .movesValue = true,
-                    .initializesValue = true}, // AsyncTaskTake
-    MirEffectTraits{.readsUnknownMemory = true,
-                    .writesUnknownMemory = true,
-                    .invokesRuntime = true,
-                    .movesValue = true},       // AsyncTaskAbandon
-    MirEffectTraits{.initializesValue = true}, // AsyncWakerNone
-    harmless(),                                // AsyncWakerIsNone
+                    .initializesValue = true},   // AsyncTaskTake
+    MirEffectTraits{.initializesValue = true},   // AsyncWakerNone
+    harmless(),                                  // AsyncWakerIsNone
+    MirEffectTraits{.readsUnknownMemory = true}, // AsyncWakerDone
+    // Header link fields (next, waiter, wait, sibling): each a handle read
+    // or a store; scalar fields (flags, park, wait_token, group) likewise.
     MirEffectTraits{.readsUnknownMemory = true,
                     .initializesValue = true},    // AsyncWakerNext
     MirEffectTraits{.writesUnknownMemory = true}, // AsyncWakerSetNext
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .initializesValue = true},    // AsyncWakerWaiter
+    MirEffectTraits{.writesUnknownMemory = true}, // AsyncWakerSetWaiter
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .initializesValue = true},    // AsyncWakerWait
+    MirEffectTraits{.writesUnknownMemory = true}, // AsyncWakerSetWait
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .initializesValue = true},    // AsyncWakerSibling
+    MirEffectTraits{.writesUnknownMemory = true}, // AsyncWakerSetSibling
+    MirEffectTraits{.readsUnknownMemory = true},  // AsyncWakerFlags
+    MirEffectTraits{.writesUnknownMemory = true}, // AsyncWakerSetFlags
+    MirEffectTraits{.readsUnknownMemory = true},  // AsyncWakerPark
+    MirEffectTraits{.writesUnknownMemory = true}, // AsyncWakerSetPark
+    MirEffectTraits{.readsUnknownMemory = true},  // AsyncWakerWaitToken
+    MirEffectTraits{.writesUnknownMemory = true}, // AsyncWakerSetWaitToken
+    MirEffectTraits{.readsUnknownMemory = true},  // AsyncWakerGroup
+    MirEffectTraits{.writesUnknownMemory = true}, // AsyncWakerSetGroup
     // AsyncWakerResume runs another frame until it suspends or completes.
     MirEffectTraits{.readsUnknownMemory = true,
                     .writesUnknownMemory = true,
@@ -872,13 +888,27 @@ constexpr auto intrinsicNames = std::to_array<std::string_view>({
     "constant-release",
     "text-view-narrow",
     "async-task-ready",
-    "async-task-set-waiter",
+    "async-task-frame",
     "async-task-take",
-    "async-task-abandon",
     "async-waker-none",
     "async-waker-is-none",
+    "async-waker-done",
     "async-waker-next",
     "async-waker-set-next",
+    "async-waker-waiter",
+    "async-waker-set-waiter",
+    "async-waker-wait",
+    "async-waker-set-wait",
+    "async-waker-sibling",
+    "async-waker-set-sibling",
+    "async-waker-flags",
+    "async-waker-set-flags",
+    "async-waker-park",
+    "async-waker-set-park",
+    "async-waker-wait-token",
+    "async-waker-set-wait-token",
+    "async-waker-group",
+    "async-waker-set-group",
     "async-waker-resume",
     "async-failure-cleanup-active",
 });

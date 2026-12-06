@@ -537,15 +537,30 @@ enum class IntrinsicKind {
   // unsafe caller proves that extent; the view keeps its owner dependency.
   TextViewNarrow,
   // Draft RFC 0015 frame operations, bound in the prelude by declaration
-  // identity. Scheduling policy (the run queue) is ordinary prelude source.
+  // identity. Each is a fixed-offset access of the frame header; scheduling
+  // policy (the run queue, wakes) is ordinary std.async source.
   AsyncTaskReady,
-  AsyncTaskSetWaiter,
+  AsyncTaskFrame,
   AsyncTaskTake,
-  AsyncTaskAbandon,
   AsyncWakerNone,
   AsyncWakerIsNone,
+  AsyncWakerDone,
   AsyncWakerNext,
   AsyncWakerSetNext,
+  AsyncWakerWaiter,
+  AsyncWakerSetWaiter,
+  AsyncWakerWait,
+  AsyncWakerSetWait,
+  AsyncWakerSibling,
+  AsyncWakerSetSibling,
+  AsyncWakerFlags,
+  AsyncWakerSetFlags,
+  AsyncWakerPark,
+  AsyncWakerSetPark,
+  AsyncWakerWaitToken,
+  AsyncWakerSetWaitToken,
+  AsyncWakerGroup,
+  AsyncWakerSetGroup,
   AsyncWakerResume,
   // Whether this thread is running failure cleanup. A failure chain never
   // rejoins normal execution, so std.async refuses to resume frames there.
@@ -959,10 +974,10 @@ struct FunctionInfo {
                ? returnType.arguments.front()
                : SemanticType(SemanticType::Unknown);
   }
-  // Draft RFC 0015: the run queue's schedule function, bound by its identity
-  // in the standard `std.async` unit. A completing async frame schedules its
-  // waiting awaiter through it.
-  bool asyncSchedule = false;
+  // Draft RFC 0015: the scheduler's completion hook, bound by its identity
+  // in the standard `std.async` unit. A completing async frame calls it
+  // with itself.
+  bool asyncCompletion = false;
   CThreadRuntimeOperation cThreadOperation = CThreadRuntimeOperation::None;
   ProcessMemoryRuntimeOperation processMemoryOperation =
       ProcessMemoryRuntimeOperation::None;
@@ -2808,12 +2823,12 @@ public:
   [[nodiscard]] RegisteredSignatures
   registeredSignatures(SourceUnitId unit) const;
 
-  // The trusted async schedule function, when the program declares one.
-  [[nodiscard]] const FunctionInfo *asyncScheduleFunction() const {
+  // The trusted async completion hook, when the program declares one.
+  [[nodiscard]] const FunctionInfo *asyncCompletionFunction() const {
     for (const auto &[declaration, info] : functions)
-      if (info.asyncSchedule)
+      if (info.asyncCompletion)
         return &info;
-    return base == nullptr ? nullptr : base->asyncScheduleFunction();
+    return base == nullptr ? nullptr : base->asyncCompletionFunction();
   }
 
   [[nodiscard]] std::vector<const FunctionInfo *> testFunctions() const {

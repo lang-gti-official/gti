@@ -1,6 +1,8 @@
 // A generic async function's task holds the loans of the parameters each
 // instance makes borrowing: a by-value carrier, or a reference, whatever the
 // written type.
+import std.async;
+
 struct Buffer {
   mut int32_t size;
 };

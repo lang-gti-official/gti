@@ -168,8 +168,8 @@ private:
       if (function.entryArgumentAppendTarget)
         open(*function.entryArgumentAppendTarget);
       // Frame lowering adds the completion call after every pass has run.
-      if (function.asyncScheduleTarget)
-        open(*function.asyncScheduleTarget);
+      if (function.asyncCompletionTarget)
+        open(*function.asyncCompletionTarget);
       for (const MirCallableParameter &parameter :
            function.callableParameters) {
         for (const MirCallableSignature &signature : parameter.signatures)

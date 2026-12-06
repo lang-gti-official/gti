@@ -1,6 +1,6 @@
 # Async Functions and Await
 
-Status: Working draft of slices 1 and 2, and the first steps of slice 3, of the draft
+Status: Working draft of slices 1 and 2, and steps 3a to 3d of slice 3, of the draft
 [RFC 0015](https://github.com/lang-gti-official/rfcs/pull/16). The RFC is not
 an accepted design; this chapter records what the reference compiler
 implements today and marks the RFC's other parts as future work.
@@ -66,10 +66,20 @@ The compiler rejects:
 ## 3. Await
 
 `await operand` is a prefix operator inside an async function body. Its
-operand must satisfy the prelude concept `std::awaitable`; only standard
-library units may declare conformance blocks for it (`GTI-S2134`). The
-awaitable types are `std::task<T>`, whose `await` produces `T`,
-`std::async::yield_awaitable` and `std::async::sleep_awaitable`.
+operand must satisfy the concept `std::awaitable`, which the standard module
+`std.async` declares: a unit that writes `await` must import `std.async`,
+whatever it awaits, or the `await` is rejected with `GTI-S2134` and a hint to
+add the import. Only standard library units may declare conformance blocks for
+the concept (`GTI-S2134`). The awaitable types are `std::task<T>`, whose
+`await` produces `T`, `std::async::yield_awaitable` and
+`std::async::sleep_awaitable`.
+
+The protocol has three operations, all called by the compiler or the
+scheduler, never written by programs: `await_suspend(T&, waker)` reports
+whether the awaiting task must suspend and arranges its wake-up;
+`await_resume(T, waker)` consumes the operand and produces the result;
+`await_cancel(T&)` asks the awaited operation to end early. Cancellation is
+not implemented yet (section 8), so every `await_cancel` does nothing.
 
 `await` owns its operand. A temporary is consumed in place, and a named local
 or by-value parameter is moved, so it is unavailable afterwards. Awaiting any
@@ -122,8 +132,8 @@ so the module and its namespace `std::async` keep the RFC's spelling.
 Scheduling is first in, first out: tasks resume in the order they were
 scheduled, so the same program always interleaves the same way. A build
 whose program keeps an async function's body but does not import `std.async`
-stops with `GTI-S2131`: a finishing task wakes its awaiter through that
-module's run queue.
+stops with `GTI-S2131`: every finishing task calls that module's completion
+hook, which wakes its awaiter.
 
 `std::async::run` panics when no task is runnable and no timer is pending
 before `task` finishes, when it is called from inside a task that `run` is
@@ -238,6 +248,8 @@ conflicting way while the task lives; such a use is the ordinary borrow error
 `GTI-S2017`:
 
 ```gti
+import std.async;
+
 struct Buffer {
   mut int32_t size;
   void clear() mut { this.size = 0; }
@@ -283,7 +295,9 @@ must never run again, so `std::async::run` called during failure cleanup, for
 example from a destructor, panics before any task resumes. That panic is a
 second failure, reported as `GTI-R0014` with both records. The frame of a
 task destroyed this way is not released: its memory is reclaimed when the
-failing process or managed worker thread ends.
+failing process ends: heap memory outlives a managed worker thread, so a
+worker's failure, which re-raises when the worker is joined, does not reclaim
+it.
 
 ## 8. Not yet supported
 

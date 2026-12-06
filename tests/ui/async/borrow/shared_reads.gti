@@ -1,6 +1,8 @@
 // Read-only reference parameters give the task a shared loan: two tasks may
 // read the same owner while the caller reads it too.
 //@ check-pass
+import std.async;
+
 struct Buffer {
   mut int32_t size;
 };

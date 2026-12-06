@@ -80,13 +80,22 @@ struct PolymorphicStorageLayout {
 // the order the resume body's emission supplies them. Private representation
 // only: frames never cross a compiled-library boundary.
 struct AsyncFrameLayout {
-  // {resume entry, intrusive run-queue link, awaiter waker, state, done}.
+  // {resume entry, next, waiter, state, done, flags, park, wait, wait token,
+  // sibling, group}. The compiler writes resume, state and done; every other
+  // field is std.async's, read and written through the header accessors and
+  // zero at creation (64 bytes on 64-bit targets).
   llvm::StructType *header = nullptr;
   static constexpr unsigned resumeIndex = 0;
   static constexpr unsigned nextIndex = 1;
   static constexpr unsigned waiterIndex = 2;
   static constexpr unsigned stateIndex = 3;
   static constexpr unsigned doneIndex = 4;
+  static constexpr unsigned flagsIndex = 5;
+  static constexpr unsigned parkIndex = 6;
+  static constexpr unsigned waitIndex = 7;
+  static constexpr unsigned waitTokenIndex = 8;
+  static constexpr unsigned siblingIndex = 9;
+  static constexpr unsigned groupIndex = 10;
   std::uint64_t resultOffset = 0;
   std::uint64_t size = 0;
   std::uint64_t alignment = 1;

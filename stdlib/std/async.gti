@@ -8,9 +8,22 @@ export module async;
 // explicitly: it is not part of the `std` aggregate, so a program that never
 // starts a task carries none of its thread-local queue state.
 //
+// The awaitable protocol `std::awaitable` lives here, with every block that
+// implements it: the compiler binds `await` to the concept by its identity
+// in this unit, so a unit that writes `await` imports this module.
+//
 // The run queue is intrusive: a waker is a suspended frame, and the queue
 // links frames through their header's `next` field, so a wake allocates
 // nothing. Frames run in the order they were scheduled.
+//
+// The compiler provides header storage, plain accessors for it and one call:
+// when an async body returns, the frame is marked done and
+// `gti_internal::async_completed` runs with that frame. Every policy decision
+// below (who is woken, and when) is source. A frame is in exactly one state:
+// running; queued (its park kind is none and it is linked through `next`);
+// parked (its park kind says what it waits for, and it is not queued); or
+// done. Whoever queues a parked frame clears its park kind first, so a frame
+// can never be queued twice.
 //
 // Timers are a binary min-heap of {deadline, sequence, waker} in a
 // thread-local vector, ordered by deadline and then by insertion sequence, so
@@ -43,9 +56,15 @@ namespace gti_internal {
   thread_local mut bool async_running = false;
   thread_local mut uint64_t async_queue_length = 0;
 
-  // The compiler binds this function by its identity in this unit: every
-  // async frame that completes with an awaiter waiting schedules it here.
-  void async_schedule(gti_internal::async_waker waker) {
+  // What a parked frame waits for, in its header's park field. A running or
+  // queued frame's park kind is none.
+  constexpr uint8_t async_park_none = 0;
+  constexpr uint8_t async_park_task = 1;
+  constexpr uint8_t async_park_timer = 2;
+
+  // Appends a frame that is neither running, queued nor parked to the run
+  // queue.
+  void async_enqueue(gti_internal::async_waker waker) {
     gti_internal::async_waker_set_next(waker, gti_internal::async_waker_none());
     if (gti_internal::async_waker_is_none(async_queue_tail)) {
       async_queue_head = waker;
@@ -54,6 +73,32 @@ namespace gti_internal {
     }
     async_queue_tail = waker;
     async_queue_length += 1;
+  }
+
+  // Wakes `waiter` because `finisher`, which it may wait for, completed. A
+  // waiter that is not parked is queued or running and observes the
+  // finished frame itself.
+  void async_wake(gti_internal::async_waker waiter,
+                  gti_internal::async_waker finisher) {
+    if (gti_internal::async_waker_park(waiter) == async_park_none) {
+      return;
+    }
+    gti_internal::async_waker_set_park(waiter, async_park_none);
+    gti_internal::async_waker_set_wait(waiter, gti_internal::async_waker_none());
+    async_enqueue(waiter);
+  }
+
+  // The compiler binds this function by its identity in this unit: every
+  // async frame calls it with itself once its body has returned and the
+  // frame is marked done. It may queue frames; it never resumes or frees
+  // one.
+  void async_completed(gti_internal::async_waker frame) {
+    gti_internal::async_waker waiter = gti_internal::async_waker_waiter(frame);
+    if (gti_internal::async_waker_is_none(waiter)) {
+      return;
+    }
+    gti_internal::async_waker_set_waiter(frame, gti_internal::async_waker_none());
+    async_wake(waiter, frame);
   }
 
   // Resumes the oldest scheduled frame; false when none is scheduled.
@@ -129,7 +174,9 @@ namespace gti_internal {
     return async_real_clock_now();
   }
 
+  // Parks `waker` on a timer until `deadline`.
   void async_timer_push(int64_t deadline, gti_internal::async_waker waker) {
+    gti_internal::async_waker_set_park(waker, async_park_timer);
     gti_internal::async_timer entry{deadline, async_timer_sequence, waker};
     async_timer_sequence += 1;
     async_timers.push_back(entry);
@@ -181,7 +228,9 @@ namespace gti_internal {
     }
     int64_t now = async_clock_now();
     while (!async_timers.empty() && async_timers[0].deadline <= now) {
-      async_schedule(async_timer_pop());
+      gti_internal::async_waker woken = async_timer_pop();
+      gti_internal::async_waker_set_park(woken, async_park_none);
+      async_enqueue(woken);
     }
   }
 
@@ -218,6 +267,24 @@ namespace gti_internal {
     }
     return async_clock_start;
   }
+}
+
+export namespace std {
+  /// The protocol of prefix `await` (draft RFC 0015). `await operand`
+  /// evaluates the operand once and owns it. `await_suspend` borrows it with
+  /// the current frame's waker: it returns false when the result is already
+  /// available, or true after it arranged for the waker to be queued once the
+  /// result is ready, in which case the frame suspends. `await_resume` then
+  /// consumes the operand, with the same frame's waker, and produces the
+  /// value of `await`. `await_cancel` asks the operation the operand stands
+  /// for to end early; it changes frame state, not the operand. Only standard
+  /// units declare blocks.
+  concept awaitable<T> {
+    typename result_type;
+    bool await_suspend(T& operand, gti_internal::async_waker waker);
+    result_type await_resume(T operand, gti_internal::async_waker waker);
+    void await_cancel(T& operand);
+  };
 }
 
 export namespace std::async {
@@ -366,14 +433,42 @@ export namespace std::async {
   }
 }
 
+// Awaiting a task waits for its body to finish and takes its result. An
+// unfinished task records the awaiter as its waiter, and the awaiter parks
+// on it until the task's completion wakes it.
+for <T> concept std::awaitable<std::task<T>> {
+  using result_type = T;
+  bool await_suspend(std::task<T>& operand, gti_internal::async_waker waker) {
+    gti_internal::async_waker child = gti_internal::async_task_frame(operand);
+    if (gti_internal::async_waker_done(child)) {
+      return false;
+    }
+    gti_internal::async_waker_set_waiter(child, waker);
+    gti_internal::async_waker_set_park(waker, gti_internal::async_park_task);
+    gti_internal::async_waker_set_wait(waker, child);
+    return true;
+  }
+  result_type await_resume(std::task<T> operand,
+                           gti_internal::async_waker waker) {
+    if constexpr (std::meta::type<T>().is_void()) {
+      gti_internal::async_task_take(std::move(operand));
+    } else {
+      return gti_internal::async_task_take(std::move(operand));
+    }
+  }
+  void await_cancel(std::task<T>& operand) {}
+};
+
 for concept std::awaitable<std::async::yield_awaitable> {
   using result_type = void;
   bool await_suspend(std::async::yield_awaitable& operand,
                      gti_internal::async_waker waker) {
-    gti_internal::async_schedule(waker);
+    gti_internal::async_enqueue(waker);
     return true;
   }
-  result_type await_resume(std::async::yield_awaitable operand) {}
+  result_type await_resume(std::async::yield_awaitable operand,
+                           gti_internal::async_waker waker) {}
+  void await_cancel(std::async::yield_awaitable& operand) {}
 };
 
 for concept std::awaitable<std::async::sleep_awaitable> {
@@ -384,7 +479,9 @@ for concept std::awaitable<std::async::sleep_awaitable> {
         operand.deadline().time_since_origin().count(), waker);
     return true;
   }
-  result_type await_resume(std::async::sleep_awaitable operand) {
+  result_type await_resume(std::async::sleep_awaitable operand,
+                           gti_internal::async_waker waker) {
     return expected<void, std::async::wait_error>();
   }
+  void await_cancel(std::async::sleep_awaitable& operand) {}
 };

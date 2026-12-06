@@ -1011,17 +1011,10 @@ private:
           ir.CreateLoad(ir.getInt8Ty(),
                         field(frame(0), AsyncFrameLayout::doneIndex)),
           ir.getInt8(0));
-    case IntrinsicKind::AsyncTaskSetWaiter: {
-      // The waiter of a finished frame is never read: completion already
-      // happened, and only `take` touches the frame afterwards.
-      expect(2);
-      auto *task = frame(0);
-      ir.CreateStore(frame(1), field(task, AsyncFrameLayout::waiterIndex));
-      return ir.CreateICmpEQ(
-          ir.CreateLoad(ir.getInt8Ty(),
-                        field(task, AsyncFrameLayout::doneIndex)),
-          ir.getInt8(0));
-    }
+    case IntrinsicKind::AsyncTaskFrame:
+      // The task and its frame handle are the same address.
+      expect(1);
+      return handleResult(frame(0));
     case IntrinsicKind::AsyncTaskTake: {
       // Moves the finished result out and releases the frame. The frame's
       // own locals were destroyed by its body before it completed.
@@ -1051,13 +1044,46 @@ private:
     case IntrinsicKind::AsyncWakerIsNone:
       expect(1);
       return ir.CreateIsNull(frame(0));
-    case IntrinsicKind::AsyncWakerNext:
+    case IntrinsicKind::AsyncWakerDone:
       expect(1);
-      return handleResult(
-          ir.CreateLoad(pointer, field(frame(0), AsyncFrameLayout::nextIndex)));
+      return ir.CreateICmpNE(
+          ir.CreateLoad(ir.getInt8Ty(),
+                        field(frame(0), AsyncFrameLayout::doneIndex)),
+          ir.getInt8(0));
+    // Plain header accessors: a handle field is loaded into or stored from
+    // waker storage, a scalar field as its integer.
+    case IntrinsicKind::AsyncWakerNext:
+    case IntrinsicKind::AsyncWakerWaiter:
+    case IntrinsicKind::AsyncWakerWait:
+    case IntrinsicKind::AsyncWakerSibling:
+      expect(1);
+      return handleResult(ir.CreateLoad(
+          pointer, field(frame(0), headerField(instruction.intrinsic))));
     case IntrinsicKind::AsyncWakerSetNext:
+    case IntrinsicKind::AsyncWakerSetWaiter:
+    case IntrinsicKind::AsyncWakerSetWait:
+    case IntrinsicKind::AsyncWakerSetSibling:
       expect(2);
-      ir.CreateStore(frame(1), field(frame(0), AsyncFrameLayout::nextIndex));
+      ir.CreateStore(frame(1),
+                     field(frame(0), headerField(instruction.intrinsic)));
+      return nullptr;
+    case IntrinsicKind::AsyncWakerFlags:
+    case IntrinsicKind::AsyncWakerPark:
+      expect(1);
+      return ir.CreateLoad(ir.getInt8Ty(),
+                           field(frame(0), headerField(instruction.intrinsic)));
+    case IntrinsicKind::AsyncWakerWaitToken:
+    case IntrinsicKind::AsyncWakerGroup:
+      expect(1);
+      return ir.CreateLoad(ir.getInt64Ty(),
+                           field(frame(0), headerField(instruction.intrinsic)));
+    case IntrinsicKind::AsyncWakerSetFlags:
+    case IntrinsicKind::AsyncWakerSetPark:
+    case IntrinsicKind::AsyncWakerSetWaitToken:
+    case IntrinsicKind::AsyncWakerSetGroup:
+      expect(2);
+      ir.CreateStore(operand(instruction.operands.at(1)),
+                     field(frame(0), headerField(instruction.intrinsic)));
       return nullptr;
     case IntrinsicKind::AsyncWakerResume: {
       // The contract of every frame: run it until it next suspends or
@@ -1074,8 +1100,39 @@ private:
       expect(0);
       return failures.cleanupActive(ir);
     default:
-      throw BackendUnsupportedError(
-          "LLVM task abandonment arrives with async cancellation");
+      throw std::logic_error("LLVM frame operation is not a frame intrinsic");
+    }
+  }
+
+  // The header field a plain accessor reads or writes.
+  [[nodiscard]] static unsigned headerField(IntrinsicKind intrinsic) {
+    switch (intrinsic) {
+    case IntrinsicKind::AsyncWakerNext:
+    case IntrinsicKind::AsyncWakerSetNext:
+      return AsyncFrameLayout::nextIndex;
+    case IntrinsicKind::AsyncWakerWaiter:
+    case IntrinsicKind::AsyncWakerSetWaiter:
+      return AsyncFrameLayout::waiterIndex;
+    case IntrinsicKind::AsyncWakerWait:
+    case IntrinsicKind::AsyncWakerSetWait:
+      return AsyncFrameLayout::waitIndex;
+    case IntrinsicKind::AsyncWakerSibling:
+    case IntrinsicKind::AsyncWakerSetSibling:
+      return AsyncFrameLayout::siblingIndex;
+    case IntrinsicKind::AsyncWakerFlags:
+    case IntrinsicKind::AsyncWakerSetFlags:
+      return AsyncFrameLayout::flagsIndex;
+    case IntrinsicKind::AsyncWakerPark:
+    case IntrinsicKind::AsyncWakerSetPark:
+      return AsyncFrameLayout::parkIndex;
+    case IntrinsicKind::AsyncWakerWaitToken:
+    case IntrinsicKind::AsyncWakerSetWaitToken:
+      return AsyncFrameLayout::waitTokenIndex;
+    case IntrinsicKind::AsyncWakerGroup:
+    case IntrinsicKind::AsyncWakerSetGroup:
+      return AsyncFrameLayout::groupIndex;
+    default:
+      throw std::logic_error("LLVM frame accessor names no header field");
     }
   }
   [[nodiscard]] llvm::Value *
@@ -2651,10 +2708,10 @@ private:
       break;
     }
     case MirInstructionKind::AsyncComplete:
-      // The following Return publishes the result and wakes the awaiter
-      // through this recorded target (completeAsyncFrame).
+      // The following Return publishes the result and calls this recorded
+      // completion hook (completeAsyncFrame).
       if (!asyncFrame ||
-          instruction.functionTarget != asyncFrame->scheduleTarget ||
+          instruction.functionTarget != asyncFrame->completionTarget ||
           current->terminator.kind != MirTerminatorKind::Return)
         throw std::logic_error("LLVM frame completion is outside its frame");
       break;
@@ -2777,7 +2834,8 @@ private:
   }
 
   // A Return in a resume body: the result is already in the frame. Mark the
-  // frame done and schedule a waiting awaiter, then return to the resumer.
+  // frame done and call the scheduler's completion hook with the frame
+  // itself, then return to the resumer. Who is woken is the hook's policy.
   void completeAsyncFrame(const MirBlock &block) {
     const auto completion =
         std::find_if(block.instructions.begin(), block.instructions.end(),
@@ -2786,26 +2844,18 @@ private:
                               stage.kind == MirInstructionKind::AsyncComplete;
                      });
     if (completion == block.instructions.end() ||
-        completion->functionTarget != asyncFrame->scheduleTarget)
+        completion->functionTarget != asyncFrame->completionTarget)
       throw std::logic_error("LLVM async return lost its frame completion");
-    if (!asyncFrame->scheduleTarget)
+    if (!asyncFrame->completionTarget)
       throw BackendUnsupportedError(
-          "LLVM async frame requires the run queue's schedule function");
+          "LLVM async frame requires the scheduler's completion hook");
     ir.CreateStore(ir.getInt8(1), asyncHeader(AsyncFrameLayout::doneIndex));
-    auto *waiter = ir.CreateLoad(session.layouts().pointer(),
-                                 asyncHeader(AsyncFrameLayout::waiterIndex));
-    auto *wake =
-        llvm::BasicBlock::Create(session.context(), "async.wake", &function);
-    auto *done =
-        llvm::BasicBlock::Create(session.context(), "async.done", &function);
-    ir.CreateCondBr(ir.CreateIsNotNull(waiter), wake, done);
-    ir.SetInsertPoint(wake);
     const auto &target = *session.program().mir().findFunctionInstance(
-        *asyncFrame->scheduleTarget);
+        *asyncFrame->completionTarget);
     if (target.parameterTypes.size() != 1 || target.tracksCaller ||
         target.returnType != SemanticType::Void ||
         (target.owner && !target.staticMember))
-      throw std::logic_error("LLVM async schedule target lost its signature");
+      throw std::logic_error("LLVM async completion hook lost its signature");
     const auto signature = session.abi().gti(
         target.returnType, target.parameterTypes, target.mayRaiseDefinedFailure,
         false, target.tracksCaller);
@@ -2814,7 +2864,7 @@ private:
                           function.getEntryBlock().begin())
             .CreateAlloca(
                 session.layouts().get(target.parameterTypes.front()).storage);
-    ir.CreateStore(waiter, waker);
+    ir.CreateStore(frameAddress, waker);
     std::vector<llvm::Value *> arguments;
     for (const auto &parameter : signature.parameters) {
       switch (parameter.channel) {
@@ -2826,26 +2876,24 @@ private:
         break;
       default:
         throw std::logic_error(
-            "LLVM async schedule call has a foreign channel");
+            "LLVM async completion call has a foreign channel");
       }
     }
     auto *call = ir.CreateCall(
         signature.type, session.abi().declareFunction(target.id), arguments);
     signature.applyTo(*call);
     if (signature.statusResult) {
-      // The schedule function cannot defer a failure to anyone: a failure
-      // while waking an awaiter ends the process like any contained failure.
-      auto *failed = llvm::BasicBlock::Create(session.context(),
-                                              "async.wake.failed", &function);
-      auto *woken =
-          llvm::BasicBlock::Create(session.context(), "async.woken", &function);
-      Failures::branchOnSuccess(ir, call, woken, failed);
+      // The hook cannot defer a failure to anyone: a failure while completing
+      // a frame ends the process like any contained failure.
+      auto *failed = llvm::BasicBlock::Create(
+          session.context(), "async.complete.failed", &function);
+      auto *completed = llvm::BasicBlock::Create(session.context(),
+                                                 "async.completed", &function);
+      Failures::branchOnSuccess(ir, call, completed, failed);
       ir.SetInsertPoint(failed);
       failures.terminate(ir, scratchChannel());
-      ir.SetInsertPoint(woken);
+      ir.SetInsertPoint(completed);
     }
-    ir.CreateBr(done);
-    ir.SetInsertPoint(done);
     ir.CreateRetVoid();
   }
 
@@ -3826,6 +3874,13 @@ void Bodies::asyncBody(MirBodyAddress address,
   ir.CreateStore(null, header(AsyncFrameLayout::waiterIndex));
   ir.CreateStore(ir.getInt32(0), header(AsyncFrameLayout::stateIndex));
   ir.CreateStore(ir.getInt8(0), header(AsyncFrameLayout::doneIndex));
+  // std.async's fields start empty: no request, not parked, no group.
+  ir.CreateStore(ir.getInt8(0), header(AsyncFrameLayout::flagsIndex));
+  ir.CreateStore(ir.getInt8(0), header(AsyncFrameLayout::parkIndex));
+  ir.CreateStore(null, header(AsyncFrameLayout::waitIndex));
+  ir.CreateStore(ir.getInt64(0), header(AsyncFrameLayout::waitTokenIndex));
+  ir.CreateStore(null, header(AsyncFrameLayout::siblingIndex));
+  ir.CreateStore(ir.getInt64(0), header(AsyncFrameLayout::groupIndex));
   llvm::Value *resultDestination = nullptr;
   const auto &program = session.program().mir();
   for (std::size_t index = 0; index < plan.parameters.size(); ++index) {
