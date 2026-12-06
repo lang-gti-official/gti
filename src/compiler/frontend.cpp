@@ -2663,32 +2663,6 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
                                      std::move(primary), std::move(message));
     diagnostic.related = std::move(related);
     result.diagnostics.push_back(std::move(diagnostic));
-    return;
-  }
-  // Draft RFC 0015, async slice 1: an async body is verified MIR, but its
-  // frame lowering does not exist yet. An artifact whose program would carry
-  // one stops here, before optimization and every backend. (Synchronous code
-  // cannot consume a task yet, so only retained application bodies, as in a
-  // library, reach this.)
-  if (options.lowerReachableOnly) {
-    for (const MirFunctionInstance &instance : result.mir.functionInstances()) {
-      if (!instance.body.async)
-        continue;
-      const SourceUnit *entry =
-          result.sourceGraph.findUnit(result.sourceGraph.entryUnit());
-      SourceSpan span{entry == nullptr ? entryPath.string()
-                                       : entry->path.string(),
-                      0, 0, 1};
-      for (const HirFunctionInstance &candidate :
-           result.hir.functionInstances())
-        if (candidate.id == instance.id && candidate.source != nullptr)
-          span = tokenSpan(candidate.source->name());
-      result.diagnostics.push_back(makeDiagnostic(
-          DiagnosticId::AsyncFormNotSupported, span,
-          {"Async functions cannot be compiled to a program yet: frame "
-           "lowering is not implemented."}));
-      result.mirValid = false;
-    }
   }
 }
 

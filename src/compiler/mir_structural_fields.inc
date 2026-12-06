@@ -41,6 +41,14 @@ MIR_RECEIPT_FIELDS(HirSourceLocal, id, scope, binding, symbol, type, name,
                    declaration, parameter, receiver)
 MIR_RECEIPT_FIELDS(LambdaEnclosingArguments, classTypes, functionTypes,
                    classValues, functionValues)
+MIR_RECEIPT_FIELDS(MirAsyncFrame, slots, states, dispatchBlock, initialBlock)
+MIR_RECEIPT_FIELDS(MirAsyncFunction, resultType, ramp, frame, scheduleTarget)
+MIR_RECEIPT_FIELDS(MirAsyncRamp, parameterSlots)
+MIR_RECEIPT_FIELDS(MirAsyncSlot, kind, binding, place, loan, value, type)
+#define MIR_ASYNC_STATE_MEMBERS(valueId, statementId, valueIds)                \
+  index, valueId(await), suspendBlock, resumeBlock
+MIR_LABELED_RECORD(MirAsyncState, MIR_ASYNC_STATE_MEMBERS)
+#undef MIR_ASYNC_STATE_MEMBERS
 MIR_RECEIPT_FIELDS(MirBlock, id, programInitializationStep, failureParameter,
                    activeFailure, parameters, instructions, terminator,
                    reachable)
@@ -49,11 +57,11 @@ MIR_RECEIPT_FIELDS(MirBlock, id, programInitializationStep, failureParameter,
 MIR_LABELED_RECORD(MirBlockParameter, MIR_BLOCK_PARAMETER_MEMBERS)
 #undef MIR_BLOCK_PARAMETER_MEMBERS
 MIR_RECEIPT_FIELDS(MirBody, kind, hasCallerLocation,
-                   compilerTrustedSynchronization, async, placeDomain, entry,
-                   returnType, blocks, places, loans, fullExpressions,
-                   cleanupBoundaries, dropObligations, failureRecords,
-                   programConstantSubstitutions, rangeIterations, values,
-                   valueUses, sourceDebug)
+                   compilerTrustedSynchronization, async, asyncResume,
+                   placeDomain, entry, returnType, blocks, places, loans,
+                   fullExpressions, cleanupBoundaries, dropObligations,
+                   failureRecords, programConstantSubstitutions,
+                   rangeIterations, values, valueUses, sourceDebug)
 MIR_RECEIPT_FIELDS(MirBodyAddress, kind, owner)
 MIR_RECEIPT_FIELDS(MirBorrowDependencySet, dependencies, possibleAlternatives)
 MIR_RECEIPT_FIELDS(MirCleanupBoundary, id, hostedStartupOperation, kind,
@@ -121,7 +129,7 @@ MIR_RECEIPT_FIELDS(MirOperand, kind, value, place, loan, literal, type)
 #define MIR_PLACE_MEMBERS(valueId, statementId, valueIds)                      \
   id, hostedStartupOperation, root, binding, symbol, capture, temporary,       \
       value, loan, projections, type, access, traits, valueId(sourceValue),    \
-      key, foreignStorage, initiallyAvailable
+      key, foreignStorage, initiallyAvailable, frameSlot
 MIR_LABELED_RECORD(MirPlace, MIR_PLACE_MEMBERS)
 #undef MIR_PLACE_MEMBERS
 MIR_RECEIPT_FIELDS(MirPlaceProjection, kind, field, index, constantIndex,
@@ -276,7 +284,7 @@ MIR_RECEIPT_FIELDS(
     ownedPointeeProjection, linkage, externalSymbol, cArrayCountParameter,
     virtualMethod, pureVirtual, overrideMethod, virtualRoots,
     callableParameters, definitionKind, mayRaiseDefinedFailure, effectSummary,
-    body)
+    async, body)
 MIR_RECEIPT_FIELDS(MirHostedStartupOperation, id, kind, failureBehavior, block,
                    instruction, place, value, dropObligation, failureRecord,
                    cleanupBoundary, terminator)

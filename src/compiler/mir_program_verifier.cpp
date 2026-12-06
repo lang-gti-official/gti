@@ -11650,7 +11650,7 @@ private:
     }
     for (const MirBlock &candidate : body.blocks) {
       const bool exactKind =
-          body.kind == MirBodyKind::HostedStartup
+          body.kind == MirBodyKind::HostedStartup || body.asyncResume
               ? candidate.terminator.kind == MirTerminatorKind::ContainFailure
               : candidate.terminator.kind ==
                     MirTerminatorKind::PropagateFailure;
@@ -17912,6 +17912,8 @@ completeBorrowSourcePath(const MirProgram &program,
     case MirTerminatorKind::Goto:
     case MirTerminatorKind::ContinueFailure:
     case MirTerminatorKind::Suspend:
+    case MirTerminatorKind::ResumeDispatch:
+    case MirTerminatorKind::SuspendReturn:
       edge(end.target, 0, end.targetArguments);
       break;
     case MirTerminatorKind::Branch:
@@ -25911,6 +25913,7 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
                                .message = "a task may still be owned where a "
                                           "normal path destroys it"});
   }
+  appendVerification(result, mir_detail::verifyMirAsyncFrames(program));
   if (result.valid())
     appendVerification(result, verifyMirPersistentStorageEffects(program));
   appendVerification(result, verifyMirEffectSummaries(program));

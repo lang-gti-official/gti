@@ -64,6 +64,44 @@ MirVerificationResult mir_detail::verifyVerifiedMirOptimizationCoherence(
                              .message = std::move(message)});
   };
 
+  // Draft RFC 0015: frame lowering ran last on source async bodies that no
+  // MIR pass touched. Replay it on the source first: its records must be
+  // exactly the claimed ones, and every other record is then replayed on
+  // the lowered program as if that were the source.
+  const bool unloweredAsync = std::any_of(
+      source.functionInstances().begin(), source.functionInstances().end(),
+      [](const MirFunctionInstance &function) {
+        return function.body.async && !function.body.asyncResume;
+      });
+  std::vector<MirTransformRecord> frameRecords;
+  std::vector<MirTransformRecord> otherRecords;
+  for (const MirTransformRecord &record : records)
+    (record.kind == MirTransformKind::AsyncFrame ||
+             record.proof == MirTransformProofKind::AsyncFrameReplay
+         ? frameRecords
+         : otherRecords)
+        .push_back(record);
+  if (unloweredAsync || !frameRecords.empty()) {
+    MirProgram lowered = source;
+    std::vector<MirTransformRecord> replayed;
+    {
+      const PhaseTimeScope timeScope("coherence-replay-async-frames");
+      replayed = lowerMirAsyncFrames(lowered);
+    }
+    std::sort(replayed.begin(), replayed.end(), mirTransformRecordLess);
+    if (replayed != frameRecords || replayed.empty()) {
+      reject({}, "async frame lowering records do not replay from source "
+                 "MIR");
+      return result;
+    }
+    // The output was verified above unless it is the unlowered source. An
+    // unoptimized program's output is the lowered program itself.
+    const bool optimizedChecked = optimizedVerified || optimized != source;
+    return verifyVerifiedMirOptimizationCoherence(
+        lowered, optimized, otherRecords,
+        optimizedChecked && lowered == optimized, optimizedChecked);
+  }
+
   if (!std::is_sorted(records.begin(), records.end(), mirTransformRecordLess)) {
     reject({}, "MIR transformation records are not in deterministic order");
     return result;

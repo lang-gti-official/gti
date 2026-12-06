@@ -995,6 +995,8 @@ failure(const MirBody &body, std::size_t owner, std::string message,
     case MirTerminatorKind::Goto:
     case MirTerminatorKind::ContinueFailure:
     case MirTerminatorKind::Suspend:
+    case MirTerminatorKind::ResumeDispatch:
+    case MirTerminatorKind::SuspendReturn:
       enqueue(terminator.target);
       break;
     case MirTerminatorKind::Branch:
@@ -1997,6 +1999,8 @@ ownershipSuccessors(const MirBody &body, const MirTerminator &terminator) {
   case MirTerminatorKind::Goto:
   case MirTerminatorKind::ContinueFailure:
   case MirTerminatorKind::Suspend:
+  case MirTerminatorKind::ResumeDispatch:
+  case MirTerminatorKind::SuspendReturn:
     append(terminator.target);
     break;
   case MirTerminatorKind::Branch:
@@ -2938,6 +2942,8 @@ successors(const MirTerminator &terminator) {
     return {terminator.target, terminator.elseTarget};
   case MirTerminatorKind::ContinueFailure:
   case MirTerminatorKind::Suspend:
+  case MirTerminatorKind::ResumeDispatch:
+  case MirTerminatorKind::SuspendReturn:
     return {terminator.target};
   case MirTerminatorKind::None:
   case MirTerminatorKind::Return:
@@ -7032,17 +7038,6 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
     }
 
     observeBorrowing({block.id, 0, false});
-    // A call's staged inputs and a reservation awaiting its commit are not
-    // frame state: neither may be open while the async body is suspended.
-    if (block.terminator.kind == MirTerminatorKind::Suspend)
-      for (const MirLoan &loan : body.loans)
-        if (active[loan.id - 1] != MirLoanFlowState::Inactive &&
-            (loan.kind == MirLoanKind::CallArgument || loan.twoPhase))
-          return failure(body, owner,
-                         "loan " + std::to_string(loan.id) +
-                             " of a call input or reservation is open across "
-                             "an async suspension",
-                         block.id);
     if (activatedForCommit) {
       return failure(body, owner,
                      "two-phase loan " + std::to_string(*activatedForCommit) +
@@ -7153,7 +7148,10 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
         if (active[loan.id - 1] == MirLoanFlowState::Inactive) {
           continue;
         }
-        if (block.terminator.kind == MirTerminatorKind::PropagateFailure) {
+        // A task contains its failure where the body would propagate it.
+        if (block.terminator.kind == MirTerminatorKind::PropagateFailure ||
+            (body.asyncResume &&
+             block.terminator.kind == MirTerminatorKind::ContainFailure)) {
           return failure(body, owner,
                          "loan " + std::to_string(loan.id) +
                              " remains active at a failure exit",
@@ -8270,6 +8268,8 @@ rewriteMirScalarPlace(MirBody &body, MirPlaceId placeId) {
     switch (terminator.kind) {
     case MirTerminatorKind::Goto:
     case MirTerminatorKind::Suspend:
+    case MirTerminatorKind::ResumeDispatch:
+    case MirTerminatorKind::SuspendReturn:
       result.push_back(terminator.target);
       break;
     case MirTerminatorKind::Branch:
@@ -12432,6 +12432,15 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
   if (body.kind == MirBodyKind::HostedStartup) {
     return verifyMirHostedStartupBodyStructure(body, owner);
   }
+  // Frame residency exists only in a lowered async body, whose frame table
+  // the program verifier binds it to.
+  if ((body.asyncResume && !body.async) ||
+      (!body.asyncResume && std::any_of(body.places.begin(), body.places.end(),
+                                        [](const MirPlace &place) {
+                                          return place.frameSlot.has_value();
+                                        })))
+    return failure(body, owner,
+                   "frame residency outside a lowered async resume body");
   if (bodyHasHostedStartupProvenance(body)) {
     return failure(body, owner,
                    "source MIR body retains generated hosted-startup "
@@ -14276,6 +14285,34 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
              instruction.definedFailure.empty() &&
              instruction.info.type.kind == SemanticType::Class &&
              instruction.lifecycle.empty();
+    // Frame lowering's instructions have one canonical shape each; the
+    // program verifier binds their positions to the frame table.
+    case MirInstructionKind::AsyncLoadState:
+      return body.asyncResume && hasResult &&
+             instruction ==
+                 MirInstruction{.id = instruction.id,
+                                .kind = instruction.kind,
+                                .result = instruction.result,
+                                .info = {.type = SemanticType::UInt32}};
+    case MirInstructionKind::AsyncStoreState:
+      return body.asyncResume && instruction.operands.size() == 1 &&
+             instruction.operands.front().literal &&
+             instruction ==
+                 MirInstruction{
+                     .id = instruction.id,
+                     .kind = instruction.kind,
+                     .operands = {{.kind = MirOperandKind::Constant,
+                                   .literal =
+                                       instruction.operands.front().literal,
+                                   .type = SemanticType::UInt32}},
+                     .info = {.type = SemanticType::Void}};
+    case MirInstructionKind::AsyncComplete:
+      return body.asyncResume &&
+             instruction ==
+                 MirInstruction{.id = instruction.id,
+                                .kind = instruction.kind,
+                                .functionTarget = instruction.functionTarget,
+                                .info = {.type = SemanticType::Void}};
     case MirInstructionKind::BeginThreadLocals:
     case MirInstructionKind::RetireProgramStorage:
       return body.kind == MirBodyKind::HostedStartup && noOperation &&
@@ -15266,11 +15303,23 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
       }
     }
   }
+  // A resume body's loaded frame state is the one value without a source
+  // expression: the entry block's only instruction defines it.
+  const MirBlock *resumeEntry =
+      body.asyncResume ? body.findBlock(body.entry) : nullptr;
+  const MirValueId frameState =
+      resumeEntry != nullptr && resumeEntry->instructions.size() == 1 &&
+              resumeEntry->instructions.front().kind ==
+                  MirInstructionKind::AsyncLoadState &&
+              resumeEntry->instructions.front().result
+          ? *resumeEntry->instructions.front().result
+          : 0;
   for (std::size_t index = 0; index < body.values.size(); ++index) {
     const MirValue &value = body.values[index];
     const bool blockParameter =
         definitionCounts[index] == 1 && value.definition == 0;
-    if (value.id != index + 1 || value.sourceValue == 0 ||
+    if (value.id != index + 1 ||
+        (value.sourceValue == 0 && value.id != frameState) ||
         value.definitionBlock == 0 ||
         (!blockParameter && value.definition == 0)) {
       return failure(body, owner,
@@ -16523,14 +16572,15 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                   instruction.id == condition->definition &&
                   instruction.result == condition->id)
                 reported = &instruction;
-      if (!body.async || body.kind != MirBodyKind::Function ||
-          block.activeFailure != 0 || block.failureParameter != 0 ||
-          !block.instructions.empty() || !block.parameters.empty() ||
-          suspend.hirValue == 0 || suspend.value || suspend.elseTarget != 0 ||
-          !suspend.switchTargets.empty() || resume == nullptr ||
-          resume->id == block.id || !resume->parameters.empty() ||
-          resume->activeFailure != 0 || resume->failureParameter != 0 ||
-          predecessors != 1 || predecessor->activeFailure != 0 ||
+      if (!body.async || body.asyncResume ||
+          body.kind != MirBodyKind::Function || block.activeFailure != 0 ||
+          block.failureParameter != 0 || !block.instructions.empty() ||
+          !block.parameters.empty() || suspend.hirValue == 0 || suspend.value ||
+          suspend.elseTarget != 0 || !suspend.switchTargets.empty() ||
+          resume == nullptr || resume->id == block.id ||
+          !resume->parameters.empty() || resume->activeFailure != 0 ||
+          resume->failureParameter != 0 || predecessors != 1 ||
+          predecessor->activeFailure != 0 ||
           predecessor->terminator.kind != MirTerminatorKind::Branch ||
           predecessor->terminator.hirValue != suspend.hirValue ||
           predecessor->terminator.target != block.id ||
@@ -16544,6 +16594,64 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                        block.id);
       }
     }
+    if (block.terminator.kind == MirTerminatorKind::ResumeDispatch) {
+      // The resume entry: its one instruction loads the state, and state 0
+      // continues to `target`, the original entry. The other states' edges
+      // live only in the function's frame table, so every proof follows the
+      // virtual CFG on which state k continues its suspension's path.
+      const MirTerminator &dispatch = block.terminator;
+      const MirInstruction *load = block.instructions.size() == 1
+                                       ? &block.instructions.front()
+                                       : nullptr;
+      const MirBlock *initial = body.findBlock(dispatch.target);
+      if (!body.async || !body.asyncResume ||
+          body.kind != MirBodyKind::Function || block.id != body.entry ||
+          block.activeFailure != 0 || block.failureParameter != 0 ||
+          !block.parameters.empty() || load == nullptr ||
+          load->kind != MirInstructionKind::AsyncLoadState || !load->result ||
+          !dispatch.value || dispatch.value->kind != MirOperandKind::Value ||
+          dispatch.value->value != *load->result ||
+          dispatch.value->type != SemanticType::UInt32 ||
+          dispatch.hirValue != 0 || dispatch.hirStatement != 0 ||
+          dispatch.returnLoan || dispatch.elseTarget != 0 ||
+          !dispatch.switchTargets.empty() || initial == nullptr ||
+          initial->id == block.id || !initial->parameters.empty() ||
+          initial->activeFailure != 0 || initial->failureParameter != 0)
+        return failure(body, owner,
+                       "async resume dispatch is not the entry's state load "
+                       "and initial edge",
+                       block.id);
+    }
+    if (block.terminator.kind == MirTerminatorKind::SuspendReturn) {
+      // A lowered suspension stores the next state and returns; the virtual
+      // edge continues at the resume block, as Suspend did before lowering.
+      const MirTerminator &suspend = block.terminator;
+      const MirBlock *resume = body.findBlock(suspend.target);
+      if (!body.async || !body.asyncResume ||
+          body.kind != MirBodyKind::Function || block.activeFailure != 0 ||
+          block.failureParameter != 0 || !block.parameters.empty() ||
+          block.instructions.size() != 1 ||
+          block.instructions.front().kind !=
+              MirInstructionKind::AsyncStoreState ||
+          suspend.hirValue == 0 || suspend.hirStatement != 0 || suspend.value ||
+          suspend.returnLoan || suspend.elseTarget != 0 ||
+          !suspend.switchTargets.empty() || resume == nullptr ||
+          resume->id == block.id || !resume->parameters.empty() ||
+          resume->activeFailure != 0 || resume->failureParameter != 0)
+        return failure(body, owner,
+                       "async suspension return does not store its state or "
+                       "name its resume block",
+                       block.id);
+    }
+    if (body.asyncResume &&
+        (block.terminator.kind == MirTerminatorKind::Return) !=
+            (!block.instructions.empty() &&
+             block.instructions.back().kind ==
+                 MirInstructionKind::AsyncComplete))
+      return failure(body, owner,
+                     "async resume body completes the frame other than "
+                     "immediately before a return",
+                     block.id);
     if (block.terminator.kind == MirTerminatorKind::Invoke) {
       const MirFailureRecord *record =
           body.findFailureRecord(block.terminator.failureRecord);
@@ -16711,7 +16819,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           body.findFailureRecord(block.terminator.failureRecord);
       if (record == nullptr || block.activeFailure == 0 ||
           block.activeFailure != block.terminator.failureRecord ||
-          body.kind == MirBodyKind::HostedStartup ||
+          body.kind == MirBodyKind::HostedStartup || body.asyncResume ||
           !emptyFailureEndpointPayload) {
         return failure(body, owner,
                        "failure propagation does not preserve its exact "
@@ -16723,7 +16831,10 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
     if (block.terminator.kind == MirTerminatorKind::ContainFailure) {
       const MirFailureRecord *record =
           body.findFailureRecord(block.terminator.failureRecord);
-      if (record == nullptr || body.kind != MirBodyKind::HostedStartup ||
+      // A task's defined failure ends the process after its frame's
+      // cleanup (async slice 1): nothing awaits the failure itself.
+      if (record == nullptr ||
+          (body.kind != MirBodyKind::HostedStartup && !body.asyncResume) ||
           block.activeFailure == 0 ||
           block.activeFailure != block.terminator.failureRecord ||
           !emptyFailureEndpointPayload) {
@@ -16908,7 +17019,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
     }
 
     const MirTerminatorKind expectedEndpoint =
-        body.kind == MirBodyKind::HostedStartup
+        body.kind == MirBodyKind::HostedStartup || body.asyncResume
             ? MirTerminatorKind::ContainFailure
             : MirTerminatorKind::PropagateFailure;
     const MirBlock *cursor = parameter;

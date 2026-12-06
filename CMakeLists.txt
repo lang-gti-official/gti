@@ -676,6 +676,7 @@ add_library(
   "src/compiler/mir_storage_effects.cpp"
   "src/compiler/mir_raw_audit.cpp"
   "src/compiler/mir_task_audit.cpp"
+  "src/compiler/mir_async_frames.cpp"
   "src/compiler/mir_borrow_audit_diagnostics.cpp"
   "src/compiler/mir_text_contracts.cpp"
   "src/compiler/mir_verification_queries.cpp"

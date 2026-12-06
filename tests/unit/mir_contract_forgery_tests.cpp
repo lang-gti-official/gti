@@ -20,6 +20,7 @@
 #include "gti/ast_printer.h"
 #include "gti/backend.h"
 #include "gti/binary_float.h"
+#include "gti/driver/compilation.h"
 #include "gti/executable_path.h"
 #include "gti/format_config.h"
 #include "gti/formatter.h"
@@ -3435,25 +3436,37 @@ void verifiedSuspendForm() {
          "MIR rejects a normal-path drop of a task that may still be owned");
 }
 
-// An artifact that would carry an async body stops before optimization with a
-// diagnostic, not an internal error: no backend ever receives a Suspend.
-void artifactStopsBeforeOptimization() {
-  lang::FrontendOptions options;
-  options.lowerReachableOnly = true;
-  options.retainApplicationBodies = true;
-  const lang::FrontendResult frontend = analyze(std::move(options));
+// An artifact that would carry an async body stops at the code-generation
+// boundary with a diagnostic, not an internal error: optimization lowers the
+// frame, and no backend ever receives it.
+void artifactStopsAtCodeGeneration() {
+  gti_test::TemporaryDirectory temporary("gti-async-artifact");
+  const std::filesystem::path entry = temporary.root() / "main.gti";
+  std::ofstream(entry) << source;
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  const lang::driver::CompilationRequest request(
+      entry, lang::standardLibraryLayout(standardLibrary),
+      lang::TargetInfo::host(), lang::OptimizationLevel::O0,
+      lang::CppStandard::Cpp23);
+  const lang::driver::CompilationResult result =
+      lang::driver::compileToMir(request.withApplicationBodies());
   const bool stopped = std::any_of(
-      frontend.diagnostics.begin(), frontend.diagnostics.end(),
+      result.diagnostics.begin(), result.diagnostics.end(),
       [](const lang::Diagnostic &diagnostic) {
         return diagnostic.code == "GTI-S2131" &&
-               diagnostic.message.find("frame lowering") != std::string::npos;
+               diagnostic.message.find("code generation") != std::string::npos;
       });
-  expect(stopped && !frontend.canGenerateCode(),
+  expect(stopped && !result.succeeded() && !result.artifact,
          "a retained async body stops the artifact with GTI-S2131");
-  expect(std::none_of(frontend.diagnostics.begin(), frontend.diagnostics.end(),
-                      [](const lang::Diagnostic &diagnostic) {
-                        return diagnostic.code.starts_with("GTI-B");
-                      }),
+  expect(result.mirErrors.empty() &&
+             std::none_of(result.diagnostics.begin(), result.diagnostics.end(),
+                          [](const lang::Diagnostic &diagnostic) {
+                            return diagnostic.code.starts_with("GTI-B");
+                          }),
          "stopping an async artifact is not an internal error");
 }
 
@@ -3462,6 +3475,319 @@ void artifactStopsBeforeOptimization() {
 
 GTI_UNIT_TEST(async_suspend_verifier_mutations) {
   async_suspend::verifiedSuspendForm();
-  async_suspend::artifactStopsBeforeOptimization();
+  async_suspend::artifactStopsAtCodeGeneration();
   return async_suspend::failures == 0 ? 0 : 1;
+}
+
+// Draft RFC 0015, async slice 1c: frame lowering. The optimizer lowers every
+// async body at every level into its frame's resume body; the result is
+// verified MIR, and optimization coherence replays the lowering on source
+// MIR. Each forgery below corrupts one fact of a lowered frame.
+namespace lang {
+struct MirProgramTestAccess {
+  static std::vector<MirFunctionInstance> &functions(MirProgram &program) {
+    return program.functions;
+  }
+};
+} // namespace lang
+
+namespace async_frames {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+// Locals, a parameter, a reference to a frame local, a call argument staged
+// before an await, a loop around an await, `?await`, a task parameter, a
+// function that never suspends, and loans open across an await: a borrowed
+// fresh call argument and a reserved subscript store.
+constexpr std::string_view source = R"(
+struct Reply {
+  int32_t code;
+};
+async Reply answer() {
+  Reply reply{.code = 42};
+  return reply;
+}
+async void notify() {}
+async int32_t forward(std::task<Reply> pending) {
+  Reply reply = await pending;
+  return reply.code + 1;
+}
+int32_t combine(int32_t left, Reply right) { return left + right.code; }
+async int32_t several(int32_t base) {
+  mut int32_t first = base + 1;
+  Reply reply = await answer();
+  mut int32_t& alias = first;
+  await notify();
+  alias = alias + reply.code;
+  mut int32_t total = combine(first, await answer());
+  for (mut int32_t index = 0; index < 2; index++) {
+    int32_t step = await forward(answer());
+    total = total + step + base;
+  }
+  return total;
+}
+async expected<int32_t, int32_t> fallible(int32_t input) {
+  if (input > 0) {
+    return input;
+  }
+  return unexpected(input);
+}
+async expected<int32_t, int32_t> propagate(int32_t input) {
+  int32_t value = ?await fallible(input);
+  return value + 1;
+}
+struct Cell {
+  mut int32_t value;
+  mut int32_t& operator[](int32_t index) mut { return this.value; }
+};
+Reply make() {
+  Reply reply{.code = 1};
+  return reply;
+}
+int32_t inspect(Reply& left, int32_t right) { return left.code + right; }
+async int32_t borrows() {
+  mut Cell cell{.value = 0};
+  cell[0] = await forward(answer());
+  return inspect(make(), await forward(answer())) + cell.value;
+}
+int main() { return 0; }
+)";
+
+lang::FrontendResult analyze() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-frames/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+void printErrors(const lang::MirVerificationResult &result) {
+  for (const auto &error : result.errors)
+    std::cerr << "  error: body " << static_cast<int>(error.bodyKind) << '/'
+              << error.owner << " bb" << error.block << " i"
+              << error.instruction << ": " << error.message << '\n';
+}
+
+lang::OptimizedProgram optimize(const lang::FrontendResult &frontend,
+                                lang::OptimizationLevel level) {
+  return lang::OptimizationPipeline().run(
+      lang::OptimizationRequest{.hir = frontend.hir,
+                                .mir = frontend.mir,
+                                .level = level,
+                                .target = lang::TargetInfo::host()});
+}
+
+void loweredAtEveryLevel(const lang::FrontendResult &frontend) {
+  for (const auto level :
+       {lang::OptimizationLevel::O0, lang::OptimizationLevel::O1,
+        lang::OptimizationLevel::O2, lang::OptimizationLevel::O3}) {
+    const lang::OptimizedProgram optimized = optimize(frontend, level);
+    printErrors(optimized.report.outputVerification);
+    expect(optimized.valid(), "the optimizer lowers and verifies async frames "
+                              "at level " +
+                                  std::to_string(static_cast<int>(level)));
+    std::size_t lowered = 0;
+    std::size_t records = 0;
+    for (const auto &function : optimized.mir.functionInstances()) {
+      if (!function.body.async)
+        continue;
+      expect(function.async.has_value() && function.body.asyncResume,
+             "every async body is lowered");
+      for (const auto &block : function.body.blocks)
+        expect(block.terminator.kind != lang::MirTerminatorKind::Suspend &&
+                   block.terminator.kind !=
+                       lang::MirTerminatorKind::PropagateFailure,
+               "a resume body neither suspends unlowered nor propagates");
+      ++lowered;
+    }
+    for (const auto &record : optimized.report.transformations)
+      records += record.kind == lang::MirTransformKind::AsyncFrame;
+    expect(lowered == 7 && records == lowered,
+           "each async function has one frame-lowering record");
+    const auto verified = lang::verifyMirProgram(optimized.mir);
+    printErrors(verified);
+    expect(verified.valid(), "the lowered program verifies on its own");
+  }
+}
+
+// A lowered program, and the async function to forge in it: the first one
+// that suspends and whose frame holds a slot of `kind`.
+struct Forgery {
+  lang::OptimizedProgram optimized;
+  lang::MirFunctionInstance *function = nullptr;
+};
+
+Forgery forgeable(const lang::FrontendResult &frontend,
+                  lang::MirAsyncSlotKind kind) {
+  Forgery forgery{.optimized = optimize(frontend, lang::OptimizationLevel::O0)};
+  for (auto &function :
+       lang::MirProgramTestAccess::functions(forgery.optimized.mir))
+    if (function.async && !function.async->frame.states.empty() &&
+        std::any_of(function.async->frame.slots.begin(),
+                    function.async->frame.slots.end(),
+                    [&](const lang::MirAsyncSlot &slot) {
+                      return slot.kind == kind;
+                    })) {
+      forgery.function = &function;
+      break;
+    }
+  expect(forgery.function != nullptr,
+         "the fixture has a suspending frame to forge");
+  return forgery;
+}
+
+// The forged program fails verification, with an error naming `expected`.
+void rejected(const lang::MirProgram &program, std::string_view expected,
+              const std::string &message) {
+  const auto result = lang::verifyMirProgram(program);
+  const bool named =
+      std::any_of(result.errors.begin(), result.errors.end(),
+                  [&](const lang::MirVerificationError &error) {
+                    return error.message.find(expected) != std::string::npos;
+                  });
+  if (!named)
+    printErrors(result);
+  expect(!result.valid() && named, message);
+}
+
+void forgedFrames(const lang::FrontendResult &frontend) {
+  {
+    // A value live across a suspension loses its frame slot.
+    Forgery forgery = forgeable(frontend, lang::MirAsyncSlotKind::Value);
+    if (forgery.function != nullptr) {
+      auto &slots = forgery.function->async->frame.slots;
+      slots.erase(std::find_if(
+          slots.begin(), slots.end(), [](const lang::MirAsyncSlot &slot) {
+            return slot.kind == lang::MirAsyncSlotKind::Value;
+          }));
+      rejected(forgery.optimized.mir, "frame slot",
+               "MIR rejects a frame that does not spill a crossing value");
+    }
+  }
+  {
+    // A place of a frame-resident root is stored outside the frame.
+    Forgery forgery = forgeable(frontend, lang::MirAsyncSlotKind::Place);
+    bool dropped = false;
+    if (forgery.function != nullptr)
+      for (auto &place : forgery.function->body.places)
+        if (place.frameSlot && !dropped) {
+          place.frameSlot.reset();
+          dropped = true;
+        }
+    expect(dropped, "the forged frame has a slotted place");
+    rejected(forgery.optimized.mir, "frame slot",
+             "MIR rejects a live place dropped from its frame slot");
+  }
+  {
+    // A suspension stores another state than the one its resume block has.
+    Forgery forgery = forgeable(frontend, lang::MirAsyncSlotKind::Place);
+    bool forged = false;
+    if (forgery.function != nullptr)
+      for (auto &block : forgery.function->body.blocks)
+        if (block.terminator.kind == lang::MirTerminatorKind::SuspendReturn &&
+            !forged) {
+          auto &store = block.instructions.back();
+          store.operands.front().literal = lang::Literal{std::uint64_t{0}};
+          forged = true;
+        }
+    expect(forged, "the forged frame has a suspension");
+    rejected(forgery.optimized.mir, "state",
+             "MIR rejects a suspension that stores the wrong state");
+  }
+  {
+    // A suspension is left unlowered in the resume body.
+    Forgery forgery = forgeable(frontend, lang::MirAsyncSlotKind::Place);
+    bool forged = false;
+    if (forgery.function != nullptr)
+      for (auto &block : forgery.function->body.blocks)
+        if (block.terminator.kind == lang::MirTerminatorKind::SuspendReturn &&
+            !forged) {
+          block.instructions.pop_back();
+          block.terminator.kind = lang::MirTerminatorKind::Suspend;
+          forged = true;
+        }
+    rejected(forgery.optimized.mir, "uspen",
+             "MIR rejects a Suspend left in a resume body");
+  }
+  {
+    // The ramp does not move each parameter into its own slot.
+    Forgery forgery = forgeable(frontend, lang::MirAsyncSlotKind::Parameter);
+    if (forgery.function != nullptr)
+      forgery.function->async->ramp.parameterSlots.clear();
+    rejected(forgery.optimized.mir, "ramp",
+             "MIR rejects a ramp that drops a parameter");
+  }
+}
+
+void forgedReplay(const lang::FrontendResult &frontend) {
+  const lang::OptimizedProgram optimized =
+      optimize(frontend, lang::OptimizationLevel::O0);
+  expect(lang::verifyMirOptimizationCoherence(optimized.sourceMir,
+                                              optimized.mir,
+                                              optimized.report.transformations)
+             .valid(),
+         "frame lowering replays from source MIR");
+
+  // A frame-lowering record the source does not replay to.
+  std::vector<lang::MirTransformRecord> records =
+      optimized.report.transformations;
+  const auto frame = std::find_if(
+      records.begin(), records.end(), [](const lang::MirTransformRecord &r) {
+        return r.kind == lang::MirTransformKind::AsyncFrame;
+      });
+  if (frame != records.end())
+    frame->relatedBlocks.push_back(frame->block);
+  const auto missing = lang::verifyMirOptimizationCoherence(
+      optimized.sourceMir, optimized.mir, records);
+  expect(!missing.valid() &&
+             std::any_of(missing.errors.begin(), missing.errors.end(),
+                         [](const lang::MirVerificationError &error) {
+                           return error.message.find("do not replay") !=
+                                  std::string::npos;
+                         }),
+         "coherence rejects a frame record that does not replay");
+
+  // A lowered frame that differs from the one the source replays to: its
+  // slots are reordered.
+  lang::MirProgram reordered = optimized.mir;
+  bool forged = false;
+  for (auto &function : lang::MirProgramTestAccess::functions(reordered))
+    if (function.async && function.async->frame.slots.size() > 1 && !forged) {
+      std::swap(function.async->frame.slots.front(),
+                function.async->frame.slots.back());
+      forged = true;
+    }
+  expect(forged && !lang::verifyMirOptimizationCoherence(
+                        optimized.sourceMir, reordered,
+                        optimized.report.transformations)
+                        .valid(),
+         "coherence rejects a lowered frame the source does not replay to");
+}
+
+} // namespace
+} // namespace async_frames
+
+GTI_UNIT_TEST(async_frame_lowering) {
+  const lang::FrontendResult frontend = async_frames::analyze();
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  async_frames::expect(frontend.canGenerateCode(),
+                       "the async frame fixture reaches verified MIR");
+  if (!frontend.canGenerateCode())
+    return 1;
+  async_frames::loweredAtEveryLevel(frontend);
+  async_frames::forgedFrames(frontend);
+  async_frames::forgedReplay(frontend);
+  return async_frames::failures == 0 ? 0 : 1;
 }

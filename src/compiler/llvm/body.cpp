@@ -2716,8 +2716,15 @@ private:
     case MirTerminatorKind::None:
       throw std::logic_error("LLVM body has an unterminated MIR block");
     case MirTerminatorKind::Suspend:
-      // Admission rejects every async body until frame lowering exists.
+      // Frame lowering removes every Suspend before a backend sees MIR.
       throw std::logic_error("LLVM body reached an unlowered async suspend");
+    case MirTerminatorKind::ResumeDispatch:
+    case MirTerminatorKind::SuspendReturn:
+      // The driver stops async programs before code generation until the
+      // frame's native lowering exists (async slice 1d).
+      throw BackendUnsupportedError(
+          "async functions cannot be compiled to a program yet: code "
+          "generation is not implemented");
     }
   }
 

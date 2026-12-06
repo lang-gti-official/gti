@@ -99,6 +99,12 @@ constexpr auto instructionEffects = std::to_array<MirEffectTraits>({
                     .dropsValue = true}, // RetireProgramStorage is native-only.
     unknownEffects(), // CleanupProgramStorage invokes exact source cleanup.
     harmless(),       // AsyncCurrentWaker names the running frame.
+    // Frame state is private to the frame this body runs in. AsyncComplete's
+    // schedule call can run only on a later resumption, after the awaiter
+    // registered: that is the resuming waker's effect, not the call's.
+    harmless(), // AsyncLoadState
+    harmless(), // AsyncStoreState
+    harmless(), // AsyncComplete
 });
 
 constexpr auto operationEffects = std::to_array<MirEffectTraits>({
@@ -623,6 +629,9 @@ constexpr auto instructionNames = std::to_array<std::string_view>({
     "retire-program-storage",
     "cleanup-program-storage",
     "async-current-waker",
+    "async-load-state",
+    "async-store-state",
+    "async-complete",
 });
 
 constexpr auto operationNames = std::to_array<std::string_view>({
@@ -3152,8 +3161,12 @@ deriveMirProgramEffectSummaries(const MirProgram &program) {
       // The continuation's own endpoint records the trap.
       case MirTerminatorKind::ContinueFailure:
         break;
+      // The resume entry reads only the frame's own state.
+      case MirTerminatorKind::ResumeDispatch:
+        break;
       // Code outside the frame runs before the body resumes.
       case MirTerminatorKind::Suspend:
+      case MirTerminatorKind::SuspendReturn:
         node.local.traits = merge(node.local.traits, unknownEffects());
         node.unknownBoundary = true;
         capturingUnknownWrite = true;

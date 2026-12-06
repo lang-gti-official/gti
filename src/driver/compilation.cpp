@@ -226,6 +226,42 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
     result.optimizationReport = optimizedProgram.report;
   }
 
+  // Draft RFC 0015, async slice 1: optimization lowered every async body to
+  // its verified frame, but no backend generates code for a frame yet (async
+  // slice 1d). The program stops here, at the code-generation boundary.
+  std::vector<Diagnostic> asyncStops;
+  for (const MirFunctionInstance &instance :
+       optimizedProgram.mir.functionInstances()) {
+    if (!instance.async)
+      continue;
+    const SourceUnit *entryUnit =
+        std::as_const(frontend.sourceGraph)
+            .findUnit(frontend.sourceGraph.entryUnit());
+    SourceSpan span{entryUnit ? entryUnit->path.string()
+                              : request.entry().string(),
+                    0, 0, 1};
+    if (const HirFunctionInstance *source =
+            instance.id <= frontend.hir.functionInstances().size()
+                ? &frontend.hir.functionInstances()[instance.id - 1]
+                : nullptr;
+        source != nullptr && source->id == instance.id &&
+        source->source != nullptr)
+      span = tokenSpan(source->source->name());
+    asyncStops.push_back(makeDiagnostic(
+        "GTI-S2131", DiagnosticPhase::Semantics, span,
+        "Async functions cannot be compiled to a program yet: code "
+        "generation is not implemented."));
+  }
+  if (!asyncStops.empty()) {
+    result.status = CompilationStatus::FrontendFailure;
+    result.sources = std::move(frontend.sources);
+    result.diagnostics = std::move(frontend.diagnostics);
+    result.diagnostics.insert(result.diagnostics.end(),
+                              std::make_move_iterator(asyncStops.begin()),
+                              std::make_move_iterator(asyncStops.end()));
+    return result;
+  }
+
   std::string backendName = "unknown";
   try {
     backendName = backend.name();

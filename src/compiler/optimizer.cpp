@@ -1438,6 +1438,18 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
     }
   }
 
+  // Draft RFC 0015: frame lowering is mandatory at every level. MIR passes
+  // skip async bodies, so it runs last on exactly the bodies lowering
+  // produced, and coherence replays it on source MIR.
+  {
+    const PhaseTimeScope timeScope("mir-async-frames");
+    std::vector<MirTransformRecord> frames = lowerMirAsyncFrames(result.mir);
+    result.report.transformations.insert(
+        result.report.transformations.end(),
+        std::make_move_iterator(frames.begin()),
+        std::make_move_iterator(frames.end()));
+  }
+
   std::sort(result.report.transformations.begin(),
             result.report.transformations.end(), mirTransformRecordLess);
 

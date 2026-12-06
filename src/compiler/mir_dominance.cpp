@@ -204,6 +204,8 @@ successorsForDominance(const MirBody &body, const MirTerminator &terminator) {
   case MirTerminatorKind::Goto:
   case MirTerminatorKind::ContinueFailure:
   case MirTerminatorKind::Suspend:
+  case MirTerminatorKind::ResumeDispatch:
+  case MirTerminatorKind::SuspendReturn:
     result.push_back(terminator.target);
     break;
   case MirTerminatorKind::Branch:

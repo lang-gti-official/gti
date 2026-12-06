@@ -458,7 +458,7 @@ and otherwise rejects represented synchronization in the single-threaded
 profile. Thus unused `<std/thread>` and `<std/atomic>` imports remain valid
 without granting a backend or transform executable concurrent authority.
 
-The combined deterministic serialization is currently `mir-v122`/`mir-body-v94`,
+The combined deterministic serialization is currently `mir-v123`/`mir-body-v95`,
 with `lowered-program-v35` declaration metadata. Function, constructor and
 destructor instances and their sealed
 declarations retain the resolved cold hint and default/hint/never inlining policy;
@@ -5581,6 +5581,60 @@ when MIR accepts it and otherwise analyses again with the bodies (see
 [lsp.md](lsp.md)). Accepting signature-only callees exactly as lowered bodies
 requires a signature-only definition kind whose summaries come from the
 signature contract in those rules.
+
+### Async frames
+
+Draft RFC 0015, slice 1. Frontend MIR gives an async function an ordinary body
+marked `async` whose awaits end in `Suspend` terminators; borrow checking,
+carrier flow and the task-consumption audit treat each `Suspend` as an ordinary
+edge to its resume block. A loan may stay open across it, including a call
+argument borrowing a fresh temporary (`use(make(), await next())`) and a
+reserved subscript store (`cell[0] = await next()`): the body's storage lives
+in a frame that does not move, and no other code can reach a frame local while
+the task is suspended.
+
+`lowerMirAsyncFrames` runs as the last optimizer stage at every level,
+including O0, on bodies no pass has edited. It keeps the body, its blocks and
+identities and turns it into the frame's resume body (`asyncResume`):
+
+- a new entry block runs `AsyncLoadState` and ends in `ResumeDispatch`, whose
+  one successor is the original entry; state `k` enters the resume block of
+  the `k`-th suspension, recorded in the frame's state table;
+- each suspension block runs `AsyncStoreState(k)` and ends in `SuspendReturn`,
+  whose successor is its resume block;
+- each `Return` block ends with `AsyncComplete`, which publishes the result
+  and wakes the awaiter through the function's recorded `scheduleTarget`;
+- each `PropagateFailure` becomes `ContainFailure`.
+
+`ResumeDispatch` and `SuspendReturn` present the CFG before lowering, so every
+existing lifecycle, loan, dominance and failure proof applies to the resume
+body unchanged. Representation is what that CFG hides, and the instance's
+`MirAsyncFunction` record states it: the result type, the ramp (the call entry
+that allocates the frame, moves each by-value parameter into
+`ramp.parameterSlots[i]`, runs the resume body until its first suspension and
+returns the task), the state table and the slot table. A body that suspends
+keeps every parameter, binding and temporary root, and every loan, in a frame
+slot; each place of such a root carries its root's `frameSlot`. An SSA value
+gets a slot when it is live into some resume block; a slotted value lives in
+its slot from its definition, so lowering adds no spill or reload. A body that
+never suspends keeps only its parameter slots. `scheduleTarget` stays absent
+until a program declares the run queue (slice 1e).
+
+The final verifier checks the record against the body: states `1..n` match
+their `SuspendReturn`, stored state, await and resume block; no `Suspend` and
+no unrecorded `SuspendReturn` remain; the dispatch is the entry; the frame
+instructions appear only in their positions; `PropagateFailure` is absent; and
+the ramp and slot table equal the ones it re-derives from the body. Coherence
+replays the lowering on the source program and requires exactly the recorded
+`AsyncFrame` records (`AsyncFrameReplay`) before replaying the other records.
+
+No backend generates a frame yet (slice 1d): the driver stops a program that
+still holds an async instance after optimization with `GTI-S2131`, and the
+LLVM backend refuses `ResumeDispatch` and `SuspendReturn`. Executables lower
+reachable bodies only, and synchronous code cannot consume a task, so an async
+body reaches optimization only when application bodies are retained; the
+`mir` UI snapshot therefore shows no frame, and the unit tests drive
+`OptimizationPipeline` directly.
 
 ## Controlled Optimization Edits
 

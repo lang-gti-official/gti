@@ -89,6 +89,7 @@ LLVM_COVERAGE_ENTRY(RemoveBlock, 15, VerifiedNonExecuting, VerifiedMetadata, "ve
 LLVM_COVERAGE_ENTRY(PromotePlace, 15, VerifiedNonExecuting, VerifiedMetadata, "verified provenance; no independent execution")
 LLVM_COVERAGE_ENTRY(DischargeSafetyCheck, 15, VerifiedNonExecuting, VerifiedMetadata, "verified provenance; no independent execution")
 LLVM_COVERAGE_ENTRY(DevirtualizeCall, 15, VerifiedNonExecuting, VerifiedMetadata, "verified provenance; no independent execution")
+LLVM_COVERAGE_ENTRY(AsyncFrame, 15, VerifiedNonExecuting, VerifiedMetadata, "verified provenance; no independent execution")
 LLVM_COVERAGE_SENTINEL(Count)
 LLVM_COVERAGE_END()
 
@@ -104,6 +105,7 @@ LLVM_COVERAGE_ENTRY(BoundsRange, 15, VerifiedNonExecuting, VerifiedMetadata, "ve
 LLVM_COVERAGE_ENTRY(ArithmeticRange, 15, VerifiedNonExecuting, VerifiedMetadata, "verified provenance; no independent execution")
 LLVM_COVERAGE_ENTRY(ExactReceiver, 15, VerifiedNonExecuting, VerifiedMetadata, "verified provenance; no independent execution")
 LLVM_COVERAGE_ENTRY(ExactParameterReceiver, 15, VerifiedNonExecuting, VerifiedMetadata, "verified provenance; no independent execution")
+LLVM_COVERAGE_ENTRY(AsyncFrameReplay, 15, VerifiedNonExecuting, VerifiedMetadata, "verified provenance; no independent execution")
 LLVM_COVERAGE_SENTINEL(Count)
 LLVM_COVERAGE_END()
 
@@ -198,6 +200,9 @@ LLVM_COVERAGE_ENTRY(BeginThreadLocals, 4, LLVM_COVERAGE_IMPLEMENTED("llvm_class_
 LLVM_COVERAGE_ENTRY(RetireProgramStorage, 13, Pending, None, "exact native-only process storage retirement")
 LLVM_COVERAGE_ENTRY(CleanupProgramStorage, 13, Pending, None, "exact fallible source process storage cleanup")
 LLVM_COVERAGE_ENTRY(AsyncCurrentWaker, 13, Pending, None, "async frames have no native lowering until async slice 1d")
+LLVM_COVERAGE_ENTRY(AsyncLoadState, 13, Pending, None, "async frames have no native lowering until async slice 1d")
+LLVM_COVERAGE_ENTRY(AsyncStoreState, 13, Pending, None, "async frames have no native lowering until async slice 1d")
+LLVM_COVERAGE_ENTRY(AsyncComplete, 13, Pending, None, "async frames have no native lowering until async slice 1d")
 LLVM_COVERAGE_SENTINEL(Count)
 LLVM_COVERAGE_END()
 
@@ -285,6 +290,8 @@ LLVM_COVERAGE_ENTRY(ContainFailure, 4, LLVM_COVERAGE_IMPLEMENTED("llvm_scalar_ex
 LLVM_COVERAGE_ENTRY(TerminateCleanupFailure, 4, LLVM_COVERAGE_IMPLEMENTED("llvm_scalar_execution", "defined-failures"), None, "scalar native execution; unsupported storage, ownership and dispatch remain separately gated")
 LLVM_COVERAGE_ENTRY(ContinueFailure, 4, LLVM_COVERAGE_IMPLEMENTED("llvm_place_execution", "references"), None, "scalar native execution; unsupported storage, ownership and dispatch remain separately gated")
 LLVM_COVERAGE_ENTRY(Suspend, 13, Pending, None, "async frames have no native lowering until async slice 1d")
+LLVM_COVERAGE_ENTRY(ResumeDispatch, 13, Pending, None, "async frames have no native lowering until async slice 1d")
+LLVM_COVERAGE_ENTRY(SuspendReturn, 13, Pending, None, "async frames have no native lowering until async slice 1d")
 LLVM_COVERAGE_END()
 
 LLVM_COVERAGE_BEGIN(MirTerminatorProvenanceKind)

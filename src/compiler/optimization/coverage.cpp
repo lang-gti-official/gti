@@ -71,6 +71,10 @@ MirOptimizationCoverage optimizationCoverage(MirInstructionKind kind) {
     return barrier("exact body effects; no contextual range transfer");
   case MirInstructionKind::AsyncCurrentWaker:
     return barrier("async frame identity; frame lowering owns the body");
+  case MirInstructionKind::AsyncLoadState:
+  case MirInstructionKind::AsyncStoreState:
+  case MirInstructionKind::AsyncComplete:
+    return barrier("async frame state; produced after every MIR pass");
   case MirInstructionKind::AllocateObject:
     return barrier("allocation, failure and rollback effects");
   case MirInstructionKind::Count:
@@ -393,6 +397,9 @@ MirOptimizationCoverage optimizationCoverage(MirTerminatorKind kind) {
     return barrier("edge into a shared failure-cleanup continuation");
   case MirTerminatorKind::Suspend:
     return barrier("async suspension; frame lowering owns the body");
+  case MirTerminatorKind::ResumeDispatch:
+  case MirTerminatorKind::SuspendReturn:
+    return barrier("async frame control; produced after every MIR pass");
   case MirTerminatorKind::Exit:
   case MirTerminatorKind::Unreachable:
     return supported("CFG exit; no outgoing dataflow edges");
@@ -678,6 +685,8 @@ MirOptimizationCoverage optimizationCoverage(MirTransformKind kind) {
         "proof-only metadata; source replay before backend admission");
   case MirTransformKind::DevirtualizeCall:
     return supported("exact local receiver refinement and canonical replay");
+  case MirTransformKind::AsyncFrame:
+    return supported("mandatory async frame lowering; deterministic replay");
   case MirTransformKind::Count:
     break;
   }
@@ -697,6 +706,7 @@ MirOptimizationCoverage optimizationCoverage(MirTransformProofKind kind) {
   case MirTransformProofKind::ArithmeticRange:
   case MirTransformProofKind::ExactReceiver:
   case MirTransformProofKind::ExactParameterReceiver:
+  case MirTransformProofKind::AsyncFrameReplay:
     return supported(
         "independent typed proof replay from canonical source MIR");
   case MirTransformProofKind::Count:

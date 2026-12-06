@@ -1,0 +1,26 @@
+// A suspended body's storage stays in its frame, which does not move, and no
+// other code can reach a frame local while the task waits. So a call argument
+// borrowing a fresh temporary and a reserved subscript store may both stay
+// open across a later await in the same expression.
+//@ check-pass
+struct Reply {
+  int32_t code;
+};
+struct Cell {
+  mut int32_t value;
+  mut int32_t& operator[](int32_t index) mut { return this.value; }
+};
+async int32_t tick() {
+  return 1;
+}
+Reply make() {
+  Reply reply{.code = 1};
+  return reply;
+}
+int32_t inspect(Reply& left, int32_t right) { return left.code + right; }
+async int32_t hold() {
+  mut Cell cell{.value = 0};
+  cell[0] = await tick();
+  return inspect(make(), await tick()) + cell.value;
+}
+int main() { return 0; }

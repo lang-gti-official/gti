@@ -96,6 +96,8 @@ struct WorkItem {
   case MirTerminatorKind::Goto:
   case MirTerminatorKind::ContinueFailure:
   case MirTerminatorKind::Suspend:
+  case MirTerminatorKind::ResumeDispatch:
+  case MirTerminatorKind::SuspendReturn:
     return validEdge(body, terminator.target, terminator.targetArguments);
   case MirTerminatorKind::Branch:
   case MirTerminatorKind::Invoke:
@@ -136,6 +138,8 @@ reversePostorderIndex(const MirBody &body) {
     case MirTerminatorKind::Goto:
     case MirTerminatorKind::ContinueFailure:
     case MirTerminatorKind::Suspend:
+    case MirTerminatorKind::ResumeDispatch:
+    case MirTerminatorKind::SuspendReturn:
       next.push_back(end.target);
       break;
     case MirTerminatorKind::Branch:
@@ -188,6 +192,8 @@ canonicalEdge(const MirBlock &block, MirBlockId target, std::size_t ordinal) {
   case MirTerminatorKind::Goto:
   case MirTerminatorKind::ContinueFailure:
   case MirTerminatorKind::Suspend:
+  case MirTerminatorKind::ResumeDispatch:
+  case MirTerminatorKind::SuspendReturn:
     return ordinal == 0 && target == terminator.target;
   case MirTerminatorKind::Branch:
   case MirTerminatorKind::Invoke:
