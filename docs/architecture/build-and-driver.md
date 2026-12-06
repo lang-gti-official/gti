@@ -1020,6 +1020,26 @@ Every invocation supplies its own token arena,
 source locations, hygiene and execution limits. Verbose builds report
 restored macro programs separately from body proofs.
 
+For a body-only edit the driver can reuse the output of an imported procedural
+macro before staging its program. It authenticates a bounded table of results
+with a separate private stamp. Its identity includes the compiler and build
+settings, the application declaration environment and the full sources of
+dependencies. The driver excludes any producer that can reach an editable
+application unit through imports or an interface and implementation pair.
+Only results from a successful diagnostic-free check are published. A miss,
+damaged entry or disabled cache leaves normal evaluation in place. Verbose
+output counts reused expansions separately from restored programs.
+
+The same table can answer a call to an imported constant function or
+constructor before lowering the evaluation program. The frontend first
+selects the current overload and checks its availability. It keys each result
+on that declaration, concrete type and value arguments, receiver, definition
+availability and execution limits. Storage addresses, interpreter allocations,
+unresolved arguments and nested staging stay on the fresh path. A changed
+argument can invalidate one invocation without evicting its neighbors.
+The table keeps at most 8,192 entries and 8 MiB of keys and values from the
+current build. It contains no borrow proofs for the caller.
+
 GTI generates initial LLVM IR on a target miss unless it can reuse a
 verified executable snapshot as described below.
 Optimized builds, debug information

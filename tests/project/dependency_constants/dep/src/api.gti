@@ -1,0 +1,7 @@
+export module framework;
+constexpr int adjust(int n) { return n + 1; }
+export consteval int square(int n) { return adjust(n) * n; }
+export struct Box {
+  int value;
+  consteval Box(int n) : value(n * 2) {}
+};

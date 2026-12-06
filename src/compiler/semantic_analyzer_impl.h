@@ -2260,6 +2260,7 @@ private:
     bool recordValues = true;
     bool allowVoidCompletion = false;
     MirProceduralRequest *procedural = nullptr;
+    bool proceduralNativeLayout = false;
     std::optional<SealedSyntaxExpression> proceduralResult;
     std::optional<Diagnostic> proceduralDiagnostic;
     const Expr *immediateRoot = nullptr;
@@ -6425,6 +6426,7 @@ private:
     SyntaxBudget storage;
     std::size_t retainedBytes = 0;
     std::size_t steps = 0;
+    bool nativeObjectLayout = false;
     std::vector<Diagnostic> warnings;
     // The written invocation this result was produced for: its source, the
     // byte range of its captured arguments and the line of their first token.

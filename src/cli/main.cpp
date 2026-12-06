@@ -2732,6 +2732,14 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     if (result.cache.restoredStagedMacroPrograms)
       std::cerr << "; restored " << result.cache.restoredStagedMacroPrograms
                 << " compiled procedural macro programs";
+    if (result.cache.restoredExpansions)
+      std::cerr << "; reused " << result.cache.restoredExpansions
+                << " dependency macro expansion"
+                << (result.cache.restoredExpansions == 1 ? "" : "s");
+    if (result.cache.restoredEvaluations)
+      std::cerr << "; reused " << result.cache.restoredEvaluations
+                << " dependency constant evaluation"
+                << (result.cache.restoredEvaluations == 1 ? "" : "s");
     if (result.cache.reusedVerifiedLoanChecks)
       std::cerr << "; reused " << result.cache.reusedVerifiedLoanChecks
                 << " function borrow checks";
