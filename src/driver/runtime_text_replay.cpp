@@ -219,8 +219,14 @@ void VerifiedUnitQueries::schedule(FrontendResult &parsed) {
 }
 
 void VerifiedUnitQueries::capture(const FrontendResult &checked) {
-  if (!current.empty())
-    current += bodies.snapshot(checked.hir, checked.mir, checked.semantics);
+  if (current.empty())
+    return;
+  // The last invalidation set applies only to reads. Newly checked units
+  // and their callers are eligible producers for the next edit.
+  for (const auto &unit : checked.sourceGraph.sourceUnits())
+    if (!unit.entry && unit.declarationCount)
+      bodies.dependencies.insert(unit.id);
+  current += bodies.snapshot(checked.hir, checked.mir, checked.semantics);
 }
 
 std::string encodeRuntimeTextReceipt(std::string_view fingerprint,

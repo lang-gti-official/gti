@@ -1,0 +1,6 @@
+export module leaf;
+
+export int& select_value(int& input) { return input; }
+export void set_value(mut int& input) { input = 7; }
+export mut int state = 1;
+export int sentinel() { return 1; }

@@ -5339,10 +5339,9 @@ auto SemanticVisitor::Impl::drainDemandedDeferredBodies(
   }
 }
 
-// An unchanged, closed scalar definition has no callable, moved-owner,
-// text-publication or returned-loan contract. This query is deliberately
-// narrower than requireBody: no evaluator or initializer may use it as
-// evidence that the body itself is available.
+// A closed graph may supply call facts only when the current declaration
+// independently agrees on every borrow supplier and permission. Evaluators
+// and other explicit fact readers still demand the actual body.
 bool SemanticVisitor::Impl::hasClosedDependencyContract(
     const FunctionInfo &fn) const {
   const auto *body = fn.bodyDeclaration();
@@ -5350,11 +5349,9 @@ bool SemanticVisitor::Impl::hasClosedDependencyContract(
   return dependencyContracts && body && context &&
          context->state(body) == BodyState::Deferred &&
          dependencyContracts->pending(fn.sourceUnit, fn.id, *body) &&
-         (fn.returnType == SemanticType::Void ||
-          isPassiveScalarValueType(fn.returnType)) &&
-         std::ranges::all_of(fn.parameterTypes, isPassiveScalarValueType) &&
-         fn.callableParameters.empty() && fn.genericParameters.empty() &&
-         !fn.virtualMethod && !fn.requiresUnsafe && !fn.parameterPack;
+         dependencyContracts->matches(fn) && fn.callableParameters.empty() &&
+         fn.genericParameters.empty() && !fn.virtualMethod &&
+         !fn.requiresUnsafe && !fn.parameterPack;
 }
 
 void SemanticVisitor::Impl::requireCallFacts(const FunctionInfo &fn) {

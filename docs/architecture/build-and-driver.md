@@ -976,27 +976,34 @@ executable roots still demand and check every reachable instance. A private
 compiler stamp authenticates the entire record. Tests, raw-pointer audits
 and cache-disabled builds take the complete path.
 
-That same authenticated record can carry concrete MIR definitions for
-self-contained dependency functions. On a clean build GTI records eligible
-scalar operations, branches and field accesses whose inputs are primitive
-values or the receiver. Calls, loans, cleanup, failure sites, ambient storage,
-generated declarations and debug builds require ordinary lowering. The
-record is bounded to 8,192 definitions and 12 MiB of body data.
+The same authenticated record can carry a graph of concrete dependency
+definitions, including their loans, return-borrow contracts, effects and
+source anchors for checked failures. Each direct edge records the exact
+specialization and the original call site. Before scheduling semantic body
+checks the driver removes affected or absent targets and all callers that
+can reach them. A recursive component survives only as a whole. The same
+reverse walk runs against the current semantic model before HIR discovery.
+Newly checked dependencies can supply the next build even when this build
+had to invalidate them. The record holds at most 8,192 definitions and
+12 MiB of body data. A missing row has the same effect as a cache miss
+on every path to it.
 
-Before semantic body analysis the driver indexes definitions from unchanged
-dependency closures. For a closed scalar signature the previously checked
-definition establishes that no callable, text or returned-borrow contract
-needs inference at the call. Generic instance lookup and isolated
-initializer-effect queries use the same contract. An explicit request
-for body facts still takes precedence over a lookup, including during
-constant evaluation. Generic primaries keep
-their ordinary checks. Concrete discovery independently matches each
-specialization, including its owning type, field symbols and parameters.
-A miss follows normal body demand and lowering. A hit supplies the actual
-definition to MIR and preserves the current program's verification,
-borrow and lifetime checks. Verbose builds count these hits separately
-from the later verification cache and report how many also avoided primary
-body analysis.
+For a closed signature, a call can leave the primary body deferred when
+the declaration pass independently agrees on the result, parameters and
+borrow contract, including the exact suppliers, fields and permissions.
+An explicit demand for body facts still triggers analysis. Generic primaries
+retain their ordinary checks. [Concrete discovery](hir.md) can restore a
+matching specialization directly. The current caller always checks its own
+arguments, overlapping accesses and lifetimes.
+
+This format covers direct function and method graphs over scalar values,
+receivers, references to scalars and references to records with scalar
+fields. Bodies with additional local bindings, cleanup, indirect dispatch,
+ambient storage, generated declarations or unsupported intrinsic operations
+take the ordinary path. Debug builds also use ordinary lowering. Verbose
+builds distinguish definitions restored before lowering, those whose primary
+was still pending, and those containing calls or loans. These counts overlap
+and are separate from the later verification cache.
 
 HIR can restore a body’s full-expression assignments when its current
 value edges and ordered roots match a previous lowering. Value labels are

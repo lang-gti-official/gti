@@ -1,5 +1,6 @@
 #include "gti/mir_effects.h"
 #include "gti/checked_integer.h"
+#include "gti/dependency_bodies.h"
 #include "gti/mir_verifier.h"
 #include "mir_carrier_flow.h"
 #include "mir_verification_queries.h"
@@ -2868,8 +2869,8 @@ exactMirInvocationSummary(const MirProgram &program, const MirBody &body,
   return result;
 }
 
-MirProgramEffectSummaries
-deriveMirProgramEffectSummaries(const MirProgram &program) {
+static MirProgramEffectSummaries
+deriveSummaries(const MirProgram &program, const DependencyBodies *inputs) {
   std::vector<EffectNode> nodes;
   nodes.reserve(program.functionInstances().size() +
                 program.constructorInstances().size() +
@@ -2924,6 +2925,13 @@ deriveMirProgramEffectSummaries(const MirProgram &program) {
   }
 
   for (EffectNode &node : nodes) {
+    // Only construction may consume a closed component's converged summary.
+    // Verification below always derives all local and transitive effects.
+    if (inputs && node.address.kind == MirBodyKind::Function)
+      if (const auto *saved = inputs->definition(node.address.owner)) {
+        node.local = saved->effects;
+        continue;
+      }
     node.local.traits = harmless();
     node.local.argumentsEscape.assign(node.parameterCount, false);
     if (!node.exactDefinition || node.body == nullptr) {
@@ -3204,6 +3212,16 @@ deriveMirProgramEffectSummaries(const MirProgram &program) {
        ++index)
     result.threadLocalInitializers.push_back(std::move(summaries[next++]));
   return result;
+}
+
+MirProgramEffectSummaries
+deriveMirProgramEffectSummaries(const MirProgram &program) {
+  return deriveSummaries(program, nullptr);
+}
+
+MirProgramEffectSummaries
+DependencyBodies::loweringEffects(const MirProgram &program) const {
+  return deriveSummaries(program, this);
 }
 
 MirVerificationResult verifyMirEffectSummaries(const MirProgram &program) {

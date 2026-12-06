@@ -1,0 +1,13 @@
+// Replay a cycle and a specialization after renumbering. An unsupported ambient read excludes both transitive callers.
+$ gti run --verbose
+? 3
+$ sh -c "sed 's/return apply/return other() + apply/' main.gti > next && mv next main.gti"
+$ gti run --verbose
+? 5
+stderr: restored 6 dependency bodies before lowering (5 before primary body analysis), 4 with calls
+$ sh -c "sed 's/return other() + apply(3)/return apply(6)/' main.gti > next && mv next main.gti"
+$ gti run --verbose
+? 6
+stderr: restored 6 dependency bodies before lowering (5 before primary body analysis), 4 with calls
+$ gti run --no-cache
+? 6

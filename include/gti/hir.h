@@ -756,6 +756,9 @@ struct HirFunctionInstance {
   // A checked dependency supplies a concrete definition directly at the
   // HIR/MIR boundary. A missing definition is a lowering error.
   bool storedDefinition = false;
+  // Replay every source anchor, including calls and operations elided in
+  // MIR, so artifact-local failure sites are allocated in the current table.
+  std::vector<DefinedFailureOrigin> storedFailureOrigins;
   std::optional<SourceSpan> instantiationSite;
   bool staticMember = false;
   bool internalLinkage = false;

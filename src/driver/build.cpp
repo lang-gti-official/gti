@@ -5357,7 +5357,9 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
             "restored " + std::to_string(hits) +
             " dependency bodies before lowering (" +
             std::to_string(unitQueries.bodies.deferredHits()) +
-            " before primary body analysis)";
+            " before primary body analysis), " +
+            std::to_string(unitQueries.bodies.callingHits()) + " with calls, " +
+            std::to_string(unitQueries.bodies.borrowingHits()) + " with loans";
     }
     if (packageCode) {
       result.cache.packageCalls = packageCode->reusedCalls;

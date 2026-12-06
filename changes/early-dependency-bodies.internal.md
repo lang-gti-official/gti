@@ -1,1 +1,1 @@
-Reuse checked, self-contained dependency definitions before concrete body analysis and lowering on incremental executable builds.
+Reuse closed dependency call graphs with checked borrowing and effects before body analysis and lowering on incremental executable builds.
