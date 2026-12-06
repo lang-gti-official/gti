@@ -2328,6 +2328,19 @@ Further analysis-state and
 proof-construction costs remain opportunities for separately validated work;
 this slice does not establish a compile-time limit.
 
+### C-TIME-05: Work Done By A One-Body Edit
+
+**State:** measurement and gate delivered; reuse design is draft
+[RFC 0016](https://github.com/lang-gti-official/rfcs/pull/17), not implemented.
+
+A one-token edit to one function body in the Glazier Notes example analysed
+9,418 function bodies and lowered 35,312 MIR bodies on `76cf42dc3`, while the
+existing reuse layers reported hits. `gti build --verbose` now reports these
+counts, and `tests/project/rebuild_work_counts` bounds them for a one-body edit
+to a small application. Further rebuild-latency work is accepted by lowering
+those bounds; the evidence is in
+[`performance-tooling.md`](performance-tooling.md#c-time-05-work-done-by-a-one-body-edit-2026-12-06).
+
 ### Tea Constructor-Emission Follow-Up
 
 The release fix covers nonassignable empty-field placement and qualified or

@@ -1,5 +1,59 @@
 # GTI Performance Measurement And Optimization Tooling Plan
 
+## C-TIME-05: work done by a one-body edit (2026-12-06)
+
+A rebuild after an edit is judged by per-body work counts, reported by
+`gti build --verbose` (see
+[the work census](../architecture/build-and-driver.md#work-census)). Elapsed
+time on a shared host did not separate the savings of recent reuse changes
+from noise.
+
+The first measurement is `gti` main `76cf42dc3`, macOS arm64, dev profile, on
+the Glazier 0.1.3 registry package's Notes example. The edit changes one token
+in `Note::label` in `examples/notes/view.gti`. Counts are from temporary
+counters at the same sites the census now uses.
+
+| For one changed body | Count |
+| --- | ---: |
+| Function bodies analysed | 9,418 |
+| Generic instance analyses among them | 7,015 |
+| Functions lowered to HIR | 6,230 |
+| MIR bodies lowered | 35,312 |
+| MIR bodies given to the verifier | 35,072 |
+| MIR program passes, staged programs included | 1,628 |
+| Wall time | 15.8 s |
+| Instructions retired | 239 billion |
+
+Checking took 5.0 s, HIR 2.0 s, MIR 4.7 s and emitting 2.6 s. A rebuild with
+no change took 0.95 s. The edit build reported 6,843 reused verified bodies,
+6 of 8 reused code generation units and 118 call sites bound to compiled
+package code. The existing reuse answers whether a result may be kept after
+the stage that produces it has run: package symbols are named by a hash of
+regenerated LLVM IR (`src/compiler/llvm/package_code.cpp`), verification
+receipts by the lowered MIR body (`src/compiler/mir_body_verification_key.cpp`)
+and code generation units by their bitcode (`LlvmCodegenUnitCache`).
+
+`tests/project/rebuild_work_counts` records the same shape at small scale on
+`2ee05c009`. A one-body edit to its five-function application over a local
+generic library costs:
+
+| Work | Full build | After the edit |
+| --- | ---: | ---: |
+| Function bodies analysed | 657 | 518 |
+| Generic instance analyses | 327 | 284 |
+| Functions lowered to HIR | 182 | 151 |
+| MIR bodies lowered | 1,451 | 1,142 |
+| MIR program passes | 16 | 13 |
+| MIR bodies checked | 1,473 | 1,055 |
+| LLVM functions emitted | 173 | 173 |
+
+The test bounds each count about a quarter above the edit column. The bounds
+may only be lowered. The design that is meant to lower them, and the slices
+with their count targets, are in
+[RFC 0016](https://github.com/lang-gti-official/rfcs/pull/17), a draft. This
+section records measurements and the gate; it does not claim any part of that
+design is implemented.
+
 ## RFC 0007: LLVM admission cost (2026-11-18)
 
 Implementation of [RFC 0007](https://github.com/lang-gti-official/rfcs/pull/8)
