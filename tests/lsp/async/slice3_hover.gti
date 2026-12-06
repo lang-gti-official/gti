@@ -1,0 +1,26 @@
+// Hover on the slice 3 entries of std.async shows their signatures: a task
+// group's type, a combinator call with its instantiated result, and
+// cancellation of a task.
+//@ hover @group: class std::async::task_group<T>
+//@ hover @race: async std::async::either<int32_t, int32_t> std::async::race<int32_t, int32_t>(std::task<int32_t> first, std::task<int32_t> second)
+//@ hover @timeout: async std::async::timed<int32_t> std::async::timeout<int32_t,
+//@ hover @cancel: std::task<int32_t> std::async::cancel<int32_t>(std::task<int32_t> task)
+import std.async;
+import std.chrono;
+
+async int32_t after(int32_t value) {
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(int64_t(value)));
+  return value;
+}
+
+async int32_t demo() {
+  mut std::async::/*@group*/task_group<int32_t> group{};
+  group.spawn(after(1));
+  await std::move(group);
+  auto raced = await std::async::/*@race*/race(after(2), after(3));
+  auto timed = await std::async::/*@timeout*/timeout(after(4), std::chrono::milliseconds(1));
+  auto pending = after(5);
+  return await std::async::/*@cancel*/cancel(std::move(pending));
+}
+
+int main() { return std::async::run(demo()) == 5 ? 0 : 1; }

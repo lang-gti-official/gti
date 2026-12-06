@@ -276,6 +276,51 @@ mirTaskConsumptionDiagnostics(const MirProgram &program, const HirProgram &hir,
       addUnique(diagnostics, std::move(diagnostic));
       continue;
     }
+    // A consuming member owns its receiver like a by-value parameter: it
+    // must finish the tasks the receiver's fields own before it returns.
+    if (finding.taskReceiverClass) {
+      std::optional<SourceSpan> field;
+      for (const HirClassInstance &instance : hir.classInstances())
+        if (instance.id == *finding.taskReceiverClass)
+          for (const HirClassField &candidate : instance.fields)
+            if (finding.taskReceiverField != 0 &&
+                candidate.binding == finding.taskReceiverField &&
+                candidate.declaration != nullptr)
+              field = tokenSpan(candidate.declaration->name());
+      std::optional<SourceSpan> path =
+          exit == nullptr ? std::nullopt : valueSpan(*source.body, exit->id);
+      if (!path && source.body != nullptr)
+        path = statementSpan(*source.body, finding.exitStatement);
+      Diagnostic diagnostic = makeDiagnostic(
+          DiagnosticId::TaskNotConsumed,
+          path.value_or(source.declaration.value_or(fallback)),
+          {"This consuming member owns its receiver, which may still own a "
+           "task when it returns; await the task, or move it to another "
+           "owner, before then."});
+      addRelated(diagnostic, field, "The receiver owns a task in this field.");
+      diagnostic.hints.emplace_back(
+          "A consuming ('&&') member takes its receiver as a by-value "
+          "parameter takes its argument; move each task out of the receiver "
+          "('std::move(this.field)') to a function that awaits it, or to "
+          "'std::async::run'.");
+      addUnique(diagnostics, std::move(diagnostic));
+      continue;
+    }
+    // A non-consuming member called on a moved receiver destroys it when
+    // the call ends.
+    if (finding.taskReceiverCall) {
+      Diagnostic diagnostic = makeDiagnostic(
+          DiagnosticId::TaskNotConsumed, destroyed.value_or(fallback),
+          {"This call destroys its moved receiver, which may still own a "
+           "task; await the task, or move it to another owner, first."});
+      addRelated(diagnostic, created, "The moved receiver is declared here.");
+      diagnostic.hints.emplace_back(
+          "Only a consuming ('&&') member takes ownership of a moved "
+          "receiver; any other member only uses it, and the receiver is "
+          "destroyed when the call ends.");
+      addUnique(diagnostics, std::move(diagnostic));
+      continue;
+    }
     // A task group must finish the same way (async slice 3).
     bool group = false;
     if (source.body != nullptr)

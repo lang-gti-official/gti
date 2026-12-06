@@ -1,0 +1,90 @@
+// A request on a combinator's task reaches both of its tasks at once: both
+// sleeping workers of an `all` wake with `cancelled` at the virtual time of
+// the request, and `all` returns both results. A cancelled `race` returns
+// whichever task finished first after the request (the second argument is
+// asked first, so it wins) and still waits for the other. A `?` exit that
+// holds a combinator's task cancels and waits for it, so its tasks have
+// finished before the error reaches the caller.
+//@ run-pass
+//@ stdout: worker 2 cancelled at 10
+//@ stdout: worker 1 cancelled at 10
+//@ stdout: all -1 -2 at 10
+//@ stdout: worker 4 cancelled at 20
+//@ stdout: worker 3 cancelled at 20
+//@ stdout: race second -4 at 20
+//@ stdout: worker 6 cancelled at 20
+//@ stdout: worker 5 cancelled at 20
+//@ stdout: exit failed at 20
+import std.async;
+import std.chrono;
+import std.utility;
+
+thread_local mut int64_t origin = 0;
+
+int64_t elapsed() {
+  return (std::async::now().time_since_origin().count() - origin) / 1000000;
+}
+
+async int32_t worker(int64_t milliseconds, int32_t id) {
+  auto slept =
+      await std::async::sleep(std::chrono::milliseconds(milliseconds));
+  std::print("worker ");
+  std::print(id);
+  std::print(slept ? " slept to " : " cancelled at ");
+  std::println(elapsed());
+  return slept ? id : -id;
+}
+
+expected<int32_t, int32_t> check(int32_t value) {
+  if (value > 0) {
+    return value;
+  }
+  return unexpected(value);
+}
+
+async expected<int32_t, int32_t> exits() {
+  auto pending = std::async::race(worker(30, 5), worker(40, 6));
+  int32_t checked = ?check(-1);
+  auto outcome = await std::move(pending);
+  return checked;
+}
+
+async int32_t drive() {
+  origin = std::async::now().time_since_origin().count();
+  auto both = std::async::all(worker(30, 1), worker(40, 2));
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(10));
+  std::pair<int32_t, int32_t> results =
+      await std::async::cancel(std::move(both));
+  std::print("all ");
+  std::print(results.first);
+  std::print(" ");
+  std::print(results.second);
+  std::print(" at ");
+  std::println(elapsed());
+
+  auto racing = std::async::race(worker(30, 3), worker(40, 4));
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(10));
+  std::async::either<int32_t, int32_t> raced =
+      await std::async::cancel(std::move(racing));
+  switch (raced) {
+  case std::async::either<int32_t, int32_t>::first(value):
+    std::print("race first ");
+    std::print(value);
+    break;
+  case std::async::either<int32_t, int32_t>::second(value):
+    std::print("race second ");
+    std::print(value);
+    break;
+  }
+  std::print(" at ");
+  std::println(elapsed());
+
+  auto failed = await exits();
+  std::print(failed ? "exit returned at " : "exit failed at ");
+  std::println(elapsed());
+  return 0;
+}
+
+int main() {
+  return std::async::run_with_virtual_clock(drive());
+}

@@ -4628,6 +4628,181 @@ GTI_UNIT_TEST(async_task_suppliers) {
   return async_suppliers::failures == 0 ? 0 : 1;
 }
 
+// A consuming (`&&`) member owns its receiver like a by-value parameter: the
+// task audit holds the member to the tasks its receiver's fields own, and a
+// non-consuming call on a moved receiver destroys the task it still owns.
+namespace async_consuming_receiver {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+constexpr std::string_view source = R"(
+import std.async;
+async int32_t compute(int32_t value) {
+  await std::async::yield_now();
+  return value * 2;
+}
+class Tracked {
+  int32_t id;
+public:
+  Tracked(int32_t id) : id(id) {}
+  Tracked(Tracked&& other) = default;
+  ~Tracked() {}
+};
+class Job {
+public:
+  mut std::task<int32_t> work;
+  Job(std::task<int32_t> work) : work(std::move(work)) {}
+  int32_t finish() && { return std::async::run(std::move(this.work)); }
+};
+class Labeled {
+public:
+  Tracked tag;
+  mut std::task<int32_t> work;
+  Labeled(std::task<int32_t> work) : tag(Tracked(1)), work(std::move(work)) {}
+  int32_t finish() && { return std::async::run(std::move(this.work)); }
+};
+int main() {
+  Job job{compute(1)};
+  Labeled labeled{compute(2)};
+  return std::move(job).finish() + std::move(labeled).finish() == 6 ? 0 : 1;
+}
+)";
+
+lang::FrontendResult analyze() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-consuming-receiver/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+// The consuming member whose receiver class has `fields` fields, one of
+// them a task (Job has one, Labeled two).
+lang::MirFunctionInstance *consumingMember(lang::MirProgram &program,
+                                           std::size_t fields) {
+  const auto isTask = [&](const lang::SemanticType &type) {
+    for (const auto &instance : program.classInstances())
+      if (instance.type == type &&
+          instance.compilerCapability ==
+              lang::CompilerCapabilityTypeKind::AsyncTask)
+        return true;
+    return false;
+  };
+  for (auto &function : lang::MirProgramTestAccess::functions(program))
+    if (function.receiverMutability == lang::ReceiverMutability::Consuming &&
+        function.owner)
+      if (const auto *owner = program.findClassInstance(*function.owner);
+          owner != nullptr && owner->declaredFields.size() == fields &&
+          std::any_of(owner->declaredFields.begin(),
+                      owner->declaredFields.end(),
+                      [&](const auto &field) { return isTask(field.type); }))
+        return &function;
+  return nullptr;
+}
+
+lang::MirFunctionInstance *entry(lang::MirProgram &program) {
+  for (auto &function : lang::MirProgramTestAccess::functions(program))
+    if (function.entryKind != lang::ProgramEntryKind::None)
+      return &function;
+  return nullptr;
+}
+
+std::optional<lang::MirBorrowAuditFinding>
+finding(const lang::MirProgram &program,
+        const lang::MirFunctionInstance &function) {
+  return lang::firstMirLiveTaskDrop(
+      program, function.body,
+      {.kind = lang::MirBodyKind::Function, .owner = function.id});
+}
+
+void consumingReceivers() {
+  const lang::FrontendResult frontend = analyze();
+  expect(frontend.canGenerateCode(), "the consuming-receiver fixture checks");
+  if (!frontend.canGenerateCode())
+    return;
+  {
+    lang::MirProgram program = frontend.mir;
+    for (const std::size_t fields : {1u, 2u}) {
+      auto *member = consumingMember(program, fields);
+      expect(member != nullptr && !finding(program, *member),
+             "a consuming member that moves its task out is accepted");
+    }
+    auto *main = entry(program);
+    expect(main != nullptr && !finding(program, *main),
+           "consuming calls end the caller's receiver obligations");
+  }
+  for (const std::size_t fields : {1u, 2u}) {
+    // Turn the member's move out of `this.work` into a copy: the receiver
+    // still owns the task where the member returns.
+    lang::MirProgram program = frontend.mir;
+    auto *member = consumingMember(program, fields);
+    bool forged = false;
+    if (member != nullptr)
+      for (auto &block : member->body.blocks)
+        for (auto &instruction : block.instructions)
+          for (auto &operand : instruction.operands)
+            if (const auto *place = member->body.findPlace(operand.place);
+                operand.kind == lang::MirOperandKind::Move &&
+                place != nullptr &&
+                place->root == lang::MirPlaceRootKind::This &&
+                place->projections.size() == 1) {
+              operand.kind = lang::MirOperandKind::Copy;
+              forged = true;
+            }
+    expect(forged, "the consuming member moves its task field");
+    if (!forged)
+      continue;
+    const auto found = finding(program, *member);
+    expect(found.has_value() && found->taskReceiverClass.has_value(),
+           "the task audit finds the receiver still owning its task");
+    expect(!lang::verifyMirProgram(program).valid(),
+           "MIR rejects a consuming member that returns owning a task");
+  }
+  for (const std::size_t fields : {1u, 2u}) {
+    // Make the caller's call read-only: the receiver it moved is destroyed
+    // when the call ends (a transferred receiver for Job, the caller's
+    // aliased temporary for Labeled, whose field has active cleanup).
+    lang::MirProgram program = frontend.mir;
+    auto *member = consumingMember(program, fields);
+    auto *main = entry(program);
+    bool forged = false;
+    if (member != nullptr && main != nullptr) {
+      member->receiverMutability = lang::ReceiverMutability::ReadOnly;
+      for (auto &block : main->body.blocks)
+        for (auto &instruction : block.instructions)
+          if (instruction.kind == lang::MirInstructionKind::Call &&
+              instruction.functionTarget == member->id) {
+            instruction.callableInvocation =
+                lang::CallableInvocationCapability::Read;
+            forged = true;
+          }
+    }
+    expect(forged, "the entry calls the consuming member");
+    if (forged)
+      expect(finding(program, *main).has_value(),
+             "the task audit finds the destroyed moved receiver");
+  }
+}
+
+} // namespace
+} // namespace async_consuming_receiver
+
+GTI_UNIT_TEST(async_consuming_receiver_tasks) {
+  async_consuming_receiver::consumingReceivers();
+  return async_consuming_receiver::failures == 0 ? 0 : 1;
+}
+
 // Async slice 3f: a task keeps its reference arguments themselves, so a
 // reference to a borrow carrier lends the carrier's own storage at the
 // reference's access, beside the carrier's external referent it relays at

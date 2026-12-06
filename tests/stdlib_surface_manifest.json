@@ -3934,6 +3934,52 @@
       ]
     },
     {
+      "id": "async.combinators",
+      "source": "stdlib/std/async.gti",
+      "status": "executable",
+      "operations": [
+        "gti_internal::async_completion_sequence",
+        "gti_internal::async_park_select",
+        "gti_internal::async_select",
+        "gti_internal::async_sleeper",
+        "gti_internal::async_timeout",
+        "std::async::either",
+        "std::async::race",
+        "std::async::timed",
+        "std::async::timeout",
+        "std::async::timeout_at"
+      ],
+      "test_paths": [
+        "tests/ui/async/combinators/all_results.gti",
+        "tests/ui/async/combinators/borrowing_tasks.gti",
+        "tests/ui/async/combinators/cancel_forwarded.gti",
+        "tests/ui/async/combinators/nested.gti",
+        "tests/ui/async/combinators/race_finish_order.gti",
+        "tests/ui/async/combinators/race_loser_ignores_cancel.gti",
+        "tests/ui/async/combinators/race_winner.gti",
+        "tests/ui/async/combinators/timeout_outcomes.gti"
+      ],
+      "required_instantiations": [
+        "all(first, second) returning both results in argument order whichever finishes first, with exact virtual times and destructor counts",
+        "race won by either side, the loser asked to cancel and awaited before race returns, its result destroyed",
+        "race waiting for a loser that ignores the request",
+        "race picking the first to finish when both finished before it looked, ordered by completion",
+        "timeout and timeout_at finishing in time, and expiring with the task's cancelled error or handled value carried",
+        "nested combinators forwarding requests to every task",
+        "a request on a combinator task reaching both tasks, and a ? exit waiting for a held combinator task",
+        "borrowing tasks accepted in all, race and timeout, and their conflicting uses rejected"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "stdlib/std/async.gti",
+        "tests/slow/async/combinator_race_winner_o3.gti",
+        "tests/slow/async/combinator_timeout_outcomes_o3.gti",
+        "tests/ui/async/combinators/borrowing_argument_conflicts.gti",
+        "tests/ui/async/combinators/borrowing_held_conflicts.gti",
+        "tests/ui/async/combinators/void_results.gti"
+      ]
+    },
+    {
       "id": "async.run_queue",
       "source": "stdlib/std/async.gti",
       "status": "executable",

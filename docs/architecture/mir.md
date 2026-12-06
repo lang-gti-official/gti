@@ -5645,6 +5645,16 @@ destroying an aggregate that may still own a running task is `GTI-S2137`.
 Without that rule the aggregate's destruction would end the loan while the
 frame could still run from the queue and write through it. Moving out the one
 field that owns the aggregate's task empties it as moving the aggregate does.
+A consuming (`&&`) member owns its receiver as a by-value parameter owns its
+argument, but its body has no drop obligation for `this`: the audit gives the
+body one must-finish unit per task-owning field of the receiver's class and
+its bases (the whole receiver when only the class or a type argument owns a
+task), ended by a move of `this`, of that field, or of a path below it that
+is its owner's only task, and reports a normal `Return` that may still hold
+one. The caller's side matches: a consuming call ends the obligation of a
+caller-owned receiver temporary it aliases (a receiver with active cleanup),
+and a non-consuming call whose moved receiver is transferred into the call
+(`TransferOut`) is a destruction point for a task that receiver may own.
 Failure cleanup still ends a task without consuming it. Its frame stays
 allocated and may stay queued, or await a queued frame, while holding loans
 whose referents the same cleanup destroys, so `std::async::run` refuses to
@@ -5767,6 +5777,18 @@ header field is set from the running chain to the finished list and wakes the
 owner (at every completion while it waits in `next()`, at the last one while
 it joins). A frame parked on a group (park kind 3, `wait_token` the slot)
 forwards a request to every running member.
+
+Combinators (slice 3h) need no compiler support. `all`, `race`, `timeout`
+and `timeout_at` are generic `async` functions in `std.async` whose tasks are
+ordinary by-value task parameters, so the synthesized multi-supplier contract
+(3a) makes the combinator's task hold both tasks' loans. They wait on a
+private `gti_internal::async_select` awaitable holding both members' frames:
+the frame parks with park kind 4, `wait` naming the first member and that
+member's `sibling` the second, and both members name it as their waiter; the
+first completion wakes it, and a request on it forwards to both members.
+Every completing frame stores a thread-local completion sequence number in
+its `wait_token` (free once the frame is done), which orders two members that
+both finished before the waiting frame looked.
 
 The no-borrow rule of `spawn`. Releasing a task into a group ends the
 caller's loans on it while the frame keeps running, so the task must hold

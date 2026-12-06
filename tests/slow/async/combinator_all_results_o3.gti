@@ -1,0 +1,77 @@
+// `std::async::all(first, second)` waits for both tasks and returns both
+// results in argument order, whichever finishes first, at the virtual time
+// of the later one. It cancels nothing. Each result is a user class that
+// reports its destruction: every result is destroyed exactly once, when the
+// pair holding it is.
+//@ slow
+//@ opt: O3
+//@ reason: optimized frames must keep the select wait, both awaits and each result destroyed once
+//@ run-pass
+//@ stdout: made 2 at 10
+//@ stdout: made 1 at 20
+//@ stdout: all 1 2 at 20
+//@ stdout: drop 2
+//@ stdout: drop 1
+//@ stdout: made 3 at 30
+//@ stdout: made 4 at 40
+//@ stdout: all 3 4 at 40
+//@ stdout: drop 4
+//@ stdout: drop 3
+import std.async;
+import std.chrono;
+import std.utility;
+
+thread_local mut int64_t origin = 0;
+
+int64_t elapsed() {
+  return (std::async::now().time_since_origin().count() - origin) / 1000000;
+}
+
+class Tracked {
+  int32_t id;
+public:
+  Tracked(int32_t id) : id(id) {}
+  Tracked(Tracked&& other) = default;
+  ~Tracked() {
+    std::print("drop ");
+    std::println(this.id);
+  }
+  int32_t value() { return this.id; }
+};
+
+async Tracked make(int64_t milliseconds, int32_t id) {
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(milliseconds));
+  std::print("made ");
+  std::print(id);
+  std::print(" at ");
+  std::println(elapsed());
+  return Tracked(id);
+}
+
+void report(std::pair<Tracked, Tracked>& both) {
+  std::print("all ");
+  std::print(both.first.value());
+  std::print(" ");
+  std::print(both.second.value());
+  std::print(" at ");
+  std::println(elapsed());
+}
+
+async int32_t drive() {
+  origin = std::async::now().time_since_origin().count();
+  {
+    // The second finishes first.
+    auto both = await std::async::all(make(20, 1), make(10, 2));
+    report(both);
+  }
+  {
+    // The first finishes first.
+    auto both = await std::async::all(make(10, 3), make(20, 4));
+    report(both);
+  }
+  return 0;
+}
+
+int main() {
+  return std::async::run_with_virtual_clock(drive());
+}

@@ -45,6 +45,15 @@ export module async;
 // borrow nothing (`[[unborrowed(task)]]` on `spawn`, GTI-S2140): releasing a
 // task into a group ends the caller's loans while the frame lives on.
 //
+// The combinators `all`, `race` and `timeout` wait for two tasks at once on
+// a private select awaitable: the waiting frame parks with park kind select,
+// `wait` names the first member and that member's `sibling` the second, and
+// both members name the frame as their waiter. The first member to complete
+// wakes it; a request on it passes on to both members. Every frame records a
+// completion sequence number in its `wait_token` when it completes (a done
+// frame is never parked, so the field is free), which orders two members
+// that both finished before the frame looked.
+//
 // Timers are a binary min-heap of {deadline, sequence, waker} in a
 // thread-local vector, ordered by deadline and then by insertion sequence, so
 // equal deadlines wake first in, first out. Each parked sleeper's header
@@ -63,6 +72,7 @@ export module async;
 
 import std.meta;
 import std.optional;
+import std.utility;
 import std.vector;
 // Only durations and the steady clock: the std.chrono facade adds calendars,
 // zones and formatting, which the scheduler does not use. A program names
@@ -85,6 +95,11 @@ namespace gti_internal {
   constexpr uint8_t async_park_task = 1;
   constexpr uint8_t async_park_timer = 2;
   constexpr uint8_t async_park_group = 3;
+  constexpr uint8_t async_park_select = 4;
+
+  // Counts completed frames on this thread: each completing frame records
+  // the next number in its header's `wait_token`.
+  thread_local mut uint64_t async_completion_sequence = 0;
 
   // Bits of a frame header's flags field: the sticky cancellation request,
   // and the mark of a wait that a request ended early, which the leaf's
@@ -267,6 +282,8 @@ namespace gti_internal {
   // frame is marked done. It may queue frames; it never resumes or frees
   // one. A group member reports to its group instead of a waiter.
   void async_completed(gti_internal::async_waker frame) {
+    async_completion_sequence += 1;
+    gti_internal::async_waker_set_wait_token(frame, async_completion_sequence);
     uint64_t group = gti_internal::async_waker_group(frame);
     if (group != 0) {
       async_group_member_done(group - 1, frame);
@@ -479,6 +496,11 @@ namespace gti_internal {
       uint8_t park = gti_internal::async_waker_park(frame);
       if (park == async_park_task) {
         frame = gti_internal::async_waker_wait(frame);
+      } else if (park == async_park_select) {
+        // A frame waiting on two members passes the request to both.
+        gti_internal::async_waker first = gti_internal::async_waker_wait(frame);
+        async_cancel(gti_internal::async_waker_sibling(first));
+        frame = first;
       } else if (park == async_park_group) {
         // A frame waiting on a group passes the request to every running
         // member; it stays parked until the group wakes it.
@@ -554,6 +576,18 @@ namespace gti_internal {
       async_cancel(frame);
     }
   }
+
+  // What the combinators await: the frames of two tasks the awaiting frame
+  // owns. Awaiting it waits until either has finished and produces whether
+  // the first did so first. The tasks stay with their owner, which awaits
+  // them afterwards.
+  struct async_select {
+    gti_internal::async_waker first;
+    gti_internal::async_waker second;
+    async_select(gti_internal::async_waker first,
+                 gti_internal::async_waker second)
+        : first(first), second(second) {}
+  };
 
   // `base + offset` in nanoseconds, clamped to the int64_t range.
   int64_t async_saturating_add(int64_t base, int64_t offset) {
@@ -853,6 +887,111 @@ export namespace std::async {
     await std::move(owned);
     return results;
   }
+
+  /// The result of `race`: the result of the task that finished first.
+  enum class either<A, B> { first(A value), second(B value) };
+
+  /// The result of `timeout` and `timeout_at`, which always carries the
+  /// task's own result: `finished` when the task finished before the
+  /// deadline passed, `expired` when the deadline passed first and the task
+  /// was then asked to cancel (its result usually reports `cancelled`).
+  enum class timed<T> { finished(T value), expired(T value) };
+
+  /// Waits for both tasks and returns both results, `first`'s first. Cancels
+  /// nothing itself; a request on the waiting task reaches both at once.
+  /// The tasks may borrow: the returned task holds their loans until it is
+  /// consumed. For more than two tasks, or tasks of one type, use a
+  /// `task_group`.
+  async std::pair<A, B> all<std::move_constructible A, std::move_constructible B>(
+      std::task<A> first, std::task<B> second) {
+    [[discard]] await gti_internal::async_select(
+        gti_internal::async_task_frame(first),
+        gti_internal::async_task_frame(second));
+    A first_result = await std::move(first);
+    B second_result = await std::move(second);
+    return std::pair<A, B>(std::move(first_result), std::move(second_result));
+  }
+
+  /// Returns the result of whichever task finishes first (`first` when both
+  /// had already finished in that order, or `first` was earlier). Before
+  /// returning, it asks the other task to cancel and waits for it; that
+  /// task's result is destroyed. A request on the waiting task reaches both.
+  async either<A, B> race<std::move_constructible A, std::move_constructible B>(
+      std::task<A> first, std::task<B> second) {
+    bool first_won = await gti_internal::async_select(
+        gti_internal::async_task_frame(first),
+        gti_internal::async_task_frame(second));
+    if (first_won) {
+      A winner = await std::move(first);
+      [[discard]] await std::async::cancel(std::move(second));
+      return either<A, B>::first(std::move(winner));
+    }
+    B winner = await std::move(second);
+    [[discard]] await std::async::cancel(std::move(first));
+    return either<A, B>::second(std::move(winner));
+  }
+
+  /// Waits for `task` for at most `duration`, measured from `now()` at this
+  /// call. When the deadline passes first, asks the task to cancel, waits
+  /// for it and returns `expired` with its result; otherwise returns
+  /// `finished`. A request on the waiting task reaches the task, and the
+  /// result is then `finished` with whatever the task returned.
+  async timed<T> timeout<std::move_constructible T, std::chrono::duration_type D>(
+      std::task<T> task, D duration) {
+    int64_t now = gti_internal::async_clock_now();
+    int64_t count = duration.count();
+    auto exact = std::checked_mul(count, duration.tick_nanoseconds());
+    mut int64_t deadline = 0;
+    if (exact) {
+      deadline = gti_internal::async_saturating_add(now, exact.value());
+    } else if (count > 0) {
+      deadline = gti_internal::async_clock_end;
+    } else {
+      deadline = gti_internal::async_clock_start;
+    }
+    return await gti_internal::async_timeout(std::move(task), deadline);
+  }
+
+  /// `timeout` with an absolute deadline on the scheduler's clock (`now()`).
+  async timed<T> timeout_at<std::move_constructible T>(
+      std::task<T> task, std::chrono::steady_time_point deadline) {
+    return await gti_internal::async_timeout(
+        std::move(task), deadline.time_since_origin().count());
+  }
+}
+
+namespace gti_internal {
+  // The private sleeper a timeout races its task against. Generic over the
+  // timeout's result type only so that it is instantiated with a timeout: a
+  // program that never times out carries no sleeper frame.
+  async expected<void, std::async::wait_error> async_sleeper<T>(int64_t deadline) {
+    return await std::async::sleep_awaitable(deadline);
+  }
+
+  // Races `task` against a sleeper until `deadline`. The loser is asked to
+  // cancel and awaited before this returns. A sleeper that ended because the
+  // waiting frame was asked to cancel did not see its deadline pass: the
+  // task, asked by the same request, is then awaited and `finished`.
+  async std::async::timed<T> async_timeout<T>(std::task<T> task,
+                                              int64_t deadline) {
+    std::task<expected<void, std::async::wait_error>> timer =
+        gti_internal::async_sleeper<T>(deadline);
+    bool finished = await gti_internal::async_select(
+        gti_internal::async_task_frame(task),
+        gti_internal::async_task_frame(timer));
+    if (finished) {
+      T value = await std::move(task);
+      [[discard]] await std::async::cancel(std::move(timer));
+      return std::async::timed<T>::finished(std::move(value));
+    }
+    expected<void, std::async::wait_error> slept = await std::move(timer);
+    if (!slept) {
+      T value = await std::move(task);
+      return std::async::timed<T>::finished(std::move(value));
+    }
+    T value = await std::async::cancel(std::move(task));
+    return std::async::timed<T>::expired(std::move(value));
+  }
 }
 
 // Awaiting a task waits for its body to finish and takes its result. An
@@ -999,4 +1138,51 @@ for concept std::awaitable<std::async::cancellation_query> {
     return gti_internal::async_cancel_requested(waker);
   }
   void await_cancel(std::async::cancellation_query& operand) {}
+};
+
+// The combinators' wait for two tasks: no suspension when either has already
+// finished; otherwise the awaiter parks on both (park kind select, `wait` the
+// first member, its `sibling` the second) until the first to finish wakes
+// it. An awaiter that was asked to cancel passes the request on to both
+// first. The result is whether the first member finished first.
+for concept std::awaitable<gti_internal::async_select> {
+  using result_type = bool;
+  bool await_suspend(gti_internal::async_select& operand,
+                     gti_internal::async_waker waker) {
+    if (gti_internal::async_waker_done(operand.first) ||
+        gti_internal::async_waker_done(operand.second)) {
+      return false;
+    }
+    if (gti_internal::async_cancel_requested(waker)) {
+      gti_internal::async_cancel(operand.first);
+      gti_internal::async_cancel(operand.second);
+    }
+    gti_internal::async_waker_set_waiter(operand.first, waker);
+    gti_internal::async_waker_set_waiter(operand.second, waker);
+    gti_internal::async_waker_set_sibling(operand.first, operand.second);
+    gti_internal::async_waker_set_park(waker, gti_internal::async_park_select);
+    gti_internal::async_waker_set_wait(waker, operand.first);
+    return true;
+  }
+  result_type await_resume(gti_internal::async_select operand,
+                           gti_internal::async_waker waker) {
+    // The members no longer wake this frame; their owner awaits them next.
+    gti_internal::async_waker_set_waiter(operand.first,
+                                         gti_internal::async_waker_none());
+    gti_internal::async_waker_set_waiter(operand.second,
+                                         gti_internal::async_waker_none());
+    gti_internal::async_waker_set_sibling(operand.first,
+                                          gti_internal::async_waker_none());
+    bool first = gti_internal::async_waker_done(operand.first);
+    bool second = gti_internal::async_waker_done(operand.second);
+    if (first && second) {
+      return gti_internal::async_waker_wait_token(operand.first) <=
+             gti_internal::async_waker_wait_token(operand.second);
+    }
+    return first;
+  }
+  void await_cancel(gti_internal::async_select& operand) {
+    gti_internal::async_cancel(operand.first);
+    gti_internal::async_cancel(operand.second);
+  }
 };

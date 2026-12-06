@@ -1,0 +1,62 @@
+// A loser that ignores the request still runs to its own return before
+// `race` returns: its interrupted sleep is discarded, its yields are not
+// cancellable, and its later sleeps end at once because the request is
+// sticky. `race` returns at the virtual time of the winner, after every step
+// of the loser.
+//@ slow
+//@ opt: O3
+//@ reason: optimized frames must keep race waiting for a loser that ignores the request
+//@ run-pass
+//@ stdout: winner at 10
+//@ stdout: loser step 1 at 10
+//@ stdout: loser step 2 at 10
+//@ stdout: loser step 3 at 10
+//@ stdout: race first 7 at 10
+import std.async;
+import std.chrono;
+
+thread_local mut int64_t origin = 0;
+
+int64_t elapsed() {
+  return (std::async::now().time_since_origin().count() - origin) / 1000000;
+}
+
+async int32_t winner() {
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(10));
+  std::print("winner at ");
+  std::println(elapsed());
+  return 7;
+}
+
+async int32_t stubborn() {
+  for (mut int32_t step = 1; step <= 3; step += 1) {
+    [[discard]] await std::async::sleep(std::chrono::milliseconds(50));
+    await std::async::yield_now();
+    std::print("loser step ");
+    std::print(step);
+    std::print(" at ");
+    std::println(elapsed());
+  }
+  return 99;
+}
+
+async int32_t drive() {
+  origin = std::async::now().time_since_origin().count();
+  switch (await std::async::race(winner(), stubborn())) {
+  case std::async::either<int32_t, int32_t>::first(value):
+    std::print("race first ");
+    std::print(value);
+    break;
+  case std::async::either<int32_t, int32_t>::second(value):
+    std::print("race second ");
+    std::print(value);
+    break;
+  }
+  std::print(" at ");
+  std::println(elapsed());
+  return 0;
+}
+
+int main() {
+  return std::async::run_with_virtual_clock(drive());
+}

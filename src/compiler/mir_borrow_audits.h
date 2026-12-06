@@ -44,6 +44,14 @@ struct MirBorrowAuditFinding {
   HirBindingId taskBinding = 0;
   HirValueId exitValue = 0;
   HirStatementId exitStatement = 0;
+  // A consuming (`&&`) member returns while its receiver may still own a
+  // task: the receiver's class and the field that owns it (0 when only a
+  // base or a type argument owns it).
+  std::optional<HirClassInstanceId> taskReceiverClass;
+  HirBindingId taskReceiverField = 0;
+  // A non-consuming member called on a moved receiver destroys that
+  // receiver, and the task it owns, when the call ends.
+  bool taskReceiverCall = false;
   std::string detail;
 };
 
@@ -71,10 +79,13 @@ auditMirRawAccesses(const MirProgram &program);
 auditMirPersistentStorageBorrows(const MirProgram &program);
 
 // Task consumption (draft RFC 0015): a normal-path Drop that may destroy a
-// still-owned `std::task<T>`. Until task cancellation exists, a task must be
-// awaited or moved to another owner before its scope ends; failure cleanup is
-// exempt. Program verification rejects the first finding; the audit form
-// reports every one. Defined in mir_task_audit.cpp.
+// still-owned `std::task<T>` or task group. A task must be awaited or moved
+// to another owner before its scope ends; failure cleanup is exempt. A
+// consuming (`&&`) member owns its receiver like a by-value parameter, so a
+// normal return while a receiver field may still own a task is a finding, as
+// is a non-consuming member call that destroys a moved receiver owning one.
+// Program verification rejects the first finding; the audit form reports
+// every one. Defined in mir_task_audit.cpp.
 [[nodiscard]] std::vector<MirBorrowAuditFinding>
 auditMirTaskConsumption(const MirProgram &program);
 

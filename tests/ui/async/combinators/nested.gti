@@ -1,0 +1,96 @@
+// Combinators nest: a combinator's task is an ordinary task argument. When
+// `race` cancels a losing `all`, the request reaches both of the `all`'s
+// tasks at once (one has already finished), and the `all` returns its pair
+// before the `race` does. A `timeout` around a `race` passes its request to
+// both racers when the deadline passes.
+//@ run-pass
+//@ stdout: worker 1 slept to 10
+//@ stdout: worker 3 slept to 15
+//@ stdout: worker 2 cancelled at 15
+//@ stdout: drop 2
+//@ stdout: drop 1
+//@ stdout: race second 3 at 15
+//@ stdout: drop 3
+//@ stdout: worker 5 cancelled at 35
+//@ stdout: worker 4 cancelled at 35
+//@ stdout: drop 4
+//@ stdout: expired second 5 at 35
+//@ stdout: drop 5
+import std.async;
+import std.chrono;
+import std.utility;
+
+thread_local mut int64_t origin = 0;
+
+int64_t elapsed() {
+  return (std::async::now().time_since_origin().count() - origin) / 1000000;
+}
+
+class Tracked {
+  int32_t id;
+public:
+  Tracked(int32_t id) : id(id) {}
+  Tracked(Tracked&& other) = default;
+  ~Tracked() {
+    std::print("drop ");
+    std::println(this.id);
+  }
+  int32_t value() { return this.id; }
+};
+
+async Tracked worker(int64_t milliseconds, int32_t id) {
+  auto slept =
+      await std::async::sleep(std::chrono::milliseconds(milliseconds));
+  std::print("worker ");
+  std::print(id);
+  std::print(slept ? " slept to " : " cancelled at ");
+  std::println(elapsed());
+  return Tracked(id);
+}
+
+using pair_or_one = std::async::either<std::pair<Tracked, Tracked>, Tracked>;
+using two = std::async::either<Tracked, Tracked>;
+
+async int32_t drive() {
+  origin = std::async::now().time_since_origin().count();
+  switch (await std::async::race(
+      std::async::all(worker(10, 1), worker(40, 2)), worker(15, 3))) {
+  case pair_or_one::first(both):
+    std::println("race first");
+    break;
+  case pair_or_one::second(value):
+    std::print("race second ");
+    std::print(value.value());
+    std::print(" at ");
+    std::println(elapsed());
+    break;
+  }
+  switch (await std::async::timeout(
+      std::async::race(worker(50, 4), worker(60, 5)),
+      std::chrono::milliseconds(20))) {
+  case std::async::timed<two>::finished(outcome):
+    std::println("finished");
+    break;
+  case std::async::timed<two>::expired(outcome):
+    switch (std::move(outcome)) {
+    case two::first(value):
+      std::print("expired first ");
+      std::print(value.value());
+      std::print(" at ");
+      std::println(elapsed());
+      break;
+    case two::second(value):
+      std::print("expired second ");
+      std::print(value.value());
+      std::print(" at ");
+      std::println(elapsed());
+      break;
+    }
+    break;
+  }
+  return 0;
+}
+
+int main() {
+  return std::async::run_with_virtual_clock(drive());
+}

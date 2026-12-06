@@ -65,8 +65,191 @@ bool taskObligation(const MirProgram &program,
   return ownsTask(program, obligation.dropType.type, visiting);
 }
 
+// One part of a consuming member's receiver that may own a task: a field of
+// the receiver's class or of one of its bases, or (field 0) the receiver as a
+// whole when only the class itself or a type argument owns one.
+struct ReceiverTaskUnit {
+  SymbolId symbol = 0;
+  HirBindingId field = 0;
+  SemanticType type = SemanticType::Unknown;
+};
+
+void collectReceiverUnits(const MirProgram &program,
+                          const MirClassInstance &instance,
+                          std::vector<ReceiverTaskUnit> &units,
+                          std::size_t depth) {
+  if (depth > program.classInstances().size())
+    return;
+  std::vector<SemanticType> visiting;
+  for (const auto &field : instance.declaredFields)
+    if (ownsTask(program, field.type, visiting))
+      units.push_back({field.symbol, field.field, field.type});
+  for (const auto &base : instance.structuralBases)
+    if (!base.interface)
+      if (const MirClassInstance *owner =
+              program.findClassInstance(base.instance))
+        collectReceiverUnits(program, *owner, units, depth + 1);
+}
+
+// A consuming (`&&`) member takes ownership of its receiver exactly as a
+// by-value parameter does: its caller transfers the receiver's obligation
+// into the call. Inside the body, every part of `this` that may own a task
+// therefore carries the must-finish obligation a by-value task parameter
+// carries. Empty for every other body.
+std::vector<ReceiverTaskUnit>
+receiverTaskUnits(const MirProgram &program, MirBodyAddress address,
+                  const MirClassInstance *&owner) {
+  owner = nullptr;
+  if (address.kind != MirBodyKind::Function)
+    return {};
+  const MirFunctionInstance *function =
+      program.findFunctionInstance(address.owner);
+  if (function == nullptr || function->staticMember || !function->owner ||
+      function->receiverMutability != ReceiverMutability::Consuming)
+    return {};
+  owner = program.findClassInstance(*function->owner);
+  if (owner == nullptr)
+    return {};
+  std::vector<ReceiverTaskUnit> units;
+  collectReceiverUnits(program, *owner, units, 0);
+  std::vector<SemanticType> visiting;
+  if (units.empty() && ownsTask(program, owner->type, visiting))
+    units.push_back({0, 0, owner->type});
+  return units;
+}
+
+// Whether moving the receiver place `place` leaves receiver unit `unit`
+// holding no task: the whole receiver, the unit's field itself, or a path
+// below that field where each step is the only part of its class that owns a
+// task (as `std::move(owner.task)` empties an owner).
+bool movedReceiverUnit(const MirProgram &program, const MirPlace &place,
+                       const ReceiverTaskUnit &unit) {
+  if (place.root != MirPlaceRootKind::This)
+    return false;
+  if (place.projections.empty())
+    return true;
+  if (unit.symbol == 0 ||
+      place.projections.front().kind != MirProjectionKind::Field ||
+      place.projections.front().field != unit.symbol)
+    return false;
+  SemanticType type = unit.type;
+  for (std::size_t index = 1; index < place.projections.size(); ++index) {
+    const MirPlaceProjection &projection = place.projections[index];
+    if (projection.kind != MirProjectionKind::Field ||
+        type.kind != SemanticType::Class)
+      return false;
+    const MirClassInstance *instance =
+        findMirClassByType(program, type, MirClassTypeMatch::First);
+    if (instance == nullptr)
+      return false;
+    std::vector<SemanticType> visiting;
+    for (const auto &base : instance->structuralBases)
+      if (!base.interface && ownsTask(program, base.type, visiting))
+        return false;
+    const MirClassFieldInfo *selected = nullptr;
+    for (const auto &field : instance->declaredFields) {
+      if (field.symbol == projection.field)
+        selected = &field;
+      else if (ownsTask(program, field.type, visiting))
+        return false;
+    }
+    if (selected == nullptr)
+      return false;
+    type = selected->type;
+  }
+  return true;
+}
+
+// The instruction that defines `id`, if any.
+const MirInstruction *valueDefinition(const MirBody &body, MirValueId id) {
+  const MirValue *value = body.findValue(id);
+  const MirBlock *block =
+      value == nullptr ? nullptr : body.findBlock(value->definitionBlock);
+  if (block != nullptr)
+    for (const MirInstruction &instruction : block->instructions)
+      if (instruction.id == value->definition && !instruction.tombstone)
+        return &instruction;
+  return nullptr;
+}
+
+// The receiver input of a call, when the call has one.
+const MirInstruction *receiverInput(const MirBody &body,
+                                    const MirInstruction &call) {
+  if (!call.receiver || call.receiver->kind != MirOperandKind::Value)
+    return nullptr;
+  const MirInstruction *input = valueDefinition(body, call.receiver->value);
+  return input != nullptr && input->kind == MirInstructionKind::CallInput &&
+                 input->callInputRole == MirCallInputRole::Receiver
+             ? input
+             : nullptr;
+}
+
+// The prepared obligation of a call's receiver when the caller transfers a
+// moved receiver into the call (a `move-value` receiver input), else 0.
+MirDropObligationId movedReceiverObligation(const MirBody &body,
+                                            const MirInstruction &call) {
+  const MirInstruction *input = receiverInput(body, call);
+  return input != nullptr && input->preparedParameterDrop
+             ? *input->preparedParameterDrop
+             : 0;
+}
+
+// The caller-owned temporaries a call's receiver aliases: a moved receiver
+// with active cleanup stays in a temporary the caller destroys after the
+// call (the obligations the receiver's staging operations start).
+std::vector<MirDropObligationId>
+aliasedReceiverObligations(const MirBody &body, const MirInstruction &call) {
+  std::vector<MirDropObligationId> obligations;
+  const MirInstruction *input = receiverInput(body, call);
+  for (std::size_t depth = 0; input != nullptr && depth < 4; ++depth) {
+    for (const MirLifecycleEvent &event : input->lifecycle)
+      if ((event.kind == MirLifecycleEventKind::Initialize ||
+           event.kind == MirLifecycleEventKind::Move) &&
+          event.target != 0)
+        obligations.push_back(event.target);
+    if (input->operands.size() != 1 ||
+        input->operands.front().kind != MirOperandKind::Value)
+      break;
+    input = valueDefinition(body, input->operands.front().value);
+  }
+  return obligations;
+}
+
+// The binding a moved receiver came from, when the receiver input moved a
+// named place (`std::move(owner).method()`).
+HirBindingId movedReceiverBinding(const MirBody &body,
+                                  const MirInstruction &call) {
+  const MirInstruction *input = receiverInput(body, call);
+  for (std::size_t depth = 0; input != nullptr && depth < 4; ++depth) {
+    for (const MirOperand &operand : input->operands)
+      if (operand.kind == MirOperandKind::Move && operand.place != 0)
+        if (const MirPlace *place = body.findPlace(operand.place))
+          return place->binding;
+    if (input->operands.size() != 1 ||
+        input->operands.front().kind != MirOperandKind::Value)
+      return 0;
+    input = valueDefinition(body, input->operands.front().value);
+  }
+  return 0;
+}
+
+// Whether a call takes ownership of its receiver: a consuming (`&&`) member
+// or a once-invoked callable. Any other member called on a moved receiver
+// only aliases it, and the receiver is destroyed when the call ends.
+bool consumesReceiver(const MirProgram &program, const MirInstruction &call) {
+  if (call.callableInvocation == CallableInvocationCapability::Once)
+    return true;
+  if (call.functionTarget)
+    if (const MirFunctionInstance *target =
+            program.findFunctionInstance(*call.functionTarget))
+      return target->receiverMutability == ReceiverMutability::Consuming;
+  return false;
+}
+
 // Forward may-active dataflow over the body's lifecycle events, then every
-// normal-path Drop that may end an active task obligation.
+// normal-path Drop that may end an active task obligation, every non-consuming
+// call that destroys a moved receiver owning a task, and every normal return
+// of a consuming member whose receiver may still own a task.
 void auditBody(const MirProgram &program, const MirBody &body,
                MirBodyAddress address,
                std::vector<MirBorrowAuditFinding> &findings, bool firstOnly) {
@@ -79,8 +262,14 @@ void auditBody(const MirProgram &program, const MirBody &body,
       tasks[obligation.id] = true;
       any = true;
     }
-  if (!any || body.entry == 0 || body.entry > body.blocks.size())
+  const MirClassInstance *receiverClass = nullptr;
+  const std::vector<ReceiverTaskUnit> units =
+      receiverTaskUnits(program, address, receiverClass);
+  if ((!any && units.empty()) || body.entry == 0 ||
+      body.entry > body.blocks.size())
     return;
+  // Receiver unit bits follow the obligation and place bits.
+  const std::size_t receiverBase = 2 * (count + 1);
 
   // Per obligation: whether its lifecycle may be active, and whether its
   // place may still hold the value (a Move operand empties the place without
@@ -154,11 +343,25 @@ void auditBody(const MirProgram &program, const MirBody &body,
             (obligation.place == operand.place ||
              emptiesAggregate(obligation, operand.place)))
           state[holds(obligation.id)] = false;
+      if (!units.empty())
+        if (const MirPlace *place = body.findPlace(operand.place))
+          for (std::size_t unit = 0; unit < units.size(); ++unit)
+            if (movedReceiverUnit(program, *place, units[unit]))
+              state[receiverBase + unit] = false;
     };
     for (const MirOperand &operand : instruction.operands)
       moved(operand);
     if (instruction.receiver)
       moved(*instruction.receiver);
+    // A consuming member that aliases a caller-owned receiver temporary
+    // finishes the receiver's tasks itself (it owns them like a by-value
+    // parameter); the temporary the caller destroys afterwards holds none.
+    if (instruction.kind == MirInstructionKind::Call && instruction.receiver &&
+        consumesReceiver(program, instruction))
+      for (const MirDropObligationId id :
+           aliasedReceiverObligations(body, instruction))
+        if (id <= count && tasks[id])
+          state[holds(id)] = false;
     if (instruction.destination && instruction.kind != MirInstructionKind::Drop)
       for (const MirDropObligation &obligation : body.dropObligations)
         if (tasks[obligation.id] &&
@@ -168,11 +371,13 @@ void auditBody(const MirProgram &program, const MirBody &body,
       advance(state, event);
   };
   std::vector<std::optional<State>> entries(body.blocks.size());
-  State initial(2 * (count + 1), false);
+  State initial(receiverBase + units.size(), false);
   for (const MirDropObligation &obligation : body.dropObligations)
     if (obligation.initiallyActive && obligation.id != 0 &&
         obligation.id <= count)
       set(initial, obligation.id, true);
+  for (std::size_t unit = 0; unit < units.size(); ++unit)
+    initial[receiverBase + unit] = true;
   entries[body.entry - 1] = initial;
   std::vector<MirBlockId> pending{body.entry};
   const auto join = [&](MirBlockId target, const State &state) {
@@ -232,6 +437,32 @@ void auditBody(const MirProgram &program, const MirBody &body,
     for (const MirInstruction &instruction : block.instructions) {
       if (instruction.tombstone)
         continue;
+      // A non-consuming member called on a moved receiver aliases it, and
+      // the receiver is destroyed when the call ends: the obligation it
+      // transfers into the call ends there with no new owner.
+      if (instruction.kind == MirInstructionKind::Call &&
+          instruction.receiver && !consumesReceiver(program, instruction))
+        if (const MirDropObligationId receiver =
+                movedReceiverObligation(body, instruction);
+            receiver != 0 && receiver <= count && tasks[receiver] &&
+            state[receiver] && state[holds(receiver)])
+          for (const MirLifecycleEvent &event : instruction.lifecycle)
+            if (event.kind == MirLifecycleEventKind::TransferOut &&
+                event.source == receiver) {
+              MirBorrowAuditFinding finding{
+                  .body = address,
+                  .block = block.id,
+                  .instruction = instruction.id,
+                  .detail = "a task may still be owned by a receiver a "
+                            "non-consuming call destroys"};
+              attachMirFindingSource(body, finding);
+              finding.taskBinding = movedReceiverBinding(body, instruction);
+              finding.taskReceiverCall = true;
+              findings.push_back(std::move(finding));
+              if (firstOnly)
+                return;
+              break;
+            }
       if (instruction.kind == MirInstructionKind::Drop)
         for (const MirLifecycleEvent &event : instruction.lifecycle)
           if (event.kind == MirLifecycleEventKind::Drop &&
@@ -269,6 +500,27 @@ void auditBody(const MirProgram &program, const MirBody &body,
           }
       step(state, instruction);
     }
+    // A consuming member returns while a part of its receiver may still own
+    // a task; the caller gave up that obligation at the call.
+    if (block.terminator.kind == MirTerminatorKind::Return)
+      for (std::size_t unit = 0; unit < units.size(); ++unit)
+        if (state[receiverBase + unit]) {
+          MirBorrowAuditFinding finding{
+              .body = address,
+              .block = block.id,
+              .hirValue = block.terminator.hirValue,
+              .hirStatement = block.terminator.hirStatement,
+              .detail = "a consuming member's receiver may still own a task "
+                        "where it returns"};
+          finding.exitValue = block.terminator.hirValue;
+          finding.exitStatement = block.terminator.hirStatement;
+          finding.taskReceiverClass = receiverClass->id;
+          finding.taskReceiverField = units[unit].field;
+          findings.push_back(std::move(finding));
+          if (firstOnly)
+            return;
+          break;
+        }
   }
 }
 

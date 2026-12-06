@@ -41,7 +41,7 @@ containment, file-kind, and resource-limit errors. Compilation and the editor
 use the same loaded snapshot for these diagnostics.
 
 `GTI-S2131` through `GTI-S2140` belong to draft RFC 0015 (async slices 1
-and 3).
+to 3).
 Misplaced `async` and `await` used as a name are parser diagnostics
 (`GTI-P0001`, `GTI-P0002`). See
 [lexical syntax](../language/lexical-and-syntax.md#23-tokens-and-identifiers).
@@ -75,7 +75,14 @@ Misplaced `async` and `await` used as a name are parser diagnostics
   `GTI-S2138` reports only a task the exit cannot wait for, with a hint
   naming the shape: a synchronous function, a binding that may have been
   moved, an aggregate owner, or a task the propagating expression still
-  uses.
+  uses. A consuming (`&&`) member owns its receiver like a by-value
+  parameter: a normal return while a receiver field may still own a task is
+  `GTI-S2137` anchored at the return, with the owning field as related
+  information, and a `?` in the (synchronous) member is `GTI-S2138`. A
+  non-consuming member called on a moved receiver destroys the receiver when
+  the call ends, so a task it may still own is `GTI-S2137` at the call, with
+  the moved binding as related information. A combinator's task (`all`,
+  `race`, `timeout`) is an ordinary task for both codes.
 - `GTI-S2139` rejects an async function used as a function value.
 - `GTI-S2140` rejects an argument that may carry a borrow for a parameter
   that requires one that borrows nothing (`[[unborrowed(parameter)]]`, a

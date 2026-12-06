@@ -1,6 +1,6 @@
 # Async Functions and Await
 
-Status: Working draft of slices 1 and 2, and steps 3a to 3g of slice 3, of the draft
+Status: Working draft of slices 1, 2 and 3 of the draft
 [RFC 0015](https://github.com/lang-gti-official/rfcs/pull/16). The RFC is not
 an accepted design; this chapter records what the reference compiler
 implements today and marks the RFC's other parts as future work.
@@ -9,8 +9,9 @@ An async function is a function whose body can pause at an `await` and
 continue later, without a thread of its own. Calling one starts a **task**;
 awaiting the task waits for its body to finish and takes its result. Tasks
 run on one thread with a deterministic scheduler, which can also suspend a
-task until a deadline (section 5), ask a task to stop early (section 6) and
-run a set of tasks as a group (section 7). There is no I/O yet.
+task until a deadline (section 5), ask a task to stop early (section 6), run
+a set of tasks as a group (section 7) and wait for two tasks at once
+(section 8). There is no I/O yet.
 
 ## 1. Declaring an async function
 
@@ -66,6 +67,45 @@ The compiler rejects:
   tasks its local bindings own (section 6); every other owned task must be
   cancelled and awaited before the `?`.
 
+A consuming (`&&`) member takes ownership of its receiver exactly as a
+by-value parameter takes its argument
+([ownership](ownership-and-lifetimes.md)), so the caller's obligation ends
+at the call and the member inherits it: every task its receiver's fields own
+must be consumed, by moving it out of its field (`std::move(this.work)`) to
+an owner that awaits it, before each normal return (`GTI-S2137`), and a `?`
+in the member is `GTI-S2138` while one is still owned, because a member is
+synchronous. Any other member called on a moved receiver
+(`std::move(owner).peek()`) only uses it; the receiver is destroyed when that
+call ends, so a task it still owns is `GTI-S2137` at the call:
+
+```gti
+import std.async;
+
+async int32_t compute(int32_t value) {
+  await std::async::yield_now();
+  return value * 2;
+}
+
+class Job {
+public:
+  mut std::task<int32_t> work;
+  Job(std::task<int32_t> work) : work(std::move(work)) {}
+  int32_t finish() && { return std::async::run(std::move(this.work)); }
+  // int32_t forget() && { return 0; }  // GTI-S2137: drops the running task
+};
+
+int main() {
+  Job job{compute(3)};
+  return std::move(job).finish() == 6 ? 0 : 1;
+}
+```
+
+A destructor cannot move a field out (`GTI-S2018`), so a type with a
+destructor never finishes its tasks itself: whoever destroys a value that may
+still own a task is rejected as above. A lambda that captures a task owns it
+through its captures; destroying the lambda while it may still own the task
+is `GTI-S2137`.
+
 ## 3. Await
 
 `await operand` is a prefix operator inside an async function body. Its
@@ -74,8 +114,9 @@ operand must satisfy the concept `std::awaitable`, which the standard module
 whatever it awaits, or the `await` is rejected with `GTI-S2134` and a hint to
 add the import. Only standard library units may declare conformance blocks for
 the concept (`GTI-S2134`). The awaitable types are `std::task<T>`, whose
-`await` produces `T`, `std::async::yield_awaitable` and
-`std::async::sleep_awaitable`.
+`await` produces `T`, `std::async::yield_awaitable`,
+`std::async::sleep_awaitable`, `std::async::cancellation_query` (section 6),
+and `std::async::task_group<T>` and its `next_awaitable<T>` (section 7).
 
 The protocol has three operations, all called by the compiler or the
 scheduler, never written by programs: `await_suspend(T&, waker)` reports
@@ -112,6 +153,18 @@ applies `?` to the awaited result and propagates an error value out of the
 awaiting async function:
 
 ```gti
+import std.async;
+
+enum class lookup_error { missing };
+
+async expected<int32_t, lookup_error> lookup(int32_t key) {
+  await std::async::yield_now();
+  if (key < 0) {
+    return unexpected(lookup_error::missing);
+  }
+  return key * 10;
+}
+
 async expected<int32_t, lookup_error> combined(int32_t key) {
   int32_t first = ?await lookup(1);
   int32_t second = ?await lookup(key);
@@ -141,7 +194,7 @@ hook, which wakes its awaiter.
 
 `std::async::run` panics when no task is runnable and no timer is pending
 before `task` finishes, when it is called from inside a task that `run` is
-already driving, and when it is called during failure cleanup (section 8).
+already driving, and when it is called during failure cleanup (section 10).
 
 ## 5. Timers
 
@@ -253,7 +306,7 @@ handles.
   after handling the error, or the value of a task that had already finished.
   A request never removes a result. `cancel` is an ordinary synchronous
   function, so synchronous code can request and then `run` the task. The
-  returned task keeps the loans of the original (section 7).
+  returned task keeps the loans of the original (section 9).
 - The request is **sticky**: it stays set for the rest of the task. A task
   asleep wakes at once with `wait_error::cancelled`; a sleep started later
   fails at once, without suspending. A task awaiting another task passes the
@@ -412,7 +465,76 @@ liveness. The rule is written on `spawn`'s parameter as
 (`GTI-S2099` elsewhere) until RFC 0004 decides how a declaration states that
 an argument carries no borrow.
 
-## 8. Borrowing
+## 8. Combinators
+
+`std.async` waits for two tasks at once with three async functions. Each
+takes two tasks with non-`void` results (a `void` task is `GTI-S2029`; await
+it directly or wrap it) and returns a task:
+
+- `std::async::all(first, second)` waits for both and produces a
+  `std::pair<A, B>` (`std.utility`) of their results, `first`'s first. It
+  cancels nothing.
+- `std::async::race(first, second)` produces the result of whichever
+  finishes first as a `std::async::either<A, B>`, `first(value)` or
+  `second(value)`. Before returning it asks the other task to cancel and waits
+  for it, and destroys that task's result. The first to finish wins even when
+  both had finished before `race` looked.
+- `std::async::timeout(task, duration)` and `timeout_at(task, deadline)`
+  produce a `std::async::timed<T>`: `finished(value)` when the task finished
+  before the deadline, or `expired(value)` when the deadline passed first and
+  the task was then asked to cancel and awaited. Either way the value is the
+  task's own result, usually its `cancelled` error when it expired. The
+  deadline is measured on the scheduler's clock (`std::async::now()`), so
+  timeouts follow the virtual clock.
+
+A request on a combinator's task reaches both of its tasks at once (a
+timeout's sleeper included), and nested combinators pass it on further. For
+more than two tasks, or any number of tasks of one result type, use a task
+group (section 7).
+
+```gti
+import std.async;
+import std.chrono;
+
+async expected<int32_t, std::async::wait_error> fetch(int64_t ms, int32_t value) {
+  ?await std::async::sleep(std::chrono::milliseconds(ms));
+  return value;
+}
+
+async int32_t first_answer() {
+  switch (await std::async::race(fetch(30, 1), fetch(10, 2))) {
+  case std::async::either<expected<int32_t, std::async::wait_error>,
+                          expected<int32_t, std::async::wait_error>>::first(value):
+    return 1;
+  case std::async::either<expected<int32_t, std::async::wait_error>,
+                          expected<int32_t, std::async::wait_error>>::second(value):
+    return 2;  // taken at 10 ms; fetch(30, 1) ended early with cancelled
+  }
+}
+
+async int32_t bounded() {
+  switch (await std::async::timeout(fetch(100, 3), std::chrono::milliseconds(20))) {
+  case std::async::timed<expected<int32_t, std::async::wait_error>>::finished(value):
+    return 0;
+  case std::async::timed<expected<int32_t, std::async::wait_error>>::expired(value):
+    return value.has_value() ? 1 : 2;  // 2: the task reported cancelled at 20 ms
+  }
+}
+
+int main() {
+  return std::async::run_with_virtual_clock(first_answer()) == 2 &&
+                 std::async::run_with_virtual_clock(bounded()) == 2
+             ? 0
+             : 1;
+}
+```
+
+Unlike group members, the tasks passed to a combinator may borrow: they are
+ordinary by-value task parameters (section 9), so the combinator's task holds
+both tasks' loans until it is consumed, and two tasks that borrow one owner in
+conflicting ways are rejected at the call (`GTI-S2017`).
+
+## 9. Borrowing
 
 Each local of an async function lives in the task's frame, which does not
 move while the task is suspended. References between locals therefore stay
@@ -488,7 +610,7 @@ access: a caller may read what `b` reads, but not what `a` reads, until the
 combined task is consumed. Two arguments that borrow one owner in conflicting
 ways are rejected at the call (`GTI-S2017`).
 
-## 9. Failure
+## 10. Failure
 
 A failure inside a task is contained there: the task's live locals are
 cleaned up and the process terminates with the failure report, as for any
@@ -508,16 +630,20 @@ failing process ends: heap memory outlives a managed worker thread, so a
 worker's failure, which re-raises when the worker is joined, does not reclaim
 it.
 
-## 10. Not yet supported
+## 11. Not yet supported
 
 These parts of RFC 0015 are future work:
 
 - async member functions, async `main`, async lambdas, and async functions
   with parameter packs;
-- the combinators `all`, `race` and `timeout` over individual tasks (step
-  3h of slice 3);
+- combinators over more than two tasks or over `void` tasks (use a task
+  group), which wait for tuple and pack-alternative facilities;
 - group members that borrow: a group cannot yet carry its members' loans
-  (RFC 0004);
+  (RFC 0004), and the `[[unborrowed]]` rule is reserved to the standard
+  library;
+- a `?` exit cannot wait for a task that another waited-for task borrows
+  mutably: the exit's cancellation request reads the borrowed task, which is
+  `GTI-S2017` at the `?`;
 - async sockets, HTTP and processes (slices 4 and 5);
 - multi-threaded scheduling, and sending tasks between threads;
 - user-defined awaitable types;
