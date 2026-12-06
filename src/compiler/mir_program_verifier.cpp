@@ -1069,14 +1069,9 @@ concreteMirTypeTraits(const MirProgram &program, const SemanticType &type,
       256 + program.lambdaInstances().size() + program.classInstances().size())
     return std::nullopt;
   if (type.kind == SemanticType::Class) {
-    const auto owner = std::find_if(program.classInstances().begin(),
-                                    program.classInstances().end(),
-                                    [&](const MirClassInstance &candidate) {
-                                      return candidate.type == type;
-                                    });
-    return owner == program.classInstances().end()
-               ? std::nullopt
-               : std::optional{owner->traits};
+    const auto *owner =
+        findMirClassByType(program, type, MirClassTypeMatch::First);
+    return owner == nullptr ? std::nullopt : std::optional{owner->traits};
   }
   if (type.kind == SemanticType::Enum) {
     if (const auto *enumeration = program.findPayloadEnum(type))
@@ -1189,10 +1184,9 @@ storagePayloadTraits(const MirProgram &program, const SemanticType &type,
     return true;
   };
   if (type.kind == SemanticType::Class) {
-    const auto owner = std::find_if(
-        program.classInstances().begin(), program.classInstances().end(),
-        [&](const auto &candidate) { return candidate.type == type; });
-    if (owner == program.classInstances().end())
+    const auto *owner =
+        findMirClassByType(program, type, MirClassTypeMatch::First);
+    if (owner == nullptr)
       return std::nullopt;
     for (const auto &base : owner->structuralBases)
       if (!base.interface && !include(base.type, false))
@@ -1275,10 +1269,9 @@ conditionalCapabilities(const MirProgram &program, const SemanticType &type,
   if (type.kind != SemanticType::Class ||
       std::find(visiting.begin(), visiting.end(), type) != visiting.end())
     return false;
-  const auto found = std::find_if(
-      program.classInstances().begin(), program.classInstances().end(),
-      [&](const auto &candidate) { return candidate.type == type; });
-  if (found == program.classInstances().end() ||
+  const auto *found =
+      findMirClassByType(program, type, MirClassTypeMatch::First);
+  if (found == nullptr ||
       found->transferPolicy == ConcurrencyCapabilityPolicy::Denied)
     return false;
   visiting.push_back(type);
@@ -6365,12 +6358,9 @@ findStoredCarrierReferenceInventory(const MirProgram &program,
                  ? std::optional{std::vector<MirStoredCarrierReference>{}}
                  : std::nullopt;
     }
-    const auto instance = std::find_if(program.classInstances().begin(),
-                                       program.classInstances().end(),
-                                       [&](const MirClassInstance &candidate) {
-                                         return candidate.type == current;
-                                       });
-    if (instance == program.classInstances().end()) {
+    const auto *instance =
+        findMirClassByType(program, current, MirClassTypeMatch::First);
+    if (instance == nullptr) {
       visiting.pop_back();
       return std::nullopt;
     }
@@ -14602,17 +14592,7 @@ namespace {
 [[nodiscard]] const MirClassInstance *
 uniqueMirClassInstanceForType(const MirProgram &program,
                               const SemanticType &type) {
-  const MirClassInstance *result = nullptr;
-  for (const MirClassInstance &instance : program.classInstances()) {
-    if (instance.type != type) {
-      continue;
-    }
-    if (result != nullptr) {
-      return nullptr;
-    }
-    result = &instance;
-  }
-  return result;
+  return findMirClassByType(program, type, MirClassTypeMatch::Unique);
 }
 
 [[nodiscard]] const MirClassInstance *

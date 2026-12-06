@@ -148,6 +148,14 @@ conservativeMirRetentions(const MirCarrierFlow &flow);
 deriveMirCarrierFlow(const MirBody &body, const MirProgram *program = nullptr,
                      bool includeBlockEntries = false);
 
+enum class MirClassTypeMatch { First, Unique };
+
+// Exact type equality selects a concrete specialization. Unique queries reject
+// duplicate rows, including malformed MIR presented to the verifier.
+[[nodiscard]] const MirClassInstance *
+findMirClassByType(const MirProgram &program, const SemanticType &type,
+                   MirClassTypeMatch match);
+
 class MirCarrierAnalysis {
 public:
   explicit MirCarrierAnalysis(const MirProgram &program);
@@ -172,6 +180,9 @@ public:
 
 private:
   friend class MirCarrierAnalysisScope;
+  friend const MirClassInstance *findMirClassByType(const MirProgram &,
+                                                    const SemanticType &,
+                                                    MirClassTypeMatch);
   friend std::uint64_t activeMirCarrierSession(const MirProgram &program);
   friend MirCarrierFlow deriveMirCarrierFlow(const MirBody &body,
                                              const MirProgram *program,

@@ -1025,8 +1025,9 @@ the normal build path.
 Eligible native C, C++, Objective-C and Objective-C++ inputs, including those
 from dependency packages, also reuse individual objects. Each key includes
 compiler and environment identity, compile arguments, declared include trees,
-and the discovered header and preprocessed contents. A compiler invocation
-that emits diagnostics runs again so its output remains observable. Native
+and the discovered header and preprocessed contents. The object cache records successful compiler output alongside each object.
+Verbose builds replay that output when restoring the object. An invocation
+whose output names its temporary staging file runs again. Native
 object reuse requires ordinary cache admission and is disabled for debug
 information, instrumentation and build reports.
 

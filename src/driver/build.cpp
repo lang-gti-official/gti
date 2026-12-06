@@ -2704,7 +2704,8 @@ std::string compilationObjectsPayload(const std::vector<std::string> &objects) {
 std::optional<std::vector<std::string>>
 readCompilationObjects(const std::filesystem::path &entry, std::string_view key,
                        std::size_t expectedObjects,
-                       std::optional<std::string> &warning) {
+                       std::optional<std::string> &warning,
+                       bool allowEmptyLastPart = false) {
   std::error_code error;
   if (!std::filesystem::is_regular_file(entry, error))
     return std::nullopt;
@@ -2733,7 +2734,8 @@ readCompilationObjects(const std::filesystem::path &entry, std::string_view key,
         std::vector<std::string> objects;
         for (std::size_t index = 0; index < *count; ++index) {
           const auto size = length();
-          if (!size || *size == 0 || *size > payload.size())
+          if (!size || *size > payload.size() ||
+              (*size == 0 && !(allowEmptyLastPart && index + 1 == *count)))
             break;
           objects.emplace_back(payload.substr(0, *size));
           payload.remove_prefix(*size);
@@ -5356,6 +5358,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     // Reap a still-running child before removing its output on an early return.
     std::optional<TemporaryArtifact> cleanup;
     std::optional<StartedProcess> process;
+    std::string cachedOutput;
   };
   std::deque<NativeCompileJob> jobs;
   const auto finishNext = [&]() {
@@ -5368,7 +5371,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       process = job.process->wait();
       // A cached object must reproduce all observable compiler diagnostics and
       // still match the inputs that were discovered before compilation.
-      if (job.input && process->succeeded() && process->output.empty() &&
+      if (job.input && process->succeeded() &&
+          process->output.find(job.staged.string()) == std::string::npos &&
           !managedPathDiagnostic(*request.managedOutput(), job.row, true)) {
         auto record = readNativeDiscoveryRecord(job.input->memo);
         bool repaired = false;
@@ -5379,7 +5383,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                                      *record);
           if (current.finish() == job.input->digest) {
             if (auto bytes = readTextFile(job.staged, error)) {
-              auto payload = compilationObjectsPayload({std::move(*bytes)});
+              auto payload = compilationObjectsPayload(
+                  {std::move(*bytes), process->output});
               if (!publishTextAtomically(
                       job.row, job.key + digestText(payload) + payload, error))
                 result.cache.warning =
@@ -5390,6 +5395,10 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       }
       if (process->succeeded() && !request.captureSuccessfulNativeOutput())
         process->output.clear();
+    } else if (!job.cachedOutput.empty()) {
+      process.emplace();
+      process->exitCode = 0;
+      process->output = std::move(job.cachedOutput);
     }
     const bool compiled = !process || process->succeeded();
     std::optional<ArtifactPublishResult> published;
@@ -5438,26 +5447,37 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         nativeKeys[index].source == job.source) {
       job.input = &nativeKeys[index];
       IdentityBuilder identity;
-      identity.add("native-object-v1", job.input->memo.filename().string());
+      identity.add("native-object-v2", job.input->memo.filename().string());
+      // The native compiler may localize or color the captured diagnostics.
+      for (const char *name :
+           {"LANG", "LC_ALL", "LC_MESSAGES", "LANGUAGE", "GCC_COLORS",
+            "CLANG_FORCE_COLOR_DIAGNOSTICS", "NO_COLOR", "TERM"}) {
+        if (const char *value = std::getenv(name))
+          identity.add(name, value);
+      }
       identity.add("translation-unit", job.input->digest);
       for (const auto &argument : job.command)
         identity.add("compile.arg", argument == job.staged.string()
                                         ? std::string_view("<object>")
                                         : std::string_view(argument));
       job.key = identity.finish();
-      job.row = request.cache()->root / "native-object-v1" / job.key;
+      job.row = request.cache()->root / "native-object-v2" / job.key;
       if (managedPathDiagnostic(*request.managedOutput(), job.row, false))
         job.input = nullptr;
     }
     bool reused = false;
     if (job.input) {
       ++result.cache.nativeSources;
-      if (auto bytes = readCompilationObjects(job.row, job.key, 1,
-                                              result.cache.warning)) {
+      if (auto bytes = readCompilationObjects(job.row, job.key, 2,
+                                              result.cache.warning, true)) {
         std::string error;
         reused = writeBinaryFile(job.staged, bytes->front(), error);
-        if (reused)
+        if (reused) {
           ++result.cache.reusedNativeSources;
+          if (request.captureSuccessfulNativeOutput())
+            job.cachedOutput = std::move(bytes->back());
+          job.command.clear();
+        }
       }
     }
     if (!reused)

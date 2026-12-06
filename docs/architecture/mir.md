@@ -3344,6 +3344,12 @@ another body restores the previous index; thread-local scope isolates concurrent
 verification. No index survives a body edit, and mutable lowering queries retain
 the scan path.
 
+During whole-program verification, class layout and relocation queries group
+instances by class declaration and compare the complete instantiated type. Queries
+that require a unique instance reject duplicate matches. The index belongs to
+the immutable verification session. Queries outside that session scan the current
+program.
+
 Text-contract verification likewise retains each body's Stored dependencies in
 inventory order for its read-only invocation. Operand designation checks still
 apply their complete field/path predicates and first-match rules, but do not
