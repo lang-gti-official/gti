@@ -595,7 +595,10 @@ CompilationResult compileToSelectedBackend(const CompilationRequest &request,
       detail::analyzeForArtifact(compile, std::move(inputs), progress);
   if (runtimeText) {
     *runtimeText = {};
-    runtimeText->sites = verifiedRuntimeTextLiterals(frontend);
+    runtimeText->sites = verifiedRuntimeTextLiterals(
+        frontend, compile.llvmCodegenUnits().units > 1
+                      ? &runtimeText->bodies.inputs
+                      : nullptr);
   }
   auto backend =
       selectedBackend(compile, unitCache, runtimeText, packageCode.get());

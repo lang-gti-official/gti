@@ -1588,7 +1588,7 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
   }
 
   if (runtimeText)
-    identity.add("llvm.runtime-text", "checked-data-object-v1");
+    identity.add("llvm.runtime-text", "verified-body-queries-v3");
 
   // The independent machine-code producer shares the ordinary compiler,
   // target and policy identity. Its per-unit input is finalized LLVM bitcode.
@@ -2704,12 +2704,16 @@ std::string compilationObjectsPayload(const std::vector<std::string> &objects) {
 std::optional<std::vector<std::string>>
 readCompilationObjects(const std::filesystem::path &entry, std::string_view key,
                        std::size_t expectedObjects,
-                       std::optional<std::string> &warning) {
+                       std::optional<std::string> &warning,
+                       std::string *checkedHeader = nullptr) {
   std::error_code error;
   if (!std::filesystem::is_regular_file(entry, error))
     return std::nullopt;
   std::string detail;
-  auto record = readTextFile(entry, detail);
+  auto record =
+      readTextFile(entry, detail,
+                   checkedHeader ? detail::maxRuntimeTextRecordBytes
+                                 : std::numeric_limits<std::size_t>::max());
   constexpr std::size_t digestLength = 64;
   const auto headerSize = key.size() + digestLength;
   if (record && record->size() > headerSize && record->starts_with(key)) {
@@ -2738,8 +2742,11 @@ readCompilationObjects(const std::filesystem::path &entry, std::string_view key,
           objects.emplace_back(payload.substr(0, *size));
           payload.remove_prefix(*size);
         }
-        if (objects.size() == *count && payload.empty())
+        if (objects.size() == *count && payload.empty()) {
+          if (checkedHeader)
+            *checkedHeader = bytes.substr(0, headerSize);
           return objects;
+        }
       }
     }
   }
@@ -2748,16 +2755,24 @@ readCompilationObjects(const std::filesystem::path &entry, std::string_view key,
   return std::nullopt;
 }
 
+std::optional<std::filesystem::path>
+verifiedFunctionStamp(std::string_view key);
+
 // The record is atomically replaced as one unit so a concurrent writer cannot
 // mix a freshly proven plan with native code compiled for another baseline.
-class ProjectRuntimeTextSnapshot {
+class ProjectVerifiedSnapshot {
 public:
-  ProjectRuntimeTextSnapshot(const ExecutableBuildRequest &request,
-                             const detail::RuntimeTextInputs &inputs)
+  ProjectVerifiedSnapshot(const ExecutableBuildRequest &request,
+                          const detail::RuntimeTextInputs &inputs)
       : request(request), inputs(inputs),
-        path(request.cache()->root / "runtime-text-v1" / inputs.key) {}
+        path(request.cache()->root / "runtime-text-v1" / inputs.key),
+        stamp(verifiedFunctionStamp(inputs.key)) {
+    if (stamp)
+      *stamp += ".body";
+  }
 
-  bool load(const CompilationInputs &current, BackendArtifact &artifact) const {
+  bool load(const CompilationInputs &current, BackendArtifact &artifact,
+            BuildCacheResult &cache, LlvmRuntimeTextPlan &next) const {
     std::error_code error;
     if (!current.diagnostics.empty() ||
         managedPathDiagnostic(*request.managedOutput(), path, false) ||
@@ -2767,26 +2782,64 @@ public:
       return false;
     std::optional<std::string> warning;
     const auto count = request.compilation().llvmCodegenUnits().units;
-    auto parts = readCompilationObjects(path, inputs.key, count + 1, warning);
+    std::string header;
+    auto parts =
+        readCompilationObjects(path, inputs.key, count + 1, warning, &header);
     if (!parts)
+      return false;
+    // Never send unauthenticated project bytes to LLVM. The stamp covers the
+    // exact in-memory plan, prior objects and bitcode, even across a rename.
+    std::string stampError;
+    if (!stamp ||
+        !std::filesystem::is_regular_file(
+            std::filesystem::symlink_status(*stamp, error)) ||
+        error || readTextFile(*stamp, stampError, header.size()) != header)
       return false;
     auto receipt = detail::decodeRuntimeTextReceipt(parts->back());
     if (!receipt || !detail::matchRuntimeTextSources(inputs, current.sources,
                                                      receipt->sourceFingerprint,
                                                      receipt->plan, true))
       return false;
+    parts->pop_back();
+    auto &queries = receipt->plan.bodies;
+    std::set<std::size_t> changedBodies;
+    for (std::size_t i = 0; i < queries.replacements.size(); ++i)
+      if (queries.replacements[i])
+        changedBodies.insert(queries.inputs[i].owner);
+    unsigned rebuilt = 0;
     try {
-      // On replay the final record member is no longer needed. Replace it
-      // with the new target data object and pass the complete object list to
-      // the ordinary native build, linking and publication path.
-      parts->back() = emitLlvmRuntimeTextObject(
-          request.compilation().target(),
-          llvmBackendOptions(request.compilation()), receipt->plan);
+      const auto options = llvmBackendOptions(request.compilation());
+      const auto &target = request.compilation().target();
+      if (!changedBodies.empty()) {
+        if (!detail::checkChangedBodies(request.compilation(), queries))
+          return false;
+        auto edited = rebuildLlvmBodyUnits(target, options, queries, *parts);
+        if (!edited || !*edited)
+          return false;
+        rebuilt = *edited;
+      }
+      if (!receipt->plan.sites.empty())
+        parts->push_back(
+            emitLlvmRuntimeTextObject(target, options, receipt->plan));
     } catch (const std::exception &) {
       return false;
     }
     if (parts->back().empty())
       return false;
+    if (rebuilt) {
+      for (std::size_t i = 0; i < queries.inputs.size(); ++i)
+        if (queries.replacements[i])
+          queries.inputs[i].spelling =
+              std::move(queries.replacements[i]->source);
+      queries.replacements.clear();
+      next = std::move(receipt->plan);
+      cache.detail = "reused verified bodies; changed body queries: " +
+                     std::to_string(changedBodies.size());
+      cache.codegenUnits = count;
+      cache.reusedCodegenUnits = count - rebuilt;
+    } else {
+      cache.detail = "reused verified code for runtime text edits";
+    }
     artifact = {.kind = BackendArtifactKind::Object,
                 .extension = ".o",
                 .objects = std::move(*parts)};
@@ -2795,9 +2848,10 @@ public:
 
   void save(const CompilationResult &result, LlvmRuntimeTextPlan &plan) const {
     const auto units = request.compilation().llvmCodegenUnits().units;
-    if (!result.diagnostics.empty() || !result.testCases.empty() ||
-        !result.artifact || result.artifact->objects.size() != units + 1 ||
-        plan.sites.empty())
+    if (!stamp || !result.diagnostics.empty() || !result.testCases.empty() ||
+        !result.artifact ||
+        result.artifact->objects.size() != units + !plan.sites.empty() ||
+        (plan.sites.empty() && plan.bodies.inputs.empty()))
       return;
     const auto fingerprint =
         detail::buildSourceMaterialsSha256(inputs.materials);
@@ -2805,7 +2859,7 @@ public:
                                          plan, false))
       return;
     auto receipt = detail::encodeRuntimeTextReceipt(fingerprint, plan);
-    if (receipt.empty())
+    if (receipt.empty() || receipt.size() > detail::maxRuntimeTextRecordBytes)
       return;
     std::size_t total = receipt.size();
     const auto &objects = result.artifact->objects;
@@ -2829,13 +2883,15 @@ public:
     if (header.size() + payload.size() > detail::maxRuntimeTextRecordBytes)
       return;
     std::string error;
-    publishTextAtomically(path, header + payload, error);
+    if (publishTextAtomically(path, header + payload, error))
+      publishTextAtomically(*stamp, header, error);
   }
 
 private:
   const ExecutableBuildRequest &request;
   const detail::RuntimeTextInputs &inputs;
   std::filesystem::path path;
+  std::optional<std::filesystem::path> stamp;
 };
 
 // Project-local receipts are performance hints. Competing rebuilds may
@@ -4900,8 +4956,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   detail::RuntimeTextInputs runtimeInputs;
   LlvmRuntimeTextPlan runtimePlan;
   bool hasRuntimeData = false;
-  bool reusedRuntimeText = false;
-  std::optional<ProjectRuntimeTextSnapshot> runtimeSnapshot;
+  bool reusedSnapshot = false;
+  std::optional<ProjectVerifiedSnapshot> runtimeSnapshot;
   std::optional<std::filesystem::path> cacheEntry;
   std::optional<std::filesystem::path> objectEntry;
   std::string unitProducer;
@@ -5190,16 +5246,16 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     runtimeSnapshot.emplace(request, runtimeInputs);
     BackendArtifact artifact;
     if (!corruptCacheEntry &&
-        runtimeSnapshot->load(compilationInputs, artifact)) {
+        runtimeSnapshot->load(compilationInputs, artifact, result.cache,
+                              runtimePlan)) {
+      hasRuntimeData = artifact.objects.size() > codegen.units;
       result.compilation.artifact = std::move(artifact);
       result.compilation.sources = std::move(compilationInputs.sources);
       result.compilation.status = CompilationStatus::Success;
-      result.cache.detail = "reused verified code for runtime text edits";
-      reusedRuntimeText = true;
-      hasRuntimeData = true;
+      reusedSnapshot = true;
     }
   }
-  if (!compiledLibrary && !reusedObject && !reusedRuntimeText) {
+  if (!compiledLibrary && !reusedObject && !reusedSnapshot) {
     auto compilation = request.compilation();
     std::optional<ProjectFrontendSnapshot> frontendSnapshot;
     if (codegen.incremental && !unitProducer.empty() &&
@@ -5905,7 +5961,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                              pathError.value_or(error);
   }
 
-  if (runtimeSnapshot && hasRuntimeData && !reusedRuntimeText)
+  if (runtimeSnapshot && !reusedObject &&
+      (!reusedSnapshot || !runtimePlan.bodies.inputs.empty()))
     runtimeSnapshot->save(result.compilation, runtimePlan);
 
   if (cacheEntry && !result.cache.key.empty()) {

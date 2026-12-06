@@ -936,7 +936,10 @@ partitioning with that count. Library producers, compiled imports and build
 reports retain their existing artifact modes by default. On an eligible
 `-O0` build, GTI groups ordinary function definitions by source unit, assigns
 generated functions deterministically, and places shared data such as failure
-descriptors in a separate unit. After resolving linkage and removing unused
+descriptors in a separate unit. With at least four units the entry source
+gets its own code partition so changing it avoids emitting unrelated
+dependencies. Builds using package partitions retain their dedicated
+consumer and dependency groups. After resolving linkage and removing unused
 declarations, each unit's LLVM input, producer, partition and configuration
 identify its cached object. A hit skips the unit's LLVM optimization and
 machine-code generation. An edited body or a changed field access in a caller
@@ -997,13 +1000,14 @@ Every invocation supplies its own token arena,
 source locations, hygiene and execution limits. Verbose builds report
 restored macro programs separately from body proofs.
 
-GTI still generates initial LLVM IR on a target miss.
+GTI generates initial LLVM IR on a target miss unless it can reuse a
+verified executable snapshot as described below.
 Optimized builds, debug information
 and LLVM constructs requiring whole-module treatment keep the whole-module
 pipeline, followed by machine-code unit reuse where supported.
 
-A hosted executable built in incremental mode at `-O0` can also reuse its
-verified code after an edit to a runtime string argument. During a normal
+A hosted executable built in incremental mode at `-O0` can reuse verified
+code after an edit to a runtime string argument. During a normal
 build, the frontend identifies eligible string literals in application code
 and records their concrete uses. LLVM gives each eligible source position a
 descriptor in a separate data object. Equal strings still share their backing
@@ -1013,14 +1017,38 @@ On a subsequent build the driver checks the complete source graph, compiler,
 configuration and native inputs. It reconstructs the previous source identity
 by substituting the recorded bytes at the certified positions. A match lets it
 regenerate the data object and link it with the previously compiled code.
-Every other source change goes through the normal frontend. Verbose output
-reports when GTI reuses verified code for runtime text edits.
+Verbose output reports when GTI reuses verified code for runtime text edits.
 
 This path accepts plain, unescaped printable ASCII in a checked call taking
 a string view by value. An edit that changes token width also requires proof
 that the change preserves observable source locations. Compile-time uses,
 debug info, instrumentation and unreadable or mismatched cache records take
 the normal build path.
+
+Multi-unit builds also record checked function inputs and their LLVM units
+in the snapshot. Each unit containing an input keeps bitcode from before
+machine-code generation. Compiler-only markers associate each input with
+its definition or operand and are removed before optimization. The driver
+checks the snapshot digest against a private per-user stamp before decoding
+any bitcode. A missing stamp or an edit outside the recorded inputs selects
+the normal compilation pipeline.
+
+For a closed function on `int` and `bool`, the input is the entire body
+and its environment consists of the declared value parameters. Only
+built-in scalar operations and local control flow are eligible. GTI checks
+the changed body through the frontend, including MIR verification, and
+compares its result type, parameter types, failure ABI and effects with
+the previous contract. A new lookup, borrow, possible defined failure or
+other contract change sends the program through normal caller checking.
+In larger functions a plain Boolean or unsuffixed decimal integer returned
+directly or through conditional result arms can be checked independently
+when its default type and the verified return type agree. The compiler
+requires a unique source-to-HIR correspondence and a matching MIR literal.
+
+On a match GTI rebuilds only the affected LLVM units, checks their marker
+inventory and verifies the resulting IR. A successful build advances the
+snapshot so the next edit need only check newly changed inputs. Verbose
+output counts distinct changed bodies and reused code generation units.
 
 Eligible native C, C++, Objective-C and Objective-C++ inputs, including those
 from dependency packages, also reuse individual objects. Each key includes

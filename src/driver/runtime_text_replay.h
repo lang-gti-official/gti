@@ -3,7 +3,14 @@
 #include "build_source_identity.h"
 #include "gti/llvm_runtime_text.h"
 
+namespace lang::driver {
+class CompilationRequest;
+}
+
 namespace lang::driver::detail {
+
+[[nodiscard]] bool checkChangedBodies(const CompilationRequest &request,
+                                      LlvmBodyQueries &queries);
 
 // All paths and source contents come from the current source loader. A stored
 // path can only name a unit already in this input set.
@@ -28,8 +35,9 @@ encodeRuntimeTextReceipt(std::string_view sourceFingerprint,
 decodeRuntimeTextReceipt(std::string_view contents);
 
 // Reconstruct the verified source fingerprint by substituting each originally
-// proved payload back into the currently loaded bytes. A replay requires a
-// changed covered site. Seeding instead checks the exact original spellings.
+// proved payload back into the currently loaded bytes. A replay records
+// changed inputs and their current positions. The frontend still has to
+// check any changed definitions. Seeding requires exact original spellings.
 [[nodiscard]] bool matchRuntimeTextSources(const RuntimeTextInputs &inputs,
                                            const SourceManager &sources,
                                            std::string_view baselineFingerprint,

@@ -6,6 +6,8 @@
 #include "checked_reductions.h"
 #include "debug_info.h"
 #include "dispatch.h"
+#include "gti/llvm_runtime_text.h"
+#include "gti/runtime_text_literals.h"
 #include "gti/support.h"
 #include "instrumentation.h"
 #include "loop_invariants.h"
@@ -595,7 +597,7 @@ llvm::GlobalVariable *Session::textLiteral(std::string_view text) {
   if (const auto found = textLiterals_.find(key); found != textLiterals_.end())
     return found->second;
   auto *data = llvm::ConstantDataArray::getString(context_, text, true);
-  if (options_.runtimeText) {
+  if (options_.runtimeText && !options_.runtimeText->sites.empty()) {
     auto *storage = declareFixedText(text, data->getType());
     textLiterals_.emplace(key, storage);
     return storage;
@@ -1012,6 +1014,133 @@ static void optimizeIncrementalUnit(llvm::Module &unit,
     throw std::logic_error("invalid optimized incremental unit: " + error);
 }
 
+static constexpr auto bodyMarker = "gti.body.input";
+static constexpr auto checkedDefinition = "gti.checked.definition";
+
+static llvm::MDNode *bodyInputMarker(llvm::LLVMContext &context,
+                                     std::size_t index) {
+  return llvm::MDNode::get(context,
+                           llvm::MDString::get(context, std::to_string(index)));
+}
+
+void Session::markBodyInput(llvm::Instruction &instruction, std::size_t index) {
+  instruction.setMetadata(bodyMarker,
+                          bodyInputMarker(instruction.getContext(), index));
+}
+
+// Preserve the original definition's linkage, placement and incoming calls.
+// Only blocks whose operands are local to the new body may move.
+static bool replaceLocalDefinition(llvm::Function &dest,
+                                   llvm::StringRef bytes) {
+  auto module = llvm::parseBitcodeFile(
+      llvm::MemoryBufferRef(bytes, "checked-body"), dest.getContext());
+  if (!module) {
+    llvm::consumeError(module.takeError());
+    return false;
+  }
+  auto *source = (*module)->getFunction(checkedDefinition);
+  if (!source || source->isDeclaration() ||
+      source->getFunctionType() != dest.getFunctionType() ||
+      source->getCallingConv() != dest.getCallingConv() ||
+      source->hasPersonalityFn() ||
+      source->getAttributes().getRetAttrs() !=
+          dest.getAttributes().getRetAttrs())
+    return false;
+  for (auto &block : *source)
+    for (auto &inst : block) {
+      if (llvm::isa<llvm::CallBase>(inst))
+        return false;
+      for (auto &operand : inst.operands())
+        if (!llvm::isa<llvm::Argument, llvm::BasicBlock, llvm::Instruction,
+                       llvm::ConstantInt, llvm::PoisonValue,
+                       llvm::ConstantPointerNull>(operand.get()))
+          return false;
+    }
+  for (auto &arg : source->args()) {
+    const auto i = arg.getArgNo();
+    if (source->getAttributes().getParamAttrs(i) !=
+        dest.getAttributes().getParamAttrs(i))
+      return false;
+    arg.replaceAllUsesWith(dest.getArg(i));
+  }
+  for (auto &block : dest)
+    block.dropAllReferences();
+  while (!dest.empty())
+    dest.begin()->eraseFromParent();
+  dest.splice(dest.end(), source);
+  return true;
+}
+
+// Strip compiler-only markers before optimization, caching and machine codegen.
+// Retain a pre-materialization copy only for partitions that contain inputs.
+static std::vector<std::size_t>
+materializeBodyInputs(llvm::Module &module, const LlvmBodyQueries &queries,
+                      LlvmBodyQueryUnit *capture) {
+  std::vector<std::size_t> inputs;
+  std::vector<llvm::Function *> definitions;
+  std::vector<llvm::Instruction *> literals;
+  const auto record = [&](llvm::MDNode &marker, bool definition) {
+    std::size_t index;
+    const auto *id = llvm::dyn_cast<llvm::MDString>(marker.getOperand(0));
+    if (!id || id->getString().getAsInteger(10, index) ||
+        index >= queries.inputs.size() ||
+        queries.inputs[index].function.has_value() != definition)
+      throw std::logic_error("invalid LLVM body input identity");
+    inputs.push_back(index);
+    return index;
+  };
+  for (auto &function : module) {
+    if (auto *marker = function.getMetadata(bodyMarker)) {
+      definitions.push_back(&function);
+      if (!function.isDeclaration()) {
+        const auto index = record(*marker, true);
+        if (!queries.replacements.empty() && queries.replacements.at(index) &&
+            !replaceLocalDefinition(function,
+                                    queries.replacements[index]->bitcode))
+          throw std::logic_error("incompatible LLVM body replacement");
+      }
+      continue;
+    }
+    for (auto &block : function) {
+      for (auto &instruction : block) {
+        if (!llvm::isa<llvm::FreezeInst>(&instruction))
+          continue;
+        auto *marker = instruction.getMetadata(bodyMarker);
+        if (!marker)
+          continue;
+        const auto index = record(*marker, false);
+        const auto &input = queries.inputs[index];
+        auto *value =
+            llvm::dyn_cast<llvm::ConstantInt>(instruction.getOperand(0));
+        if (!value || value->getBitWidth() > 64 ||
+            checkedBodyInputValue(input.type, input.spelling) !=
+                value->getZExtValue())
+          throw std::logic_error("invalid LLVM body query input");
+        if (!queries.replacements.empty() && queries.replacements.at(index))
+          instruction.setOperand(
+              0, llvm::ConstantInt::get(value->getType(),
+                                        queries.replacements[index]->value));
+        literals.push_back(&instruction);
+      }
+    }
+  }
+  // Advance the verified baseline as well. The next edit to a different
+  // function must not recheck this one or regenerate its code a second time.
+  if (!inputs.empty() && capture) {
+    std::string bitcode;
+    llvm::raw_string_ostream buffer(bitcode);
+    llvm::WriteBitcodeToFile(module, buffer);
+    capture->bitcode = std::move(bitcode);
+  }
+  for (auto *function : definitions)
+    function->setMetadata(bodyMarker, nullptr);
+  for (auto *literal : literals) {
+    literal->replaceAllUsesWith(literal->getOperand(0));
+    literal->eraseFromParent();
+  }
+  return inputs;
+}
+
 // Partitioning and bitcode serialization take place on the owning thread.
 BackendArtifact emitObjectUnits(
     llvm::Module &module, const TargetInfo &target, LlvmBackendOptions options,
@@ -1066,6 +1195,12 @@ BackendArtifact emitObjectUnits(
     bool cacheHit = false;
   };
   std::vector<Unit> units(unitCount);
+  auto *queries =
+      options.runtimeText && !options.runtimeText->bodies.inputs.empty()
+          ? &options.runtimeText->bodies
+          : nullptr;
+  if (queries && sourcePartition)
+    queries->units.resize(unitCount);
   llvm::StringSet<> crossesUnit;
   unsigned nextPartition = 0;
   // Hold one cloned LLVM module at a time. The remaining partitions live
@@ -1164,6 +1299,10 @@ BackendArtifact emitObjectUnits(
       if (options.codegen.incremental) {
         llvm::ModuleAnalysisManager analyses;
         llvm::StripDeadPrototypesPass().run(**part, analyses);
+      }
+      if (queries && sourcePartition) {
+        auto &output = queries->units[i];
+        output.inputs = materializeBodyInputs(**part, *queries, &output);
       }
       if (validate) {
         std::string error;
@@ -1335,6 +1474,18 @@ BackendArtifact Session::emitObject() {
     debugInfo_->finalize();
   verify();
   emissionStarted_ = true;
+  if (options_.captureBody) {
+    for (const auto &[id, function] : sourceDefinitions_) {
+      if (id != options_.captureBody)
+        continue;
+      function->setName(checkedDefinition);
+      BackendArtifact artifact{.extension = ".bc"};
+      llvm::raw_string_ostream buffer(artifact.contents);
+      llvm::WriteBitcodeToFile(module_, buffer);
+      return artifact;
+    }
+    throw BackendUnsupportedError("missing checked body definition");
+  }
   if (auto *package = options_.packageCode) {
     auto compiled =
         preparePackageCode(module_, program(), sourceDefinitions_, *package);
@@ -1425,13 +1576,35 @@ BackendArtifact Session::emitObject() {
   if (canOptimizeIncrementalUnits(module_, options_)) {
     verify();
     stabilizeExecutableFunctionNames(module_, program(), sourceDefinitions_);
+    if (options_.runtimeText) {
+      const auto &inputs = options_.runtimeText->bodies.inputs;
+      llvm::DenseMap<HirFunctionInstanceId, std::size_t> functions;
+      for (std::size_t i = 0; i < inputs.size(); ++i)
+        if (inputs[i].function)
+          functions.try_emplace(inputs[i].use.body.owner, i);
+      for (const auto &[id, function] : sourceDefinitions_) {
+        if (auto it = functions.find(id); it != functions.end())
+          function->setMetadata(bodyMarker,
+                                bodyInputMarker(context_, it->second));
+      }
+    }
+    // Keep the executable's entry source out of the buckets holding reusable
+    // dependencies. Placement depends on source identity, never on which
+    // expressions happen to qualify for a body query in this revision.
+    const auto &startup = program().mir().hostedStartupPlan();
+    const auto *entry = startup && options_.codegen.units >= 4
+                            ? program().findFunctionInstance(startup->entry)
+                            : nullptr;
+    const auto firstBucket = entry ? 2u : 1u;
+    const auto buckets = options_.codegen.units - firstBucket;
     llvm::DenseMap<const llvm::Function *, unsigned> owners;
     for (const auto &[id, function] : sourceDefinitions_) {
       const auto *instance = program().findFunctionInstance(id);
       if (!instance)
         continue;
-      owners[function] =
-          1 + instance->sourceUnit % (options_.codegen.units - 1);
+      owners[function] = entry && instance->sourceUnit == entry->sourceUnit
+                             ? 1u
+                             : firstBucket + instance->sourceUnit % buckets;
       if (options_.packageCode &&
           !options_.packageCode->partitionSources.empty() &&
           options_.codegen.units >= 4) {
@@ -1457,12 +1630,17 @@ BackendArtifact Session::emitObject() {
               options_.codegen.units >= 4)
             return 1u;
           const auto name = function.getName();
-          return 1u + static_cast<unsigned>(
-                          llvm::xxh3_64bits(
-                              reinterpret_cast<const uint8_t *>(name.data()),
-                              name.size()) %
-                          (options_.codegen.units - 1));
+          return firstBucket +
+                 static_cast<unsigned>(
+                     llvm::xxh3_64bits(
+                         reinterpret_cast<const uint8_t *>(name.data()),
+                         name.size()) %
+                     buckets);
         });
+  }
+  if (options_.runtimeText && !options_.runtimeText->bodies.inputs.empty()) {
+    materializeBodyInputs(module_, options_.runtimeText->bodies, nullptr);
+    options_.runtimeText->bodies = {};
   }
   llvm::LoopAnalysisManager loops;
   llvm::FunctionAnalysisManager functions;
@@ -1587,3 +1765,51 @@ BackendArtifact Session::emitObject() {
 }
 
 } // namespace lang::native_llvm
+
+namespace lang {
+
+std::optional<unsigned> rebuildLlvmBodyUnits(
+    const TargetInfo &target, const LlvmBackendOptions &options,
+    LlvmBodyQueries &queries, std::vector<std::string> &objects) {
+  if (queries.units.size() != objects.size() ||
+      queries.inputs.size() != queries.replacements.size() ||
+      options.optimization != LlvmCodegenOptimization::None ||
+      options.instrumentation != LlvmInstrumentationMode::None ||
+      options.debugInfo || options.textualIr)
+    return std::nullopt;
+  unsigned rebuilt = 0;
+  for (std::size_t i = 0; i < queries.units.size(); ++i) {
+    auto &unit = queries.units[i];
+    if (std::ranges::none_of(unit.inputs, [&](std::size_t index) {
+          return queries.replacements.at(index).has_value();
+        }))
+      continue;
+    std::vector<std::string> diagnostics;
+    bool failed = false;
+    llvm::LLVMContext context;
+    context.setDiagnosticHandler(
+        std::make_unique<native_llvm::Diagnostics>(diagnostics, failed));
+    auto part = llvm::parseBitcodeFile(
+        llvm::MemoryBufferRef(unit.bitcode, "unit"), context);
+    if (!part) {
+      llvm::consumeError(part.takeError());
+      return std::nullopt;
+    }
+    LlvmBodyQueryUnit updated;
+    if (failed ||
+        native_llvm::materializeBodyInputs(**part, queries, &updated) !=
+            unit.inputs ||
+        llvm::verifyModule(**part))
+      return std::nullopt;
+    auto machine = native_llvm::makeMachine(target, options);
+    native_llvm::optimizeIncrementalUnit(**part, *machine);
+    objects[i] = native_llvm::emitMachineObject(**part, *machine);
+    if (failed || objects[i].empty())
+      return std::nullopt;
+    unit.bitcode = std::move(updated.bitcode);
+    ++rebuilt;
+  }
+  return rebuilt;
+}
+
+} // namespace lang
