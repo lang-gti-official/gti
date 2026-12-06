@@ -11,7 +11,7 @@
 
 namespace lang {
 namespace {
-constexpr std::string_view functionReceiptFormat = "GTI-MIR-FUNCTIONS-3\n";
+constexpr std::string_view functionReceiptFormat = "GTI-MIR-FUNCTIONS-4\n";
 // A collision replaces a slot. Only exact equality can answer a query.
 // Cap both the number and size of rows; bigger inputs are always checked.
 template <class Value> class FactTable {

@@ -274,7 +274,7 @@ public:
       record(value);
   }
 
-#define MIR_PLAIN(name) name
+#define MIR_PLAIN(space, name) name
 #define MIR_RECEIPT_FIELDS(Type, ...)                                          \
   template <class V>                                                           \
     requires std::same_as<std::remove_cv_t<V>, Type>                           \
@@ -283,7 +283,7 @@ public:
     this->fields(__VA_ARGS__);                                                 \
   }
 #define MIR_LABELED_RECORD(Type, Members)                                      \
-  MIR_RECEIPT_FIELDS(Type, Members(MIR_PLAIN, MIR_PLAIN, MIR_PLAIN))
+  MIR_RECEIPT_FIELDS(Type, Members(MIR_PLAIN))
 #include "mir_structural_fields.inc"
 #undef MIR_LABELED_RECORD
 #undef MIR_RECEIPT_FIELDS

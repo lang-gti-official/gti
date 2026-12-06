@@ -7664,6 +7664,14 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
   if (auto *target = resolveMutable(stmt.name())) {
     target->rawPointerOrigins = rawOrigins;
     target->rawPointerFields = rawFields;
+    // An immutable local view keeps the text its initializer gave it.
+    target->ownerlessText =
+        target->bindingKind == SemanticBindingKind::LocalVariable &&
+        !stmt.isMutable() && !stmt.isThreadLocal() && !localStatic &&
+        (declaredType.kind == SemanticType::StringView ||
+         declaredType.kind == SemanticType::CString) &&
+        initializerType == declaredType &&
+        ownerlessTextOrigin(initializer.get());
     if (target->bindingKind == SemanticBindingKind::LocalVariable &&
         target->type.kind != SemanticType::Reference &&
         initializerType == declaredType) {
@@ -11987,6 +11995,12 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
                         .mode = mode,
                         .sourceSymbol = sourceSymbol,
                         .bindingSymbol = bindingSymbol});
+    // A copy or move capture holds what its source binding held when the
+    // closure was formed; a binding that holds ownerless text never holds
+    // anything else.
+    const bool ownerlessCapture =
+        !receiverCapture && source != nullptr && source->ownerlessText &&
+        (mode == LambdaCaptureMode::Copy || mode == LambdaCaptureMode::Move);
     captureScope.emplace(
         capture.name.lexeme,
         Symbol{.type = captureType,
@@ -11994,6 +12008,7 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
                .assignable = mode == LambdaCaptureMode::BorrowMut,
                .declaration = capture.name,
                .lambdaCapture = true,
+               .ownerlessText = ownerlessCapture,
                .bindingKind = SemanticBindingKind::LambdaCapture,
                .toolingSymbol = bindingSymbol});
   }

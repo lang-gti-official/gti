@@ -3336,7 +3336,24 @@ across bodies. For ordinary functions the key records signed distances from
 the first nonzero label in each space. Adding statements to an earlier
 function can renumber a caller while preserving its source relationships.
 Bodies with debug tables, range metadata or program-constant substitutions
-retain exact source labels. Bindings, declarations and MIR IDs remain exact.
+retain exact source labels. MIR blocks, instructions, values, loans and drop
+obligations always retain their exact IDs.
+
+When a project imports checks from a compiled library, the producer and the
+consumer can allocate different numbers for the same declarations. Each
+verification session builds an immutable index from its current checked HIR
+and source graph. A named declaration uses the source owner, path, qualified
+name and declaration position. A concrete instance also records its owner,
+type and value arguments, signature and relevant call attributes. A binding
+is identified by its concrete function and slot. Borrowed storage roots
+use the same mapping in the current carrier flow. Failure sites include the
+source location and outcomes. Ambiguous or missing names keep a separate
+exact-number encoding. The mapping never comes from a saved program.
+
+The structural and loan receipts share the archive field lists, but only
+these receipts translate identities. Staged programs retain their original
+numbers. Whole-program verification still checks current calls, borrows,
+lifetimes and cleanup. Earlier receipt formats miss and are rebuilt.
 
 Scalar-initialization dataflow checks a local checked `Borrow` at reference
 formation, as well as staged and direct call inputs. Its referent must be

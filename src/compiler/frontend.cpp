@@ -2482,6 +2482,8 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
         FailureMetadataBuilder().build(result.sourceGraph, result.sources,
                                        checked, entryPath);
     if (completeMetadata.valid()) {
+      verification.prepareFunctionIdentities(checked, result.sourceGraph, model,
+                                             completeMetadata.metadata);
       MirLoweringResult complete =
           lowerer.lowerForDiagnostics(checked, completeMetadata.metadata);
       if (rawAudit) {
@@ -2569,6 +2571,8 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
       if (options.workMetrics)
         ++options.workMetrics->mirReachablePrefixFallbacks;
     }
+    verification.prepareFunctionIdentities(result.hir, result.sourceGraph,
+                                           model, result.failureMetadata);
     return lowerer.lower(result.hir, result.failureMetadata);
   }();
   mirProgress.finish();

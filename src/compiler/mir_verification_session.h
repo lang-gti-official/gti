@@ -4,10 +4,18 @@
 #include "gti/mir_dominance.h"
 #include "gti/mir_verification_cache.h"
 
+#include <memory>
 #include <optional>
 #include <vector>
 
+namespace lang {
+class SourceGraph;
+class SemanticModel;
+class HirProgram;
+class FailureMetadata;
+} // namespace lang
 namespace lang::mir_detail {
+struct FunctionReceiptIdentities;
 
 // Explicitly scoped to one frontend invocation. The cache owns facts across
 // revisions, while the counters belong to this invocation.
@@ -19,6 +27,10 @@ public:
   void recordEndpointBodyReuse();
   bool enabled() const { return cache != nullptr; }
   bool functionReceiptsEnabled() const;
+  void prepareFunctionIdentities(const HirProgram &, const SourceGraph &,
+                                 const SemanticModel &,
+                                 const FailureMetadata &);
+  const FunctionReceiptIdentities *identitiesFor(const MirBody &) const;
   bool reuseVerifiedFunction(const std::string &key);
   void rememberVerifiedFunction(std::string key);
   VerificationSession(const VerificationSession &) = delete;
@@ -35,6 +47,7 @@ private:
   MirVerificationCache *cache;
   FrontendWorkMetrics *work;
   bool procedural;
+  std::shared_ptr<const FunctionReceiptIdentities> identities;
 };
 // Called after the body verifier validates block, expression and instruction
 // identities and derives marker counts from the current executable body.

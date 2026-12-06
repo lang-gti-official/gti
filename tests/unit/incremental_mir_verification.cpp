@@ -130,6 +130,114 @@ GTI_UNIT_TEST(incremental_mir_boundary_inputs) {
   return computeMirDominance(body, &session) ? 1 : 0;
 }
 
+GTI_UNIT_TEST(verified_generic_instances_across_consumers) {
+  using namespace lang;
+  const auto compile = [](bool extra, std::string argument) {
+    std::string source =
+        extra ? "struct Noise { int x; }; int noise(int n) { return n; }" : "";
+    // Changing another consumer's roots renumbers declarations, bindings,
+    // concrete method owners and calls. Keep the library's source fixed.
+    source.resize(96, ' ');
+    source += "struct Box<T> { int number; Box(int n) : number(n) {} "
+              "int get() { return this.number; } }; "
+              "int read<T>(Box<T>& b) { int value = b.get(); return value; } "
+              "int main() { ";
+    if (extra)
+      source += "int unused = noise(0); Box<bool> other{1}; int first = "
+                "read<bool>(other); ";
+    source += "Box<" + argument + "> b{6}; return read<" + argument + ">(b); }";
+    return Frontend().analyze("consumer.gti", source);
+  };
+  const auto original = compile(false, "int");
+  const auto reordered = compile(true, "int");
+  const auto different = compile(false, "uint32_t");
+  const auto check = [](const FrontendResult &compiled,
+                        MirVerificationCache &cache) {
+    if (!compiled.mirValid || !compiled.diagnostics.empty()) {
+      for (const auto &d : compiled.diagnostics)
+        std::cerr << d.message << '\n';
+      return false;
+    }
+    mir_detail::VerificationSession session(&cache, nullptr);
+    session.prepareFunctionIdentities(compiled.hir, compiled.sourceGraph,
+                                      compiled.semantics,
+                                      compiled.failureMetadata);
+    for (const auto &instance : compiled.hir.functionInstances()) {
+      if (!instance.source || instance.source->name().lexeme != "read" ||
+          instance.typeArguments.size() != 1 ||
+          instance.typeArguments.front() == SemanticType::Bool)
+        continue;
+      const auto *fn = compiled.mir.findFunctionInstance(instance.id);
+      return fn &&
+             verifyMirBody(fn->body, fn->id, &session, &compiled.mir).valid();
+    }
+    return false;
+  };
+  MirVerificationCache cold;
+  cold.restoreVerifiedFunctionSnapshot({});
+  if (!check(original, cold) || cold.verifiedFunctionSnapshot().empty())
+    return 1;
+  MirVerificationCache warm;
+  warm.importVerifiedFunctionSnapshot(cold.verifiedFunctionSnapshot());
+  if (!check(reordered, warm) || warm.restoredFunctionHits() != 1 ||
+      warm.restoredFunctionLoanHits() != 1) {
+    std::cerr
+        << "Equivalent generic reader missed its structural or loan receipt.\n";
+    return 1;
+  }
+  MirVerificationCache changed;
+  changed.importVerifiedFunctionSnapshot(cold.verifiedFunctionSnapshot());
+  return check(different, changed) && !changed.restoredFunctionHits() &&
+                 !changed.restoredFunctionLoanHits()
+             ? 0
+             : 1;
+}
+
+// Neither phantom type arguments nor unused value arguments appear in the
+// executable signature. Both still select distinct checked definitions.
+GTI_UNIT_TEST(verified_unused_generic_arguments) {
+  using namespace lang;
+  const auto check = [](std::string arguments, MirVerificationCache &cache) {
+    const auto compiled = Frontend().analyze(
+        "unused.gti", "int read<T, uint64_t N>(int n) { return n; } "
+                      "int main() { return read<" +
+                          arguments + ">(5); }");
+    if (!compiled.mirValid || !compiled.diagnostics.empty()) {
+      for (const auto &d : compiled.diagnostics)
+        std::cerr << d.message << '\n';
+      return false;
+    }
+    mir_detail::VerificationSession session(&cache, nullptr);
+    session.prepareFunctionIdentities(compiled.hir, compiled.sourceGraph,
+                                      compiled.semantics,
+                                      compiled.failureMetadata);
+    for (const auto &instance : compiled.hir.functionInstances()) {
+      if (!instance.source || instance.source->name().lexeme != "read")
+        continue;
+      const auto *fn = compiled.mir.findFunctionInstance(instance.id);
+      return fn &&
+             verifyMirBody(fn->body, fn->id, &session, &compiled.mir).valid();
+    }
+    return false;
+  };
+  MirVerificationCache original;
+  original.restoreVerifiedFunctionSnapshot({});
+  if (!check("int, 4", original) || original.verifiedFunctionSnapshot().empty())
+    return 1;
+  for (std::string_view args : {"int, 4", "int, 5", "bool, 4"}) {
+    MirVerificationCache next;
+    next.importVerifiedFunctionSnapshot(original.verifiedFunctionSnapshot());
+    const unsigned expected = args == "int, 4" ? 1u : 0u;
+    if (!check(std::string(args), next) ||
+        next.restoredFunctionHits() != expected ||
+        next.restoredFunctionLoanHits() != expected) {
+      std::cerr << "Unexpected receipt selection for read<" << args << ">.\n";
+      return 1;
+    }
+  }
+  return 0;
+}
+
 GTI_UNIT_TEST(restored_mir_function_checks_snapshot_identity) {
   using namespace lang;
   const auto compile = [] {
@@ -157,12 +265,17 @@ GTI_UNIT_TEST(restored_mir_function_checks_snapshot_identity) {
     MirVerificationCache first;
     first.restoreVerifiedFunctionSnapshot({});
     mir_detail::VerificationSession cold(&first, nullptr);
+    cold.prepareFunctionIdentities(original.hir, original.sourceGraph,
+                                   original.semantics,
+                                   original.failureMetadata);
     if (!verifyMirBody(originalFn.body, originalFn.id, &cold, &original.mir)
              .valid())
       return 1;
     MirVerificationCache next;
     next.restoreVerifiedFunctionSnapshot(first.verifiedFunctionSnapshot());
     mir_detail::VerificationSession warm(&next, nullptr);
+    warm.prepareFunctionIdentities(edited.hir, edited.sourceGraph,
+                                   edited.semantics, edited.failureMetadata);
     if (!verifyMirBody(body, currentFn->id, &warm, &edited.mir).valid() ||
         next.restoredFunctionHits() != 1 ||
         next.restoredFunctionLoanHits() != 1)

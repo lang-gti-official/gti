@@ -1,0 +1,80 @@
+// Captured ownerless text: a copy or move capture of a binding that holds
+// ownerless text (an immutable local view initialized from a literal or from
+// static text, or another such capture) holds that text inside the lambda. It
+// may be stored, passed to a call that retains it, and returned (L-OWN-02).
+//@ run-pass
+//@ stdout: Agency
+//@ stdout: Agency
+//@ stdout: Title
+import std.functional;
+import std.string;
+
+namespace app {
+constexpr std::string_view title = "Title";
+}
+
+mut std::string_view last = "";
+
+struct Registry {
+  mut std::string_view title = "";
+  Registry() = default;
+};
+
+// A receiver that can reach borrowed text storage, and a method body whose
+// retaining effects are unresolved.
+class Context {
+  mut Registry& registry;
+
+public:
+  Context(mut Registry& registry) : registry(registry) {}
+  void open(std::string_view title) mut {
+    std::move_only_function<void()> local{};
+  }
+};
+
+class Recorder {
+  mut std::string_view text = "";
+
+public:
+  Recorder() = default;
+  void store(std::string_view text) mut { this.text = text; }
+  std::string_view stored() { return this.text; }
+};
+
+void launch<Start>(Start& start) {
+  mut Registry registry{};
+  mut Context cx{registry};
+  start(cx);
+}
+
+// A capture's text returned through nested lambdas and out of the function.
+std::string_view named() {
+  std::string_view name = app::title;
+  auto outer = [name]() -> std::string_view {
+    auto inner = [name]() -> std::string_view { return name; };
+    return inner();
+  };
+  return outer();
+}
+
+int main() {
+  std::string_view name = "Agency";
+  launch([name](mut Context& cx) -> void { cx.open(name); });
+  std::string_view moved = "Agency";
+  launch(
+      [moved = std::move(moved)](mut Context& cx) -> void { cx.open(moved); });
+  launch([name](mut Context& cx) -> void {
+    launch([name](mut Context& inner) -> void { inner.open(name); });
+  });
+
+  // The capture really is stored, then read back.
+  mut Recorder recorder{};
+  auto keep = [name](mut Recorder& target) -> void { target.store(name); };
+  keep(recorder);
+  std::println(recorder.stored());
+  auto global = [name]() -> void { last = name; };
+  global();
+  std::println(last);
+  std::println(named());
+  return recorder.stored() == "Agency" ? 0 : 1;
+}
