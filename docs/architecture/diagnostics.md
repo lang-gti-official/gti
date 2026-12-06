@@ -44,14 +44,16 @@ Misplaced `async` and `await` used as a name are parser diagnostics
 
 - `GTI-S2131` marks an async form that slice 1 does not support, at its
   `async` keyword: a member, `main`, a parameter pack, a macro or test, native
-  linkage or a native callback. A reference parameter, or a parameter that
-  holds borrows, is rejected at the parameter until task loans exist. An
+  linkage or a native callback. Reference and borrowed-state parameters are
+  accepted: the task holds their loans, and a conflicting use of a borrowed
+  owner is the ordinary `GTI-S2017`. An
   artifact whose program would carry an async body but does not import
   `std.tasks` stops with `GTI-S2131` after optimization has lowered and
   verified its frame, because a frame's completion schedules its awaiter on
   that module's run queue.
 - `GTI-S2132` marks an `await` that is not directly inside an async function.
-- `GTI-S2133` rejects an async result that is a reference or holds borrows.
+- `GTI-S2133` rejects an async result that is a reference or holds borrows,
+  a task among them.
 - `GTI-S2134` rejects an operand that does not satisfy `std::awaitable`, and
   an `std::awaitable` block outside the standard library.
 - `GTI-S2135` rejects an `await` operand that is a place other than a whole

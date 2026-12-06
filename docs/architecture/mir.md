@@ -5590,8 +5590,45 @@ carrier flow and the task-consumption audit treat each `Suspend` as an ordinary
 edge to its resume block. A loan may stay open across it, including a call
 argument borrowing a fresh temporary (`use(make(), await next())`) and a
 reserved subscript store (`cell[0] = await next()`): the body's storage lives
-in a frame that does not move, and no other code can reach a frame local while
-the task is suspended.
+in a frame that does not move, and other code reaches a frame local while the
+task is suspended only through a loan the body itself granted, as described
+below.
+
+Task loans (slice 1f). An async instance's result contract is synthesized from
+its signature, never inferred from its body: semantics treats the declaration
+as an explicit contract (`hasExplicitBorrowContract`) whose region every
+parameter is written in (`genericReturnBorrowContract`). The task is supplied
+by exactly the reference parameters and the by-value parameters that hold
+borrowed state, each at its own access, with a mutable supplier first; with no
+such parameter it is implicitly `static` (origin `Global`), like any carrier
+result no input can supply. A call is then an ordinary borrow-carrier call:
+the caller's MIR gets a `Stored` loan on the first supplier with the others as
+`additionalDependencies`, carried by the binding that owns the task and moved
+with it, and the loan ends with the task's last use, which the
+task-consumption audit makes its consumption by `await` (`await_resume` passes
+it to `async_task_take`) or by `std::tasks::run`. So the caller cannot use a
+borrowed owner in a conflicting way while the task lives, and the frame's own
+uses of the parameter, across its suspensions, need no rule of their own: the
+referent is unavailable to everyone else until the frame has completed.
+`std::task<T>` is a borrow carrier (`containsBorrowedState`) whose one
+mutable stored-reference field the prelude declares, never initialized or
+read, so the existing carrier vocabulary names its loans; the representation
+remains the frame pointer. The contract is a multi-supplier base origin, not a
+`completeReturnBorrow`: a complete contract cannot map several mutable
+suppliers to one path. `verifyMirFunctionBorrowSummary` checks an async
+instance's contract against its parameter types instead of its returns, which
+produce `T`, not the task.
+
+The task-consumption audit sees a task that any owner holds: a drop obligation
+whose type owns a task through a field, base, payload, capture, array element
+or type argument (an owning pointer, a library container) counts as a task, so
+destroying an aggregate that may still own a running task is `GTI-S2137`.
+Without that rule the aggregate's destruction would end the loan while the
+frame could still run from the queue and write through it. Moving out the one
+field that owns the aggregate's task empties it as moving the aggregate does.
+Failure cleanup still ends a task without consuming it; the frame is then
+never resumed unless cleanup itself runs the queue (see the plan's open
+items).
 
 `lowerMirAsyncFrames` runs as the last optimizer stage at every level,
 including O0, on bodies no pass has edited. It keeps the body, its blocks and

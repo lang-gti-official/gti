@@ -1,0 +1,34 @@
+// A generic async function's task holds the loans of the parameters each
+// instance makes borrowing: a by-value carrier, or a reference, whatever the
+// written type.
+struct Buffer {
+  mut int32_t size;
+};
+class View {
+public:
+  mut Buffer& buffer;
+  View(mut Buffer& buffer) : buffer(buffer) {}
+};
+async int32_t keep<T>(T value) {
+  return 1;
+}
+async T echo<T>(T& value) {
+  return value;
+}
+async int32_t owned() {
+  auto task = keep(3);
+  return await task;
+}
+async int32_t carrier() {
+  mut Buffer buffer{.size = 1};
+  auto task = keep(View(buffer));
+  buffer.size = 2;  //~ ERROR GTI-S2017 Cannot assign to storage
+  return await task;
+}
+async int32_t reference() {
+  mut int32_t count = 1;
+  auto task = echo(count);
+  count = 2;  //~ ERROR GTI-S2017 Cannot assign to storage
+  return await task;
+}
+int main() { return 0; }

@@ -3,8 +3,10 @@
 struct Reply {
   int32_t code;
 };
-struct Pending {
+class Pending {
+public:
   std::task<Reply> task;
+  Pending(std::task<Reply> task) : task(std::move(task)) {}
 };
 async Reply answer() {
   Reply reply{.code = 42};

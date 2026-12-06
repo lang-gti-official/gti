@@ -3902,6 +3902,192 @@ GTI_UNIT_TEST(async_schedule_binding) {
   return async_schedule::failures == 0 ? 0 : 1;
 }
 
+// Draft RFC 0015, async slice 1f: task loans. An async instance's result
+// contract is synthesized from its parameters, never inferred from the body:
+// it names exactly the reference and borrowed-state parameters, or the
+// `static` origin when there are none. The task-consumption audit also sees a
+// task that an aggregate owns, and an aggregate emptied by moving out the one
+// field that owns its task.
+namespace async_loans {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+constexpr std::string_view source = R"(
+struct Buffer {
+  mut int32_t size;
+};
+class Pending {
+public:
+  mut std::task<int32_t> task;
+  Pending(std::task<int32_t> task) : task(std::move(task)) {}
+};
+async int32_t answer() { return 1; }
+async int32_t fill(mut Buffer& buffer, Buffer& seen, int32_t extra) {
+  buffer.size += seen.size + extra;
+  return buffer.size;
+}
+async int32_t caller() {
+  mut Buffer buffer{.size = 1};
+  Buffer seen{.size = 2};
+  mut Pending pending{fill(buffer, seen, 3)};
+  auto task = std::move(pending.task);
+  int32_t got = await task;
+  int32_t more = await answer();
+  return got + more;
+}
+int main() { return 0; }
+)";
+
+lang::FrontendResult analyze() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-loans/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+// The async instance with `arity` parameters (fill has three; answer and
+// caller none, and only caller suspends).
+lang::MirFunctionInstance *asyncInstance(lang::MirProgram &program,
+                                         std::size_t arity, bool suspends) {
+  for (auto &function : lang::MirProgramTestAccess::functions(program)) {
+    if (!function.body.async || function.parameterTypes.size() != arity)
+      continue;
+    const bool hasSuspend = std::any_of(
+        function.body.blocks.begin(), function.body.blocks.end(),
+        [](const lang::MirBlock &block) {
+          return block.terminator.kind == lang::MirTerminatorKind::Suspend;
+        });
+    if (hasSuspend == suspends)
+      return &function;
+  }
+  return nullptr;
+}
+
+void synthesizedContracts() {
+  const lang::FrontendResult frontend = analyze();
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(), "the task loan fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
+         "the unmodified task loan program verifies");
+
+  {
+    lang::MirProgram program = frontend.mir;
+    const auto *fill = asyncInstance(program, 3, false);
+    const auto *answer = asyncInstance(program, 0, false);
+    expect(fill != nullptr &&
+               fill->returnBorrowOrigin == lang::BorrowOriginKind::Argument &&
+               fill->explicitReturnBorrowOrigin &&
+               fill->returnBorrowAccess == lang::AccessMode::Mutable &&
+               fill->returnBorrowParameter == 0 &&
+               fill->returnBorrowParameters == std::vector<std::size_t>{0, 1} &&
+               !fill->completeReturnBorrow,
+           "fill's task holds its two reference parameters, the mutable "
+           "one first");
+    expect(answer != nullptr &&
+               answer->returnBorrowOrigin == lang::BorrowOriginKind::Global,
+           "a task without borrowing parameters is implicitly static");
+  }
+
+  const auto forged = [&](const char *message, auto &&mutate) {
+    lang::MirProgram program = frontend.mir;
+    mutate(program);
+    expect(!lang::verifyMirProgram(program).valid(), message);
+  };
+  forged("MIR rejects a task contract that drops a borrowing parameter",
+         [](lang::MirProgram &program) {
+           if (auto *fill = asyncInstance(program, 3, false)) {
+             fill->returnBorrowParameters.clear();
+             fill->returnBorrowParameter = 0;
+           }
+         });
+  forged("MIR rejects a task contract that names a by-value parameter",
+         [](lang::MirProgram &program) {
+           if (auto *fill = asyncInstance(program, 3, false))
+             fill->returnBorrowParameters = {0, 1, 2};
+         });
+  forged("MIR rejects a borrowing task contract that borrows nothing",
+         [](lang::MirProgram &program) {
+           if (auto *fill = asyncInstance(program, 3, false)) {
+             fill->returnBorrowOrigin = lang::BorrowOriginKind::None;
+             fill->returnBorrowParameters.clear();
+           }
+         });
+  forged("MIR rejects a task contract inferred rather than declared",
+         [](lang::MirProgram &program) {
+           if (auto *fill = asyncInstance(program, 3, false))
+             fill->explicitReturnBorrowOrigin = false;
+         });
+  forged("MIR rejects a dependency-free task that is not static",
+         [](lang::MirProgram &program) {
+           if (auto *answer = asyncInstance(program, 0, false))
+             answer->returnBorrowOrigin = lang::BorrowOriginKind::None;
+         });
+}
+
+// Keeping the task in the aggregate's field leaves the aggregate owning a
+// task that may still run where its scope ends.
+void aggregateOwnedTask() {
+  const lang::FrontendResult frontend = analyze();
+  if (!frontend.canGenerateCode())
+    return;
+  lang::MirProgram program = frontend.mir;
+  std::vector<lang::SemanticType> taskTypes;
+  for (const auto &instance : program.classInstances())
+    if (instance.compilerCapability ==
+        lang::CompilerCapabilityTypeKind::AsyncTask)
+      taskTypes.push_back(instance.type);
+  auto *caller = asyncInstance(program, 0, true);
+  bool forgedMove = false;
+  if (caller != nullptr)
+    for (auto &block : caller->body.blocks)
+      for (auto &instruction : block.instructions)
+        for (auto &operand : instruction.operands) {
+          const lang::MirPlace *place = caller->body.findPlace(operand.place);
+          if (operand.kind == lang::MirOperandKind::Move && place &&
+              place->projections.size() == 1 &&
+              std::find(taskTypes.begin(), taskTypes.end(), place->type) !=
+                  taskTypes.end()) {
+            operand.kind = lang::MirOperandKind::Copy;
+            forgedMove = true;
+          }
+        }
+  expect(forgedMove, "the fixture moves the task out of its aggregate");
+  if (!forgedMove)
+    return;
+  const lang::MirBodyAddress address{.kind = lang::MirBodyKind::Function,
+                                     .owner = caller->id};
+  const auto finding =
+      lang::firstMirLiveTaskDrop(program, caller->body, address);
+  expect(finding.has_value(),
+         "the task audit finds the aggregate that still owns its task");
+  expect(!lang::verifyMirProgram(program).valid(),
+         "MIR rejects destroying an aggregate that may still own a task");
+}
+
+} // namespace
+} // namespace async_loans
+
+GTI_UNIT_TEST(async_task_loans) {
+  async_loans::synthesizedContracts();
+  async_loans::aggregateOwnedTask();
+  return async_loans::failures == 0 ? 0 : 1;
+}
+
 GTI_UNIT_TEST(async_frame_lowering) {
   const lang::FrontendResult frontend = async_frames::analyze();
   for (const auto &diagnostic : frontend.diagnostics)

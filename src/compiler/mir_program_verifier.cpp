@@ -8271,6 +8271,41 @@ staticStorageLoan(const MirProgram &program, const MirBody &body,
   const auto invalidSummary = [&](std::string message) {
     return verificationFailure(body, instance.id, std::move(message));
   };
+  // Draft RFC 0015: an async body returns its result into the frame, and the
+  // call returns the task. The task's contract is not a fact about the body's
+  // returns: it holds the loans of exactly the reference and borrowed-state
+  // parameters, each at its own access, until the task is consumed. The frame
+  // keeps those parameters for as long as the task lives.
+  if (body.async || instance.async) {
+    std::vector<std::size_t> suppliers;
+    for (std::size_t index = 0; index < instance.parameterTypes.size();
+         ++index) {
+      const auto traits =
+          concreteMirTypeTraits(program, instance.parameterTypes[index]);
+      if (!traits)
+        return invalidSummary("async task contract has an unresolved "
+                              "parameter type");
+      if (instance.parameterTypes[index].kind == SemanticType::Reference ||
+          traits->containsBorrowedState)
+        suppliers.push_back(index);
+    }
+    std::vector<std::size_t> declared =
+        instance.returnBorrowOrigin == BorrowOriginKind::Argument
+            ? (instance.returnBorrowParameters.empty()
+                   ? std::vector<std::size_t>{instance.returnBorrowParameter}
+                   : instance.returnBorrowParameters)
+            : std::vector<std::size_t>{};
+    std::sort(declared.begin(), declared.end());
+    if (!instance.explicitReturnBorrowOrigin ||
+        instance.returnBorrowOrigin != (suppliers.empty()
+                                            ? BorrowOriginKind::Global
+                                            : BorrowOriginKind::Argument) ||
+        declared != suppliers || instance.completeReturnBorrow ||
+        !instance.returnBorrowFields.empty() || instance.returnBorrowPlace)
+      return invalidSummary("async task contract does not hold exactly its "
+                            "borrowing parameters");
+    return {};
+  }
   if (instance.returnType.kind == SemanticType::Reference &&
       instance.returnBorrowOrigin != BorrowOriginKind::None &&
       instance.returnBorrowAccess != instance.returnType.referenceAccess) {

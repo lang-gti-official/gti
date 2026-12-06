@@ -1,0 +1,21 @@
+// RFC 0015's borrowing-across-await example: a task holds the loans of its
+// call's reference arguments until it is consumed. Clearing the buffer while
+// the task that fills it is live is the ordinary borrow conflict; once the
+// task has been awaited the buffer is free again.
+struct Buffer {
+  mut int32_t size;
+  void clear() mut { this.size = 0; }
+};
+async int32_t fill(mut Buffer& buffer) {
+  buffer.size += 1;
+  return buffer.size;
+}
+async int32_t caller() {
+  mut Buffer buffer{.size = 0};
+  auto pending = fill(buffer);
+  buffer.clear();  //~ ERROR GTI-S2017 A mutable call cannot use storage
+  int32_t filled = await pending;
+  buffer.clear();
+  return filled;
+}
+int main() { return 0; }

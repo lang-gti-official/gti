@@ -1,0 +1,26 @@
+// A `mut` reference parameter gives the task an exclusive loan: while the
+// task is live its caller can neither start another writer nor read the
+// owner.
+struct Buffer {
+  mut int32_t size;
+};
+async int32_t fill(mut Buffer& buffer) {
+  buffer.size += 1;
+  return buffer.size;
+}
+async int32_t two_writers() {
+  mut Buffer buffer{.size = 0};
+  auto first = fill(buffer);
+  auto second = fill(buffer);  //~ ERROR GTI-S2017 A mutable call cannot use storage
+  int32_t a = await first;
+  int32_t b = await second;
+  return a + b;
+}
+async int32_t read_while_writing() {
+  mut Buffer buffer{.size = 0};
+  auto first = fill(buffer);
+  int32_t seen = buffer.size;  //~ ERROR GTI-S2017 Cannot read storage
+  int32_t a = await first;
+  return a + seen;
+}
+int main() { return 0; }

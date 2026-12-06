@@ -1,0 +1,18 @@
+// The loan follows the task value: after the task moves to another local,
+// the buffer stays borrowed until that local is awaited.
+struct Buffer {
+  mut int32_t size;
+  void clear() mut { this.size = 0; }
+};
+async int32_t fill(mut Buffer& buffer) {
+  buffer.size += 1;
+  return buffer.size;
+}
+async int32_t caller() {
+  mut Buffer buffer{.size = 0};
+  auto first = fill(buffer);
+  auto moved = std::move(first);
+  buffer.clear();  //~ ERROR GTI-S2017 A mutable call cannot use storage
+  return await moved;
+}
+int main() { return 0; }

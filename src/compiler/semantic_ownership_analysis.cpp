@@ -841,9 +841,9 @@ auto SemanticVisitor::Impl::typeTraits(
   }
   if (owner.compilerCapability == CompilerCapabilityTypeKind::AsyncTask) {
     // One frame pointer. Its cleanup obligation is tracked so MIR can prove
-    // every task is consumed; it never crosses a thread. Task loans (borrowed
-    // state carried for reference parameters) are a later slice; until then
-    // async functions take no reference parameters.
+    // every task is consumed; it never crosses a thread. A task carries the
+    // loans of its call's reference and borrowed-state arguments until it is
+    // consumed, as a class with reference fields does.
     visiting.pop_back();
     return SemanticTypeTraits{.ownership = OwnershipKind::Unique,
                               .drop = DropKind::Lexical,
@@ -851,7 +851,7 @@ auto SemanticVisitor::Impl::typeTraits(
                               .movable = true,
                               .copyAssignable = false,
                               .moveAssignable = false,
-                              .containsBorrowedState = false,
+                              .containsBorrowedState = true,
                               .transferCapable = false,
                               .shareCapable = false,
                               .relocation = RelocationKind::Bitwise};
@@ -7266,6 +7266,41 @@ auto SemanticVisitor::Impl::genericReturnBorrowContract(
     std::span<const SemanticType> parameterTypes, ClassId ownerClass,
     bool staticMember) const -> GenericReturnBorrowContract {
   GenericReturnBorrowContract contract;
+  // Draft RFC 0015: an async call's task holds the loans of every reference
+  // and borrowed-state argument until it is consumed, as a carrier result
+  // whose region every parameter is written in. Each supplier keeps its own
+  // access in MIR.
+  if (syntax.isAsync()) {
+    std::vector<SemanticType> expanded;
+    for (const SemanticType &type : parameterTypes)
+      SemanticType::appendExpandedArgument(expanded, type);
+    std::vector<std::size_t> suppliers;
+    for (std::size_t position = 0; position < expanded.size(); ++position)
+      if (expanded[position].kind == SemanticType::Reference ||
+          containsBorrowedState(expanded[position])) {
+        suppliers.push_back(position);
+        if (borrowAccess(expanded[position]) == AccessMode::Mutable)
+          contract.access = AccessMode::Mutable;
+      }
+    // A task with no borrowing input borrows nothing: like a carrier result
+    // no input can supply, it is implicitly `static`.
+    if (suppliers.empty()) {
+      contract.origin = BorrowOriginKind::Global;
+      return contract;
+    }
+    if (const auto matching = std::find_if(
+            suppliers.begin(), suppliers.end(),
+            [&](std::size_t position) {
+              return borrowAccess(expanded[position]) == contract.access;
+            });
+        matching != suppliers.end() && matching != suppliers.begin())
+      std::rotate(suppliers.begin(), matching, matching + 1);
+    contract.origin = BorrowOriginKind::Argument;
+    contract.parameter = suppliers.front();
+    if (suppliers.size() > 1)
+      contract.parameters = std::move(suppliers);
+    return contract;
+  }
   // A callable pattern's result is supplied by its invocation lanes: every
   // lane this instance makes a reference or borrowing carrier with
   // sufficient access. A result this instance makes owned is inert.

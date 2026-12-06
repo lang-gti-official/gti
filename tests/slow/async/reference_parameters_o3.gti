@@ -1,0 +1,115 @@
+// A task's reference parameters stay valid while its frame is suspended: the
+// task holds the caller's loans until it is consumed, so the frame reads and
+// writes the caller's objects across `yield_now`, including objects that
+// live in the awaiting task's own frame.
+//@ slow
+//@ opt: O3
+//@ reason: optimized frames must keep the references a task holds valid across suspension
+//@ run-pass
+//@ stdout: 21
+//@ stdout: 0
+//@ stdout: 21
+//@ stdout: 26
+//@ stdout: 25
+//@ stdout: left 2
+//@ stdout: right 30
+//@ stdout: left 3
+//@ stdout: right 40
+//@ stdout: 125
+//@ stdout: 7
+import std.tasks;
+
+struct Counter {
+  mut int32_t value;
+};
+
+class View {
+public:
+  Counter& counter;
+  View(Counter& counter) : counter(counter) {}
+};
+
+async void bump(mut Counter& counter, int32_t by) {
+  counter.value += by;
+  await std::tasks::yield_now();
+  counter.value += by;
+}
+
+async int32_t watch(Counter& counter) {
+  int32_t before = counter.value;
+  await std::tasks::yield_now();
+  return counter.value - before;
+}
+
+async int32_t look(View view) {
+  await std::tasks::yield_now();
+  return view.counter.value;
+}
+
+async int32_t add(mut Counter& counter, int32_t by) {
+  await std::tasks::yield_now();
+  counter.value += by;
+  return counter.value;
+}
+
+async int32_t transfer(mut Counter& to, Counter& from) {
+  await std::tasks::yield_now();
+  to.value += from.value;
+  return to.value;
+}
+
+async int32_t plus_one(std::task<int32_t> inner) {
+  int32_t value = await inner;
+  return value + 1;
+}
+
+async void tick(mut int32_t& slot, int32_t step, bool left) {
+  slot += step;
+  await std::tasks::yield_now();
+  if (left) {
+    std::print("left ");
+  } else {
+    std::print("right ");
+  }
+  std::println(slot);
+  slot += step;
+  await std::tasks::yield_now();
+  if (left) {
+    std::print("left ");
+  } else {
+    std::print("right ");
+  }
+  std::println(slot);
+}
+
+async int32_t caller() {
+  mut Counter counter{.value = 1};
+  auto writer = bump(counter, 10);
+  await writer;
+  std::println(counter.value);
+  auto first = watch(counter);
+  auto second = watch(counter);
+  mut int32_t changed = await first;
+  changed += await second;
+  std::println(changed);
+  std::println(await look(View(counter)));
+  std::println(await plus_one(add(counter, 4)));
+  std::println(counter.value);
+  mut int32_t left = 1;
+  mut int32_t right = 20;
+  auto a = tick(left, 1, true);
+  auto b = tick(right, 10, false);
+  await a;
+  await b;
+  mut Counter target{.value = 100};
+  std::println(await transfer(target, counter));
+  return counter.value;
+}
+
+int main() {
+  int32_t value = std::tasks::run(caller());
+  mut Counter top{.value = 5};
+  int32_t added = std::tasks::run(add(top, 2));
+  std::println(top.value);
+  return value == 25 && added == 7 ? 0 : 1;
+}

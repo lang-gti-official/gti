@@ -1,0 +1,25 @@
+// A reserved subscript store stays open across the await of its right-hand
+// side. A task that reads the reserved owner may run meanwhile; a task that
+// writes it conflicts with the reservation.
+struct Cell {
+  mut int32_t value;
+  mut int32_t& operator[](int32_t index) mut { return this.value; }
+};
+async int32_t look(Cell& cell) {
+  return cell.value + 1;
+}
+async int32_t poke(mut Cell& cell) {
+  cell.value = 9;
+  return 2;
+}
+async int32_t reads() {
+  mut Cell cell{.value = 4};
+  cell[0] = await look(cell);
+  return cell.value;
+}
+async int32_t writes() {
+  mut Cell cell{.value = 4};
+  cell[0] = await poke(cell);  //~ ERROR GTI-S2017 A mutable call cannot use storage
+  return cell.value;
+}
+int main() { return 0; }

@@ -747,9 +747,10 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
       syntax != nullptr &&
       patternResultContract(*syntax, concreteFunction.returnType))
     concreteFunction.explicitReturnBorrowOrigin = true;
-  // A contract over a pack names expanded lanes, which exist only here.
+  // A contract over a pack names expanded lanes, which exist only here. An
+  // async task's suppliers are the parameters this instance makes borrowing.
   if (concreteFunction.explicitReturnBorrowOrigin &&
-      (containsOpenTypeParameter(function->returnType) ||
+      (containsOpenTypeParameter(function->returnType) || function->isAsync ||
        std::any_of(
            concreteFunction.parameterTypes.begin(),
            concreteFunction.parameterTypes.end(), [](const SemanticType &type) {

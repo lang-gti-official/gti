@@ -1,0 +1,35 @@
+// A reading task and a writing task over one owner conflict, in either
+// order, and the caller cannot write while a reading task is live.
+struct Buffer {
+  mut int32_t size;
+};
+async int32_t peek(Buffer& buffer) {
+  return buffer.size;
+}
+async int32_t fill(mut Buffer& buffer) {
+  buffer.size += 1;
+  return buffer.size;
+}
+async int32_t read_then_write() {
+  mut Buffer buffer{.size = 3};
+  auto first = peek(buffer);
+  auto second = fill(buffer);  //~ ERROR GTI-S2017 A mutable call cannot use storage
+  int32_t a = await first;
+  int32_t b = await second;
+  return a + b;
+}
+async int32_t write_then_read() {
+  mut Buffer buffer{.size = 3};
+  auto first = fill(buffer);
+  auto second = peek(buffer);  //~ ERROR GTI-S2017
+  int32_t a = await first;
+  int32_t b = await second;
+  return a + b;
+}
+async int32_t write_under_reader() {
+  mut Buffer buffer{.size = 3};
+  auto first = peek(buffer);
+  buffer.size = 4;  //~ ERROR GTI-S2017 Cannot assign to storage
+  return await first;
+}
+int main() { return 0; }

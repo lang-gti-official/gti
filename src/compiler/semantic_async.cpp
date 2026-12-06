@@ -51,9 +51,9 @@ auto SemanticVisitor::Impl::awaitableConcept() const
 
 // The slice-1 boundary of async declarations. Every rejected form is a
 // structural shape, not a type: members (no frame-owning receiver contract
-// yet), the program entry (RFC 0015 Q11), packs, linkage-bound forms, and
-// reference parameters (task loans are a later step; without them a task
-// could outlive what it borrows).
+// yet), the program entry (RFC 0015 Q11), packs and linkage-bound forms.
+// Reference and borrowed-state parameters are admitted: the call's task
+// holds their loans until it is consumed (genericReturnBorrowContract).
 auto SemanticVisitor::Impl::checkAsyncDeclaration(
     const FunctionDecl &stmt, const FunctionInfo *functionInfo) -> void {
   if (!stmt.asyncKeyword() || instanceAnalysisActive)
@@ -95,18 +95,6 @@ auto SemanticVisitor::Impl::checkAsyncDeclaration(
     if (asyncTaskClass() == 0)
       unsupported("Async functions need the prelude's 'std::task'.");
     return;
-  }
-  for (std::size_t index = 0; index < stmt.parameters().size() &&
-                              index < functionInfo->parameterTypes.size();
-       ++index) {
-    const SemanticType &parameter = functionInfo->parameterTypes[index];
-    if (parameter.kind == SemanticType::Reference ||
-        containsBorrowedState(parameter)) {
-      diagnostics.push_back(makeDiagnostic(
-          DiagnosticId::AsyncFormNotSupported, stmt.parameters()[index].name,
-          {"Async functions cannot take reference parameters or values that "
-           "hold borrows yet; pass an owned value."}));
-    }
   }
   const SemanticType result = functionInfo->asyncResultType();
   if (result.kind == SemanticType::Reference || containsBorrowedState(result)) {

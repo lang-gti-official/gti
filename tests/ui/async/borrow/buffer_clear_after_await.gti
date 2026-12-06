@@ -1,0 +1,19 @@
+// The accepted half of RFC 0015's example: the task's loan ends when `await`
+// consumes the task, so the caller may use the buffer again.
+//@ check-pass
+struct Buffer {
+  mut int32_t size;
+  void clear() mut { this.size = 0; }
+};
+async int32_t fill(mut Buffer& buffer) {
+  buffer.size += 1;
+  return buffer.size;
+}
+async int32_t caller() {
+  mut Buffer buffer{.size = 0};
+  auto pending = fill(buffer);
+  int32_t filled = await pending;
+  buffer.clear();
+  return filled + buffer.size;
+}
+int main() { return 0; }

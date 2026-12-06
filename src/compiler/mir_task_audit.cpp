@@ -1,23 +1,64 @@
 #include "mir_borrow_audits.h"
 
+#include "mir_carrier_flow.h"
+
 #include <algorithm>
 #include <vector>
 
 namespace lang {
 namespace {
 
-// A drop obligation of a `std::task<T>` (the AsyncTask capability). Ending
-// one on a normal path would discard a running computation; until task
-// cancellation exists, every task must be awaited or moved away first.
+// Whether destroying a value of `type` may destroy a `std::task<T>` (the
+// AsyncTask capability): the type is a task, or owns one through a field, a
+// base, a payload, a capture, an array element or any type argument (an owning
+// pointer or a library container names its element only there). References
+// and raw pointers own nothing. The walk is conservative: a type argument
+// that holds no task still counts.
+bool ownsTask(const MirProgram &program, const SemanticType &type,
+              std::vector<SemanticType> &visiting) {
+  if (type.kind == SemanticType::Reference ||
+      type.kind == SemanticType::RawPointer ||
+      std::find(visiting.begin(), visiting.end(), type) != visiting.end())
+    return false;
+  visiting.push_back(type);
+  bool owns = false;
+  const auto any = [&](const auto &types) {
+    for (const SemanticType &component : types)
+      if (ownsTask(program, component, visiting))
+        return true;
+    return false;
+  };
+  if (type.kind == SemanticType::Class) {
+    if (const MirClassInstance *instance =
+            findMirClassByType(program, type, MirClassTypeMatch::First)) {
+      owns =
+          instance->compilerCapability == CompilerCapabilityTypeKind::AsyncTask;
+      for (const auto &base : instance->structuralBases)
+        owns =
+            owns || (!base.interface && ownsTask(program, base.type, visiting));
+      for (const auto &field : instance->declaredFields)
+        owns = owns || ownsTask(program, field.type, visiting);
+    }
+  } else if (type.kind == SemanticType::Enum) {
+    if (const MirPayloadEnum *enumeration = program.findPayloadEnum(type))
+      for (const auto &variant : enumeration->variants)
+        owns = owns || any(variant.payloadTypes);
+  } else if (type.kind == SemanticType::Lambda && type.hasLambdaShape()) {
+    owns = any(type.lambdaCaptureTypes());
+  }
+  owns = owns || any(type.arguments);
+  visiting.pop_back();
+  return owns;
+}
+
+// A drop obligation that may destroy a task. Ending one on a normal path
+// would discard a running computation, which may still hold loans on its
+// caller's storage; until task cancellation exists, every task must be
+// awaited or moved away first, including a task an aggregate owns.
 bool taskObligation(const MirProgram &program,
                     const MirDropObligation &obligation) {
-  const MirDropType &drop = obligation.dropType;
-  if (drop.type.kind != SemanticType::Class || !drop.classInstance)
-    return false;
-  const MirClassInstance *instance =
-      program.findClassInstance(*drop.classInstance);
-  return instance != nullptr &&
-         instance->compilerCapability == CompilerCapabilityTypeKind::AsyncTask;
+  std::vector<SemanticType> visiting;
+  return ownsTask(program, obligation.dropType.type, visiting);
 }
 
 // Forward may-active dataflow over the body's lifecycle events, then every
@@ -69,12 +110,45 @@ void auditBody(const MirProgram &program, const MirBody &body,
       break;
     }
   };
+  // Moving the one field of an aggregate that owns a task leaves the
+  // aggregate holding none: `std::move(owner.task)` empties it as moving
+  // the whole owner does.
+  const auto emptiesAggregate = [&](const MirDropObligation &obligation,
+                                    MirPlaceId movedPlace) {
+    const MirPlace *owner = body.findPlace(obligation.place);
+    const MirPlace *moved = body.findPlace(movedPlace);
+    if (owner == nullptr || moved == nullptr ||
+        moved->projections.size() != owner->projections.size() + 1 ||
+        moved->root != owner->root || moved->binding != owner->binding ||
+        moved->symbol != owner->symbol || moved->capture != owner->capture ||
+        moved->temporary != owner->temporary || moved->value != owner->value ||
+        !std::equal(owner->projections.begin(), owner->projections.end(),
+                    moved->projections.begin()) ||
+        moved->projections.back().kind != MirProjectionKind::Field ||
+        owner->type.kind != SemanticType::Class)
+      return false;
+    const MirClassInstance *instance =
+        findMirClassByType(program, owner->type, MirClassTypeMatch::First);
+    if (instance == nullptr)
+      return false;
+    std::vector<SemanticType> visiting;
+    for (const auto &base : instance->structuralBases)
+      if (!base.interface && ownsTask(program, base.type, visiting))
+        return false;
+    for (const auto &field : instance->declaredFields)
+      if (field.symbol != moved->projections.back().field &&
+          ownsTask(program, field.type, visiting))
+        return false;
+    return true;
+  };
   const auto step = [&](State &state, const MirInstruction &instruction) {
     const auto moved = [&](const MirOperand &operand) {
       if (operand.kind != MirOperandKind::Move || operand.place == 0)
         return;
       for (const MirDropObligation &obligation : body.dropObligations)
-        if (tasks[obligation.id] && obligation.place == operand.place)
+        if (tasks[obligation.id] &&
+            (obligation.place == operand.place ||
+             emptiesAggregate(obligation, operand.place)))
           state[holds(obligation.id)] = false;
     };
     for (const MirOperand &operand : instruction.operands)

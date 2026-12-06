@@ -29,6 +29,9 @@ namespace gti_internal {
   // The wake handle of a suspended async frame (draft RFC 0015): a copyable,
   // possibly empty reference to the frame header. Bound like the types above.
   class async_waker {};
+  // What a task's borrows designate (draft RFC 0015): the referents of its
+  // call's reference and borrowed-state arguments. Never constructed.
+  class async_borrows {};
 
   // The identity-bound public logical-size check raises index_out_of_bounds
   // when `index >= size`, so container indexing reports the logical bound
@@ -268,8 +271,13 @@ namespace std {
   /// The running or finished body of a call to an `async` function returning
   /// `T` (draft RFC 0015). A task is move-only and stays on the thread that
   /// started it; it must be awaited before its scope ends. Its representation
-  /// is the compiler-owned frame, so the declaration is deliberately empty.
+  /// is the compiler-owned frame. The task holds the borrows of its call's
+  /// reference and borrowed-state arguments until it is consumed; the one
+  /// stored reference below is the path those loans designate. It is never
+  /// initialized or read: the frame keeps the references themselves.
   [[no_transfer, no_share]] class task<T> {
+    mut gti_internal::async_borrows& borrows;
+    task(mut gti_internal::async_borrows& borrows) : borrows(borrows) {}
   public:
     task(task<T>& other) = delete;
     ~task() = default;

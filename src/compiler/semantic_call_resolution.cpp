@@ -8389,7 +8389,8 @@ auto SemanticVisitor::Impl::recordResolvedCall(
   bool genericContract = false;
   if (declarationInfo != nullptr && declarationInfo->declaration != nullptr &&
       declarationInfo->bodyDeclaration() != nullptr &&
-      containsOpenTypeParameter(declarationInfo->returnType) &&
+      (containsOpenTypeParameter(declarationInfo->returnType) ||
+       declarationInfo->isAsync) &&
       (hasExplicitBorrowContract(*declarationInfo->bodyDeclaration()) ||
        patternResultContract(*declarationInfo->bodyDeclaration(),
                              function.returnType))) {
