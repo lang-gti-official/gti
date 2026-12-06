@@ -5343,6 +5343,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         unitStore->write(ProjectCheckedInputs::evaluationKey,
                          unitQueries.evaluations->snapshot());
         result.cache.restoredExpansions = unitQueries.evaluations->expansions;
+        result.cache.restoredEvaluations = unitQueries.evaluations->constants;
       }
       if (unitQueries.reused)
         result.cache.detail =

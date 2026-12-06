@@ -2,6 +2,8 @@
 #include "gti/staged_dependency_cache.h"
 #include "mir_carrier_flow.h"
 #include "staged_dependency_results.h"
+#include <llvm/ADT/ArrayRef.h>
+#include <llvm/Support/SHA256.h>
 
 #include <array>
 #include <limits>
@@ -290,7 +292,9 @@ public:
   MIR_RECEIPT_FIELDS(SyntaxCapture, tokens, text, start, origins, textRanges)
   MIR_RECEIPT_FIELDS(SyntaxBudget, nodes, bytes, tokens)
   MIR_RECEIPT_FIELDS(StagedExpansion, syntax, caller, definition, fresh,
-                     storage, steps, source, start, line)
+                     storage, steps, nativeObjectLayout, source, start, line)
+  MIR_RECEIPT_FIELDS(StagedConstantAnswer, value, bindings, steps, depth,
+                     nativeObjectLayout)
   template <class V>
     requires std::same_as<std::remove_cv_t<V>, std::pair<size_t, size_t>>
   void record(V &v) {
@@ -371,11 +375,15 @@ void StagedDependencyCache::prepare(std::string outline,
                                     std::string_view authenticated) {
   identity = std::move(outline);
   fixedUnits = std::move(fixed);
+  previous.clear();
+  current.clear();
+  expansions = constants = bytes = 0;
   if (!authenticated.starts_with(resultFormat))
     return;
   try {
     mir_detail::Archive<true> in;
     in.input = authenticated.substr(resultFormat.size());
+    in.budget = maxResultBytes * 2;
     std::string saved;
     in.field(saved);
     if (saved != identity)
@@ -424,7 +432,40 @@ std::string StagedDependencyCache::snapshot() const {
   return std::move(out.output);
 }
 
-std::string encodeStagedExpansion(const StagedExpansion &result) {
+std::string stagedQueryIdentity(StagedConstantQuery q) {
+  try {
+    mir_detail::Archive<false> out;
+    std::ranges::sort(q.functions);
+    std::ranges::sort(q.constructors);
+    out.fields(q.unit, q.offset, q.function, q.constructor, q.constructedType,
+               q.typeArguments, q.valueArguments, q.parameterTypes, q.kind,
+               q.directInitialization, q.arguments, q.receiver, q.concrete,
+               q.declarationOrder, q.functions, q.constructors, q.limits,
+               q.bindings);
+    const auto substitution = [&](const auto &map) {
+      std::vector<GenericParameterId> keys;
+      for (const auto &[id, _] : map)
+        keys.push_back(id);
+      std::ranges::sort(keys);
+      out.field(keys);
+      for (auto id : keys)
+        out.field(map.at(id));
+    };
+    substitution(q.substitution.types);
+    substitution(q.substitution.values);
+    const auto digest = llvm::SHA256::hash(llvm::ArrayRef<std::uint8_t>(
+        reinterpret_cast<const std::uint8_t *>(out.output.data()),
+        out.output.size()));
+    return "constant:" +
+           std::string(reinterpret_cast<const char *>(digest.data()),
+                       digest.size());
+  } catch (const mir_detail::BadArchive &) {
+    return {};
+  }
+}
+
+namespace {
+template <class T> std::string encodeResult(const T &result) {
   try {
     mir_detail::Archive<false> out;
     out.field(result);
@@ -434,19 +475,33 @@ std::string encodeStagedExpansion(const StagedExpansion &result) {
   }
 }
 
-std::optional<StagedExpansion> decodeStagedExpansion(std::string_view bytes) {
+template <class T> std::optional<T> decodeResult(std::string_view bytes) {
   if (bytes.empty())
     return {};
   try {
     mir_detail::Archive<true> in;
     in.input = bytes;
     in.budget = maxResultBytes * 4;
-    StagedExpansion result;
+    T result;
     in.field(result);
     if (in.input.empty())
       return result;
   } catch (const mir_detail::BadArchive &) {
   }
   return {};
+}
+} // namespace
+std::string encodeStagedExpansion(const StagedExpansion &result) {
+  return encodeResult(result);
+}
+std::optional<StagedExpansion> decodeStagedExpansion(std::string_view bytes) {
+  return decodeResult<StagedExpansion>(bytes);
+}
+std::string encodeStagedConstant(const StagedConstantAnswer &result) {
+  return encodeResult(result);
+}
+std::optional<StagedConstantAnswer>
+decodeStagedConstant(std::string_view bytes) {
+  return decodeResult<StagedConstantAnswer>(bytes);
 }
 } // namespace lang

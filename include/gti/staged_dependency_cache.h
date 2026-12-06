@@ -22,6 +22,7 @@ public:
   void retain(const std::string &key, std::string_view value);
   [[nodiscard]] std::string snapshot() const;
   std::size_t expansions = 0;
+  std::size_t constants = 0;
 
 private:
   std::string identity;

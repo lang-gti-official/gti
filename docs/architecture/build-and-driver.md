@@ -1025,6 +1025,16 @@ Only results from a successful diagnostic-free check are published. A miss,
 damaged entry or disabled cache leaves normal evaluation in place. Verbose
 output counts reused expansions separately from restored programs.
 
+The same table can answer a call to an imported constant function or
+constructor before lowering the evaluation program. The frontend first
+selects the current overload and checks its availability. It keys each result
+on that declaration, concrete type and value arguments, receiver, definition
+availability and execution limits. Storage addresses, interpreter allocations,
+unresolved arguments and nested staging stay on the fresh path. A changed
+argument can invalidate one invocation without evicting its neighbors.
+The table keeps at most 8,192 entries and 8 MiB of keys and values from the
+current build. It contains no borrow proofs for the caller.
+
 GTI generates initial LLVM IR on a target miss unless it can reuse a
 verified executable snapshot as described below.
 Optimized builds, debug information

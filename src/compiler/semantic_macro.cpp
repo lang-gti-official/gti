@@ -363,6 +363,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
               .fresh = std::move(decoded->fresh),
               .storage = decoded->storage,
               .steps = decoded->steps,
+              .nativeObjectLayout = decoded->nativeObjectLayout,
               .source = decoded->source,
               .sourceBegin = decoded->start,
               .sourceEnd = decoded->start + written.text.size(),
@@ -396,6 +397,8 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
              &CompileLimits::syntaxBytes);
       replay(reused->storage.tokens, proceduralSyntaxBudget->tokens,
              &CompileLimits::syntaxTokens);
+      if (reused->nativeObjectLayout)
+        semanticModel.requireNativeObjectLayout();
       std::unordered_map<std::uint32_t, std::uint32_t> contexts{
           {reused->caller, callerContext},
           {reused->definition, definitionContext}};
@@ -524,6 +527,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
             .storage = storage,
             .retainedBytes = retainedBytes,
             .steps = proceduralWork->steps - stepsBefore,
+            .nativeObjectLayout = context.proceduralNativeLayout,
             .warnings = std::vector<Diagnostic>(
                 diagnostics.begin() + warningsBefore, diagnostics.end()),
             .portableKey = std::move(portableKey),
@@ -559,16 +563,17 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
                                          token.expansion) !=
                            pendingCache->fresh.end();
               })) {
-        auto bytes =
-            encodeStagedExpansion({.syntax = *pendingCache->sealed.syntax,
-                                   .caller = pendingCache->caller,
-                                   .definition = pendingCache->definition,
-                                   .fresh = pendingCache->fresh,
-                                   .storage = pendingCache->storage,
-                                   .steps = pendingCache->steps,
-                                   .source = pendingCache->source,
-                                   .start = pendingCache->sourceBegin,
-                                   .line = pendingCache->sourceLine});
+        auto bytes = encodeStagedExpansion(
+            {.syntax = *pendingCache->sealed.syntax,
+             .caller = pendingCache->caller,
+             .definition = pendingCache->definition,
+             .fresh = pendingCache->fresh,
+             .storage = pendingCache->storage,
+             .steps = pendingCache->steps,
+             .nativeObjectLayout = pendingCache->nativeObjectLayout,
+             .source = pendingCache->source,
+             .start = pendingCache->sourceBegin,
+             .line = pendingCache->sourceLine});
         writeBodyDependentCache(
             [cache, key = std::move(dependencyKey), bytes = std::move(bytes)] {
               cache->retain(key, bytes);

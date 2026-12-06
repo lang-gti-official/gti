@@ -7,7 +7,7 @@
 namespace lang {
 struct FrontendResult;
 class StagedDependencyCache;
-}
+} // namespace lang
 
 namespace lang::driver {
 class CompilationRequest;

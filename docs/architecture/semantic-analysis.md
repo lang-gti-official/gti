@@ -4503,6 +4503,15 @@ relocates spans, assigns current hygiene contexts, charges the original work
 and checks the expression in the current scope. A change to a local binding
 can therefore produce a new diagnostic even when the expansion is reused.
 
+In an incremental project build, a successful, warning-free imported
+constant invocation can also supply a value across processes. The caller
+checks the selected declaration and the exact inputs again. Class, enum and
+field identities in structural constants must resolve to their original
+locations in fixed dependencies. A hit charges the recorded work only when
+the remaining step and depth budgets suffice, and propagates any requirement
+for native layout. Rejected queries use the ordinary evaluation and diagnostic
+path. A result enters the table only when the enclosing attempt commits.
+
 Staged MIR lowering reuses a body between failure-effect refinement rounds when
 its queried callee effects match. The closure owns the immutable program after
 full borrow, cleanup and whole-program verification. Each subsequent constant
