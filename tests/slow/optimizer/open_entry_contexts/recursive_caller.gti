@@ -1,0 +1,22 @@
+// A callee proved safe for main's input keeps its check for a recursive caller,
+// which the contextual analysis does not enter.
+//@ slow
+//@ opt: O3
+//@ reason: contextual safety discharge must cover callers entered other than by a closed call
+//@ run-fail
+//@ exit-code: 70
+//@ stderr-contains: runtime error[GTI-R0001]: integer_overflow in multiplication
+
+int64_t scale(int64_t value) {
+  return value * 1000000i64;
+}
+
+int64_t down(int64_t n, int64_t v) {
+  if (n == 0i64) { return scale(v); }
+  return down(n - 1i64, v);
+}
+
+int main() {
+  int64_t small = scale(12);
+  return down(3i64, 9000000000000000000i64) > small ? 0 : 1;
+}

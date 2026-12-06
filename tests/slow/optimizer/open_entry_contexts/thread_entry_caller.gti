@@ -1,0 +1,26 @@
+// A callee proved safe for main's input keeps its check for a thread entry
+// function, which a worker enters rather than a closed call.
+//@ slow
+//@ opt: O3
+//@ reason: contextual safety discharge must cover callers entered other than by a closed call
+//@ execution-profile: concurrent
+//@ run-fail
+//@ exit-code: 70
+//@ stderr-contains: runtime error[GTI-R0001]: integer_overflow in multiplication
+import std.thread;
+
+int64_t scale(int64_t value) {
+  return value * 1000000i64;
+}
+
+void work() { std::println(scale(9000000000000000000i64)); }
+
+int main() {
+  int64_t small = scale(12);
+  auto started = std::thread::start(work);
+  if (!started.has_value()) { return 3; }
+  mut std::thread worker = std::move(started).value();
+  auto joined = worker.join();
+  if (!joined.has_value()) { return 4; }
+  return small > 0 ? 0 : 1;
+}

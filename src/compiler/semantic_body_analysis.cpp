@@ -651,6 +651,7 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
     const std::vector<SemanticType> &functionTypeArguments,
     const std::vector<CompileTimeValue> &functionValueArguments)
     -> SemanticInstanceAnalysis {
+  countWork(WorkKind::SemanticFunctionInstance);
   InstanceAnalysisScope scope(*this, {.kind = InstanceAnalysisKind::Function,
                                       .declaration = functionId,
                                       .classTypes = classTypeArguments,
@@ -4448,6 +4449,7 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
     const FunctionDecl &stmt, const FunctionInfo *functionInfo,
     bool declarationErrors, bool constexprDeclarationValid,
     bool explainMissingReturnAfterBody, const BlockStmt *editedBody) -> void {
+  countWork(WorkKind::SemanticFunctionBody);
   struct SyntaxTypeScope {
     bool &flag;
     bool saved;

@@ -3,6 +3,7 @@
 #include "gti/mir_lowering.h"
 #include "gti/mir_verifier.h"
 #include "gti/support.h"
+#include "gti/work_census.h"
 #include "mir_carrier_flow.h"
 #include "mir_function_summary.h"
 #include "mir_loan_liveness.h"
@@ -22080,6 +22081,7 @@ MirBody MirLowerer::lowerBody(
     MirProgramInitializationPlan *loweredProgramInitialization,
     bool compilerTrusted, const MirClassInstance *constructorOwner,
     const HirDestructorInstance *destructor) const {
+  countWork(WorkKind::MirBody);
   if (verification)
     verification->recordRoundBody(false);
   mir_detail::BodyFailureInputs effectInputs(

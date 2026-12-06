@@ -2,6 +2,7 @@
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 #include "gti/mir_verifier.h"
+#include "gti/work_census.h"
 #include "mir_carrier_flow.h"
 #include "mir_lowering_rounds.h"
 #include "mir_lowering_schedule.h"
@@ -353,6 +354,7 @@ MirLowerer::lowerVerified(const HirProgram &source,
 MirLoweringResult
 MirLowerer::lowerProgram(const HirProgram &source,
                          const FailureMetadata &failureMetadata) const {
+  countWork(WorkKind::MirProgramRound);
   MirDefinedFailureEffects definedFailureEffects;
   definedFailureEffects.functions.assign(source.functionInstances().size(),
                                          true);
