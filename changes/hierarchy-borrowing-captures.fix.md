@@ -1,0 +1,1 @@
+Fix a backend error (GTI-B0003, `Shape.PolymorphicTransfer`) when a closure borrows a polymorphic object, such as `[mut &this]` in a class that implements an interface or `[&widget]` for such a local. The closure now reads and writes the object's fields, calls its methods, including virtual ones, and passes it as a base-class reference.
