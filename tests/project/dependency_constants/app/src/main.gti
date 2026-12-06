@@ -1,0 +1,5 @@
+import ui;
+int main() {
+  auto b = Box(3);
+  return square(4) + b.value + 1;
+}

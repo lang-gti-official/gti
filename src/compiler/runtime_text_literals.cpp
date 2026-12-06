@@ -262,11 +262,19 @@ public:
       // Span-bearing macro input can be observed even in a function body
       // whose generic instances are absent from this executable. Consult the
       // original tokens once, including any inactive conditional regions.
-      if (scannedSources.insert(path).second) {
+      auto [ordinary, first] = directiveFree.try_emplace(path, false);
+      if (first) {
         Lexer lexer;
         const auto tokens = lexer.scan(*source, path);
         if (lexer.hadError())
           lastPositionObserver[path] = source->size();
+        // A directive can change the lookup environment of a whole body.
+        // A hash inside a comment or a string has no such effect.
+        ordinary->second = !lexer.hadError() &&
+                           std::ranges::none_of(tokens, [](const Token &t) {
+                             return isDirectiveToken(t.kind) ||
+                                    t.kind == TokenKind::HASH_MACRO;
+                           });
         for (std::size_t i = 0; i + 1 < tokens.size(); ++i)
           if (tokens[i].kind == TokenKind::HASH_MACRO ||
               (tokens[i].kind == TokenKind::BANG &&
@@ -278,7 +286,8 @@ public:
       const Context owner{path, *source,
                           std::max(lastPositionObserver[path],
                                    lastFailureEnd[descriptor->logicalName])};
-      if (bodyInputs && collectFunction(owner, function, *definition))
+      if (bodyInputs && ordinary->second &&
+          collectFunction(owner, function, *definition))
         continue;
       scanBody(owner, {MirBodyKind::Function, function.id}, function.body,
                definition->body()->statements());
@@ -306,7 +315,7 @@ private:
   std::unordered_set<std::string> embeddedSources;
   std::unordered_map<std::string, std::size_t> lastFailureEnd;
   std::unordered_map<std::string, std::size_t> lastPositionObserver;
-  std::unordered_set<std::string> scannedSources;
+  std::unordered_map<std::string, bool> directiveFree;
   std::set<std::pair<std::string, std::uint32_t>> columnObservers;
   std::map<std::pair<std::string, std::size_t>, RuntimeTextLiteral> sites;
 
@@ -321,8 +330,7 @@ private:
         !supported(fn.returnType) ||
         fn.parameterTypes.size() != definition.parameters().size() ||
         fn.parameterTypes.size() > 32 || fn.owner || fn.constexprFunction ||
-        fn.entryKind != ProgramEntryKind::None ||
-        owner.text.find('#') != std::string::npos)
+        fn.entryKind != ProgramEntryKind::None)
       return false;
     const auto *mir = frontend.mir.findFunctionInstance(fn.id);
     if (!mir)

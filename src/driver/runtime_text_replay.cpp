@@ -4,6 +4,7 @@
 #include "gti/lexer.h"
 #include "gti/llvm_backend.h"
 #include "gti/runtime_text_literals.h"
+#include "gti/staged_dependency_cache.h"
 
 #include <algorithm>
 #include <charconv>
@@ -163,6 +164,29 @@ void VerifiedUnitQueries::schedule(FrontendResult &parsed) {
   for (const auto &pair : graph.moduleImplementations()) {
     importers[pair.interfaceUnit].push_back(pair.implementationUnit);
     importers[pair.implementationUnit].push_back(pair.interfaceUnit);
+  }
+  // Keep every path back to editable application code out of the frozen
+  // environment, including implementation peers and indirect imports.
+  if (evaluations) {
+    std::vector<bool> fixed(importers.size());
+    std::vector<SourceUnitId> work;
+    for (const auto &record : inputs.materials.units) {
+      if (inputs.localById[record.id])
+        work.push_back(record.id);
+      else
+        fixed[record.id] = true;
+    }
+    while (!work.empty()) {
+      const auto id = work.back();
+      work.pop_back();
+      for (auto importer : importers[id])
+        if (fixed[importer]) {
+          fixed[importer] = false;
+          work.push_back(importer);
+        }
+    }
+    evaluations->prepare(outline, std::move(fixed), previousEvaluations);
+    previousEvaluations.clear();
   }
   std::vector<bool> affected(importers.size());
   std::vector<SourceUnitId> pending;

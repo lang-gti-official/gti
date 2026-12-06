@@ -302,6 +302,8 @@ paths = [
   "src/compiler/constant_evaluator.cpp",
   "src/compiler/mir_constant_evaluator.cpp",
   "src/compiler/staged_mir_program.h",
+  "src/compiler/staged_dependency_results.h",
+  "include/gti/staged_dependency_cache.h",
   "src/compiler/staged_syntax_identity.h",
   "src/compiler/mir_staged_program_codec*",
   "src/compiler/mir_staged_hir_fields.inc",

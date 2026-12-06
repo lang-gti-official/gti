@@ -5514,19 +5514,32 @@ auto SemanticVisitor::Impl::completeBorrowQuery(
   ++state->depth;
   auto worker = std::make_unique<Impl>(
       target, sourceGraph, false, workMetrics, sources, rawPointerAudit, false,
-      TrustedBodyAnalysis::Complete, sourceDebugProfile, compileLimits);
+      TrustedBodyAnalysis::Complete, sourceDebugProfile, compileLimits,
+      &semanticModel);
   if (state->idleCatalogs.empty())
     worker->catalog = catalog.snapshotForInstanceAnalysis();
   else {
     worker->catalog = std::move(state->idleCatalogs.back());
     state->idleCatalogs.pop_back();
   }
-  worker->semanticModel = semanticModel;
   worker->macroLookup = macroLookup;
   worker->macroLookupBase = macroLookupBase;
   worker->nextExpansion = nextExpansion;
-  worker->valueFlow = valueFlow;
-  worker->valueFlow.rebindCallables(worker->catalog);
+  // As in raw-result queries, namespace indexes detach before any edit.
+  // The parent resumes only after this worker releases its shared indexes.
+  worker->valueFlow.assignSharingNamespaces(valueFlow);
+  // A shared catalog seal identifies the exact frozen overload records.
+  // An independent snapshot or an extended preamble gets a different seal
+  // and must rebind. Local bindings and static fields are always checked.
+  const bool sameNamespaceSeal =
+      catalog.sealed && valueFlow.namespaceSeal == catalog.sealedShape &&
+      worker->catalog.sealedShape == catalog.sealedShape &&
+      worker->catalog.callableRegistryIdentity() ==
+          catalog.callableRegistryIdentity();
+  worker->valueFlow.rebindCallables(
+      worker->catalog, [sameNamespaceSeal](const DeclarationIndex<Symbol> &) {
+        return sameNamespaceSeal;
+      });
   for (const auto *definition : constexprDefinitionsAnalyzed)
     if (declaredBeforeCurrent(definition))
       worker->constexprDefinitionsAnalyzed.insert(definition);
@@ -13132,11 +13145,7 @@ auto SemanticVisitor::Impl::metaHasStableDeclarations(
         owner->definitionFamilyMembers.size() > 1 ||
         (owner->definitionFamilyPrimary != 0 &&
          owner->definitionFamilyPrimary != owner->id) ||
-        std::any_of(exactClassSpecializations.begin(),
-                    exactClassSpecializations.end(),
-                    [&](const ExactClassSpecialization &specialization) {
-                      return specialization.primary == owner->id;
-                    }))
+        owner->hasExactSpecializations)
       return false;
     const auto substitution = classSubstitution(subject);
     for (const auto &base : owner->bases)

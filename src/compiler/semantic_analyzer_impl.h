@@ -259,13 +259,14 @@ public:
       bool requireFunctionDefinitions = false,
       TrustedBodyAnalysis trustedBodies = TrustedBodyAnalysis::Complete,
       SourceDebugProfile sourceDebugProfile = SourceDebugProfile::None,
-      CompileLimits compileLimits = {})
+      CompileLimits compileLimits = {},
+      const SemanticModel *summaryBase = nullptr)
       : target(std::move(target)), sourceGraph(sourceGraph), sources(sources),
         toolingOccurrences(toolingOccurrences), workMetrics(workMetrics),
         rawPointerAudit(rawPointerAudit),
         requireFunctionDefinitions(requireFunctionDefinitions),
         trustedBodies(trustedBodies), sourceDebugProfile(sourceDebugProfile),
-        compileLimits(compileLimits) {
+        compileLimits(compileLimits), summaryBase(summaryBase) {
     semanticModel.setToolingOccurrencesEnabled(toolingOccurrences);
     semanticModel.setSourceDebugProfile(sourceDebugProfile);
   }
@@ -364,11 +365,14 @@ public:
   // into an empty delta that reads through to the detached base, and the
   // bracket then restores the base and identity counters. Analyses are
   // strictly sequential: a bracket must close before the next one opens.
-  // While it is open, reanalysisBase names the detached base and the
+  // A summary worker already has a suspended caller. It can read that
+  // caller's model in place and use exactly the same private delta. While
+  // the bracket is open, reanalysisBase names the model being read and the
   // instance is on the staging chain's list of open reanalyses.
   struct InstanceAnalysisScope {
     InstanceAnalysisScope(Impl &visitor, InstanceAnalysisKey instance)
-        : visitor(visitor), baseModel(std::move(visitor.semanticModel)),
+        : visitor(visitor), detachedModel(std::move(visitor.semanticModel)),
+          baseModel(visitor.summaryBase ? *visitor.summaryBase : detachedModel),
           baseDiagnostics(std::move(visitor.diagnostics)),
           savedGenericParameterId(visitor.nextGenericParameterId),
           savedConstructorId(visitor.nextConstructorId),
@@ -383,6 +387,11 @@ public:
       visitor.catalog.assertUnchangedSinceSeal();
       visitor.semanticModel.beginInstanceDelta(baseModel,
                                                visitor.instanceSymbolCeiling);
+      // Keep recording the functions consulted for late body demand, even
+      // when the worker itself started with an empty model.
+      visitor.semanticModel.setFunctionDemandSink(baseModel.functionDemandSink);
+      if (visitor.summaryBase && visitor.workMetrics)
+        ++visitor.workMetrics->semanticBorrowSummaryBaseReuses;
       if (auto *tables = visitor.semanticModel.sourceDebug_.tables.get())
         tables->instance = {.concrete = true,
                             .kind = static_cast<std::uint8_t>(instance.kind),
@@ -411,8 +420,8 @@ public:
 
     ~InstanceAnalysisScope() { visitor.catalog.assertUnchangedSinceSeal(); }
 
-    // Takes the delta and diagnostics, restores the visitor, and re-points
-    // the delta at the restored base model. Call exactly once.
+    // Takes the delta and diagnostics and restores the visitor. A detached
+    // base moves back with it. A borrowed base never moved. Call exactly once.
     [[nodiscard]] SemanticInstanceAnalysis finish() {
       visitor.instanceSymbolCeiling =
           visitor.semanticModel.database().symbolIdentityCeiling();
@@ -428,7 +437,7 @@ public:
       SemanticInstanceAnalysis result{.model = std::move(visitor.semanticModel),
                                       .diagnostics =
                                           std::move(visitor.diagnostics)};
-      visitor.semanticModel = std::move(baseModel);
+      visitor.semanticModel = std::move(detachedModel);
       visitor.requestSession.programExpressionCache =
           std::move(savedProgramExpressionCache);
       visitor.requestSession.fullExpressionStates =
@@ -445,12 +454,14 @@ public:
       visitor.requestSession.assertionsOwnedUpChain = false;
       if (!nested)
         openReanalyses->pop_back();
-      result.model.rebase(&visitor.semanticModel);
+      if (!visitor.summaryBase)
+        result.model.rebase(&visitor.semanticModel);
       return result;
     }
 
     Impl &visitor;
-    SemanticModel baseModel;
+    SemanticModel detachedModel;
+    const SemanticModel &baseModel;
     std::vector<SemanticDiagnostic> baseDiagnostics;
     GenericParameterId savedGenericParameterId;
     ConstructorId savedConstructorId;
@@ -1804,6 +1815,7 @@ private:
     AccessModifier enclosingAccess = AccessModifier::Public;
     std::unordered_map<std::string, ClassId> nestedTypes;
     ClassId exactSpecializationPrimary = 0;
+    bool hasExactSpecializations = false;
     // Disjoint source definitions share a lookup name, not a
     // concrete class identity. The first registered definition owns the list.
     ClassId definitionFamilyPrimary = 0;
@@ -2256,6 +2268,7 @@ private:
     bool recordValues = true;
     bool allowVoidCompletion = false;
     MirProceduralRequest *procedural = nullptr;
+    bool proceduralNativeLayout = false;
     std::optional<SealedSyntaxExpression> proceduralResult;
     std::optional<Diagnostic> proceduralDiagnostic;
     const Expr *immediateRoot = nullptr;
@@ -6421,6 +6434,7 @@ private:
     SyntaxBudget storage;
     std::size_t retainedBytes = 0;
     std::size_t steps = 0;
+    bool nativeObjectLayout = false;
     std::vector<Diagnostic> warnings;
     // The written invocation this result was produced for: its source, the
     // byte range of its captured arguments and the line of their first token.
@@ -8653,6 +8667,11 @@ private:
   // The compilation's per-request limits (FrontendOptions::limits). Every
   // worker analyzer this one creates receives the same value.
   CompileLimits compileLimits;
+  // Only a synchronous result-summary worker has an external base. Its
+  // caller is suspended until the worker and the instance delta have been
+  // destroyed. Longer-lived workers (in particular constexpr staging) must
+  // own their snapshots.
+  const SemanticModel *const summaryBase;
 
   // ---- Staged constant evaluation worker --------------------------------
   // The model the constants required here stage against: this analyzer's

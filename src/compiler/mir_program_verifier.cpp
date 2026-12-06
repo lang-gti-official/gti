@@ -25419,7 +25419,32 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
     activeCarrierAnalysis = &*ownCarrierAnalysis;
   }
   MirCarrierAnalysis &carrierAnalysis = *activeCarrierAnalysis;
-  for (const MirBodyAddress address : enumerateMirBodyAddresses(program)) {
+  const auto addresses = enumerateMirBodyAddresses(program);
+  // Parallelize only the independent checks on a new lowering snapshot.
+  // Optimizer edits retain their exact comparison and loan-recheck path.
+  const unsigned workers =
+      reuse && !verifiedInput
+          ? MirBodyWorkers::count(program.functionInstances().size(),
+                                  reuse->bodyJobs)
+          : 1;
+  if (reuse)
+    reuse->recordBodyWorkers(workers);
+  std::vector<MirVerificationResult> checked;
+  if (workers > 1) {
+    checked.resize(addresses.size());
+    MirBodyWorkers::run(workers, addresses.size(), &carrierAnalysis,
+                        MirBodyWorkers::Input::Program,
+                        [&](std::size_t i, MirCarrierAnalysis *worker) {
+                          const auto address = addresses[i];
+                          if (const auto *body = findMirBody(program, address))
+                            checked[i] = verifyMirBody(*body, address.owner,
+                                                       *worker, reuse);
+                        });
+  }
+  // Consume completed checks alongside the remaining structural checks in
+  // inventory order. Unresolved body addresses still fail here.
+  for (std::size_t i = 0; i < addresses.size(); ++i) {
+    const auto address = addresses[i];
     const MirBody *body = findMirBody(program, address);
     if (body == nullptr) {
       result.errors.push_back(
@@ -25430,7 +25455,9 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
     }
     const MirBody *verifiedBody =
         verifiedInput ? findMirBody(*verifiedInput, address) : nullptr;
-    if (!verifiedBody || *verifiedBody != *body)
+    if (workers > 1)
+      appendVerification(result, std::move(checked[i]));
+    else if (!verifiedBody || *verifiedBody != *body)
       appendVerification(
           result, verifyMirBody(*body, address.owner, carrierAnalysis, reuse));
     else

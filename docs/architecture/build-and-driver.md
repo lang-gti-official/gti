@@ -1042,6 +1042,26 @@ Every invocation supplies its own token arena,
 source locations, hygiene and execution limits. Verbose builds report
 restored macro programs separately from body proofs.
 
+For a body-only edit the driver can reuse the output of an imported procedural
+macro before staging its program. It authenticates a bounded table of results
+with a separate private stamp. Its identity includes the compiler and build
+settings, the application declaration environment and the full sources of
+dependencies. The driver excludes any producer that can reach an editable
+application unit through imports or an interface and implementation pair.
+Only results from a successful diagnostic-free check are published. A miss,
+damaged entry or disabled cache leaves normal evaluation in place. Verbose
+output counts reused expansions separately from restored programs.
+
+The same table can answer a call to an imported constant function or
+constructor before lowering the evaluation program. The frontend first
+selects the current overload and checks its availability. It keys each result
+on that declaration, concrete type and value arguments, receiver, definition
+availability and execution limits. Storage addresses, interpreter allocations,
+unresolved arguments and nested staging stay on the fresh path. A changed
+argument can invalidate one invocation without evicting its neighbors.
+The table keeps at most 8,192 entries and 8 MiB of keys and values from the
+current build. It contains no borrow proofs for the caller.
+
 GTI generates initial LLVM IR on a target miss unless it can reuse a
 verified executable snapshot as described below.
 Optimized builds, debug information
@@ -1084,7 +1104,9 @@ the normal compilation pipeline.
 
 For a closed function on `int` and `bool`, the input is the entire body
 and its environment consists of the declared value parameters. Only
-built-in scalar operations and local control flow are eligible. GTI checks
+built-in scalar operations and local control flow are eligible. GTI excludes
+files with source directives or lexer errors from this check. A hash inside
+a comment or a string literal does not count as a directive. GTI checks
 the changed body through the frontend, including MIR verification, and
 compares its result type, parameter types, failure ABI and effects with
 the previous contract. A new lookup, borrow, possible defined failure or
@@ -1111,6 +1133,9 @@ information, instrumentation and build reports.
 `--verbose` reports LLVM units and native source objects separately. On a
 target-cache miss the linker consumes the complete ordered object set.
 `--no-cache --incremental` performs the same partitioned build from scratch.
+Explicit `--incremental` and `--codegen-units` keep eligible compiled
+dependencies selected. These options control the requested target. Library
+dependencies built for it retain their own single-unit policy.
 
 The unit count and partitioner version enter the executable cache identity.
 Worker count changes scheduling only. LLVM IR output remains the optimized
@@ -1617,10 +1642,10 @@ scheduling. A failing target does not stop the remaining targets; the command
 reports each failure and returns the first failing target's status in name
 order. Serial (`--jobs 1`) and parallel builds produce byte-identical
 artifacts. `--all` rejects an explicit target selection and `--emit-mir`.
-For a single target, `--jobs N` bounds concurrent function lowering to MIR,
-native dependency probes and C/C++ object compilations. The default uses up
-to four jobs. MIR lowering caps its own group at four workers to bound scratch
-memory. `--jobs 1` keeps these phases serial. LLVM machine-code generation
+For a single target, `--jobs N` bounds concurrent MIR function lowering,
+body verification, native dependency probes and C/C++ object compilations.
+The default uses up to four jobs. MIR caps each group at four workers to bound
+scratch memory. `--jobs 1` keeps these phases serial. LLVM machine-code generation
 has its own `--codegen-threads` limit. Each native child
 writes separate staging files. The driver consumes their results in source
 order so linking, cache identities, and diagnostics are deterministic.

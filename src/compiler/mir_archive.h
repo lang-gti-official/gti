@@ -2,6 +2,7 @@
 
 #include "gti/mir.h"
 #include "mir_carrier_flow.h"
+#include "staged_dependency_results.h"
 
 #include <array>
 #include <limits>
@@ -292,6 +293,17 @@ public:
 #define MIR_LABELED_RECORD(Type, Members)                                      \
   MIR_RECEIPT_FIELDS(Type, Members(MIR_PLAIN))
 #include "mir_structural_fields.inc"
+  MIR_RECEIPT_FIELDS(SyntaxCapture, tokens, text, start, origins, textRanges)
+  MIR_RECEIPT_FIELDS(SyntaxBudget, nodes, bytes, tokens)
+  MIR_RECEIPT_FIELDS(StagedExpansion, syntax, caller, definition, fresh,
+                     storage, steps, nativeObjectLayout, source, start, line)
+  MIR_RECEIPT_FIELDS(StagedConstantAnswer, value, bindings, steps, depth,
+                     nativeObjectLayout)
+  template <class V>
+    requires std::same_as<std::remove_cv_t<V>, std::pair<size_t, size_t>>
+  void record(V &v) {
+    fields(v.first, v.second);
+  }
 #undef MIR_LABELED_RECORD
 #undef MIR_RECEIPT_FIELDS
 #undef MIR_PLAIN

@@ -87,6 +87,9 @@ struct FrontendWorkMetrics {
   std::size_t semanticQueryNamespaceReuses = 0;
   // Isolated probes borrowing the suspended analyzer's namespace indexes.
   std::size_t semanticQueryNamespaceShares = 0;
+  // Concrete result workers that analyzed a private delta directly over
+  // the suspended caller's model.
+  std::size_t semanticBorrowSummaryBaseReuses = 0;
   // Concrete initializer-effect queries answered from, and added to, the
   // adopted preamble's shared effect results.
   std::size_t semanticEffectQueryReuses = 0;
@@ -100,6 +103,8 @@ struct FrontendWorkMetrics {
   std::size_t mirMicroseconds = 0;
   // Largest worker group used for a round of function lowering.
   std::size_t mirLoweringWorkers = 0;
+  // Largest worker group used for body-local program verification.
+  std::size_t mirVerificationWorkers = 0;
   // Application MIRs reused when narrowing the checked program to its roots.
   std::size_t mirReachablePrefixReuses = 0;
   std::size_t mirReachablePrefixFallbacks = 0;
@@ -179,11 +184,12 @@ struct FrontendWorkMetrics {
     semanticQueryCatalogReuses = 0;
     semanticQueryNamespaceReuses = 0;
     semanticQueryNamespaceShares = 0;
+    semanticBorrowSummaryBaseReuses = 0;
     semanticEffectQueryReuses = 0;
     semanticEffectQueryRecords = 0;
     hirOmittedInstanceBodies = 0;
     mirMicroseconds = 0;
-    mirLoweringWorkers = 0;
+    mirLoweringWorkers = mirVerificationWorkers = 0;
     mirReachablePrefixReuses = mirReachablePrefixFallbacks = 0;
     mirRoundBodyLowerings = mirRoundBodyReuses = mirEndpointBodyReuses = 0;
     mirDominanceReuses = mirBoundaryQueries = mirBoundaryReuses = 0;

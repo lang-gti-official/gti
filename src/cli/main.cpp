@@ -2732,6 +2732,14 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     if (result.cache.restoredStagedMacroPrograms)
       std::cerr << "; restored " << result.cache.restoredStagedMacroPrograms
                 << " compiled procedural macro programs";
+    if (result.cache.restoredExpansions)
+      std::cerr << "; reused " << result.cache.restoredExpansions
+                << " dependency macro expansion"
+                << (result.cache.restoredExpansions == 1 ? "" : "s");
+    if (result.cache.restoredEvaluations)
+      std::cerr << "; reused " << result.cache.restoredEvaluations
+                << " dependency constant evaluation"
+                << (result.cache.restoredEvaluations == 1 ? "" : "s");
     if (result.cache.reusedVerifiedLoanChecks)
       std::cerr << "; reused " << result.cache.reusedVerifiedLoanChecks
                 << " function borrow checks";
@@ -3344,6 +3352,10 @@ int buildProjectPlan(
     progress.finish(false);
     return exitCode(ExitStatus::Compilation);
   }
+  // Unit flags describe the requested target. A recursively built dependency
+  // keeps its single-unit producer contract even for an incremental consumer.
+  const auto codegen =
+      capturedLibrary ? lang::LlvmCodegenUnits{} : options.codegenPolicy(&plan);
   const lang::driver::ExecutableBuildResult result =
       lang::driver::buildExecutable(
           lang::driver::ExecutableBuildRequest(
@@ -3357,7 +3369,7 @@ int buildProjectPlan(
                   plan.rawPointerAuditLibraryFindings())
                   .withBackend(plan.backend())
                   .withMirLoweringJobs(nativeJobs)
-                  .withLlvmCodegenUnits(options.codegenPolicy(&plan))
+                  .withLlvmCodegenUnits(codegen)
                   .withCompileLimits(plan.compileLimits()),
               toolchain, plan.generatedSource(), plan.output(), cppCompiler,
               nativeInputs, plan.keepCpp(), true, options.verbose,
@@ -3743,8 +3755,7 @@ int runProjectAttempt(
 
   lang::driver::ProjectBuildOverrides overrides;
   overrides.automaticLibraries = options.command != ProjectCommand::Check &&
-                                 !options.emitMir && !options.buildReport &&
-                                 options.codegenPolicy().units == 1;
+                                 !options.emitMir && !options.buildReport;
   overrides.sourceOnlyLibraries = sourceOnlyLibraries;
   overrides.optimization = options.optimization;
   overrides.cppStandard = options.standard;

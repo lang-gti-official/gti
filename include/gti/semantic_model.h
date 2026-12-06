@@ -3493,6 +3493,10 @@ private:
   std::unordered_map<const Expr *, ResolvedOperatorInfo> contextualConversions;
   std::unordered_set<const Expr *> contextualIntegerOperands;
   std::unordered_map<const ClassDecl *, ClassLifecycleInfo> classLifecycles;
+  // Keep identities, never pointers into a lifecycle's replaceable vectors.
+  // A copied model must return its own concrete constructor facts.
+  std::unordered_map<const ConstructorDecl *, const ClassDecl *>
+      constructorOwners;
   mutable bool nativeObjectLayout_ = false;
   std::unordered_map<const VariableDecl *, std::shared_ptr<const ExprPtr>>
       implicitFieldInitializers;

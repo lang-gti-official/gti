@@ -10,6 +10,7 @@
 #include "gti/hir_expression_cache.h"
 #include "gti/llvm_backend.h"
 #include "gti/mir_verification_cache.h"
+#include "gti/staged_dependency_cache.h"
 #include "native_dependency_fingerprints.h"
 #include "runtime_text_replay.h"
 #include "sha256.h"
@@ -2997,6 +2998,7 @@ verifiedFunctionStamp(std::string_view key) {
 class ProjectCheckedInputs final : public StagedMacroStore {
 public:
   static constexpr std::string_view unitKey = "verified-unit-closure-v1";
+  static constexpr std::string_view evaluationKey = "verified-evaluations-v1";
   ProjectCheckedInputs(const ManagedOutputPolicy &policy,
                        std::filesystem::path root, std::string producer)
       : policy(policy), root(std::move(root)), producer(std::move(producer)) {}
@@ -3034,10 +3036,12 @@ private:
   std::pair<std::filesystem::path, std::optional<std::filesystem::path>>
   slotPaths(std::string_view key, const std::string &id) const {
     auto path = root / id.substr(0, 2);
-    const auto suffix = key == unitKey                       ? ".units"
+    const auto suffix = key == evaluationKey                 ? ".evaluations"
+                        : key == unitKey                     ? ".units"
                         : key.starts_with(constantKeyPrefix) ? ".constexpr"
                                                              : ".macro";
-    if (key == unitKey || key.starts_with(constantKeyPrefix))
+    if (key == unitKey || key == evaluationKey ||
+        key.starts_with(constantKeyPrefix))
       path += suffix;
     auto stamp = verifiedFunctionStamp(id);
     if (stamp)
@@ -5299,6 +5303,12 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                         runtimeInputs.key);
       unitQueries.previous =
           unitStore->read(ProjectCheckedInputs::unitKey).value_or("");
+      if (auto mir = compilation.frontendReuse().mir) {
+        unitQueries.previousEvaluations =
+            unitStore->read(ProjectCheckedInputs::evaluationKey).value_or("");
+        unitQueries.evaluations = std::make_shared<StagedDependencyCache>();
+        mir->stagedDependencies = unitQueries.evaluations;
+      }
       compilationInputs.unitQueries = &unitQueries;
     }
     try {
@@ -5329,6 +5339,12 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         result.compilation.diagnostics.empty() &&
         !unitQueries.current.empty()) {
       unitStore->write(ProjectCheckedInputs::unitKey, unitQueries.current);
+      if (unitQueries.evaluations) {
+        unitStore->write(ProjectCheckedInputs::evaluationKey,
+                         unitQueries.evaluations->snapshot());
+        result.cache.restoredExpansions = unitQueries.evaluations->expansions;
+        result.cache.restoredEvaluations = unitQueries.evaluations->constants;
+      }
       if (unitQueries.reused)
         result.cache.detail =
             "reused application checks for " +
