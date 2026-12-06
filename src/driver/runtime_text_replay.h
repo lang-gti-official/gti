@@ -1,6 +1,7 @@
 #pragma once
 
 #include "build_source_identity.h"
+#include "gti/dependency_bodies.h"
 #include "gti/llvm_runtime_text.h"
 
 namespace lang {
@@ -38,7 +39,9 @@ struct VerifiedUnitQueries {
   std::string previous;
   std::string current;
   std::size_t reused = 0;
+  DependencyBodies bodies;
   void schedule(FrontendResult &parsed);
+  void capture(const FrontendResult &checked);
 };
 
 inline constexpr std::size_t maxRuntimeTextRecordBytes = 128 * 1024 * 1024;

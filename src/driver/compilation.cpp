@@ -140,11 +140,14 @@ FrontendResult analyze(const CompilationRequest &request,
                          std::move(inputs.diagnostics), inputs.sourceValid);
   if (inputs.unitQueries) {
     inputs.unitQueries->schedule(result);
+    options.dependencyBodies = &inputs.unitQueries->bodies;
     result =
         Frontend(options).analyzeParsed(request.entry(), std::move(result));
     if (!result.canGenerateCode() || !result.diagnostics.empty() ||
         result.hadSuppressedDiagnostics)
       inputs.unitQueries->current.clear();
+    else
+      inputs.unitQueries->capture(result);
   }
   if (auditDiagnostics && result.canGenerateCode())
     result.diagnostics = std::move(*auditDiagnostics);

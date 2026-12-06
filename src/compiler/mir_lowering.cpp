@@ -1,4 +1,5 @@
 #include "gti/mir_lowering.h"
+#include "gti/dependency_bodies.h"
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 #include "gti/mir_verifier.h"
@@ -615,6 +616,19 @@ MirLoweringResult MirLowerer::lowerProgram(
                                  MirCarrierAnalysis *analysis, bool &bodyValid,
                                  std::vector<MirLoweringError> &errors) {
     const auto &instance = functions[index];
+    if (instance.storedDefinition) {
+      const auto *restored =
+          dependencyBodies ? dependencyBodies->body(instance.id) : nullptr;
+      if (!restored || restored->placeDomain != instance.body.placeDomain ||
+          restored->returnType != instance.returnType) {
+        bodyValid = false;
+        errors.push_back({.body = {MirBodyKind::Function, instance.id},
+                          .message = "missing checked dependency definition"});
+        return;
+      }
+      result.program.functions[index].body = *restored;
+      return;
+    }
     // An instance whose body HIR omitted (see `HirFunctionInstance::
     // bodyOmitted`) lowers as a signature-only declaration: its MIR body is
     // the canonical bodyless skeleton over its parameter bindings, and its

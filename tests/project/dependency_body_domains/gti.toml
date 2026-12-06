@@ -1,0 +1,7 @@
+manifest-version = 1
+[package]
+name = "dependency-body-domains"
+version = "1.0.0"
+[targets.app]
+kind = "executable"
+root = "main.gti"

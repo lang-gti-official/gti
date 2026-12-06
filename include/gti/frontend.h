@@ -102,6 +102,7 @@ struct FrontendOptions {
   // stay serial unless the caller has assigned this invocation a budget.
   unsigned mirLoweringJobs = 1;
   std::shared_ptr<MirVerificationCache> mirVerificationCache;
+  DependencyBodies *dependencyBodies = nullptr;
   std::shared_ptr<TestCatalogHint> testCatalogHint;
   std::shared_ptr<HirExpressionCache> hirExpressions;
   std::shared_ptr<ParsedBodyStore> bodyStore;

@@ -89,6 +89,7 @@ private:
                       const FailureMetadata &metadata) const;
 
   mir_detail::VerificationSession *verification = nullptr;
+  const DependencyBodies *dependencyBodies = nullptr;
   unsigned functionJobs = 1;
   std::size_t *peakFunctionWorkers = nullptr;
   // Function and lambda bodies share identical failure-cleanup suffixes

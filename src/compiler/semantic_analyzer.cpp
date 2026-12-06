@@ -30,6 +30,7 @@ auto SemanticVisitor::Impl::freshRequest() const -> std::unique_ptr<Impl> {
   fresh->reuseConstantEvaluations = reuseConstantEvaluations;
   fresh->proceduralVerificationCache = proceduralVerificationCache;
   fresh->deferConstexprBodies = deferConstexprBodies;
+  fresh->dependencyContracts = dependencyContracts;
   fresh->requiredFunctionBodies = requiredFunctionBodies;
   return fresh;
 }
@@ -108,6 +109,11 @@ void SemanticVisitor::setProceduralVerificationCache(
 
 void SemanticVisitor::setConstexprBodyDeferral(bool defer) {
   impl->deferConstexprBodies = defer;
+}
+
+void SemanticVisitor::setDependencyCallContracts(
+    const DependencyCallContracts *contracts) {
+  impl->dependencyContracts = contracts;
 }
 
 bool SemanticVisitor::cancelled() const { return impl->analysisCancelled; }

@@ -1,3 +1,4 @@
+#include "gti/dependency_bodies.h"
 #include "gti/hir.h"
 #include "gti/hir_expression_cache.h"
 #include <cstdlib>
@@ -20,6 +21,7 @@ public:
         completeDeclarations(std::move(scope.completeDeclarations)),
         borrowCheckedDeclarations(std::move(scope.borrowCheckedDeclarations)),
         expressionCache(scope.expressionCache),
+        dependencyBodies(scope.dependencyBodies),
         omitLibraryOnlyBodies(scope.omitLibraryOnlyBodies),
         trustedUnits(scope.trustedUnits.begin(), scope.trustedUnits.end()),
         trustedSources(scope.trustedSources.begin(),
@@ -168,6 +170,8 @@ public:
     // own declarations and never seeds the rest. Otherwise every declaration
     // is seeded first, which keeps the complete program's established
     // instance order.
+    if (dependencyBodies)
+      dependencyBodies->begin();
     if (entryDeclarations) {
       seedProgramRoots(source.declarations());
       const StmtList &declarations = source.declarations();
@@ -2618,6 +2622,21 @@ private:
     const bool omitBody = omitInstanceBody(
         declaration->sourceUnit, classArguments, classValueArguments,
         snapshot.typeArguments, snapshot.valueArguments);
+    if (dependencyBodies && !omitBody &&
+        !functionAnalyses.contains(snapshot.id)) {
+      DependencyBodies::Cursor cursor{nextValueId,
+                                      nextStatementId,
+                                      nextBindingId,
+                                      {placeSnapshotId, nextPlaceBodyId}};
+      if (dependencyBodies->restore(output.program.functions[index],
+                                    output.program, *baseModel, cursor)) {
+        nextValueId = cursor.value;
+        nextStatementId = cursor.statement;
+        nextBindingId = cursor.binding;
+        ++nextPlaceBodyId;
+        return;
+      }
+    }
     if (!omitBody && !requirePrimaryBody(*declaration))
       return;
     const SemanticType enclosingReceiverType = currentReceiverType;
@@ -8165,6 +8184,7 @@ private:
   // Library-only instance bodies are analysed but not lowered; see
   // `HirLoweringScope::omitLibraryOnlyBodies`.
   HirExpressionCache *expressionCache = nullptr;
+  DependencyBodies *dependencyBodies = nullptr;
   bool omitLibraryOnlyBodies = false;
   std::unordered_set<SourceUnitId> trustedUnits;
   std::unordered_set<std::string> trustedSources;

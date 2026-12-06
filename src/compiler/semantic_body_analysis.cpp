@@ -4684,11 +4684,22 @@ auto SemanticVisitor::Impl::reachableDeferrable(const FunctionDecl &stmt) const
     // pruning. Package source never acquires compiler privileges.
     const auto *unit = sourceGraph->findUnit(currentSourceUnit);
     if (trustedBodies != TrustedBodyAnalysis::Reachable || buildingPreamble ||
-        !unit || !unit->verifiedPackageBodies || !unit->checkedFunctions ||
-        stmt.isConstexpr() || stmt.isMacro() || stmt.name().generated ||
-        stmt.name().source.text() != unit->path.native() ||
-        !unit->checkedFunctions->contains(stmt.name().position))
+        !unit || stmt.isConstexpr() || stmt.isMacro() ||
+        stmt.name().generated ||
+        stmt.name().source.text() != unit->path.native())
       return false;
+    const bool checkedContract =
+        unit->verifiedPackageBodies && unit->checkedFunctions &&
+        unit->checkedFunctions->contains(stmt.name().position);
+    if (!checkedContract) {
+      // Transitive coverage alone is insufficient. A closed definition
+      // also needs a matching row from this executable's verified closure.
+      const auto *fn = semanticModel.findFunction(stmt);
+      if ((!unit->verifiedProjectBodies && !unit->verifiedPackageBodies) ||
+          !fn || !dependencyContracts ||
+          !dependencyContracts->pending(currentSourceUnit, fn->id, stmt))
+        return false;
+    }
   }
   if (stmt.isVirtual() || stmt.isOverride() || stmt.isPure()) {
     return false;
@@ -5302,7 +5313,8 @@ auto SemanticVisitor::Impl::analyzeDeferredBody(
 // Conservative fixed point: selected callees, callable values and other
 // consulted records can demand further bodies. Every body runs at most once
 // and retains its original lexical visibility and safety checks.
-auto SemanticVisitor::Impl::drainDemandedDeferredBodies() -> void {
+auto SemanticVisitor::Impl::drainDemandedDeferredBodies(
+    std::span<const FunctionDecl *const> required) -> void {
   std::unordered_set<const FunctionDecl *> processed;
   bool progress = true;
   while (progress) {
@@ -5312,10 +5324,41 @@ auto SemanticVisitor::Impl::drainDemandedDeferredBodies() -> void {
       if (!demandedFunctions.contains(body.function) ||
           !processed.insert(body.declaration).second)
         continue;
+      // A lookup is a conservative demand. Leave a previously checked
+      // candidate pending until discovery knows its concrete type arguments.
+      // Explicit fact readers, compile-time evaluation, mandatory retries and
+      // late demand on a cache miss always get normal body analysis.
+      if (dependencyContracts &&
+          dependencyContracts->pending(body.sourceUnit, body.function,
+                                       *body.declaration) &&
+          std::ranges::find(required, body.declaration) == required.end())
+        continue;
       progress = true;
       analyzeDeferredBody(body);
     }
   }
+}
+
+// An unchanged, closed scalar definition has no callable, moved-owner,
+// text-publication or returned-loan contract. This query is deliberately
+// narrower than requireBody: no evaluator or initializer may use it as
+// evidence that the body itself is available.
+void SemanticVisitor::Impl::requireCallFacts(const FunctionInfo &fn) {
+  const auto *body = fn.bodyDeclaration();
+  const auto &context = requestSession.bodyContext;
+  if (dependencyContracts && body && context &&
+      context->state(body) == BodyState::Deferred &&
+      dependencyContracts->pending(fn.sourceUnit, fn.id, *body) &&
+      (fn.returnType == SemanticType::Void ||
+       isPassiveScalarValueType(fn.returnType)) &&
+      std::ranges::all_of(fn.parameterTypes, isPassiveScalarValueType) &&
+      fn.callableParameters.empty() && fn.genericParameters.empty() &&
+      !fn.virtualMethod && !fn.requiresUnsafe && !fn.parameterPack) {
+    context->noteRequested(*body);
+    return;
+  }
+  ensureBodyAnalyzed(fn);
+  (void)requireBody(body);
 }
 
 auto SemanticVisitor::Impl::requireBody(const FunctionDecl *declaration)
@@ -5546,8 +5589,9 @@ auto SemanticVisitor::Impl::finalizesCall(const Call *call) const -> bool {
 // the model. A late batch is equivalent to the drain having analysed the
 // bodies when:
 // - each body is pending (deferred, never analysed) and its facts were
-//   consumed by nothing already kept: no analysed body calls it (it would
-//   have been demanded), callers' concrete instances re-run after the batch
+//   consumed by nothing already kept. An ordinary call demanded it, unless
+//   the complete scalar contract was known from an unchanged closed body.
+//   Callers' concrete instances re-run after the batch
 //   (withLateDemand), and finalization skipped pending bodies;
 // - the batch adds no error (invalid primary analysis never reaches HIR);
 // - no initializer's program-effect closure visited one of the bodies, so the
@@ -5609,7 +5653,7 @@ auto SemanticVisitor::Impl::analyzeLateDemand(
       if (const FunctionInfo *function =
               semanticModel.findFunction(*declaration))
         demandedFunctions.insert(function->id);
-    drainDemandedDeferredBodies();
+    drainDemandedDeferredBodies(pending);
   }
   endScope();
   bodyPhaseActive = false;

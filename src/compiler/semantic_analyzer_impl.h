@@ -2,6 +2,7 @@
 #pragma once
 
 #include "gti/semantic_analyzer.h"
+#include "gti/semantic_dependency_bodies.h"
 
 #include "diagnostic_registry.h"
 #include "gti/ast_clone.h"
@@ -304,6 +305,7 @@ public:
   // FrontendOptions::deferConstexprBodies: reachableDeferrable accepts
   // trusted constexpr definitions too.
   bool deferConstexprBodies = true;
+  const DependencyCallContracts *dependencyContracts = nullptr;
   bool analysisCancelled = false;
   void throwIfCancelled() const {
     if (enforceErrorLimit && compileLimits.errorLimit != 0) {
@@ -599,7 +601,8 @@ public:
 
   bool analyzeLateDemand(std::span<const FunctionDecl *const> roots);
   void finalizeLateDemand(const LateFinalizationScope &scope);
-  void drainDemandedDeferredBodies();
+  void drainDemandedDeferredBodies(
+      std::span<const FunctionDecl *const> required = {});
   // A deferred trusted body that no analysis has demanded yet.
   [[nodiscard]] bool pendingDeferredBody(const FunctionDecl *declaration) const;
   // For the body context's owner, a tracked body is Deferred exactly when
@@ -8380,6 +8383,7 @@ private:
   // Analyses `function`'s body now if it has not been analysed yet, so a
   // body-derived fact a caller consumes never depends on source order.
   void ensureBodyAnalyzed(const FunctionInfo &function);
+  void requireCallFacts(const FunctionInfo &function);
   // The one readiness contract for compile-time paths. Ready when the body's
   // facts are final in this context, or when this analyzer owns the context
   // and can make them final in place (analysing a deferred body, reaching a

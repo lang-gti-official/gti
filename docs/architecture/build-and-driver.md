@@ -976,6 +976,26 @@ executable roots still demand and check every reachable instance. A private
 compiler stamp authenticates the entire record. Tests, raw-pointer audits
 and cache-disabled builds take the complete path.
 
+That same authenticated record can carry concrete MIR definitions for
+self-contained dependency functions. On a clean build GTI records eligible
+scalar operations, branches and field accesses whose inputs are primitive
+values or the receiver. Calls, loans, cleanup, failure sites, ambient storage,
+generated declarations and debug builds require ordinary lowering. The
+record is bounded to 8,192 definitions and 12 MiB of body data.
+
+Before semantic body analysis the driver indexes definitions from unchanged
+dependency closures. For a closed scalar signature the previously checked
+definition establishes that no callable, text or returned-borrow contract
+needs inference at the call. Requests for actual body facts, including
+constant evaluation, still demand source analysis. Generic primaries keep
+their ordinary checks. Concrete discovery independently matches each
+specialization, including its owning type, field symbols and parameters.
+A miss follows normal body demand and lowering. A hit supplies the actual
+definition to MIR and preserves the current program's verification,
+borrow and lifetime checks. Verbose builds count these hits separately
+from the later verification cache and report how many also avoided primary
+body analysis.
+
 HIR can restore a body’s full-expression assignments when its current
 value edges and ordered roots match a previous lowering. Value labels are
 relative to the body's first value, so renumbering an unrelated body cannot

@@ -188,6 +188,15 @@ counts the omissions and `FrontendWorkMetrics::hirOmittedInstanceBodies`
 reports them. Class instances are never omitted: lowered bodies of the file's
 own instances reference their layout.
 
+Incremental executable builds can also discover a `storedDefinition` for
+an unchanged dependency. Discovery still creates the instance, checks its
+signature and binds its parameters. A matching self-contained definition
+reserves fresh ranges for values, statements and bindings. The decoder
+relocates every place domain, including nested ownership events. MIR uses
+the complete definition in each lowering round and rejects a missing
+definition. The [driver](build-and-driver.md) authenticates the snapshot
+and invalidates changed dependency closures before selecting any candidates.
+
 A function instance whose concrete reanalysis reports an error is likewise
 processed up to its body and then stops: its diagnostics are reported, but the
 body is not lowered and the lowering is marked invalid. A failed expression

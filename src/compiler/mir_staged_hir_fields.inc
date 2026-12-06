@@ -77,7 +77,7 @@ MIR_RECEIPT_FIELDS(
     explicitReturnBorrowOrigin, returnBorrowParameter, returnBorrowAccess,
     returnBorrowParameters, returnBorrowFields, completeReturnBorrow,
     returnBorrowPlace, restoresReferenceResult, restoredBorrowFields,
-    ownedPointeeProjection, body, bodyOmitted, instantiationSite, staticMember,
+    ownedPointeeProjection, body, bodyOmitted, storedDefinition, instantiationSite, staticMember,
     internalLinkage, constexprFunction, proceduralFunction, requiresUnsafe,
     neverReturns, tracksCaller, codegenAttributes, cThreadOperation,
     threadConfinedCallback, processMemoryOperation, linkage, externalSymbol,

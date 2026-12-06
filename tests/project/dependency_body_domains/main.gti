@@ -1,0 +1,5 @@
+import "values.gti";
+
+int main() {
+    return read(3) + label<int>();
+}

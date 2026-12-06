@@ -3,6 +3,7 @@
 
 #include "diagnostic_registry.h"
 #include "gti/compiled_template_body.h"
+#include "gti/dependency_bodies.h"
 #include "gti/diagnostic.h"
 #include "gti/hir.h"
 #include "gti/lexer.h"
@@ -2036,6 +2037,9 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
     semantic.setConstantEvaluationReuse(options.reuseConstantEvaluations);
     semantic.setProceduralVerificationCache(options.mirVerificationCache);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);
+    if (options.dependencyBodies)
+      semantic.setDependencyCallContracts(
+          &options.dependencyBodies->callContracts());
     if (preamble != nullptr) {
       semantic.adoptPreamble(preamble,
                              semanticPreambleDeclarationCount(*preamble));
@@ -2330,7 +2334,8 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
                           : options.limits.errorLimit -
                                 errorDiagnosticCount(result.diagnostics),
         .reachablePrefix = options.lowerReachableOnly,
-        .expressionCache = options.hirExpressions.get()};
+        .expressionCache = options.hirExpressions.get(),
+        .dependencyBodies = options.dependencyBodies};
     if (options.lowerReachableOnly && !options.lowerEntryUnitOnly) {
       std::vector<std::pair<std::size_t, std::size_t>> complete;
       for (const SourceUnit &unit : result.sourceGraph.sourceUnits()) {
@@ -2470,6 +2475,7 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
       options.mirVerificationCache.get(), options.workMetrics);
   MirLowerer lowerer(verification.enabled() ? &verification : nullptr);
   lowerer.functionJobs = options.mirLoweringJobs;
+  lowerer.dependencyBodies = options.dependencyBodies;
   if (options.workMetrics)
     lowerer.peakFunctionWorkers = &options.workMetrics->mirLoweringWorkers;
   std::optional<MirProgram> checkedApplication;
