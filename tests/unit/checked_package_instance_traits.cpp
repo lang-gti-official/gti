@@ -34,6 +34,7 @@ int main() { ui::Token token{}; return take(token); }
   FrontendWorkMetrics work;
   const auto analyze = [&](const std::string &text,
                            std::shared_ptr<const CheckedPackageTypes> types) {
+    work.clear();
     SourceLoader loader;
     auto graph = loader.load(entry, app, {}, {{dependency.string(), text}}, {},
                              std::nullopt,
