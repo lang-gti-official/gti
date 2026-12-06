@@ -1012,6 +1012,13 @@ static void optimizeIncrementalUnit(llvm::Module &unit,
     throw std::logic_error("invalid optimized incremental unit: " + error);
 }
 
+// Unit zero holds data and unit one holds application definitions. With
+// room for at least two package buckets, isolate generated functions and
+// dependency support code too. They otherwise dominate a small app edit.
+static unsigned firstPackageUnit(unsigned count) {
+  return count >= 6 ? 4u : 2u;
+}
+
 // Partitioning and bitcode serialization take place on the owning thread.
 BackendArtifact emitObjectUnits(
     llvm::Module &module, const TargetInfo &target, LlvmBackendOptions options,
@@ -1084,7 +1091,7 @@ BackendArtifact emitObjectUnits(
     if (sourcePartition && options.packageCode &&
         !options.packageCode->producer &&
         !options.packageCode->partitionSources.empty() && unitCount >= 4 &&
-        nextPartition >= 2)
+        nextPartition >= firstPackageUnit(unitCount))
       unit.packageDefinitions = llvm::any_of(
           *part, [](const llvm::Function &fn) { return !fn.isDeclaration(); });
     ++nextPartition;
@@ -1437,13 +1444,20 @@ BackendArtifact Session::emitObject() {
           options_.codegen.units >= 4) {
         const auto &sources = options_.packageCode->partitionSources;
         const auto source = sources.find(instance->sourceUnit);
-        owners[function] =
-            source == sources.end()
-                ? 1u
-                : 2u + static_cast<unsigned>(
-                           llvm::xxh3_64bits(
-                               llvm::arrayRefFromStringRef(source->second)) %
-                           (options_.codegen.units - 2));
+        const auto first = firstPackageUnit(options_.codegen.units);
+        if (source != sources.end()) {
+          owners[function] =
+              first + static_cast<unsigned>(
+                          llvm::xxh3_64bits(
+                              llvm::arrayRefFromStringRef(source->second)) %
+                          (options_.codegen.units - first));
+        } else {
+          owners[function] =
+              first == 4 && options_.packageCode->dependencySources.contains(
+                                instance->sourceUnit)
+                  ? 3u
+                  : 1u;
+        }
       }
     }
     discardDispatchCandidateInventory(module_);
@@ -1455,7 +1469,7 @@ BackendArtifact Session::emitObject() {
           if (options_.packageCode &&
               !options_.packageCode->partitionSources.empty() &&
               options_.codegen.units >= 4)
-            return 1u;
+            return firstPackageUnit(options_.codegen.units) == 4 ? 2u : 1u;
           const auto name = function.getName();
           return 1u + static_cast<unsigned>(
                           llvm::xxh3_64bits(

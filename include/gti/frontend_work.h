@@ -111,6 +111,7 @@ struct FrontendWorkMetrics {
   std::size_t semanticBorrowSummaryCandidateInspections = 0;
   std::size_t semanticBorrowSummaryFunctions = 0;
   std::size_t constexprMirExecutions = 0;
+  std::size_t constexprSourceTableBuilds = 0;
   std::size_t proceduralExecutions = 0;
   // Procedural invocations executing previously verified MIR on fresh input.
   std::size_t proceduralClosureReuses = 0;
@@ -184,6 +185,7 @@ struct FrontendWorkMetrics {
     semanticBorrowSummaryCandidateInspections = 0;
     semanticBorrowSummaryFunctions = 0;
     constexprMirExecutions = 0;
+    constexprSourceTableBuilds = 0;
     proceduralExecutions = 0;
     proceduralClosureReuses = 0;
     proceduralExpansionReuses = 0;

@@ -1828,6 +1828,12 @@ CompiledLibraryInputs prepareScalarConsumer(
         }
       }
     }
+    if (!code->partitionSources.empty()) {
+      const auto &graph = inputs.compilation.sourceGraph;
+      for (const auto &unit : graph.sourceUnits())
+        if (graph.isCompilerTrusted(unit.id) || unit.verifiedPackageBodies)
+          code->dependencySources.insert(unit.id);
+    }
     inputs.compilation.packageCode = std::move(code);
     inputs.objects = std::move(packageObjects);
     inputs.dependencies = std::move(packageDependencies);

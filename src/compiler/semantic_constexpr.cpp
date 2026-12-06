@@ -1,6 +1,6 @@
 #include "semantic_analyzer_impl.h"
 
-#include "gti/failure_metadata.h"
+#include "failure_metadata_session.h"
 #include "gti/hir.h"
 #include "gti/mir_constant_evaluator.h"
 #include "mir_verification_session.h"
@@ -1538,8 +1538,15 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     }
     auto metadata = [&] {
       const PhaseTimeScope metadataScope("constexpr-staged-failure-metadata");
-      return FailureMetadataBuilder().build(*sourceGraph, *sources, hir.program,
-                                            entry->path);
+      auto &session = stagedConstants->failureSources;
+      if (!session || !stagedConstants->enabled ||
+          !session->matches(*sourceGraph, *sources, entry->path)) {
+        session = std::make_shared<FailureMetadataBuilder::Session>(
+            *sourceGraph, *sources, entry->path);
+        if (workMetrics)
+          ++workMetrics->constexprSourceTableBuilds;
+      }
+      return session->build(hir.program);
     }();
     if (!metadata.valid()) {
       needPendingCallees();

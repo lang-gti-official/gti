@@ -3835,7 +3835,10 @@ native function when the consumer's checked implementation matches its archived
 implementation. Address-sensitive uses keep their original identity. In
 incremental development builds, package specializations are partitioned by
 source independently of app functions, so a change confined to the app can
-reuse their object files. Changes to a public signature or a dependency
+reuse their object files. With at least six code generation units, the
+backend also separates generated helpers and library support functions
+from application definitions. It checks each unit's contents before
+reusing its object. Changes to a public signature or a dependency
 invalidate the corresponding evidence and recheck affected calls.
 
 Package archives also carry checked copy, move, borrow and transfer properties

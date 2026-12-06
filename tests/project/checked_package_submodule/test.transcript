@@ -2,6 +2,10 @@
 $ gti run client --verbose
 stderr: reused package body verification for 2 source units
 stderr: loaded checked body contracts for
+$ sh -c "sed 's/== 4/== 5/' examples/client.gti > edit && mv edit examples/client.gti"
+$ gti run client --verbose
+? 1
+stderr: reused 1/1 package specialization objects
 $ sh -c "sed 's/return text.size();/held = text; return text.size();/' dep/src/text.gti > edit && mv edit dep/src/text.gti"
 $ gti build client
 ? 65

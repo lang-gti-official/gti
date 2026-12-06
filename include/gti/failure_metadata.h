@@ -152,6 +152,7 @@ struct FailureMetadataBuildResult {
 
 class FailureMetadataBuilder {
 public:
+  class Session;
   [[nodiscard]] FailureMetadataBuildResult
   build(const SourceGraph &sourceGraph, const SourceManager &sources,
         const HirProgram &hir, const std::filesystem::path &entryPath) const;
