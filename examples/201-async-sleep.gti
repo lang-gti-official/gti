@@ -1,0 +1,58 @@
+// Timers in async functions (draft RFC 0015, slice 2). `std::async::sleep`
+// suspends a task until a deadline on the steady clock; while it sleeps, the
+// scheduler runs every other runnable task, and when nothing is runnable it
+// blocks the thread until the earliest deadline. Sleepers wake earliest
+// deadline first. A sleep's result is fallible, because cancellation will be
+// able to end it early, so a sleeping function propagates it with `?await`.
+import std.async;
+import std.chrono;
+
+struct Job {
+  int32_t id;
+  int64_t milliseconds;
+};
+
+async expected<int32_t, std::async::wait_error> delayed(Job job) {
+  ?await std::async::sleep(std::chrono::milliseconds(job.milliseconds));
+  std::print("job ");
+  std::print(job.id);
+  std::println(" done");
+  return job.id;
+}
+
+// Counts while the jobs sleep: ready work never waits for a timer.
+async int32_t busy() {
+  mut int32_t turns = 0;
+  for (mut int32_t turn = 0; turn < 3; turn += 1) {
+    turns += 1;
+    await std::async::yield_now();
+  }
+  std::println("busy work finished");
+  return turns;
+}
+
+async expected<int32_t, std::async::wait_error> schedule() {
+  // Started slowest first, they still finish in deadline order.
+  Job slow{.id = 3, .milliseconds = 30};
+  Job medium{.id = 2, .milliseconds = 20};
+  Job fast{.id = 1, .milliseconds = 10};
+  auto c = delayed(slow);
+  auto b = delayed(medium);
+  auto a = delayed(fast);
+  int32_t turns = await busy();
+  auto first = await a;
+  auto second = await b;
+  auto third = await c;
+  return turns + ?first + ?second + ?third;
+}
+
+int main() {
+  auto start = std::chrono::steady_clock::now().value();
+  auto result = std::async::run(schedule());
+  auto elapsed =
+      std::chrono::steady_clock::now().value().elapsed_since(start).value();
+  std::print("result ");
+  std::println(result.value());
+  // The last job slept 30 ms, so the whole run took at least that long.
+  return result.value() == 9 && elapsed.count() >= 30000000i64 ? 0 : 1;
+}

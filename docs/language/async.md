@@ -1,15 +1,15 @@
 # Async Functions and Await
 
-Status: Working draft of slice 1 of the draft
+Status: Working draft of slices 1 and 2 of the draft
 [RFC 0015](https://github.com/lang-gti-official/rfcs/pull/16). The RFC is not
 an accepted design; this chapter records what the reference compiler
 implements today and marks the RFC's other parts as future work.
 
 An async function is a function whose body can pause at an `await` and
 continue later, without a thread of its own. Calling one starts a **task**;
-awaiting the task waits for its body to finish and takes its result. Slice 1
-runs tasks on one thread with a deterministic scheduler and has no I/O,
-timers or cancellation yet.
+awaiting the task waits for its body to finish and takes its result. Tasks
+run on one thread with a deterministic scheduler, which can also suspend a
+task until a deadline (section 5). There is no I/O or cancellation yet.
 
 ## 1. Declaring an async function
 
@@ -67,9 +67,9 @@ The compiler rejects:
 
 `await operand` is a prefix operator inside an async function body. Its
 operand must satisfy the prelude concept `std::awaitable`; only standard
-library units may declare conformance blocks for it (`GTI-S2134`). Slice 1
-has two awaitable types: `std::task<T>`, whose `await` produces `T`, and
-`std::async::yield_awaitable`.
+library units may declare conformance blocks for it (`GTI-S2134`). The
+awaitable types are `std::task<T>`, whose `await` produces `T`,
+`std::async::yield_awaitable` and `std::async::sleep_awaitable`.
 
 `await` owns its operand. A temporary is consumed in place, and a named local
 or by-value parameter is moved, so it is unavailable afterwards. Awaiting any
@@ -113,11 +113,67 @@ whose program keeps an async function's body but does not import `std.async`
 stops with `GTI-S2131`: a finishing task wakes its awaiter through that
 module's run queue.
 
-`std::async::run` panics when no task is runnable before `task` finishes,
-when it is called from inside a task that `run` is already driving, and when
-it is called during failure cleanup (section 6).
+`std::async::run` panics when no task is runnable and no timer is pending
+before `task` finishes, when it is called from inside a task that `run` is
+already driving, and when it is called during failure cleanup (section 7).
 
-## 5. Borrowing
+## 5. Timers
+
+`std.async` can suspend a task until a point on `std::chrono::steady_clock`,
+the process's monotonic clock (`std.chrono` names the argument types):
+
+- `std::async::sleep(duration)` takes any `std::chrono` duration and fixes
+  its deadline when it is called, at the clock's current reading plus
+  `duration`. A duration past the clock's range sleeps until the end of that
+  range instead of failing.
+- `std::async::sleep_until(deadline)` takes a `std::chrono::steady_time_point`.
+
+Both return a `std::async::sleep_awaitable`. Awaiting it suspends the task
+until the deadline has passed and produces
+`expected<void, std::async::wait_error>`. Every wait that can last a
+caller-chosen time is fallible, so that cancellation can end it early with
+`wait_error::cancelled`. Nothing produces that value yet: cancellation is
+future work, and today a sleep always succeeds. A sleeping function is
+therefore fallible or handles the result where it sleeps:
+
+```gti
+import std.async;
+import std.chrono;
+
+async expected<int32_t, std::async::wait_error> poll() {
+  ?await std::async::sleep(std::chrono::milliseconds(10));
+  return 1;
+}
+```
+
+`?` converts `wait_error` into another error type through a declared
+`std::from` conformance, as for any other error
+([expected](expected.md)).
+
+A sleep always suspends, even when its deadline has already passed or its
+duration is zero or negative. The task is never resumed before its deadline.
+
+**Scheduling.** `std::async::run` works in rounds. At the start of each
+round it reads the clock, if any timer is pending, and schedules every task
+whose deadline has passed, earliest deadline first; tasks with the same
+deadline resume in the order they began sleeping. It then runs the tasks
+that were scheduled at that point, in order. A task scheduled during a round,
+by a yield, a finishing task or an expired timer, runs in a later round. So
+a task whose deadline has passed waits at most one round however busy the
+other tasks are, and a past deadline resumes after every task that was
+already runnable. When no task is runnable, `run` blocks the thread until the
+earliest deadline. With no timer pending, `run` reads no clock and behaves as
+in section 4.
+
+Wall-clock speed decides only in which round a deadline falls, never the
+order among tasks that are runnable together. Programs that need a fixed
+interleaving give the tasks involved one shared deadline, as
+`sleep_until` allows.
+
+If the steady clock cannot be read, `sleep` and `run` panic. The timer queue
+belongs to the thread, like the run queue.
+
+## 6. Borrowing
 
 Each local of an async function lives in the task's frame, which does not
 move while the task is suspended. References between locals therefore stay
@@ -151,7 +207,7 @@ async int32_t caller() {
 }
 ```
 
-## 6. Failure
+## 7. Failure
 
 A failure inside a task is contained there: the task's live locals are
 cleaned up and the process terminates with the failure report, as for any
@@ -167,16 +223,20 @@ second failure, reported as `GTI-R0014` with both records. The frame of a
 task destroyed this way is not released: its memory is reclaimed when the
 failing process or managed worker thread ends.
 
-## 7. Not yet supported
+## 8. Not yet supported
 
 These parts of RFC 0015 are future work:
 
 - async member functions, async `main`, async lambdas, and async functions
   with parameter packs;
 - cancellation, task groups and the awaited `cancel()` (slice 3), which will
-  also allow a `?` exit while a task is owned;
-- timers and a sleep awaitable (slice 2), and async sockets, HTTP and
-  processes (slices 4 and 5);
+  also allow a `?` exit while a task is owned and make a sleep end early with
+  `wait_error::cancelled`;
+- async sockets, HTTP and processes (slices 4 and 5), and a test clock for
+  timers;
+- a diagnostic for an `await` statement that discards a non-`void` result,
+  such as a sleep's `expected`; today the result is dropped silently, and
+  `[[discard]]` cannot be written on an `await`;
 - multi-threaded scheduling, and sending tasks between threads;
 - user-defined awaitable types;
 - the C++ backend, which rejects async functions; they require the LLVM

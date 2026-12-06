@@ -1,0 +1,37 @@
+// When the only pending work is timers, run blocks the thread until the
+// earliest deadline instead of reporting that nothing is runnable, and
+// returns once the last sleeper finishes.
+//@ run-pass
+//@ stdout: inner done
+//@ stdout: outer done
+import std.async;
+import std.chrono;
+
+struct Budget {
+  int64_t milliseconds;
+};
+
+async expected<int64_t, std::async::wait_error> inner(Budget budget) {
+  ?await std::async::sleep(std::chrono::milliseconds(budget.milliseconds));
+  std::println("inner done");
+  return budget.milliseconds;
+}
+
+async expected<int64_t, std::async::wait_error> outer() {
+  Budget budget{.milliseconds = 3};
+  int64_t slept = ?await inner(budget);
+  ?await std::async::sleep(std::chrono::milliseconds(2));
+  std::println("outer done");
+  return slept + 2;
+}
+
+int main() {
+  auto start = std::chrono::steady_clock::now().value();
+  auto total = std::async::run(outer());
+  auto elapsed =
+      std::chrono::steady_clock::now().value().elapsed_since(start).value();
+  if (!total.has_value() || total.value() != 5) {
+    return 1;
+  }
+  return elapsed.count() >= 5000000i64 ? 0 : 2;
+}

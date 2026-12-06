@@ -1,0 +1,43 @@
+// '?await' propagates a sleep's wait_error through a user error type that
+// declares the conversion, and a caller can also inspect the result itself.
+//@ run-pass
+//@ stdout: slept
+//@ stdout: handled
+import std.async;
+import std.chrono;
+
+enum job_error { interrupted, invalid };
+
+for concept std::from<job_error, std::async::wait_error> {
+  job_error from(std::async::wait_error error) { return job_error::interrupted; }
+};
+
+async expected<int32_t, job_error> job(int32_t input) {
+  if (input < 0) {
+    return unexpected(job_error::invalid);
+  }
+  ?await std::async::sleep(std::chrono::milliseconds(1));
+  std::println("slept");
+  return input * 2;
+}
+
+async int32_t handled() {
+  auto result = await std::async::sleep(std::chrono::milliseconds(1));
+  if (!result.has_value()) {
+    return 1;
+  }
+  std::println("handled");
+  return 0;
+}
+
+int main() {
+  auto good = std::async::run(job(21));
+  auto bad = std::async::run(job(-1));
+  if (!good.has_value() || good.value() != 42) {
+    return 1;
+  }
+  if (bad.has_value() || bad.error() != job_error::invalid) {
+    return 2;
+  }
+  return std::async::run(handled());
+}

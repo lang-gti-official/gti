@@ -1,0 +1,59 @@
+// Sleepers wake in deadline order whatever order they started in: timers
+// that expire together run earliest deadline first. The deadlines come from
+// one clock reading, so their order does not depend on the machine's speed.
+//@ run-pass
+//@ stdout: start 3
+//@ stdout: start 1
+//@ stdout: start 2
+//@ stdout: wake 1
+//@ stdout: wake 2
+//@ stdout: wake 3
+import std.async;
+import std.chrono;
+
+struct Sleeper {
+  int32_t id;
+  std::chrono::steady_time_point deadline;
+};
+
+std::chrono::steady_time_point after(std::chrono::steady_time_point start,
+                                     int64_t milliseconds) {
+  return std::chrono::steady_time_point(std::chrono::nanoseconds(
+      start.time_since_origin().count() + milliseconds * 1000000i64));
+}
+
+async expected<int32_t, std::async::wait_error> sleeper(Sleeper who) {
+  std::print("start ");
+  std::println(who.id);
+  ?await std::async::sleep_until(who.deadline);
+  std::print("wake ");
+  std::println(who.id);
+  return who.id;
+}
+
+struct Plan {
+  std::chrono::steady_time_point quick;
+  std::chrono::steady_time_point middle;
+  std::chrono::steady_time_point slow;
+};
+
+async expected<int32_t, std::async::wait_error> all(Plan plan) {
+  Sleeper slow{.id = 3, .deadline = plan.slow};
+  Sleeper quick{.id = 1, .deadline = plan.quick};
+  Sleeper middle{.id = 2, .deadline = plan.middle};
+  auto third = sleeper(slow);
+  auto first = sleeper(quick);
+  auto second = sleeper(middle);
+  auto c = await third;
+  auto a = await first;
+  auto b = await second;
+  return ?a * 100 + ?b * 10 + ?c;
+}
+
+int main() {
+  auto start = std::chrono::steady_clock::now().value();
+  Plan plan{.quick = after(start, 4), .middle = after(start, 8),
+            .slow = after(start, 12)};
+  auto outcome = std::async::run(all(plan));
+  return outcome.has_value() && outcome.value() == 123 ? 0 : 1;
+}

@@ -3917,6 +3917,58 @@
       ]
     },
     {
+      "id": "async.timers",
+      "source": "stdlib/std/async.gti",
+      "status": "executable",
+      "operations": [
+        "gti_internal::async_clock_end",
+        "gti_internal::async_clock_now",
+        "gti_internal::async_clock_start",
+        "gti_internal::async_expire_timers",
+        "gti_internal::async_queue_length",
+        "gti_internal::async_saturating_add",
+        "gti_internal::async_timer",
+        "gti_internal::async_timer_before",
+        "gti_internal::async_timer_pop",
+        "gti_internal::async_timer_push",
+        "gti_internal::async_timer_sequence",
+        "gti_internal::async_timer_swap",
+        "gti_internal::async_timers",
+        "gti_internal::async_wait_for_timer",
+        "std::async::sleep",
+        "std::async::sleep_awaitable",
+        "std::async::sleep_until",
+        "std::async::wait_error"
+      ],
+      "test_paths": [
+        "tests/ui/async/runtime/sleep_deadline_order.gti",
+        "tests/ui/async/runtime/sleep_elapsed.gti",
+        "tests/ui/async/runtime/sleep_equal_deadline_fifo.gti",
+        "tests/ui/async/runtime/sleep_loop.gti",
+        "tests/ui/async/runtime/sleep_only_timers.gti",
+        "tests/ui/async/runtime/sleep_propagation.gti",
+        "tests/ui/async/runtime/sleep_ready_first.gti",
+        "tests/ui/async/runtime/sleep_resume.gti",
+        "tests/ui/async/runtime/sleep_until_past.gti",
+        "tests/ui/async/runtime/sleep_with_yield.gti"
+      ],
+      "required_instantiations": [
+        "sleepers waking in deadline order regardless of start order",
+        "equal sleep_until deadlines waking first in, first out",
+        "ready tasks running while a timer is pending, never waking early",
+        "past, zero and negative deadlines still suspending",
+        "a run whose only pending work is timers blocking until they expire",
+        "?await sleep through a user error type with std::from"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "stdlib/std/async.gti",
+        "tests/slow/async/sleep_deadline_order_o3.gti",
+        "tests/slow/async/sleep_with_yield_o3.gti",
+        "tests/ui/async/semantics/sleep_rejections.gti"
+      ]
+    },
+    {
       "id": "atomic.executable",
       "source": "stdlib/std/atomic.gti",
       "status": "executable",

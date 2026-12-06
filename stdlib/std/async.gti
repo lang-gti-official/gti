@@ -1,6 +1,7 @@
 export module async;
 
-// The deterministic single-thread scheduler of draft RFC 0015, async slice 1.
+// The deterministic single-thread scheduler of draft RFC 0015: the run queue
+// and yield point of async slice 1 and the timer queue of slice 2.
 //
 // `async` is a keyword, but a path segment after the first (`std.async`,
 // `std::async::run`) and a `module` header name are ordinary names. Import it
@@ -10,8 +11,20 @@ export module async;
 // The run queue is intrusive: a waker is a suspended frame, and the queue
 // links frames through their header's `next` field, so a wake allocates
 // nothing. Frames run in the order they were scheduled.
+//
+// Timers are a binary min-heap of {deadline, sequence, waker} in a
+// thread-local vector, ordered by deadline and then by insertion sequence, so
+// equal deadlines wake first in, first out. `run` works in rounds: it moves
+// every expired timer to the run queue's tail, then runs the frames queued at
+// that point. A frame scheduled during a round runs in a later one, so a busy
+// run queue delays an expired timer by at most one round. When nothing is
+// queued, `run` blocks the thread until the earliest deadline.
 
 import std.meta;
+import std.vector;
+import std.chrono;
+import std.cthread;
+import std.numeric;
 
 namespace gti_internal {
   thread_local mut gti_internal::async_waker async_queue_head =
@@ -19,6 +32,7 @@ namespace gti_internal {
   thread_local mut gti_internal::async_waker async_queue_tail =
       gti_internal::async_waker_none();
   thread_local mut bool async_running = false;
+  thread_local mut uint64_t async_queue_length = 0;
 
   // The compiler binds this function by its identity in this unit: every
   // async frame that completes with an awaiter waiting schedules it here.
@@ -30,6 +44,7 @@ namespace gti_internal {
       gti_internal::async_waker_set_next(async_queue_tail, waker);
     }
     async_queue_tail = waker;
+    async_queue_length += 1;
   }
 
   // Resumes the oldest scheduled frame; false when none is scheduled.
@@ -42,16 +57,146 @@ namespace gti_internal {
     if (gti_internal::async_waker_is_none(async_queue_head)) {
       async_queue_tail = gti_internal::async_waker_none();
     }
+    async_queue_length -= 1;
     gti_internal::async_waker_resume(waker);
     return true;
+  }
+
+  // One pending sleep. `sequence` is unique on its thread: it orders equal
+  // deadlines first in, first out, and is the identity a later cancellation
+  // slice can use to mark an entry dead without reordering the heap.
+  struct async_timer {
+    int64_t deadline;
+    uint64_t sequence;
+    gti_internal::async_waker waker;
+    async_timer(int64_t deadline, uint64_t sequence,
+                gti_internal::async_waker waker)
+        : deadline(deadline), sequence(sequence), waker(waker) {}
+  };
+
+  thread_local mut std::vector<gti_internal::async_timer> async_timers{};
+  thread_local mut uint64_t async_timer_sequence = 0;
+
+  // The range of steady-clock readings, in nanoseconds.
+  constexpr int64_t async_clock_end = 9223372036854775807i64;
+  constexpr int64_t async_clock_start = -9223372036854775807i64 - 1i64;
+
+  bool async_timer_before(gti_internal::async_timer& left,
+                          gti_internal::async_timer& right) {
+    if (left.deadline != right.deadline) {
+      return left.deadline < right.deadline;
+    }
+    return left.sequence < right.sequence;
+  }
+
+  void async_timer_swap(uint64_t first, uint64_t second) {
+    gti_internal::async_timer earlier = async_timers[first];
+    gti_internal::async_timer later = async_timers[second];
+    async_timers[first] = later;
+    async_timers[second] = earlier;
+  }
+
+  // Nanoseconds on the steady clock; the scheduler cannot order timers
+  // without it, so a failed read is a panic.
+  int64_t async_clock_now() {
+    auto reading = std::chrono::steady_clock::now();
+    if (!reading) {
+      gti_internal::panic("std::async: the steady clock is unavailable");
+    }
+    return reading.value().time_since_origin().count();
+  }
+
+  void async_timer_push(int64_t deadline, gti_internal::async_waker waker) {
+    gti_internal::async_timer entry{deadline, async_timer_sequence, waker};
+    async_timer_sequence += 1;
+    async_timers.push_back(entry);
+    mut uint64_t index = async_timers.size() - 1;
+    while (index > 0) {
+      uint64_t parent = (index - 1) / 2;
+      if (!async_timer_before(async_timers[index], async_timers[parent])) {
+        break;
+      }
+      async_timer_swap(index, parent);
+      index = parent;
+    }
+  }
+
+  // Removes the earliest timer and returns its waker.
+  gti_internal::async_waker async_timer_pop() {
+    gti_internal::async_waker waker = async_timers[0].waker;
+    uint64_t last = async_timers.size() - 1;
+    if (last > 0) {
+      async_timer_swap(0, last);
+    }
+    async_timers.pop_back();
+    mut uint64_t index = 0;
+    uint64_t count = async_timers.size();
+    while (true) {
+      uint64_t left = index * 2 + 1;
+      if (left >= count) {
+        break;
+      }
+      mut uint64_t smallest = left;
+      uint64_t right = left + 1;
+      if (right < count &&
+          async_timer_before(async_timers[right], async_timers[left])) {
+        smallest = right;
+      }
+      if (!async_timer_before(async_timers[smallest], async_timers[index])) {
+        break;
+      }
+      async_timer_swap(index, smallest);
+      index = smallest;
+    }
+    return waker;
+  }
+
+  // Schedules every timer whose deadline has passed, earliest first.
+  void async_expire_timers() {
+    if (async_timers.empty()) {
+      return;
+    }
+    int64_t now = async_clock_now();
+    while (!async_timers.empty() && async_timers[0].deadline <= now) {
+      async_schedule(async_timer_pop());
+    }
+  }
+
+  // Blocks the thread until the earliest deadline has passed. A sleep can
+  // end early when interrupted, so the clock decides.
+  void async_wait_for_timer() {
+    int64_t deadline = async_timers[0].deadline;
+    while (true) {
+      int64_t now = async_clock_now();
+      if (deadline <= now) {
+        return;
+      }
+      int64_t remaining = deadline - now;
+      std::timespec interval{remaining / 1000000000, remaining % 1000000000};
+      [[discard]] std::thrd_sleep(interval);
+    }
+  }
+
+  // `base + offset` in nanoseconds, clamped to the int64_t range.
+  int64_t async_saturating_add(int64_t base, int64_t offset) {
+    auto sum = std::checked_add(base, offset);
+    if (sum) {
+      return sum.value();
+    }
+    if (offset > 0) {
+      return async_clock_end;
+    }
+    return async_clock_start;
   }
 }
 
 export namespace std::async {
   /// Runs scheduled tasks on this thread until `task` finishes, then returns
-  /// its result. Panics when no task is runnable before `task` finishes,
-  /// when called from inside a task that `run` is already driving, and when
-  /// called during failure cleanup.
+  /// its result. When no task is runnable but a timer is pending, blocks the
+  /// thread until the earliest deadline. Panics when no task is runnable and
+  /// no timer is pending before `task` finishes, when called from inside a
+  /// task that `run` is already driving, and when called during failure
+  /// cleanup.
   T run<T>(std::task<T> task) {
     // Failure cleanup is the only code that destroys an unfinished task, and
     // a failure never rejoins normal execution. That task's frame, and any
@@ -66,9 +211,20 @@ export namespace std::async {
       gti_internal::panic("std::async::run cannot be nested inside a running task");
     }
     gti_internal::async_running = true;
+    // One round per iteration: expire timers, then run only the frames
+    // queued at that point, so expired timers wait at most one round.
     while (!gti_internal::async_task_ready(task)) {
-      if (!gti_internal::async_run_one()) {
-        gti_internal::panic("std::async::run: no runnable task");
+      if (gti_internal::async_queue_length == 0) {
+        if (gti_internal::async_timers.empty()) {
+          gti_internal::panic("std::async::run: no runnable task");
+        }
+        gti_internal::async_wait_for_timer();
+      }
+      gti_internal::async_expire_timers();
+      mut uint64_t round = gti_internal::async_queue_length;
+      while (round > 0 && !gti_internal::async_task_ready(task)) {
+        [[discard]] gti_internal::async_run_one();
+        round -= 1;
       }
     }
     gti_internal::async_running = false;
@@ -91,6 +247,53 @@ export namespace std::async {
     yield_awaitable point{};
     return point;
   }
+
+  /// Why a wait ended without its event. Shared by the waits that have no
+  /// error type of their own, such as a sleep. Nothing produces `cancelled`
+  /// yet: cancellation is a later slice of draft RFC 0015.
+  enum class wait_error { cancelled };
+
+  /// What `sleep` and `sleep_until` return: awaiting it suspends the caller
+  /// until its deadline on `std::chrono::steady_clock` has passed. It always
+  /// suspends, even when the deadline has already passed.
+  class sleep_awaitable {
+    int64_t deadline_nanoseconds;
+
+  public:
+    sleep_awaitable(int64_t deadline) : deadline_nanoseconds(deadline) {}
+
+    /// The steady-clock reading after which the sleeper resumes.
+    std::chrono::steady_time_point deadline() {
+      return std::chrono::steady_time_point(
+          std::chrono::nanoseconds(this.deadline_nanoseconds));
+    }
+  };
+
+  /// Suspends the caller until `deadline` has passed. A past deadline still
+  /// suspends, and resumes once every task scheduled before it has run.
+  sleep_awaitable sleep_until(std::chrono::steady_time_point deadline) {
+    sleep_awaitable point{deadline.time_since_origin().count()};
+    return point;
+  }
+
+  /// Suspends the caller for at least `duration`, measured from this call.
+  /// A zero or negative duration still suspends, like `sleep_until` with a
+  /// past deadline; a duration past the clock's range sleeps until its end.
+  sleep_awaitable sleep<std::chrono::duration_type D>(D duration) {
+    int64_t now = gti_internal::async_clock_now();
+    int64_t count = duration.count();
+    auto exact = std::checked_mul(count, duration.tick_nanoseconds());
+    mut int64_t deadline = 0;
+    if (exact) {
+      deadline = gti_internal::async_saturating_add(now, exact.value());
+    } else if (count > 0) {
+      deadline = gti_internal::async_clock_end;
+    } else {
+      deadline = gti_internal::async_clock_start;
+    }
+    sleep_awaitable point{deadline};
+    return point;
+  }
 }
 
 for concept std::awaitable<std::async::yield_awaitable> {
@@ -101,4 +304,17 @@ for concept std::awaitable<std::async::yield_awaitable> {
     return true;
   }
   result_type await_resume(std::async::yield_awaitable operand) {}
+};
+
+for concept std::awaitable<std::async::sleep_awaitable> {
+  using result_type = expected<void, std::async::wait_error>;
+  bool await_suspend(std::async::sleep_awaitable& operand,
+                     gti_internal::async_waker waker) {
+    gti_internal::async_timer_push(
+        operand.deadline().time_since_origin().count(), waker);
+    return true;
+  }
+  result_type await_resume(std::async::sleep_awaitable operand) {
+    return expected<void, std::async::wait_error>();
+  }
 };

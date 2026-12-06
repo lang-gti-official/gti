@@ -1,0 +1,26 @@
+// A sleep takes only a std::chrono duration, even from a type with the same
+// members, and '?' propagates its wait_error only into an error type that
+// declares the conversion.
+import std.async;
+import std.chrono;
+
+struct Ticks {
+  int64_t value;
+  int64_t count() { return this.value; }
+  int64_t tick_nanoseconds() { return 1; }
+};
+
+enum job_error { failed };
+
+async expected<int32_t, job_error> unconverted() {
+  ?await std::async::sleep(std::chrono::milliseconds(1));  //~ ERROR GTI-S2029 does not satisfy generic constraint 'std::from'
+  return 0;
+}
+
+async expected<void, std::async::wait_error> lookalike() {
+  Ticks ticks{.value = 5};
+  ?await std::async::sleep(ticks);  //~ ERROR GTI-S2029 std::chrono::duration_type<Ticks>
+  return;
+}
+
+int main() { return 0; }
