@@ -37,6 +37,10 @@ class SemanticPreambleCache;
 
 namespace lang::driver {
 
+namespace detail {
+struct VerifiedUnitQueries;
+}
+
 // Long-lived callers can share in-memory syntax and semantic preambles.
 // Incremental project builds also supply independently keyed, durable phase
 // queries. All are optional and cold compilation uses the same checking rules.
@@ -250,6 +254,8 @@ struct CompilationInputs {
   std::vector<std::string> packageHirExpressions;
   std::map<std::string, std::string> packageStagedPrograms;
   std::shared_ptr<LlvmPackageCode> packageCode;
+  // Invocation-local state owned by the incremental project build.
+  detail::VerifiedUnitQueries *unitQueries = nullptr;
 
   [[nodiscard]] bool succeeded() const { return sourceValid; }
 };

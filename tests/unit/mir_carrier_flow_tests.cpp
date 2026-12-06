@@ -2131,3 +2131,48 @@ GTI_UNIT_TEST(replaced_record_and_pack_proofs) {
   replacedRecordAndPackProofs();
   return failures == 0 ? 0 : 1;
 }
+
+// Full class identity and lookup multiplicity survive nested verification
+// scopes.
+GTI_UNIT_TEST(mir_class_type_index) {
+  using namespace lang;
+  using carrier_flow_tests::expect;
+  const auto number = SemanticType::classType(1, {SemanticType::Int32});
+  const auto flag = SemanticType::classType(1, {SemanticType::Bool});
+  MirProgram program;
+  MirClassInstance first, second;
+  first.id = 1;
+  first.type = number;
+  second.id = 2;
+  second.type = flag;
+  MirProgramTestAccess::classes(program, {first, second});
+  MirProgram ambiguous;
+  MirProgramTestAccess::classes(ambiguous, {first, first});
+  const auto check = [&] {
+    expect(findMirClassByType(program, flag, MirClassTypeMatch::Unique) ==
+               &program.classInstances()[1],
+           "type arguments select the matching instance");
+    expect(
+        findMirClassByType(ambiguous, number, MirClassTypeMatch::First) ==
+                &ambiguous.classInstances().front() &&
+            !findMirClassByType(ambiguous, number, MirClassTypeMatch::Unique) &&
+            !findMirClassByType(ambiguous, flag, MirClassTypeMatch::First),
+        "duplicate and missing instances preserve verifier policy");
+  };
+  check();
+  {
+    MirCarrierAnalysis outer(program);
+    MirCarrierAnalysisScope scope(outer);
+    check();
+    {
+      MirCarrierAnalysis inner(ambiguous);
+      MirCarrierAnalysisScope nested(inner);
+      check();
+    }
+    check();
+  }
+  MirProgramTestAccess::classes(program, {first});
+  expect(!findMirClassByType(program, flag, MirClassTypeMatch::First),
+         "a completed scope retains no index over edited MIR");
+  return 0;
+}

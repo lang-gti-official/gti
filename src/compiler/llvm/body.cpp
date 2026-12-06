@@ -2068,6 +2068,15 @@ private:
       for (const auto &value : instruction.operands)
         inputs.push_back(operand(value));
       result = scalars.compute(instruction, inputs);
+      if (instruction.operation == MirOperation::Literal &&
+          session.options().runtimeText) {
+        if (auto index = session.bodyQueryInput(address, instruction)) {
+          // Keep identities distinct even when several source values lower
+          // to the same uniqued ConstantInt. Removed before machine codegen.
+          result = ir.CreateFreeze(result);
+          session.markBodyInput(*llvm::cast<llvm::Instruction>(result), *index);
+        }
+      }
       break;
     }
     case MirInstructionKind::Load:

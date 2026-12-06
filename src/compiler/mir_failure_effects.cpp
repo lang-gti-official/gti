@@ -2712,16 +2712,8 @@ bool mirTypeMoveIsDefinedFailureFree(const MirProgram &program,
              candidate.arrayLength != 0 &&
              self(self, candidate.arguments.front());
     case SemanticType::Class: {
-      const MirClassInstance *instance = nullptr;
-      for (const MirClassInstance &item : program.classInstances()) {
-        if (item.type != candidate) {
-          continue;
-        }
-        if (instance != nullptr) {
-          return false;
-        }
-        instance = &item;
-      }
+      const auto *instance =
+          findMirClassByType(program, candidate, MirClassTypeMatch::Unique);
       if (instance == nullptr || instance->id == 0 ||
           instance->moveConstructor != SpecialMemberStatus::Generated ||
           instance->destructorStatus != SpecialMemberStatus::Generated ||

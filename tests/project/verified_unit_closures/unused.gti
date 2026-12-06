@@ -1,0 +1,9 @@
+export module unused;
+import "bridge.gti";
+import "storage.gti";
+
+int unused_caller() {
+    int& held = state;
+    int result = observe();
+    return held == 2 ? result : 0;
+}

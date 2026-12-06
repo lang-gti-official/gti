@@ -1,0 +1,11 @@
+export module helper;
+
+mut int state = 2;
+
+int choose(int flags) { return flags ^ 3; }
+
+export int observe() {
+    int& held = state;
+    int result = choose(4);
+    return held == 2 ? result : 0;
+}

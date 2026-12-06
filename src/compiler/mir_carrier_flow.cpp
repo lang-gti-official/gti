@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <deque>
+#include <functional>
 #include <iterator>
 #include <set>
 #include <tuple>
@@ -3256,6 +3257,8 @@ struct MirCarrierAnalysis::Impl {
   // Set while a MirCarrierAnalysisScope holds the program immutable.
   bool memoize = false;
   std::set<const MirBody *> programBodies;
+  std::unordered_map<ClassId, std::vector<const MirClassInstance *>>
+      classesByDeclaration;
   std::map<std::pair<const MirBody *, bool>, MirCarrierFlow> flows;
   // Flows of the same bodies analysed without program context.
   std::map<std::pair<const MirBody *, bool>, MirCarrierFlow> programlessFlows;
@@ -3274,6 +3277,8 @@ MirCarrierAnalysisScope::MirCarrierAnalysisScope(MirCarrierAnalysis &analysis)
   if (!impl.memoize) {
     impl.memoize = true;
     impl.session = ++nextCarrierSession;
+    for (const auto &instance : impl.context.program->classInstances())
+      impl.classesByDeclaration[instance.type.classId].push_back(&instance);
     for (const MirBodyAddress address :
          enumerateMirBodyAddresses(*impl.context.program))
       if (const MirBody *body = findMirBody(*impl.context.program, address))
@@ -3290,6 +3295,36 @@ MirCarrierAnalysis *activeMirCarrierAnalysis(const MirProgram &program) {
   return activeCarrierAnalysis && &activeCarrierAnalysis->program() == &program
              ? activeCarrierAnalysis
              : nullptr;
+}
+
+const MirClassInstance *findMirClassByType(const MirProgram &program,
+                                           const SemanticType &type,
+                                           MirClassTypeMatch match) {
+  const auto search = [&](const auto &rows,
+                          auto instanceOf) -> const MirClassInstance * {
+    const MirClassInstance *found = nullptr;
+    for (const auto &row : rows) {
+      const auto &instance = instanceOf(row);
+      if (instance.type.classId != type.classId || instance.type != type)
+        continue;
+      if (match == MirClassTypeMatch::First)
+        return &instance;
+      if (found)
+        return nullptr;
+      found = &instance;
+    }
+    return found;
+  };
+  if (const auto *analysis = activeMirCarrierAnalysis(program)) {
+    const auto &classes = analysis->implementation->classesByDeclaration;
+    const auto it = classes.find(type.classId);
+    if (it == classes.end())
+      return nullptr;
+    return search(it->second, [](const MirClassInstance *row) -> const auto & {
+      return *row;
+    });
+  }
+  return search(program.classInstances(), std::identity{});
 }
 
 std::uint64_t activeMirCarrierSession(const MirProgram &program) {

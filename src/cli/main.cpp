@@ -2739,7 +2739,7 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
   }
   for (const lang::driver::NativeCCompilationResult &compilation :
        result.cCompilations) {
-    if (verbose) {
+    if (verbose && !compilation.command.empty()) {
       std::cerr << lang::driver::renderCommand(compilation.command) << '\n';
     }
     if (compilation.process.driverDiagnostic) {
@@ -2755,7 +2755,7 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
   }
   for (const lang::driver::NativeCppCompilationResult &compilation :
        result.cppCompilations) {
-    if (verbose) {
+    if (verbose && !compilation.command.empty()) {
       std::cerr << lang::driver::renderCommand(compilation.command) << '\n';
     }
     if (compilation.process.driverDiagnostic) {

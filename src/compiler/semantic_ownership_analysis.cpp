@@ -3784,11 +3784,21 @@ auto SemanticVisitor::Impl::hasMirRetainingReceiver(
   // This defers a storage obligation to MIR; it does not prove the source
   // value lives long enough or authorize raw/indirect storage. A reference
   // member's referent is not the receiver's storage, so a write through one
-  // leaves the receiver and keeps the ownerless-text obligation.
+  // leaves the receiver and keeps the ownerless-text obligation. A receiver
+  // whose class holds borrowed state publishes no text (textPublicationOwner):
+  // its text fields hold only ownerless text, so a store into one keeps the
+  // obligation too, and reading such a field back needs no receiver origin.
+  const SemanticType receiverType =
+      place.root != nullptr && place.root->type.kind == SemanticType::Class
+          ? place.root->type
+      : function != nullptr && function->ownerClass != 0
+          ? openClassType(function->ownerClass)
+          : SemanticType(SemanticType::Unknown);
   return function && function->bodyDeclaration() &&
          function->linkage == LanguageLinkage::Gti &&
          !function->virtualMethod && !function->overrideMethod &&
          place.receiver && !place.projections.empty() &&
+         !containsBorrowedState(receiverType) &&
          std::all_of(
              place.projections.begin(), place.projections.end(),
              [&](const auto &projection) {
