@@ -1,0 +1,41 @@
+// Borrowing captures of local carriers keep the carrier's owners borrowed for
+// as long as the closure is used: the owner cannot change, and the captured
+// carrier cannot be replaced, before the closure's last call.
+import std.string;
+
+struct Box {
+  int& value;
+  Box(int& value) : value(value) {}
+};
+
+void views() {
+  mut std::string owner{"dynamic"};
+  mut std::string_view view = owner.view();
+  auto size = [&view]() -> std::size_t { return view.size(); };
+  owner.append("!");  //~ ERROR GTI-S2017
+  view = "other";
+  std::println(size());
+}
+
+void carriers() {
+  mut int count = 4;
+  Box box{count};
+  auto boxed = [&box]() -> int { return box.value; };
+  count = 5;  //~ ERROR GTI-S2017
+  std::println(boxed());
+}
+
+void lambdas() {
+  mut int count = 4;
+  auto inner = [&count]() -> int { return count; };
+  auto outer = [&inner]() -> int { return inner(); };
+  count = 5;  //~ ERROR GTI-S2017
+  std::println(outer());
+}
+
+int main() {
+  views();
+  carriers();
+  lambdas();
+  return 0;
+}

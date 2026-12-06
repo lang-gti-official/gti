@@ -4201,8 +4201,14 @@ rejects a body whose semantic entries it did not derive itself.
 A closure's capture dependencies are MIR's too. A borrowing capture lends its
 input place, keyed by what it names (through a reference binding, the
 referent that binding's loan protects; an enclosing closure's by-value
-capture, that capture). A copied reference keeps the loan it was copied
-from. A by-value capture that holds borrowed state carries every owner of
+capture, that capture). A local shell that holds borrowed state, such as a
+view of an owner, a class holding a reference or a borrowing lambda, carries
+the `Stored` loan protecting its owners rather than its own storage. Borrowing
+it lends the shell as an owned local, with no parent, and adds each owner that
+loan protects, prefixed by the capture's environment field and parented by
+that loan, as a reference to the shell keeps it as its stored dependency. The
+program verifier derives that owner list from the binding's own loan. A copied
+reference keeps the loan it was copied from. A by-value capture that holds borrowed state carries every owner of
 the captured value's loan, its fields prefixed by the capture's environment
 field; copying reborrows those owners below the source's loan, moving
 transfers them. A parallel scope keeps a task argument's loan exactly when
@@ -5981,8 +5987,9 @@ abstract caller-owned `Stored` entry a reference formal gets. The capture's
 edited or replaced through `[&view]` or `[mut &view]` has the same exact shell
 owner a view reached through a `std::string_view&` formal has. The shell check
 matches the entry to its own capture slot; another capture of the same lambda
-never supplies it. Forming a closure over a view that borrows a local owner
-remains a separate enclosing-body limitation.
+never supplies it. In the enclosing body, forming such a closure over a view
+that borrows a local owner keeps that owner borrowed until the closure's last
+use, as described under closure capture dependencies.
 
 The closure environment, not a binding, holds a capture's entry loan for the
 whole call, so that loan has no carriers and a body-local reference alias never
