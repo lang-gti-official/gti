@@ -1,4 +1,8 @@
+#include "gti/mir_verification_cache.h"
+#include "gti/parser.h"
+#include "gti/staged_dependency_cache.h"
 #include "semantic_analyzer_impl.h"
+#include "staged_dependency_results.h"
 
 #include <type_traits>
 #include <utility>
@@ -305,7 +309,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         portablePart(token.lexeme);
       }
     }
-    auto reused = std::find_if(
+    auto local = std::find_if(
         proceduralExpansions.begin(), proceduralExpansions.end(),
         [&](const auto &entry) {
           return reuseConstantEvaluations && entry.key == key &&
@@ -315,18 +319,64 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     // Displacement of this invocation from the one a portable result was
     // produced for. An exact reuse stays where it is.
     bool relocated = false;
-    if (reused == proceduralExpansions.end() && reuseConstantEvaluations &&
+    if (local == proceduralExpansions.end() && reuseConstantEvaluations &&
         portable) {
       if (const auto found = proceduralPortableExpansions.find(portableKey);
           found != proceduralPortableExpansions.end()) {
-        reused = proceduralExpansions.begin() +
-                 static_cast<std::ptrdiff_t>(found->second);
+        local = proceduralExpansions.begin() +
+                static_cast<std::ptrdiff_t>(found->second);
         relocated = true;
+      }
+    }
+    // A dependency cannot observe the caller's locals. Only written, portable
+    // inputs to an independently compiled definition may cross builds. The
+    // current invocation still supplies lookup, scopes, budgets and hygiene.
+    const auto &effects = requestSession.programConcreteEffects;
+    const auto cache = proceduralVerificationCache
+                           ? proceduralVerificationCache->stagedDependencies
+                           : nullptr;
+    const bool independent =
+        reuseConstantEvaluations && portable && cache &&
+        cache->fixed(function->sourceUnit) && macroExpansionDepth == 1 &&
+        !proceduralWork->stagingDepth && !definition.name().generated &&
+        !definition.name().expansion &&
+        (!effects || effects->invalidInstances.empty());
+    std::string dependencyKey;
+    std::optional<ProceduralCachedExpansion> restored;
+    const auto *reused =
+        local == proceduralExpansions.end() ? nullptr : &*local;
+    if (!reused && independent) {
+      dependencyKey = "macro:" + std::to_string(function->sourceUnit) + ":" +
+                      std::to_string(definition.name().position) + ":" +
+                      portableKey;
+      auto saved = cache->find(dependencyKey);
+      if (auto decoded = decodeStagedExpansion(saved)) {
+        auto syntax =
+            std::make_shared<SyntaxCapture>(std::move(decoded->syntax));
+        Parser parser(syntax);
+        auto expression = parser.parseExpression();
+        if (expression && !parser.hadError()) {
+          restored.emplace(ProceduralCachedExpansion{
+              .sealed = {std::move(expression), std::move(syntax), {}},
+              .caller = decoded->caller,
+              .definition = decoded->definition,
+              .fresh = std::move(decoded->fresh),
+              .storage = decoded->storage,
+              .steps = decoded->steps,
+              .source = decoded->source,
+              .sourceBegin = decoded->start,
+              .sourceEnd = decoded->start + written.text.size(),
+              .sourceLine = decoded->line});
+          reused = &*restored;
+          relocated = true;
+          cache->retain(dependencyKey, saved);
+          ++cache->expansions;
+        }
       }
     }
     std::optional<ProceduralCachedExpansion> pendingCache;
     std::optional<SealedSyntaxExpression> sealed;
-    if (reused != proceduralExpansions.end()) {
+    if (reused) {
       if (workMetrics)
         ++workMetrics->proceduralExpansionReuses;
       const auto replay = [&](std::size_t cost, std::size_t &used,
@@ -403,6 +453,11 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       auto trace = reused->sealed.expansionTrace;
       for (auto &related : trace)
         relocateSpan(related.span);
+      if (restored)
+        trace = {{tokenSpan(call.paren()),
+                  "While expanding this procedural invocation."},
+                 {tokenSpan(definition.name()),
+                  "The procedural definition is here."}};
       sealed = SealedSyntaxExpression{
           cloneExpr(*reused->sealed.expression, 0,
                     {.token = remap, .capture = relocateCapture}),
@@ -494,6 +549,31 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       return true;
     }
     if (pendingCache) {
+      // Never import an expansion identity that this invocation cannot rebind.
+      if (!dependencyKey.empty() && pendingCache->warnings.empty() &&
+          std::ranges::all_of(
+              pendingCache->sealed.syntax->tokens, [&](const Token &token) {
+                return !token.expansion || token.expansion == callerContext ||
+                       token.expansion == definitionContext ||
+                       std::ranges::find(pendingCache->fresh,
+                                         token.expansion) !=
+                           pendingCache->fresh.end();
+              })) {
+        auto bytes =
+            encodeStagedExpansion({.syntax = *pendingCache->sealed.syntax,
+                                   .caller = pendingCache->caller,
+                                   .definition = pendingCache->definition,
+                                   .fresh = pendingCache->fresh,
+                                   .storage = pendingCache->storage,
+                                   .steps = pendingCache->steps,
+                                   .source = pendingCache->source,
+                                   .start = pendingCache->sourceBegin,
+                                   .line = pendingCache->sourceLine});
+        writeBodyDependentCache(
+            [cache, key = std::move(dependencyKey), bytes = std::move(bytes)] {
+              cache->retain(key, bytes);
+            });
+      }
       proceduralCacheBytes += pendingCache->retainedBytes;
       if (!pendingCache->portableKey.empty())
         proceduralPortableExpansions.try_emplace(pendingCache->portableKey,

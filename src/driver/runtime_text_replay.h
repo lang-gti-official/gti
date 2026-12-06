@@ -2,9 +2,11 @@
 
 #include "build_source_identity.h"
 #include "gti/llvm_runtime_text.h"
+#include <memory>
 
 namespace lang {
 struct FrontendResult;
+class StagedDependencyCache;
 }
 
 namespace lang::driver {
@@ -37,6 +39,8 @@ struct VerifiedUnitQueries {
   const RuntimeTextInputs &inputs;
   std::string previous;
   std::string current;
+  std::string previousEvaluations;
+  std::shared_ptr<StagedDependencyCache> evaluations;
   std::size_t reused = 0;
   void schedule(FrontendResult &parsed);
 };

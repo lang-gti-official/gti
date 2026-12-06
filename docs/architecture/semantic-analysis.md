@@ -4494,9 +4494,14 @@ Pending and published closures share a request-local budget of 256 entries and
 256 MiB of estimated retained IR. A deferred write reserves its share until
 the body attempt commits or discards it. Admission and eviction account for preparation
 cost per estimated byte, recent use and reuse frequency. A closure larger than
-the byte budget still executes for its caller. Procedural macros execute each
-new invocation against fresh syntax. Reusing their verified implementation
-preserves the invocation's hygiene, depth and step accounting.
+the byte budget still executes for its caller. Procedural macros can reuse
+portable expansions for identical written arguments. Across project builds
+this requires a fixed imported definition and dependency graph, the same
+limits, matching tokens and relative positions, and a top-level invocation.
+The result contains syntax and resource costs. The frontend parses it,
+relocates spans, assigns current hygiene contexts, charges the original work
+and checks the expression in the current scope. A change to a local binding
+can therefore produce a new diagnostic even when the expansion is reused.
 
 Staged MIR lowering reuses a body between failure-effect refinement rounds when
 its queried callee effects match. The closure owns the immutable program after

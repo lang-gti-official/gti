@@ -1,0 +1,27 @@
+// Rebind an imported expansion to the edited caller, invalidating damaged results and changed helpers.
+$ cd app
+$ gti run --verbose
+? 25
+!stderr: dependency macro expansion
+$ python3 ../edit.py remove
+$ gti build --verbose
+? 65
+stderr: $DIR/app/src/main.gti:5:19: error[GTI-S2001]: Undefined name 'local'.
+$ python3 ../edit.py move
+$ gti run --verbose
+? 7
+stderr: reused 1 dependency macro expansion
+$ python3 ../edit.py tamper
+$ gti run --verbose
+? 8
+!stderr: dependency macro expansion
+$ python3 ../edit.py syntax
+$ gti run --verbose
+? 11
+!stderr: dependency macro expansion
+$ python3 ../edit.py helper
+$ gti run --verbose
+? 31
+!stderr: dependency macro expansion
+$ gti run --no-cache
+? 31

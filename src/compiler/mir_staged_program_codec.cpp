@@ -1,5 +1,7 @@
 #include "mir_staged_program_codec.h"
+#include "gti/staged_dependency_cache.h"
 #include "mir_carrier_flow.h"
+#include "staged_dependency_results.h"
 
 #include <array>
 #include <limits>
@@ -285,6 +287,15 @@ public:
 #define MIR_LABELED_RECORD(Type, Members)                                      \
   MIR_RECEIPT_FIELDS(Type, Members(MIR_PLAIN, MIR_PLAIN, MIR_PLAIN))
 #include "mir_structural_fields.inc"
+  MIR_RECEIPT_FIELDS(SyntaxCapture, tokens, text, start, origins, textRanges)
+  MIR_RECEIPT_FIELDS(SyntaxBudget, nodes, bytes, tokens)
+  MIR_RECEIPT_FIELDS(StagedExpansion, syntax, caller, definition, fresh,
+                     storage, steps, source, start, line)
+  template <class V>
+    requires std::same_as<std::remove_cv_t<V>, std::pair<size_t, size_t>>
+  void record(V &v) {
+    fields(v.first, v.second);
+  }
 #undef MIR_LABELED_RECORD
 #undef MIR_RECEIPT_FIELDS
 #undef MIR_PLAIN
@@ -347,3 +358,95 @@ StagedProgramCodec::decode(std::string_view bytes, const HirProgram &hir,
   }
 }
 } // namespace lang::mir_detail
+
+namespace lang {
+namespace {
+constexpr std::string_view resultFormat = "GTI-STAGED-RESULTS-1\n";
+constexpr std::size_t maxResultBytes = 8 * 1024 * 1024;
+constexpr std::size_t maxResultRows = 8192;
+} // namespace
+
+void StagedDependencyCache::prepare(std::string outline,
+                                    std::vector<bool> fixed,
+                                    std::string_view authenticated) {
+  identity = std::move(outline);
+  fixedUnits = std::move(fixed);
+  if (!authenticated.starts_with(resultFormat))
+    return;
+  try {
+    mir_detail::Archive<true> in;
+    in.input = authenticated.substr(resultFormat.size());
+    std::string saved;
+    in.field(saved);
+    if (saved != identity)
+      return;
+    const auto count = in.number();
+    if (count > maxResultRows)
+      return;
+    decltype(previous) loaded;
+    for (std::size_t i = 0; i < count; ++i) {
+      std::string key, value;
+      in.fields(key, value);
+      if (!loaded.emplace(std::move(key), std::move(value)).second)
+        return;
+    }
+    if (in.input.empty())
+      previous = std::move(loaded);
+  } catch (const mir_detail::BadArchive &) {
+    // A miss never changes the ordinary compilation path.
+  }
+}
+
+std::string_view StagedDependencyCache::find(const std::string &key) const {
+  const auto it = previous.find(key);
+  return it == previous.end() ? std::string_view{} : it->second;
+}
+
+void StagedDependencyCache::retain(const std::string &key,
+                                   std::string_view value) {
+  if (key.empty() || value.empty() || current.size() >= maxResultRows ||
+      key.size() > maxResultBytes - bytes ||
+      value.size() > maxResultBytes - bytes - key.size())
+    return;
+  if (current.try_emplace(key, value).second)
+    bytes += key.size() + value.size();
+}
+
+std::string StagedDependencyCache::snapshot() const {
+  if (identity.empty() || current.empty())
+    return {};
+  mir_detail::Archive<false> out;
+  out.output = resultFormat;
+  out.field(identity);
+  out.number(current.size());
+  for (const auto &[key, value] : current)
+    out.fields(key, value);
+  return std::move(out.output);
+}
+
+std::string encodeStagedExpansion(const StagedExpansion &result) {
+  try {
+    mir_detail::Archive<false> out;
+    out.field(result);
+    return std::move(out.output);
+  } catch (const mir_detail::BadArchive &) {
+    return {};
+  }
+}
+
+std::optional<StagedExpansion> decodeStagedExpansion(std::string_view bytes) {
+  if (bytes.empty())
+    return {};
+  try {
+    mir_detail::Archive<true> in;
+    in.input = bytes;
+    in.budget = maxResultBytes * 4;
+    StagedExpansion result;
+    in.field(result);
+    if (in.input.empty())
+      return result;
+  } catch (const mir_detail::BadArchive &) {
+  }
+  return {};
+}
+} // namespace lang

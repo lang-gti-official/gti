@@ -7,6 +7,7 @@
 #include <string_view>
 
 namespace lang {
+class StagedDependencyCache;
 namespace mir_detail {
 class VerificationSession;
 }
@@ -38,6 +39,9 @@ public:
   void setStagedMacroStore(std::shared_ptr<StagedMacroStore> store);
   const StagedMacroStore *stagedMacroStore() const;
   std::shared_ptr<StagedMacroStore> sharedStagedMacroStore() const;
+  // Optional, isolated per project build. Editor snapshots and standalone
+  // compilations have no authority to reuse a dependency evaluation.
+  std::shared_ptr<StagedDependencyCache> stagedDependencies;
   void recordStagedMacroReplay();
   void recordStagedConstantReplay();
   std::size_t restoredStagedConstantPrograms() const;
