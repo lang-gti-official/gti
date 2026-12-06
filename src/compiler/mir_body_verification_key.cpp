@@ -2,6 +2,7 @@
 #include "gti/diagnostic.h"
 #include "gti/source_graph.h"
 #include "mir_carrier_flow.h"
+#include "mir_function_summary.h"
 #include "mir_verification_queries.h"
 #include "mir_verification_session.h"
 #include "staged_syntax_identity.h"
@@ -10,6 +11,7 @@
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/Support/BLAKE3.h>
 
+#include <algorithm>
 #include <array>
 #include <concepts>
 #include <set>
@@ -556,6 +558,10 @@ private:
 
 #include "mir_staged_hir_fields.inc"
 #include "mir_structural_fields.inc"
+  void write(const MirFunctionInstance &v) {
+    write(static_cast<const MirFunctionContract &>(v));
+    fields(v.body);
+  }
   MIR_RECEIPT_FIELDS(SourceDebugRecord<HirSourceDebugTables>, collection,
                      tables)
   void write(const HirSourceDebugTables &) { complete = false; }
@@ -775,6 +781,44 @@ std::string stagedProgramVerificationKey(const MirProgram &program) {
   return StagedProgramIdentity::key(program);
 }
 
+std::string functionSummaryKey(const MirFunctionSummary &summary) {
+  BodyKeyWriter writer;
+  // Ordered lists (parameters, paths, ABI) retain order. Effect sets and
+  // closure results can arrive in any traversal order, including in an SCC.
+  auto canonical = [](auto values) {
+    std::sort(values.begin(), values.end());
+    values.erase(std::unique(values.begin(), values.end()), values.end());
+    return values;
+  };
+  // Never mint an identity for uncomputed retaining obligations.
+  if (!summary.retention)
+    return {};
+  const auto &retention = *summary.retention;
+  writer.fields(std::string_view("mir-function-summary-v1"), summary.contract,
+                summary.copiedReferenceParameter,
+                summary.ownedContents.receiver,
+                canonical(summary.ownedContents.parameters), retention.complete,
+                retention.formals, retention.returnedOrigins.has_value());
+  if (retention.returnedOrigins)
+    writer.fields(canonical(*retention.returnedOrigins));
+  const auto transfers = canonical(retention.effects);
+  writer.fields(transfers.size());
+  for (const auto &effect : transfers)
+    writer.fields(effect.destination, effect.source);
+  std::vector<std::string> accesses;
+  for (const auto &access : summary.storage.accesses) {
+    BodyKeyWriter row;
+    row.fields(access.symbol, access.projections, access.access,
+               access.destructiveTransfer);
+    auto key = row.finish('a');
+    if (key.empty())
+      return {};
+    accesses.push_back(std::move(key));
+  }
+  writer.fields(summary.storage.unknown, canonical(std::move(accesses)));
+  return writer.finish('F');
+}
+
 bool copiedReferenceCallResult(const MirInstruction &producer,
                                const MirProgram *program) {
   if (!program || !producer.functionTarget || producer.loan ||
@@ -783,7 +827,7 @@ bool copiedReferenceCallResult(const MirInstruction &producer,
     return false;
   const auto *target = program->findFunctionInstance(*producer.functionTarget);
   return target && producer.info.type == target->returnType &&
-         copiedReferenceParameter(*target).has_value();
+         MirFunctionSummary::copiedParameter(*target).has_value();
 }
 
 std::string

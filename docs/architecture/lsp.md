@@ -283,9 +283,9 @@ bodies, and concrete functions with inferred reference results, still use
 syntax publication followed by complete analysis.
 
 Full verification shares compiler-owned dominance and cleanup-path proofs across
-revisions. Within one revision each failure-effect round reuses bodies whose
-callee effects still agree. The frontend trace reports fresh and reused body
-lowerings, structural proof hits and whether the finished snapshot passed MIR.
+revisions. Within one revision the compiler lowers callees first and
+iterates within recursive groups. The frontend trace reports body lowerings,
+structural proof hits and whether the finished snapshot passed MIR.
 These counters describe the complete check separately from early diagnostics.
 See [MIR lowering and verification](mir.md#lowering-and-verification).
 

@@ -1512,7 +1512,10 @@ enum class MirDefinitionKind {
   Declaration,
 };
 
-struct MirFunctionInstance {
+// Caller-visible signature and contract. Both executable definitions and
+// independently derived summaries use the same fields. A consumer of this
+// type cannot reach a callee's instructions or local proof state.
+struct MirFunctionContract {
   HirFunctionInstanceId id = 0;
   FunctionId declaration = 0;
   // The instance's substituted generic arguments in declaration order;
@@ -1574,6 +1577,11 @@ struct MirFunctionInstance {
   // O-MIR-02 effect dimensions.
   bool mayRaiseDefinedFailure = true;
   MirEffectSummary effectSummary;
+  friend bool operator==(const MirFunctionContract &,
+                         const MirFunctionContract &) = default;
+};
+
+struct MirFunctionInstance : MirFunctionContract {
   MirBody body;
 
   friend bool operator==(const MirFunctionInstance &,

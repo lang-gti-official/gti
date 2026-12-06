@@ -328,7 +328,7 @@ MIR_RECEIPT_FIELDS(MirEmbeddingExport, declaration, function, qualifiedName,
 MIR_RECEIPT_FIELDS(MirEmbeddingPlan, abiVersion, exports)
 MIR_RECEIPT_FIELDS(MirFieldDrop, field, symbol, type, requiresActiveCleanup)
 MIR_RECEIPT_FIELDS(
-    MirFunctionInstance, id, declaration, typeArguments, valueArguments, owner,
+    MirFunctionContract, id, declaration, typeArguments, valueArguments, owner,
     returnType, parameterTypes, ownerlessTextParameters, ownerlessTextFields,
     publishedTextFields, dependentTextReturn, parameterBindings, entryKind,
     entryArgumentAppendTarget, staticMember, receiverMutability,
@@ -340,8 +340,7 @@ MIR_RECEIPT_FIELDS(
     returnBorrowPlace, restoresReferenceResult, restoredBorrowFields,
     ownedPointeeProjection, linkage, externalSymbol, cArrayCountParameter,
     virtualMethod, pureVirtual, overrideMethod, virtualRoots,
-    callableParameters, definitionKind, mayRaiseDefinedFailure, effectSummary,
-    body)
+    callableParameters, definitionKind, mayRaiseDefinedFailure, effectSummary)
 MIR_RECEIPT_FIELDS(MirHostedStartupOperation, id, kind, failureBehavior, block,
                    instruction, place, value, dropObligation, failureRecord,
                    cleanupBoundary, terminator)
