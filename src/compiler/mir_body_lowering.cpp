@@ -13823,6 +13823,56 @@ private:
     }
   }
 
+  // A plain two-phase store evaluates its right operand between the target's
+  // reservation and its activation. Activation requires every overlapping
+  // loan that operand created to have ended, but a by-value right operand
+  // retires its transient accessor loans only where some consumer happens to
+  // load from them (a scalar read does; a class copied into a by-value or
+  // reference parameter, a receiver or a constructor argument does not), and
+  // otherwise only at the full-expression endpoint, after the commit. Once
+  // the operand has completed to an owned value that carries no borrowed
+  // state, nothing it borrowed is still needed: retire those transient
+  // call-result loans before activation, child first, keeping any that the
+  // committed operand itself still reads through.
+  void retireCompletedRightOperandLoans(MirLoanId reservation,
+                                        const HirValue &source,
+                                        const MirOperand &operand) {
+    if (source.info.type.kind == SemanticType::Reference ||
+        source.info.traits.containsBorrowedState)
+      return;
+    std::unordered_set<MirLoanId> needed;
+    const auto keepChain = [&](MirLoanId loan) {
+      while (loan != 0 && needed.insert(loan).second) {
+        const MirLoan *record = output.findLoan(loan);
+        loan = record == nullptr ? 0 : record->parent;
+      }
+    };
+    if (const MirPlace *place = output.findPlace(operand.place);
+        place != nullptr && place->root == MirPlaceRootKind::Loan)
+      keepChain(place->loan);
+    keepChain(operand.loan);
+    std::vector<MirLoanId> completed;
+    for (const MirLoan &loan : output.loans)
+      if (loan.id > reservation && loanIsActive(scopes, loan.id) &&
+          !needed.contains(loan.id) && loan.kind == MirLoanKind::CallResult &&
+          loan.carriers.empty() && !loan.escapes && !loan.lifecycleBound &&
+          !loan.twoPhase)
+        completed.push_back(loan.id);
+    for (const MirLoanId loan : childFirstLoans(completed)) {
+      const bool hasActiveChild = std::any_of(
+          output.loans.begin(), output.loans.end(), [&](const MirLoan &other) {
+            return (other.parent == loan || other.storedDependency == loan) &&
+                   loanIsActive(scopes, other.id);
+          });
+      if (hasActiveChild)
+        continue;
+      (void)appendInstruction({.kind = MirInstructionKind::EndBorrow,
+                               .hirValue = source.id,
+                               .loan = loan});
+      removeLoanFromState(loan, scopes, bindingLoans);
+    }
+  }
+
   [[nodiscard]] std::vector<MirLoanId>
   childFirstLoans(const std::vector<MirLoanId> &loans,
                   const std::vector<Scope> *scopeState = nullptr) {
@@ -15693,6 +15743,10 @@ private:
           valid = false;
           return;
         }
+        if (operands.size() == 1)
+          if (const HirValue *source = findValue(value->operands.back()))
+            retireCompletedRightOperandLoans(reserved->second, *source,
+                                             operands.front());
         (void)appendInstruction({.kind = MirInstructionKind::ActivateBorrow,
                                  .hirValue = value->id,
                                  .loan = reserved->second});
