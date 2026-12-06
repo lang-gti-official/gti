@@ -512,8 +512,8 @@ void printUsage(std::ostream &stream) {
          "      --release        Shorthand for --profile release.\n"
          "      --all            Build every declared target (gti build "
          "only).\n"
-         "      --jobs <count>   Bound native builds, --all, and test "
-         "jobs.\n"
+         "      --jobs <count>   Bound MIR lowering, native builds, --all, "
+         "and test jobs.\n"
          "      --cxx <path>     Override the native compiler.\n"
          "      --cc <path>      Override the native C compiler.\n"
          "\nTest options (gti test only):\n"
@@ -3356,6 +3356,7 @@ int buildProjectPlan(
                   plan.declaredConfigurationFlags(),
                   plan.rawPointerAuditLibraryFindings())
                   .withBackend(plan.backend())
+                  .withMirLoweringJobs(nativeJobs)
                   .withLlvmCodegenUnits(options.codegenPolicy(&plan))
                   .withCompileLimits(plan.compileLimits()),
               toolchain, plan.generatedSource(), plan.output(), cppCompiler,

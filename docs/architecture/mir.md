@@ -3281,6 +3281,19 @@ rebuilds its initialization plan on each round. Reuse ends with the current HIR
 and cleanup-sharing attempt. The assembled program goes through ordinary
 interprocedural verification.
 
+Project builds can lower independent functions concurrently within a round.
+The driver assigns up to four jobs. Small programs (fewer than 64 functions)
+and inputs without dense owner IDs keep the serial loop. The caller builds
+the signature table and allocates a callee-effect list for each function
+before dispatch. Each worker reads the same sealed HIR, failure effects and
+retaining program, and exclusively owns the current and previous body for
+its assigned ID. Carrier solvers keep their scratch storage private and start
+from the same converged call summaries. The shared verification cache
+synchronizes access to completed facts. The caller joins all workers and
+collects diagnostics and cleanup fallback statistics in function order
+before it lowers constructors or advances the failure fixed point. Each
+round still runs the same body and whole-program checks.
+
 Seed and provisional MIR describe application bodies before the hosted entry
 adapter exists. The final rounds publish the entry declaration and its adapter
 together. Lowering verifies the provisional program in place. It retains the

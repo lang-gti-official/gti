@@ -22090,7 +22090,11 @@ MirBody MirLowerer::lowerBody(
       return std::move(*previous);
     }
     verification->recordRoundBody(false);
-    inputs = &rounds->dependencies[{kind, owner}];
+    // Function slots are allocated before dispatch. A worker can only
+    // change its own vector, never the structure of this map.
+    inputs = kind == MirBodyKind::Function
+                 ? &rounds->dependencies.at({kind, owner})
+                 : &rounds->dependencies[{kind, owner}];
     inputs->clear();
   }
   mir_detail::BodyFailureInputs effectInputs(definedFailureEffects, inputs);

@@ -159,7 +159,9 @@ unresolved or ambiguous `-l` names, non-content-complete link inputs, and
 dependency-injecting native environment search paths still bypass the cache
 until their exact inputs can be identified. `gti build --all [--jobs <count>]` builds every
 declared target through bounded concurrent child builds with deterministic
-name-ordered output and byte-identical serial/parallel artifacts. Plain project commands select the
+name-ordered output and byte-identical serial/parallel artifacts. Single-target
+builds also use the job budget for native probes, native compilation and
+independent MIR function lowering. Plain project commands select the
 `dev` profile; `--release` is an exact alias for `--profile release`. Only the
 selected profile directory is created, a symbolic-link package trust root is
 rejected, and existing symbolic-link components or artifact leaves below the

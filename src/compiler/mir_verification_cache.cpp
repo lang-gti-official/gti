@@ -263,9 +263,14 @@ void VerificationSession::rememberVerifiedFunction(std::string key) {
     s.currentFunctions.insert(std::move(key));
 }
 
+// Work metrics belong to this frontend invocation. Only these counters
+// can be updated by multiple body workers. Readers run after the join.
+static void incrementMetric(std::size_t &value) {
+  std::atomic_ref(value).fetch_add(1, std::memory_order_relaxed);
+}
 void VerificationSession::recordEndpointBodyReuse() {
   if (work)
-    ++work->mirEndpointBodyReuses;
+    incrementMetric(work->mirEndpointBodyReuses);
 }
 void VerificationSession::recordRoundBody(bool reused) {
   if (cache && reused)
@@ -273,15 +278,15 @@ void VerificationSession::recordRoundBody(bool reused) {
   if (!work)
     return;
   if (reused)
-    ++work->mirRoundBodyReuses;
+    incrementMetric(work->mirRoundBodyReuses);
   else
-    ++work->mirRoundBodyLowerings;
+    incrementMetric(work->mirRoundBodyLowerings);
 }
 std::optional<MirDominanceInfo>
 VerificationSession::dominance(const std::vector<std::size_t> &key) {
   auto result = cache->storage->dominance.lookup(key);
   if (work && result)
-    ++work->mirDominanceReuses;
+    incrementMetric(work->mirDominanceReuses);
   return result;
 }
 void VerificationSession::rememberDominance(std::vector<std::size_t> key,
@@ -300,9 +305,9 @@ bool VerificationSession::knowsExclusiveBoundaries(
   if (hit && restored)
     ++cache->storage->restoredHits;
   if (work) {
-    ++work->mirBoundaryQueries;
+    incrementMetric(work->mirBoundaryQueries);
     if (hit)
-      ++work->mirBoundaryReuses;
+      incrementMetric(work->mirBoundaryReuses);
   }
   return hit;
 }

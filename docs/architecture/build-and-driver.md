@@ -1583,8 +1583,11 @@ scheduling. A failing target does not stop the remaining targets; the command
 reports each failure and returns the first failing target's status in name
 order. Serial (`--jobs 1`) and parallel builds produce byte-identical
 artifacts. `--all` rejects an explicit target selection and `--emit-mir`.
-For a single target, `--jobs N` bounds concurrent native dependency probes
-and C/C++ object compilations. The default uses up to four jobs. Each child
+For a single target, `--jobs N` bounds concurrent function lowering to MIR,
+native dependency probes and C/C++ object compilations. The default uses up
+to four jobs. MIR lowering caps its own group at four workers to bound scratch
+memory. `--jobs 1` keeps these phases serial. LLVM machine-code generation
+has its own `--codegen-threads` limit. Each native child
 writes separate staging files. The driver consumes their results in source
 order so linking, cache identities, and diagnostics are deterministic.
 

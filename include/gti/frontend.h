@@ -98,6 +98,9 @@ struct FrontendOptions {
   // Optional synchronous work accounting. The caller owns this object for the
   // complete Frontend invocation.
   FrontendWorkMetrics *workMetrics = nullptr;
+  // Maximum concurrent function lowerings. Embedders and editor requests
+  // stay serial unless the caller has assigned this invocation a budget.
+  unsigned mirLoweringJobs = 1;
   std::shared_ptr<MirVerificationCache> mirVerificationCache;
   std::shared_ptr<TestCatalogHint> testCatalogHint;
   std::shared_ptr<HirExpressionCache> hirExpressions;
