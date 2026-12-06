@@ -1,0 +1,25 @@
+// A constructor called directly with a small input keeps its checks when
+// std::make_unique also constructs it with a large one.
+//@ slow
+//@ opt: O3
+//@ reason: contextual safety discharge must cover callers entered other than by a closed call
+//@ run-fail
+//@ exit-code: 70
+//@ stderr-contains: runtime error[GTI-R0001]: integer_overflow in multiplication
+import std.memory;
+
+int64_t scale(int64_t value) {
+  return value * 1000000i64;
+}
+
+class Reading {
+public:
+  int64_t v;
+  Reading(int64_t x) : v(scale(x)) {}
+};
+
+int main() {
+  Reading small = Reading(12);
+  auto owner = std::make_unique<Reading>(9000000000000000000i64);
+  return owner->v > small.v ? 0 : 1;
+}

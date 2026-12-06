@@ -11927,9 +11927,60 @@ rejectedClosedCallBodies(const MirProgram &program) {
   return rejected;
 }
 
+// The context of a body entered with inputs the analysis does not see:
+// reached, with an observed receiver and arguments that carry no fact.
+[[nodiscard]] ClosedCallContext unknownEntryContext() {
+  return {.reached = true, .receiver = {.observed = true}};
+}
+
+// The exact closed body one instruction enters, if any.
+[[nodiscard]] std::optional<MirBodyAddress>
+closedEntryTarget(const MirProgram &program,
+                  const MirInstruction &instruction) {
+  if (instruction.tombstone)
+    return std::nullopt;
+  if (auto target = closedCallTarget(program, instruction))
+    return target;
+  return closedObjectConstructTarget(program, instruction);
+}
+
+// Gives every closed callee of `body` the unknown-entry context. Calls made
+// by a body that the contextual analysis never enters with its true inputs
+// cannot contribute derived contexts, so their callees must assume any
+// input. Built from the call instructions alone, this yields the same
+// contexts for the source and optimized forms of one program.
+template <typename Merge>
+void enterClosedCalleesUnknown(const MirProgram &program, const MirBody &body,
+                               Merge merge) {
+  for (const MirBlock &block : body.blocks)
+    for (const MirInstruction &instruction : block.instructions)
+      if (const auto target = closedEntryTarget(program, instruction))
+        merge(*target);
+}
+
+// Bodies the contextual analysis never enters through a closed call with a
+// derived context: lambda bodies (entered through a closure value),
+// destructors (entered by drops, scope exits and failure cleanup), and
+// bodies it rejects (virtual and pure-virtual methods, native callback and
+// thread-task targets, bodies with synchronization operations, recursive
+// cycles, non-source and non-GTI-linkage functions).
+[[nodiscard]] bool lacksClosedEntryContext(
+    MirBodyAddress address,
+    const std::set<MirBodyAddress, MirBodyAddressLess> &rejected) {
+  return address.kind == MirBodyKind::Lambda ||
+         address.kind == MirBodyKind::Destructor || rejected.contains(address);
+}
+
 [[nodiscard]] std::map<MirBodyAddress, ClosedCallContext, MirBodyAddressLess>
-rootClosedCallContexts(const MirProgram &program) {
+rootClosedCallContexts(
+    const MirProgram &program,
+    const std::set<MirBodyAddress, MirBodyAddressLess> &rejected) {
   std::map<MirBodyAddress, ClosedCallContext, MirBodyAddressLess> result;
+  const ClosedCallContext unknown = unknownEntryContext();
+  const auto enterUnknown = [&](MirBodyAddress target) {
+    if (findMirBody(program, target) != nullptr)
+      (void)mergeContext(result[target], unknown, false);
+  };
   for (const MirBodyAddress address : enumerateMirBodyAddresses(program)) {
     bool root = address.kind == MirBodyKind::Module ||
                 address.kind == MirBodyKind::FieldInitializers ||
@@ -11945,6 +11996,40 @@ rootClosedCallContexts(const MirProgram &program) {
     if (root) {
       result[address].reached = true;
     }
+    const MirBody *body = findMirBody(program, address);
+    if (body == nullptr)
+      continue;
+    if (lacksClosedEntryContext(address, rejected))
+      enterClosedCalleesUnknown(program, *body, enterUnknown);
+    // A body named other than as the exact target of a closed call is
+    // entered with inputs no closed call context describes: a function
+    // item formed into a function pointer or erased callable, a base
+    // constructor run in place by InitializeBase, or a construction or call
+    // the closed-call vocabulary does not admit.
+    for (const MirBlock &block : body->blocks)
+      for (const MirInstruction &instruction : block.instructions) {
+        if (instruction.tombstone)
+          continue;
+        const std::optional<MirBodyAddress> closed =
+            closedEntryTarget(program, instruction);
+        const auto enterIfOpen = [&](MirBodyAddress target) {
+          if (closed != target)
+            enterUnknown(target);
+        };
+        // Forming a function item value enters nothing; a call through
+        // that value names its target itself.
+        if (instruction.functionTarget &&
+            !(instruction.kind == MirInstructionKind::Compute &&
+              instruction.operation == MirOperation::FunctionItem))
+          enterIfOpen({.kind = MirBodyKind::Function,
+                       .owner = *instruction.functionTarget});
+        if (instruction.functionPointerFunctionTarget)
+          enterIfOpen({.kind = MirBodyKind::Function,
+                       .owner = *instruction.functionPointerFunctionTarget});
+        if (instruction.constructorTarget)
+          enterIfOpen({.kind = MirBodyKind::Constructor,
+                       .owner = *instruction.constructorTarget});
+      }
   }
   return result;
 }
@@ -12004,7 +12089,7 @@ analyzeMirClosedCallSafetyChecks(const MirProgram &program) {
       rejectedClosedCallBodies(program);
   std::map<MirBodyAddress, std::size_t, MirBodyAddressLess> contextUpdates;
   std::map<MirBodyAddress, ClosedCallContext, MirBodyAddressLess> contexts =
-      rootClosedCallContexts(program);
+      rootClosedCallContexts(program, rejected);
   std::map<MirBodyAddress, ClosedCallSummary, MirBodyAddressLess> summaries;
   std::map<MirBodyAddress, MirSafetyAnalysis, MirBodyAddressLess>
       contextualSafety;
@@ -12067,6 +12152,18 @@ analyzeMirClosedCallSafetyChecks(const MirProgram &program) {
       contextualSafety.erase(address);
       for (const auto caller : dependents[address])
         enqueue(caller);
+      // Its callees' contexts came only from the inputs analyzed so far,
+      // which need not cover the inputs it is now left to run with.
+      if (const MirBody *rejectedBody = findMirBody(program, address))
+        enterClosedCalleesUnknown(
+            program, *rejectedBody, [&](MirBodyAddress target) {
+              if (!rejected.contains(target) &&
+                  mergeContext(contexts[target], unknownEntryContext(),
+                               false)) {
+                changedContexts.insert(target);
+                enqueue(target);
+              }
+            });
       continue;
     }
     result.iterations = std::max(result.iterations, ++analyses[address]);
