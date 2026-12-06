@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/mir_effects.h"
+#include "gti/mir_verifier.h"
 
 #include <map>
 #include <utility>
@@ -45,8 +46,13 @@ private:
 // callee effects can change between rounds. An earlier valid program hands
 // off its body by move, before any optimizer or editor can mutate it.
 struct LoweringRounds {
+  MirVerificationResult verifyProvisional(const MirProgram &program,
+                                          VerificationSession *session) const;
   using Address = std::pair<MirBodyKind, std::size_t>;
   std::map<Address, std::vector<FailureInput>> dependencies;
+  // One byte per dense function ID. Each lowering worker writes only its
+  // own result. An unvisited function never acquires proof by default.
+  std::vector<unsigned char> checkedFunctions;
   MirProgram *previous = nullptr;
 
   MirBody *reusable(MirBodyAddress address,

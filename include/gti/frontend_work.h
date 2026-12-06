@@ -107,6 +107,8 @@ struct FrontendWorkMetrics {
   std::size_t mirRoundBodyReuses = 0;
   // Bodies verified directly after deriving their scoped loan endpoints.
   std::size_t mirEndpointBodyReuses = 0;
+  // Function checks already performed against the identical retaining program.
+  std::size_t mirLoweringProofReuses = 0;
   std::size_t mirDominanceReuses = 0;
   std::size_t mirBoundaryQueries = 0;
   std::size_t mirBoundaryReuses = 0;
@@ -187,6 +189,7 @@ struct FrontendWorkMetrics {
     mirReachablePrefixReuses = mirReachablePrefixFallbacks = 0;
     mirRoundBodyLowerings = mirRoundBodyReuses = mirEndpointBodyReuses = 0;
     mirDominanceReuses = mirBoundaryQueries = mirBoundaryReuses = 0;
+    mirLoweringProofReuses = 0;
     semanticTextFieldOwnerQueries = 0;
     semanticBorrowSummaryCandidateInspections = 0;
     semanticBorrowSummaryFunctions = 0;

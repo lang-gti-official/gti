@@ -3302,6 +3302,15 @@ provisional MIR after failure effects converge. The whole-program verifier
 caches final snapshots for later consumers. Its two-entry cache evicts the
 oldest snapshot before making a replacement copy.
 
+During the provisional pass each worker records which function bodies passed
+the body verifier against the seed. If the entire provisional program equals
+that seed, its program verifier can reuse these checks for the exact bodies
+at their original addresses. The equality includes every callee and cleanup
+body. Any difference requires fresh verification against the rebuilt program.
+This proof is available only during the synchronous provisional check. Checks
+of storage across calls, whole-program contracts and the final program still
+run. Observation queries always execute their own verifier.
+
 Across revisions the editor's bounded MIR cache retains two structural facts.
 Dominance depends on the entry and successor lists of a validated CFG.
 Mutual exclusion of full-expression cleanup markers also depends on the

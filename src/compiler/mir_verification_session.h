@@ -5,6 +5,7 @@
 #include "gti/mir_verification_cache.h"
 
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace lang::mir_detail {
@@ -21,6 +22,8 @@ public:
   bool functionReceiptsEnabled() const;
   bool reuseVerifiedFunction(const std::string &key);
   void rememberVerifiedFunction(std::string key);
+  bool hasLoweringProof(const MirProgram *program, const MirBody &body,
+                        std::size_t owner) const;
   VerificationSession(const VerificationSession &) = delete;
   VerificationSession &operator=(const VerificationSession &) = delete;
 
@@ -32,6 +35,32 @@ public:
   void rememberExclusiveBoundaries(std::vector<std::size_t> key);
 
 private:
+  friend struct LoweringRounds;
+  // Only the lowerer can lend a batch to one synchronous program check.
+  // The final program and any optimizer snapshots get their own checks.
+  struct LoweringProofs {
+    const MirProgram &program;
+    std::span<const unsigned char> functions;
+  };
+  const LoweringProofs *lowered = nullptr;
+  class ProofScope {
+  public:
+    ProofScope(VerificationSession *session, const LoweringProofs &proofs)
+        : session(session), previous(session ? session->lowered : nullptr) {
+      if (session)
+        session->lowered = &proofs;
+    }
+    ~ProofScope() {
+      if (session)
+        session->lowered = previous;
+    }
+    ProofScope(const ProofScope &) = delete;
+    ProofScope &operator=(const ProofScope &) = delete;
+
+  private:
+    VerificationSession *session;
+    const LoweringProofs *previous;
+  };
   MirVerificationCache *cache;
   FrontendWorkMetrics *work;
   bool procedural;

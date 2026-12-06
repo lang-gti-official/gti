@@ -27,7 +27,8 @@ GTI_UNIT_TEST(incremental_mir_verification) {
     const auto compiled = Frontend(options).analyze("reuse.gti", source);
     if (!compiled.mirValid || !compiled.diagnostics.empty() ||
         !work.mirRoundBodyReuses || !work.mirRoundBodyLowerings ||
-        !work.mirEndpointBodyReuses || !work.mirDominanceReuses) {
+        !work.mirEndpointBodyReuses || !work.mirDominanceReuses ||
+        !work.mirLoweringProofReuses) {
       for (const auto &error : compiled.diagnostics)
         std::cerr << error.message << '\n';
       std::cerr
