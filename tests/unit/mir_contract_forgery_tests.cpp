@@ -3436,9 +3436,10 @@ void verifiedSuspendForm() {
          "MIR rejects a normal-path drop of a task that may still be owned");
 }
 
-// An artifact that would carry an async body stops at the code-generation
-// boundary with a diagnostic, not an internal error: optimization lowers the
-// frame, and no backend ever receives it.
+// An artifact that would carry an async body but has no run queue (the
+// program does not import std.tasks) stops at the code-generation boundary
+// with a diagnostic, not an internal error: optimization lowers the frame,
+// and no backend ever receives a frame without a schedule target.
 void artifactStopsAtCodeGeneration() {
   gti_test::TemporaryDirectory temporary("gti-async-artifact");
   const std::filesystem::path entry = temporary.root() / "main.gti";
@@ -3458,10 +3459,11 @@ void artifactStopsAtCodeGeneration() {
       result.diagnostics.begin(), result.diagnostics.end(),
       [](const lang::Diagnostic &diagnostic) {
         return diagnostic.code == "GTI-S2131" &&
-               diagnostic.message.find("code generation") != std::string::npos;
+               diagnostic.message.find("import std.tasks") != std::string::npos;
       });
   expect(stopped && !result.succeeded() && !result.artifact,
-         "a retained async body stops the artifact with GTI-S2131");
+         "an async body without a run queue stops the artifact with "
+         "GTI-S2131");
   expect(result.mirErrors.empty() &&
              std::none_of(result.diagnostics.begin(), result.diagnostics.end(),
                           [](const lang::Diagnostic &diagnostic) {
@@ -3777,6 +3779,128 @@ void forgedReplay(const lang::FrontendResult &frontend) {
 
 } // namespace
 } // namespace async_frames
+
+// Draft RFC 0015, async slice 1e: the run queue. Every async function names
+// the std.tasks schedule function by its declaration identity in that
+// standard unit, never by a name a program could also declare.
+namespace async_schedule {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+constexpr std::string_view queued = R"(
+import std.tasks;
+async int32_t answer() { return 42; }
+async int32_t outer() { return await answer(); }
+int main() { return std::tasks::run(outer()) == 42 ? 0 : 1; }
+)";
+
+// The same spelling, declared by the program instead of std.tasks.
+constexpr std::string_view spoofed = R"(
+namespace gti_internal {
+  void async_schedule(gti_internal::async_waker waker) {}
+}
+async int32_t answer() { return 42; }
+async int32_t outer() { return await answer(); }
+int main() { return 0; }
+)";
+
+lang::FrontendResult analyze(std::string_view source) {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-schedule/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+void boundByIdentity() {
+  lang::FrontendResult frontend = analyze(queued);
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(), "the run-queue fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  std::optional<lang::HirFunctionInstanceId> target;
+  std::size_t async = 0;
+  for (const auto &function : frontend.mir.functionInstances()) {
+    if (!function.body.async)
+      continue;
+    ++async;
+    expect(function.asyncScheduleTarget.has_value() &&
+               (!target || *target == *function.asyncScheduleTarget),
+           "every async function names the one schedule function");
+    if (function.asyncScheduleTarget)
+      target = function.asyncScheduleTarget;
+  }
+  expect(async == 2 && target.has_value(),
+         "the fixture's two async functions are bound");
+  const auto verified = lang::verifyMirProgram(frontend.mir);
+  expect(verified.valid(), "the bound program verifies");
+  if (!target)
+    return;
+
+  // A forged target: the async function itself, then a function of
+  // another signature.
+  auto &functions = lang::MirProgramTestAccess::functions(frontend.mir);
+  lang::MirFunctionInstance *forged = nullptr;
+  std::optional<lang::HirFunctionInstanceId> entry;
+  for (auto &function : functions) {
+    if (function.body.async && forged == nullptr)
+      forged = &function;
+    if (function.entryKind != lang::ProgramEntryKind::None)
+      entry = function.id;
+  }
+  const auto rejects = [&](lang::HirFunctionInstanceId replacement,
+                           const std::string &message) {
+    const auto saved = forged->asyncScheduleTarget;
+    forged->asyncScheduleTarget = replacement;
+    const auto result = lang::verifyMirProgram(frontend.mir);
+    expect(std::any_of(result.errors.begin(), result.errors.end(),
+                       [](const lang::MirVerificationError &error) {
+                         return error.message.find("schedule target") !=
+                                std::string::npos;
+                       }),
+           message);
+    forged->asyncScheduleTarget = saved;
+  };
+  rejects(forged->id, "MIR rejects an async function scheduling itself");
+  expect(entry.has_value(), "the fixture has an entry function");
+  if (entry)
+    rejects(*entry, "MIR rejects a schedule target of another signature");
+}
+
+void spoofedNameIsNotBound() {
+  const lang::FrontendResult frontend = analyze(spoofed);
+  if (!frontend.canGenerateCode()) {
+    // The program may not declare in gti_internal at all; either way it
+    // cannot become the run queue.
+    expect(!frontend.diagnostics.empty(),
+           "a rejected spoof says why it was rejected");
+    return;
+  }
+  for (const auto &function : frontend.mir.functionInstances())
+    expect(!function.asyncScheduleTarget.has_value(),
+           "a program's own gti_internal::async_schedule is not the queue");
+}
+
+} // namespace
+} // namespace async_schedule
+
+GTI_UNIT_TEST(async_schedule_binding) {
+  async_schedule::boundByIdentity();
+  async_schedule::spoofedNameIsNotBound();
+  return async_schedule::failures == 0 ? 0 : 1;
+}
 
 GTI_UNIT_TEST(async_frame_lowering) {
   const lang::FrontendResult frontend = async_frames::analyze();

@@ -6658,6 +6658,53 @@ ordinary source construction, publication, transfer and cleanup integration.
 Cleanup-bearing structural relocation, boxed dynamic cleanup, and full callable
 execution remain prerequisites before admitting existing source wrappers.
 
+### LLVM Async Frames
+
+Draft RFC 0015, slice 1. The LLVM backend lowers each frame-lowered async
+function ([MIR async frames](mir.md#async-frames)) to two functions and uses no
+LLVM coroutine intrinsics.
+
+A task and a waker are one pointer to a heap frame. The frame begins with a
+header `{ptr resume, ptr next, ptr waiter, i32 state, i8 done}`: the resume
+function, the run queue's intrusive link, the waker of the task awaiting this
+one (null when none), the state the resume function dispatches on, and whether
+the body has returned. The result follows at the header size rounded up to the
+result's alignment, then one slot per frame-resident storage location
+(`Layouts::asyncFrame`).
+
+The ramp is the function's ordinary ABI entry. It allocates the frame with the
+aligned allocation helper (`gti_rt_malloc_v1`; exhaustion terminates as a
+contract failure), writes the header with state 0, moves each by-value argument
+into its parameter slot, calls the resume function once, and returns the frame
+address as the task. The internal resume function
+`__gti_native_v1_resume_<function id>` takes the frame address and returns
+nothing. Its body is the MIR resume body emitted by the ordinary body emitter
+over the CFG that `ResumeDispatch` and `SuspendReturn` present; afterwards the
+backend installs the real control flow:
+
+- the dispatch becomes `switch` on the loaded state: 0 enters `async.start`,
+  where the body's one-time initialization (drop flags, the cleanup token, the
+  publication of loans open at entry) runs, and `k` enters the `k`-th resume
+  block;
+- each suspension stores its state and returns `void`;
+- a `Return` stores `done`, and when a waiter is recorded, calls the MIR
+  schedule target with it before returning.
+
+An SSA value that no longer dominates a use across a suspension is demoted to
+a stack slot in the entry block. Residency is then coarse: in a body that
+suspends, every static stack slot of the entry block, the demoted ones and the
+body's own temporaries included, becomes a frame slot, so references between
+locals stay valid across suspension; a body that never suspends keeps only its
+parameter slots in the frame. Lifetime markers on moved slots are removed.
+
+The intrinsics operate on the header: `async_task_ready` reads `done`;
+`async_task_set_waiter` records the waker and returns whether the task is
+unfinished; `async_task_take` moves the result out of the frame and releases
+it; the waker operations read and write `next`, and `async_waker_resume` calls
+the stored resume function. `async_task_abandon` is unsupported until async
+cancellation. With debug information the resume function carries the async
+function's line table but no local variables (`DebugInfo::beginAsyncResume`).
+
 ### LLVM code generation units
 
 [RFC 0006](https://github.com/lang-gti-official/rfcs/pull/7) places code

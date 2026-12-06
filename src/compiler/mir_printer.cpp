@@ -764,6 +764,8 @@ public:
              << " process-memory-operation="
              << static_cast<unsigned>(instance.processMemoryOperation);
       effectSummary(instance.effectSummary);
+      if (instance.asyncScheduleTarget)
+        output << " async-schedule=" << *instance.asyncScheduleTarget;
       output << " roots=[";
       list(instance.virtualRoots);
       output << "] callables=[";

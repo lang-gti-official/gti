@@ -330,6 +330,11 @@ private:
         // the box relocates and destroys it under independent use proofs.
         return !handle->resultBearing || self(self, handle->result) ||
                pointee(handle->result);
+      // A task or waker is one frame address. The frame's result and slots
+      // are admitted with the async body that owns them.
+      if (owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask ||
+          owner->compilerCapability == CompilerCapabilityTypeKind::AsyncWaker)
+        return true;
       if (owner->compilerCapability != CompilerCapabilityTypeKind::None ||
           owner->polymorphic || owner->abstract || owner->cOpaqueHandle ||
           !owner->bases.empty() || !owner->structuralBases.empty())

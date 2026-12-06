@@ -5617,8 +5617,8 @@ keeps every parameter, binding and temporary root, and every loan, in a frame
 slot; each place of such a root carries its root's `frameSlot`. An SSA value
 gets a slot when it is live into some resume block; a slotted value lives in
 its slot from its definition, so lowering adds no spill or reload. A body that
-never suspends keeps only its parameter slots. `scheduleTarget` stays absent
-until a program declares the run queue (slice 1e).
+never suspends keeps only its parameter slots. `scheduleTarget` names the run
+queue's schedule function, described below.
 
 The final verifier checks the record against the body: states `1..n` match
 their `SuspendReturn`, stored state, await and resume block; no `Suspend` and
@@ -5628,13 +5628,30 @@ the ramp and slot table equal the ones it re-derives from the body. Coherence
 replays the lowering on the source program and requires exactly the recorded
 `AsyncFrame` records (`AsyncFrameReplay`) before replaying the other records.
 
-No backend generates a frame yet (slice 1d): the driver stops a program that
-still holds an async instance after optimization with `GTI-S2131`, and the
-LLVM backend refuses `ResumeDispatch` and `SuspendReturn`. Executables lower
-reachable bodies only, and synchronous code cannot consume a task, so an async
-body reaches optimization only when application bodies are retained; the
-`mir` UI snapshot therefore shows no frame, and the unit tests drive
-`OptimizationPipeline` directly.
+The run queue (slice 1e) is the standard module `std.tasks`
+(`stdlib/std/tasks.gti`; RFC 0015 spells it `std.async`, but `async` is a
+reserved keyword). Semantic analysis marks exactly one function as the
+schedule function: the non-generic, non-member `gti_internal::async_schedule`
+declared in that standard unit. The mark is the declaration's identity in that
+unit, never a name lookup, so a program that declares the same spelling is not
+the queue. HIR lowering enqueues the schedule function beside every async
+instance and records it as `asyncScheduleTarget`; MIR copies it to the
+instance and frame lowering to `scheduleTarget`. The verifier requires the
+target to exist, to be another, non-async function, to return `void`, and to
+take one waker. Closed-world optimization keeps it as an open root.
+
+A program that does not import `std.tasks` has no schedule function. Its async
+instances carry no target, and the driver stops an artifact that still holds
+one after optimization with `GTI-S2131`, telling the author to import
+`std.tasks` and start the outermost task with `std::tasks::run`. Executables
+lower reachable bodies only, and synchronous code consumes a task only through
+`std::tasks::run`, so in practice the stop is reached when application bodies
+are retained. Safety-check discharge skips async bodies: a discharge must
+replay on the frame-lowered body, whose resume dispatch enters suspension
+blocks past the guards that proved it.
+
+The LLVM backend's frame representation is described in
+[the backend document](backend.md#llvm-async-frames).
 
 ## Controlled Optimization Edits
 

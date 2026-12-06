@@ -46,9 +46,10 @@ Misplaced `async` and `await` used as a name are parser diagnostics
   `async` keyword: a member, `main`, a parameter pack, a macro or test, native
   linkage or a native callback. A reference parameter, or a parameter that
   holds borrows, is rejected at the parameter until task loans exist. An
-  artifact whose program would carry an async body stops with `GTI-S2131`
-  after optimization has lowered and verified its frame, because no backend
-  generates code for a frame yet.
+  artifact whose program would carry an async body but does not import
+  `std.tasks` stops with `GTI-S2131` after optimization has lowered and
+  verified its frame, because a frame's completion schedules its awaiter on
+  that module's run queue.
 - `GTI-S2132` marks an `await` that is not directly inside an async function.
 - `GTI-S2133` rejects an async result that is a reference or holds borrows.
 - `GTI-S2134` rejects an operand that does not satisfy `std::awaitable`, and

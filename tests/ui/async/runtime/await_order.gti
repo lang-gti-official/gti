@@ -1,0 +1,41 @@
+// Two started tasks awaited in either order: the awaiter suspends on the
+// unfinished one and is woken when it completes.
+//@ run-pass
+//@ stdout: 101
+//@ stdout: 102
+//@ stdout: 201
+//@ stdout: 202
+import std.tasks;
+
+async int32_t slow(int32_t value, int32_t yields) {
+  for (mut int32_t index = 0; index < yields; index += 1) {
+    await std::tasks::yield_now();
+  }
+  return value;
+}
+
+async int32_t forward() {
+  std::task<int32_t> first = slow(101, 3);
+  std::task<int32_t> second = slow(102, 1);
+  int32_t a = await first;
+  int32_t b = await second;
+  std::println(a);
+  std::println(b);
+  return a + b;
+}
+
+async int32_t backward() {
+  std::task<int32_t> first = slow(201, 1);
+  std::task<int32_t> second = slow(202, 3);
+  int32_t b = await second;
+  int32_t a = await first;
+  std::println(a);
+  std::println(b);
+  return a + b;
+}
+
+int main() {
+  int32_t one = std::tasks::run(forward());
+  int32_t two = std::tasks::run(backward());
+  return one == 203 && two == 403 ? 0 : 1;
+}

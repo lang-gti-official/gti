@@ -956,6 +956,10 @@ struct FunctionInfo {
                ? returnType.arguments.front()
                : SemanticType(SemanticType::Unknown);
   }
+  // Draft RFC 0015: the run queue's schedule function, bound by its identity
+  // in the standard `std.tasks` unit. A completing async frame schedules its
+  // waiting awaiter through it.
+  bool asyncSchedule = false;
   CThreadRuntimeOperation cThreadOperation = CThreadRuntimeOperation::None;
   ProcessMemoryRuntimeOperation processMemoryOperation =
       ProcessMemoryRuntimeOperation::None;
@@ -2800,6 +2804,14 @@ public:
   };
   [[nodiscard]] RegisteredSignatures
   registeredSignatures(SourceUnitId unit) const;
+
+  // The trusted async schedule function, when the program declares one.
+  [[nodiscard]] const FunctionInfo *asyncScheduleFunction() const {
+    for (const auto &[declaration, info] : functions)
+      if (info.asyncSchedule)
+        return &info;
+    return base == nullptr ? nullptr : base->asyncScheduleFunction();
+  }
 
   [[nodiscard]] std::vector<const FunctionInfo *> testFunctions() const {
     std::vector<const FunctionInfo *> result =

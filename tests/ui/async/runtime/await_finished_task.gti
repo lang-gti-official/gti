@@ -1,0 +1,27 @@
+// Awaiting a task that already finished does not suspend: its result is
+// taken directly, whether it finished while starting or while queued.
+//@ run-pass
+//@ stdout: 7
+//@ stdout: 8
+import std.tasks;
+
+async int32_t immediate() { return 7; }
+
+async int32_t after_one_yield() {
+  await std::tasks::yield_now();
+  return 8;
+}
+
+async int32_t outer() {
+  std::task<int32_t> done = immediate();
+  std::task<int32_t> later = after_one_yield();
+  await std::tasks::yield_now();
+  await std::tasks::yield_now();
+  int32_t a = await done;
+  int32_t b = await later;
+  std::println(a);
+  std::println(b);
+  return a + b;
+}
+
+int main() { return std::tasks::run(outer()) == 15 ? 0 : 1; }

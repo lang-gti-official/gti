@@ -769,6 +769,9 @@ struct HirFunctionInstance {
   // return statements produce asyncResultType = T.
   bool async = false;
   SemanticType asyncResultType = SemanticType::Unknown;
+  // The run queue's schedule function (FunctionInfo::asyncSchedule), when the
+  // program declares one: completing frames wake their awaiter through it.
+  std::optional<HirFunctionInstanceId> asyncScheduleTarget;
   HirBody body;
   // HIR omitted this library-only instance's body (see
   // `HirLoweringScope::omitLibraryOnlyBodies`): `body` holds only the

@@ -32,7 +32,10 @@
 #include <array>
 #include <llvm/ADT/SCCIterator.h>
 #include <llvm/IR/CFG.h>
+#include <llvm/IR/Dominators.h>
+#include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/Intrinsics.h>
+#include <llvm/Transforms/Utils/Local.h>
 #include <map>
 #include <set>
 #include <tuple>
@@ -156,6 +159,7 @@ private:
   std::map<std::pair<MirBodyKind, std::size_t>, llvm::Function *> functions;
   [[nodiscard]] llvm::Function *function(MirBodyAddress address);
   void body(MirBodyAddress address);
+  void asyncBody(MirBodyAddress address, const MirFunctionInstance &instance);
   [[nodiscard]] FunctionAbi signature(MirBodyAddress address);
   [[nodiscard]] const MirClassInstance *owner(MirBodyAddress address);
 };
@@ -174,7 +178,8 @@ public:
        std::function<FunctionAbi(MirBodyAddress)> bodyAbi,
        const MirClassInstance *owner, const MirConstructorInstance *constructor,
        const MirLambdaInstance *lambda,
-       std::optional<SemanticType> receiverType)
+       std::optional<SemanticType> receiverType,
+       const MirAsyncFunction *asyncFrame = nullptr)
       : session(session), failures(failures), dispatch(dispatch),
         function(function), address(address), input(body), abi(std::move(abi)),
         globals(globals), ir(session.context()), lifetimes(lifetimes),
@@ -212,7 +217,13 @@ public:
         channels(body.failureRecords.size() + 1),
         blocks(body.blocks.size() + 1), live(body.dropObligations.size() + 1),
         placement(session.program().mir(), body),
-        parameterBindings(sourceBindings.begin(), sourceBindings.end()) {
+        parameterBindings(sourceBindings.begin(), sourceBindings.end()),
+        asyncFrame(asyncFrame) {
+    if (asyncFrame &&
+        (!body.asyncResume || address.kind != MirBodyKind::Function ||
+         function.arg_size() != 1 || !packs.empty()))
+      throw std::logic_error(
+          "LLVM async resume body lost its exact frame function");
     if (parameterBindings.contains(0))
       throw std::logic_error("LLVM source parameter has no binding identity");
     std::set<HirBindingId> transportedBindings;
@@ -229,6 +240,18 @@ public:
     if (transportedBindings != parameterBindings)
       throw std::logic_error("LLVM parameter plan omitted a source formal");
     emit(parameters);
+    if (asyncFrame)
+      finishAsyncFrame(parameters);
+  }
+
+  // Draft RFC 0015: what the ramp needs from a lowered resume body.
+  struct AsyncFrameEmission {
+    AsyncFrameLayout layout;
+    // The frame offset of each parameter lane's storage, by lane index.
+    std::vector<std::uint64_t> parameterOffsets;
+  };
+  [[nodiscard]] const AsyncFrameEmission &asyncEmission() const {
+    return asyncResult;
   }
 
 private:
@@ -274,6 +297,19 @@ private:
   Placement placement;
   std::set<HirBindingId> parameterBindings;
   std::map<MirValueId, llvm::Value *> temporaries;
+  // Draft RFC 0015. When set, this body is an async function's resume body:
+  // `function` is `void(ptr frame)`. It is first emitted over the virtual CFG
+  // its MIR presents (the dispatch continues to state 0, a suspension to its
+  // resume block), then finishAsyncFrame installs the real control flow and
+  // moves the storage that must survive a suspension into the frame.
+  const MirAsyncFunction *asyncFrame = nullptr;
+  llvm::Value *frameAddress = nullptr;
+  llvm::BasicBlock *asyncStart = nullptr;
+  llvm::Instruction *asyncDispatch = nullptr;
+  llvm::Value *asyncState = nullptr;
+  std::vector<std::pair<std::uint32_t, llvm::Instruction *>> asyncSuspensions;
+  std::vector<llvm::AllocaInst *> asyncParameters;
+  AsyncFrameEmission asyncResult;
   llvm::Value *returnDestination = nullptr, *failureDestination = nullptr;
   llvm::Value *callerSite = nullptr, *callerArtifact = nullptr;
   llvm::Value *nativeArgumentCount = nullptr, *nativeArguments = nullptr;
@@ -946,6 +982,99 @@ private:
     }
     ir.SetInsertPoint(normal);
   }
+  // Draft RFC 0015 task and waker operations. A task and a waker both hold
+  // one frame header address (AsyncFrameLayout); a waker may be null.
+  [[nodiscard]] llvm::Value *asyncOperation(const MirInstruction &instruction) {
+    auto *pointer = session.layouts().pointer();
+    auto *header = session.layouts().asyncFrame(SemanticType::Void).header;
+    const auto frame = [&](std::size_t index) {
+      return ir.CreateLoad(pointer, operand(instruction.operands.at(index)));
+    };
+    const auto field = [&](llvm::Value *address, unsigned index) {
+      return ir.CreateStructGEP(header, address, index);
+    };
+    const auto handleResult = [&](llvm::Value *address) {
+      if (!instruction.result)
+        throw std::logic_error("LLVM waker operation lost its result value");
+      auto *storage = destination(*instruction.result);
+      ir.CreateStore(address, storage);
+      return storage;
+    };
+    const auto expect = [&](std::size_t operands) {
+      if (instruction.operands.size() != operands)
+        throw std::logic_error("LLVM frame operation lost an operand");
+    };
+    switch (instruction.intrinsic) {
+    case IntrinsicKind::AsyncTaskReady:
+      expect(1);
+      return ir.CreateICmpNE(
+          ir.CreateLoad(ir.getInt8Ty(),
+                        field(frame(0), AsyncFrameLayout::doneIndex)),
+          ir.getInt8(0));
+    case IntrinsicKind::AsyncTaskSetWaiter: {
+      // The waiter of a finished frame is never read: completion already
+      // happened, and only `take` touches the frame afterwards.
+      expect(2);
+      auto *task = frame(0);
+      ir.CreateStore(frame(1), field(task, AsyncFrameLayout::waiterIndex));
+      return ir.CreateICmpEQ(
+          ir.CreateLoad(ir.getInt8Ty(),
+                        field(task, AsyncFrameLayout::doneIndex)),
+          ir.getInt8(0));
+    }
+    case IntrinsicKind::AsyncTaskTake: {
+      // Moves the finished result out and releases the frame. The frame's
+      // own locals were destroyed by its body before it completed.
+      expect(1);
+      auto *task = frame(0);
+      const auto &type = instruction.info.type;
+      llvm::Value *result = nullptr;
+      if (type != SemanticType::Void) {
+        auto *source = ir.CreateConstInBoundsGEP1_64(
+            ir.getInt8Ty(), task,
+            session.layouts().asyncFrame(type).resultOffset);
+        if (addressValue(session.program().mir(), type)) {
+          if (!instruction.result)
+            throw std::logic_error("LLVM task result lost its value");
+          result = destination(*instruction.result);
+          objectMemory.transfer(result, source, type);
+        } else {
+          result = load(source, type);
+        }
+      }
+      objectMemory.releaseBytes(task);
+      return result;
+    }
+    case IntrinsicKind::AsyncWakerNone:
+      expect(0);
+      return handleResult(llvm::ConstantPointerNull::get(pointer));
+    case IntrinsicKind::AsyncWakerIsNone:
+      expect(1);
+      return ir.CreateIsNull(frame(0));
+    case IntrinsicKind::AsyncWakerNext:
+      expect(1);
+      return handleResult(
+          ir.CreateLoad(pointer, field(frame(0), AsyncFrameLayout::nextIndex)));
+    case IntrinsicKind::AsyncWakerSetNext:
+      expect(2);
+      ir.CreateStore(frame(1), field(frame(0), AsyncFrameLayout::nextIndex));
+      return nullptr;
+    case IntrinsicKind::AsyncWakerResume: {
+      // The contract of every frame: run it until it next suspends or
+      // completes by calling its resume entry exactly once per wake.
+      expect(1);
+      auto *woken = frame(0);
+      auto *resume =
+          ir.CreateLoad(pointer, field(woken, AsyncFrameLayout::resumeIndex));
+      ir.CreateCall(llvm::FunctionType::get(ir.getVoidTy(), {pointer}, false),
+                    resume, {woken});
+      return nullptr;
+    }
+    default:
+      throw BackendUnsupportedError(
+          "LLVM task abandonment arrives with async cancellation");
+    }
+  }
   [[nodiscard]] llvm::Value *
   formFunctionPointer(const MirInstruction &instruction) {
     if (!instruction.result)
@@ -1329,6 +1458,9 @@ private:
                 }};
         return threads.emit(ir, threadStage);
       }
+      if (instruction.intrinsic >= IntrinsicKind::AsyncTaskReady &&
+          instruction.intrinsic <= IntrinsicKind::AsyncWakerResume)
+        return asyncOperation(instruction);
       if (instruction.intrinsic == IntrinsicKind::FunctionPointerFromItem)
         return formFunctionPointer(instruction);
       if (instruction.intrinsic == IntrinsicKind::FunctionPointerInvoke)
@@ -2497,6 +2629,38 @@ private:
     case MirInstructionKind::RetireProgramStorage:
       lifetimes.retireProgramStorage(ir);
       break;
+    case MirInstructionKind::AsyncLoadState:
+      if (!asyncFrame || !instruction.result)
+        throw std::logic_error("LLVM frame state load is outside its frame");
+      result = ir.CreateLoad(ir.getInt32Ty(),
+                             asyncHeader(AsyncFrameLayout::stateIndex));
+      break;
+    case MirInstructionKind::AsyncStoreState: {
+      const auto *state =
+          instruction.operands.size() == 1 && instruction.operands[0].literal
+              ? std::get_if<std::uint64_t>(&*instruction.operands[0].literal)
+              : nullptr;
+      if (!asyncFrame || !state || *state == 0 ||
+          *state > asyncFrame->frame.states.size())
+        throw std::logic_error("LLVM frame state store is outside its frame");
+      ir.CreateStore(ir.getInt32(static_cast<std::uint32_t>(*state)),
+                     asyncHeader(AsyncFrameLayout::stateIndex));
+      break;
+    }
+    case MirInstructionKind::AsyncComplete:
+      // The following Return publishes the result and wakes the awaiter
+      // through this recorded target (completeAsyncFrame).
+      if (!asyncFrame ||
+          instruction.functionTarget != asyncFrame->scheduleTarget ||
+          current->terminator.kind != MirTerminatorKind::Return)
+        throw std::logic_error("LLVM frame completion is outside its frame");
+      break;
+    case MirInstructionKind::AsyncCurrentWaker:
+      if (!asyncFrame || !instruction.result)
+        throw std::logic_error("LLVM current waker is outside its frame");
+      result = destination(*instruction.result);
+      ir.CreateStore(frameAddress, result);
+      break;
     default:
       throw BackendUnsupportedError(
           "LLVM instruction shape is not implemented");
@@ -2552,6 +2716,246 @@ private:
       }
     }
     lifecycle(instruction.lifecycle);
+  }
+
+  // Draft RFC 0015 frame lowering helpers. ---------------------------------
+  [[nodiscard]] const MirAsyncState *asyncStateRow(MirBlockId block) const {
+    for (const auto &state : asyncFrame->frame.states)
+      if (state.suspendBlock == block)
+        return &state;
+    return nullptr;
+  }
+
+  [[nodiscard]] llvm::Value *asyncHeader(unsigned index) {
+    return ir.CreateStructGEP(
+        session.layouts().asyncFrame(input.returnType).header, frameAddress,
+        index);
+  }
+
+  // The resume body reads each parameter from the storage the ramp moved it
+  // into, and publishes a loan its callers opened at entry once, in state 0.
+  void bindAsyncParameters(std::span<const ParameterLane> parameters) {
+    const auto layout = session.layouts().asyncFrame(input.returnType);
+    if (input.returnType != SemanticType::Void)
+      returnDestination =
+          llvm::IRBuilder<>(&function.getEntryBlock())
+              .CreateConstInBoundsGEP1_64(ir.getInt8Ty(), frameAddress,
+                                          layout.resultOffset);
+    for (const auto &lane : parameters) {
+      if (lane.packElement || !lane.materialized)
+        throw BackendUnsupportedError(
+            "LLVM async frame requires one materialized lane per parameter");
+      const auto root = std::find_if(
+          input.places.begin(), input.places.end(), [&](const MirPlace &place) {
+            return place.root == MirPlaceRootKind::Binding &&
+                   place.binding == lane.binding && place.projections.empty();
+          });
+      if (root == input.places.end() || root->type != lane.type)
+        throw std::logic_error("LLVM async parameter lost its root place");
+      auto *storage =
+          llvm::dyn_cast<llvm::AllocaInst>(memory.address(root->id));
+      if (!storage)
+        throw std::logic_error("LLVM async parameter lost its local storage");
+      asyncParameters.push_back(storage);
+      for (const auto &loan : input.loans) {
+        if (!loan.entry || loan.kind == MirLoanKind::Stored ||
+            std::find(loan.carriers.begin(), loan.carriers.end(),
+                      lane.binding) == loan.carriers.end())
+          continue;
+        if (lane.type.kind == SemanticType::Reference)
+          memory.publish(loan.id, load(storage, lane.type));
+        else if (addressValue(session.program().mir(), lane.type))
+          memory.publish(loan.id, storage);
+        else
+          throw BackendUnsupportedError(
+              "LLVM async entry loan requires an addressable parameter");
+      }
+    }
+  }
+
+  // A Return in a resume body: the result is already in the frame. Mark the
+  // frame done and schedule a waiting awaiter, then return to the resumer.
+  void completeAsyncFrame(const MirBlock &block) {
+    const auto completion =
+        std::find_if(block.instructions.begin(), block.instructions.end(),
+                     [](const MirInstruction &stage) {
+                       return !stage.tombstone &&
+                              stage.kind == MirInstructionKind::AsyncComplete;
+                     });
+    if (completion == block.instructions.end() ||
+        completion->functionTarget != asyncFrame->scheduleTarget)
+      throw std::logic_error("LLVM async return lost its frame completion");
+    if (!asyncFrame->scheduleTarget)
+      throw BackendUnsupportedError(
+          "LLVM async frame requires the run queue's schedule function");
+    ir.CreateStore(ir.getInt8(1), asyncHeader(AsyncFrameLayout::doneIndex));
+    auto *waiter = ir.CreateLoad(session.layouts().pointer(),
+                                 asyncHeader(AsyncFrameLayout::waiterIndex));
+    auto *wake =
+        llvm::BasicBlock::Create(session.context(), "async.wake", &function);
+    auto *done =
+        llvm::BasicBlock::Create(session.context(), "async.done", &function);
+    ir.CreateCondBr(ir.CreateIsNotNull(waiter), wake, done);
+    ir.SetInsertPoint(wake);
+    const auto &target = *session.program().mir().findFunctionInstance(
+        *asyncFrame->scheduleTarget);
+    if (target.parameterTypes.size() != 1 || target.tracksCaller ||
+        target.returnType != SemanticType::Void ||
+        (target.owner && !target.staticMember))
+      throw std::logic_error("LLVM async schedule target lost its signature");
+    const auto signature = session.abi().gti(
+        target.returnType, target.parameterTypes, target.mayRaiseDefinedFailure,
+        false, target.tracksCaller);
+    auto *waker =
+        llvm::IRBuilder<>(&function.getEntryBlock(),
+                          function.getEntryBlock().begin())
+            .CreateAlloca(
+                session.layouts().get(target.parameterTypes.front()).storage);
+    ir.CreateStore(waiter, waker);
+    std::vector<llvm::Value *> arguments;
+    for (const auto &parameter : signature.parameters) {
+      switch (parameter.channel) {
+      case AbiChannel::Argument:
+        arguments.push_back(waker);
+        break;
+      case AbiChannel::FailureDestination:
+        arguments.push_back(scratchChannel());
+        break;
+      default:
+        throw std::logic_error(
+            "LLVM async schedule call has a foreign channel");
+      }
+    }
+    auto *call = ir.CreateCall(
+        signature.type, session.abi().declareFunction(target.id), arguments);
+    signature.applyTo(*call);
+    if (signature.statusResult) {
+      // The schedule function cannot defer a failure to anyone: a failure
+      // while waking an awaiter ends the process like any contained failure.
+      auto *failed = llvm::BasicBlock::Create(session.context(),
+                                              "async.wake.failed", &function);
+      auto *woken =
+          llvm::BasicBlock::Create(session.context(), "async.woken", &function);
+      Failures::branchOnSuccess(ir, call, woken, failed);
+      ir.SetInsertPoint(failed);
+      failures.terminate(ir, scratchChannel());
+      ir.SetInsertPoint(woken);
+    }
+    ir.CreateBr(done);
+    ir.SetInsertPoint(done);
+    ir.CreateRetVoid();
+  }
+
+  // Installs the resume function's real control flow and frame residency.
+  //
+  // Emission followed the virtual CFG, where every definition dominates its
+  // uses. Replacing the dispatch's state-0 edge with the switch over every
+  // state, and each suspension's edge with a return, leaves a value defined
+  // before a suspension without dominating its use after the resumption;
+  // such a value moves into a stack slot, stored at its definition and
+  // loaded at each use. A body that suspends then keeps every stack slot in
+  // the frame (MIR's coarse residency: every root, loan and crossing value,
+  // plus the backend's own drop flags, failure channels and call scratch).
+  // A body that never suspends keeps only its parameters there.
+  void finishAsyncFrame(std::span<const ParameterLane> parameters) {
+    const auto &frame = asyncFrame->frame;
+    if (!asyncDispatch || asyncSuspensions.size() != frame.states.size() ||
+        asyncParameters.size() != parameters.size())
+      throw std::logic_error("LLVM resume body lost a frame state edge");
+    auto &entry = function.getEntryBlock();
+    auto *invalid =
+        llvm::BasicBlock::Create(session.context(), "async.invalid", &function);
+    llvm::IRBuilder<>(invalid).CreateUnreachable();
+    {
+      llvm::IRBuilder<> rewrite(asyncDispatch);
+      auto *dispatch = rewrite.CreateSwitch(
+          asyncState, invalid, static_cast<unsigned>(frame.states.size() + 1));
+      dispatch->addCase(rewrite.getInt32(0), asyncStart);
+      std::sort(asyncSuspensions.begin(), asyncSuspensions.end(),
+                [](const auto &left, const auto &right) {
+                  return left.first < right.first;
+                });
+      for (const auto &[state, edge] : asyncSuspensions) {
+        auto *resume = edge->getSuccessor(0);
+        if (!resume->phis().empty())
+          throw std::logic_error("LLVM resume block has an incoming value");
+        dispatch->addCase(rewrite.getInt32(state), resume);
+      }
+      asyncDispatch->eraseFromParent();
+    }
+    for (const auto &[state, edge] : asyncSuspensions) {
+      llvm::IRBuilder<> suspend(edge);
+      suspend.CreateRetVoid();
+      edge->eraseFromParent();
+    }
+
+    std::vector<llvm::Instruction *> crossing;
+    {
+      llvm::DominatorTree tree(function);
+      for (auto &block : function) {
+        if (&block == &entry)
+          continue;
+        for (auto &instruction : block)
+          for (const auto &use : instruction.uses())
+            if (!tree.dominates(&instruction, use)) {
+              crossing.push_back(&instruction);
+              break;
+            }
+      }
+    }
+    for (auto *instruction : crossing)
+      if (!llvm::DemoteRegToStack(*instruction, false,
+                                  entry.getFirstInsertionPt()))
+        throw std::logic_error("LLVM async frame could not spill a value");
+
+    const bool suspends = !frame.states.empty();
+    std::vector<llvm::AllocaInst *> resident(asyncParameters.begin(),
+                                             asyncParameters.end());
+    for (auto &block : function)
+      for (auto &instruction : block) {
+        auto *slot = llvm::dyn_cast<llvm::AllocaInst>(&instruction);
+        if (!slot)
+          continue;
+        if (&block != &entry || !slot->isStaticAlloca())
+          throw BackendUnsupportedError(
+              "LLVM async frame requires static local storage");
+        if (suspends &&
+            std::find(resident.begin(), resident.end(), slot) == resident.end())
+          resident.push_back(slot);
+      }
+    std::vector<AsyncFrameSlot> slots;
+    const auto &data = session.dataLayout();
+    for (auto *slot : resident) {
+      const auto size = slot->getAllocationSize(data);
+      if (!size || size->isScalable())
+        throw BackendUnsupportedError(
+            "LLVM async frame requires fixed-size local storage");
+      slots.push_back(
+          {std::max<std::uint64_t>(size->getFixedValue(), 1),
+           std::max<std::uint64_t>(
+               slot->getAlign().value(),
+               data.getABITypeAlign(slot->getAllocatedType()).value())});
+    }
+    asyncResult.layout = session.layouts().asyncFrame(input.returnType, slots);
+    for (std::size_t index = 0; index < resident.size(); ++index) {
+      auto *slot = resident[index];
+      // Built in place of the alloca, which every use already follows.
+      llvm::IRBuilder<> place(slot);
+      auto *storage = place.CreateConstInBoundsGEP1_64(
+          place.getInt8Ty(), frameAddress,
+          asyncResult.layout.slotOffsets[index]);
+      // Lifetime markers describe stack slots; frame storage outlives them.
+      for (auto *user : llvm::make_early_inc_range(slot->users()))
+        if (auto *marker = llvm::dyn_cast<llvm::IntrinsicInst>(user);
+            marker && marker->isLifetimeStartOrEnd())
+          marker->eraseFromParent();
+      slot->replaceAllUsesWith(storage);
+      slot->eraseFromParent();
+    }
+    asyncResult.parameterOffsets.assign(
+        asyncResult.layout.slotOffsets.begin(),
+        asyncResult.layout.slotOffsets.begin() +
+            static_cast<std::ptrdiff_t>(asyncParameters.size()));
   }
 
   void terminator(const MirBlock &block) {
@@ -2653,6 +3057,10 @@ private:
             placement.target(term.value->value) &&
             placement.target(term.value->value)->returned))
         store(value, returnDestination, input.returnType);
+      if (asyncFrame) {
+        completeAsyncFrame(block);
+        break;
+      }
       if (abi.statusResult)
         ir.CreateRet(ir.getTrue());
       else if (returnDestination || !value)
@@ -2719,12 +3127,29 @@ private:
       // Frame lowering removes every Suspend before a backend sees MIR.
       throw std::logic_error("LLVM body reached an unlowered async suspend");
     case MirTerminatorKind::ResumeDispatch:
-    case MirTerminatorKind::SuspendReturn:
-      // The driver stops async programs before code generation until the
-      // frame's native lowering exists (async slice 1d).
-      throw BackendUnsupportedError(
-          "async functions cannot be compiled to a program yet: code "
-          "generation is not implemented");
+      // Emitted as the virtual edge to state 0; finishAsyncFrame replaces it
+      // with the switch over every state.
+      if (!asyncFrame || block.id != asyncFrame->frame.dispatchBlock ||
+          term.target != asyncFrame->frame.initialBlock || !term.value ||
+          !term.targetArguments.empty() || asyncDispatch)
+        throw std::logic_error(
+            "LLVM resume dispatch differs from its sealed frame table");
+      asyncState = operand(*term.value);
+      asyncDispatch = ir.CreateBr(asyncStart);
+      break;
+    case MirTerminatorKind::SuspendReturn: {
+      // Emitted as the virtual edge to the resume block; finishAsyncFrame
+      // turns it into the resume function's return.
+      const auto *state = asyncFrame ? asyncStateRow(block.id) : nullptr;
+      if (!state || term.target != state->resumeBlock ||
+          !term.targetArguments.empty() ||
+          !input.findBlock(term.target)->parameters.empty())
+        throw std::logic_error(
+            "LLVM suspension differs from its sealed frame table");
+      asyncSuspensions.emplace_back(state->index,
+                                    ir.CreateBr(blocks.at(term.target)));
+      break;
+    }
     }
   }
 
@@ -2737,6 +3162,14 @@ private:
     auto *entry =
         llvm::BasicBlock::Create(session.context(), "entry", &function);
     ir.SetInsertPoint(entry);
+    if (asyncFrame) {
+      // Every resumption enters `entry`, so it keeps only storage; the body's
+      // one-time initialization runs in state 0's `async.start`.
+      frameAddress = function.getArg(0);
+      asyncStart =
+          llvm::BasicBlock::Create(session.context(), "async.start", &function);
+      ir.SetInsertPoint(asyncStart);
+    }
     // The incoming-cleanup context is read only by code that runs inside a
     // failure chain. A chain that executes no instruction and only moves the
     // record onward (propagation, containment, plain edges) cannot observe
@@ -2834,12 +3267,13 @@ private:
           "LLVM hosted declaration/body native ABI disagrees");
     if (input.kind == MirBodyKind::HostedStartup
             ? !parameters.empty()
-            : parameters.size() !=
-                  static_cast<std::size_t>(std::count_if(
-                      abi.parameters.begin(), abi.parameters.end(),
-                      [](const auto &parameter) {
-                        return parameter.channel == AbiChannel::Argument;
-                      })))
+            : !asyncFrame &&
+                  parameters.size() !=
+                      static_cast<std::size_t>(std::count_if(
+                          abi.parameters.begin(), abi.parameters.end(),
+                          [](const auto &parameter) {
+                            return parameter.channel == AbiChannel::Argument;
+                          })))
       throw std::logic_error(
           "LLVM incoming ABI arguments differ from sealed parameter bindings");
     llvm::Value *atomicArgument = nullptr;
@@ -2910,6 +3344,8 @@ private:
         break;
       }
     }
+    if (asyncFrame)
+      bindAsyncParameters(parameters);
     if (input.kind == MirBodyKind::Constructor && owner &&
         owner->compilerCapability ==
             CompilerCapabilityTypeKind::AtomicStorage) {
@@ -3096,7 +3532,17 @@ private:
     }
     if (auto *debug = session.debugInfo())
       debug->point(ir, {input.entry, 0, false, true}, values);
-    ir.CreateBr(blocks.at(input.entry));
+    if (asyncFrame) {
+      ir.CreateBr(blocks.at(asyncFrame->frame.initialBlock));
+      // State 0's initialization allocated its storage where it ran; every
+      // resumption must reach that storage, so it belongs to the entry.
+      for (auto &staged : llvm::make_early_inc_range(*asyncStart))
+        if (llvm::isa<llvm::AllocaInst>(staged))
+          staged.moveBefore(entry->getFirstInsertionPt());
+      llvm::IRBuilder<>(entry).CreateBr(blocks.at(input.entry));
+    } else {
+      ir.CreateBr(blocks.at(input.entry));
+    }
 
     // RPO ensures ordinary SSA definitions precede their uses. Loop headers
     // already have PHIs, whose backedge inputs are completed by predecessor
@@ -3262,6 +3708,10 @@ void Bodies::body(MirBodyAddress address) {
         *session.program().mir().findFunctionInstance(address.owner);
     if (declaration.definitionKind != MirDefinitionKind::Source)
       return;
+    if (declaration.async) {
+      asyncBody(address, declaration);
+      return;
+    }
   }
   const auto parameters =
       parameterPlan(session.program().mir(), address, input);
@@ -3295,6 +3745,141 @@ void Bodies::body(MirBodyAddress address) {
     output->addFnAttr(llvm::Attribute::NoInline);
   }
 }
+// Draft RFC 0015: an async function is two native functions. Its call
+// symbol is the ramp, with the function's ordinary private ABI: it allocates
+// the frame, moves each argument into the frame storage its resume body
+// reads, runs the resume body until it first suspends or completes, and
+// returns the task over the frame. The resume body is `void(ptr frame)`; the
+// frame header names it, so a waker resumes a frame without knowing its
+// function. No coroutine intrinsics are involved.
+void Bodies::asyncBody(MirBodyAddress address,
+                       const MirFunctionInstance &instance) {
+  const auto &input = instance.body;
+  const auto parameters =
+      parameterPlan(session.program().mir(), address, input);
+  if (!parameters.concrete.packs.empty() || instance.tracksCaller ||
+      (instance.owner && !instance.staticMember))
+    throw BackendUnsupportedError(
+        "LLVM async frame requires a free function without packs or caller "
+        "location");
+  auto &context = session.context();
+  auto *pointer = session.layouts().pointer();
+  auto *resumeType =
+      llvm::FunctionType::get(llvm::Type::getVoidTy(context), {pointer}, false);
+  const auto name = "__gti_native_v1_resume_" + std::to_string(address.owner);
+  if (session.module().getNamedValue(name))
+    throw std::logic_error("LLVM async resume symbol collision");
+  auto *resume = llvm::Function::Create(
+      resumeType, llvm::GlobalValue::InternalLinkage, name, session.module());
+  resume->addParamAttr(0, llvm::Attribute::NonNull);
+  session.requireDefinition(*resume);
+  if (auto *debug = session.debugInfo())
+    debug->beginAsyncResume(address, *resume);
+  const FunctionAbi resumeAbi{.type = resumeType};
+  Body emission(
+      session, failures, dispatch, lifetimes, threadLocals, *resume, address,
+      input, resumeAbi, parameters.concrete.lanes, parameters.concrete.packs,
+      parameters.sourceBindings, globals, callables, threads,
+      [&](MirBodyAddress target) { return function(target); },
+      [&](MirBodyAddress target) { return signature(target); }, nullptr,
+      nullptr, nullptr, std::nullopt, &*instance.async);
+  const auto &frame = emission.asyncEmission();
+
+  auto *ramp = function(address);
+  const auto plan = signature(address);
+  if (ramp->getFunctionType() != plan.type)
+    throw std::logic_error("LLVM async ramp differs from its declared ABI");
+  // The resume function runs the async function's own source body.
+  resume->setMetadata("gti.source", ramp->getMetadata("gti.source"));
+  llvm::IRBuilder<> ir(llvm::BasicBlock::Create(context, "entry", ramp));
+  Memory memory(
+      session, ir,
+      [](const MirDropType &) -> llvm::Function * {
+        throw std::logic_error("LLVM async ramp has no cleanup");
+      },
+      [](llvm::Value *, llvm::Value *, const SemanticType &) {
+        throw std::logic_error("LLVM async ramp has no relocation");
+      },
+      [](llvm::Value *, DefinedFailureOutcome) {
+        throw std::logic_error("LLVM async ramp has no checked operation");
+      });
+  auto *frameAddress =
+      memory.allocateStorage(frame.layout.size, frame.layout.alignment);
+  auto *exhausted = llvm::BasicBlock::Create(context, "async.exhausted", ramp);
+  auto *allocated = llvm::BasicBlock::Create(context, "async.frame", ramp);
+  ir.CreateCondBr(ir.CreateIsNull(frameAddress), exhausted, allocated);
+  ir.SetInsertPoint(exhausted);
+  // Frame exhaustion has no task to report to; it ends the process.
+  ir.CreateCall(
+      declareRuntimeService(session, RuntimeService::ContractTerminate));
+  ir.CreateUnreachable();
+  ir.SetInsertPoint(allocated);
+  const auto header = [&](unsigned index) {
+    return ir.CreateStructGEP(frame.layout.header, frameAddress, index);
+  };
+  auto *null = llvm::ConstantPointerNull::get(pointer);
+  ir.CreateStore(resume, header(AsyncFrameLayout::resumeIndex));
+  ir.CreateStore(null, header(AsyncFrameLayout::nextIndex));
+  ir.CreateStore(null, header(AsyncFrameLayout::waiterIndex));
+  ir.CreateStore(ir.getInt32(0), header(AsyncFrameLayout::stateIndex));
+  ir.CreateStore(ir.getInt8(0), header(AsyncFrameLayout::doneIndex));
+  llvm::Value *resultDestination = nullptr;
+  const auto &program = session.program().mir();
+  for (std::size_t index = 0; index < plan.parameters.size(); ++index) {
+    const auto &parameter = plan.parameters[index];
+    auto *argument = ramp->getArg(static_cast<unsigned>(index));
+    switch (parameter.channel) {
+    case AbiChannel::ResultDestination:
+      resultDestination = argument;
+      break;
+    case AbiChannel::FailureDestination:
+      // Failures inside the frame are contained there; the ramp never fails.
+      break;
+    case AbiChannel::Argument: {
+      if (parameter.sourceIndex >= parameters.concrete.lanes.size() ||
+          parameter.sourceIndex >= frame.parameterOffsets.size())
+        throw std::logic_error("LLVM async ramp argument exceeds its lanes");
+      const auto &type = parameters.concrete.lanes[parameter.sourceIndex].type;
+      const auto layout = session.layouts().get(type);
+      auto *target = ir.CreateConstInBoundsGEP1_64(
+          ir.getInt8Ty(), frameAddress,
+          frame.parameterOffsets[parameter.sourceIndex]);
+      if (addressValue(program, type) && parameter.indirect) {
+        // The argument object becomes the frame's: relocate, never copy.
+        if (containsHierarchyStorage(program, type))
+          ir.CreateCall(lifetimes.generatedRelocation(type),
+                        {target, argument});
+        else
+          ir.CreateMemCpy(target, llvm::MaybeAlign(layout.alignment), argument,
+                          llvm::MaybeAlign(layout.alignment), layout.size);
+        break;
+      }
+      llvm::Value *value = argument;
+      if (parameter.indirect)
+        value = ir.CreateLoad(layout.storage, argument);
+      if (type == SemanticType::Bool && value->getType()->isIntegerTy(1))
+        value = ir.CreateZExt(value, ir.getInt8Ty());
+      ir.CreateStore(value, target);
+      break;
+    }
+    default:
+      throw std::logic_error("LLVM async ramp has a foreign ABI channel");
+    }
+  }
+  ir.CreateCall(resumeType, resume, {frameAddress});
+  if (resultDestination) {
+    ir.CreateStore(frameAddress, resultDestination);
+    if (plan.statusResult)
+      ir.CreateRet(ir.getTrue());
+    else
+      ir.CreateRetVoid();
+  } else if (plan.statusResult || !ramp->getReturnType()->isPointerTy()) {
+    throw std::logic_error("LLVM async ramp lost its task result channel");
+  } else {
+    ir.CreateRet(frameAddress);
+  }
+}
+
 void Bodies::lower(const LlvmAdmissionPlan &admission) {
   threadLocals.allocate(globals);
   llvm::IRBuilder<> constants(session.context());

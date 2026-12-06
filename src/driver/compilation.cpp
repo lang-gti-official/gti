@@ -226,13 +226,16 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
     result.optimizationReport = optimizedProgram.report;
   }
 
-  // Draft RFC 0015, async slice 1: optimization lowered every async body to
-  // its verified frame, but no backend generates code for a frame yet (async
-  // slice 1d). The program stops here, at the code-generation boundary.
+  // Draft RFC 0015, async slice 1: a completing frame wakes its awaiter
+  // through the run queue's schedule function, which `std.tasks` declares.
+  // Synchronous code consumes a task only through `std::tasks::run`, so an
+  // executable whose async bodies are reachable imports that module. A frame
+  // without the target (an async body kept for a program that lacks the run
+  // queue) stops here with a source diagnostic instead of reaching a backend.
   std::vector<Diagnostic> asyncStops;
   for (const MirFunctionInstance &instance :
        optimizedProgram.mir.functionInstances()) {
-    if (!instance.async)
+    if (!instance.async || instance.async->scheduleTarget)
       continue;
     const SourceUnit *entryUnit =
         std::as_const(frontend.sourceGraph)
@@ -249,8 +252,8 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
       span = tokenSpan(source->source->name());
     asyncStops.push_back(makeDiagnostic(
         "GTI-S2131", DiagnosticPhase::Semantics, span,
-        "Async functions cannot be compiled to a program yet: code "
-        "generation is not implemented."));
+        "An async function in a program needs the task run queue: import "
+        "std.tasks and start the outermost task with std::tasks::run."));
   }
   if (!asyncStops.empty()) {
     result.status = CompilationStatus::FrontendFailure;

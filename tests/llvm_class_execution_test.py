@@ -789,6 +789,28 @@ int main() { return late.read() - 1; }
 }
 
 NATIVE_ONLY = {
+    # Draft RFC 0015 async frames: the C++ backend generates no frames.
+    # Ramps, resume dispatch, suspension, completion waking a waiting
+    # awaiter, and the std.tasks run queue's waker links.
+    "async-frames": r'''
+import std.tasks;
+async int answer(int base) {
+  await std::tasks::yield_now();
+  return base + 1;
+}
+async int both() {
+  std::task<int> first = answer(1);
+  std::task<int> second = answer(2);
+  int a = await first;
+  int b = await second;
+  return a * 10 + b;
+}
+async void nothing() { await std::tasks::yield_now(); }
+int main() {
+  std::tasks::run(nothing());
+  return std::tasks::run(both()) == 23 ? 0 : 1;
+}
+''',
     # The C++ vocabulary also rejects this array-field transfer. Native
     # execution must nevertheless retire each moved source element's state.
     "move-array-field": r'''

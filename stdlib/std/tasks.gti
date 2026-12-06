@@ -1,0 +1,94 @@
+export module tasks;
+
+// The deterministic single-thread scheduler of draft RFC 0015, async slice 1.
+//
+// RFC 0015 spells this module `std.async`; `async` is a reserved keyword, so
+// the module is `std.tasks` until the spelling is settled. Import it
+// explicitly: it is not part of the `std` aggregate, so a program that never
+// starts a task carries none of its thread-local queue state.
+//
+// The run queue is intrusive: a waker is a suspended frame, and the queue
+// links frames through their header's `next` field, so a wake allocates
+// nothing. Frames run in the order they were scheduled.
+
+import std.meta;
+
+namespace gti_internal {
+  thread_local mut gti_internal::async_waker async_queue_head =
+      gti_internal::async_waker_none();
+  thread_local mut gti_internal::async_waker async_queue_tail =
+      gti_internal::async_waker_none();
+  thread_local mut bool async_running = false;
+
+  // The compiler binds this function by its identity in this unit: every
+  // async frame that completes with an awaiter waiting schedules it here.
+  void async_schedule(gti_internal::async_waker waker) {
+    gti_internal::async_waker_set_next(waker, gti_internal::async_waker_none());
+    if (gti_internal::async_waker_is_none(async_queue_tail)) {
+      async_queue_head = waker;
+    } else {
+      gti_internal::async_waker_set_next(async_queue_tail, waker);
+    }
+    async_queue_tail = waker;
+  }
+
+  // Resumes the oldest scheduled frame; false when none is scheduled.
+  bool async_run_one() {
+    if (gti_internal::async_waker_is_none(async_queue_head)) {
+      return false;
+    }
+    gti_internal::async_waker waker = async_queue_head;
+    async_queue_head = gti_internal::async_waker_next(waker);
+    if (gti_internal::async_waker_is_none(async_queue_head)) {
+      async_queue_tail = gti_internal::async_waker_none();
+    }
+    gti_internal::async_waker_resume(waker);
+    return true;
+  }
+}
+
+export namespace std::tasks {
+  /// Runs scheduled tasks on this thread until `task` finishes, then returns
+  /// its result. Panics when no task is runnable before `task` finishes,
+  /// and when called from inside a task that `run` is already driving.
+  T run<T>(std::task<T> task) {
+    if (gti_internal::async_running) {
+      gti_internal::panic("std::tasks::run cannot be nested inside a running task");
+    }
+    gti_internal::async_running = true;
+    while (!gti_internal::async_task_ready(task)) {
+      if (!gti_internal::async_run_one()) {
+        gti_internal::panic("std::tasks::run: no runnable task");
+      }
+    }
+    gti_internal::async_running = false;
+    if constexpr (std::meta::type<T>().is_void()) {
+      gti_internal::async_task_take(std::move(task));
+    } else {
+      return gti_internal::async_task_take(std::move(task));
+    }
+  }
+
+  /// What `yield_now()` returns: awaiting it always suspends and schedules
+  /// the awaiting task behind every task already scheduled.
+  struct yield_awaitable {
+  public:
+    yield_awaitable() = default;
+  };
+
+  /// Lets every other scheduled task run before the caller continues.
+  yield_awaitable yield_now() {
+    yield_awaitable point{};
+    return point;
+  }
+}
+
+for concept std::awaitable<std::tasks::yield_awaitable> {
+  using result_type = void;
+  bool await_suspend(std::tasks::yield_awaitable& operand,
+                     gti_internal::async_waker waker) {
+    gti_internal::async_schedule(waker);
+    return true;
+  }
+  result_type await_resume(std::tasks::yield_awaitable operand) {}
+};

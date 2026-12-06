@@ -338,7 +338,8 @@ lowerFunction(MirFunctionInstance &function) {
       body.entry > body.blocks.size())
     return std::nullopt;
 
-  MirAsyncFunction lowered{.resultType = body.returnType};
+  MirAsyncFunction lowered{.resultType = body.returnType,
+                           .scheduleTarget = function.asyncScheduleTarget};
   std::vector<MirBlockId> resumes;
   for (const MirBlock &block : body.blocks)
     if (block.terminator.kind == MirTerminatorKind::Suspend) {

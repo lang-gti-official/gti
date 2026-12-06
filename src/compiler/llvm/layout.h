@@ -6,6 +6,7 @@
 
 #include <map>
 #include <optional>
+#include <span>
 #include <unordered_map>
 
 namespace lang::native_llvm {
@@ -72,6 +73,29 @@ struct PolymorphicStorageLayout {
   unsigned payloadIndex = 2;
   std::uint64_t capacity = 0;
   std::uint64_t payloadAlignment = 1;
+};
+
+// Draft RFC 0015: one async frame is one heap allocation. The header comes
+// first; the result follows at its own alignment, then the frame's slots in
+// the order the resume body's emission supplies them. Private representation
+// only: frames never cross a compiled-library boundary.
+struct AsyncFrameLayout {
+  // {resume entry, intrusive run-queue link, awaiter waker, state, done}.
+  llvm::StructType *header = nullptr;
+  static constexpr unsigned resumeIndex = 0;
+  static constexpr unsigned nextIndex = 1;
+  static constexpr unsigned waiterIndex = 2;
+  static constexpr unsigned stateIndex = 3;
+  static constexpr unsigned doneIndex = 4;
+  std::uint64_t resultOffset = 0;
+  std::uint64_t size = 0;
+  std::uint64_t alignment = 1;
+  std::vector<std::uint64_t> slotOffsets;
+};
+
+struct AsyncFrameSlot {
+  std::uint64_t size = 0;
+  std::uint64_t alignment = 1;
 };
 
 struct BaseSubobjectLayout {
@@ -144,6 +168,12 @@ public:
   findBaseSubobject(const SemanticType &source, const SemanticType &target);
   [[nodiscard]] FieldSubobjectLayout fieldSubobject(const SemanticType &source,
                                                     SymbolId field);
+  // The frame of an async function whose body returns `result`. The header
+  // and result offset depend on `result` alone, so task operations compute
+  // them without knowing which function produced the frame.
+  [[nodiscard]] AsyncFrameLayout
+  asyncFrame(const SemanticType &result,
+             std::span<const AsyncFrameSlot> slots = {});
 
 private:
   friend class Session;

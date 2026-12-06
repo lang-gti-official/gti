@@ -1698,6 +1698,9 @@ struct MirFunctionInstance {
   // O-MIR-02 effect dimensions.
   bool mayRaiseDefinedFailure = true;
   MirEffectSummary effectSummary;
+  // Draft RFC 0015: HirFunctionInstance::asyncScheduleTarget of an async
+  // function; frame lowering records it as the frame's scheduleTarget.
+  std::optional<HirFunctionInstanceId> asyncScheduleTarget;
   // Present after frame lowering: `body` is then the frame's resume body.
   std::optional<MirAsyncFunction> async;
   MirBody body;

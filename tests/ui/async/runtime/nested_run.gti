@@ -1,0 +1,15 @@
+// std::tasks::run drives the outermost task; calling it from inside a task
+// it is driving panics.
+//@ run-fail
+//@ exit-code: 70
+//@ stderr-contains: std::tasks::run cannot be nested inside a running task
+import std.tasks;
+
+async int32_t leaf() { return 1; }
+
+async int32_t nesting() {
+  await std::tasks::yield_now();
+  return std::tasks::run(leaf());
+}
+
+int main() { return std::tasks::run(nesting()); }

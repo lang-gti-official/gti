@@ -683,7 +683,26 @@ void DebugInfo::registerHostedStartupBody(MirBodyAddress address,
   impl->bodies.emplace(&function, address);
 }
 
+void DebugInfo::beginAsyncResume(MirBodyAddress address,
+                                 llvm::Function &function) {
+  const auto *instance =
+      address.kind == MirBodyKind::Function
+          ? impl->session.program().mir().findFunctionInstance(address.owner)
+          : nullptr;
+  if (!instance || !instance->async || function.arg_size() != 1 ||
+      !function.getReturnType()->isVoidTy() ||
+      impl->session.hasSourceDefinition(address.owner, function))
+    throw std::logic_error(
+        "LLVM debug resume function is not an async frame's resume body");
+  beginBody(address, function, true);
+}
+
 void DebugInfo::begin(MirBodyAddress address, llvm::Function &function) {
+  beginBody(address, function, false);
+}
+
+void DebugInfo::beginBody(MirBodyAddress address, llvm::Function &function,
+                          bool asyncResume) {
   if (function.getParent() != &impl->session.module())
     throw std::logic_error(
         "LLVM debug function belongs to another emission session");
@@ -747,14 +766,16 @@ void DebugInfo::begin(MirBodyAddress address, llvm::Function &function) {
       throw std::logic_error("LLVM debug function lost its exact identity");
     if (mir->definitionKind != MirDefinitionKind::Source)
       return;
-    if (!impl->session.hasSourceDefinition(address.owner, function))
+    if (!asyncResume &&
+        !impl->session.hasSourceDefinition(address.owner, function))
       throw std::logic_error(
           "LLVM debug function does not match its source ABI identity");
     source = &instance->source;
     name =
         program.findFunctionDeclaration(instance->declaration)->qualifiedName;
-    for (const auto &parameter : impl->sourceParameters(address, function))
-      parameters.push_back(impl->type(parameter));
+    if (!asyncResume)
+      for (const auto &parameter : impl->sourceParameters(address, function))
+        parameters.push_back(impl->type(parameter));
   } else if (address.kind == MirBodyKind::Lambda) {
     const auto *instance = program.findLambdaInstance(address.owner);
     if (!instance)
@@ -821,6 +842,8 @@ void DebugInfo::begin(MirBodyAddress address, llvm::Function &function) {
                                                impl->file(scope.source),
                                                scope.source.line, 0));
   }
+  if (asyncResume)
+    return;
   const std::vector<HirBindingId> *parameterBindings = nullptr;
   if (address.kind == MirBodyKind::Function)
     parameterBindings =

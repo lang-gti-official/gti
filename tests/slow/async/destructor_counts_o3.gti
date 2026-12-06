@@ -1,0 +1,52 @@
+// Each frame local is destroyed exactly once, after its last suspension,
+// including temporaries of awaited calls and locals of awaited tasks.
+//@ slow
+//@ opt: O3
+//@ reason: optimized frames must keep the unoptimized program's results, order and cleanup
+//@ run-pass
+//@ stdout: make 1
+//@ stdout: make 2
+//@ stdout: make 3
+//@ stdout: drop 3
+//@ stdout: use 2
+//@ stdout: drop 2
+//@ stdout: drop 1
+//@ stdout: done
+import std.tasks;
+
+class Tracked {
+  int32_t id;
+public:
+  Tracked(int32_t id) : id(id) {
+    std::print("make ");
+    std::println(id);
+  }
+  ~Tracked() {
+    std::print("drop ");
+    std::println(this.id);
+  }
+  int32_t value() { return this.id; }
+};
+
+async int32_t inner() {
+  Tracked local{3};
+  await std::tasks::yield_now();
+  return local.value();
+}
+
+async int32_t outer() {
+  Tracked first{1};
+  await std::tasks::yield_now();
+  Tracked second{2};
+  int32_t three = await inner();
+  await std::tasks::yield_now();
+  std::print("use ");
+  std::println(second.value());
+  return first.value() + three;
+}
+
+int main() {
+  int32_t result = std::tasks::run(outer());
+  std::println("done");
+  return result == 4 ? 0 : 1;
+}

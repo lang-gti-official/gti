@@ -1,0 +1,20 @@
+// Tasks without a result: awaiting one and running one to completion.
+//@ run-pass
+//@ stdout: inner
+//@ stdout: outer
+import std.tasks;
+
+async void inner() {
+  await std::tasks::yield_now();
+  std::println("inner");
+}
+
+async void outer() {
+  await inner();
+  std::println("outer");
+}
+
+int main() {
+  std::tasks::run(outer());
+  return 0;
+}

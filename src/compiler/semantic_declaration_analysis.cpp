@@ -5251,6 +5251,13 @@ auto SemanticVisitor::Impl::registerFunctionGenericParameters(
                                         return a.name.lexeme == "test" &&
                                                !a.argument;
                                       }),
+          // Trusted identity: the one schedule function the standard
+          // run-queue unit declares, never a name user code can supply.
+          .asyncSchedule = !classMember &&
+                           function->genericParameters().empty() &&
+                           isTasksLibraryUnit(currentSourceUnit) &&
+                           qualifiedName(scope, function->name().lexeme) ==
+                               "gti_internal::async_schedule",
           .linkage = function->linkage(),
           .externalSymbol =
               function->hasCLinkage()
@@ -10811,6 +10818,7 @@ auto SemanticVisitor::Impl::projectCallableDeclaration(
       .threadConfinedCallback = declaration.threadConfinedCallback,
       .testFunction = declaration.testFunction,
       .isAsync = declaration.syntax != nullptr && declaration.syntax->isAsync(),
+      .asyncSchedule = declaration.asyncSchedule,
       .cThreadOperation = declaration.cThreadOperation,
       .processMemoryOperation = declaration.processMemoryOperation,
       .requiresCThreadRuntime =

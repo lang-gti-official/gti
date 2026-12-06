@@ -1092,6 +1092,7 @@ private:
     bool macroExpansion = false;
     bool threadConfinedCallback = false;
     bool testFunction = false;
+    bool asyncSchedule = false;
     CThreadRuntimeOperation cThreadOperation = CThreadRuntimeOperation::None;
     ProcessMemoryRuntimeOperation processMemoryOperation =
         ProcessMemoryRuntimeOperation::None;
@@ -6459,6 +6460,7 @@ private:
 
   [[nodiscard]] bool isNumericLibraryUnit(SourceUnitId sourceUnit) const;
   [[nodiscard]] bool isSimdLibraryUnit(SourceUnitId sourceUnit) const;
+  [[nodiscard]] bool isTasksLibraryUnit(SourceUnitId sourceUnit) const;
 
   [[nodiscard]] bool
   isFunctionPointerLibraryUnit(SourceUnitId sourceUnit) const;

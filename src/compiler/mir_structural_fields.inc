@@ -284,7 +284,7 @@ MIR_RECEIPT_FIELDS(
     ownedPointeeProjection, linkage, externalSymbol, cArrayCountParameter,
     virtualMethod, pureVirtual, overrideMethod, virtualRoots,
     callableParameters, definitionKind, mayRaiseDefinedFailure, effectSummary,
-    async, body)
+    asyncScheduleTarget, async, body)
 MIR_RECEIPT_FIELDS(MirHostedStartupOperation, id, kind, failureBehavior, block,
                    instruction, place, value, dropObligation, failureRecord,
                    cleanupBoundary, terminator)

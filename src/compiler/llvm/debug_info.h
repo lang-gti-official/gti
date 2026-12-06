@@ -23,6 +23,10 @@ public:
   void registerHostedStartupBody(MirBodyAddress address,
                                  llvm::Function &function);
   void begin(MirBodyAddress address, llvm::Function &function);
+  // Draft RFC 0015: the resume function of an async function's frame. It
+  // carries the source scope and line table; frame locals have no variable
+  // locations yet.
+  void beginAsyncResume(MirBodyAddress address, llvm::Function &function);
   void location(llvm::IRBuilder<> &ir, MirBodyAddress address, MirBlockId block,
                 MirInstructionId instruction);
   void location(llvm::IRBuilder<> &ir, MirBlockId block,
@@ -39,6 +43,8 @@ public:
   void prepareCodegen();
 
 private:
+  void beginBody(MirBodyAddress address, llvm::Function &function,
+                 bool asyncResume);
   class Impl;
   std::unique_ptr<Impl> impl;
 };

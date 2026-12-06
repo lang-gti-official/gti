@@ -723,6 +723,7 @@ MirLoweringResult MirLowerer::lowerProgram(
              definedFailureEffects.functions.empty() || instance.id == 0 ||
              instance.id > definedFailureEffects.functions.size() ||
              definedFailureEffects.functions[instance.id - 1],
+         .asyncScheduleTarget = instance.asyncScheduleTarget,
          .body = lowerBody(
              rounds, source, failureMetadata, instance.body,
              MirBodyKind::Function,

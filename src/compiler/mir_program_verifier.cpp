@@ -23382,6 +23382,30 @@ verifyMirProgramContracts(const MirProgram &program,
              .message = "program entry point must be a free GTI function"});
       }
     }
+    if (instance.asyncScheduleTarget) {
+      // Draft RFC 0015: only an async function names the run queue's
+      // schedule function, which takes the awaiter's waker and returns void.
+      const MirFunctionInstance *schedule =
+          *instance.asyncScheduleTarget != instance.id
+              ? program.findFunctionInstance(*instance.asyncScheduleTarget)
+              : nullptr;
+      if ((instance.definitionKind == MirDefinitionKind::Source &&
+           !instance.body.async) ||
+          schedule == nullptr || schedule->body.async ||
+          schedule->returnType != SemanticType::Void ||
+          schedule->parameterTypes.size() != 1 || [&] {
+            const MirClassInstance *waker = uniqueMirClassInstanceForType(
+                program, schedule->parameterTypes.front());
+            return waker == nullptr || waker->sourceUnit == 0 ||
+                   waker->compilerCapability !=
+                       CompilerCapabilityTypeKind::AsyncWaker;
+          }())
+        result.errors.push_back(
+            {.bodyKind = MirBodyKind::Function,
+             .owner = instance.id,
+             .message = "async schedule target is not the run queue's "
+                        "schedule function"});
+    }
     if (instance.entryKind == ProgramEntryKind::None &&
         instance.entryArgumentAppendTarget) {
       result.errors.push_back(

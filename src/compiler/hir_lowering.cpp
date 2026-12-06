@@ -852,6 +852,15 @@ private:
         instance.asyncResultType = instance.returnType.arguments.front();
       else
         lifecycleValid = false;
+      // Bound by trusted declaration identity. A program without the run
+      // queue keeps the target absent; code generation then reports it.
+      if (const FunctionInfo *schedule = baseModel->asyncScheduleFunction()) {
+        const HirFunctionInstanceId target =
+            enqueueFunction(*schedule, {}, {}, {}, {}, schedule->returnType,
+                            schedule->parameterTypes);
+        if (target != 0)
+          output.program.functions[id - 1].asyncScheduleTarget = target;
+      }
     }
     if (declaration.entryKind == ProgramEntryKind::OwnedArguments) {
       const FunctionInfo *append =

@@ -944,6 +944,11 @@ public:
     for (const MirBodyAddress address :
          enumerateMirBodyAddresses(context.program)) {
       const MirBody *body = findMirBody(context.program, address);
+      // Draft RFC 0015: a discharge must replay on the frame-lowered body,
+      // whose resume dispatch enters suspension blocks past the guards that
+      // proved it. An async body keeps its checks until frame facts exist.
+      if (body != nullptr && body->async)
+        continue;
       const MirCfgAnalysis *cfg = analyses.cfg(context.program, address);
       const MirDominanceInfo *dominance =
           analyses.dominance(context.program, address);
@@ -1438,9 +1443,9 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
     }
   }
 
-  // Draft RFC 0015: frame lowering is mandatory at every level. MIR passes
-  // skip async bodies, so it runs last on exactly the bodies lowering
-  // produced, and coherence replays it on source MIR.
+  // Draft RFC 0015: frame lowering is mandatory at every level. It runs
+  // last, after every MIR pass (safety discharge skips async bodies), and
+  // coherence replays it on source MIR.
   {
     const PhaseTimeScope timeScope("mir-async-frames");
     std::vector<MirTransformRecord> frames = lowerMirAsyncFrames(result.mir);

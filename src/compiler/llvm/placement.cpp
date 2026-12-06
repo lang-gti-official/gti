@@ -775,6 +775,11 @@ computeHierarchyStorage(const MirProgram &program, const SemanticType &type) {
               "LLVM hierarchy exclusion requires an exact thread handle");
         return false;
       }
+      // A task or waker is one frame address; its result lives in the heap
+      // frame, never inline.
+      if (owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask ||
+          owner->compilerCapability == CompilerCapabilityTypeKind::AsyncWaker)
+        return false;
       if (owner->compilerCapability != CompilerCapabilityTypeKind::None)
         return reject(
             "LLVM hierarchy exclusion has no inline capability representation");
