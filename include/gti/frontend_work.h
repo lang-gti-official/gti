@@ -96,6 +96,8 @@ struct FrontendWorkMetrics {
   // whatever body-local checking MIR performs. Zero when analysis stopped
   // before MIR.
   std::size_t mirMicroseconds = 0;
+  // Largest worker group used for a round of function lowering.
+  std::size_t mirLoweringWorkers = 0;
   // Application MIRs reused when narrowing the checked program to its roots.
   std::size_t mirReachablePrefixReuses = 0;
   std::size_t mirReachablePrefixFallbacks = 0;
@@ -177,6 +179,7 @@ struct FrontendWorkMetrics {
     semanticEffectQueryRecords = 0;
     hirOmittedInstanceBodies = 0;
     mirMicroseconds = 0;
+    mirLoweringWorkers = 0;
     mirReachablePrefixReuses = mirReachablePrefixFallbacks = 0;
     mirRoundBodyLowerings = mirRoundBodyReuses = mirEndpointBodyReuses = 0;
     mirDominanceReuses = mirBoundaryQueries = mirBoundaryReuses = 0;

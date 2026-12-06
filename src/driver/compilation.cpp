@@ -55,6 +55,7 @@ FrontendResult analyze(const CompilationRequest &request,
   options.program = request.program();
   options.cache = request.frontendReuse().parses;
   options.mirVerificationCache = request.frontendReuse().mir;
+  options.mirLoweringJobs = request.mirLoweringJobs();
   options.hirExpressions = request.frontendReuse().hirExpressions;
   options.testCatalogHint = request.frontendReuse().testCatalog;
   options.bodyStore = request.frontendReuse().bodyStore;
