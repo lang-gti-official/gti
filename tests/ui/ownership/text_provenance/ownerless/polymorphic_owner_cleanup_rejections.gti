@@ -42,9 +42,16 @@ void launch<Start>(Start& start) {
 }
 
 int main() {
-  std::string_view name = "Agency";
+  // A captured view of a local owner needs the callee's effects resolved.
+  std::string owner = std::string("Agency");
+  std::string_view name = owner.view();
   launch([name](mut Context& cx) -> void {
     cx.open(name, triangle());  //~ ERROR GTI-S2045
+  });
+  // A captured view of literal text is ownerless, so it needs no resolution.
+  std::string_view literal = "Agency";
+  launch([literal](mut Context& cx) -> void {
+    cx.open(literal, triangle());
   });
   std::unique_ptr<Shape> logged =
       std::upcast_unique<Shape, Logged>(std::make_unique<Logged>());
