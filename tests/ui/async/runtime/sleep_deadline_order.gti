@@ -31,16 +31,11 @@ async expected<int32_t, std::async::wait_error> sleeper(Sleeper who) {
   return who.id;
 }
 
-struct Plan {
-  std::chrono::steady_time_point quick;
-  std::chrono::steady_time_point middle;
-  std::chrono::steady_time_point slow;
-};
-
-async expected<int32_t, std::async::wait_error> all(Plan plan) {
-  Sleeper slow{.id = 3, .deadline = plan.slow};
-  Sleeper quick{.id = 1, .deadline = plan.quick};
-  Sleeper middle{.id = 2, .deadline = plan.middle};
+async expected<int32_t, std::async::wait_error> all() {
+  auto start = std::chrono::steady_clock::now().value();
+  Sleeper slow{.id = 3, .deadline = after(start, 12)};
+  Sleeper quick{.id = 1, .deadline = after(start, 4)};
+  Sleeper middle{.id = 2, .deadline = after(start, 8)};
   auto third = sleeper(slow);
   auto first = sleeper(quick);
   auto second = sleeper(middle);
@@ -51,9 +46,6 @@ async expected<int32_t, std::async::wait_error> all(Plan plan) {
 }
 
 int main() {
-  auto start = std::chrono::steady_clock::now().value();
-  Plan plan{.quick = after(start, 4), .middle = after(start, 8),
-            .slow = after(start, 12)};
-  auto outcome = std::async::run(all(plan));
+  auto outcome = std::async::run(all());
   return outcome.has_value() && outcome.value() == 123 ? 0 : 1;
 }

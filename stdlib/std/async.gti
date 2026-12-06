@@ -22,7 +22,10 @@ export module async;
 
 import std.meta;
 import std.vector;
-import std.chrono;
+// Only durations and the steady clock: the std.chrono facade adds calendars,
+// zones and formatting, which the scheduler does not use. A program names
+// the argument types by importing std.chrono, which exports this same unit.
+import "detail/chrono_core.gti";
 import std.cthread;
 import std.numeric;
 

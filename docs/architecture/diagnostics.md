@@ -26,7 +26,10 @@ source or grants a new lookup context.
 following directive can be interpreted outside a broken capture boundary.
 
 `GTI-S2009` retains the non-discardable-by-default call rule and its explicit
-`[[discard]]` fix-it. A selected `[[discardable]]` declaration suppresses that
+`[[discard]]` fix-it. An `await` statement with a non-`void` result follows
+the same rule at its `await` keyword, with the message subject "The result of
+'await'"; the discardable declarations are the awaitable's `await_resume`
+operation and an awaited async function call's declaration. A selected `[[discardable]]` declaration suppresses that
 requirement, not other diagnostics or call analysis. Duplicate discardable
 attributes and void-result declarations use `GTI-S2099` at the attribute name;
 malformed arguments and non-function placement use parser diagnostics. CLI and

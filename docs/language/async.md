@@ -81,6 +81,18 @@ Awaiting a finished task takes its result without suspending. Awaiting an
 unfinished one suspends the awaiting body; when the awaited body returns, the
 awaiting task is scheduled and resumes with the result.
 
+**Results.** The result of `await` follows the rule for function call
+results ([execution](execution.md#optional-api-results)): an expression
+statement whose `await` produces a non-`void` value must use it or discard it
+explicitly with `[[discard]] await operand;`, or it is rejected with
+`GTI-S2009`. That covers a task's result and a sleep's `expected` alike. The
+result is optional, so the bare statement is accepted, when the awaitable's
+`await_resume` operation is declared `[[discardable]]`, or when the operand
+is a call of an async function declared `[[discardable]]`, whose declared
+result is what `await` produces. Discarding a result still waits for it and
+destroys it at the semicolon. `?await operand;` uses the result, as `?f();`
+does.
+
 `await` has the precedence of the other prefix operators, so `?await f()`
 applies `?` to the awaited result and propagates an error value out of the
 awaiting async function:
@@ -234,9 +246,6 @@ These parts of RFC 0015 are future work:
   `wait_error::cancelled`;
 - async sockets, HTTP and processes (slices 4 and 5), and a test clock for
   timers;
-- a diagnostic for an `await` statement that discards a non-`void` result,
-  such as a sleep's `expected`; today the result is dropped silently, and
-  `[[discard]]` cannot be written on an `await`;
 - multi-threaded scheduling, and sending tasks between threads;
 - user-defined awaitable types;
 - the C++ backend, which rejects async functions; they require the LLVM

@@ -3907,7 +3907,10 @@ closedCallTarget(const MirProgram &program, const MirInstruction &instruction) {
     if (target == nullptr ||
         target->definitionKind != MirDefinitionKind::Source ||
         target->linkage != LanguageLinkage::Gti || target->virtualMethod ||
-        target->pureVirtual) {
+        target->pureVirtual || target->body.async) {
+      // Draft RFC 0015: calling an async function only creates its task.
+      // The body runs later from a scheduler resume, so the call neither
+      // enters the body nor returns its result.
       return std::nullopt;
     }
     return MirBodyAddress{.kind = MirBodyKind::Function,
@@ -11948,6 +11951,29 @@ rootClosedCallContexts(const MirProgram &program) {
     if (root) {
       result[address].reached = true;
     }
+  }
+  // Draft RFC 0015: an async body is entered by scheduler resumes, never by
+  // a closed call, and frame lowering rewrites its control flow after every
+  // MIR pass. Its closed callees therefore see unknown inputs, derived from
+  // the call instructions alone so that the source and frame-lowered forms
+  // of one program yield the same contexts.
+  const ClosedCallContext unknown{.reached = true,
+                                  .receiver = {.observed = true}};
+  for (const MirBodyAddress address : enumerateMirBodyAddresses(program)) {
+    const MirBody *body = findMirBody(program, address);
+    if (body == nullptr || !body->async)
+      continue;
+    for (const MirBlock &block : body->blocks)
+      for (const MirInstruction &instruction : block.instructions) {
+        if (instruction.tombstone)
+          continue;
+        std::optional<MirBodyAddress> target =
+            closedCallTarget(program, instruction);
+        if (!target)
+          target = closedObjectConstructTarget(program, instruction);
+        if (target)
+          (void)mergeContext(result[*target], unknown, false);
+      }
   }
   return result;
 }

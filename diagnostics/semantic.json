@@ -32,8 +32,8 @@
     "phase": "Semantics",
     "severity": "Error",
     "group": "unused-result",
-    "format": "Function return value must be used or explicitly discarded with '[[discard]]'.",
-    "arguments": 0
+    "format": "{0} must be used or explicitly discarded with '[[discard]]'.",
+    "arguments": 1
   },
   {
     "id": "UnknownConfigurationFlag",

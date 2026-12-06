@@ -809,6 +809,9 @@ declaration, not the eventual override's annotation. An indirect callable with
 no selected annotated function retains the default non-discardable policy;
 this attribute is not part of a function-pointer or erased-callable type.
 
+An `await` statement in an async function follows the same rule for the
+value it produces ([async functions](async.md#3-await)).
+
 `[[discard]]` remains valid on annotated non-void calls. Ignoring a result does
 not skip the call, suppress failure, extend a borrow or disable borrow checks.
 Unused owning results are destroyed at the same full-expression boundary as

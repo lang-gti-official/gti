@@ -3112,33 +3112,65 @@ auto SemanticVisitor::Impl::visitExpressionStmt(const ExpressionStmt &stmt)
       return;
     }
   }
+  // Draft RFC 0015: an `await` statement follows the call rule. Its value is
+  // the result of the awaitable's selected `await_resume` operation, and of
+  // the declaration of an awaited async function call.
+  const Unary *await = nullptr;
+  {
+    const Expr *candidate = stmt.expression().get();
+    while (candidate != nullptr && candidate->exprKind() == ExprKind::Grouping)
+      candidate = static_cast<const Grouping *>(candidate)->expression().get();
+    const auto *unary = exprAs<Unary>(candidate);
+    if (unary != nullptr && unary->oper().kind == TokenKind::AWAIT)
+      await = unary;
+  }
   if (stmt.discardAttribute()) {
-    if (call == nullptr) {
-      report(*stmt.discardAttribute(),
-             "'[[discard]]' can only be applied to a function call.");
+    if (call == nullptr && await == nullptr) {
+      report(*stmt.discardAttribute(), "'[[discard]]' can only be applied to "
+                                       "a function call or an 'await'.");
     } else if (resultType == SemanticType::Void) {
       report(*stmt.discardAttribute(),
-             "'[[discard]]' cannot be applied to a void function call.");
+             call != nullptr
+                 ? "'[[discard]]' cannot be applied to a void function call."
+                 : "'[[discard]]' cannot be applied to a void 'await'.");
     }
     return;
   }
 
-  const auto *selected =
-      call == nullptr ? nullptr : semanticModel.findCall(*call);
-  const auto *callOperator =
-      call == nullptr ? nullptr : semanticModel.findOperator(*call);
-  const auto *target =
-      semanticModel.findFunction(selected       ? selected->function
-                                 : callOperator ? callOperator->function
-                                                : 0);
-  if (!target && call)
-    if (const auto *macro = semanticModel.findMacroDeclaration(*call))
-      target = semanticModel.findFunction(*macro);
-  if (call != nullptr && !(target && target->discardableResult) &&
+  const auto selectedFunction = [&](const Call *candidate) -> const auto * {
+    const auto *selected =
+        candidate == nullptr ? nullptr : semanticModel.findCall(*candidate);
+    const auto *callOperator =
+        candidate == nullptr ? nullptr : semanticModel.findOperator(*candidate);
+    const auto *target =
+        semanticModel.findFunction(selected       ? selected->function
+                                   : callOperator ? callOperator->function
+                                                  : 0);
+    if (!target && candidate)
+      if (const auto *macro = semanticModel.findMacroDeclaration(*candidate))
+        target = semanticModel.findFunction(*macro);
+    return target;
+  };
+  bool discardable = false;
+  if (call != nullptr) {
+    const auto *target = selectedFunction(call);
+    discardable = target && target->discardableResult;
+  } else if (await != nullptr) {
+    const ResolvedAwaitInfo *awaited = semanticModel.findAwait(*await);
+    const auto *resume =
+        awaited ? semanticModel.findFunction(awaited->resume.function)
+                : nullptr;
+    const auto *started = selectedFunction(directCall(await->right()));
+    discardable = (resume && resume->discardableResult) ||
+                  (started && started->isAsync && started->discardableResult);
+  }
+  if ((call != nullptr || await != nullptr) && !discardable &&
       resultType != SemanticType::Void && resultType != SemanticType::Unknown &&
       !expressionNeverReturns(stmt.expression().get())) {
-    Diagnostic diagnostic =
-        makeDiagnostic(DiagnosticId::IgnoredReturnValue, call->paren());
+    Diagnostic diagnostic = makeDiagnostic(
+        DiagnosticId::IgnoredReturnValue,
+        call != nullptr ? call->paren() : await->oper(),
+        {call != nullptr ? "Function return value" : "The result of 'await'"});
     SourceSpan insertion = tokenSpan(stmt.expressionStart());
     insertion.end = insertion.start;
     diagnostic.fixes.push_back(
