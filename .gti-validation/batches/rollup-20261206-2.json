@@ -1,0 +1,108 @@
+{
+  "schema": 1,
+  "base": "a12c98a980999fcac771c68ed265ce13c6d73499",
+  "members": [
+    {
+      "pr": 829,
+      "head": "1e417966fbafec1fbd19799d7bfea1b244f77386",
+      "plan": {
+        "tier": "T2",
+        "rationale": "Rollup member #829: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate; its tier was not declared, so it is recorded as T2",
+        "regressions": [
+          "gti_test_ui"
+        ],
+        "owning": [
+          "gti_unit_tests",
+          "mir_header_boundary",
+          "mir_verifier_hardening",
+          "mir_loan_normalization",
+          "borrow_carrier_receivers",
+          "borrow_dependency_monotonicity",
+          "compile_limits",
+          "instance_reuse_fixtures",
+          "driver_pipeline",
+          "llvm_cache_project_workflows",
+          "llvm_cache_installed_toolchain",
+          "trusted_body_analysis_fixtures"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #829; a rollup reproduces no member failure"
+        },
+        "broader": [
+          "gti_unit_tests",
+          "mir_header_boundary",
+          "mir_verifier_hardening",
+          "mir_loan_normalization",
+          "borrow_carrier_receivers",
+          "borrow_dependency_monotonicity",
+          "compile_limits",
+          "instance_reuse_fixtures",
+          "driver_pipeline",
+          "llvm_cache_project_workflows",
+          "llvm_cache_installed_toolchain",
+          "trusted_body_analysis_fixtures"
+        ]
+      }
+    },
+    {
+      "pr": 833,
+      "head": "4d65d9d637052a9b62d95bfb31558fe502aa1d34",
+      "plan": {
+        "tier": "T2",
+        "rationale": "Rollup member #833: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate",
+        "regressions": [
+          "gti_test_ui"
+        ],
+        "owning": [
+          "gti_unit_tests",
+          "semantic_header_boundary",
+          "semantic_header_self_containment",
+          "instance_reuse_fixtures",
+          "trusted_body_analysis_fixtures",
+          "mir_verifier_hardening",
+          "mir_loan_normalization",
+          "borrow_carrier_receivers",
+          "borrow_dependency_monotonicity",
+          "driver_pipeline",
+          "borrowing_composition_lsp",
+          "frontend_cache_invalidation"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #833; a rollup reproduces no member failure"
+        },
+        "broader": [
+          "gti_unit_tests",
+          "semantic_header_boundary",
+          "semantic_header_self_containment",
+          "instance_reuse_fixtures",
+          "trusted_body_analysis_fixtures",
+          "mir_verifier_hardening",
+          "mir_loan_normalization",
+          "borrow_carrier_receivers",
+          "borrow_dependency_monotonicity",
+          "driver_pipeline",
+          "borrowing_composition_lsp",
+          "frontend_cache_invalidation"
+        ]
+      }
+    }
+  ]
+}
