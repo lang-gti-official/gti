@@ -81,9 +81,9 @@ MIR_RECEIPT_FIELDS(
     bodyOmitted, instantiationSite, staticMember, internalLinkage,
     constexprFunction, proceduralFunction, requiresUnsafe, neverReturns,
     tracksCaller, codegenAttributes, cThreadOperation, threadConfinedCallback,
-    processMemoryOperation, linkage, externalSymbol, cArrayCountParameter,
-    virtualMethod, pureVirtual, overrideMethod, virtualRoots,
-    callableParameters)
+    unborrowedParameters, processMemoryOperation, linkage, externalSymbol,
+    cArrayCountParameter, virtualMethod, pureVirtual, overrideMethod,
+    virtualRoots, callableParameters)
 MIR_RECEIPT_FIELDS(HirHostedProgramEntryPlan, semanticEntry,
                    semanticAppendFunction, semanticVectorConstructor,
                    semanticStringConstructor, entry, appendFunction,

@@ -1,0 +1,61 @@
+// Members that borrow nothing are accepted however they are formed: a
+// direct call with owned arguments, a local initialized by one, a value
+// read out of borrowed storage before the call, and a member spawned from
+// inside a generic helper. Semantics and MIR's re-check agree.
+//@ run-pass
+//@ stdout: total 30
+import std.async;
+import std.vector;
+
+struct Counter {
+  mut int32_t value;
+};
+
+// A user-defined type that owns its state.
+class Batch {
+  std::vector<int32_t> values;
+public:
+  Batch(std::vector<int32_t> values) : values(std::move(values)) {}
+  Batch(Batch&& other) = default;
+  int32_t sum() {
+    mut int32_t total = 0;
+    for (auto value : this.values) {
+      total += value;
+    }
+    return total;
+  }
+};
+
+async int32_t owned(int32_t value) { return value; }
+async T echo<T>(T value) { return value; }
+async int32_t summed(Batch batch) { return batch.sum(); }
+
+void add<T>(mut std::async::task_group<T>& group, T value) {
+  group.spawn(echo(value));
+}
+
+async int32_t drive() {
+  Counter counter{.value = 3};
+  mut std::async::task_group<int32_t> group{};
+  std::task<int32_t> local = owned(4);
+  group.spawn(std::move(local));
+  group.spawn(owned(counter.value));
+  mut std::vector<int32_t> values{};
+  values.push_back(5);
+  values.push_back(6);
+  Batch batch{std::move(values)};
+  group.spawn(summed(std::move(batch)));
+  add(group, 12);
+  std::vector<int32_t> results = await std::async::all(std::move(group));
+  mut int32_t total = 0;
+  for (auto result : results) {
+    total += result;
+  }
+  std::print("total ");
+  std::println(total);
+  return total == 30 ? 0 : 1;
+}
+
+int main() {
+  return std::async::run(drive());
+}

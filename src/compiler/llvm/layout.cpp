@@ -397,9 +397,12 @@ TypeLayout Layouts::record(const SemanticType &type) {
     return *entry.layout;
   }
   if (instance.compilerCapability == CompilerCapabilityTypeKind::AsyncTask ||
-      instance.compilerCapability == CompilerCapabilityTypeKind::AsyncWaker) {
+      instance.compilerCapability == CompilerCapabilityTypeKind::AsyncWaker ||
+      instance.compilerCapability ==
+          CompilerCapabilityTypeKind::AsyncTaskGroup) {
     // Draft RFC 0015: a task owns one async frame and a waker names one; both
-    // are the frame's header address (null for an empty waker).
+    // are the frame's header address (null for an empty waker). A group
+    // token is its registry slot, held in the same pointer-sized word.
     entry.storage->setBody({pointer()});
     entry.layout = describe(entry.storage, true, pointer());
     return *entry.layout;

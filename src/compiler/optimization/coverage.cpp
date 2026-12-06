@@ -332,6 +332,11 @@ MirOptimizationCoverage optimizationCoverage(IntrinsicKind intrinsic) {
   case IntrinsicKind::AsyncTaskReady:
   case IntrinsicKind::AsyncTaskFrame:
   case IntrinsicKind::AsyncTaskTake:
+  case IntrinsicKind::AsyncTaskRelease:
+  case IntrinsicKind::AsyncTaskAdopt:
+  case IntrinsicKind::AsyncGroupMake:
+  case IntrinsicKind::AsyncGroupSlot:
+  case IntrinsicKind::AsyncGroupRelease:
   case IntrinsicKind::AsyncWakerNone:
   case IntrinsicKind::AsyncWakerIsNone:
   case IntrinsicKind::AsyncWakerDone:

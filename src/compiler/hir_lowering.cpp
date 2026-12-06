@@ -836,6 +836,10 @@ private:
          .codegenAttributes = declaration.codegenAttributes,
          .cThreadOperation = declaration.cThreadOperation,
          .threadConfinedCallback = declaration.threadConfinedCallback,
+         .unborrowedParameters =
+             declaration.declaration
+                 ? declaration.declaration->unborrowedParameters()
+                 : std::vector<std::size_t>{},
          .processMemoryOperation = declaration.processMemoryOperation,
          .linkage = declaration.linkage,
          .externalSymbol = declaration.externalSymbol,
@@ -6126,6 +6130,16 @@ private:
         return std::nullopt;
       }
       movedPlace = operandValue->operands.front();
+    } else if (operandValue->kind == HirValueKind::Move &&
+               operandValue->operands.size() == 1) {
+      // `await std::move(owner.field)` moves a place explicitly, as `?` does:
+      // the place stays put while the test borrows it, and the resume step
+      // receives the move. A temporary would need the moved value
+      // materialized before the test, which a place move never is.
+      const HirValue *place = body.findValue(operandValue->operands.front());
+      if (place != nullptr && place->info.category == ValueCategory::Place &&
+          place->place)
+        movedPlace = place->id;
     }
     const std::optional<HirValueId> id =
         buildAwait(*operand, movedPlace, *resultInfo, plan.suspend, plan.resume,

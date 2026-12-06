@@ -195,6 +195,24 @@ mirPersistentStorageDiagnostics(const MirProgram &program,
   return diagnostics;
 }
 
+// Whether `type` is a task group: the class that holds the compiler's group
+// token (AsyncTaskGroup) as its own field (async slice 3).
+static bool isTaskGroupClass(const MirProgram &program,
+                             const SemanticType &type) {
+  const MirClassInstance *owner =
+      findMirClassByType(program, type, MirClassTypeMatch::First);
+  if (owner == nullptr)
+    return false;
+  return std::any_of(owner->declaredFields.begin(), owner->declaredFields.end(),
+                     [&](const auto &field) {
+                       const MirClassInstance *token = findMirClassByType(
+                           program, field.type, MirClassTypeMatch::First);
+                       return token != nullptr &&
+                              token->compilerCapability ==
+                                  CompilerCapabilityTypeKind::AsyncTaskGroup;
+                     });
+}
+
 std::vector<Diagnostic>
 mirTaskConsumptionDiagnostics(const MirProgram &program, const HirProgram &hir,
                               const std::string &fallbackSource) {
@@ -233,7 +251,8 @@ mirTaskConsumptionDiagnostics(const MirProgram &program, const HirProgram &hir,
                                                   MirClassTypeMatch::First);
       const bool directTask =
           owner != nullptr &&
-          owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask;
+          (owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask ||
+           isTaskGroupClass(program, binding->info.type));
       if (!source.async)
         diagnostic.hints.emplace_back(
             "A synchronous function cannot wait for a task; await it in an "
@@ -257,11 +276,20 @@ mirTaskConsumptionDiagnostics(const MirProgram &program, const HirProgram &hir,
       addUnique(diagnostics, std::move(diagnostic));
       continue;
     }
+    // A task group must finish the same way (async slice 3).
+    bool group = false;
+    if (source.body != nullptr)
+      for (const HirBinding &binding : source.body->bindings)
+        if (finding.taskBinding != 0 && binding.id == finding.taskBinding)
+          group = isTaskGroupClass(program, binding.info.type);
     Diagnostic diagnostic = makeDiagnostic(
         DiagnosticId::TaskNotConsumed,
         created.value_or(destroyed.value_or(fallback)),
-        {"This task may still be owned where its owner is destroyed; await "
-         "it, or move it to another owner, before then."});
+        {group ? "This task group may still be owned where its owner is "
+                 "destroyed; await it, or move it to another owner, before "
+                 "then."
+               : "This task may still be owned where its owner is destroyed; "
+                 "await it, or move it to another owner, before then."});
     // Name the exit this path takes, else where the owner is destroyed.
     std::optional<SourceSpan> path =
         exit == nullptr ? std::nullopt : valueSpan(*source.body, exit->id);
@@ -270,11 +298,17 @@ mirTaskConsumptionDiagnostics(const MirProgram &program, const HirProgram &hir,
     if (!path && destroyed != created)
       path = destroyed;
     addRelated(diagnostic, path,
-               "On this path the task is still owned when its scope ends.");
+               group ? "On this path the group is still owned when its scope "
+                       "ends."
+                     : "On this path the task is still owned when its scope "
+                       "ends.");
     diagnostic.hints.emplace_back(
-        "A running task is never discarded; to stop it early, request "
-        "cancellation and wait for it with "
-        "'await std::async::cancel(std::move(task))'.");
+        group ? "A group's running members are never discarded; to stop them "
+                "early, request cancellation and wait for them with "
+                "'await std::async::cancel(std::move(group))'."
+              : "A running task is never discarded; to stop it early, request "
+                "cancellation and wait for it with "
+                "'await std::async::cancel(std::move(task))'.");
     addUnique(diagnostics, std::move(diagnostic));
   }
   return diagnostics;

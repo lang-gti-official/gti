@@ -691,6 +691,7 @@ MirLoweringResult MirLowerer::lowerProgram(
          .codegenAttributes = instance.codegenAttributes,
          .cThreadOperation = instance.cThreadOperation,
          .threadConfinedCallback = instance.threadConfinedCallback,
+         .unborrowedParameters = instance.unborrowedParameters,
          .processMemoryOperation = instance.processMemoryOperation,
          .returnBorrowOrigin = instance.returnBorrowOrigin,
          .explicitReturnBorrowOrigin = instance.explicitReturnBorrowOrigin,

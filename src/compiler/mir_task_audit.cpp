@@ -9,7 +9,8 @@ namespace lang {
 namespace {
 
 // Whether destroying a value of `type` may destroy a `std::task<T>` (the
-// AsyncTask capability): the type is a task, or owns one through a field, a
+// AsyncTask capability) or a task group's token (AsyncTaskGroup, async slice
+// 3): the type is a task or token, or owns one through a field, a
 // base, a payload, a capture, an array element or any type argument (an owning
 // pointer or a library container names its element only there). References
 // and raw pointers own nothing. The walk is conservative: a type argument
@@ -31,8 +32,10 @@ bool ownsTask(const MirProgram &program, const SemanticType &type,
   if (type.kind == SemanticType::Class) {
     if (const MirClassInstance *instance =
             findMirClassByType(program, type, MirClassTypeMatch::First)) {
-      owns =
-          instance->compilerCapability == CompilerCapabilityTypeKind::AsyncTask;
+      owns = instance->compilerCapability ==
+                 CompilerCapabilityTypeKind::AsyncTask ||
+             instance->compilerCapability ==
+                 CompilerCapabilityTypeKind::AsyncTaskGroup;
       for (const auto &base : instance->structuralBases)
         owns =
             owns || (!base.interface && ownsTask(program, base.type, visiting));
@@ -269,7 +272,204 @@ void auditBody(const MirProgram &program, const MirBody &body,
   }
 }
 
+// The loans a call operand may carry into its callee: a loan its value was
+// produced with, any loan relayed through the operations that staged it, and
+// the bindings whose live loans it moves or copies out.
+struct CarriedProvenance {
+  std::vector<MirLoanId> loans;
+  std::vector<HirBindingId> bindings;
+  bool dependencies = false;
+};
+
+void collectProvenance(const MirBody &body, const MirOperand &operand,
+                       CarriedProvenance &provenance, std::size_t depth) {
+  if (depth > body.values.size() + 1)
+    return;
+  if (operand.kind == MirOperandKind::Loan && operand.loan != 0)
+    provenance.loans.push_back(operand.loan);
+  if (operand.place != 0)
+    if (const MirPlace *place = body.findPlace(operand.place);
+        place != nullptr && place->binding != 0)
+      provenance.bindings.push_back(place->binding);
+  if (operand.kind != MirOperandKind::Value || operand.value == 0)
+    return;
+  const MirValue *value = body.findValue(operand.value);
+  if (value == nullptr)
+    return;
+  if (value->borrowDependencies &&
+      (!value->borrowDependencies->dependencies.empty() ||
+       !value->borrowDependencies->possibleAlternatives.empty()))
+    provenance.dependencies = true;
+  const MirBlock *block = body.findBlock(value->definitionBlock);
+  if (block == nullptr)
+    return;
+  for (const MirInstruction &definition : block->instructions) {
+    if (definition.id != value->definition || definition.tombstone)
+      continue;
+    if (definition.loan && *definition.loan != 0)
+      provenance.loans.push_back(*definition.loan);
+    // A call or construction lends through its own result loan; its inputs
+    // are the callee's business. Staging operations relay their input.
+    if (definition.kind == MirInstructionKind::Call ||
+        definition.kind == MirInstructionKind::Construct)
+      return;
+    for (const MirOperand &input : definition.operands)
+      collectProvenance(body, input, provenance, depth + 1);
+    return;
+  }
+}
+
+// Whether `loan` protects storage outside the value it was made for: a
+// binding, symbol, receiver or referent (or an abstract caller place). A
+// loan whose every source is rooted at a value only protects that value's
+// own shell, as the stored-dependency loan of a task call that received no
+// borrowed argument does.
+bool loanReachesStorage(const MirBody &body, const MirLoan &loan) {
+  const auto reaches = [&](MirPlaceId source) {
+    if (source == 0)
+      return true;
+    const MirPlace *place = body.findPlace(source);
+    return place == nullptr || place->root != MirPlaceRootKind::Value;
+  };
+  if (loan.entry || reaches(loan.source))
+    return true;
+  for (const MirLoanDependency &dependency : loan.additionalDependencies)
+    if (reaches(dependency.source))
+      return true;
+  return false;
+}
+
+// Async slice 3: the argument of an [[unborrowed(...)]] parameter carries no
+// live loan. Semantics proves it from the argument's complete borrow
+// dependency set; MIR re-derives it from loan liveness (a loan is live from
+// the instruction that starts it, or body entry, to its EndBorrow).
+std::optional<MirBorrowAuditFinding>
+borrowedUnborrowedArgument(const MirProgram &program, const MirBody &body,
+                           MirBodyAddress address) {
+  bool any = false;
+  for (const MirBlock &block : body.blocks)
+    for (const MirInstruction &instruction : block.instructions)
+      if (!instruction.tombstone &&
+          instruction.kind == MirInstructionKind::Call &&
+          instruction.functionTarget)
+        if (const MirFunctionInstance *target =
+                program.findFunctionInstance(*instruction.functionTarget);
+            target != nullptr && !target->unborrowedParameters.empty())
+          any = true;
+  if (!any || body.entry == 0 || body.entry > body.blocks.size())
+    return std::nullopt;
+
+  using Live = std::vector<bool>;
+  const std::size_t count = body.loans.size();
+  const auto transfer = [&](Live &live, const MirInstruction &instruction) {
+    if (!instruction.loan || *instruction.loan == 0 ||
+        *instruction.loan > count)
+      return;
+    if (instruction.kind == MirInstructionKind::EndBorrow)
+      live[*instruction.loan - 1] = false;
+    else if (instruction.kind != MirInstructionKind::ActivateBorrow &&
+             instruction.kind != MirInstructionKind::ParkRangeCursor &&
+             instruction.kind != MirInstructionKind::RestoreRangeCursor)
+      live[*instruction.loan - 1] = true;
+  };
+  std::vector<std::optional<Live>> entries(body.blocks.size());
+  Live initial(count, false);
+  for (const MirLoan &loan : body.loans)
+    if (loan.entry && loan.id != 0 && loan.id <= count)
+      initial[loan.id - 1] = true;
+  entries[body.entry - 1] = initial;
+  std::vector<MirBlockId> pending{body.entry};
+  const auto join = [&](MirBlockId target, const Live &live) {
+    if (target == 0 || target > body.blocks.size())
+      return;
+    auto &entry = entries[target - 1];
+    bool changed = !entry.has_value();
+    if (!entry) {
+      entry = live;
+    } else {
+      for (std::size_t index = 0; index < count; ++index)
+        if (live[index] && !(*entry)[index]) {
+          (*entry)[index] = true;
+          changed = true;
+        }
+    }
+    if (changed)
+      pending.push_back(target);
+  };
+  while (!pending.empty()) {
+    const MirBlockId id = pending.back();
+    pending.pop_back();
+    const MirBlock &block = body.blocks[id - 1];
+    Live live = *entries[id - 1];
+    for (const MirInstruction &instruction : block.instructions)
+      if (!instruction.tombstone)
+        transfer(live, instruction);
+    const MirTerminator &terminator = block.terminator;
+    join(terminator.target, live);
+    join(terminator.elseTarget, live);
+    for (const MirSwitchTarget &target : terminator.switchTargets)
+      join(target.target, live);
+  }
+
+  for (const MirBlock &block : body.blocks) {
+    if (!entries[block.id - 1])
+      continue;
+    Live live = *entries[block.id - 1];
+    for (const MirInstruction &instruction : block.instructions) {
+      if (instruction.tombstone)
+        continue;
+      const MirFunctionInstance *target =
+          instruction.kind == MirInstructionKind::Call &&
+                  instruction.functionTarget
+              ? program.findFunctionInstance(*instruction.functionTarget)
+              : nullptr;
+      if (target != nullptr)
+        for (const std::size_t index : target->unborrowedParameters) {
+          bool borrowed = index >= instruction.operands.size();
+          if (!borrowed) {
+            CarriedProvenance provenance;
+            collectProvenance(body, instruction.operands[index], provenance, 0);
+            borrowed = provenance.dependencies;
+            for (const MirLoan &loan : body.loans) {
+              if (borrowed)
+                break;
+              if (loan.id == 0 || loan.id > count || !live[loan.id - 1] ||
+                  !loanReachesStorage(body, loan))
+                continue;
+              borrowed =
+                  std::find(provenance.loans.begin(), provenance.loans.end(),
+                            loan.id) != provenance.loans.end() ||
+                  std::any_of(loan.carriers.begin(), loan.carriers.end(),
+                              [&](HirBindingId carrier) {
+                                return std::find(provenance.bindings.begin(),
+                                                 provenance.bindings.end(),
+                                                 carrier) !=
+                                       provenance.bindings.end();
+                              });
+            }
+          }
+          if (borrowed) {
+            MirBorrowAuditFinding finding{
+                .body = address,
+                .block = block.id,
+                .instruction = instruction.id,
+                .detail = "an unborrowed argument carries a loan"};
+            attachMirFindingSource(body, finding);
+            return finding;
+          }
+        }
+      transfer(live, instruction);
+    }
+  }
+  return std::nullopt;
+}
+
 } // namespace
+
+std::optional<MirBorrowAuditFinding> firstMirBorrowedUnborrowedArgument(
+    const MirProgram &program, const MirBody &body, MirBodyAddress address) {
+  return borrowedUnborrowedArgument(program, body, address);
+}
 
 std::optional<MirBorrowAuditFinding>
 firstMirLiveTaskDrop(const MirProgram &program, const MirBody &body,

@@ -1,0 +1,74 @@
+// A group moves freely: its members record the group's registry slot, never
+// its address. Here it moves between locals, into an aggregate and back,
+// across suspensions, and is then awaited.
+//@ run-pass
+//@ stdout: first 1
+//@ stdout: drop 1
+//@ stdout: second 2
+//@ stdout: drop 2
+//@ stdout: drop 3
+//@ stdout: 40 ms: joined
+import std.async;
+import std.chrono;
+import std.optional;
+
+thread_local mut int64_t origin = 0;
+
+int64_t elapsed_ms() {
+  return (std::async::now().time_since_origin().count() - origin) / 1000000;
+}
+
+class Result {
+  int32_t id;
+public:
+  Result(int32_t id) : id(id) {}
+  Result(Result&& other) = default;
+  ~Result() {
+    std::print("drop ");
+    std::println(this.id);
+  }
+  int32_t value() { return this.id; }
+};
+
+async Result finish_after(int32_t id, int64_t ms) {
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(ms));
+  Result result{id};
+  return result;
+}
+
+struct Holder {
+  mut std::async::task_group<Result> group;
+};
+
+std::async::task_group<Result> started() {
+  mut std::async::task_group<Result> group{};
+  group.spawn(finish_after(1, 10));
+  group.spawn(finish_after(2, 20));
+  return group;
+}
+
+async int32_t drive() {
+  origin = std::async::now().time_since_origin().count();
+  std::async::task_group<Result> first = started();
+  mut std::async::task_group<Result> second = std::move(first);
+  mut std::optional<Result> one = await second.next();
+  std::print("first ");
+  std::println(one.value().value());
+  one.reset();
+  mut Holder holder{.group = std::move(second)};
+  // Spawned at 10 ms, so it finishes at 40 ms.
+  holder.group.spawn(finish_after(3, 30));
+  mut std::optional<Result> two = await holder.group.next();
+  std::print("second ");
+  std::println(two.value().value());
+  two.reset();
+  std::async::task_group<Result> third = std::move(holder.group);
+  await std::move(third);
+  std::print(elapsed_ms());
+  std::println(" ms: joined");
+  return 0;
+}
+
+int main() {
+  return std::async::run_with_virtual_clock(drive());
+}

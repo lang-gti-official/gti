@@ -1,0 +1,19 @@
+// A synchronous wrapper's task result borrows its reference parameter
+// mutably (a task's stored reference is mutable), so a read-only reference
+// parameter cannot supply it.
+import std.async;
+
+struct Buffer {
+  mut int32_t size;
+};
+class Peek {
+public:
+  Buffer& buffer;
+  Peek(Buffer& buffer) : buffer(buffer) {}
+};
+async int32_t look(Peek& p) {
+  await std::async::yield_now();
+  return p.buffer.size;
+}
+std::task<int32_t> wrap_read(Peek& p) { return look(p); }  //~ ERROR GTI-S2045
+int main() { return 0; }

@@ -2456,7 +2456,10 @@ verifyHirProgramPlans(const SemanticModel &semantics,
         resume->operands[1] != plan.resumeWaker ||
         resume->info.type != value.info.type || !consumes ||
         value.info.category != ValueCategory::Value ||
-        (selected != nullptr && (selected->movesLocal != moved ||
+        // A moved local is always a moved place; an explicit
+        // `std::move(place)` operand is one too, though semantics sees a
+        // temporary.
+        (selected != nullptr && ((selected->movesLocal && !moved) ||
                                  operand->info.type != selected->operandType ||
                                  value.info.type != selected->resultType))) {
       result.errors.emplace_back(

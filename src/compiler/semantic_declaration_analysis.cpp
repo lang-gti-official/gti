@@ -3271,6 +3271,9 @@ auto SemanticVisitor::Impl::registerClasses(const StmtList &statements,
       } else if (trustedPreludeCapabilityScope && generics.empty() &&
                  classDecl->name().lexeme == "async_waker") {
         compilerCapability = CompilerCapabilityTypeKind::AsyncWaker;
+      } else if (trustedPreludeCapabilityScope && generics.empty() &&
+                 classDecl->name().lexeme == "async_group") {
+        compilerCapability = CompilerCapabilityTypeKind::AsyncTaskGroup;
       } else if (trustedPreludeStdScope && generics.size() == 1 &&
                  !generics.front().valueType && !generics.front().pack &&
                  classDecl->name().lexeme == "task") {

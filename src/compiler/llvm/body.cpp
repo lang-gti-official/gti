@@ -1038,6 +1038,21 @@ private:
       objectMemory.releaseBytes(task);
       return result;
     }
+    // A released task is its frame's handle: the frame keeps running and
+    // nothing is freed. Adopting re-wraps the same address.
+    case IntrinsicKind::AsyncTaskRelease:
+    case IntrinsicKind::AsyncTaskAdopt:
+      expect(1);
+      return handleResult(frame(0));
+    // A group token holds its registry slot in its one pointer-sized word.
+    case IntrinsicKind::AsyncGroupMake:
+      expect(1);
+      return handleResult(
+          ir.CreateIntToPtr(operand(instruction.operands.at(0)), pointer));
+    case IntrinsicKind::AsyncGroupSlot:
+    case IntrinsicKind::AsyncGroupRelease:
+      expect(1);
+      return ir.CreatePtrToInt(frame(0), ir.getInt64Ty());
     case IntrinsicKind::AsyncWakerNone:
       expect(0);
       return handleResult(llvm::ConstantPointerNull::get(pointer));

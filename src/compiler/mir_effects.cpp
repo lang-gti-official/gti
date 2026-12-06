@@ -515,7 +515,14 @@ constexpr auto intrinsicEffects = std::to_array<MirEffectTraits>({
                     .writesUnknownMemory = true,
                     .invokesRuntime = true,
                     .movesValue = true,
-                    .initializesValue = true},   // AsyncTaskTake
+                    .initializesValue = true}, // AsyncTaskTake
+    // Ends the task's obligation; the frame keeps running.
+    MirEffectTraits{.movesValue = true,
+                    .initializesValue = true},   // AsyncTaskRelease
+    MirEffectTraits{.initializesValue = true},   // AsyncTaskAdopt
+    MirEffectTraits{.initializesValue = true},   // AsyncGroupMake
+    harmless(),                                  // AsyncGroupSlot
+    MirEffectTraits{.movesValue = true},         // AsyncGroupRelease
     MirEffectTraits{.initializesValue = true},   // AsyncWakerNone
     harmless(),                                  // AsyncWakerIsNone
     MirEffectTraits{.readsUnknownMemory = true}, // AsyncWakerDone
@@ -890,6 +897,11 @@ constexpr auto intrinsicNames = std::to_array<std::string_view>({
     "async-task-ready",
     "async-task-frame",
     "async-task-take",
+    "async-task-release",
+    "async-task-adopt",
+    "async-group-make",
+    "async-group-slot",
+    "async-group-release",
     "async-waker-none",
     "async-waker-is-none",
     "async-waker-done",
@@ -2522,7 +2534,9 @@ RelocationKind relocationKind(const MirProgram &program,
             CompilerCapabilityTypeKind::FunctionPointer ||
         // One frame pointer: the frame itself never moves.
         owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask ||
-        owner->compilerCapability == CompilerCapabilityTypeKind::AsyncWaker) {
+        owner->compilerCapability == CompilerCapabilityTypeKind::AsyncWaker ||
+        owner->compilerCapability ==
+            CompilerCapabilityTypeKind::AsyncTaskGroup) {
       result = RelocationKind::Bitwise;
     } else if (owner->compilerCapability ==
                    CompilerCapabilityTypeKind::SharedOwner ||

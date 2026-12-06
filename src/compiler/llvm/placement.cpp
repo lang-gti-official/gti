@@ -778,7 +778,9 @@ computeHierarchyStorage(const MirProgram &program, const SemanticType &type) {
       // A task or waker is one frame address; its result lives in the heap
       // frame, never inline.
       if (owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask ||
-          owner->compilerCapability == CompilerCapabilityTypeKind::AsyncWaker)
+          owner->compilerCapability == CompilerCapabilityTypeKind::AsyncWaker ||
+          owner->compilerCapability ==
+              CompilerCapabilityTypeKind::AsyncTaskGroup)
         return false;
       if (owner->compilerCapability != CompilerCapabilityTypeKind::None)
         return reject(

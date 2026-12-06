@@ -35,6 +35,16 @@ export module async;
 // interrupted wait. A yield ignores the flag. A frame that is done, or was
 // already asked, is left alone, so a request is idempotent.
 //
+// A task group (`std::async::task_group<T>`) owns tasks released into it:
+// each member's frame keeps running on the scheduler, and its completion
+// reports to the group's record in a thread-local registry instead of to a
+// waiter. The group's owner takes finished members in completion order
+// (`next()`), or waits for all of them (`await group`). A request on a frame
+// parked on a group passes on to every running member; `cancel(group)` also
+// marks the group, so later members are asked as they are spawned. Members
+// borrow nothing (`[[unborrowed(task)]]` on `spawn`, GTI-S2140): releasing a
+// task into a group ends the caller's loans while the frame lives on.
+//
 // Timers are a binary min-heap of {deadline, sequence, waker} in a
 // thread-local vector, ordered by deadline and then by insertion sequence, so
 // equal deadlines wake first in, first out. Each parked sleeper's header
@@ -52,6 +62,7 @@ export module async;
 // deadline instead of blocking. Every round then depends only on the program.
 
 import std.meta;
+import std.optional;
 import std.vector;
 // Only durations and the steady clock: the std.chrono facade adds calendars,
 // zones and formatting, which the scheduler does not use. A program names
@@ -73,6 +84,7 @@ namespace gti_internal {
   constexpr uint8_t async_park_none = 0;
   constexpr uint8_t async_park_task = 1;
   constexpr uint8_t async_park_timer = 2;
+  constexpr uint8_t async_park_group = 3;
 
   // Bits of a frame header's flags field: the sticky cancellation request,
   // and the mark of a wait that a request ended early, which the leaf's
@@ -129,11 +141,137 @@ namespace gti_internal {
     async_enqueue(waiter);
   }
 
+  // One task group's bookkeeping, in the thread-local registry. A group
+  // value holds only its slot index, so it moves freely: members record
+  // `slot + 1` in their header's `group` field, never the group's address.
+  // Unfinished members form a doubly linked chain in spawn order, forward
+  // through their header's `sibling` field and backward through `waiter`,
+  // which a member never uses otherwise (nothing awaits it directly).
+  // Finished members not yet taken form a first-in, first-out list through
+  // their `next` field, in completion order; a done frame is never queued,
+  // so the field is free. `owner` is the frame parked on the group (park
+  // kind group, `wait_token` the slot), or none. `joining` is set while the
+  // owner waits for every member (`await group`) instead of the next one.
+  struct async_group_record {
+    mut uint64_t running;
+    mut uint64_t finished;
+    mut gti_internal::async_waker running_head;
+    mut gti_internal::async_waker running_tail;
+    mut gti_internal::async_waker done_head;
+    mut gti_internal::async_waker done_tail;
+    mut gti_internal::async_waker owner;
+    mut bool joining;
+    mut bool cancelled;
+    async_group_record()
+        : running(0), finished(0),
+          running_head(gti_internal::async_waker_none()),
+          running_tail(gti_internal::async_waker_none()),
+          done_head(gti_internal::async_waker_none()),
+          done_tail(gti_internal::async_waker_none()),
+          owner(gti_internal::async_waker_none()), joining(false),
+          cancelled(false) {}
+  };
+
+  // The argument that admits a call of a group's internal accessors.
+  // Application source cannot name a `gti_internal` type, so only this
+  // module can make one.
+  struct async_group_key {
+    async_group_key() {}
+  };
+
+  thread_local mut std::vector<gti_internal::async_group_record> async_groups{};
+  thread_local mut std::vector<uint64_t> async_group_free{};
+
+  // A fresh, empty record's slot, reusing a freed one first.
+  uint64_t async_group_allocate() {
+    if (async_group_free.empty()) {
+      async_groups.push_back(gti_internal::async_group_record());
+      return async_groups.size() - 1;
+    }
+    uint64_t slot = async_group_free[async_group_free.size() - 1];
+    async_group_free.pop_back();
+    async_groups[slot] = gti_internal::async_group_record();
+    return slot;
+  }
+
+  // Returns a slot whose members have all been taken to the free list.
+  void async_group_free_slot(uint64_t slot) {
+    async_group_free.push_back(slot);
+  }
+
+  // Appends a finished member to its group's completion-order list.
+  void async_group_push_done(uint64_t slot, gti_internal::async_waker frame) {
+    gti_internal::async_waker_set_next(frame, gti_internal::async_waker_none());
+    if (gti_internal::async_waker_is_none(async_groups[slot].done_tail)) {
+      async_groups[slot].done_head = frame;
+    } else {
+      gti_internal::async_waker_set_next(async_groups[slot].done_tail, frame);
+    }
+    async_groups[slot].done_tail = frame;
+    async_groups[slot].finished += 1;
+  }
+
+  // Removes and returns the earliest finished member; the group has one.
+  gti_internal::async_waker async_group_pop_done(uint64_t slot) {
+    gti_internal::async_waker frame = async_groups[slot].done_head;
+    async_groups[slot].done_head = gti_internal::async_waker_next(frame);
+    if (gti_internal::async_waker_is_none(async_groups[slot].done_head)) {
+      async_groups[slot].done_tail = gti_internal::async_waker_none();
+    }
+    async_groups[slot].finished -= 1;
+    gti_internal::async_waker_set_next(frame, gti_internal::async_waker_none());
+    gti_internal::async_waker_set_group(frame, uint64_t(0));
+    return frame;
+  }
+
+  // Unlinks a member from its group's running chain. The chain is doubly
+  // linked: forward through `sibling`, backward through `waiter`, which a
+  // member never uses otherwise (nothing awaits it directly).
+  void async_group_unlink(uint64_t slot, gti_internal::async_waker frame) {
+    gti_internal::async_waker previous = gti_internal::async_waker_waiter(frame);
+    gti_internal::async_waker following = gti_internal::async_waker_sibling(frame);
+    if (gti_internal::async_waker_is_none(previous)) {
+      async_groups[slot].running_head = following;
+    } else {
+      gti_internal::async_waker_set_sibling(previous, following);
+    }
+    if (gti_internal::async_waker_is_none(following)) {
+      async_groups[slot].running_tail = previous;
+    } else {
+      gti_internal::async_waker_set_waiter(following, previous);
+    }
+    gti_internal::async_waker_set_sibling(frame, gti_internal::async_waker_none());
+    gti_internal::async_waker_set_waiter(frame, gti_internal::async_waker_none());
+    async_groups[slot].running -= 1;
+  }
+
+  // A member of the group in `slot` finished: it moves to the finished list
+  // and wakes the owner, which waits for the next member or, when joining,
+  // for the last one.
+  void async_group_member_done(uint64_t slot, gti_internal::async_waker frame) {
+    async_group_unlink(slot, frame);
+    async_group_push_done(slot, frame);
+    gti_internal::async_waker owner = async_groups[slot].owner;
+    if (gti_internal::async_waker_is_none(owner)) {
+      return;
+    }
+    if (async_groups[slot].joining && async_groups[slot].running != 0) {
+      return;
+    }
+    async_groups[slot].owner = gti_internal::async_waker_none();
+    async_wake(owner, frame);
+  }
+
   // The compiler binds this function by its identity in this unit: every
   // async frame calls it with itself once its body has returned and the
   // frame is marked done. It may queue frames; it never resumes or frees
-  // one.
+  // one. A group member reports to its group instead of a waiter.
   void async_completed(gti_internal::async_waker frame) {
+    uint64_t group = gti_internal::async_waker_group(frame);
+    if (group != 0) {
+      async_group_member_done(group - 1, frame);
+      return;
+    }
     gti_internal::async_waker waiter = gti_internal::async_waker_waiter(frame);
     if (gti_internal::async_waker_is_none(waiter)) {
       return;
@@ -341,6 +479,11 @@ namespace gti_internal {
       uint8_t park = gti_internal::async_waker_park(frame);
       if (park == async_park_task) {
         frame = gti_internal::async_waker_wait(frame);
+      } else if (park == async_park_group) {
+        // A frame waiting on a group passes the request to every running
+        // member; it stays parked until the group wakes it.
+        async_group_cancel_members(gti_internal::async_waker_wait_token(frame));
+        return;
       } else {
         if (park == async_park_timer) {
           [[discard]] async_timer_remove(
@@ -353,6 +496,62 @@ namespace gti_internal {
         // wait observes it.
         return;
       }
+    }
+  }
+
+  // Asks every running member of the group in `slot` to cancel. A member
+  // that finishes while a request travels is no longer chained, so each
+  // successor is read before its member is asked.
+  void async_group_cancel_members(uint64_t slot) {
+    mut gti_internal::async_waker member = async_groups[slot].running_head;
+    while (!gti_internal::async_waker_is_none(member)) {
+      gti_internal::async_waker following = gti_internal::async_waker_sibling(member);
+      async_cancel(member);
+      member = following;
+    }
+  }
+
+  // The sticky request of `std::async::cancel(group)`: every running member
+  // is asked now, and every later member as it is spawned.
+  void async_group_cancel(uint64_t slot) {
+    async_groups[slot].cancelled = true;
+    async_group_cancel_members(slot);
+  }
+
+  // Parks `owner` on the group in `slot`. A request already made of the
+  // owner passes on to every running member first.
+  void async_group_park(uint64_t slot, gti_internal::async_waker owner,
+                        bool joining) {
+    if (async_cancel_requested(owner)) {
+      async_group_cancel_members(slot);
+    }
+    async_groups[slot].owner = owner;
+    async_groups[slot].joining = joining;
+    gti_internal::async_waker_set_park(owner, async_park_group);
+    gti_internal::async_waker_set_wait_token(owner, slot);
+  }
+
+  // Adds a released task's frame to the group in `slot`. A member that has
+  // already finished goes straight to the finished list; a running one is
+  // chained, and asked to cancel at once when the group was cancelled.
+  void async_group_add(uint64_t slot, gti_internal::async_waker frame) {
+    gti_internal::async_waker_set_group(frame, slot + 1);
+    if (gti_internal::async_waker_done(frame)) {
+      async_group_push_done(slot, frame);
+      return;
+    }
+    gti_internal::async_waker tail = async_groups[slot].running_tail;
+    gti_internal::async_waker_set_waiter(frame, tail);
+    gti_internal::async_waker_set_sibling(frame, gti_internal::async_waker_none());
+    if (gti_internal::async_waker_is_none(tail)) {
+      async_groups[slot].running_head = frame;
+    } else {
+      gti_internal::async_waker_set_sibling(tail, frame);
+    }
+    async_groups[slot].running_tail = frame;
+    async_groups[slot].running += 1;
+    if (async_groups[slot].cancelled) {
+      async_cancel(frame);
     }
   }
 
@@ -562,6 +761,98 @@ export namespace std::async {
     sleep_awaitable point{deadline};
     return point;
   }
+
+  /// A set of tasks that run concurrently and are taken by the group's
+  /// owner. Like a task, a group must finish: every path that ends its
+  /// lifetime awaits it (directly, through `all`, or through a `?` exit,
+  /// which waits for it), so no member outlives the code that spawned it.
+  /// It moves freely and cannot be copied.
+  ///
+  /// A member must borrow nothing: `spawn` takes only a task whose call has
+  /// no reference or borrowed-state argument (`GTI-S2140`). Await such a
+  /// task directly instead.
+  class task_group<T> {
+  public:
+    // The registry token. Public so that this module's awaitable blocks can
+    // read and consume it; its type is compiler-private, so application
+    // source cannot name the field at all (GTI-S2058).
+    mut gti_internal::async_group token;
+
+    task_group() : token(gti_internal::async_group_make(gti_internal::async_group_allocate())) {}
+    task_group(task_group<T>& other) = delete;
+    task_group(task_group<T>&& other) = default;
+
+    /// Adds `task` to the group. It keeps running on the scheduler; its
+    /// result is taken by `next()`, `all` or `await`. In a cancelled group
+    /// the task is asked to cancel at once.
+    [[unborrowed(task)]] void spawn(std::task<T> task) mut {
+      gti_internal::async_group_add(
+          gti_internal::async_group_slot(this.token),
+          gti_internal::async_task_release(std::move(task)));
+    }
+
+    /// The members whose results have not been taken: running or finished.
+    uint64_t size() {
+      uint64_t slot = gti_internal::async_group_slot(this.token);
+      return gti_internal::async_groups[slot].running +
+             gti_internal::async_groups[slot].finished;
+    }
+
+    /// Awaiting the result produces the next member's result in completion
+    /// order, or an empty optional once the group has no member left. It
+    /// suspends only while every remaining member is still running.
+    next_awaitable<T> next() mut {
+      next_awaitable<T> point{this};
+      return point;
+    }
+
+
+  };
+
+  /// What `task_group<T>::next()` returns. It borrows the group mutably
+  /// until it is awaited, so the group can be neither moved nor awaited in
+  /// the meantime. Awaiting it produces the earliest finished member's
+  /// result, or an empty optional when the group has no member left. A request on the awaiting task passes on to every running
+  /// member; the members report it through their results.
+  class next_awaitable<T> {
+    mut task_group<T>& group;
+
+  public:
+    next_awaitable(mut task_group<T>& group) : group(group) {}
+    next_awaitable(next_awaitable<T>& other) = delete;
+    next_awaitable(next_awaitable<T>&& other) = default;
+
+    /// The group's registry slot, for this module. The key type is
+    /// compiler-private.
+    uint64_t internal_slot(gti_internal::async_group_key key) {
+      return gti_internal::async_group_slot(this.group.token);
+    }
+  };
+
+  /// Asks every running member of `group` to cancel, and marks the group so
+  /// that every member spawned later is asked at once (the request is
+  /// sticky). Returns the group, to be awaited or drained; members report
+  /// the request through their results, which are never removed.
+  task_group<T> cancel<T>(task_group<T> group) {
+    gti_internal::async_group_cancel(gti_internal::async_group_slot(group.token));
+    return group;
+  }
+
+  /// Waits for every member of `group` and returns their results in
+  /// completion order.
+  async std::vector<T> all<std::vector_element T>(task_group<T> group) {
+    mut task_group<T> owned = std::move(group);
+    mut std::vector<T> results{};
+    while (true) {
+      std::optional<T> item = await owned.next();
+      if (!item.has_value()) {
+        break;
+      }
+      results.push_back(std::move(item).value());
+    }
+    await std::move(owned);
+    return results;
+  }
 }
 
 // Awaiting a task waits for its body to finish and takes its result. An
@@ -593,6 +884,71 @@ for <T> concept std::awaitable<std::task<T>> {
   }
   void await_cancel(std::task<T>& operand) {
     gti_internal::async_cancel(gti_internal::async_task_frame(operand));
+  }
+};
+
+// Awaiting a group's `next()`: a finished member's result is taken without
+// suspending; an empty group produces an empty optional; otherwise the
+// awaiter parks on the group until a member finishes. The result never
+// depends on timing: members finish in scheduler order.
+for <std::move_constructible T> concept std::awaitable<std::async::next_awaitable<T>> {
+  using result_type = std::optional<T>;
+  bool await_suspend(std::async::next_awaitable<T>& operand,
+                     gti_internal::async_waker waker) {
+    uint64_t slot = operand.internal_slot(gti_internal::async_group_key());
+    if (gti_internal::async_groups[slot].finished != 0 ||
+        gti_internal::async_groups[slot].running == 0) {
+      return false;
+    }
+    gti_internal::async_group_park(slot, waker, false);
+    return true;
+  }
+  result_type await_resume(std::async::next_awaitable<T> operand,
+                           gti_internal::async_waker waker) {
+    uint64_t slot = operand.internal_slot(gti_internal::async_group_key());
+    if (gti_internal::async_groups[slot].finished == 0) {
+      return std::optional<T>();
+    }
+    return std::optional<T>(gti_internal::async_task_take(
+        gti_internal::async_task_adopt<T>(gti_internal::async_group_pop_done(slot))));
+  }
+  // A request on the wait passes on to every running member, as one on the
+  // waiting frame does; it does not mark the group cancelled.
+  void await_cancel(std::async::next_awaitable<T>& operand) {
+    gti_internal::async_group_cancel_members(
+        operand.internal_slot(gti_internal::async_group_key()));
+  }
+};
+
+// Awaiting a group waits for every member, destroys every result not yet
+// taken, and frees the group.
+for <T> concept std::awaitable<std::async::task_group<T>> {
+  using result_type = void;
+  bool await_suspend(std::async::task_group<T>& operand,
+                     gti_internal::async_waker waker) {
+    uint64_t slot = gti_internal::async_group_slot(operand.token);
+    if (gti_internal::async_groups[slot].running == 0) {
+      return false;
+    }
+    gti_internal::async_group_park(slot, waker, true);
+    return true;
+  }
+  result_type await_resume(mut std::async::task_group<T> operand,
+                           gti_internal::async_waker waker) {
+    uint64_t slot = gti_internal::async_group_release(std::move(operand.token));
+    while (gti_internal::async_groups[slot].finished != 0) {
+      if constexpr (std::meta::type<T>().is_void()) {
+        gti_internal::async_task_take(gti_internal::async_task_adopt<T>(
+            gti_internal::async_group_pop_done(slot)));
+      } else {
+        T discarded = gti_internal::async_task_take(gti_internal::async_task_adopt<T>(
+            gti_internal::async_group_pop_done(slot)));
+      }
+    }
+    gti_internal::async_group_free_slot(slot);
+  }
+  void await_cancel(std::async::task_group<T>& operand) {
+    gti_internal::async_group_cancel(gti_internal::async_group_slot(operand.token));
   }
 };
 

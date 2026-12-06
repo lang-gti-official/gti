@@ -458,7 +458,7 @@ and otherwise rejects represented synchronization in the single-threaded
 profile. Thus unused `<std/thread>` and `<std/atomic>` imports remain valid
 without granting a backend or transform executable concurrent authority.
 
-The combined deterministic serialization is currently `mir-v124`/`mir-body-v96`,
+The combined deterministic serialization is currently `mir-v125`/`mir-body-v96`,
 with `lowered-program-v35` declaration metadata. Function, constructor and
 destructor instances and their sealed
 declarations retain the resolved cold hint and default/hint/never inlining policy;
@@ -5705,11 +5705,12 @@ the hook beside every async instance and records it as
 non-async function, to return `void`, and to take one waker. Closed-world
 optimization keeps it as an open root. Every completing frame calls the hook
 with itself, unconditionally; the compiler reads no waiter. The hook decides
-whom to wake: today the frame's recorded waiter, if that waiter is parked.
+whom to wake: a task group member's group (below), else the frame's recorded
+waiter, if that waiter is parked.
 
 The source scheduler keeps one invariant: a frame is exactly one of running,
 queued (its park kind is none and it is linked through `next`), parked (its
-park kind names what it waits for: a task or a timer) or done. A task await
+park kind names what it waits for: a task, a timer or a task group) or done. A task await
 that must wait records the awaiter as the child's waiter and parks the
 awaiter on the child; a sleep parks on its timer; whoever queues a parked
 frame (`async_wake`, timer expiry) clears its park kind first, so a frame is
@@ -5733,6 +5734,61 @@ sift up or down, O(log n). A request never resumes, frees or tears down a
 frame; it only queues one whose park it cleared, so the state invariant
 holds. A frame cannot reach its own task (its owner holds it), so no request
 targets the running frame except through that frame's own flag.
+
+Task groups (slice 3g). `std::async::task_group<T>` is an ordinary
+`std.async` class whose one field is a prelude token class,
+`gti_internal::async_group`, bound by trusted-prelude identity to the
+`AsyncTaskGroup` compiler capability: a pointer-sized, bitwise-relocatable,
+unique, non-copyable value with no destructor and no borrowed state, whose
+word holds the group's registry slot. The task audit's `ownsTask` counts
+`AsyncTaskGroup` like `AsyncTask`, so a group and every aggregate that owns
+one must finish (`GTI-S2136`, `GTI-S2137`), a `?` exit waits for a local
+group (semantics `isMustFinishType` feeds the plan's `exitWaits`), and the
+verifier's normal-path drop rule applies unchanged. Five trusted intrinsics
+carry the representation, each checked by the program verifier's exact
+frame-operation contract (handle and value shapes, empty failure contract):
+`async_task_release<T>` consumes a task and returns its frame as a waker,
+ending the task's obligation while the frame lives on (effects: moves its
+operand); `async_task_adopt<T>` re-wraps a frame as a fresh task owner that
+must again be consumed; `async_group_make` initializes a token from a slot;
+`async_group_slot` reads a token's slot without consuming it; and
+`async_group_release` consumes a token and returns its slot, which is the
+only way to end a group's obligation. `await group`'s `await_resume` takes the
+group by value and moves the token into that release, so the audit's
+emptied-aggregate rule sees the group end there. The token field is public
+but its type is compiler-private, so application source cannot name it
+(`GTI-S2058`). Everything else is `std.async` source: a thread-local
+registry of group records (running members doubly linked in spawn order
+through the header's `sibling` field and, backward, the `waiter` field that a
+member never otherwise uses; finished members in a completion-order list
+through `next`; the parked owner; join mode; the sticky cancelled bit) with a
+free list, and a completion-hook branch that moves a member whose `group`
+header field is set from the running chain to the finished list and wakes the
+owner (at every completion while it waits in `next()`, at the last one while
+it joins). A frame parked on a group (park kind 3, `wait_token` the slot)
+forwards a request to every running member.
+
+The no-borrow rule of `spawn`. Releasing a task into a group ends the
+caller's loans on it while the frame keeps running, so the task must hold
+none. A standard-library declaration states this with the function attribute
+`[[unborrowed(parameter)]]` (reserved to standard units until RFC 0004;
+`GTI-S2099` elsewhere), which the function instance carries as
+`unborrowedParameters` through HIR and MIR (printed as `unborrowed=[...]`).
+Semantics accepts an argument whose complete borrow dependency set is known
+and empty: a value of a type without borrowed state, a call whose result
+borrows nothing (no reference or borrowed-state argument, non-intrinsic), or
+an `std::move` of a local that cannot be reassigned, retained no dependency
+and was initialized by such a value; anything else is `GTI-S2140`, checked in
+every generic instance. MIR re-checks it (`firstMirBorrowedUnborrowedArgument`,
+`mir_task_audit.cpp`): a forward may-live dataflow over the body's loans (a
+loan starts at the instruction that names it, or body entry, and ends at its
+`EndBorrow`) rejects a call whose unborrowed operand may carry a live loan
+that protects storage outside the operand's own value: a loan produced with
+the operand's value or relayed through the operations that staged it, a live
+loan carried by a binding the operand moves or copies out, or borrow
+dependencies on the operand value. A loan whose every source is rooted at a
+value protects only that value's own shell, as the stored-dependency loan of
+a task call that received no borrowed argument does, and is not carried.
 
 Propagation exit waits (slice 3f). A `?` in an async instance whose HIR plan
 carries `exitWaits` emits them on the residual path, after the residual

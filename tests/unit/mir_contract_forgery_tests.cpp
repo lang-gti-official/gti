@@ -3728,6 +3728,9 @@ struct MirProgramTestAccess {
   static std::vector<MirFunctionInstance> &functions(MirProgram &program) {
     return program.functions;
   }
+  static std::vector<MirClassInstance> &classes(MirProgram &program) {
+    return program.classes;
+  }
 };
 } // namespace lang
 
@@ -4861,4 +4864,216 @@ GTI_UNIT_TEST(async_frame_lowering) {
   async_frames::forgedFrames(frontend);
   async_frames::forgedReplay(frontend);
   return async_frames::failures == 0 ? 0 : 1;
+}
+
+// Async slice 3g: task groups. MIR re-checks the semantic no-borrow rule of
+// an [[unborrowed(...)]] parameter from loan liveness, and the group token is
+// a must-finish capability whose obligation only `async_group_release` ends.
+namespace async_task_groups {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+bool names(const lang::MirVerificationResult &result,
+           std::string_view expected) {
+  return std::any_of(result.errors.begin(), result.errors.end(),
+                     [&](const lang::MirVerificationError &error) {
+                       return error.message.find(expected) != std::string::npos;
+                     });
+}
+
+// `sink` receives a task that borrows `box`; `sink_free` (two parameters)
+// receives one that borrows nothing. Neither declares [[unborrowed]]: the
+// forgeries below add the contract to show what MIR alone accepts.
+constexpr std::string_view source = R"(
+import std.async;
+struct Box {
+  int32_t value;
+};
+async int32_t look(Box& box) { return box.value; }
+async int32_t owned(int32_t value) { return value; }
+int32_t sink(std::task<int32_t> task) { return std::async::run(std::move(task)); }
+int32_t sink_free(std::task<int32_t> task, int32_t extra) {
+  return std::async::run(std::move(task)) + extra;
+}
+async int32_t grouped() {
+  mut std::async::task_group<int32_t> group{};
+  std::task<int32_t> local = owned(1);
+  group.spawn(std::move(local));
+  group.spawn(owned(2));
+  await std::move(group);
+  return 0;
+}
+int main() {
+  Box box{.value = 3};
+  int32_t borrowed = sink(look(box));
+  int32_t free = sink_free(owned(2), 1);
+  return borrowed + free + std::async::run(grouped());
+}
+)";
+
+lang::FrontendResult analyze() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-task-groups/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+// The synchronous function with `arity` parameters whose first parameter is
+// a task: `sink` (1) or `sink_free` (2).
+lang::MirFunctionInstance *sinkWithArity(lang::MirProgram &program,
+                                         std::size_t arity) {
+  std::vector<lang::SemanticType> taskTypes;
+  for (const auto &instance : program.classInstances())
+    if (instance.compilerCapability ==
+        lang::CompilerCapabilityTypeKind::AsyncTask)
+      taskTypes.push_back(instance.type);
+  for (auto &function : lang::MirProgramTestAccess::functions(program))
+    if (!function.body.async && !function.owner &&
+        function.parameterTypes.size() == arity &&
+        function.returnType == lang::SemanticType::Int32 &&
+        std::find(taskTypes.begin(), taskTypes.end(),
+                  function.parameterTypes.front()) != taskTypes.end())
+      return &function;
+  return nullptr;
+}
+
+void unborrowedRecheck() {
+  const lang::FrontendResult frontend = analyze();
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(), "the task group fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
+         "the unmodified task group program verifies");
+
+  // The spawn instance carries its declaration's contract into MIR.
+  std::size_t spawns = 0;
+  for (const auto &function : frontend.mir.functionInstances())
+    if (function.unborrowedParameters == std::vector<std::size_t>{0})
+      ++spawns;
+  expect(spawns == 1, "task_group<int32_t>::spawn keeps [[unborrowed(task)]]");
+
+  {
+    lang::MirProgram program = frontend.mir;
+    auto *sink = sinkWithArity(program, 1);
+    expect(sink != nullptr, "the fixture has sink");
+    if (sink != nullptr) {
+      sink->unborrowedParameters = {0};
+      const auto result = lang::verifyMirProgram(program);
+      expect(!result.valid() &&
+                 names(result, "an unborrowed argument carries a loan"),
+             "MIR rejects a borrowing task passed to an unborrowed parameter");
+      bool found = false;
+      for (const auto address : lang::enumerateMirBodyAddresses(program))
+        if (const auto *body = lang::findMirBody(program, address))
+          found = found || lang::firstMirBorrowedUnborrowedArgument(
+                               program, *body, address)
+                               .has_value();
+      expect(found, "the re-check names the borrowing call");
+    }
+  }
+  {
+    lang::MirProgram program = frontend.mir;
+    auto *sinkFree = sinkWithArity(program, 2);
+    expect(sinkFree != nullptr, "the fixture has sink_free");
+    if (sinkFree != nullptr) {
+      sinkFree->unborrowedParameters = {0};
+      expect(lang::verifyMirProgram(program).valid(),
+             "MIR accepts a task that borrows nothing for an unborrowed "
+             "parameter");
+    }
+  }
+}
+
+// The token's obligation ends only by moving it into async_group_release.
+// A forged copy leaves the moved-from field owning a live group.
+void groupTokenMustFinish() {
+  const lang::FrontendResult frontend = analyze();
+  if (!frontend.canGenerateCode())
+    return;
+  std::vector<lang::SemanticType> tokenTypes;
+  for (const auto &instance : frontend.mir.classInstances())
+    if (instance.compilerCapability ==
+        lang::CompilerCapabilityTypeKind::AsyncTaskGroup)
+      tokenTypes.push_back(instance.type);
+  expect(tokenTypes.size() == 1, "the group token is one capability class");
+
+  {
+    lang::MirProgram program = frontend.mir;
+    bool forged = false;
+    for (const auto address : lang::enumerateMirBodyAddresses(program)) {
+      auto *body = lang::findMirBody(program, address);
+      if (body == nullptr)
+        continue;
+      // The release's operand is the value of a move out of the token's
+      // place; turn that move into a copy.
+      std::vector<lang::MirValueId> released;
+      for (const auto &block : body->blocks)
+        for (const auto &instruction : block.instructions)
+          if (instruction.kind == lang::MirInstructionKind::Call &&
+              instruction.intrinsic == lang::IntrinsicKind::AsyncGroupRelease)
+            for (const auto &operand : instruction.operands)
+              if (operand.kind == lang::MirOperandKind::Value)
+                released.push_back(operand.value);
+      for (const lang::MirValueId value : released)
+        if (const lang::MirValue *definition = body->findValue(value))
+          for (auto &block : body->blocks)
+            for (auto &instruction : block.instructions)
+              if (instruction.id == definition->definition &&
+                  block.id == definition->definitionBlock)
+                for (auto &operand : instruction.operands)
+                  if (operand.kind == lang::MirOperandKind::Move) {
+                    operand.kind = lang::MirOperandKind::Copy;
+                    forged = true;
+                  }
+    }
+    expect(forged, "std.async releases a group token by move");
+    expect(!lang::verifyMirProgram(program).valid(),
+           "MIR rejects a group token copied into its release");
+    // The task audit sees why: the token's owner still holds a live group
+    // where it is destroyed.
+    bool live = false;
+    for (const auto address : lang::enumerateMirBodyAddresses(program))
+      if (const auto *body = lang::findMirBody(program, address))
+        live = live ||
+               lang::firstMirLiveTaskDrop(program, *body, address).has_value();
+    expect(live, "the task audit finds the group token still owned");
+  }
+  {
+    // Without the capability, the token is no longer a frame handle.
+    lang::MirProgram program = frontend.mir;
+    bool forged = false;
+    for (auto &instance : lang::MirProgramTestAccess::classes(program))
+      if (instance.compilerCapability ==
+          lang::CompilerCapabilityTypeKind::AsyncTaskGroup) {
+        instance.compilerCapability = lang::CompilerCapabilityTypeKind::None;
+        forged = true;
+      }
+    expect(forged, "the fixture instantiates the group token");
+    expect(
+        names(lang::verifyMirProgram(program), "async frame header operation"),
+        "MIR rejects group operations on a token without its capability");
+  }
+}
+
+} // namespace
+} // namespace async_task_groups
+
+GTI_UNIT_TEST(async_task_groups) {
+  async_task_groups::unborrowedRecheck();
+  async_task_groups::groupTokenMustFinish();
+  return async_task_groups::failures == 0 ? 0 : 1;
 }

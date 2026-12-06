@@ -5423,6 +5423,16 @@ private:
   [[nodiscard]] ClassId asyncTaskClass() const;
   [[nodiscard]] SemanticType asyncTaskType(SemanticType result) const;
   [[nodiscard]] bool isAsyncTaskType(const SemanticType &type) const;
+  // A must-finish value held directly: a task, or a task group (a class whose
+  // own field is the group token).
+  [[nodiscard]] bool isAsyncTaskGroupType(const SemanticType &type) const;
+  [[nodiscard]] bool isMustFinishType(const SemanticType &type) const;
+  // The unborrowed-argument rule of [[unborrowed(parameter)]] (async slice 3,
+  // std-only until RFC 0004): the argument's complete borrow dependency set
+  // is known and empty.
+  [[nodiscard]] bool argumentCarriesNoBorrow(const Expr *argument) const;
+  void checkUnborrowedArguments(const Call &call, const FunctionInfo &target,
+                                std::span<const ExprPtr> arguments);
   [[nodiscard]] std::optional<ConceptId> awaitableConcept() const;
   [[nodiscard]] SemanticType analyzeAwait(const Unary &expr,
                                           const SemanticType &operandType);

@@ -3101,8 +3101,8 @@ auto SemanticVisitor::Impl::visitExpressionStmt(const ExpressionStmt &stmt)
   const Call *call = directCall(stmt.expression());
 
   // Draft RFC 0015: a task must be awaited, so dropping one unobserved is an
-  // error even under [[discard]].
-  if (isAsyncTaskType(resultType)) {
+  // error even under [[discard]]. So is dropping a task group (slice 3).
+  if (isMustFinishType(resultType)) {
     const ExpressionInfo *info =
         semanticModel.findExpression(*stmt.expression());
     if (info != nullptr && info->category == ValueCategory::Value) {
@@ -3840,6 +3840,41 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
     }
     if (attribute.lexeme == "inline" || attribute.lexeme == "noinline" ||
         attribute.lexeme == "cold") {
+      continue;
+    }
+    if (attribute.lexeme == "unborrowed") {
+      // Async slice 3: the argument of the named by-value parameter carries
+      // no borrow. Std-only until RFC 0004 settles how a user states it, so
+      // no user API meets a 'static-style bound first.
+      const SourceUnit *unit =
+          sourceGraph ? sourceGraph->findUnit(currentSourceUnit) : nullptr;
+      const auto named =
+          contract.argument
+              ? std::find_if(stmt.parameters().begin(), stmt.parameters().end(),
+                             [&](const Parameter &parameter) {
+                               return parameter.name.lexeme ==
+                                      contract.argument->lexeme;
+                             })
+              : stmt.parameters().end();
+      const std::size_t index =
+          static_cast<std::size_t>(named - stmt.parameters().begin());
+      if (unit == nullptr ||
+          (!unit->prelude && unit->role != SourceUnitRole::StandardLibrary)) {
+        reportContract(attribute,
+                       "[[unborrowed(...)]] is reserved for the standard "
+                       "library until RFC 0004 decides how a declaration "
+                       "states that an argument carries no borrow.");
+      } else if (named == stmt.parameters().end()) {
+        reportContract(attribute, "[[unborrowed(...)]] must name a parameter "
+                                  "of this function.");
+      } else if (named->pack || (functionInfo != nullptr &&
+                                 index < functionInfo->parameterTypes.size() &&
+                                 functionInfo->parameterTypes[index].kind ==
+                                     SemanticType::Reference)) {
+        reportContract(attribute, "[[unborrowed(...)]] names a by-value "
+                                  "parameter: a reference argument always "
+                                  "borrows.");
+      }
       continue;
     }
     if (attribute.lexeme == "test") {

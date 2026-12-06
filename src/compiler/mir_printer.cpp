@@ -286,7 +286,7 @@ public:
     const bool classAliases = std::any_of(
         program.classInstances().begin(), program.classInstances().end(),
         [](const auto &instance) { return !instance.typeAliases.empty(); });
-    output << "mir-v124 valid=" << program.valid() << '\n';
+    output << "mir-v125 valid=" << program.valid() << '\n';
     if (program.requiresNativeObjectLayout())
       output << "native-object-layout\n";
     for (const auto &storage : program.foreignStorageDeclarations()) {
@@ -763,6 +763,11 @@ public:
              << static_cast<unsigned>(instance.cThreadOperation)
              << " process-memory-operation="
              << static_cast<unsigned>(instance.processMemoryOperation);
+      if (!instance.unborrowedParameters.empty()) {
+        output << " unborrowed=[";
+        list(instance.unborrowedParameters);
+        output << ']';
+      }
       effectSummary(instance.effectSummary);
       if (instance.asyncCompletionTarget)
         output << " async-completion=" << *instance.asyncCompletionTarget;

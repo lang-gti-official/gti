@@ -1669,6 +1669,9 @@ struct MirFunctionInstance {
   FunctionCodegenAttributes codegenAttributes;
   CThreadRuntimeOperation cThreadOperation = CThreadRuntimeOperation::None;
   bool threadConfinedCallback = false;
+  // Async slice 3: parameters named by [[unborrowed(...)]], ascending. The
+  // argument a call passes there carries no live loan (program verification).
+  std::vector<std::size_t> unborrowedParameters;
   ProcessMemoryRuntimeOperation processMemoryOperation =
       ProcessMemoryRuntimeOperation::None;
   BorrowOriginKind returnBorrowOrigin = BorrowOriginKind::None;

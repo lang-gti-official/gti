@@ -9037,10 +9037,20 @@ staticStorageLoan(const MirProgram &program, const MirBody &body,
                      [](const auto &dependency) {
                        return dependency.access == AccessMode::Mutable;
                      }));
+    // The summary's access is an upper bound: callers keep its supplier
+    // exclusively borrowed while the result lives. A carrier result whose
+    // loan only reads that supplier (a task from a call that reads a mutable
+    // parameter) is weaker than the summary and stays sound. A reference
+    // result's access is its type, so it must match exactly.
+    const bool weakerCarrierResult =
+        loan != nullptr &&
+        instance.returnType.kind != SemanticType::Reference &&
+        instance.returnBorrowAccess == AccessMode::Mutable &&
+        loan->access == AccessMode::ReadOnly;
     if (loan == nullptr || loan->kind != MirLoanKind::Return ||
         !loan->escapes || understatedReceiverResult ||
         (!completeConditionalResult && !mixedExclusiveResult &&
-         loan->access != instance.returnBorrowAccess)) {
+         !weakerCarrierResult && loan->access != instance.returnBorrowAccess)) {
       return verificationFailure(
           body, instance.id,
           "owner-dependent return loan does not match the function "
@@ -16037,14 +16047,36 @@ exactWrappingAtomicContract(const MirProgram &program, const MirBody &body,
 [[nodiscard]] bool
 exactAsyncFrameIntrinsicContract(const MirProgram &program,
                                  const MirInstruction &instruction) {
-  enum class Value { None, Waker, Bool, UInt8, UInt64 };
-  bool task = false;
+  enum class Value { None, Waker, Bool, UInt8, UInt64, Task, Group };
+  // The first operand: a waker by value, or a task or group token by
+  // reference or by value, or a slot.
+  enum class Handle { Waker, TaskReference, Task, GroupReference, Group, Slot };
+  Handle handleKind = Handle::Waker;
   Value input = Value::None;
   Value output = Value::None;
   switch (instruction.intrinsic) {
   case IntrinsicKind::AsyncTaskFrame:
-    task = true;
+    handleKind = Handle::TaskReference;
     output = Value::Waker;
+    break;
+  case IntrinsicKind::AsyncTaskRelease:
+    handleKind = Handle::Task;
+    output = Value::Waker;
+    break;
+  case IntrinsicKind::AsyncTaskAdopt:
+    output = Value::Task;
+    break;
+  case IntrinsicKind::AsyncGroupMake:
+    handleKind = Handle::Slot;
+    output = Value::Group;
+    break;
+  case IntrinsicKind::AsyncGroupSlot:
+    handleKind = Handle::GroupReference;
+    output = Value::UInt64;
+    break;
+  case IntrinsicKind::AsyncGroupRelease:
+    handleKind = Handle::Group;
+    output = Value::UInt64;
     break;
   case IntrinsicKind::AsyncWakerDone:
     output = Value::Bool;
@@ -16087,6 +16119,14 @@ exactAsyncFrameIntrinsicContract(const MirProgram &program,
     return instance != nullptr && instance->sourceUnit != 0 &&
            instance->compilerCapability == kind;
   };
+  const auto task = [&](const SemanticType &type) {
+    return type.kind == SemanticType::Class && type.arguments.size() == 1 &&
+           capability(type, CompilerCapabilityTypeKind::AsyncTask);
+  };
+  const auto group = [&](const SemanticType &type) {
+    return type.kind == SemanticType::Class && type.arguments.empty() &&
+           capability(type, CompilerCapabilityTypeKind::AsyncTaskGroup);
+  };
   const auto matches = [&](const SemanticType &type, Value value) {
     switch (value) {
     case Value::None:
@@ -16100,18 +16140,46 @@ exactAsyncFrameIntrinsicContract(const MirProgram &program,
       return type == SemanticType::UInt8;
     case Value::UInt64:
       return type == SemanticType::UInt64;
+    case Value::Task:
+      return task(type);
+    case Value::Group:
+      return group(type);
     }
     return false;
   };
   const SemanticType &handle = instruction.parameterTypes.empty()
                                    ? SemanticType::Unknown
                                    : instruction.parameterTypes.front();
-  const bool handleValid =
-      task ? handle.kind == SemanticType::Reference &&
-                 handle.arguments.size() == 1 &&
-                 capability(handle.arguments.front(),
-                            CompilerCapabilityTypeKind::AsyncTask)
-           : matches(handle, Value::Waker);
+  const auto referenceTo = [&](const auto &accepts) {
+    return handle.kind == SemanticType::Reference &&
+           handle.arguments.size() == 1 && accepts(handle.arguments.front());
+  };
+  bool handleValid = false;
+  switch (handleKind) {
+  case Handle::Waker:
+    handleValid = matches(handle, Value::Waker);
+    break;
+  case Handle::TaskReference:
+    handleValid = referenceTo(task);
+    break;
+  case Handle::Task:
+    handleValid = task(handle);
+    break;
+  case Handle::GroupReference:
+    handleValid = referenceTo(group);
+    break;
+  case Handle::Group:
+    handleValid = group(handle);
+    break;
+  case Handle::Slot:
+    handleValid = handle == SemanticType::UInt64;
+    break;
+  }
+  // A released task's result type is the task's own; an adopted task's is
+  // the instance's type argument, which semantics took from the call.
+  if (instruction.intrinsic == IntrinsicKind::AsyncTaskAdopt &&
+      instruction.info.type.arguments.size() != 1)
+    return false;
   const std::size_t arity = input == Value::None ? 1 : 2;
   return instruction.kind == MirInstructionKind::Call &&
          instruction.operation == MirOperation::None && !instruction.receiver &&
@@ -26154,6 +26222,14 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
                                .instruction = live->instruction,
                                .message = "a task may still be owned where a "
                                           "normal path destroys it"});
+    if (const auto borrowed =
+            firstMirBorrowedUnborrowedArgument(program, *body, address))
+      result.errors.push_back({.bodyKind = address.kind,
+                               .owner = address.owner,
+                               .block = borrowed->block,
+                               .instruction = borrowed->instruction,
+                               .message = "an unborrowed argument carries a "
+                                          "loan"});
   }
   appendVerification(result, mir_detail::verifyMirAsyncFrames(program));
   if (result.valid())

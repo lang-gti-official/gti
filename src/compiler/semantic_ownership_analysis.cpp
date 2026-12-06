@@ -856,6 +856,22 @@ auto SemanticVisitor::Impl::typeTraits(
                               .shareCapable = false,
                               .relocation = RelocationKind::Bitwise};
   }
+  if (owner.compilerCapability == CompilerCapabilityTypeKind::AsyncTaskGroup) {
+    // One registry slot of a task group. Like a task its cleanup obligation
+    // is tracked so MIR can prove every group is awaited, and it never
+    // crosses a thread; its members hold no loans, so neither does it.
+    visiting.pop_back();
+    return SemanticTypeTraits{.ownership = OwnershipKind::Unique,
+                              .drop = DropKind::Lexical,
+                              .copyable = false,
+                              .movable = true,
+                              .copyAssignable = false,
+                              .moveAssignable = false,
+                              .containsBorrowedState = false,
+                              .transferCapable = false,
+                              .shareCapable = false,
+                              .relocation = RelocationKind::Bitwise};
+  }
   if (owner.compilerCapability == CompilerCapabilityTypeKind::AsyncWaker) {
     visiting.pop_back();
     return SemanticTypeTraits{.ownership = OwnershipKind::Value,
@@ -8327,6 +8343,11 @@ auto SemanticVisitor::Impl::trustedIntrinsicKind(
         {"async_task_ready", IntrinsicKind::AsyncTaskReady},
         {"async_task_frame", IntrinsicKind::AsyncTaskFrame},
         {"async_task_take", IntrinsicKind::AsyncTaskTake},
+        {"async_task_release", IntrinsicKind::AsyncTaskRelease},
+        {"async_task_adopt", IntrinsicKind::AsyncTaskAdopt},
+        {"async_group_make", IntrinsicKind::AsyncGroupMake},
+        {"async_group_slot", IntrinsicKind::AsyncGroupSlot},
+        {"async_group_release", IntrinsicKind::AsyncGroupRelease},
         {"async_waker_none", IntrinsicKind::AsyncWakerNone},
         {"async_waker_is_none", IntrinsicKind::AsyncWakerIsNone},
         {"async_waker_done", IntrinsicKind::AsyncWakerDone},

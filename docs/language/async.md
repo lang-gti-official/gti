@@ -1,6 +1,6 @@
 # Async Functions and Await
 
-Status: Working draft of slices 1 and 2, and steps 3a to 3e of slice 3, of the draft
+Status: Working draft of slices 1 and 2, and steps 3a to 3g of slice 3, of the draft
 [RFC 0015](https://github.com/lang-gti-official/rfcs/pull/16). The RFC is not
 an accepted design; this chapter records what the reference compiler
 implements today and marks the RFC's other parts as future work.
@@ -9,8 +9,8 @@ An async function is a function whose body can pause at an `await` and
 continue later, without a thread of its own. Calling one starts a **task**;
 awaiting the task waits for its body to finish and takes its result. Tasks
 run on one thread with a deterministic scheduler, which can also suspend a
-task until a deadline (section 5) and ask a task to stop early (section 6).
-There is no I/O yet.
+task until a deadline (section 5), ask a task to stop early (section 6) and
+run a set of tasks as a group (section 7). There is no I/O yet.
 
 ## 1. Declaring an async function
 
@@ -340,7 +340,79 @@ The exit waits only where it is certain what the function owns. These stay
 A reference to a waited-for task that is still live across the `?` conflicts
 with the exit's move of the task (`GTI-S2017`).
 
-## 7. Borrowing
+## 7. Task groups
+
+`std::async::task_group<T>` runs any number of tasks of one result type
+concurrently and hands their results to its owner as they finish:
+
+```gti
+import std.async;
+import std.chrono;
+import std.optional;
+
+async int32_t after(int32_t value, int64_t ms) {
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(ms));
+  return value;
+}
+
+async int32_t sum() {
+  mut std::async::task_group<int32_t> group{};
+  group.spawn(after(1, 30));
+  group.spawn(after(2, 10));
+  mut int32_t total = 0;
+  while (true) {
+    std::optional<int32_t> item = await group.next();  // 2, then 1
+    if (!item.has_value()) {
+      break;
+    }
+    total += item.value();
+  }
+  await std::move(group);
+  return total;
+}
+```
+
+- `spawn(task)` adds a task to the group. The task keeps running on the
+  scheduler; the group owns it from then on.
+- `next()` returns an awaitable that borrows the group mutably until it is
+  awaited. Awaiting it produces the earliest finished member's result that
+  has not been taken, as an `std::optional<T>`, without suspending when one
+  is ready; an empty optional once no member is left; and otherwise suspends
+  until a member finishes. Results arrive in completion order, which the
+  scheduler fixes, so the order is deterministic.
+- `size()` counts the members whose results have not been taken.
+- `await group` (consuming the group) waits until every member has finished,
+  destroys every result not taken, and frees the group. It is `void`.
+- `std::async::all(group)` is an async function that waits for every member
+  and returns their results, in completion order, as a `std::vector<T>`.
+- `std::async::cancel(group)` asks every running member to cancel and
+  returns the group. The request is sticky: a member spawned into the
+  cancelled group later is asked at once. Members report the request
+  through their results, which are never removed.
+
+A group must finish like a task: discarding one returned by a call is
+`GTI-S2136`, a normal path that may still own an unfinished group is
+`GTI-S2137`, and a `?` exit in an async function asks a group that a local
+owns to cancel and waits for all of its members, as for a task (section 6).
+A request on a task that is waiting in `next()` or `await group` passes on to
+every running member of that group. A group moves freely, between locals and
+into aggregates, and cannot be copied; `next()` and `await group` work after
+any move.
+
+**Members borrow nothing.** `spawn` keeps its task beyond the call, past the
+end of every loan the caller could check, so the task must not hold one. A
+task whose call received a reference, or a value of a type that holds
+borrowed state, is rejected with `GTI-S2140`, directly, through a local, or
+in a generic instance whose type argument borrows. A member that only needs a
+value read from borrowed storage receives the value. Await a borrowing task
+directly instead of spawning it. The compiler checks this from the
+argument's complete borrow dependency set and re-checks it on MIR loan
+liveness. The rule is written on `spawn`'s parameter as
+`[[unborrowed(task)]]`; the attribute is reserved to the standard library
+(`GTI-S2099` elsewhere) until RFC 0004 decides how a declaration states that
+an argument carries no borrow.
+
+## 8. Borrowing
 
 Each local of an async function lives in the task's frame, which does not
 move while the task is suspended. References between locals therefore stay
@@ -416,7 +488,7 @@ access: a caller may read what `b` reads, but not what `a` reads, until the
 combined task is consumed. Two arguments that borrow one owner in conflicting
 ways are rejected at the call (`GTI-S2017`).
 
-## 8. Failure
+## 9. Failure
 
 A failure inside a task is contained there: the task's live locals are
 cleaned up and the process terminates with the failure report, as for any
@@ -429,19 +501,23 @@ is, and it may borrow storage that the same cleanup destroys. Such a frame
 must never run again, so `std::async::run` called during failure cleanup, for
 example from a destructor, panics before any task resumes. That panic is a
 second failure, reported as `GTI-R0014` with both records. The frame of a
-task destroyed this way is not released: its memory is reclaimed when the
+task destroyed this way is not released, nor are the frames of a task
+group's members when failure cleanup destroys the group: their memory is
+reclaimed when the
 failing process ends: heap memory outlives a managed worker thread, so a
 worker's failure, which re-raises when the worker is joined, does not reclaim
 it.
 
-## 9. Not yet supported
+## 10. Not yet supported
 
 These parts of RFC 0015 are future work:
 
 - async member functions, async `main`, async lambdas, and async functions
   with parameter packs;
-- task groups and the combinators `all`, `race` and `timeout` (the rest of
-  slice 3);
+- the combinators `all`, `race` and `timeout` over individual tasks (step
+  3h of slice 3);
+- group members that borrow: a group cannot yet carry its members' loans
+  (RFC 0004);
 - async sockets, HTTP and processes (slices 4 and 5);
 - multi-threaded scheduling, and sending tasks between threads;
 - user-defined awaitable types;

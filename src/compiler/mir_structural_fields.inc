@@ -277,14 +277,14 @@ MIR_RECEIPT_FIELDS(
     entryArgumentAppendTarget, staticMember, receiverMutability,
     overloadedOperator, constexprFunction, proceduralFunction, requiresUnsafe,
     neverReturns, tracksCaller, codegenAttributes, cThreadOperation,
-    threadConfinedCallback, processMemoryOperation, returnBorrowOrigin,
-    explicitReturnBorrowOrigin, returnBorrowParameter, returnBorrowAccess,
-    returnBorrowParameters, returnBorrowFields, completeReturnBorrow,
-    returnBorrowPlace, restoresReferenceResult, restoredBorrowFields,
-    ownedPointeeProjection, linkage, externalSymbol, cArrayCountParameter,
-    virtualMethod, pureVirtual, overrideMethod, virtualRoots,
-    callableParameters, definitionKind, mayRaiseDefinedFailure, effectSummary,
-    asyncCompletionTarget, async, body)
+    threadConfinedCallback, unborrowedParameters, processMemoryOperation,
+    returnBorrowOrigin, explicitReturnBorrowOrigin, returnBorrowParameter,
+    returnBorrowAccess, returnBorrowParameters, returnBorrowFields,
+    completeReturnBorrow, returnBorrowPlace, restoresReferenceResult,
+    restoredBorrowFields, ownedPointeeProjection, linkage, externalSymbol,
+    cArrayCountParameter, virtualMethod, pureVirtual, overrideMethod,
+    virtualRoots, callableParameters, definitionKind, mayRaiseDefinedFailure,
+    effectSummary, asyncCompletionTarget, async, body)
 MIR_RECEIPT_FIELDS(MirHostedStartupOperation, id, kind, failureBehavior, block,
                    instruction, place, value, dropObligation, failureRecord,
                    cleanupBoundary, terminator)

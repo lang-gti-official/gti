@@ -542,6 +542,15 @@ enum class IntrinsicKind {
   AsyncTaskReady,
   AsyncTaskFrame,
   AsyncTaskTake,
+  // Async slice 3 task groups: a released task's frame keeps running owned
+  // by a group registry slot; adopt re-wraps it to take its result. The
+  // group token (AsyncTaskGroup) is made from, read as and released to its
+  // slot.
+  AsyncTaskRelease,
+  AsyncTaskAdopt,
+  AsyncGroupMake,
+  AsyncGroupSlot,
+  AsyncGroupRelease,
   AsyncWakerNone,
   AsyncWakerIsNone,
   AsyncWakerDone,
@@ -690,6 +699,9 @@ enum class CompilerCapabilityTypeKind {
   // confined) and gti_internal::async_waker (copyable frame-header handle).
   AsyncTask,
   AsyncWaker,
+  // Async slice 3: gti_internal::async_group, a task group's must-finish
+  // token (one registry slot index, move-only, thread confined, no loans).
+  AsyncTaskGroup,
 };
 
 enum class ProgramEntryKind {

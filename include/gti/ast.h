@@ -2726,6 +2726,20 @@ public:
   [[nodiscard]] bool hasFunctionAttribute(std::string_view name) const {
     return findFunctionAttribute(name) != nullptr;
   }
+  // Async slice 3: `[[unborrowed(name)]]` names a parameter whose argument
+  // must carry no borrow (std-only until RFC 0004). The indices of the named
+  // parameters, ascending; a name that matches no parameter is omitted (the
+  // attribute check reports it).
+  [[nodiscard]] std::vector<std::size_t> unborrowedParameters() const {
+    std::vector<std::size_t> result;
+    for (std::size_t index = 0; index < parameters().size(); ++index)
+      for (const FunctionAttribute &attribute : functionAttributes_)
+        if (attribute.name.lexeme == "unborrowed" && attribute.argument &&
+            attribute.argument->lexeme == parameters()[index].name.lexeme &&
+            (result.empty() || result.back() != index))
+          result.push_back(index);
+    return result;
+  }
   // Typed macros share signature syntax and lookup with functions, but are
   // source declarations, not an attribute or an executable callable body.
   void setMacroKeyword(Token keyword) { macroKeyword_ = std::move(keyword); }

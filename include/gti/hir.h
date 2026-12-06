@@ -799,6 +799,9 @@ struct HirFunctionInstance {
   FunctionCodegenAttributes codegenAttributes;
   CThreadRuntimeOperation cThreadOperation = CThreadRuntimeOperation::None;
   bool threadConfinedCallback = false;
+  // Async slice 3: parameters named by [[unborrowed(...)]], ascending; each
+  // call's argument there carries no loan (MIR re-checks semantics).
+  std::vector<std::size_t> unborrowedParameters;
   ProcessMemoryRuntimeOperation processMemoryOperation =
       ProcessMemoryRuntimeOperation::None;
   LanguageLinkage linkage = LanguageLinkage::Gti;

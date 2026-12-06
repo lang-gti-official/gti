@@ -1371,6 +1371,14 @@ private:
                                                      : assignment());
           attribute.testClose = consume(
               TokenKind::RIGHT_PAREN, "Expect ')' after test case arguments.");
+        } else if (attribute.name.lexeme == "unborrowed" &&
+                   match({TokenKind::LEFT_PAREN})) {
+          // Names the parameter whose argument must carry no borrow.
+          attribute.argument =
+              consume(TokenKind::IDENTIFIER,
+                      "Expect a parameter name in '[[unborrowed(name)]]'.");
+          consume(TokenKind::RIGHT_PAREN,
+                  "Expect ')' after the parameter name.");
         } else if (check(TokenKind::LEFT_PAREN)) {
           if (attribute.name.lexeme == "inline" ||
               attribute.name.lexeme == "noinline" ||

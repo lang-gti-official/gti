@@ -32,6 +32,11 @@ namespace gti_internal {
   // What a task's borrows designate (draft RFC 0015): the referents of its
   // call's reference and borrowed-state arguments. Never constructed.
   class async_borrows {};
+  // The must-finish token of a task group (async slice 3): one slot of the
+  // std.async group registry. Like a task it cannot be dropped on a normal
+  // path, so the group that owns it must be awaited; unlike a task it holds
+  // no loans. Bound like the types above.
+  class async_group {};
 
   // The identity-bound public logical-size check raises index_out_of_bounds
   // when `index >= size`, so container indexing reports the logical bound
@@ -409,6 +414,17 @@ namespace gti_internal {
   gti_internal::async_waker async_task_frame<T>(std::task<T>& task);
   // Moves the finished result out and releases the frame.
   T async_task_take<T>(std::task<T> task);
+  // Ends the task's obligation without completing it and returns its frame,
+  // which keeps running. Sound only for a task that holds no loan: std.async
+  // releases tasks only through an [[unborrowed(...)]] parameter.
+  gti_internal::async_waker async_task_release<T>(std::task<T> task);
+  // Re-wraps a released frame that std.async knows holds a `T` result.
+  std::task<T> async_task_adopt<T>(gti_internal::async_waker frame);
+  // A group token for registry slot `slot`, its slot, and the end of its
+  // obligation (it returns the slot).
+  gti_internal::async_group async_group_make(uint64_t slot);
+  uint64_t async_group_slot(gti_internal::async_group& group);
+  uint64_t async_group_release(gti_internal::async_group group);
   gti_internal::async_waker async_waker_none();
   bool async_waker_is_none(gti_internal::async_waker waker);
   // Whether the frame's body has returned.

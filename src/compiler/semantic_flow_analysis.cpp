@@ -3625,6 +3625,11 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
         case IntrinsicKind::AsyncTaskReady:
         case IntrinsicKind::AsyncTaskFrame:
         case IntrinsicKind::AsyncTaskTake:
+        case IntrinsicKind::AsyncTaskRelease:
+        case IntrinsicKind::AsyncTaskAdopt:
+        case IntrinsicKind::AsyncGroupMake:
+        case IntrinsicKind::AsyncGroupSlot:
+        case IntrinsicKind::AsyncGroupRelease:
         case IntrinsicKind::AsyncWakerNone:
         case IntrinsicKind::AsyncWakerIsNone:
         case IntrinsicKind::AsyncWakerDone:
@@ -4082,6 +4087,20 @@ auto SemanticVisitor::Impl::analyze(const Expr &expr,
   if (const auto *call = exprAs<Call>(&expr);
       call && !expressionAlias && !directInitialization)
     preserveRawCallWrites(*call);
+  // Async slice 3: [[unborrowed(...)]] arguments, once the call is resolved.
+  if (const auto *call = exprAs<Call>(&expr);
+      call && !expressionAlias && !directInitialization) {
+    if (const ResolvedCallInfo *resolved = semanticModel.findCall(*call);
+        resolved != nullptr && resolved->function != 0) {
+      const FunctionInfo *target =
+          semanticModel.findFunction(resolved->function);
+      if (target == nullptr && instanceBaseModel != nullptr)
+        target = instanceBaseModel->findFunction(resolved->function);
+      if (target != nullptr && target->declaration != nullptr &&
+          target->declaration->hasFunctionAttribute("unborrowed"))
+        checkUnborrowedArguments(*call, *target, call->arguments());
+    }
+  }
   if (const auto *call = exprAs<Call>(&expr);
       call && !expressionAlias && !directInitialization)
     invalidateRawCallOrigins(call);

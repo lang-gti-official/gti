@@ -3974,6 +3974,68 @@
       ]
     },
     {
+      "id": "async.task_groups",
+      "source": "stdlib/std/async.gti",
+      "status": "executable",
+      "operations": [
+        "gti_internal::async_group_add",
+        "gti_internal::async_group_allocate",
+        "gti_internal::async_group_cancel",
+        "gti_internal::async_group_cancel_members",
+        "gti_internal::async_group_free",
+        "gti_internal::async_group_free_slot",
+        "gti_internal::async_group_key",
+        "gti_internal::async_group_member_done",
+        "gti_internal::async_group_park",
+        "gti_internal::async_group_pop_done",
+        "gti_internal::async_group_push_done",
+        "gti_internal::async_group_record",
+        "gti_internal::async_group_unlink",
+        "gti_internal::async_groups",
+        "gti_internal::async_park_group",
+        "std::async::all",
+        "std::async::next_awaitable",
+        "std::async::task_group"
+      ],
+      "test_paths": [
+        "tests/ui/async/groups/all_results.gti",
+        "tests/ui/async/groups/await_destroys_results.gti",
+        "tests/ui/async/groups/cancel_group.gti",
+        "tests/ui/async/groups/empty_and_void.gti",
+        "tests/ui/async/groups/moved_group.gti",
+        "tests/ui/async/groups/next_completion_order.gti",
+        "tests/ui/async/groups/owned_members.gti",
+        "tests/ui/async/groups/owner_cancel_forwarded.gti",
+        "tests/ui/async/groups/propagate_waits_for_group.gti"
+      ],
+      "required_instantiations": [
+        "next() producing results in completion order at exact virtual times, then an empty optional",
+        "await group destroying every untaken result in completion order, including a member finished at spawn",
+        "all(group) collecting every result in completion order, and an empty group",
+        "a group of void tasks and an empty group awaited without suspending",
+        "a group moved between locals and through an aggregate field across suspensions",
+        "cancel(group) reaching members at a sleep, a child await, a polling loop and a finished member, with exact destructor counts, and a later spawn asked at once",
+        "a request on the owner waiting in next() forwarded to every running member",
+        "a ? exit cancelling and waiting for a local group",
+        "members formed from owned locals, owned user types and generic instances accepted by semantics and MIR"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "docs/architecture/mir.md",
+        "stdlib/std/async.gti",
+        "tests/slow/async/cancel_group_o3.gti",
+        "tests/slow/async/next_completion_order_o3.gti",
+        "tests/slow/async/propagate_waits_for_group_o3.gti",
+        "tests/ui/async/groups/borrowing_member.gti",
+        "tests/ui/async/groups/borrowing_member_generic.gti",
+        "tests/ui/async/groups/group_discarded.gti",
+        "tests/ui/async/groups/group_not_finished.gti",
+        "tests/ui/async/groups/next_borrows_group.gti",
+        "tests/ui/async/groups/token_private.gti",
+        "tests/ui/async/groups/unborrowed_reserved.gti"
+      ]
+    },
+    {
       "id": "async.timers",
       "source": "stdlib/std/async.gti",
       "status": "executable",

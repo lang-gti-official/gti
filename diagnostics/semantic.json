@@ -288,6 +288,15 @@
     "arguments": 1
   },
   {
+    "id": "UnborrowedArgumentBorrows",
+    "code": "GTI-S2140",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "async",
+    "format": "This argument may carry a borrow, but '{0}' keeps it beyond the call and requires an argument that borrows nothing.",
+    "arguments": 1
+  },
+  {
     "id": "AnalysisErrorLimit",
     "code": "GTI-D0002",
     "phase": "Driver",

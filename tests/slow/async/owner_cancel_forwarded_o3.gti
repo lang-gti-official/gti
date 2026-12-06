@@ -1,0 +1,74 @@
+// A request on a task waiting in `next()` passes on to every running member
+// of the group; the waiter stays parked until a member finishes. Here the
+// owner is asked at 5 ms and both members' sleeps end then. The owner's
+// request is sticky, so its next wait on the group passes it on to the
+// member it spawned afterwards as well.
+//@ slow
+//@ opt: O3
+//@ reason: task group registry, completion hook and member cancellation under O3 inlining
+//@ run-pass
+//@ stdout: 5 ms: cancelled 1
+//@ stdout: 5 ms: cancelled 2
+//@ stdout: 5 ms: cancelled 3
+//@ stdout: owner 3
+import std.async;
+import std.chrono;
+import std.optional;
+
+thread_local mut int64_t origin = 0;
+
+int64_t elapsed_ms() {
+  return (std::async::now().time_since_origin().count() - origin) / 1000000;
+}
+
+struct Outcome {
+  int32_t id;
+  bool cancelled;
+};
+
+async Outcome sleeper(int32_t id, int64_t ms) {
+  auto slept = await std::async::sleep(std::chrono::milliseconds(ms));
+  Outcome outcome{.id = id, .cancelled = !slept.has_value()};
+  return outcome;
+}
+
+void report(Outcome& outcome) {
+  std::print(elapsed_ms());
+  std::print(outcome.cancelled ? " ms: cancelled " : " ms: done ");
+  std::println(outcome.id);
+}
+
+async int32_t owner() {
+  mut std::async::task_group<Outcome> group{};
+  group.spawn(sleeper(1, 100));
+  group.spawn(sleeper(2, 200));
+  mut int32_t count = 0;
+  while (true) {
+    std::optional<Outcome> item = await group.next();
+    if (!item.has_value()) {
+      break;
+    }
+    report(item.value());
+    count += 1;
+    if (count == 2) {
+      // Asked when the owner next waits on the group.
+      group.spawn(sleeper(3, 10));
+    }
+  }
+  await std::move(group);
+  return count;
+}
+
+async int32_t top() {
+  origin = std::async::now().time_since_origin().count();
+  std::task<int32_t> running = owner();
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(5));
+  int32_t count = await std::async::cancel(std::move(running));
+  std::print("owner ");
+  std::println(count);
+  return 0;
+}
+
+int main() {
+  return std::async::run_with_virtual_clock(top());
+}

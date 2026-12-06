@@ -6672,7 +6672,12 @@ resume function dispatches on) and `done` (whether the body has returned).
 Every other field is `std.async`'s, read and written only through the header
 accessors and never interpreted by the backend: the run-queue link, the
 waker to wake on completion, the cancellation flags, what a parked frame waits
-for and its wait token, a sibling link and a group slot. The result follows at
+for and its wait token, a sibling link and a group slot. A task group's token
+(`AsyncTaskGroup`, slice 3g) is a pointer-sized word that holds the group's
+registry slot: `async_group_make` is an `inttoptr` of the slot,
+`async_group_slot` and `async_group_release` a `ptrtoint`, and
+`async_task_release`/`async_task_adopt` pass the frame address through
+unchanged. The result follows at
 the header size rounded up to the result's alignment, then one slot per
 frame-resident storage location (`Layouts::asyncFrame`).
 

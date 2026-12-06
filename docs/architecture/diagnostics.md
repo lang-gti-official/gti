@@ -40,7 +40,8 @@ about the argument shape or span import. The path literal anchors file lookup,
 containment, file-kind, and resource-limit errors. Compilation and the editor
 use the same loaded snapshot for these diagnostics.
 
-`GTI-S2131` through `GTI-S2139` belong to draft RFC 0015 (async slice 1).
+`GTI-S2131` through `GTI-S2140` belong to draft RFC 0015 (async slices 1
+and 3).
 Misplaced `async` and `await` used as a name are parser diagnostics
 (`GTI-P0001`, `GTI-P0002`). See
 [lexical syntax](../language/lexical-and-syntax.md#23-tokens-and-identifiers).
@@ -63,10 +64,12 @@ Misplaced `async` and `await` used as a name are parser diagnostics
   the standard library.
 - `GTI-S2135` rejects an `await` operand that is a place other than a whole
   local or by-value parameter; `await` consumes its operand.
-- `GTI-S2136` rejects an expression statement that discards a task.
+- `GTI-S2136` rejects an expression statement that discards a task or a
+  task group.
 - `GTI-S2137` and `GTI-S2138` come from MIR's task-consumption audit. A
-  normal path that may destroy a still-owned task anchors at the task's
-  creation, with the exit as related information. A `?` exit that leaves one
+  normal path that may destroy a still-owned task or task group anchors at
+  its creation, with the exit as related information; the message names a
+  group when the owner is one. A `?` exit that leaves one
   owned anchors at the `?`. In an async function the exit cancels and waits
   for tasks that local bindings and by-value parameters definitely own, so
   `GTI-S2138` reports only a task the exit cannot wait for, with a hint
@@ -74,6 +77,13 @@ Misplaced `async` and `await` used as a name are parser diagnostics
   moved, an aggregate owner, or a task the propagating expression still
   uses.
 - `GTI-S2139` rejects an async function used as a function value.
+- `GTI-S2140` rejects an argument that may carry a borrow for a parameter
+  that requires one that borrows nothing (`[[unborrowed(parameter)]]`, a
+  standard-library-only attribute; `spawn` of a task group is the one use).
+  It anchors at the argument, with the parameter as related information;
+  for a task the hint says to await it instead. MIR re-checks the rule and a
+  disagreement is an internal error, never a silent acceptance. User code
+  that writes the attribute gets `GTI-S2099`.
 
 Status: Current infrastructure and conventions.
 

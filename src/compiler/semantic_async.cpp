@@ -39,6 +39,113 @@ auto SemanticVisitor::Impl::isAsyncTaskType(const SemanticType &type) const
          CompilerCapabilityTypeKind::AsyncTask;
 }
 
+auto SemanticVisitor::Impl::isAsyncTaskGroupType(const SemanticType &type) const
+    -> bool {
+  if (type.kind != SemanticType::Class || type.classId == 0 ||
+      type.classId > classes.size())
+    return false;
+  const ClassInfo &owner = classInfo(type.classId);
+  if (owner.compilerCapability == CompilerCapabilityTypeKind::AsyncTaskGroup)
+    return true;
+  // A group is the class that holds the token as its own field.
+  for (const FieldInfo &field : owner.fields) {
+    if (field.declaration == nullptr)
+      continue;
+    const auto member = owner.members.find(field.declaration->name().lexeme);
+    if (member == owner.members.end())
+      continue;
+    const SemanticType &fieldType = member->second.symbol.type;
+    if (fieldType.kind == SemanticType::Class && fieldType.classId != 0 &&
+        fieldType.classId <= classes.size() &&
+        classInfo(fieldType.classId).compilerCapability ==
+            CompilerCapabilityTypeKind::AsyncTaskGroup)
+      return true;
+  }
+  return false;
+}
+
+auto SemanticVisitor::Impl::isMustFinishType(const SemanticType &type) const
+    -> bool {
+  return isAsyncTaskType(type) || isAsyncTaskGroupType(type);
+}
+
+// The unborrowed-argument rule: the value's complete borrow dependency set is
+// known and empty. A value whose set is unknown is not proven, so it is
+// rejected; a direct call whose result borrows nothing qualifies, and so
+// does a local that cannot be reassigned and was initialized by one.
+auto SemanticVisitor::Impl::argumentCarriesNoBorrow(const Expr *argument) const
+    -> bool {
+  while (const auto *group = exprAs<Grouping>(argument))
+    argument = group->expression().get();
+  if (argument == nullptr)
+    return false;
+  const ExpressionInfo *info = semanticModel.findExpression(*argument);
+  if (info != nullptr && !info->traits.containsBorrowedState &&
+      info->type.kind != SemanticType::Reference)
+    return true;
+  if (const auto complete = completeBorrowDependencySet(argument))
+    return complete->dependencies.empty() &&
+           complete->possibleAlternatives.empty();
+  // A local that cannot be reassigned and never retained a dependency holds
+  // only what its initializer gave it, which borrowed nothing.
+  if (const auto *variable = exprAs<Variable>(argument)) {
+    const Symbol *symbol = resolve(variable->name());
+    return symbol != nullptr &&
+           symbol->bindingKind == SemanticBindingKind::LocalVariable &&
+           !symbol->assignable && !symbol->retainsDependency &&
+           !symbol->completeBorrowSet &&
+           symbol->variableDeclaration != nullptr &&
+           argumentCarriesNoBorrow(
+               symbol->variableDeclaration->initializer().get());
+  }
+  if (const auto *call = exprAs<Call>(argument)) {
+    if (const ResolvedCallInfo *resolved = semanticModel.findCall(*call)) {
+      // `std::move(local)`: the moved value's own set.
+      if (resolved->intrinsic == IntrinsicKind::Move &&
+          call->arguments().size() == 1)
+        return argumentCarriesNoBorrow(call->arguments().front().get());
+      return resolved->returnType.kind != SemanticType::Reference &&
+             (resolved->borrowOrigin == BorrowOriginKind::Global ||
+              resolved->borrowOrigin == BorrowOriginKind::None) &&
+             resolved->borrowArguments.empty() &&
+             resolved->borrowFields.empty() &&
+             resolved->intrinsic == IntrinsicKind::None;
+    }
+  }
+  return false;
+}
+
+// Each argument of an [[unborrowed(...)]] parameter must carry no borrow:
+// the callee keeps it past the call (a task group keeps a member running),
+// beyond every loan the caller could check.
+auto SemanticVisitor::Impl::checkUnborrowedArguments(
+    const Call &call, const FunctionInfo &target,
+    std::span<const ExprPtr> arguments) -> void {
+  const FunctionDecl *declaration = target.declaration;
+  if (declaration == nullptr)
+    return;
+  for (const std::size_t index : declaration->unborrowedParameters()) {
+    if (index >= arguments.size() || !arguments[index])
+      continue;
+    if (argumentCarriesNoBorrow(arguments[index].get()))
+      continue;
+    Diagnostic diagnostic = makeDiagnostic(
+        DiagnosticId::UnborrowedArgumentBorrows,
+        expressionToken(arguments[index]), {target.qualifiedName});
+    diagnostic.related.push_back(
+        {tokenSpan(declaration->parameters()[index].sourceAnchor()),
+         "This parameter requires an argument that borrows nothing."});
+    diagnostic.hints.emplace_back(
+        isAsyncTaskType(semanticModel.typeOf(*arguments[index]))
+            ? "A task group member must not borrow: await the task instead, "
+              "or spawn a task whose call has no reference or borrowed-state "
+              "argument."
+            : "Pass a value that holds no reference to other storage.");
+    diagnostics.push_back(std::move(diagnostic));
+  }
+  (void)call;
+}
+
 auto SemanticVisitor::Impl::awaitableConcept() const
     -> std::optional<ConceptId> {
   for (std::size_t index = 0; index < concepts.size(); ++index) {
@@ -266,10 +373,10 @@ auto SemanticVisitor::Impl::analyzeAwait(const Unary &expr,
 }
 
 // RFC 0015 Q4, narrowed by the 2026-12-06 decision: a `?` exit from an async
-// function cancels and waits for each task that a local binding or by-value
-// parameter in scope definitely owns. Semantics owns definite move state, so
-// it chooses the set; HIR makes the calls and MIR schedules them on the
-// residual path, where the task audit still rejects any task left owned (a
+// function cancels and waits for each task or task group that a local binding
+// or by-value parameter in scope definitely owns. Semantics owns definite move
+// state, so it chooses the set; HIR makes the calls and MIR schedules them on
+// the residual path, where the task audit still rejects any task left owned (a
 // maybe-moved binding, an aggregate, a temporary of the `?` expression).
 // Entries are in reverse declaration order.
 auto SemanticVisitor::Impl::propagationExitWaits(const Token &site)
@@ -305,7 +412,7 @@ auto SemanticVisitor::Impl::propagationExitWaits(const Token &site)
     for (auto &[name, symbol] : scope) {
       if ((symbol.bindingKind != SemanticBindingKind::LocalVariable &&
            symbol.bindingKind != SemanticBindingKind::Parameter) ||
-          symbol.lambdaCapture || !isAsyncTaskType(symbol.type) ||
+          symbol.lambdaCapture || !isMustFinishType(symbol.type) ||
           containsOpenTypeParameter(symbol.type) ||
           symbol.valueState != ValueState::Available ||
           !symbol.projectedValueStates.empty() ||
@@ -365,7 +472,8 @@ auto SemanticVisitor::Impl::propagationExitWaits(const Token &site)
 }
 
 // Frame intrinsics are checked against their prelude signatures, with the
-// task's result type inferred from the task argument.
+// task's result type inferred from the task argument, or named explicitly
+// when a released frame is adopted.
 auto SemanticVisitor::Impl::analyzeAsyncIntrinsicCall(
     const Call &expr, const CallableCandidate &declaration) -> void {
   const IntrinsicKind intrinsic = declaration.record().intrinsic;
@@ -386,7 +494,17 @@ auto SemanticVisitor::Impl::analyzeAsyncIntrinsicCall(
   const auto &generics = declaration.record().genericParameters;
   std::vector<SemanticType> typeArguments;
   GenericSubstitution substitution;
-  if (!generics.empty()) {
+  if (!generics.empty() && intrinsic == IntrinsicKind::AsyncTaskAdopt) {
+    // Adopting names the released frame's result type explicitly.
+    if (generics.size() != 1 || expr.typeArguments().size() != 1)
+      return reject("Adopting a frame needs its result type, as in "
+                    "'async_task_adopt<T>(frame)'.");
+    const SemanticType result = typeOf(expr.typeArguments().front());
+    if (result == SemanticType::Unknown)
+      return reject("Adopting a frame needs a known result type.");
+    typeArguments.push_back(result);
+    substitution.types.emplace(generics.front().id, result);
+  } else if (!generics.empty()) {
     if (generics.size() != 1 || argumentTypes.empty())
       return reject("A task operation needs a task argument.");
     const SemanticType task = valueType(argumentTypes.front());

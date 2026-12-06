@@ -82,4 +82,12 @@ auditMirTaskConsumption(const MirProgram &program);
 firstMirLiveTaskDrop(const MirProgram &program, const MirBody &body,
                      MirBodyAddress address);
 
+// Async slice 3: the first call in `body` whose [[unborrowed(...)]] argument
+// may carry a live loan (a call-result loan it was produced with, or a live
+// loan a binding it moves or copies out carries). Semantics rejects such a
+// call with GTI-S2140; this is MIR's re-check. Defined in mir_task_audit.cpp.
+[[nodiscard]] std::optional<MirBorrowAuditFinding>
+firstMirBorrowedUnborrowedArgument(const MirProgram &program,
+                                   const MirBody &body, MirBodyAddress address);
+
 } // namespace lang
