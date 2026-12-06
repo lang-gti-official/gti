@@ -1,5 +1,9 @@
 import "values.gti";
 
+int via<T>(int value) {
+    return read(value);
+}
+
 int main() {
-    return read(3) + label<int>();
+    return via<int>(3) + label<int>();
 }

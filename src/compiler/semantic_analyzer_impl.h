@@ -697,7 +697,12 @@ public:
       std::vector<const FunctionDecl *> demanded;
       for (const FunctionId id : consulted) {
         const FunctionInfo *function = semanticModel.findFunction(id);
-        if (function != nullptr && pendingDeferredBody(function->declaration))
+        // The lookup journal includes every candidate the instance saw.
+        // A closed dependency already supplied its complete call contract.
+        // Actual body needs are processed independently below, even when
+        // the same declaration also appeared in this journal.
+        if (function != nullptr && pendingDeferredBody(function->declaration) &&
+            !hasClosedDependencyContract(*function))
           demanded.push_back(function->declaration);
       }
       std::vector<const FunctionDecl *> heldBack;
@@ -8383,6 +8388,7 @@ private:
   // Analyses `function`'s body now if it has not been analysed yet, so a
   // body-derived fact a caller consumes never depends on source order.
   void ensureBodyAnalyzed(const FunctionInfo &function);
+  bool hasClosedDependencyContract(const FunctionInfo &function) const;
   void requireCallFacts(const FunctionInfo &function);
   // The one readiness contract for compile-time paths. Ready when the body's
   // facts are final in this context, or when this analyzer owns the context

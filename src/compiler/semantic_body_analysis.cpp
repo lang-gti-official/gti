@@ -5343,18 +5343,24 @@ auto SemanticVisitor::Impl::drainDemandedDeferredBodies(
 // text-publication or returned-loan contract. This query is deliberately
 // narrower than requireBody: no evaluator or initializer may use it as
 // evidence that the body itself is available.
-void SemanticVisitor::Impl::requireCallFacts(const FunctionInfo &fn) {
+bool SemanticVisitor::Impl::hasClosedDependencyContract(
+    const FunctionInfo &fn) const {
   const auto *body = fn.bodyDeclaration();
   const auto &context = requestSession.bodyContext;
-  if (dependencyContracts && body && context &&
-      context->state(body) == BodyState::Deferred &&
-      dependencyContracts->pending(fn.sourceUnit, fn.id, *body) &&
-      (fn.returnType == SemanticType::Void ||
-       isPassiveScalarValueType(fn.returnType)) &&
-      std::ranges::all_of(fn.parameterTypes, isPassiveScalarValueType) &&
-      fn.callableParameters.empty() && fn.genericParameters.empty() &&
-      !fn.virtualMethod && !fn.requiresUnsafe && !fn.parameterPack) {
-    context->noteRequested(*body);
+  return dependencyContracts && body && context &&
+         context->state(body) == BodyState::Deferred &&
+         dependencyContracts->pending(fn.sourceUnit, fn.id, *body) &&
+         (fn.returnType == SemanticType::Void ||
+          isPassiveScalarValueType(fn.returnType)) &&
+         std::ranges::all_of(fn.parameterTypes, isPassiveScalarValueType) &&
+         fn.callableParameters.empty() && fn.genericParameters.empty() &&
+         !fn.virtualMethod && !fn.requiresUnsafe && !fn.parameterPack;
+}
+
+void SemanticVisitor::Impl::requireCallFacts(const FunctionInfo &fn) {
+  const auto *body = fn.bodyDeclaration();
+  if (hasClosedDependencyContract(fn)) {
+    requestSession.bodyContext->noteRequested(*body);
     return;
   }
   ensureBodyAnalyzed(fn);

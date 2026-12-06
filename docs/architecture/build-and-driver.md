@@ -986,8 +986,10 @@ record is bounded to 8,192 definitions and 12 MiB of body data.
 Before semantic body analysis the driver indexes definitions from unchanged
 dependency closures. For a closed scalar signature the previously checked
 definition establishes that no callable, text or returned-borrow contract
-needs inference at the call. Requests for actual body facts, including
-constant evaluation, still demand source analysis. Generic primaries keep
+needs inference at the call. Generic instance lookup and isolated
+initializer-effect queries use the same contract. An explicit request
+for body facts still takes precedence over a lookup, including during
+constant evaluation. Generic primaries keep
 their ordinary checks. Concrete discovery independently matches each
 specialization, including its owning type, field symbols and parameters.
 A miss follows normal body demand and lowering. A hit supplies the actual
