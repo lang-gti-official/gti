@@ -1089,6 +1089,9 @@ information, instrumentation and build reports.
 `--verbose` reports LLVM units and native source objects separately. On a
 target-cache miss the linker consumes the complete ordered object set.
 `--no-cache --incremental` performs the same partitioned build from scratch.
+Explicit `--incremental` and `--codegen-units` keep eligible compiled
+dependencies selected. These options control the requested target. Library
+dependencies built for it retain their own single-unit policy.
 
 The unit count and partitioner version enter the executable cache identity.
 Worker count changes scheduling only. LLVM IR output remains the optimized
