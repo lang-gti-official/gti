@@ -3481,13 +3481,53 @@ auto SemanticVisitor::Impl::localTextView(const Symbol &symbol) const
 auto SemanticVisitor::Impl::capturedTextSymbol(const Symbol &symbol) const
     -> bool {
   // A copy or move capture of text holds what its closure copied, whose
-  // owner the lambda body cannot name. A borrowing capture is a reference,
-  // whose referent rules apply instead.
+  // owner the lambda body cannot name unless the captured binding holds
+  // ownerless text. A borrowing capture is a reference, whose referent rules
+  // apply instead.
   if (symbol.lambdaCapture)
-    return symbol.type.kind == SemanticType::StringView ||
-           symbol.type.kind == SemanticType::CString;
+    return (symbol.type.kind == SemanticType::StringView ||
+            symbol.type.kind == SemanticType::CString) &&
+           !symbol.ownerlessText;
   const auto local = localTextView(symbol);
   return local && bodyFlow.capturedTextLocals.contains(*local);
+}
+
+auto SemanticVisitor::Impl::ownerlessTextOrigin(const Expr *expression) const
+    -> bool {
+  while (const auto *group = exprAs<Grouping>(expression))
+    expression = group->expression().get();
+  if (expression == nullptr)
+    return false;
+  if (const auto *binary = exprAs<Binary>(expression);
+      binary != nullptr && binary->oper().kind == TokenKind::COMMA)
+    return ownerlessTextOrigin(binary->right().get());
+  if (const auto *conditional = exprAs<ConditionalExpr>(expression))
+    return ownerlessTextOrigin(conditional->thenExpression().get()) &&
+           ownerlessTextOrigin(conditional->elseExpression().get());
+  if (const auto *literal = exprAs<LiteralExpr>(expression))
+    return std::holds_alternative<std::string>(literal->value());
+  if (const auto *call = exprAs<Call>(expression))
+    return call->arguments().size() == 1 &&
+           resolvedIntrinsicKind(*call) == IntrinsicKind::Move &&
+           ownerlessTextOrigin(call->arguments().front().get());
+  const Symbol *symbol = nullptr;
+  if (const auto *variable = exprAs<Variable>(expression))
+    symbol = resolve(variable->name());
+  else if (const auto *qualified = exprAs<QualifiedName>(expression))
+    symbol = resolveQualified(qualified->name());
+  if (symbol == nullptr || (symbol->type.kind != SemanticType::StringView &&
+                            symbol->type.kind != SemanticType::CString))
+    return false;
+  // Static and thread-local text storage only ever holds ownerless text.
+  if (symbol->bindingKind == SemanticBindingKind::GlobalVariable ||
+      symbol->bindingKind == SemanticBindingKind::StaticField)
+    return true;
+  if (symbol->variableDeclaration != nullptr &&
+      symbol->variableDeclaration->isThreadLocal())
+    return true;
+  return (symbol->bindingKind == SemanticBindingKind::LocalVariable ||
+          symbol->bindingKind == SemanticBindingKind::LambdaCapture) &&
+         symbol->ownerlessText;
 }
 
 auto SemanticVisitor::Impl::textValueSources(const Expr *expression) const

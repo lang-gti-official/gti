@@ -46,7 +46,8 @@ int locals(std::string_view v) {
   std::string_view fixed = "fixed";
   auto g = [fixed]() -> std::string_view { return fixed; };
   mut std::string_view later = "";
-  kept = later;  //~ ERROR GTI-S2045
+  // A capture of literal-backed text is ownerless (L-OWN-02).
+  kept = later;
   later = g();
   auto store = [v]() -> int { kept = v; return 0; };  //~ ERROR GTI-S2045
   return store();

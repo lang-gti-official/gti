@@ -1579,6 +1579,10 @@ private:
     // loan flow remain the authority for availability and liveness.
     std::optional<SemanticBorrowDependencySet> completeBorrowSet;
     bool lambdaCapture = false;
+    // This text binding holds ownerless text wherever it is read: an
+    // immutable local whose initializer is ownerless text, or a copy or move
+    // capture of such a binding (L-OWN-02).
+    bool ownerlessText = false;
     SemanticBindingKind bindingKind = SemanticBindingKind::None;
     std::string qualifiedName;
     bool staticMember = false;
@@ -2638,6 +2642,11 @@ private:
   [[nodiscard]] std::optional<SymbolId>
   localTextView(const Symbol &symbol) const;
   [[nodiscard]] bool capturedTextSymbol(const Symbol &symbol) const;
+  // Whether a text expression's value is ownerless whatever happens later in
+  // the body: a literal, static or thread-local storage, or a binding that
+  // holds ownerless text (`Symbol::ownerlessText`), through grouping, moves
+  // and both arms of a conditional.
+  [[nodiscard]] bool ownerlessTextOrigin(const Expr *expression) const;
   void noteLocalTextEscape(const ExprPtr &value, LocalTextEscapeKind kind,
                            std::string destination = {});
   void noteLocalTextFlow(const ExprPtr &value, SymbolId target);
