@@ -75,9 +75,10 @@ auto SemanticVisitor::Impl::reportMissingLambdaCapture(const Token &use)
 
 auto SemanticVisitor::Impl::checkedPackageTraits(const SemanticType &type) const
     -> const SemanticTypeTraits * {
-  if (!bodyPhaseActive || !sourceGraph || type.kind != SemanticType::Class ||
-      !type.classId || type.classId > classes.size() ||
-      !type.arguments.empty() || !type.valueArguments.empty())
+  if ((!bodyPhaseActive && !instanceAnalysisActive) || !sourceGraph ||
+      type.kind != SemanticType::Class || !type.classId ||
+      type.classId > classes.size() || !type.arguments.empty() ||
+      !type.valueArguments.empty())
     return nullptr;
   const auto &owner = classInfo(type.classId);
   const auto *unit = sourceGraph->findUnit(owner.sourceUnit);
@@ -87,13 +88,30 @@ auto SemanticVisitor::Impl::checkedPackageTraits(const SemanticType &type) const
   auto row = unit->checkedTypes->classes.find(owner.name.position);
   if (row == unit->checkedTypes->classes.end())
     return nullptr;
-  // The current declaration catalog has resolved all fields and lifecycle
-  // operations. Its independent result must agree with the producer's.
+  // The consumer must have reached the same result independently.
   const auto *live = semanticModel.findClassType(type.classId);
-  return live && live->declaration == owner.declaration &&
-                 live->traits == row->second
-             ? &row->second
-             : nullptr;
+  if (!live || live->declaration != owner.declaration ||
+      live->traits != row->second)
+    return nullptr;
+  if (!bodyPhaseActive) {
+    // A concrete worker can start while declarations are still being
+    // registered. Its catalog snapshot may already be sealed. Require the
+    // final lifecycle as well, since early class identities have no fields.
+    if (!catalog.sealed || !owner.genericParameters.empty() ||
+        !owner.genericArgumentPatterns.empty() ||
+        owner.exactSpecializationPrimary || owner.definitionFamilyPrimary ||
+        owner.enclosingClass)
+      return nullptr;
+    const auto *lifecycle =
+        semanticModel.findClassLifecycle(*owner.declaration);
+    if (!lifecycle || lifecycle->id != type.classId ||
+        lifecycle->declaration != owner.declaration ||
+        lifecycle->traits != row->second)
+      return nullptr;
+    if (workMetrics)
+      ++workMetrics->semanticPackageInstanceTraitReuses;
+  }
+  return &row->second;
 }
 
 auto SemanticVisitor::Impl::typeTraits(const SemanticType &type) const

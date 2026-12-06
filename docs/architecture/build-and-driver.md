@@ -3902,12 +3902,17 @@ invalidate the corresponding evidence and recheck affected calls.
 
 Package archives also carry checked copy, move, borrow and transfer properties
 of concrete classes. Consumers compare these against their resolved class
-declarations before reusing them during body checking. The archive records
-portable call requirements inferred from function bodies, HIR full-expression
-assignments, and separate receipts for MIR structure and loan checks. A locally
-verified producer may include executable MIR for checked constexpr functions,
-constructors, and procedural macros. The consumer verifies the
-restored program and evaluates it with the current arguments and limits.
+declarations before reusing them during body checking. A concrete instance
+can also reuse a top-level, nongeneric class's properties when its sealed
+catalog and final lifecycle agree with the producer. Instances requested
+during registration may see only an early class identity. Missing or
+conflicting facts require structural analysis.
+
+The archive records portable call requirements inferred from function bodies,
+HIR full-expression assignments, and separate receipts for MIR structure and
+loan checks. A locally verified producer may include executable MIR for checked
+constexpr functions, constructors, and procedural macros. The consumer verifies
+the restored program and evaluates it with the current arguments and limits.
 A consumer imports these records only with a matching local archive receipt.
 When the package root is present, the complete producer closure must match.
 For direct imports that omit the root, version 6 stores a digest for each
