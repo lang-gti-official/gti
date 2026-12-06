@@ -6,6 +6,7 @@
 #include "gti/optimization/dataflow.h"
 #include "gti/optimization/safety.h"
 #include "gti/optimization/sccp.h"
+#include "mir_borrow_audits.h"
 #include "mir_carrier_flow.h"
 #include "mir_storage_effects.h"
 #include "mir_text_contracts.h"
@@ -17910,6 +17911,7 @@ completeBorrowSourcePath(const MirProgram &program,
     switch (end.kind) {
     case MirTerminatorKind::Goto:
     case MirTerminatorKind::ContinueFailure:
+    case MirTerminatorKind::Suspend:
       edge(end.target, 0, end.targetArguments);
       break;
     case MirTerminatorKind::Branch:
@@ -22944,7 +22946,16 @@ verifyMirProgramContracts(const MirProgram &program,
                                                MirBodyKind kind,
                                                const SemanticType &returnType,
                                                std::size_t owner) {
-    if (body.kind != kind || body.returnType != returnType) {
+    // An async function's body returns its result into the frame; the call
+    // returns the task over that result (draft RFC 0015).
+    const bool asyncFunction =
+        body.async && kind == MirBodyKind::Function &&
+        exactMirCapabilityClass(program, returnType,
+                                CompilerCapabilityTypeKind::AsyncTask) !=
+            nullptr;
+    if (body.kind != kind || (body.async && !asyncFunction) ||
+        body.returnType !=
+            (asyncFunction ? returnType.arguments.front() : returnType)) {
       result.errors.push_back(
           {.bodyKind = kind,
            .owner = owner,
@@ -25867,6 +25878,39 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
   appendVerification(result,
                      verifyMirProgramContracts(program, carrierAnalysis));
   appendVerification(result, verifyMirThreadLocalStorage(program));
+  // Draft RFC 0015, before frame lowering: the running frame's waker has the
+  // waker capability, and no normal path destroys a task that may still be
+  // owned (task cancellation does not exist yet).
+  for (const MirBodyAddress address : enumerateMirBodyAddresses(program)) {
+    const MirBody *body = findMirBody(program, address);
+    if (body == nullptr)
+      continue;
+    if (body->async)
+      for (const MirBlock &block : body->blocks)
+        for (const MirInstruction &instruction : block.instructions)
+          if (!instruction.tombstone &&
+              instruction.kind == MirInstructionKind::AsyncCurrentWaker && [&] {
+                const MirClassInstance *waker = uniqueMirClassInstanceForType(
+                    program, instruction.info.type);
+                return waker == nullptr || waker->sourceUnit == 0 ||
+                       !instruction.info.type.arguments.empty() ||
+                       waker->compilerCapability !=
+                           CompilerCapabilityTypeKind::AsyncWaker;
+              }())
+            result.errors.push_back(
+                {.bodyKind = address.kind,
+                 .owner = address.owner,
+                 .block = block.id,
+                 .instruction = instruction.id,
+                 .message = "async waker does not have the waker capability"});
+    if (const auto live = firstMirLiveTaskDrop(program, *body, address))
+      result.errors.push_back({.bodyKind = address.kind,
+                               .owner = address.owner,
+                               .block = live->block,
+                               .instruction = live->instruction,
+                               .message = "a task may still be owned where a "
+                                          "normal path destroys it"});
+  }
   if (result.valid())
     appendVerification(result, verifyMirPersistentStorageEffects(program));
   appendVerification(result, verifyMirEffectSummaries(program));

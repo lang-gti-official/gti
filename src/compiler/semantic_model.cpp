@@ -2020,6 +2020,17 @@ void SemanticModel::recordTryablePropagation(
   tryablePropagations.insert_or_assign(&propagation, std::move(info));
 }
 
+const ResolvedAwaitInfo *SemanticModel::findAwait(const Unary &await) const {
+  const auto found = awaits.find(&await);
+  if (found != awaits.end())
+    return &found->second;
+  return base == nullptr ? nullptr : base->findAwait(await);
+}
+
+void SemanticModel::recordAwait(const Unary &await, ResolvedAwaitInfo info) {
+  awaits.insert_or_assign(&await, std::move(info));
+}
+
 [[nodiscard]] const ResolvedConstructorInitializerInfo *
 SemanticModel::findConstructorInitializer(
     const ConstructorInitializer &initializer) const {
@@ -2282,6 +2293,7 @@ void SemanticModel::clear() {
   collections.clear();
   protocolConcepts.clear();
   tryablePropagations.clear();
+  awaits.clear();
   constructorInitializers.clear();
   resolvedSymbols.clear();
   semanticDatabase.clear();

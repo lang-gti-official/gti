@@ -38,6 +38,12 @@ struct MirBorrowAuditFinding {
   std::optional<MirBodyAddress> accessBody;
   MirBlockId accessBlock = 0;
   MirInstructionId accessInstruction = 0;
+  // Task consumption: the HIR value that created the task, and the value of
+  // the return the destroying path takes (a `?` propagation, say).
+  HirValueId taskOrigin = 0;
+  HirBindingId taskBinding = 0;
+  HirValueId exitValue = 0;
+  HirStatementId exitStatement = 0;
   std::string detail;
 };
 
@@ -63,5 +69,17 @@ auditMirRawAccesses(const MirProgram &program);
 // mir_storage_effects.cpp.
 [[nodiscard]] std::vector<MirBorrowAuditFinding>
 auditMirPersistentStorageBorrows(const MirProgram &program);
+
+// Task consumption (draft RFC 0015): a normal-path Drop that may destroy a
+// still-owned `std::task<T>`. Until task cancellation exists, a task must be
+// awaited or moved to another owner before its scope ends; failure cleanup is
+// exempt. Program verification rejects the first finding; the audit form
+// reports every one. Defined in mir_task_audit.cpp.
+[[nodiscard]] std::vector<MirBorrowAuditFinding>
+auditMirTaskConsumption(const MirProgram &program);
+
+[[nodiscard]] std::optional<MirBorrowAuditFinding>
+firstMirLiveTaskDrop(const MirProgram &program, const MirBody &body,
+                     MirBodyAddress address);
 
 } // namespace lang

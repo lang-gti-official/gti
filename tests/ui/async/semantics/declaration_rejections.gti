@@ -1,0 +1,19 @@
+// Async forms slice 1 does not support yet: reference parameters and
+// parameters holding borrows (until task loans), parameter packs, and a
+// borrowed result (GTI-S2133), which would outlive the call.
+struct Reply {
+  int32_t code;
+};
+async int32_t read(Reply& reply) {  //~ ERROR GTI-S2131 cannot take reference parameters
+  return reply.code;
+}
+async int32_t total<Ts...>(Ts... values) {  //~ ERROR GTI-S2131 parameter packs
+  return 0;
+}
+Reply stored{.code = 7};
+// The written result's borrow-return rule also reports (a follow-on).
+async Reply& pick() {  //~ ERROR GTI-S2133 cannot return 'Reply&'
+  //~^ ERROR GTI-S2045
+  return stored;
+}
+int main() { return 0; }

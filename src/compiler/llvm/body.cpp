@@ -2715,6 +2715,9 @@ private:
       break;
     case MirTerminatorKind::None:
       throw std::logic_error("LLVM body has an unterminated MIR block");
+    case MirTerminatorKind::Suspend:
+      // Admission rejects every async body until frame lowering exists.
+      throw std::logic_error("LLVM body reached an unlowered async suspend");
     }
   }
 

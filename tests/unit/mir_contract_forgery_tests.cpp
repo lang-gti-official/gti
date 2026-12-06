@@ -12,6 +12,7 @@
 // their source-level assertions run again beside the forgeries; their GTI
 // sources are also tests/ui cases. Each namespace keeps its origin's helpers;
 // the shared fixture helpers of compiler_test_fixture.h are at file scope.)
+#include "../../src/compiler/mir_borrow_audits.h"
 #include "../../src/compiler/mir_storage_effects.h"
 #include "../llvm_backend_test_support.h"
 #include "../lowered_program_test_support.h"
@@ -3286,4 +3287,181 @@ int main() { Cell x{1}; Cell y{2}; return relay(x,y); }
   }
   expect(exercised, "forgery selects another typed projected referent");
   return ::failures == 0 ? 0 : 1;
+}
+
+// Draft RFC 0015, async slice 1: an async body's MIR before frame lowering.
+// `await` lowers to the await_suspend report, a branch, a Suspend edge into
+// the resume block, and await_resume there; the verifier owns where Suspend
+// and the frame's waker may appear, and that no normal path destroys a task
+// that may still be owned.
+namespace async_suspend {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+constexpr std::string_view source = R"(
+struct Reply {
+  int32_t code;
+};
+async Reply answer() {
+  Reply reply{.code = 42};
+  return reply;
+}
+async int32_t forward(std::task<Reply> pending) {
+  Reply reply = await pending;
+  return reply.code + 1;
+}
+int main() { return 0; }
+)";
+
+lang::FrontendResult analyze(lang::FrontendOptions options = {}) {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend(std::move(options))
+      .analyze("/tmp/gti-async-suspend/main.gti", std::string(source),
+               {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+// The async body that awaits, and its suspending block.
+struct Await {
+  lang::MirBody *body = nullptr;
+  lang::MirBlock *suspend = nullptr;
+};
+
+Await findAwait(lang::MirProgram &program) {
+  for (const auto address : lang::enumerateMirBodyAddresses(program)) {
+    auto *body = lang::findMirBody(program, address);
+    if (body == nullptr || !body->async)
+      continue;
+    for (auto &block : body->blocks)
+      if (block.terminator.kind == lang::MirTerminatorKind::Suspend)
+        return {body, &block};
+  }
+  return {};
+}
+
+lang::MirInstruction *findWaker(lang::MirBody &body) {
+  for (auto &block : body.blocks)
+    for (auto &instruction : block.instructions)
+      if (instruction.kind == lang::MirInstructionKind::AsyncCurrentWaker)
+        return &instruction;
+  return nullptr;
+}
+
+void verifiedSuspendForm() {
+  const lang::FrontendResult frontend = analyze();
+  expect(frontend.canGenerateCode(), "async fixture reaches verified MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  lang::MirProgram program = frontend.mir;
+  const Await await = findAwait(program);
+  expect(await.body != nullptr && findWaker(*await.body) != nullptr,
+         "an await lowers to a Suspend edge and the frame's waker");
+  if (await.body == nullptr)
+    return;
+  const std::string printed = lang::MirPrinter().print(*await.body);
+  expect(printed.find(" async=1 ") != std::string::npos &&
+             printed.find("async-current-waker") != std::string::npos,
+         "the printed async body names itself and its waker");
+  expect(lang::verifyMirProgram(program).valid(),
+         "the unmodified async program verifies");
+
+  lang::MirProgram synchronous = frontend.mir;
+  if (auto found = findAwait(synchronous); found.body != nullptr)
+    found.body->async = false;
+  expect(!lang::verifyMirProgram(synchronous).valid(),
+         "MIR rejects Suspend and the waker in a body that is not async");
+
+  lang::MirProgram failing = frontend.mir;
+  if (auto found = findAwait(failing);
+      found.suspend != nullptr && !found.body->failureRecords.empty())
+    found.suspend->activeFailure = found.body->failureRecords.front().id;
+  else
+    expect(false, "the async fixture has a failure record to forge with");
+  expect(!lang::verifyMirProgram(failing).valid(),
+         "MIR rejects a suspension inside failure cleanup");
+
+  lang::MirProgram detached = frontend.mir;
+  if (auto found = findAwait(detached); found.suspend != nullptr)
+    for (auto &block : found.body->blocks)
+      if (block.terminator.kind == lang::MirTerminatorKind::Branch &&
+          block.terminator.target == found.suspend->id)
+        block.terminator.hirValue += 1;
+  expect(!lang::verifyMirProgram(detached).valid(),
+         "MIR rejects a suspension that does not follow its await's report");
+
+  lang::MirProgram retyped = frontend.mir;
+  if (auto found = findAwait(retyped); found.body != nullptr)
+    if (auto *waker = findWaker(*found.body))
+      waker->info.type = lang::SemanticType::Int32;
+  expect(!lang::verifyMirProgram(retyped).valid(),
+         "MIR rejects a frame waker without the waker capability");
+
+  // A task parameter that await_resume no longer consumes is still owned
+  // where the body destroys it.
+  lang::MirProgram kept = frontend.mir;
+  bool forged = false;
+  for (const auto address : lang::enumerateMirBodyAddresses(kept)) {
+    auto *body = lang::findMirBody(kept, address);
+    if (body == nullptr || !body->async)
+      continue;
+    for (const auto &obligation : body->dropObligations)
+      if (obligation.initiallyActive)
+        for (auto &block : body->blocks)
+          for (auto &instruction : block.instructions)
+            for (auto &operand : instruction.operands)
+              if (operand.kind == lang::MirOperandKind::Move &&
+                  operand.place == obligation.place) {
+                operand.kind = lang::MirOperandKind::Copy;
+                forged = true;
+              }
+    if (forged) {
+      expect(lang::firstMirLiveTaskDrop(kept, *body, address).has_value(),
+             "the task audit finds the still-owned task parameter");
+      break;
+    }
+  }
+  expect(forged && !lang::verifyMirProgram(kept).valid(),
+         "MIR rejects a normal-path drop of a task that may still be owned");
+}
+
+// An artifact that would carry an async body stops before optimization with a
+// diagnostic, not an internal error: no backend ever receives a Suspend.
+void artifactStopsBeforeOptimization() {
+  lang::FrontendOptions options;
+  options.lowerReachableOnly = true;
+  options.retainApplicationBodies = true;
+  const lang::FrontendResult frontend = analyze(std::move(options));
+  const bool stopped = std::any_of(
+      frontend.diagnostics.begin(), frontend.diagnostics.end(),
+      [](const lang::Diagnostic &diagnostic) {
+        return diagnostic.code == "GTI-S2131" &&
+               diagnostic.message.find("frame lowering") != std::string::npos;
+      });
+  expect(stopped && !frontend.canGenerateCode(),
+         "a retained async body stops the artifact with GTI-S2131");
+  expect(std::none_of(frontend.diagnostics.begin(), frontend.diagnostics.end(),
+                      [](const lang::Diagnostic &diagnostic) {
+                        return diagnostic.code.starts_with("GTI-B");
+                      }),
+         "stopping an async artifact is not an internal error");
+}
+
+} // namespace
+} // namespace async_suspend
+
+GTI_UNIT_TEST(async_suspend_verifier_mutations) {
+  async_suspend::verifiedSuspendForm();
+  async_suspend::artifactStopsBeforeOptimization();
+  return async_suspend::failures == 0 ? 0 : 1;
 }

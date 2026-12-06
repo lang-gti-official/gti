@@ -685,6 +685,9 @@ deriveMirFunctionDefinedFailureEffects(const MirProgram &program,
       case MirTerminatorKind::Exit:
       case MirTerminatorKind::ContainFailure:
       case MirTerminatorKind::TerminateCleanupFailure:
+      // An async body's failure effects belong to its frame (async slice
+      // 1c); nothing is proved for it before then.
+      case MirTerminatorKind::Suspend:
         return false;
       }
     }
@@ -1317,6 +1320,7 @@ deriveMirFunctionDefinedFailureEffects(const MirProgram &program,
                   instruction.definedFailure.empty();
           break;
         }
+        case MirInstructionKind::AsyncCurrentWaker:
         case MirInstructionKind::DrainThreadLocals:
         case MirInstructionKind::BeginThreadLocals:
         case MirInstructionKind::CleanupProgramStorage:
@@ -1396,6 +1400,7 @@ deriveMirFunctionDefinedFailureEffects(const MirProgram &program,
       case MirTerminatorKind::Exit:
       case MirTerminatorKind::ContainFailure:
       case MirTerminatorKind::TerminateCleanupFailure:
+      case MirTerminatorKind::Suspend:
         valid = false;
         break;
       }
@@ -2159,6 +2164,7 @@ bool MirOwnedFailureClosure::proveBody(const MirBody &body, MirBodyKind kind,
           return false;
         break;
       }
+      case MirInstructionKind::AsyncCurrentWaker:
       case MirInstructionKind::DrainThreadLocals:
       case MirInstructionKind::BeginThreadLocals:
       case MirInstructionKind::CleanupProgramStorage:
@@ -2216,6 +2222,7 @@ bool MirOwnedFailureClosure::proveBody(const MirBody &body, MirBodyKind kind,
     case MirTerminatorKind::Exit:
     case MirTerminatorKind::ContainFailure:
     case MirTerminatorKind::TerminateCleanupFailure:
+    case MirTerminatorKind::Suspend:
       return false;
     }
   }

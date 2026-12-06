@@ -108,6 +108,11 @@ enum class HirValueKind {
   MemberSet,
   Unary,
   Variable,
+  // Prefix `await` (draft RFC 0015); its steps are in `HirValue::await`.
+  Await,
+  // The current async frame's waker, the await_suspend argument. Only an
+  // await plan in an async instance references one.
+  AsyncCurrentWaker,
 };
 
 enum class HirStatementKind {
@@ -207,6 +212,19 @@ struct HirPropagationPlan {
   bool consumesOperand = false;
 };
 
+// Prefix `await` through `std::awaitable` (draft RFC 0015). The operand is
+// owned by the await: a temporary in place, or a named local through its move
+// (`movedPlace`). `suspend` borrows it with the frame's `waker` and reports
+// whether the frame must suspend; `resume` consumes it on the join path and
+// is the await's result. Both are ordinary calls of the selected block.
+struct HirAwaitPlan {
+  HirValueId operand = 0;
+  HirValueId movedPlace = 0;
+  HirValueId waker = 0;
+  HirValueId suspend = 0;
+  HirValueId resume = 0;
+};
+
 struct HirValue {
   HirValueId id = 0;
   HirValueKind kind = HirValueKind::Literal;
@@ -271,6 +289,7 @@ struct HirValue {
   std::optional<HirValueId> receiver;
   std::optional<HirCallPlan> callPlan;
   std::optional<HirPropagationPlan> propagation;
+  std::optional<HirAwaitPlan> await;
   // Evaluations that must complete in order before this value begins, such
   // as a comma's left operand. Their results are discarded; they share the
   // enclosing full-expression lifetime, not a nested scope.
@@ -746,6 +765,10 @@ struct HirFunctionInstance {
   bool restoresReferenceResult = false;
   std::vector<RestoredBorrowField> restoredBorrowFields;
   std::optional<OwnedPointeeProjection> ownedPointeeProjection;
+  // Draft RFC 0015: returnType is the call type std::task<T>; the body's
+  // return statements produce asyncResultType = T.
+  bool async = false;
+  SemanticType asyncResultType = SemanticType::Unknown;
   HirBody body;
   // HIR omitted this library-only instance's body (see
   // `HirLoweringScope::omitLibraryOnlyBodies`): `body` holds only the

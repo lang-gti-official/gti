@@ -286,7 +286,7 @@ public:
     const bool classAliases = std::any_of(
         program.classInstances().begin(), program.classInstances().end(),
         [](const auto &instance) { return !instance.typeAliases.empty(); });
-    output << "mir-v121 valid=" << program.valid() << '\n';
+    output << "mir-v122 valid=" << program.valid() << '\n';
     if (program.requiresNativeObjectLayout())
       output << "native-object-layout\n";
     for (const auto &storage : program.foreignStorageDeclarations()) {
@@ -948,7 +948,7 @@ public:
   }
 
   void print(const MirBody &value) {
-    output << "mir-body-v93\n";
+    output << "mir-body-v94\n";
     body(value, 0);
   }
 
@@ -2064,7 +2064,10 @@ private:
     output << "body kind=" << number(value.kind) << " owner=" << owner
            << " caller-parameter=" << value.hasCallerLocation
            << " compiler-trusted-synchronization="
-           << value.compilerTrustedSynchronization << " domain=";
+           << value.compilerTrustedSynchronization;
+    if (value.async)
+      output << " async=1";
+    output << " domain=";
     placeDomain(value.placeDomain);
     output << " entry=bb" << value.entry << " return=";
     type(value.returnType);

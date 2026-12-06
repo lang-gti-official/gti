@@ -463,6 +463,23 @@ auto SemanticVisitor::Impl::registerConformances(const StmtList &statements,
     }
     application += ">";
 
+    // Draft RFC 0015: the frame contract behind `await` (resume exactly once
+    // per wake, schedule on completion) is not yet a checked source contract,
+    // so only standard units declare awaitable blocks for now.
+    if (valid && conceptInfo.qualifiedName == "std::awaitable" &&
+        isPreludeUnit(conceptInfo.sourceUnit)) {
+      const SourceUnit *unit =
+          sourceGraph ? sourceGraph->findUnit(currentSourceUnit) : nullptr;
+      if (unit == nullptr ||
+          (!unit->prelude && unit->role != SourceUnitRole::StandardLibrary)) {
+        diagnostics.push_back(makeDiagnostic(
+            DiagnosticId::AwaitNotAwaitable, site,
+            {"Only the standard library declares 'std::awaitable' blocks "
+             "for now; await a task or a standard awaitable instead."}));
+        valid = false;
+      }
+    }
+
     if (valid) {
       // A nominal template/type or the concept owns its module's blocks.
       // Registration closes that module's implementation sources, preserving

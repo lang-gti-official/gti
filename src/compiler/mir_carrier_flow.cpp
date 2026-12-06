@@ -1041,6 +1041,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       switch (end.kind) {
       case MirTerminatorKind::Goto:
       case MirTerminatorKind::ContinueFailure:
+      case MirTerminatorKind::Suspend:
         next.push_back(end.target);
         break;
       case MirTerminatorKind::Branch:
@@ -2692,6 +2693,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
     switch (end.kind) {
     case MirTerminatorKind::Goto:
     case MirTerminatorKind::ContinueFailure:
+    case MirTerminatorKind::Suspend:
       edge(end.target, 0, end.targetArguments);
       break;
     case MirTerminatorKind::Branch:

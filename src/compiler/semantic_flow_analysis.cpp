@@ -3620,6 +3620,17 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
         case IntrinsicKind::ThreadSpawn:
         case IntrinsicKind::ThreadJoinable:
         case IntrinsicKind::ThreadResultTake:
+        // Frame operations cannot fail. A frame resumed by AsyncWakerResume
+        // contains its own failures (slice 1 terminates after cleanup).
+        case IntrinsicKind::AsyncTaskReady:
+        case IntrinsicKind::AsyncTaskSetWaiter:
+        case IntrinsicKind::AsyncTaskTake:
+        case IntrinsicKind::AsyncTaskAbandon:
+        case IntrinsicKind::AsyncWakerNone:
+        case IntrinsicKind::AsyncWakerIsNone:
+        case IntrinsicKind::AsyncWakerNext:
+        case IntrinsicKind::AsyncWakerSetNext:
+        case IntrinsicKind::AsyncWakerResume:
         case IntrinsicKind::AtomicLoad:
         case IntrinsicKind::AtomicWait:
         case IntrinsicKind::AtomicNotifyOne:

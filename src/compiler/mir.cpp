@@ -994,6 +994,7 @@ failure(const MirBody &body, std::size_t owner, std::string message,
     switch (terminator.kind) {
     case MirTerminatorKind::Goto:
     case MirTerminatorKind::ContinueFailure:
+    case MirTerminatorKind::Suspend:
       enqueue(terminator.target);
       break;
     case MirTerminatorKind::Branch:
@@ -1995,6 +1996,7 @@ ownershipSuccessors(const MirBody &body, const MirTerminator &terminator) {
   switch (terminator.kind) {
   case MirTerminatorKind::Goto:
   case MirTerminatorKind::ContinueFailure:
+  case MirTerminatorKind::Suspend:
     append(terminator.target);
     break;
   case MirTerminatorKind::Branch:
@@ -2935,6 +2937,7 @@ successors(const MirTerminator &terminator) {
   case MirTerminatorKind::Invoke:
     return {terminator.target, terminator.elseTarget};
   case MirTerminatorKind::ContinueFailure:
+  case MirTerminatorKind::Suspend:
     return {terminator.target};
   case MirTerminatorKind::None:
   case MirTerminatorKind::Return:
@@ -7029,6 +7032,17 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
     }
 
     observeBorrowing({block.id, 0, false});
+    // A call's staged inputs and a reservation awaiting its commit are not
+    // frame state: neither may be open while the async body is suspended.
+    if (block.terminator.kind == MirTerminatorKind::Suspend)
+      for (const MirLoan &loan : body.loans)
+        if (active[loan.id - 1] != MirLoanFlowState::Inactive &&
+            (loan.kind == MirLoanKind::CallArgument || loan.twoPhase))
+          return failure(body, owner,
+                         "loan " + std::to_string(loan.id) +
+                             " of a call input or reservation is open across "
+                             "an async suspension",
+                         block.id);
     if (activatedForCommit) {
       return failure(body, owner,
                      "two-phase loan " + std::to_string(*activatedForCommit) +
@@ -8255,6 +8269,7 @@ rewriteMirScalarPlace(MirBody &body, MirPlaceId placeId) {
     std::vector<MirBlockId> result;
     switch (terminator.kind) {
     case MirTerminatorKind::Goto:
+    case MirTerminatorKind::Suspend:
       result.push_back(terminator.target);
       break;
     case MirTerminatorKind::Branch:
@@ -14248,6 +14263,19 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                   FailurePropagationKind::Destructor) &&
              instruction.info.type == SemanticType::Void &&
              instruction.lifecycle.empty();
+    case MirInstructionKind::AsyncCurrentWaker:
+      // The running frame's identity: an operand-free value of the waker
+      // capability, formed only in an async body.
+      return body.async && body.kind == MirBodyKind::Function && noOperation &&
+             hasResult && !instruction.destination && !instruction.receiver &&
+             instruction.operands.empty() &&
+             instruction.parameterTypes.empty() && !instruction.loan &&
+             !instruction.functionTarget && !instruction.constructorTarget &&
+             !instruction.lambdaTarget && !instruction.bodyTarget &&
+             instruction.intrinsic == IntrinsicKind::None &&
+             instruction.definedFailure.empty() &&
+             instruction.info.type.kind == SemanticType::Class &&
+             instruction.lifecycle.empty();
     case MirInstructionKind::BeginThreadLocals:
     case MirInstructionKind::RetireProgramStorage:
       return body.kind == MirBodyKind::HostedStartup && noOperation &&
@@ -16464,6 +16492,57 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
       return failure(body, owner,
                      "non-failure terminator retains failure-edge state",
                      block.id);
+    }
+    if (block.terminator.kind == MirTerminatorKind::Suspend) {
+      // An await suspends only on its await_suspend call's report: the one
+      // predecessor branches on that call's result to this otherwise empty
+      // block or straight to the resume block. A suspension is never part of
+      // failure cleanup.
+      const MirTerminator &suspend = block.terminator;
+      const MirBlock *resume = body.findBlock(suspend.target);
+      const MirBlock *predecessor = nullptr;
+      std::size_t predecessors = 0;
+      for (const MirBlock &candidate : body.blocks)
+        for (const MirBlockId successor : successors(candidate.terminator))
+          if (successor == block.id) {
+            predecessor = &candidate;
+            ++predecessors;
+          }
+      // The report may come from an invocation that ended an earlier block.
+      const MirInstruction *reported = nullptr;
+      if (predecessor != nullptr &&
+          predecessor->terminator.kind == MirTerminatorKind::Branch &&
+          predecessor->terminator.value &&
+          predecessor->terminator.value->kind == MirOperandKind::Value)
+        if (const MirValue *condition =
+                body.findValue(predecessor->terminator.value->value))
+          if (const MirBlock *defining =
+                  body.findBlock(condition->definitionBlock))
+            for (const MirInstruction &instruction : defining->instructions)
+              if (!instruction.tombstone &&
+                  instruction.id == condition->definition &&
+                  instruction.result == condition->id)
+                reported = &instruction;
+      if (!body.async || body.kind != MirBodyKind::Function ||
+          block.activeFailure != 0 || block.failureParameter != 0 ||
+          !block.instructions.empty() || !block.parameters.empty() ||
+          suspend.hirValue == 0 || suspend.value || suspend.elseTarget != 0 ||
+          !suspend.switchTargets.empty() || resume == nullptr ||
+          resume->id == block.id || !resume->parameters.empty() ||
+          resume->activeFailure != 0 || resume->failureParameter != 0 ||
+          predecessors != 1 || predecessor->activeFailure != 0 ||
+          predecessor->terminator.kind != MirTerminatorKind::Branch ||
+          predecessor->terminator.hirValue != suspend.hirValue ||
+          predecessor->terminator.target != block.id ||
+          predecessor->terminator.elseTarget != resume->id ||
+          reported == nullptr || reported->kind != MirInstructionKind::Call ||
+          !reported->functionTarget ||
+          reported->info.type != SemanticType::Bool) {
+        return failure(body, owner,
+                       "async suspension is outside an async body or does not "
+                       "follow its await_suspend report",
+                       block.id);
+      }
     }
     if (block.terminator.kind == MirTerminatorKind::Invoke) {
       const MirFailureRecord *record =

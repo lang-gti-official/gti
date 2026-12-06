@@ -607,6 +607,9 @@ enum class MirInstructionKind {
   BeginThreadLocals,
   RetireProgramStorage,
   CleanupProgramStorage,
+  // Draft RFC 0015: the running async frame's waker. Only an async body's
+  // await lowering produces it.
+  AsyncCurrentWaker,
   Count,
 };
 
@@ -958,6 +961,11 @@ enum class MirTerminatorKind {
   // continuation as its active record and propagates the incoming failure
   // unchanged.
   ContinueFailure,
+  // Draft RFC 0015: an async body suspends at an await. `hirValue` names the
+  // await; `target` is the resume block, entered when the frame is next
+  // resumed. Within the body the edge behaves like `Goto`; across it, code
+  // outside the frame runs, so it counts as an unknown GTI call for storage.
+  Suspend,
 };
 
 struct MirSwitchTarget {
@@ -1219,6 +1227,9 @@ struct MirBody {
   // exemption for that dormant wrapper body, never as executable profile
   // authority.
   bool compilerTrustedSynchronization = false;
+  // Draft RFC 0015: the body of an async function before frame lowering. Only
+  // such a body may contain `Suspend` and `AsyncCurrentWaker`.
+  bool async = false;
   PlaceDomain placeDomain;
   MirBlockId entry = 0;
   SemanticType returnType = SemanticType::Void;

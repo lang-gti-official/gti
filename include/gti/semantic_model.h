@@ -536,6 +536,17 @@ enum class IntrinsicKind {
   // Narrows a counted text view in place to [offset, offset + count). The
   // unsafe caller proves that extent; the view keeps its owner dependency.
   TextViewNarrow,
+  // Draft RFC 0015 frame operations, bound in the prelude by declaration
+  // identity. Scheduling policy (the run queue) is ordinary prelude source.
+  AsyncTaskReady,
+  AsyncTaskSetWaiter,
+  AsyncTaskTake,
+  AsyncTaskAbandon,
+  AsyncWakerNone,
+  AsyncWakerIsNone,
+  AsyncWakerNext,
+  AsyncWakerSetNext,
+  AsyncWakerResume,
   Count,
 };
 
@@ -657,6 +668,10 @@ enum class CompilerCapabilityTypeKind {
   SharedOwner,
   UninitializedStorage,
   NativeCScalar,
+  // Draft RFC 0015: std::task<T> (one frame pointer, move-only, thread
+  // confined) and gti_internal::async_waker (copyable frame-header handle).
+  AsyncTask,
+  AsyncWaker,
 };
 
 enum class ProgramEntryKind {
@@ -932,6 +947,15 @@ struct FunctionInfo {
   bool macroExpansion = false;
   bool threadConfinedCallback = false;
   bool testFunction = false;
+  // Draft RFC 0015: `async T f(...)`. returnType is the call type std::task<T>;
+  // the body returns asyncResultType() = T.
+  bool isAsync = false;
+  [[nodiscard]] SemanticType asyncResultType() const {
+    return isAsync && returnType.kind == SemanticType::Class &&
+                   returnType.arguments.size() == 1
+               ? returnType.arguments.front()
+               : SemanticType(SemanticType::Unknown);
+  }
   CThreadRuntimeOperation cThreadOperation = CThreadRuntimeOperation::None;
   ProcessMemoryRuntimeOperation processMemoryOperation =
       ProcessMemoryRuntimeOperation::None;
@@ -1606,6 +1630,21 @@ struct ResolvedTryablePropagationInfo {
   ResolvedCallInfo residual;
   std::optional<ResolvedConstructionInfo> returnConstruction;
   std::optional<ResolvedCallInfo> returnConversion;
+};
+
+// Prefix `await` through the prelude's `std::awaitable` protocol (draft RFC
+// 0015). The operand is evaluated once and owned by the await: a temporary is
+// consumed in place, and a named local is moved (`movesLocal`), unlike `?`,
+// which copies a named operand. `suspend` borrows the operand with the current
+// frame's waker and reports whether the frame must suspend; `resume` consumes
+// the operand and produces the result. Both are ordinary calls of the
+// selected conformance block's functions.
+struct ResolvedAwaitInfo {
+  SemanticType operandType = SemanticType::Unknown;
+  SemanticType resultType = SemanticType::Unknown;
+  bool movesLocal = false;
+  ResolvedCallInfo suspend;
+  ResolvedCallInfo resume;
 };
 
 // A concept with a body, as an associated type projection of it prints:
@@ -2900,6 +2939,7 @@ public:
   findProtocolConcept(ConceptId id) const;
   [[nodiscard]] const ResolvedTryablePropagationInfo *
   findTryablePropagation(const Unary &propagation) const;
+  [[nodiscard]] const ResolvedAwaitInfo *findAwait(const Unary &await) const;
 
   [[nodiscard]] const NativeFunctionConversionInfo *
   findNativeFunctionConversion(const Expr &expression) const;
@@ -3260,6 +3300,7 @@ private:
   void recordProtocolConcept(ConceptId id, ProtocolConceptSpelling spelling);
   void recordTryablePropagation(const Unary &propagation,
                                 ResolvedTryablePropagationInfo info);
+  void recordAwait(const Unary &await, ResolvedAwaitInfo info);
 
   void recordNativeFunctionConversion(const Expr &expression,
                                       NativeFunctionConversionInfo info);
@@ -3502,6 +3543,7 @@ private:
   std::unordered_map<ConceptId, ProtocolConceptSpelling> protocolConcepts;
   std::unordered_map<const Unary *, ResolvedTryablePropagationInfo>
       tryablePropagations;
+  std::unordered_map<const Unary *, ResolvedAwaitInfo> awaits;
   std::unordered_map<const ArrayInitializer *, ResolvedConstructionInfo>
       arrayElementConstructions;
   std::unordered_map<const Expr *, ResolvedConstructionInfo>

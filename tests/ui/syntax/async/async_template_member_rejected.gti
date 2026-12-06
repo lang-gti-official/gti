@@ -2,6 +2,6 @@
 // never instantiated.
 struct Holder<T> {
   T value;
-  async T take() { return await this.value; }  //~ ERROR GTI-S2131
+  async T take() { return this.value; }  //~ ERROR GTI-S2131
 };
 int main() { return 0; }

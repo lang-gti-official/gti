@@ -288,6 +288,7 @@ public:
         valid = false;
     }
     output.hasCallerLocation = function != nullptr && function->tracksCaller;
+    output.async = function != nullptr && function->async;
     output.placeDomain = source.placeDomain;
     captureSourceDebug();
     output.returnType = std::move(returnType);
@@ -5813,6 +5814,10 @@ private:
     if (value->kind == HirValueKind::Propagation && value->propagation &&
         value->propagation->output != 0)
       return completeSet(value->propagation->output, depth + 1);
+    // `await operand` yields what its await_resume call yields.
+    if (value->kind == HirValueKind::Await && value->await &&
+        value->await->resume != 0)
+      return completeSet(value->await->resume, depth + 1);
     // A field of a complete owner holds exactly the owner's dependencies
     // under that field, and the owner's alternatives within it.
     if (value->kind == HirValueKind::MemberAccess && !value->functionTarget &&
@@ -7059,6 +7064,7 @@ private:
     }
     case HirValueKind::Call:
     case HirValueKind::Propagation:
+    case HirValueKind::Await:
     case HirValueKind::Conditional:
     case HirValueKind::ScopedResult:
       place = loanOrValuePlace(*value);
@@ -7571,6 +7577,7 @@ private:
     switch (kind) {
     case HirValueKind::Call:
     case HirValueKind::Propagation:
+    case HirValueKind::Await:
     case HirValueKind::Conditional:
     case HirValueKind::ScopedResult:
     case HirValueKind::Grouping:
@@ -7881,6 +7888,7 @@ private:
     if (isCallLike(*value) || value->kind == HirValueKind::DirectInitializer ||
         value->kind == HirValueKind::Move ||
         value->kind == HirValueKind::Propagation ||
+        value->kind == HirValueKind::Await ||
         value->kind == HirValueKind::Conditional ||
         value->kind == HirValueKind::ScopedResult) {
       emitValue(id);
@@ -14747,6 +14755,53 @@ private:
     emittedValues.insert(value.id);
   }
 
+  // Prefix `await` (draft RFC 0015). await_suspend borrows the operand with
+  // the running frame's waker and reports whether the frame must wait. If so,
+  // the body suspends; either way it continues at one resume block, where
+  // await_resume consumes the operand and yields the await's value. Nothing
+  // is cleaned up across the suspension: the frame keeps every live local.
+  void emitAwait(const HirValue &value) {
+    if (!value.await || !output.async ||
+        value.info.type == SemanticType::Unknown) {
+      valid = false;
+      return;
+    }
+    const HirAwaitPlan &plan = *value.await;
+    const HirValue *suspend = findValue(plan.suspend);
+    const HirValue *resume = findValue(plan.resume);
+    if (suspend == nullptr || resume == nullptr ||
+        suspend->info.type != SemanticType::Bool ||
+        resume->info.type != value.info.type) {
+      valid = false;
+      return;
+    }
+    const MirOperand condition = valueOperand(plan.suspend);
+    if (terminated()) {
+      emittedValues.insert(value.id);
+      return;
+    }
+    const MirBlockId suspendBlock = appendBlock();
+    const MirBlockId resumeBlock = appendBlock();
+    terminate({.kind = MirTerminatorKind::Branch,
+               .hirValue = value.id,
+               .value = condition,
+               .target = suspendBlock,
+               .elseTarget = resumeBlock});
+    current = suspendBlock;
+    terminate({.kind = MirTerminatorKind::Suspend,
+               .hirValue = value.id,
+               .target = resumeBlock});
+    current = resumeBlock;
+    // The result is the await_resume call's own result, carrying the await's
+    // obligation, as for `?`.
+    HirValue call = *resume;
+    call.id = value.id;
+    call.fullExpression = value.fullExpression;
+    call.dropObligation = value.dropObligation;
+    emitCall(call);
+    emittedValues.insert(value.id);
+  }
+
   // An ordered compound update reads its place once, checks the arithmetic,
   // and commits the result. Representing those stages explicitly keeps the
   // schedule inside MIR's primitive vocabulary instead of one opaque
@@ -15505,6 +15560,19 @@ private:
 
     if (value->kind == HirValueKind::Propagation) {
       emitPropagation(*value);
+      return;
+    }
+    if (value->kind == HirValueKind::Await) {
+      emitAwait(*value);
+      return;
+    }
+    if (value->kind == HirValueKind::AsyncCurrentWaker) {
+      MirInstruction waker{.kind = MirInstructionKind::AsyncCurrentWaker,
+                           .hirValue = value->id,
+                           .info = value->info};
+      waker.result = resultFor(*value);
+      (void)appendInstruction(std::move(waker));
+      emittedValues.insert(id);
       return;
     }
 

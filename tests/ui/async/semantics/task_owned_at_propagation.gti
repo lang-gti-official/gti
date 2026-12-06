@@ -1,0 +1,22 @@
+// A '?' exit while a task is still owned is rejected (GTI-S2138) until task
+// cancellation can cancel and wait for it.
+struct Reply {
+  int32_t code;
+};
+async Reply answer() {
+  Reply reply{.code = 42};
+  return reply;
+}
+expected<int32_t, int32_t> check(int32_t value) {
+  if (value > 0) {
+    return value;
+  }
+  return unexpected(value);
+}
+async expected<int32_t, int32_t> run(int32_t input) {
+  std::task<Reply> pending = answer();
+  int32_t value = ?check(input);  //~ ERROR GTI-S2138
+  Reply reply = await pending;
+  return value + reply.code;
+}
+int main() { return 0; }

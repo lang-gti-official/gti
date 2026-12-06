@@ -98,6 +98,7 @@ constexpr auto instructionEffects = std::to_array<MirEffectTraits>({
                     .mayTrap = true,
                     .dropsValue = true}, // RetireProgramStorage is native-only.
     unknownEffects(), // CleanupProgramStorage invokes exact source cleanup.
+    harmless(),       // AsyncCurrentWaker names the running frame.
 });
 
 constexpr auto operationEffects = std::to_array<MirEffectTraits>({
@@ -499,6 +500,32 @@ constexpr auto intrinsicEffects = std::to_array<MirEffectTraits>({
     // TextViewNarrow: rewrites the referenced view's address and count; its
     // owner dependency is unchanged and the unsafe caller proves the extent.
     MirEffectTraits{.readsPlace = true, .writesPlace = true},
+    // Async frame operations (draft RFC 0015). Frame state lives behind the
+    // task/waker handle, outside any modeled place.
+    MirEffectTraits{.readsUnknownMemory = true}, // AsyncTaskReady
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .writesUnknownMemory = true}, // AsyncTaskSetWaiter
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .writesUnknownMemory = true,
+                    .invokesRuntime = true,
+                    .movesValue = true,
+                    .initializesValue = true}, // AsyncTaskTake
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .writesUnknownMemory = true,
+                    .invokesRuntime = true,
+                    .movesValue = true},       // AsyncTaskAbandon
+    MirEffectTraits{.initializesValue = true}, // AsyncWakerNone
+    harmless(),                                // AsyncWakerIsNone
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .initializesValue = true},    // AsyncWakerNext
+    MirEffectTraits{.writesUnknownMemory = true}, // AsyncWakerSetNext
+    // AsyncWakerResume runs another frame until it suspends or completes.
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .writesUnknownMemory = true,
+                    .allocates = true,
+                    .invokesRuntime = true,
+                    .mayTrap = true,
+                    .invokesUserCode = true}, // AsyncWakerResume
 });
 
 constexpr auto synchronizationEffects = std::to_array<MirEffectTraits>({
@@ -595,6 +622,7 @@ constexpr auto instructionNames = std::to_array<std::string_view>({
     "begin-thread-locals",
     "retire-program-storage",
     "cleanup-program-storage",
+    "async-current-waker",
 });
 
 constexpr auto operationNames = std::to_array<std::string_view>({
@@ -831,6 +859,15 @@ constexpr auto intrinsicNames = std::to_array<std::string_view>({
     "constant-allocate",
     "constant-release",
     "text-view-narrow",
+    "async-task-ready",
+    "async-task-set-waiter",
+    "async-task-take",
+    "async-task-abandon",
+    "async-waker-none",
+    "async-waker-is-none",
+    "async-waker-next",
+    "async-waker-set-next",
+    "async-waker-resume",
 });
 
 constexpr auto synchronizationNames = std::to_array<std::string_view>({
@@ -2439,7 +2476,10 @@ RelocationKind relocationKind(const MirProgram &program,
     if (owner->compilerCapability == CompilerCapabilityTypeKind::TextView ||
         owner->compilerCapability == CompilerCapabilityTypeKind::CString ||
         owner->compilerCapability ==
-            CompilerCapabilityTypeKind::FunctionPointer) {
+            CompilerCapabilityTypeKind::FunctionPointer ||
+        // One frame pointer: the frame itself never moves.
+        owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask ||
+        owner->compilerCapability == CompilerCapabilityTypeKind::AsyncWaker) {
       result = RelocationKind::Bitwise;
     } else if (owner->compilerCapability ==
                    CompilerCapabilityTypeKind::SharedOwner ||
@@ -3111,6 +3151,12 @@ deriveMirProgramEffectSummaries(const MirProgram &program) {
       case MirTerminatorKind::Unreachable:
       // The continuation's own endpoint records the trap.
       case MirTerminatorKind::ContinueFailure:
+        break;
+      // Code outside the frame runs before the body resumes.
+      case MirTerminatorKind::Suspend:
+        node.local.traits = merge(node.local.traits, unknownEffects());
+        node.unknownBoundary = true;
+        capturingUnknownWrite = true;
         break;
       }
     }

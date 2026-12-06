@@ -49,7 +49,7 @@ MIR_RECEIPT_FIELDS(MirBlock, id, programInitializationStep, failureParameter,
 MIR_LABELED_RECORD(MirBlockParameter, MIR_BLOCK_PARAMETER_MEMBERS)
 #undef MIR_BLOCK_PARAMETER_MEMBERS
 MIR_RECEIPT_FIELDS(MirBody, kind, hasCallerLocation,
-                   compilerTrustedSynchronization, placeDomain, entry,
+                   compilerTrustedSynchronization, async, placeDomain, entry,
                    returnType, blocks, places, loans, fullExpressions,
                    cleanupBoundaries, dropObligations, failureRecords,
                    programConstantSubstitutions, rangeIterations, values,

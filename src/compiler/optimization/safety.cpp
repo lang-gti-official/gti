@@ -10609,6 +10609,7 @@ freshStorageProfile(const MirProgram &program, MirBodyAddress address,
         [[fallthrough]];
       case MirTerminatorKind::Goto:
       case MirTerminatorKind::ContinueFailure:
+      case MirTerminatorKind::Suspend:
         pending.push_back(terminator.target);
         break;
       case MirTerminatorKind::Branch:

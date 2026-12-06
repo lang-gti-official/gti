@@ -1,5 +1,5 @@
 function sum
-mir-body-v93
+mir-body-v94
 body kind=3 domain=#1 entry=bb1 return=type(4;pointer-access=1)
  places 2
   p1 binding=3 symbol=#1 type=type(4;pointer-access=1) traits(0,0,1,1,1,1,0,1,1,2) source=v0 key=key(domain=#1;root=#1) initially-available=1

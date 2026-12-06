@@ -136,6 +136,8 @@ ConstantFoldingPass::evaluate(const HirValue &value) const {
   case HirValueKind::DereferenceSet:
   case HirValueKind::PlaceSet:
   case HirValueKind::Propagation:
+  case HirValueKind::Await:
+  case HirValueKind::AsyncCurrentWaker:
   case HirValueKind::MemberAccess:
   case HirValueKind::Index:
   case HirValueKind::IndexSet:
