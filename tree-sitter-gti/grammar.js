@@ -65,8 +65,15 @@ module.exports = grammar({
 
     _byte_order_mark: () => "\uFEFF",
 
+    // A module header's owner-local name may use `async` in any component;
+    // an import path only after its first (see _path_segment).
     module_declaration: ($) =>
-      seq(optional("export"), "module", field("name", $.module_name), ";"),
+      seq(
+        optional("export"),
+        "module",
+        field("name", alias($._module_header_name, $.module_name)),
+        ";",
+      ),
 
     import_declaration: ($) =>
       seq(
@@ -76,7 +83,14 @@ module.exports = grammar({
         ";",
       ),
 
-    module_name: ($) => seq($.identifier, repeat(seq(".", $.identifier))),
+    module_name: ($) => seq($.identifier, repeat(seq(".", $._path_segment))),
+
+    _module_header_name: ($) =>
+      seq($._path_segment, repeat(seq(".", $._path_segment))),
+
+    // `async` is a keyword, but an ordinary name as a later path segment: a
+    // later module-name component and a name directly after `IDENTIFIER ::`.
+    _path_segment: ($) => choice($.identifier, alias("async", $.identifier)),
 
     export_declaration: ($) => seq("export", $.declaration),
 
@@ -244,7 +258,7 @@ module.exports = grammar({
       seq(
         "namespace",
         field("name", $.identifier),
-        repeat(seq("::", field("name", $.identifier))),
+        repeat(seq("::", field("name", $._path_segment))),
         field("body", $.namespace_body),
       ),
 
@@ -1609,7 +1623,7 @@ module.exports = grammar({
         seq(
           field("scope", choice($.identifier, $.scoped_identifier)),
           "::",
-          field("name", $.identifier),
+          field("name", $._path_segment),
         ),
       ),
 

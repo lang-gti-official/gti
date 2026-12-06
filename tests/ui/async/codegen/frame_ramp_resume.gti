@@ -21,7 +21,7 @@
 // CHECK: switch i32
 // CHECK-NEXT: i32 0, label %async.start
 // CHECK-NEXT: i32 1, label %bb
-import std.tasks;
+import std.async;
 
 async int32_t answer(int32_t base) { return base + 1; }
 
@@ -30,4 +30,4 @@ async int32_t twice(int32_t base) {
   return first + 1;
 }
 
-int main() { return std::tasks::run(twice(40)) == 42 ? 0 : 1; }
+int main() { return std::async::run(twice(40)) == 42 ? 0 : 1; }

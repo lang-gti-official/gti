@@ -94,7 +94,35 @@ was already reserved as a C++ spelling, so no valid program changes meaning.
 `async` and `await` are keywords of asynchronous functions, proposed by the
 draft [RFC 0015](https://github.com/lang-gti-official/rfcs/pull/16) and
 implemented in part ([async functions and await](async.md)). Neither may be
-used as an identifier (`GTI-P0002`). The syntax is:
+used as an identifier (`GTI-P0002`), with one exception: `async` is an ordinary
+identifier as a later segment of a path, so the RFC's `import std.async;` and
+`std::async::run(...)` work and a user library may name a namespace or module
+`async` the same way. The lexer decides from the preceding tokens alone. An
+`async` is an identifier when it directly follows:
+
+- `IDENTIFIER ::`, with any whitespace or comments between: `lib::async`,
+  `std::async::run`, `namespace lib::async { ... }`, and the type
+  `lib::async::reply`. A preceding `async` that became an identifier counts,
+  so `a::async::async` is a path of three names.
+- `import` followed by one or more `IDENTIFIER .` pairs: a component after the
+  first of an import path, as in `import std.async;` and
+  `import mylib.async.io;`.
+- `module`, or `module` followed by `IDENTIFIER .` pairs: any component of a
+  module header. A header names the module within its owner, and an importer
+  always reaches it through a prefix, so the standard library's
+  `export module async;` is imported as `std.async`.
+
+Everywhere else `async` stays the keyword: an unqualified `async` used as a
+variable, function, type, field or parameter name, the first segment of a
+path (`async::x`, `import async;`), a namespace declared without a path
+(`namespace async { }`, also when nested in another namespace block, so a
+library declares `namespace lib::async { }`), a name after a leading `::`, a
+name after a generic qualifier (`box<T>::async`) and member access
+(`value.async`). No `async` function specifier can follow `::`, so the rule
+never hides one. A first-segment `async` or any `await` in an import path is
+`GTI-I0012`. `await` is never an identifier.
+
+The syntax of the two keywords is:
 
 - `async` is a function declaration specifier in the position of `constexpr`
   and `consteval`, after `unsafe`, `virtual` and `static` and before `mut` and
@@ -277,7 +305,8 @@ There is no compatibility switch that restores GTI include behavior.
 
 A module interface starts with `export module name;` before other tokens.
 Comments and whitespace may precede it. `name` is one or more ordinary ASCII
-identifiers separated by dots, such as `graphics.geometry`. It is owner-local
+identifiers separated by dots, such as `graphics.geometry`; a component may be
+`async` (see [tokens and identifiers](#23-tokens-and-identifiers)). It is owner-local
 and does not introduce a namespace, nested ownership, or ancestor access. An
 ordinary entry does not require a header; an imported target must be an
 interface. A registered implementation starts with `module name;`, matching

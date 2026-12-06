@@ -6460,7 +6460,7 @@ private:
 
   [[nodiscard]] bool isNumericLibraryUnit(SourceUnitId sourceUnit) const;
   [[nodiscard]] bool isSimdLibraryUnit(SourceUnitId sourceUnit) const;
-  [[nodiscard]] bool isTasksLibraryUnit(SourceUnitId sourceUnit) const;
+  [[nodiscard]] bool isAsyncLibraryUnit(SourceUnitId sourceUnit) const;
 
   [[nodiscard]] bool
   isFunctionPointerLibraryUnit(SourceUnitId sourceUnit) const;

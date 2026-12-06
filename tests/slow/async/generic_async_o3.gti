@@ -5,7 +5,7 @@
 //@ run-pass
 //@ stdout: 42
 //@ stdout: 9
-import std.tasks;
+import std.async;
 
 struct Pair {
   int32_t left;
@@ -13,7 +13,7 @@ struct Pair {
 };
 
 async T echo<T>(T value) {
-  await std::tasks::yield_now();
+  await std::async::yield_now();
   return value;
 }
 
@@ -26,4 +26,4 @@ async int32_t both() {
   return 0;
 }
 
-int main() { return std::tasks::run(both()); }
+int main() { return std::async::run(both()); }

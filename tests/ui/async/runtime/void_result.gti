@@ -2,10 +2,10 @@
 //@ run-pass
 //@ stdout: inner
 //@ stdout: outer
-import std.tasks;
+import std.async;
 
 async void inner() {
-  await std::tasks::yield_now();
+  await std::async::yield_now();
   std::println("inner");
 }
 
@@ -15,6 +15,6 @@ async void outer() {
 }
 
 int main() {
-  std::tasks::run(outer());
+  std::async::run(outer());
   return 0;
 }

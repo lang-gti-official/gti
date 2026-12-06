@@ -1,21 +1,21 @@
 // Hover on an async function shows its written result type after `async`
 // (the call's type, std::task<T>, follows from the keyword); hover on a task
-// value shows std::task<T>; std.tasks entries show their signatures.
+// value shows std::task<T>; std.async entries show their signatures.
 //@ hover @fn: async int32_t tick(mut Counter& counter)
 //@ hover @fn: !std::task<int32_t> tick
 //@ hover @call: async int32_t tick(mut Counter& counter)
 //@ hover @task: std::task<int32_t> first
 //@ hover @use: std::task<int32_t>
-//@ hover @run: int32_t std::tasks::run<int32_t>(std::task<int32_t> task)
-//@ hover @await: std::tasks::yield_awaitable std::tasks::yield_now()
-import std.tasks;
+//@ hover @run: int32_t std::async::run<int32_t>(std::task<int32_t> task)
+//@ hover @await: std::async::yield_awaitable std::async::yield_now()
+import std.async;
 
 struct Counter {
   mut int32_t count;
 };
 
 async int32_t /*@fn*/tick(mut Counter& counter) {
-  await std::tasks::/*@await*/yield_now();
+  await std::async::/*@await*/yield_now();
   counter.count += 1;
   return counter.count;
 }
@@ -28,5 +28,5 @@ async int32_t twice(mut Counter& counter) {
 
 int main() {
   mut Counter counter{.count = 0};
-  return std::tasks::/*@run*/run(twice(counter)) == 3 ? 0 : 1;
+  return std::async::/*@run*/run(twice(counter)) == 3 ? 0 : 1;
 }

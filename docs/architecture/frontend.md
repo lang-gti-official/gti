@@ -352,6 +352,15 @@ and are classified as word operators, not ordinary identifiers or declaration
 keywords. Source loading validates module import components independently
 from ordinary declaration identifiers.
 
+`async` is the one path-segment keyword (`isPathSegmentKeyword`): the lexer
+emits it as `IDENTIFIER` after `IDENTIFIER ::`, as an import component after
+the first, and as a module-header component, judging only the tokens it has
+already emitted ([rule](../language/lexical-and-syntax.md#23-tokens-and-identifiers)).
+Because the lexer decides, the parser, the source loader's import and header
+scans, the formatter and the LSP's semantic tokens see one classification and
+need no contextual-keyword cases. `isModuleName` accepts `async` in any
+component of an owner-local module name; an import alias stays strict.
+
 Decimal scanning retains an exact GTI-owned `BinaryFloat`: unsuffixed
 spellings select binary32 and `d`/`D` selects binary64. The compiled lexer
 passes the original decimal digits directly to the private `APFloat`

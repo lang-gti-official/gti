@@ -31,8 +31,10 @@ syntax keyword gtiNamespaceKeyword namespace module nextgroup=gtiNamespaceDeclar
 syntax keyword gtiTypeAliasKeyword using nextgroup=gtiTypeAliasName skipwhite
 syntax keyword gtiTypeAliasKeyword typename nextgroup=gtiTypeAliasName skipwhite
 syntax keyword gtiConceptKeyword concept nextgroup=gtiConceptName skipwhite
-syntax keyword gtiStorageClass async const constexpr consteval export extern implicit mut override static thread_local virtual
+syntax keyword gtiStorageClass const constexpr consteval export extern implicit mut override static thread_local virtual
 syntax keyword gtiOperatorKeyword operator
+" `async` is a keyword except as a later path segment (`std::async`, `std.async`).
+syntax match gtiStorageClass "\%(\%(::\|\.\)\s*\)\@<!\<async\>"
 syntax match gtiMacroKeyword "#macro\>"
 syntax match gtiMacroKeyword "#macro\s*(proc)"
 syntax match gtiMacroName "\%(#macro\>[^{};()]*\s\)\@<=\h\w*\ze\s*\%(<[^{};()]*>\s*\)\?("

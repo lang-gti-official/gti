@@ -1273,7 +1273,7 @@ Draft RFC 0015, slice 1. An async function instance keeps its call type as
 `returnType` (`std::task<T>`), sets `async`, and records the body's result
 type `T` as `asyncResultType`; its return statements produce `T`. When the
 program declares the run queue's schedule function (the identity-bound
-`gti_internal::async_schedule` of `std.tasks`), instance discovery enqueues it
+`gti_internal::async_schedule` of `std.async`), instance discovery enqueues it
 beside every async instance and records it as `asyncScheduleTarget`.
 
 Semantic analysis selects the `std::awaitable` conformance block of the

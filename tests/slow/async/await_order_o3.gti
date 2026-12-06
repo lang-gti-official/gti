@@ -8,11 +8,11 @@
 //@ stdout: 102
 //@ stdout: 201
 //@ stdout: 202
-import std.tasks;
+import std.async;
 
 async int32_t slow(int32_t value, int32_t yields) {
   for (mut int32_t index = 0; index < yields; index += 1) {
-    await std::tasks::yield_now();
+    await std::async::yield_now();
   }
   return value;
 }
@@ -38,7 +38,7 @@ async int32_t backward() {
 }
 
 int main() {
-  int32_t one = std::tasks::run(forward());
-  int32_t two = std::tasks::run(backward());
+  int32_t one = std::async::run(forward());
+  int32_t two = std::async::run(backward());
   return one == 203 && two == 403 ? 0 : 1;
 }

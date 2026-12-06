@@ -4,7 +4,7 @@
 //@ stdout: 11
 //@ stdout: 21
 //@ stdout: 6
-import std.tasks;
+import std.async;
 
 struct Counter {
   mut int32_t value;
@@ -19,15 +19,15 @@ async int32_t counting() {
   mut Counter& alias = counter;
   int32_t[3] values = {1, 2, 3};
   int32_t[3]& view = values;
-  await std::tasks::yield_now();
+  await std::async::yield_now();
   alias.value += 10;
   std::println(alias.value);
-  await std::tasks::yield_now();
+  await std::async::yield_now();
   alias.value += 10;
   std::println(alias.value);
-  await std::tasks::yield_now();
+  await std::async::yield_now();
   std::println(sum(view));
   return alias.value;
 }
 
-int main() { return std::tasks::run(counting()) == 21 ? 0 : 1; }
+int main() { return std::async::run(counting()) == 21 ? 0 : 1; }

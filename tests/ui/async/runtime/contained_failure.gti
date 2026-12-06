@@ -5,7 +5,7 @@
 //@ stdout: make 1
 //@ stdout: drop 1
 //@ stderr-contains: integer_overflow in addition
-import std.tasks;
+import std.async;
 
 class Tracked {
   int32_t id;
@@ -24,12 +24,12 @@ int32_t bump(int32_t value) { return value + 1; }
 
 async int32_t failing(int32_t start) {
   Tracked local{1};
-  await std::tasks::yield_now();
+  await std::async::yield_now();
   return bump(start);
 }
 
 int main() {
-  int32_t value = std::tasks::run(failing(2147483647));
+  int32_t value = std::async::run(failing(2147483647));
   std::println(value);
   return 0;
 }

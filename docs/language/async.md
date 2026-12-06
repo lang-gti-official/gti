@@ -17,10 +17,10 @@ timers or cancellation yet.
 be ([lexical syntax](lexical-and-syntax.md#23-tokens-and-identifiers)):
 
 ```gti
-import std.tasks;
+import std.async;
 
 async int32_t answer(int32_t base) {
-  await std::tasks::yield_now();
+  await std::async::yield_now();
   return base + 1;
 }
 ```
@@ -52,7 +52,7 @@ until its first suspension or until it returns. A task that never suspends
 has finished before the call returns.
 
 **Every task must be consumed.** A task is consumed by awaiting it or by
-passing it to `std::tasks::run`; moving it to another owner keeps it alive.
+passing it to `std::async::run`; moving it to another owner keeps it alive.
 The compiler rejects:
 
 - an expression statement that discards a task (`GTI-S2136`);
@@ -69,7 +69,7 @@ The compiler rejects:
 operand must satisfy the prelude concept `std::awaitable`; only standard
 library units may declare conformance blocks for it (`GTI-S2134`). Slice 1
 has two awaitable types: `std::task<T>`, whose `await` produces `T`, and
-`std::tasks::yield_awaitable`.
+`std::async::yield_awaitable`.
 
 `await` owns its operand. A temporary is consumed in place, and a named local
 or by-value parameter is moved, so it is unavailable afterwards. Awaiting any
@@ -93,25 +93,27 @@ async expected<int32_t, lookup_error> combined(int32_t key) {
 }
 ```
 
-## 4. Running tasks: `std.tasks`
+## 4. Running tasks: `std.async`
 
-The scheduler is the standard module `std.tasks`, imported explicitly; it is
-not part of the `std` aggregate. RFC 0015 names it `std.async`, which cannot
-be spelled while `async` is a keyword, so the module name is provisional.
+The scheduler is the standard module `std.async`, imported explicitly; it is
+not part of the `std` aggregate. `async` is a keyword, but a later path
+segment spelled `async` is an ordinary name
+([tokens and identifiers](lexical-and-syntax.md#23-tokens-and-identifiers)),
+so the module and its namespace `std::async` keep the RFC's spelling.
 
-- `T std::tasks::run<T>(std::task<T> task)` drives tasks on the current
+- `T std::async::run<T>(std::task<T> task)` drives tasks on the current
   thread until `task` finishes and returns its result. It is the bridge from
   synchronous code: start the outermost task and pass it to `run`.
-- `std::tasks::yield_now()` returns a `yield_awaitable`; awaiting it
+- `std::async::yield_now()` returns a `yield_awaitable`; awaiting it
   suspends the caller and schedules it behind every task already scheduled.
 
 Scheduling is first in, first out: tasks resume in the order they were
 scheduled, so the same program always interleaves the same way. A build
-whose program keeps an async function's body but does not import `std.tasks`
+whose program keeps an async function's body but does not import `std.async`
 stops with `GTI-S2131`: a finishing task wakes its awaiter through that
 module's run queue.
 
-`std::tasks::run` panics when no task is runnable before `task` finishes,
+`std::async::run` panics when no task is runnable before `task` finishes,
 when it is called from inside a task that `run` is already driving, and when
 it is called during failure cleanup (section 6).
 
@@ -134,7 +136,7 @@ struct Buffer {
 };
 
 async int32_t fill(mut Buffer& buffer) {
-  await std::tasks::yield_now();
+  await std::async::yield_now();
   buffer.size += 1;
   return buffer.size;
 }
@@ -159,7 +161,7 @@ its ordinary cleanup and terminates.
 Failure cleanup is the only code that destroys a task without consuming it.
 The destroyed task's frame may still be scheduled, or be awaiting a task that
 is, and it may borrow storage that the same cleanup destroys. Such a frame
-must never run again, so `std::tasks::run` called during failure cleanup, for
+must never run again, so `std::async::run` called during failure cleanup, for
 example from a destructor, panics before any task resumes. That panic is a
 second failure, reported as `GTI-R0014` with both records. The frame of a
 task destroyed this way is not released: its memory is reclaimed when the

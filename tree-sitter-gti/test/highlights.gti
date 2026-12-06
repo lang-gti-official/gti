@@ -384,3 +384,4 @@ void explicit_macro_highlight() {
 auto embedded_highlight() { return embed_bytes("assets/logo.bin"); }
 
 async int32_t awaited_highlight(int32_t input) { return ?await input; }
+async int32_t async_path_highlight() { return ?await async_paths::async::answer(); }

@@ -1444,6 +1444,22 @@ SourceLoader::resolveImport(const std::vector<Token> &tokens, std::size_t index,
     report(keyword, std::move(message), "GTI-I0012");
     return result;
   };
+  // The lexer already made a later `async` component an identifier, so a
+  // keyword here is a first `async` component or an `await` component.
+  if (!quoted && !terminated && current < tokens.size() &&
+      (tokens[current].kind == TokenKind::ASYNC ||
+       tokens[current].kind == TokenKind::AWAIT)) {
+    graph.addImport(sourceImport);
+    const Token &word = tokens[current];
+    report(word,
+           word.kind == TokenKind::ASYNC
+               ? "'async' is a keyword and cannot begin an import path; it "
+                 "names a module only after the first component, as in "
+                 "'import std.async;'."
+               : "'await' is a keyword and cannot name a module.",
+           "GTI-I0012");
+    return result;
+  }
   if (!terminated || (!quoted && (names.empty() ||
                                   tokens[current - 1].kind == TokenKind::DOT)))
     return reject(

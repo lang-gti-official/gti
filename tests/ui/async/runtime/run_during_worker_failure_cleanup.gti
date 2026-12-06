@@ -1,6 +1,6 @@
 // The run_during_failure_cleanup case on a managed worker, whose failure
 // cleanup context is generated thread-local state rather than the runtime's:
-// std::tasks::run still refuses to resume the abandoned frame.
+// std::async::run still refuses to resume the abandoned frame.
 //@ run-fail
 //@ execution-profile: concurrent
 //@ exit-code: 70
@@ -8,8 +8,8 @@
 //@ stdout: drain
 //@ stderr-contains: failure_during_cleanup
 //@ stderr-contains: primary [GTI-R0001]
-//@ stderr-contains: std::tasks::run cannot run tasks during failure cleanup
-import std.tasks;
+//@ stderr-contains: std::async::run cannot run tasks during failure cleanup
+import std.async;
 import std.thread;
 
 class Buffer {
@@ -20,14 +20,14 @@ public:
 };
 
 async int32_t fill(mut Buffer& buffer) {
-  await std::tasks::yield_now();
+  await std::async::yield_now();
   buffer.size += 1;
   std::println("frame resumed after its task was destroyed");
   return buffer.size;
 }
 
 async int32_t other() {
-  await std::tasks::yield_now();
+  await std::async::yield_now();
   return 1;
 }
 
@@ -37,7 +37,7 @@ public:
   Drainer(int32_t id) : id(id) {}
   ~Drainer() {
     std::println("drain");
-    int32_t ignored = std::tasks::run(other());
+    int32_t ignored = std::async::run(other());
   }
 };
 
@@ -48,7 +48,7 @@ int32_t work(int32_t start) {
   mut Buffer buffer{0};
   auto pending = fill(buffer);
   int32_t overflow = bump(start);
-  return std::tasks::run(std::move(pending)) + overflow;
+  return std::async::run(std::move(pending)) + overflow;
 }
 
 int main() {

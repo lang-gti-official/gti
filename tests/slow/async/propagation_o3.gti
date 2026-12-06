@@ -6,12 +6,12 @@
 //@ run-pass
 //@ stdout: 3
 //@ stdout: 2
-import std.tasks;
+import std.async;
 
 enum lookup_error { missing, denied };
 
 async expected<int32_t, lookup_error> lookup(int32_t key) {
-  await std::tasks::yield_now();
+  await std::async::yield_now();
   if (key == 0) return unexpected(lookup_error::missing);
   if (key < 0) return unexpected(lookup_error::denied);
   return key * 3;
@@ -29,7 +29,7 @@ int32_t code(expected<int32_t, lookup_error> outcome) {
 }
 
 int main() {
-  std::println(code(std::tasks::run(combined(-1))) + 1);
-  std::println(code(std::tasks::run(combined(-5))));
-  return code(std::tasks::run(combined(4))) == 15 ? 0 : 1;
+  std::println(code(std::async::run(combined(-1))) + 1);
+  std::println(code(std::async::run(combined(-5))));
+  return code(std::async::run(combined(4))) == 15 ? 0 : 1;
 }

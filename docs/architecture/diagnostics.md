@@ -48,7 +48,7 @@ Misplaced `async` and `await` used as a name are parser diagnostics
   accepted: the task holds their loans, and a conflicting use of a borrowed
   owner is the ordinary `GTI-S2017`. An
   artifact whose program would carry an async body but does not import
-  `std.tasks` stops with `GTI-S2131` after optimization has lowered and
+  `std.async` stops with `GTI-S2131` after optimization has lowered and
   verified its frame, because a frame's completion schedules its awaiter on
   that module's run queue.
 - `GTI-S2132` marks an `await` that is not directly inside an async function.

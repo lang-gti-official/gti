@@ -548,7 +548,7 @@ enum class IntrinsicKind {
   AsyncWakerSetNext,
   AsyncWakerResume,
   // Whether this thread is running failure cleanup. A failure chain never
-  // rejoins normal execution, so std.tasks refuses to resume frames there.
+  // rejoins normal execution, so std.async refuses to resume frames there.
   AsyncFailureCleanupActive,
   Count,
 };
@@ -960,7 +960,7 @@ struct FunctionInfo {
                : SemanticType(SemanticType::Unknown);
   }
   // Draft RFC 0015: the run queue's schedule function, bound by its identity
-  // in the standard `std.tasks` unit. A completing async frame schedules its
+  // in the standard `std.async` unit. A completing async frame schedules its
   // waiting awaiter through it.
   bool asyncSchedule = false;
   CThreadRuntimeOperation cThreadOperation = CThreadRuntimeOperation::None;

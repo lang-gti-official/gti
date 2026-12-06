@@ -1,9 +1,9 @@
-export module tasks;
+export module async;
 
 // The deterministic single-thread scheduler of draft RFC 0015, async slice 1.
 //
-// RFC 0015 spells this module `std.async`; `async` is a reserved keyword, so
-// the module is `std.tasks` until the spelling is settled. Import it
+// `async` is a keyword, but a path segment after the first (`std.async`,
+// `std::async::run`) and a `module` header name are ordinary names. Import it
 // explicitly: it is not part of the `std` aggregate, so a program that never
 // starts a task carries none of its thread-local queue state.
 //
@@ -47,7 +47,7 @@ namespace gti_internal {
   }
 }
 
-export namespace std::tasks {
+export namespace std::async {
   /// Runs scheduled tasks on this thread until `task` finishes, then returns
   /// its result. Panics when no task is runnable before `task` finishes,
   /// when called from inside a task that `run` is already driving, and when
@@ -60,15 +60,15 @@ export namespace std::tasks {
     // on. Checking at entry suffices: a failure inside a running task
     // terminates there and never returns to the loop below.
     if (gti_internal::async_failure_cleanup_active()) {
-      gti_internal::panic("std::tasks::run cannot run tasks during failure cleanup");
+      gti_internal::panic("std::async::run cannot run tasks during failure cleanup");
     }
     if (gti_internal::async_running) {
-      gti_internal::panic("std::tasks::run cannot be nested inside a running task");
+      gti_internal::panic("std::async::run cannot be nested inside a running task");
     }
     gti_internal::async_running = true;
     while (!gti_internal::async_task_ready(task)) {
       if (!gti_internal::async_run_one()) {
-        gti_internal::panic("std::tasks::run: no runnable task");
+        gti_internal::panic("std::async::run: no runnable task");
       }
     }
     gti_internal::async_running = false;
@@ -93,12 +93,12 @@ export namespace std::tasks {
   }
 }
 
-for concept std::awaitable<std::tasks::yield_awaitable> {
+for concept std::awaitable<std::async::yield_awaitable> {
   using result_type = void;
-  bool await_suspend(std::tasks::yield_awaitable& operand,
+  bool await_suspend(std::async::yield_awaitable& operand,
                      gti_internal::async_waker waker) {
     gti_internal::async_schedule(waker);
     return true;
   }
-  result_type await_resume(std::tasks::yield_awaitable operand) {}
+  result_type await_resume(std::async::yield_awaitable operand) {}
 };

@@ -1,0 +1,12 @@
+// 'async' stays a keyword unless it follows 'IDENTIFIER ::': a namespace
+// named async, a first path segment and member access are rejected, and
+// 'await' is rejected even as a later segment.
+//@ parse-fail
+namespace async {}  //~ ERROR GTI-P0002 'async' is a keyword reserved for async functions
+namespace outer {
+  namespace async {}  //~ ERROR GTI-P0002 'async' is a keyword reserved for async functions
+}
+namespace async::inner {}  //~ ERROR GTI-P0002 'async' is a keyword reserved for async functions
+namespace outer::await {}  //~ ERROR GTI-P0002 'await' is a keyword reserved for async functions
+int32_t member(holder value) { return value.async; }  //~ ERROR GTI-P0002 'async' is a keyword reserved for async functions
+int32_t first() { return async::x(); }  //~ ERROR GTI-P0001 'async' is a function declaration specifier, not an expression

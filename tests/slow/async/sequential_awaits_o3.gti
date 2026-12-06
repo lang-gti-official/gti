@@ -8,7 +8,7 @@
 //@ stdout: 2
 //@ stdout: 3
 //@ stdout: 6
-import std.tasks;
+import std.async;
 
 async int32_t step(int32_t value) {
   std::println(value);
@@ -17,14 +17,14 @@ async int32_t step(int32_t value) {
 
 async int32_t total() {
   mut int32_t sum = await step(1);
-  await std::tasks::yield_now();
+  await std::async::yield_now();
   sum += await step(2);
-  await std::tasks::yield_now();
+  await std::async::yield_now();
   sum += await step(3);
   return sum;
 }
 
 int main() {
-  std::println(std::tasks::run(total()));
+  std::println(std::async::run(total()));
   return 0;
 }

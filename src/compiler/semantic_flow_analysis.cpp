@@ -4960,12 +4960,12 @@ auto SemanticVisitor::Impl::isSimdLibraryUnit(SourceUnitId sourceUnit) const
          unit->standardLibraryName == "std/simd";
 }
 
-auto SemanticVisitor::Impl::isTasksLibraryUnit(SourceUnitId sourceUnit) const
+auto SemanticVisitor::Impl::isAsyncLibraryUnit(SourceUnitId sourceUnit) const
     -> bool {
   const SourceUnit *unit =
       sourceGraph == nullptr ? nullptr : sourceGraph->findUnit(sourceUnit);
   return unit != nullptr && unit->role == SourceUnitRole::StandardLibrary &&
-         unit->standardLibraryName == "std/tasks";
+         unit->standardLibraryName == "std/async";
 }
 
 auto SemanticVisitor::Impl::isFunctionPointerLibraryUnit(

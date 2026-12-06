@@ -5255,7 +5255,7 @@ auto SemanticVisitor::Impl::registerFunctionGenericParameters(
           // run-queue unit declares, never a name user code can supply.
           .asyncSchedule = !classMember &&
                            function->genericParameters().empty() &&
-                           isTasksLibraryUnit(currentSourceUnit) &&
+                           isAsyncLibraryUnit(currentSourceUnit) &&
                            qualifiedName(scope, function->name().lexeme) ==
                                "gti_internal::async_schedule",
           .linkage = function->linkage(),

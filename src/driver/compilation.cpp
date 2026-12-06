@@ -227,8 +227,8 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
   }
 
   // Draft RFC 0015, async slice 1: a completing frame wakes its awaiter
-  // through the run queue's schedule function, which `std.tasks` declares.
-  // Synchronous code consumes a task only through `std::tasks::run`, so an
+  // through the run queue's schedule function, which `std.async` declares.
+  // Synchronous code consumes a task only through `std::async::run`, so an
   // executable whose async bodies are reachable imports that module. A frame
   // without the target (an async body kept for a program that lacks the run
   // queue) stops here with a source diagnostic instead of reaching a backend.
@@ -253,7 +253,7 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
     asyncStops.push_back(makeDiagnostic(
         "GTI-S2131", DiagnosticPhase::Semantics, span,
         "An async function in a program needs the task run queue: import "
-        "std.tasks and start the outermost task with std::tasks::run."));
+        "std.async and start the outermost task with std::async::run."));
   }
   if (!asyncStops.empty()) {
     result.status = CompilationStatus::FrontendFailure;

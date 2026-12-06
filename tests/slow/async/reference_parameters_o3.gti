@@ -17,7 +17,7 @@
 //@ stdout: right 40
 //@ stdout: 125
 //@ stdout: 7
-import std.tasks;
+import std.async;
 
 struct Counter {
   mut int32_t value;
@@ -31,29 +31,29 @@ public:
 
 async void bump(mut Counter& counter, int32_t by) {
   counter.value += by;
-  await std::tasks::yield_now();
+  await std::async::yield_now();
   counter.value += by;
 }
 
 async int32_t watch(Counter& counter) {
   int32_t before = counter.value;
-  await std::tasks::yield_now();
+  await std::async::yield_now();
   return counter.value - before;
 }
 
 async int32_t look(View view) {
-  await std::tasks::yield_now();
+  await std::async::yield_now();
   return view.counter.value;
 }
 
 async int32_t add(mut Counter& counter, int32_t by) {
-  await std::tasks::yield_now();
+  await std::async::yield_now();
   counter.value += by;
   return counter.value;
 }
 
 async int32_t transfer(mut Counter& to, Counter& from) {
-  await std::tasks::yield_now();
+  await std::async::yield_now();
   to.value += from.value;
   return to.value;
 }
@@ -65,7 +65,7 @@ async int32_t plus_one(std::task<int32_t> inner) {
 
 async void tick(mut int32_t& slot, int32_t step, bool left) {
   slot += step;
-  await std::tasks::yield_now();
+  await std::async::yield_now();
   if (left) {
     std::print("left ");
   } else {
@@ -73,7 +73,7 @@ async void tick(mut int32_t& slot, int32_t step, bool left) {
   }
   std::println(slot);
   slot += step;
-  await std::tasks::yield_now();
+  await std::async::yield_now();
   if (left) {
     std::print("left ");
   } else {
@@ -107,9 +107,9 @@ async int32_t caller() {
 }
 
 int main() {
-  int32_t value = std::tasks::run(caller());
+  int32_t value = std::async::run(caller());
   mut Counter top{.value = 5};
-  int32_t added = std::tasks::run(add(top, 2));
+  int32_t added = std::async::run(add(top, 2));
   std::println(top.value);
   return value == 25 && added == 7 ? 0 : 1;
 }

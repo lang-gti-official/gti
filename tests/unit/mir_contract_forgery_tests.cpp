@@ -3437,7 +3437,7 @@ void verifiedSuspendForm() {
 }
 
 // An artifact that would carry an async body but has no run queue (the
-// program does not import std.tasks) stops at the code-generation boundary
+// program does not import std.async) stops at the code-generation boundary
 // with a diagnostic, not an internal error: optimization lowers the frame,
 // and no backend ever receives a frame without a schedule target.
 void artifactStopsAtCodeGeneration() {
@@ -3459,7 +3459,7 @@ void artifactStopsAtCodeGeneration() {
       result.diagnostics.begin(), result.diagnostics.end(),
       [](const lang::Diagnostic &diagnostic) {
         return diagnostic.code == "GTI-S2131" &&
-               diagnostic.message.find("import std.tasks") != std::string::npos;
+               diagnostic.message.find("import std.async") != std::string::npos;
       });
   expect(stopped && !result.succeeded() && !result.artifact,
          "an async body without a run queue stops the artifact with "
@@ -3781,7 +3781,7 @@ void forgedReplay(const lang::FrontendResult &frontend) {
 } // namespace async_frames
 
 // Draft RFC 0015, async slice 1e: the run queue. Every async function names
-// the std.tasks schedule function by its declaration identity in that
+// the std.async schedule function by its declaration identity in that
 // standard unit, never by a name a program could also declare.
 namespace async_schedule {
 namespace {
@@ -3796,13 +3796,13 @@ void expect(bool condition, const std::string &message) {
 }
 
 constexpr std::string_view queued = R"(
-import std.tasks;
+import std.async;
 async int32_t answer() { return 42; }
 async int32_t outer() { return await answer(); }
-int main() { return std::tasks::run(outer()) == 42 ? 0 : 1; }
+int main() { return std::async::run(outer()) == 42 ? 0 : 1; }
 )";
 
-// The same spelling, declared by the program instead of std.tasks.
+// The same spelling, declared by the program instead of std.async.
 constexpr std::string_view spoofed = R"(
 namespace gti_internal {
   void async_schedule(gti_internal::async_waker waker) {}

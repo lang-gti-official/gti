@@ -3884,6 +3884,39 @@
       ]
     },
     {
+      "id": "async.run_queue",
+      "source": "stdlib/std/async.gti",
+      "status": "executable",
+      "operations": [
+        "gti_internal::async_queue_head",
+        "gti_internal::async_queue_tail",
+        "gti_internal::async_run_one",
+        "gti_internal::async_running",
+        "gti_internal::async_schedule",
+        "std::async::run",
+        "std::async::yield_awaitable",
+        "std::async::yield_now"
+      ],
+      "test_paths": [
+        "tests/ui/async/runtime/await_order.gti",
+        "tests/ui/async/runtime/fifo_order.gti",
+        "tests/ui/async/runtime/nested_run.gti",
+        "tests/ui/async/runtime/sequential_awaits.gti",
+        "tests/ui/async/runtime/void_result.gti"
+      ],
+      "required_instantiations": [
+        "FIFO wakeups interleaving three tasks through yield_now",
+        "awaiting unfinished and finished tasks in either order",
+        "void and value results taken after run",
+        "nested run panics"
+      ],
+      "evidence": [
+        "docs/architecture/mir.md",
+        "stdlib/std/async.gti",
+        "tests/slow/async/fifo_order_o3.gti"
+      ]
+    },
+    {
       "id": "atomic.executable",
       "source": "stdlib/std/atomic.gti",
       "status": "executable",
@@ -8717,39 +8750,6 @@
         "examples/procedural-html.gti",
         "tests/procedural_html_tests.cpp",
         "tests/procedural_html_workflow_test.py"
-      ]
-    },
-    {
-      "id": "tasks.run_queue",
-      "source": "stdlib/std/tasks.gti",
-      "status": "executable",
-      "operations": [
-        "gti_internal::async_queue_head",
-        "gti_internal::async_queue_tail",
-        "gti_internal::async_run_one",
-        "gti_internal::async_running",
-        "gti_internal::async_schedule",
-        "std::tasks::run",
-        "std::tasks::yield_awaitable",
-        "std::tasks::yield_now"
-      ],
-      "test_paths": [
-        "tests/ui/async/runtime/await_order.gti",
-        "tests/ui/async/runtime/fifo_order.gti",
-        "tests/ui/async/runtime/nested_run.gti",
-        "tests/ui/async/runtime/sequential_awaits.gti",
-        "tests/ui/async/runtime/void_result.gti"
-      ],
-      "required_instantiations": [
-        "FIFO wakeups interleaving three tasks through yield_now",
-        "awaiting unfinished and finished tasks in either order",
-        "void and value results taken after run",
-        "nested run panics"
-      ],
-      "evidence": [
-        "docs/architecture/mir.md",
-        "stdlib/std/tasks.gti",
-        "tests/slow/async/fifo_order_o3.gti"
       ]
     },
     {

@@ -42,3 +42,67 @@ struct Client {
                     (primary_expression
                       (identifier))
                     (argument_list)))))))))))
+
+==================
+Async as a later path segment
+==================
+
+import std.async;
+namespace lib::async {}
+async int32_t run() { return std::async::run(lib::async::answer()); }
+
+---
+
+(source_file
+  (import_declaration
+    (module_name
+      (identifier)
+      (identifier)))
+  (namespace_declaration
+    (identifier)
+    (identifier)
+    (namespace_body))
+  (function_declaration
+    (type
+      (primitive_type))
+    (identifier)
+    (parameter_clause)
+    (block
+      (return_statement
+        (initializer_expression
+          (call_expression
+            (primary_expression
+              (scoped_identifier
+                (scoped_identifier
+                  (identifier)
+                  (identifier))
+                (identifier)))
+            (argument_list
+              (call_expression
+                (primary_expression
+                  (scoped_identifier
+                    (scoped_identifier
+                      (identifier)
+                      (identifier))
+                    (identifier)))
+                (argument_list)))))))))
+
+==================
+Async in a module header
+==================
+
+export module lib.async;
+import lib.async.io;
+
+---
+
+(source_file
+  (module_declaration
+    (module_name
+      (identifier)
+      (identifier)))
+  (import_declaration
+    (module_name
+      (identifier)
+      (identifier)
+      (identifier))))

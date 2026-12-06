@@ -10,6 +10,21 @@
    spellings are also excluded from IDENTIFIER. `delete` is accepted only as
    the special-member policy token.
 
+   The keyword `async` is lexed as IDENTIFIER when it is a later path segment,
+   decided by the tokens before it alone:
+
+     async-as-identifier
+                      = IDENTIFIER "::" "async"
+                      | "import" IDENTIFIER { "." IDENTIFIER } "." "async"
+                      | "module" { IDENTIFIER "." } "async" ;
+
+   The preceding IDENTIFIER may itself be such an `async`, and an `export`
+   before `import` or `module` does not matter. So `std::async::run`,
+   `namespace lib::async { }`, `import std.async;` and `export module async;`
+   use it as a name, while `async::x`, `import async;`, `namespace async { }`,
+   `box<T>::async` and `value.async` keep the keyword. `await` is never an
+   IDENTIFIER.
+
    A source unit is strict UTF-8 and may begin with one UTF-8 byte-order mark.
    The BOM is discarded before the first grammar symbol while all token spans
    retain their original byte offsets. LF and CRLF each separate logical
@@ -72,6 +87,8 @@ source-file            = [ module-declaration ]
 
 module-declaration     = [ "export" ] "module" module-name ";" ;
 module-name            = IDENTIFIER { "." IDENTIFIER } ;
+(* Every module-header component and every import component after the first
+   may be spelled `async` (async-as-identifier above). *)
 import-declaration     = [ "export" ] "import"
                          ( module-name | STRING_LITERAL ) ";" ;
 export-declaration     = "export" declaration ;

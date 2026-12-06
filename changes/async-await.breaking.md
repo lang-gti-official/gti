@@ -1,1 +1,1 @@
-`async` and `await` are now keywords and can no longer name a declaration (`GTI-P0002`). The formatter, Tree-sitter grammar, Neovim and Vim highlighting, and editor semantic tokens recognize both keywords.
+`async` and `await` are now keywords and can no longer name a declaration (`GTI-P0002`). `async` remains usable as a path segment after the first, as in `import std.async;`, `std::async::run` and `namespace mylib::async`. The formatter, Tree-sitter grammar, Neovim and Vim highlighting, and editor semantic tokens recognize both keywords.

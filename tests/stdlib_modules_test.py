@@ -31,11 +31,11 @@ def main():
         assert f"export module {name};" in text, f"std.{name} lacks its module declaration"
         assert "#include" not in text, f"std.{name} uses a removed directive"
     # Platform-specific helpers and package-context metadata require explicit imports,
-    # as does the async run queue (std.tasks), whose thread-local state only a
+    # as does the async run queue (std.async), whose thread-local state only a
     # program that starts a task should carry.
     portable = sorted(name for name in modules
                       if name not in {"std", "environment", "process", "tcp", "testing.resources", "package",
-                                      "tasks"}
+                                      "async"}
                       and not name.startswith("experimental."))
     aggregate = (stdlib / "std.gti").read_text(encoding="utf-8")
     assert [line for line in aggregate.splitlines() if line.startswith("export import ")] == [

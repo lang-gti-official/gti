@@ -5606,7 +5606,7 @@ the caller's MIR gets a `Stored` loan on the first supplier with the others as
 `additionalDependencies`, carried by the binding that owns the task and moved
 with it, and the loan ends with the task's last use, which the
 task-consumption audit makes its consumption by `await` (`await_resume` passes
-it to `async_task_take`) or by `std::tasks::run`. So the caller cannot use a
+it to `async_task_take`) or by `std::async::run`. So the caller cannot use a
 borrowed owner in a conflicting way while the task lives, and the frame's own
 uses of the parameter, across its suspensions, need no rule of their own: the
 referent is unavailable to everyone else until the frame has completed.
@@ -5628,7 +5628,7 @@ frame could still run from the queue and write through it. Moving out the one
 field that owns the aggregate's task empties it as moving the aggregate does.
 Failure cleanup still ends a task without consuming it. Its frame stays
 allocated and may stay queued, or await a queued frame, while holding loans
-whose referents the same cleanup destroys, so `std::tasks::run` refuses to
+whose referents the same cleanup destroys, so `std::async::run` refuses to
 run during failure cleanup (described below) and the frame never resumes.
 
 `lowerMirAsyncFrames` runs as the last optimizer stage at every level,
@@ -5666,9 +5666,10 @@ the ramp and slot table equal the ones it re-derives from the body. Coherence
 replays the lowering on the source program and requires exactly the recorded
 `AsyncFrame` records (`AsyncFrameReplay`) before replaying the other records.
 
-The run queue (slice 1e) is the standard module `std.tasks`
-(`stdlib/std/tasks.gti`; RFC 0015 spells it `std.async`, but `async` is a
-reserved keyword). Semantic analysis marks exactly one function as the
+The run queue (slice 1e) is the standard module `std.async`
+(`stdlib/std/async.gti`, namespace `std::async`; `async` is a keyword but an
+ordinary name as a later path segment, see the
+[lexical chapter](../language/lexical-and-syntax.md)). Semantic analysis marks exactly one function as the
 schedule function: the non-generic, non-member `gti_internal::async_schedule`
 declared in that standard unit. The mark is the declaration's identity in that
 unit, never a name lookup, so a program that declares the same spelling is not
@@ -5678,17 +5679,17 @@ instance and frame lowering to `scheduleTarget`. The verifier requires the
 target to exist, to be another, non-async function, to return `void`, and to
 take one waker. Closed-world optimization keeps it as an open root.
 
-A program that does not import `std.tasks` has no schedule function. Its async
+A program that does not import `std.async` has no schedule function. Its async
 instances carry no target, and the driver stops an artifact that still holds
 one after optimization with `GTI-S2131`, telling the author to import
-`std.tasks` and start the outermost task with `std::tasks::run`. Executables
+`std.async` and start the outermost task with `std::async::run`. Executables
 lower reachable bodies only, and synchronous code consumes a task only through
-`std::tasks::run`, so in practice the stop is reached when application bodies
+`std::async::run`, so in practice the stop is reached when application bodies
 are retained. Safety-check discharge skips async bodies: a discharge must
 replay on the frame-lowered body, whose resume dispatch enters suspension
 blocks past the guards that proved it.
 
-Only `std::tasks::run` resumes frames (through `async_waker_resume`, which is
+Only `std::async::run` resumes frames (through `async_waker_resume`, which is
 compiler-private), and it first asks the `async_failure_cleanup_active`
 intrinsic whether the thread is inside a failure-cleanup scope, panicking if
 so. The argument that this suffices: the task audit rejects every normal path
