@@ -3857,8 +3857,11 @@ path back to the application entry keeps ordinary source checking. The
 producer checks unreachable bodies in transitive source dependencies too.
 Matching these units covers only that scheduling decision. Their symbols
 and contracts still belong to their respective packages. Each query checks
-its own inputs. Functions whose borrow facts refer to producer-local symbols use
-ordinary analysis. Detached packages, audits, and complete checks use the
+its own inputs. The consumer registers the portable call requirements up
+front and checks eligible ordinary function bodies when demanded by a
+caller, an initializer or concrete instantiation. Functions whose borrow
+facts refer to producer-local symbols use ordinary analysis. Detached
+packages, audits, and complete checks use the
 ordinary source path. The final program goes through interprocedural borrow
 and lifetime verification.
 

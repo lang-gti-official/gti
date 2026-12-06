@@ -1092,16 +1092,22 @@ as the complete pass over the examples and the standard-library tests;
 and `constexpr` visibility across a demand, and mutually recursive demands.
 `TrustedBodyAnalysis::Reachable` extends that infrastructure for artifact
 builds and editor snapshots/completion. Function lookups during body analysis
-record demand in a scoped sink. Deferred trusted functions are analyzed to a
-fixed point, in their original declaration contexts. Declaration registration,
-all application/package bodies, entry-file bodies and virtual/interface
-instance methods remain checked. Trusted constexpr definitions are deferred
+record demand in a scoped sink. The checker follows calls to a fixed point
+and checks each requested body in its original declaration context. Local
+initializers in a deferred function inherit its declaration order, including
+when an isolated worker asks for the body after the top-level walk.
+
+Artifact consumers can defer ordinary package functions when a verified
+source closure and a portable contract match the exact declaration. This
+does not grant compiler trust. Declaration registration, entry-file bodies,
+other application bodies, virtual and interface instance methods, and package
+functions without a matching record stay eager. The complete policy still
+checks every body. Trusted constexpr definitions are deferred
 like other trusted bodies and are demanded by the compile-time path that needs
 them (see "Compile-Time Body Demand" below). Ordinary static interface
-helpers follow the same demand rules as other static functions. Constructors and destructors are not
-deferred. The only cross-snapshot semantic reuse is the bounded reuse of
-concrete instance analyses described under "Instance Reuse Across Snapshots";
-primary analysis always runs in full.
+helpers follow the same demand rules as other static functions. Constructors
+and destructors stay eager. See "Instance Reuse Across Snapshots" for
+bounded reuse of concrete instance analyses.
 
 Concrete generic instantiation may select another primary function body that
 nothing analysed demanded, typically a library body reached only through a
