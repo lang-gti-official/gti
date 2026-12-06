@@ -67,7 +67,12 @@ Misplaced `async` and `await` used as a name are parser diagnostics
 - `GTI-S2137` and `GTI-S2138` come from MIR's task-consumption audit. A
   normal path that may destroy a still-owned task anchors at the task's
   creation, with the exit as related information. A `?` exit that leaves one
-  owned anchors at the `?`.
+  owned anchors at the `?`. In an async function the exit cancels and waits
+  for tasks that local bindings and by-value parameters definitely own, so
+  `GTI-S2138` reports only a task the exit cannot wait for, with a hint
+  naming the shape: a synchronous function, a binding that may have been
+  moved, an aggregate owner, or a task the propagating expression still
+  uses.
 - `GTI-S2139` rejects an async function used as a function value.
 
 Status: Current infrastructure and conventions.

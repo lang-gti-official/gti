@@ -5426,6 +5426,8 @@ private:
   [[nodiscard]] std::optional<ConceptId> awaitableConcept() const;
   [[nodiscard]] SemanticType analyzeAwait(const Unary &expr,
                                           const SemanticType &operandType);
+  [[nodiscard]] std::vector<ResolvedTryablePropagationInfo::ExitWait>
+  propagationExitWaits(const Token &site);
   void checkAsyncDeclaration(const FunctionDecl &stmt,
                              const FunctionInfo *functionInfo);
   void analyzeAsyncIntrinsicCall(const Call &expr,

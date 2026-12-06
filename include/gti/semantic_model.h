@@ -1652,6 +1652,20 @@ struct ResolvedTryablePropagationInfo {
   ResolvedCallInfo residual;
   std::optional<ResolvedConstructionInfo> returnConstruction;
   std::optional<ResolvedCallInfo> returnConversion;
+  // An async function's residual exit first cancels and waits for every task
+  // a local binding or by-value parameter in scope definitely owns (RFC 0015
+  // Q4): every `cancel` in this order, then every await. The order is reverse
+  // declaration order. Each entry names the binding by its symbol and the
+  // selected std::awaitable block's await_cancel, await_suspend and
+  // await_resume.
+  struct ExitWait {
+    SymbolId binding = 0;
+    SemanticType taskType = SemanticType::Unknown;
+    ResolvedCallInfo cancel;
+    ResolvedCallInfo suspend;
+    ResolvedCallInfo resume;
+  };
+  std::vector<ExitWait> exitWaits;
 };
 
 // Prefix `await` through the prelude's `std::awaitable` protocol (draft RFC

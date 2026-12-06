@@ -14741,9 +14741,42 @@ private:
     const MirOperand result = valueOperand(returnedValue);
     if (!terminated()) {
       const MirDropObligationId enclosingPendingReturnDrop = pendingReturnDrop;
-      prepareReturnOwnership(returnedValue, result);
+      // Generated exit waits call and suspend before the return publishes,
+      // so the pending result keeps a rollback lifetime across them.
+      prepareReturnOwnership(returnedValue, result, 0, !plan.exitWaits.empty());
       endReturnExpressionLoans(initialScopes);
       emitTemporaryDrops(initialTemporaryDrops, value.id, 0, 0, true);
+      // RFC 0015 Q4: cancel, then await, every task binding semantics
+      // selected, each its own full expression, before any scope is left.
+      // The awaits are ordinary suspensions on this exit path.
+      for (const HirValueId wait : plan.exitWaits) {
+        const HirValue *waitValue = findValue(wait);
+        const auto boundary =
+            waitValue == nullptr
+                ? source.fullExpressions.end()
+                : std::find_if(source.fullExpressions.begin(),
+                               source.fullExpressions.end(),
+                               [&](const HirFullExpression &expression) {
+                                 return expression.id ==
+                                        waitValue->fullExpression;
+                               });
+        if (boundary == source.fullExpressions.end() ||
+            boundary->statement == 0 ||
+            boundary->roots != std::vector<HirValueId>{wait}) {
+          valid = false;
+          return;
+        }
+        const std::vector<Scope> incomingScopes = scopes;
+        const std::vector<TemporaryDrop> incomingTemporaryDrops =
+            temporaryDrops;
+        emitValue(wait, true);
+        if (terminated()) {
+          valid = false;
+          return;
+        }
+        endFullExpressionLoans(incomingScopes);
+        emitTemporaryDrops(incomingTemporaryDrops, wait, boundary->statement);
+      }
       emitScopeExit(0);
       publishReturnOwnership(returnedValue);
       pendingReturnDrop = enclosingPendingReturnDrop;
@@ -21961,9 +21994,11 @@ private:
   }
 
   void prepareReturnOwnership(HirValueId value, const MirOperand &result,
-                              HirStatementId statement = 0) {
+                              HirStatementId statement = 0,
+                              bool fallibleContinuation = false) {
     const MirDropObligationId sourceDrop = dropObligationForValue(value);
     const bool fallibleReturnCleanup =
+        fallibleContinuation ||
         std::any_of(temporaryDrops.begin(), temporaryDrops.end(),
                     [&](const auto &drop) {
                       return drop.obligation != sourceDrop &&
@@ -22258,6 +22293,30 @@ MirBody MirLowerer::lowerBody(
                         });
                   });
   if (!lowerer->isValid()) {
+    // The `?` whose generated exit waits contain `value`, if any.
+    const auto generatedExitWaitOwner = [](const HirBody &source,
+                                           HirValueId value) -> const Unary * {
+      for (const HirValue &candidate : source.values) {
+        if (!candidate.propagation || candidate.propagation->exitWaits.empty())
+          continue;
+        std::vector<HirValueId> pending = candidate.propagation->exitWaits;
+        std::unordered_set<HirValueId> visited;
+        while (!pending.empty()) {
+          const HirValueId next = pending.back();
+          pending.pop_back();
+          if (next == 0 || !visited.insert(next).second)
+            continue;
+          if (next == value)
+            return candidate.source == nullptr
+                       ? nullptr
+                       : exprAs<Unary>(candidate.source);
+          if (const HirValue *nested = source.findValue(next))
+            pending.insert(pending.end(), nested->operands.begin(),
+                           nested->operands.end());
+        }
+      }
+      return nullptr;
+    };
     const auto sourceFor = [&](HirValueId value) -> std::optional<SourceSpan> {
       if (value == 0) {
         if (function && function->source)
@@ -22357,10 +22416,15 @@ MirBody MirLowerer::lowerBody(
       if (error.borrow.kind != MirBorrowRejectionKind::None) {
         const HirValue *rejected = body.findValue(value);
         // An access is reported at the place it uses, not its operator.
-        if (rejected != nullptr && rejected->source != nullptr)
+        if (rejected != nullptr && rejected->source != nullptr) {
           if (const Token token = writtenPlaceToken(*rejected->source);
               !token.lexeme.empty())
             anchor = tokenSpan(token);
+        } else if (const auto *unary = generatedExitWaitOwner(body, value)) {
+          // A `?` exit's generated wait has no source of its own: report
+          // it at the `?` whose exit cancels and waits for the task.
+          anchor = tokenSpan(unary->oper());
+        }
       }
       const std::optional<SourceSpan> rejectedAt =
           anchor ? anchor : sourceFor(value);

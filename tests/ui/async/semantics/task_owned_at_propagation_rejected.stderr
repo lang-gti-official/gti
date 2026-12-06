@@ -1,0 +1,32 @@
+main.gti:34:19: error[GTI-S2138]: A task is still owned when '?' exits here, and this exit cannot cancel and wait for it.
+ 34 |   int32_t value = ?check(input);  //~ ERROR GTI-S2138
+    |                   ^
+main.gti:33:20: note: The task is created here.
+ 33 |   std::task<Reply> pending = answer();
+    |                    ^~~~~~~
+help: A synchronous function cannot wait for a task; await it in an async function, or pass it to 'std::async::run', before this '?'.
+main.gti:43:19: error[GTI-S2138]: A task is still owned when '?' exits here, and this exit cannot cancel and wait for it.
+ 43 |   int32_t value = ?check(input);  //~ ERROR GTI-S2138
+    |                   ^
+main.gti:39:20: note: The task is created here.
+ 39 |   std::task<Reply> pending = answer();  //~ ERROR GTI-S2137
+    |                    ^~~~~~~
+help: The task may already have been moved on another path, so the exit cannot wait for it; await or move it on every path before this '?'.
+main.gti:39:20: error[GTI-S2137]: This task may still be owned where its owner is destroyed; await it, or move it to another owner, before then.
+ 39 |   std::task<Reply> pending = answer();  //~ ERROR GTI-S2137
+    |                    ^~~~~~~
+main.gti:44:3: note: On this path the task is still owned when its scope ends.
+ 44 |   return value;
+    |   ^~~~~~~~~~~~~
+help: A running task is never discarded; to stop it early, request cancellation and wait for it with 'await std::async::cancel(std::move(task))'.
+main.gti:48:19: error[GTI-S2138]: A task is still owned when '?' exits here, and this exit cannot cancel and wait for it.
+ 48 |   int32_t value = ?check(input);  //~ ERROR GTI-S2138
+    |                   ^
+main.gti:47:14: note: The task is created here.
+ 47 |   mut Holder holder{answer()};
+    |              ^~~~~~
+help: The exit waits only for tasks held directly in local bindings; move the task out of the value that owns it into a local, or await it, before this '?'.
+main.gti:53:33: error[GTI-S2138]: A task is still owned when '?' exits here, and this exit cannot cancel and wait for it.
+ 53 |   int32_t value = use(answer(), ?check(input));  //~ ERROR GTI-S2138
+    |                                 ^
+help: The exit waits only for tasks held in local bindings, not for a task this expression is still using; store the task in a local first, or await it before this expression.

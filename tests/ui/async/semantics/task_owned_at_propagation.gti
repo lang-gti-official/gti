@@ -1,13 +1,27 @@
-// A '?' exit while a task is still owned is rejected (GTI-S2138) until task
-// cancellation can cancel and wait for it.
+// A '?' exit from an async function cancels and waits for every task that a
+// local binding or by-value parameter in scope still owns, so the exit is
+// accepted: several tasks, a task in an inner block left by a '?' in that
+// block or in an outer one, a '?' inside a loop, a by-value task parameter,
+// '?await' of one task while another is still owned (the awaited one is
+// consumed, not waited for twice), and a generic instance. The shapes the
+// exit cannot wait for stay GTI-S2138 (task_owned_at_propagation_rejected.gti).
+//@ check-pass
 import std.async;
 
 struct Reply {
   int32_t code;
 };
 async Reply answer() {
+  await std::async::yield_now();
   Reply reply{.code = 42};
   return reply;
+}
+async expected<int32_t, int32_t> fallible(int32_t value) {
+  await std::async::yield_now();
+  if (value > 0) {
+    return value;
+  }
+  return unexpected(value);
 }
 expected<int32_t, int32_t> check(int32_t value) {
   if (value > 0) {
@@ -15,10 +29,59 @@ expected<int32_t, int32_t> check(int32_t value) {
   }
   return unexpected(value);
 }
-async expected<int32_t, int32_t> run(int32_t input) {
-  std::task<Reply> pending = answer();
-  int32_t value = ?check(input);  //~ ERROR GTI-S2138
-  Reply reply = await pending;
+async expected<int32_t, int32_t> two_tasks(int32_t input) {
+  std::task<Reply> first = answer();
+  std::task<Reply> second = answer();
+  int32_t value = ?check(input);
+  Reply later = await second;
+  Reply earlier = await first;
+  return value + later.code + earlier.code;
+}
+async expected<int32_t, int32_t> nested(int32_t input) {
+  std::task<Reply> outer = answer();
+  {
+    std::task<Reply> inner = answer();
+    int32_t value = ?check(input);
+    Reply reply = await inner;
+  }
+  int32_t again = ?check(input + 1);
+  Reply reply = await outer;
+  return again + reply.code;
+}
+async expected<int32_t, int32_t> looped(int32_t input) {
+  std::task<Reply> outer = answer();
+  mut int32_t total = 0;
+  for (mut int32_t step = 0; step < 3; step += 1) {
+    std::task<Reply> each = answer();
+    total += ?check(input - step);
+    Reply reply = await each;
+    total += reply.code;
+  }
+  Reply reply = await outer;
+  return total + reply.code;
+}
+async expected<int32_t, int32_t> parameter(std::task<Reply> given,
+                                           int32_t input) {
+  int32_t value = ?check(input);
+  Reply reply = await given;
   return value + reply.code;
+}
+async expected<int32_t, int32_t> awaited(int32_t input) {
+  std::task<Reply> other = answer();
+  auto first = fallible(input);
+  int32_t value = ?await first;
+  Reply reply = await other;
+  return value + reply.code;
+}
+async T relay<T>(std::task<T> task) {
+  return await task;
+}
+async expected<T, int32_t> generic<T>(std::task<T> task, int32_t input) {
+  auto relayed = relay(std::move(task));
+  int32_t value = ?check(input);
+  return await relayed;
+}
+async expected<Reply, int32_t> instance(int32_t input) {
+  return await generic(answer(), input);
 }
 int main() { return 0; }

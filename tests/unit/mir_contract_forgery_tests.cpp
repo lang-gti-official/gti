@@ -3494,6 +3494,231 @@ GTI_UNIT_TEST(async_suspend_verifier_mutations) {
   return async_suspend::failures == 0 ? 0 : 1;
 }
 
+// Draft RFC 0015, slice 3f: a `?` exit from an async function cancels and
+// waits for every task its bindings definitely own. HIR gives the
+// propagation generated await_cancel calls and source-less awaits, each its
+// own full expression; MIR lowers them on the residual path with the
+// ordinary await lowering, so the exit suspends like any await and the frame
+// transform keeps those suspensions as ordinary states.
+namespace async_exit_waits {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+constexpr std::string_view source = R"(
+import std.async;
+struct Reply {
+  int32_t code;
+};
+async Reply answer() {
+  await std::async::yield_now();
+  Reply reply{.code = 42};
+  return reply;
+}
+expected<int32_t, int32_t> check(int32_t value) {
+  if (value > 0) return value;
+  return unexpected(value);
+}
+async expected<int32_t, int32_t> exits(int32_t input) {
+  std::task<Reply> first = answer();
+  std::task<Reply> second = answer();
+  int32_t value = ?check(input);
+  Reply later = await second;
+  Reply earlier = await first;
+  return value + later.code + earlier.code;
+}
+int main() { return 0; }
+)";
+
+lang::FrontendResult analyze() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-exit-waits/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+// The `exits` instance: its HIR body, its MIR address, its propagation's
+// generated waits (cancels then awaits) and the bindings they name.
+struct ExitWaits {
+  const lang::HirBody *body = nullptr;
+  lang::MirBodyAddress address;
+  std::vector<lang::HirValueId> waits;
+  lang::HirBindingId first = 0;
+  lang::HirBindingId second = 0;
+};
+
+ExitWaits findExitWaits(const lang::FrontendResult &frontend) {
+  ExitWaits found;
+  for (const auto &instance : frontend.hir.functionInstances()) {
+    if (!instance.async)
+      continue;
+    for (const auto &value : instance.body.values)
+      if (value.propagation && !value.propagation->exitWaits.empty()) {
+        found.body = &instance.body;
+        found.address = {.kind = lang::MirBodyKind::Function,
+                         .owner = instance.id};
+        found.waits = value.propagation->exitWaits;
+      }
+    if (found.body != nullptr) {
+      for (const auto &binding : instance.body.bindings)
+        if (binding.variable != nullptr) {
+          if (binding.variable->name().lexeme == "first")
+            found.first = binding.id;
+          if (binding.variable->name().lexeme == "second")
+            found.second = binding.id;
+        }
+      break;
+    }
+  }
+  return found;
+}
+
+// The block whose Suspend terminator belongs to HIR await `await`.
+lang::MirBlock *suspendOf(lang::MirBody &body, lang::HirValueId await) {
+  for (auto &block : body.blocks)
+    if (block.terminator.kind == lang::MirTerminatorKind::Suspend &&
+        block.terminator.hirValue == await)
+      return &block;
+  return nullptr;
+}
+
+// The binding whose place the await's operand moves.
+lang::HirBindingId movedBinding(const lang::MirBody &body,
+                                const lang::HirBody &hir,
+                                lang::HirValueId await) {
+  const lang::HirValue *value = hir.findValue(await);
+  if (value == nullptr || !value->await)
+    return 0;
+  for (const auto &block : body.blocks)
+    for (const auto &instruction : block.instructions)
+      if (instruction.hirValue == value->await->operand)
+        for (const auto &operand : instruction.operands)
+          if (operand.kind == lang::MirOperandKind::Move)
+            if (const auto *place = body.findPlace(operand.place))
+              return place->binding;
+  return 0;
+}
+
+void generatedShape(const lang::FrontendResult &frontend) {
+  const ExitWaits exit = findExitWaits(frontend);
+  expect(exit.body != nullptr && exit.waits.size() == 4,
+         "the `?` exit has two cancels and two awaits");
+  if (exit.body == nullptr || exit.waits.size() != 4)
+    return;
+  for (std::size_t index = 0; index < exit.waits.size(); ++index) {
+    const lang::HirValue *wait = exit.body->findValue(exit.waits[index]);
+    expect(wait != nullptr && wait->source == nullptr &&
+               wait->kind == (index < 2 ? lang::HirValueKind::Call
+                                        : lang::HirValueKind::Await),
+           "cancels come first, then awaits, all without a source");
+  }
+  lang::MirProgram program = frontend.mir;
+  lang::MirBody *body = lang::findMirBody(program, exit.address);
+  expect(body != nullptr && body->async, "the exit body is async MIR");
+  if (body == nullptr)
+    return;
+  const lang::MirBlock *later = suspendOf(*body, exit.waits[2]);
+  const lang::MirBlock *earlier = suspendOf(*body, exit.waits[3]);
+  expect(later != nullptr && earlier != nullptr && later->id < earlier->id &&
+             later->activeFailure == 0 && earlier->activeFailure == 0,
+         "each generated await suspends on the normal residual path");
+  expect(movedBinding(*body, *exit.body, exit.waits[2]) == exit.second &&
+             movedBinding(*body, *exit.body, exit.waits[3]) == exit.first &&
+             exit.first != 0 && exit.second != 0,
+         "the waits run in reverse declaration order");
+  expect(lang::verifyMirProgram(program).valid(),
+         "the unmodified exit program verifies");
+  expect(!lang::firstMirLiveTaskDrop(program, *body, exit.address),
+         "no task is still owned where the exit leaves its scopes");
+
+  // Frame lowering keeps the exit's suspensions as ordinary states: two on
+  // the residual path and two for the written awaits.
+  const lang::OptimizedProgram optimized = lang::OptimizationPipeline().run(
+      lang::OptimizationRequest{.hir = frontend.hir,
+                                .mir = frontend.mir,
+                                .level = lang::OptimizationLevel::O0,
+                                .target = lang::TargetInfo::host()});
+  expect(optimized.valid(), "the exit program lowers and verifies");
+  bool lowered = false;
+  for (const auto &function : optimized.mir.functionInstances())
+    if (function.async && function.id == exit.address.owner) {
+      lowered = true;
+      expect(function.async->frame.states.size() == 4,
+             "the lowered frame has one state per suspension, the exit's "
+             "included");
+    }
+  expect(lowered, "the exit function has a lowered frame");
+}
+
+void forgedExitWaits(const lang::FrontendResult &frontend) {
+  const ExitWaits exit = findExitWaits(frontend);
+  if (exit.body == nullptr || exit.waits.size() != 4)
+    return;
+  const lang::HirValue *await = exit.body->findValue(exit.waits[2]);
+  {
+    // The generated await no longer moves its task: the scope exit after it
+    // destroys a task that is still owned.
+    lang::MirProgram program = frontend.mir;
+    lang::MirBody *body = lang::findMirBody(program, exit.address);
+    bool forged = false;
+    if (body != nullptr && await != nullptr && await->await)
+      for (auto &block : body->blocks)
+        for (auto &instruction : block.instructions)
+          if (instruction.hirValue == await->await->operand)
+            for (auto &operand : instruction.operands)
+              if (operand.kind == lang::MirOperandKind::Move) {
+                operand.kind = lang::MirOperandKind::Copy;
+                forged = true;
+              }
+    expect(forged && body != nullptr &&
+               lang::firstMirLiveTaskDrop(program, *body, exit.address)
+                   .has_value(),
+           "the task audit finds the task an exit wait left owned");
+    expect(forged && !lang::verifyMirProgram(program).valid(),
+           "MIR rejects an exit that destroys a task it did not wait for");
+  }
+  {
+    // A generated wait moved into failure cleanup, which cannot suspend.
+    lang::MirProgram program = frontend.mir;
+    lang::MirBody *body = lang::findMirBody(program, exit.address);
+    lang::MirBlock *suspend =
+        body == nullptr ? nullptr : suspendOf(*body, exit.waits[2]);
+    if (suspend != nullptr && !body->failureRecords.empty())
+      suspend->activeFailure = body->failureRecords.front().id;
+    else
+      expect(false, "the exit fixture has a failure record to forge with");
+    expect(!lang::verifyMirProgram(program).valid(),
+           "MIR rejects an exit wait that suspends inside failure cleanup");
+  }
+}
+
+} // namespace
+} // namespace async_exit_waits
+
+GTI_UNIT_TEST(async_propagation_exit_waits) {
+  const lang::FrontendResult frontend = async_exit_waits::analyze();
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  async_exit_waits::expect(frontend.canGenerateCode(),
+                           "the exit-wait fixture reaches verified MIR");
+  if (!frontend.canGenerateCode())
+    return 1;
+  async_exit_waits::generatedShape(frontend);
+  async_exit_waits::forgedExitWaits(frontend);
+  return async_exit_waits::failures == 0 ? 0 : 1;
+}
+
 // Draft RFC 0015, async slice 1c: frame lowering. The optimizer lowers every
 // async body at every level into its frame's resume body; the result is
 // verified MIR, and optimization coherence replays the lowering on source

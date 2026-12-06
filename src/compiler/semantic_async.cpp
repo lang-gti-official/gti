@@ -265,6 +265,105 @@ auto SemanticVisitor::Impl::analyzeAwait(const Unary &expr,
   return resultType;
 }
 
+// RFC 0015 Q4, narrowed by the 2026-12-06 decision: a `?` exit from an async
+// function cancels and waits for each task that a local binding or by-value
+// parameter in scope definitely owns. Semantics owns definite move state, so
+// it chooses the set; HIR makes the calls and MIR schedules them on the
+// residual path, where the task audit still rejects any task left owned (a
+// maybe-moved binding, an aggregate, a temporary of the `?` expression).
+// Entries are in reverse declaration order.
+auto SemanticVisitor::Impl::propagationExitWaits(const Token &site)
+    -> std::vector<ResolvedTryablePropagationInfo::ExitWait> {
+  std::vector<ResolvedTryablePropagationInfo::ExitWait> waits;
+  if (lambdaDepth != 0 || currentFunctionDeclaration == nullptr ||
+      !currentFunctionDeclaration->isAsync())
+    return waits;
+  const std::optional<ConceptId> awaitable = awaitableConcept();
+  if (!awaitable)
+    return waits;
+  const RegisteredConcept &conceptInfo = concepts[*awaitable - 1];
+  const auto operation = [&](std::string_view name) {
+    const auto found = std::find_if(
+        conceptInfo.operations.begin(), conceptInfo.operations.end(),
+        [&](const auto &candidate) { return candidate.name == name; });
+    return found == conceptInfo.operations.end()
+               ? std::optional<std::size_t>{}
+               : static_cast<std::size_t>(found -
+                                          conceptInfo.operations.begin());
+  };
+  const std::optional<std::size_t> cancel = operation("await_cancel");
+  const std::optional<std::size_t> suspend = operation("await_suspend");
+  const std::optional<std::size_t> resume = operation("await_resume");
+  if (!cancel || !suspend || !resume)
+    return waits;
+  struct Owned {
+    Symbol *symbol = nullptr;
+    std::size_t position = 0;
+  };
+  std::vector<Owned> owned;
+  for (Scope &scope : scopes)
+    for (auto &[name, symbol] : scope) {
+      if ((symbol.bindingKind != SemanticBindingKind::LocalVariable &&
+           symbol.bindingKind != SemanticBindingKind::Parameter) ||
+          symbol.lambdaCapture || !isAsyncTaskType(symbol.type) ||
+          containsOpenTypeParameter(symbol.type) ||
+          symbol.valueState != ValueState::Available ||
+          !symbol.projectedValueStates.empty() ||
+          (symbol.variableDeclaration != nullptr &&
+           (symbol.variableDeclaration->isThreadLocal() ||
+            symbol.variableDeclaration->isStatic() ||
+            structuredBindingElements.contains(symbol.variableDeclaration))))
+        continue;
+      owned.push_back({&symbol, symbol.declaration.position});
+    }
+  std::sort(owned.begin(), owned.end(),
+            [](const Owned &left, const Owned &right) {
+              return left.position > right.position;
+            });
+  for (const Owned &entry : owned) {
+    Symbol &symbol = *entry.symbol;
+    const std::vector<SemanticType> arguments{symbol.type};
+    const std::optional<ConformanceMatch> match =
+        matchConformance(*awaitable, arguments);
+    if (!match)
+      continue;
+    const RegisteredConformance &conformance =
+        conformances[match->conformance - 1];
+    for (const std::size_t index : {*cancel, *suspend, *resume})
+      if (index < conformance.operations.size() &&
+          conformance.operations[index].overloads.size() == 1)
+        (void)requireBody(
+            conformance.operations[index].overloads.front().bodyDeclaration());
+    std::optional<ResolvedCallInfo> cancelCall =
+        protocolOperationCall(conformance, match->binding, *cancel);
+    std::optional<ResolvedCallInfo> suspendCall =
+        protocolOperationCall(conformance, match->binding, *suspend);
+    std::optional<ResolvedCallInfo> resumeCall =
+        protocolOperationCall(conformance, match->binding, *resume);
+    if (!cancelCall || !suspendCall || !resumeCall ||
+        cancelCall->parameterTypes.size() != 1 ||
+        cancelCall->returnType != SemanticType::Void ||
+        suspendCall->parameterTypes.size() != 2 ||
+        resumeCall->parameterTypes.size() != 2)
+      continue;
+    for (const std::size_t index : {*cancel, *suspend, *resume})
+      requireFunctionDefinition(conformance.operations[index].overloads.front(),
+                                site);
+    // The generated await moves the binding on the residual path only, so
+    // its storage keeps a drop flag like any explicitly moved local.
+    if (symbol.variableDeclaration != nullptr)
+      semanticModel.recordExplicitMove(*symbol.variableDeclaration);
+    else if (symbol.parameterDeclaration != nullptr)
+      semanticModel.recordExplicitMove(*symbol.parameterDeclaration);
+    waits.push_back({.binding = toolingSymbolFor(symbol),
+                     .taskType = symbol.type,
+                     .cancel = std::move(*cancelCall),
+                     .suspend = std::move(*suspendCall),
+                     .resume = std::move(*resumeCall)});
+  }
+  return waits;
+}
+
 // Frame intrinsics are checked against their prelude signatures, with the
 // task's result type inferred from the task argument.
 auto SemanticVisitor::Impl::analyzeAsyncIntrinsicCall(

@@ -1,0 +1,122 @@
+// A '?' exit from an async function asks every task its bindings still own
+// to cancel and waits for each before the error reaches the caller. Sleeping
+// children wake with wait_error::cancelled at the virtual time of the exit,
+// newest binding first, because the requests go out in reverse declaration
+// order and each request queues its child; the parent's own local is
+// destroyed after every child has finished. On the success path nothing is
+// cancelled and the child sleeps to its deadline.
+//@ run-pass
+//@ stdout: cancelled 1 at 2000000
+//@ stdout: drop 1 at 2000000
+//@ stdout: one failed invalid at 2000000
+//@ stdout: cancelled 3 at 3000000
+//@ stdout: drop 3 at 3000000
+//@ stdout: cancelled 2 at 3000000
+//@ stdout: drop 2 at 3000000
+//@ stdout: cancelled 1 at 3000000
+//@ stdout: drop 1 at 3000000
+//@ stdout: drop 100 at 3000000
+//@ stdout: several failed invalid at 3000000
+//@ stdout: woke 1 at 10000000000
+//@ stdout: drop 1 at 10000000000
+//@ stdout: one returned 6 at 10000000000
+import std.async;
+import std.chrono;
+
+enum job_error { interrupted, invalid };
+
+for concept std::from<job_error, std::async::wait_error> {
+  job_error from(std::async::wait_error error) {
+    return job_error::interrupted;
+  }
+};
+
+thread_local mut int64_t origin = 0;
+
+int64_t elapsed() {
+  return std::async::now().time_since_origin().count() - origin;
+}
+
+expected<int32_t, job_error> check(int32_t value) {
+  if (value > 0) {
+    return value;
+  }
+  return unexpected(job_error::invalid);
+}
+
+class Guard {
+  int32_t id;
+public:
+  Guard(int32_t id) : id(id) {}
+  ~Guard() {
+    std::print("drop ");
+    std::print(this.id);
+    std::print(" at ");
+    std::println(elapsed());
+  }
+};
+
+async expected<int32_t, job_error> sleeper(int32_t id, int64_t milliseconds) {
+  Guard guard{id};
+  auto slept = await std::async::sleep(std::chrono::milliseconds(milliseconds));
+  if (!slept.has_value()) {
+    std::print("cancelled ");
+    std::print(id);
+    std::print(" at ");
+    std::println(elapsed());
+    return unexpected(job_error::interrupted);
+  }
+  std::print("woke ");
+  std::print(id);
+  std::print(" at ");
+  std::println(elapsed());
+  return id;
+}
+
+async expected<int32_t, job_error> one(int32_t input) {
+  auto child = sleeper(1, 10000);
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(2));
+  int32_t value = ?check(input);
+  return value + ?await child;
+}
+
+async expected<int32_t, job_error> several(int32_t input) {
+  Guard local{100};
+  auto first = sleeper(1, 10000);
+  auto second = sleeper(2, 20000);
+  auto third = sleeper(3, 30000);
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(3));
+  int32_t value = ?check(input);
+  mut int32_t sum = ?await third;
+  sum += ?await second;
+  sum += ?await first;
+  return value + sum;
+}
+
+void report(std::string_view name, expected<int32_t, job_error> result) {
+  std::print(name);
+  if (result.has_value()) {
+    std::print(" returned ");
+    std::print(result.value());
+  } else {
+    std::print(result.error() == job_error::invalid ? " failed invalid"
+                                                    : " failed interrupted");
+  }
+  std::print(" at ");
+  std::println(elapsed());
+}
+
+async int32_t top() {
+  await std::async::yield_now();
+  origin = std::async::now().time_since_origin().count();
+  report("one", await one(0));
+  origin = std::async::now().time_since_origin().count();
+  report("several", await several(-1));
+  origin = std::async::now().time_since_origin().count();
+  report("one", await one(5));
+  return 0;
+}
+
+int main() {
+  return std::async::run_with_virtual_clock(top());
+}

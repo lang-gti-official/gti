@@ -4003,6 +4003,30 @@ private:
       if (lifecycleValid && !expressionKey.empty())
         expressionCache->remember(std::move(expressionKey), body);
     }
+    // A `?` exit's generated waits are not operands of the propagation: each
+    // is its own full expression of the propagation's statement, evaluated
+    // only on the residual path after that statement's temporaries end.
+    for (std::size_t index = 0; index < body.values.size(); ++index) {
+      if (!body.values[index].propagation ||
+          body.values[index].propagation->exitWaits.empty())
+        continue;
+      const HirFullExpressionId owner = body.values[index].fullExpression;
+      if (owner == 0 || owner > body.fullExpressions.size() ||
+          body.fullExpressions[owner - 1].statement == 0) {
+        lifecycleValid = false;
+        continue;
+      }
+      const HirStatementId statement =
+          body.fullExpressions[owner - 1].statement;
+      const std::vector<HirValueId> waits =
+          body.values[index].propagation->exitWaits;
+      for (const HirValueId wait : waits) {
+        appendFullExpression(body, {wait}, statement);
+        std::unordered_set<HirValueId> visited;
+        assignFullExpression(body, lookup, wait, body.fullExpressions.size(),
+                             visited);
+      }
+    }
 
     // Initializer bodies contain both externally owned storage and ordinary
     // lexical locals inside result regions. Exempt only the exact storage
@@ -5906,6 +5930,15 @@ private:
       body.values.push_back(std::move(residualReturn));
     }
 
+    std::vector<HirValueId> exitWaits;
+    if (!plan.exitWaits.empty()) {
+      const std::optional<std::vector<HirValueId>> waits =
+          lowerPropagationExitWaits(plan, site, body);
+      if (!waits)
+        return std::nullopt;
+      exitWaits = *waits;
+    }
+
     std::vector<HirValueId> operands{*operand, *test, *success, *residual};
     if (residualReturnId != 0) {
       operands.push_back(residualReturnId);
@@ -5924,7 +5957,8 @@ private:
                                .output = *success,
                                .residual = *residual,
                                .residualReturn = residualReturnId,
-                               .consumesOperand = plan.consumesOperand}});
+                               .consumesOperand = plan.consumesOperand,
+                               .exitWaits = std::move(exitWaits)}});
     if (outputDependencies) {
       body.values.back().borrowDependencies = *outputDependencies;
       for (auto &dependency :
@@ -5933,6 +5967,126 @@ private:
     }
     output.program.sourceValueIds[&expression].push_back(id);
     return id;
+  }
+
+  // A `?` exit's generated waits (RFC 0015 Q4): `await_cancel(x)` for every
+  // selected task binding, then `await std::move(x)` for each, in the
+  // semantic plan's reverse declaration order. Each reads or moves the whole
+  // binding exactly as a written statement would; none has a source.
+  [[nodiscard]] std::optional<std::vector<HirValueId>>
+  lowerPropagationExitWaits(const ResolvedTryablePropagationInfo &plan,
+                            const SourceSpan &site, HirBody &body) {
+    const auto target = [&](const ResolvedCallInfo &call)
+        -> std::optional<HirFunctionInstanceId> {
+      const FunctionInfo *function = baseModel->findFunction(call.function);
+      if (function == nullptr)
+        return std::nullopt;
+      const HirFunctionInstanceId instance = enqueueFunction(
+          *function, {}, {}, call.typeArguments, call.valueArguments,
+          call.returnType, call.parameterTypes, site);
+      if (instance == 0)
+        return std::nullopt;
+      (void)enqueueClass(call.returnType);
+      return instance;
+    };
+    std::vector<HirValueId> cancels;
+    std::vector<HirValueId> awaits;
+    for (const auto &wait : plan.exitWaits) {
+      const auto binding =
+          std::find_if(body.bindings.begin(), body.bindings.end(),
+                       [&](const HirBinding &candidate) {
+                         return candidate.info.symbol == wait.binding &&
+                                (candidate.variable != nullptr ||
+                                 candidate.parameter != nullptr);
+                       });
+      const std::optional<HirFunctionInstanceId> cancelTarget =
+          target(wait.cancel);
+      const std::optional<HirFunctionInstanceId> suspendTarget =
+          target(wait.suspend);
+      const std::optional<HirFunctionInstanceId> resumeTarget =
+          target(wait.resume);
+      if (binding == body.bindings.end() ||
+          binding->info.type != wait.taskType || !cancelTarget ||
+          !suspendTarget || !resumeTarget ||
+          wait.cancel.parameterTypes.size() != 1) {
+        lifecycleValid = false;
+        return std::nullopt;
+      }
+      const BindingInfo info = binding->info;
+      const PlaceKey place =
+          qualifyPlace(PlaceKey{.root = wait.binding}, body.placeDomain);
+      const auto variable = [&](OwnershipEventKind event) {
+        const HirValueId id = nextValueId++;
+        body.values.push_back(
+            {.id = id,
+             .kind = HirValueKind::Variable,
+             .info = {.type = info.type,
+                      .category = ValueCategory::Place,
+                      .access = info.access,
+                      .traits = info.traits},
+             .symbol = wait.binding,
+             .place = place,
+             .ownership = OwnershipEvent{.kind = event, .place = place}});
+        return id;
+      };
+
+      // await_cancel(x): a read borrow of the binding.
+      const HirValueId cancelled = variable(OwnershipEventKind::Read);
+      const std::optional<std::vector<HirCallArgument>> cancelArguments =
+          orderedArguments({cancelled}, wait.cancel.parameterTypes, body);
+      if (!cancelArguments || cancelArguments->size() != 1 ||
+          cancelArguments->front().kind != HirCallInputKind::ReadBorrow) {
+        lifecycleValid = false;
+        return std::nullopt;
+      }
+      const HirValueId cancel = nextValueId++;
+      body.values.push_back(
+          {.id = cancel,
+           .kind = HirValueKind::Call,
+           .info = {.type = SemanticType::Void,
+                    .category = ValueCategory::Value,
+                    .access = AccessMode::ReadOnly,
+                    .traits = instanceProvider->traitsFor(SemanticType::Void)},
+           .operands = {cancelled},
+           .definedFailure = {.propagation =
+                                  FailurePropagationKind::DirectCall},
+           .dispatch = CallDispatch::Static,
+           .callPlan = HirCallPlan{.receiver = std::nullopt,
+                                   .arguments = *cancelArguments},
+           .functionTarget = *cancelTarget});
+      cancels.push_back(cancel);
+
+      // await std::move(x): the binding's move, as `await x` lowers.
+      const HirValueId awaited = variable(OwnershipEventKind::Read);
+      const HirValueId moved = nextValueId++;
+      body.values.push_back(
+          {.id = moved,
+           .kind = HirValueKind::Move,
+           .info = {.type = info.type,
+                    .category = ValueCategory::Value,
+                    .access = AccessMode::ReadOnly,
+                    .traits = info.traits},
+           .operands = {awaited},
+           .intrinsic = IntrinsicKind::Move,
+           .place = place,
+           .ownership = OwnershipEvent{.kind = OwnershipEventKind::Move,
+                                       .place = place,
+                                       .before = OwnershipStateSet::Available,
+                                       .after = OwnershipStateSet::Moved}});
+      const SemanticType &resultType = wait.resume.returnType;
+      const std::optional<HirValueId> await = buildAwait(
+          moved, awaited,
+          ExpressionInfo{.type = resultType,
+                         .category = ValueCategory::Value,
+                         .access = AccessMode::ReadOnly,
+                         .traits = instanceProvider->traitsFor(resultType)},
+          wait.suspend, wait.resume, site, nullptr, body);
+      if (!await)
+        return std::nullopt;
+      awaits.push_back(*await);
+    }
+    cancels.insert(cancels.end(), awaits.begin(), awaits.end());
+    return cancels;
   }
 
   // Prefix `await` through `std::awaitable` (draft RFC 0015). The operand is
@@ -5973,6 +6127,33 @@ private:
       }
       movedPlace = operandValue->operands.front();
     }
+    const std::optional<HirValueId> id =
+        buildAwait(*operand, movedPlace, *resultInfo, plan.suspend, plan.resume,
+                   site, &expression, body);
+    if (id)
+      output.program.sourceValueIds[&expression].push_back(*id);
+    return id;
+  }
+
+  // The await steps over an owned operand: `operand` is the moved local's
+  // Move of `movedPlace`, or a temporary when `movedPlace` is zero. A
+  // source-less await is a `?` exit's generated wait.
+  [[nodiscard]] std::optional<HirValueId>
+  buildAwait(HirValueId operandId, HirValueId movedPlace,
+             const ExpressionInfo &resultInfo,
+             const ResolvedCallInfo &suspendStep,
+             const ResolvedCallInfo &resumeStep, const SourceSpan &site,
+             const Expr *source, HirBody &body) {
+    const std::optional<HirValueId> operand = operandId;
+    const HirValue *operandValue = body.findValue(operandId);
+    if (operandValue == nullptr) {
+      lifecycleValid = false;
+      return std::nullopt;
+    }
+    const struct {
+      const ResolvedCallInfo &suspend;
+      const ResolvedCallInfo &resume;
+    } plan{suspendStep, resumeStep};
     const HirValue movedOperand = *operandValue;
     const auto target = [&](const ResolvedCallInfo &call)
         -> std::optional<HirFunctionInstanceId> {
@@ -6096,8 +6277,8 @@ private:
     body.values.push_back(
         {.id = id,
          .kind = HirValueKind::Await,
-         .source = &expression,
-         .info = *resultInfo,
+         .source = source,
+         .info = resultInfo,
          .operands = {*operand, waker, suspendId, resumeWaker, resumeId},
          .operation = TokenKind::AWAIT,
          .await = HirAwaitPlan{.operand = *operand,
@@ -6106,7 +6287,6 @@ private:
                                .suspend = suspendId,
                                .resumeWaker = resumeWaker,
                                .resume = resumeId}});
-    output.program.sourceValueIds[&expression].push_back(id);
     return id;
   }
 

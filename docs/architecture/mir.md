@@ -5719,6 +5719,24 @@ frame; it only queues one whose park it cleared, so the state invariant
 holds. A frame cannot reach its own task (its owner holds it), so no request
 targets the running frame except through that frame's own flag.
 
+Propagation exit waits (slice 3f). A `?` in an async instance whose HIR plan
+carries `exitWaits` emits them on the residual path, after the residual
+return value is formed, its return-expression loans have ended and the
+propagation's own temporaries are dropped, and before the scope exit
+destroys the locals. Each wait is emitted as its own full expression: the
+cancel calls first, then each await, whose `Suspend` is an ordinary edge, so
+borrow checking, carrier flow, the task audit and frame lowering need no
+rule of their own: the awaits consume the tasks (with drop flags cleared, as
+for any move), the audit still proves no other task survives, and frame
+lowering numbers their suspensions like any other. The formed residual stays
+live across those suspensions, so its return slot gets the fallible-return
+rollback lifetime a cleanup that may fail would give it. A reference to a
+waited task that is still live conflicts with the await's move (`GTI-S2017`);
+since the wait has no source, the conflict anchors at the `?`. Tasks the
+exit cannot wait for remain `GTI-S2138`, whose hint distinguishes a
+synchronous function, a maybe-moved binding, an aggregate owner and a task
+the propagating expression still uses.
+
 `std::awaitable` is declared by `std.async` too, with its blocks, and the
 compiler binds `await` to it by declaration identity in that unit. A unit that
 writes `await` without `std.async` visible (imported) is rejected with

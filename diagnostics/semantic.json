@@ -275,7 +275,7 @@
     "phase": "Semantics",
     "severity": "Error",
     "group": "async",
-    "format": "A task is still owned when '?' exits here; cancel-and-wait arrives with task cancellation, so await or move the task before this point.",
+    "format": "A task is still owned when '?' exits here, and this exit cannot cancel and wait for it.",
     "arguments": 0
   },
   {

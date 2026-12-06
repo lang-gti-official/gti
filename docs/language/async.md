@@ -61,8 +61,10 @@ The compiler rejects:
   `break` or `continue` while the task is still owned, including through an
   aggregate, payload, capture or container that owns it (`GTI-S2137`); the
   diagnostic points at the task's creation and names the exit;
-- a `?` exit while a task is still owned (`GTI-S2138`). Request its
-  cancellation and await it before the `?` (section 6).
+- a `?` exit while a task is still owned that the exit cannot cancel and
+  wait for (`GTI-S2138`). In an async function a `?` exit waits for the
+  tasks its local bindings own (section 6); every other owned task must be
+  cancelled and awaited before the `?`.
 
 ## 3. Await
 
@@ -286,6 +288,58 @@ already passed when the request arrived, and that is waiting to run, still
 succeeds; the task's next sleep fails. A task cannot request its own
 cancellation, because it does not own its task.
 
+### Exiting with `?`
+
+A `?` exit from an async function cancels and waits for every unfinished task
+that a local binding or by-value parameter in scope definitely owns at the
+`?`. After the operand fails and the residual is formed, the exit first
+requests the cancellation of all those tasks, then awaits each one in turn,
+latest declared first, and discards its result. Only then are the
+function's locals destroyed and the residual delivered to the caller. A
+task already awaited or moved away is not waited for; a task that has
+already finished is consumed without suspending. A task that handles or
+ignores its cancellation delays the exit until it returns.
+
+```gti
+import std.async;
+import std.chrono;
+
+async expected<int32_t, std::async::wait_error> poll() {
+  ?await std::async::sleep(std::chrono::hours(1));
+  return 1;
+}
+
+expected<int32_t, std::async::wait_error> validate(int32_t input) {
+  if (input > 0) {
+    return input;
+  }
+  return unexpected(std::async::wait_error::cancelled);
+}
+
+async expected<int32_t, std::async::wait_error> both(int32_t input) {
+  auto first = poll();
+  auto second = poll();
+  int32_t checked = ?validate(input);  // on failure: cancel both, await
+                                       // second, then first, then return
+  return checked + (?await first) + (?await second);
+}
+```
+
+`both(0)` returns its residual at once: both sleeps end early with
+`cancelled`.
+
+The exit waits only where it is certain what the function owns. These stay
+`GTI-S2138`:
+
+- a `?` in a synchronous function, which cannot wait;
+- a binding that may have been moved on another path;
+- a task owned through an aggregate, payload, capture or container;
+- a task that the `?` expression itself is still using, such as an earlier
+  argument of the same call.
+
+A reference to a waited-for task that is still live across the `?` conflicts
+with the exit's move of the task (`GTI-S2017`).
+
 ## 7. Borrowing
 
 Each local of an async function lives in the task's frame, which does not
@@ -357,9 +411,8 @@ These parts of RFC 0015 are future work:
 
 - async member functions, async `main`, async lambdas, and async functions
   with parameter packs;
-- a `?` exit while a task is owned, which will request the task's
-  cancellation and wait for it; task groups; and the combinators `all`,
-  `race` and `timeout` (the rest of slice 3);
+- task groups and the combinators `all`, `race` and `timeout` (the rest of
+  slice 3);
 - async sockets, HTTP and processes (slices 4 and 5);
 - multi-threaded scheduling, and sending tasks between threads;
 - user-defined awaitable types;

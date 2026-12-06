@@ -358,6 +358,22 @@ borrowed and copied. HIR verification checks:
 - that every step belongs to the propagation's full expression;
 - the residual construction or conversion's selected identity, argument and type.
 
+In an async instance the plan also carries `exitWaits`, one wait for each
+task the exit cancels and awaits (RFC 0015, slice 3). Semantic analysis
+selects the waited bindings: locals and by-value parameters of the function
+whose task type has no open parameters and whose move state is definitely
+available at the `?`, latest declared first, each with the task's
+`await_cancel`, `await_suspend` and `await_resume` calls. It records an
+explicit move of each binding so MIR keeps its drop flag. `exitWaits` lists
+every cancel call (a read borrow of the binding, result discarded) and then
+every await (an ordinary `HirAwaitPlan` that moves the binding). The waits
+are source-less, are not operands of the propagation, and each is the sole
+root of its own full expression in the propagation's statement, so each ends
+its own loans and temporaries. HIR verification checks their count, order,
+selected calls, binding places and full expressions. A later wait source,
+such as a task group, adds entries in the same order rather than a second
+mechanism.
+
 Semantic analysis selects the direct path before consulting `std::from`, checks
 the selected conformance's constraints, and records its ordinary call and complete
 return dependency contract. HIR retains that call in `residualReturn`; MIR's

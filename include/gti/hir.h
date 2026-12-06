@@ -202,6 +202,13 @@ struct HirPackExpansionElement {
 // through a move of that place (`movedPlace`), and a named place by copy.
 // `residualReturn` constructs the enclosing return value from the residual;
 // zero means the residual is that value itself.
+//
+// `exitWaits` runs on the residual path of an async function after the `?`
+// expression's temporaries end and before its scopes are left (RFC 0015 Q4):
+// first one await_cancel call per task binding semantics selected, then one
+// source-less await of each binding's move, both in that reverse declaration
+// order. Each is the root of its own full expression, so an await's result
+// is destroyed at once. They are not operands of the propagation.
 struct HirPropagationPlan {
   HirValueId operand = 0;
   HirValueId movedPlace = 0;
@@ -210,6 +217,7 @@ struct HirPropagationPlan {
   HirValueId residual = 0;
   HirValueId residualReturn = 0;
   bool consumesOperand = false;
+  std::vector<HirValueId> exitWaits;
 };
 
 // Prefix `await` through `std::awaitable` (draft RFC 0015). The operand is

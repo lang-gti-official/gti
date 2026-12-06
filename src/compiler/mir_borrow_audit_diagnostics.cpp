@@ -3,6 +3,7 @@
 #include "diagnostic_registry.h"
 #include "gti/ast.h"
 #include "mir_borrow_audits.h"
+#include "mir_carrier_flow.h"
 
 #include <algorithm>
 #include <optional>
@@ -13,6 +14,7 @@ namespace {
 struct BodySource {
   const HirBody *body = nullptr;
   std::optional<SourceSpan> declaration;
+  bool async = false;
 };
 
 BodySource hirBody(const HirProgram &hir, MirBodyAddress address) {
@@ -25,7 +27,7 @@ BodySource hirBody(const HirProgram &hir, MirBodyAddress address) {
   case MirBodyKind::Function:
     for (const auto &instance : hir.functionInstances())
       if (instance.id == address.owner)
-        return {&instance.body, statement(instance.source)};
+        return {&instance.body, statement(instance.source), instance.async};
     break;
   case MirBodyKind::Constructor:
     for (const auto &instance : hir.constructorInstances())
@@ -219,6 +221,39 @@ mirTaskConsumptionDiagnostics(const MirProgram &program, const HirProgram &hir,
               .value_or(destroyed.value_or(created.value_or(fallback))),
           {});
       addRelated(diagnostic, created, "The task is created here.");
+      // An async function's `?` exit cancels and waits for each task a local
+      // binding definitely owns; name why this one is not such a task.
+      const HirBinding *binding = nullptr;
+      for (const HirBinding &candidate : source.body->bindings)
+        if (finding.taskBinding != 0 && candidate.id == finding.taskBinding)
+          binding = &candidate;
+      const MirClassInstance *owner =
+          binding == nullptr ? nullptr
+                             : findMirClassByType(program, binding->info.type,
+                                                  MirClassTypeMatch::First);
+      const bool directTask =
+          owner != nullptr &&
+          owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask;
+      if (!source.async)
+        diagnostic.hints.emplace_back(
+            "A synchronous function cannot wait for a task; await it in an "
+            "async function, or pass it to 'std::async::run', before this "
+            "'?'.");
+      else if (binding == nullptr)
+        diagnostic.hints.emplace_back(
+            "The exit waits only for tasks held in local bindings, not for a "
+            "task this expression is still using; store the task in a local "
+            "first, or await it before this expression.");
+      else if (directTask)
+        diagnostic.hints.emplace_back(
+            "The task may already have been moved on another path, so the "
+            "exit cannot wait for it; await or move it on every path before "
+            "this '?'.");
+      else
+        diagnostic.hints.emplace_back(
+            "The exit waits only for tasks held directly in local bindings; "
+            "move the task out of the value that owns it into a local, or "
+            "await it, before this '?'.");
       addUnique(diagnostics, std::move(diagnostic));
       continue;
     }
