@@ -15,6 +15,11 @@ class VerificationSession final {
 public:
   VerificationSession(MirVerificationCache *cache, FrontendWorkMetrics *work,
                       bool procedural = false);
+  unsigned bodyJobs = 1;
+  void recordBodyWorkers(unsigned workers) {
+    if (work && work->mirVerificationWorkers < workers)
+      work->mirVerificationWorkers = workers;
+  }
   void recordRoundBody(bool reused);
   void recordEndpointBodyReuse();
   bool enabled() const { return cache != nullptr; }

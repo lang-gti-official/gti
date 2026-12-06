@@ -3287,12 +3287,20 @@ and inputs without dense owner IDs keep the serial loop. The caller builds
 the signature table and allocates a callee-effect list for each function
 before dispatch. Each worker reads the same sealed HIR, failure effects and
 retaining program, and exclusively owns the current and previous body for
-its assigned ID. Carrier solvers keep their scratch storage private and start
-from the same converged call summaries. The shared verification cache
-synchronizes access to completed facts. The caller joins all workers and
-collects diagnostics and cleanup fallback statistics in function order
-before it lowers constructors or advances the failure fixed point. Each
-round still runs the same body and whole-program checks.
+its assigned ID. The caller joins all workers and collects diagnostics and
+cleanup fallback statistics in function order before it lowers constructors
+or advances the failure fixed point.
+
+The same job budget applies to body checks on the provisional and final
+programs. Workers keep flow caches and recursion stacks private. A shared
+solver finishes the whole reachable call graph before handing a worker a
+callee summary. This sharing stays within one immutable
+program. Only verification of the program’s own bodies transfers flows
+back to the caller after the join. Detached bodies under construction do
+not contribute cached flows. The caller consumes results in inventory
+order alongside the remaining structural checks, then runs the normal
+whole-program storage, cleanup and lifetime checks. Optimizer comparisons
+against a verified input keep their separate loan recheck path.
 
 Seed and provisional MIR describe application bodies before the hosted entry
 adapter exists. The final rounds publish the entry declaration and its adapter

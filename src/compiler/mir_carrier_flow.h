@@ -4,6 +4,7 @@
 
 #include <compare>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -179,6 +180,7 @@ public:
   retainingStores(HirFunctionInstanceId function);
 
 private:
+  friend class MirBodyWorkers;
   friend class MirCarrierAnalysisScope;
   friend const MirClassInstance *findMirClassByType(const MirProgram &,
                                                     const SemanticType &,
@@ -193,6 +195,18 @@ private:
                              MirCarrierAnalysis *analysis);
   struct Impl;
   std::unique_ptr<Impl> implementation;
+};
+
+// Run detached lowerings or verify the current immutable program. A group
+// exclusively borrows the parent analysis until the last worker has joined.
+class MirBodyWorkers {
+public:
+  enum class Input { Detached, Program };
+  static unsigned count(std::size_t functions, unsigned jobs);
+  static void
+  run(unsigned workers, std::size_t bodies, MirCarrierAnalysis *parent,
+      Input input,
+      const std::function<void(std::size_t, MirCarrierAnalysis *)> &process);
 };
 
 // Populate the transient body's SSA use index when carrier flow uses liveness.

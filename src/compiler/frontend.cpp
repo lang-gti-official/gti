@@ -2469,6 +2469,7 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
   mir_detail::VerificationSession verification(
       options.mirVerificationCache.get(), options.workMetrics);
   MirLowerer lowerer(verification.enabled() ? &verification : nullptr);
+  verification.bodyJobs = options.mirLoweringJobs;
   lowerer.functionJobs = options.mirLoweringJobs;
   if (options.workMetrics)
     lowerer.peakFunctionWorkers = &options.workMetrics->mirLoweringWorkers;

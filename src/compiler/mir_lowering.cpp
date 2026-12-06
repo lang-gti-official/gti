@@ -8,10 +8,6 @@
 #include "mir_verification_session.h"
 #include "mir_verification_support.h"
 
-#include <llvm/Support/thread.h>
-
-#include <atomic>
-#include <exception>
 #include <utility>
 
 namespace lang {
@@ -641,8 +637,7 @@ MirLoweringResult MirLowerer::lowerProgram(
   // Class metadata, signatures and imports are published in HIR order. Only
   // dense owner IDs give each worker exclusive access to a previous-round
   // body and to its own callee-effect dependency list.
-  unsigned workers =
-      functions.size() < 64 ? 1u : std::clamp(functionJobs, 1u, 4u);
+  unsigned workers = MirBodyWorkers::count(functions.size(), functionJobs);
   result.program.functions.reserve(functions.size());
   for (const HirFunctionInstance &instance : functions) {
     if (instance.id != result.program.functions.size() + 1)
@@ -763,57 +758,23 @@ MirLoweringResult MirLowerer::lowerProgram(
       bool valid = true;
       std::vector<MirLoweringError> errors;
       MirCleanupSharingStatistics sharing;
-      std::exception_ptr failure;
     };
     std::vector<Completion> completed(functions.size());
-    // Carrier analyses own mutable flow caches and solver stacks. Copy only
-    // converged summaries from the previous immutable snapshot, before
-    // handing the original analysis to worker zero.
-    std::vector<std::unique_ptr<MirCarrierAnalysis>> analyses(workers);
-    if (retainingAnalysis)
-      for (unsigned i = 1; i < workers; ++i)
-        analyses[i] = std::make_unique<MirCarrierAnalysis>(
-            retainingAnalysis->program(), *retainingAnalysis);
     const bool shareExits = shareExitCleanup_;
     const bool shareFailures = shareFailureCleanup_;
-    std::atomic<std::size_t> next = 0;
-    const auto run = [&](unsigned worker) {
-      shareExitCleanup_ = shareExits;
-      shareFailureCleanup_ = shareFailures;
-      auto *analysis = worker ? analyses[worker].get() : retainingAnalysis;
-      for (;;) {
-        const auto index = next.fetch_add(1, std::memory_order_relaxed);
-        if (index >= functions.size())
-          break;
-        auto &slot = completed[index];
-        try {
+    MirBodyWorkers::run(
+        workers, functions.size(), retainingAnalysis,
+        MirBodyWorkers::Input::Detached,
+        [&](std::size_t index, MirCarrierAnalysis *analysis) {
+          shareExitCleanup_ = shareExits;
+          shareFailureCleanup_ = shareFailures;
+          auto &slot = completed[index];
           lowerFunction(index, analysis, slot.valid, slot.errors);
           slot.sharing = std::exchange(cleanupSharingStatistics_, {});
-        } catch (...) {
-          slot.failure = std::current_exception();
-          break;
-        }
-      }
-    };
-    std::vector<llvm::thread> threads;
-    threads.reserve(workers);
-    const auto join = [&] {
-      for (auto &thread : threads)
-        thread.join();
-    };
-    try {
-      for (unsigned i = 0; i < workers; ++i)
-        threads.emplace_back(std::optional<unsigned>{8u << 20}, run, i);
-    } catch (...) {
-      join();
-      throw;
-    }
-    join();
+        });
     // Lowering failures, diagnostics and fallback statistics follow the
     // exact serial order even when other workers finished first.
     for (auto &slot : completed) {
-      if (slot.failure)
-        std::rethrow_exception(slot.failure);
       valid = valid && slot.valid;
       for (auto &error : slot.errors)
         result.errors.push_back(std::move(error));
