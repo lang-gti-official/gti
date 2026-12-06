@@ -1,0 +1,33 @@
+// Text fields of a class with borrowed state hold only ownerless text: text
+// that borrows a local owner cannot reach a formal that a method stores into
+// one, directly or through a forwarding function.
+import std.string;
+
+struct Holder {
+  mut std::string_view text = "";
+  Holder() = default;
+};
+
+class Context {
+  mut Holder& holder;
+  mut std::string_view own = "";
+
+public:
+  Context(mut Holder& holder) : holder(holder) {}
+  void keep(std::string_view text) mut { this.own = text; }
+  std::size_t size() { return this.own.size(); }
+};
+
+void forward(mut Context& context, std::string_view text) {
+  context.keep(text);
+}
+
+int main() {
+  std::string owner{"dynamic"};
+  mut Holder holder{};
+  mut Context context{holder};
+  context.keep(owner.view());  //~ ERROR GTI-S2045
+  forward(context, owner.view());  //~ ERROR GTI-S2045
+  std::println(context.size());
+  return 0;
+}
