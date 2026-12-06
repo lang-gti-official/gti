@@ -1,0 +1,20 @@
+// A constructor publishes a null callback before the first assignment.
+//@ run-pass
+using Callback = (int) -> int;
+
+struct Listener {
+  mut Callback callback = nullptr;
+  int value;
+  Listener(int value) : value(value) {}
+};
+
+int twice(int value) { return 2 * value; }
+
+int main() {
+  mut Listener listener{21};
+  if (listener.callback != nullptr) return 1;
+  listener.callback = twice;
+  unsafe {
+    return listener.callback(listener.value) == 42 ? 0 : 2;
+  }
+}

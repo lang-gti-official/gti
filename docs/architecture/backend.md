@@ -6790,15 +6790,14 @@ transport or concrete storage shape, so adding an owner representation does not
 silently claim constructor publication for it.
 
 That shared plan has two explicit transports. `ExactValue` retains the original
-same-type scalar/class/callable route. `NullUniqueOwner` accepts only a real
-source `nullptr` literal with `NullPtr` value type and no operands, call/effect,
-borrow, ownership, lifecycle, unsafe or target metadata, targeting exactly one
-complete `UniqueOwner<T>` field. Admission additionally requires the target's
-implemented `NativeUniqueOwnership` shape; the callable component therefore
-fails closed without O-LLVM-08. Native emission keeps the source null SSA value
-but writes a target-typed null pointer directly to the owner field exactly once.
-It never treats the source `NullPtr` as owner placement storage, invents drop
-state or recognizes the source-defined `std::unique_ptr` name.
+same-type scalar/class/callable route. `NullPointer` accepts only a source
+`nullptr` literal with `NullPtr` value type and no operands, call/effect,
+borrow, ownership, lifecycle, unsafe or target metadata. Its destination is
+one C string, raw pointer, native callback or supported unique owner.
+Admission checks the callback's canonical native signature and requires an
+implemented storage shape for an owner. Native emission keeps the source
+null SSA value and writes a target-typed null pointer to the field exactly
+once. The source value supplies neither owner placement nor drop state.
 
 A constructor `Stored` loan is not itself a representation decision. The
 shared publication plan resolves the exact declared field and initializer. A

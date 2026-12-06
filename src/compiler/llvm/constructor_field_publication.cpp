@@ -58,6 +58,7 @@ publicationTransport(const MirProgram &program,
        targetType.arguments.size() == 1 &&
        uniqueOwnerPointee(program, targetType.arguments.front())) ||
       targetType.kind == SemanticType::CString ||
+      targetType.kind == SemanticType::NativeFunction ||
       (targetType.kind == SemanticType::RawPointer &&
        targetType.arguments.size() == 1);
   const auto exactNull =

@@ -5178,6 +5178,9 @@ public:
         plan.sourceType != SemanticType::NullPtr)
       return std::nullopt;
     // A null address is inert whatever it would designate.
+    if (plan.targetType.kind == SemanticType::NativeFunction &&
+        nativeValue(plan.targetType))
+      return Shape::NativeCFunctionValue;
     if (plan.targetType.kind == SemanticType::CString ||
         plan.targetType.kind == SemanticType::RawPointer)
       return Shape::PassiveAddressValue;
