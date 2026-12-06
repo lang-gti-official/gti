@@ -1,4 +1,3 @@
-#include "gti/work_census.h"
 #include "semantic_analyzer_impl.h"
 
 #include <cstdio>
