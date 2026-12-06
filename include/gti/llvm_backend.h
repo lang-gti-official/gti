@@ -86,6 +86,9 @@ struct LlvmBackendOptions {
   // GTI's own MIR optimization and the selected LLVM pipeline. Inspection only;
   // never part of object-cache identity.
   bool textualIr = false;
+  // For an isolated checked body, return its unoptimized module as bitcode
+  // with the requested source definition identified for unit replacement.
+  unsigned captureBody = 0;
   LlvmCodegenUnits codegen;
   LlvmCodegenUnitCache *unitCache = nullptr;
   // Emit distributed library objects for the platform baseline. Ordinary

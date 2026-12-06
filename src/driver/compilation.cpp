@@ -21,6 +21,7 @@
 #include "gti/runtime_text_literals.h"
 #include "gti/source_loader.h"
 #include "gti/support.h"
+#include "runtime_text_replay.h"
 
 #include <algorithm>
 #include <exception>
@@ -128,9 +129,22 @@ FrontendResult analyze(const CompilationRequest &request,
     options.rawPointerAudit = RawPointerAuditMode::Off;
     options.reportLibraryAuditFindings = false;
   }
-  FrontendResult result = Frontend(options).analyzeLoaded(
-      request.entry(), std::move(inputs.sourceGraph), std::move(inputs.sources),
-      std::move(inputs.diagnostics), inputs.sourceValid);
+  auto parseOptions = options;
+  if (inputs.unitQueries)
+    parseOptions.stopAfter = FrontendPhase::Parsing;
+  FrontendResult result =
+      Frontend(parseOptions)
+          .analyzeLoaded(request.entry(), std::move(inputs.sourceGraph),
+                         std::move(inputs.sources),
+                         std::move(inputs.diagnostics), inputs.sourceValid);
+  if (inputs.unitQueries) {
+    inputs.unitQueries->schedule(result);
+    result =
+        Frontend(options).analyzeParsed(request.entry(), std::move(result));
+    if (!result.canGenerateCode() || !result.diagnostics.empty() ||
+        result.hadSuppressedDiagnostics)
+      inputs.unitQueries->current.clear();
+  }
   if (auditDiagnostics && result.canGenerateCode())
     result.diagnostics = std::move(*auditDiagnostics);
   return finish(std::move(result));
@@ -595,7 +609,10 @@ CompilationResult compileToSelectedBackend(const CompilationRequest &request,
       detail::analyzeForArtifact(compile, std::move(inputs), progress);
   if (runtimeText) {
     *runtimeText = {};
-    runtimeText->sites = verifiedRuntimeTextLiterals(frontend);
+    runtimeText->sites = verifiedRuntimeTextLiterals(
+        frontend, compile.llvmCodegenUnits().units > 1
+                      ? &runtimeText->bodies.inputs
+                      : nullptr);
   }
   auto backend =
       selectedBackend(compile, unitCache, runtimeText, packageCode.get());

@@ -173,6 +173,9 @@ struct SourceUnit {
   // The driver matched this unit's full closure to a local, warning-free
   // package verification. This only affects scheduling unreachable bodies.
   bool verifiedPackageBodies = false;
+  // A previous build verified all bodies in this exact dependency closure.
+  // This is scheduling evidence only, never compiler or package authority.
+  bool verifiedProjectBodies = false;
   std::shared_ptr<const CheckedPackageFunctions> checkedFunctions;
   std::shared_ptr<const CheckedPackageTypes> checkedTypes;
   // Sorted function-name byte offsets in the admitted, generated facade.
@@ -227,6 +230,7 @@ public:
   markVerifiedPackageBodies(SourceUnitId,
                             std::shared_ptr<const CheckedPackageFunctions>,
                             std::shared_ptr<const CheckedPackageTypes> types);
+  void markVerifiedProjectBodies(SourceUnitId id);
   void clearVerifiedPackageBodies();
   void attachCompiledTemplate(SourceUnitId,
                               std::shared_ptr<const CompiledTemplateModule>);

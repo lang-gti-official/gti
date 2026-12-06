@@ -1,0 +1,4 @@
+export module bridge;
+import "leaf.gti";
+
+export int observe() { return read(); }

@@ -1,5 +1,6 @@
 #include "abi.h"
 #include "gti/llvm_runtime_text.h"
+#include "gti/runtime_text_literals.h"
 #include "layout.h"
 #include "session.h"
 
@@ -62,7 +63,18 @@ void native_llvm::Session::prepareRuntimeText() {
         "separate runtime text requires a hosted executable");
   plan->fixedText.clear();
   plan->emittedSites.assign(plan->sites.size(), false);
-  if (plan->sites.empty()) {
+  for (std::size_t i = 0; i < plan->bodies.inputs.size(); ++i) {
+    if (plan->bodies.inputs[i].function)
+      continue;
+    const auto &use = plan->bodies.inputs[i].use;
+    const auto key = std::tuple(use.body.kind, use.body.owner, use.value);
+    if (!use.value || !bodyQueryUses_.emplace(key, i).second) {
+      bodyQueryUses_.clear();
+      plan->bodies = {};
+      break;
+    }
+  }
+  if (plan->sites.empty() && plan->bodies.inputs.empty()) {
     options_.runtimeText = nullptr;
     return;
   }
@@ -84,6 +96,28 @@ void native_llvm::Session::prepareRuntimeText() {
     }
     pendingTextUses_.push_back(expectedUses);
   }
+}
+
+std::optional<std::size_t>
+native_llvm::Session::bodyQueryInput(MirBodyAddress body,
+                                     const MirInstruction &instruction) const {
+  if (bodyQueryUses_.empty() || !options_.runtimeText || !instruction.literal ||
+      instruction.programConstantSubstitution ||
+      instruction.literalProvenance.kind != MirLiteralProvenanceKind::Source)
+    return std::nullopt;
+  const auto it =
+      bodyQueryUses_.find({body.kind, body.owner, instruction.hirValue});
+  if (it == bodyQueryUses_.end())
+    return std::nullopt;
+  const auto &input = options_.runtimeText->bodies.inputs[it->second];
+  if (instruction.info.type != input.type)
+    return std::nullopt;
+  const auto expected = checkedBodyInputValue(input.type, input.spelling);
+  const auto *integer = std::get_if<std::uint64_t>(&*instruction.literal);
+  const auto *boolean = std::get_if<bool>(&*instruction.literal);
+  if ((integer && expected == *integer) || (boolean && expected == *boolean))
+    return it->second;
+  return std::nullopt;
 }
 
 llvm::GlobalVariable *
