@@ -89,6 +89,8 @@ private:
                       const FailureMetadata &metadata) const;
 
   mir_detail::VerificationSession *verification = nullptr;
+  unsigned functionJobs = 1;
+  std::size_t *peakFunctionWorkers = nullptr;
   // Function and lambda bodies share identical failure-cleanup suffixes
   // unless this is cleared, which lowers one cleanup chain per failure edge.
   static thread_local bool shareFailureCleanup_;

@@ -4659,10 +4659,9 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
   }
 }
 
-// A trusted (prelude or standard-library) body is deferred when the policy
-// asks for it. Polymorphic members are reached through dispatch rather than a
-// resolved declaration, so they are always analysed in place; the entry unit
-// is the file being checked and is never deferred.
+// The reachable policy can also defer checked package definitions that
+// have portable contracts. Dispatch can reach polymorphic members without
+// a resolved declaration, so those and entry-file bodies stay eager.
 auto SemanticVisitor::Impl::deferTrustedBody(const FunctionDecl &stmt) const
     -> bool {
   if (trustedBodies == TrustedBodyAnalysis::Complete ||
@@ -4676,9 +4675,20 @@ auto SemanticVisitor::Impl::deferTrustedBody(const FunctionDecl &stmt) const
 auto SemanticVisitor::Impl::reachableDeferrable(const FunctionDecl &stmt) const
     -> bool {
   if (sourceGraph == nullptr || currentSourceUnit == 0 ||
-      currentSourceUnit == sourceGraph->entryUnit() ||
-      !sourceGraph->isCompilerTrusted(currentSourceUnit)) {
+      currentSourceUnit == sourceGraph->entryUnit()) {
     return false;
+  }
+  if (!sourceGraph->isCompilerTrusted(currentSourceUnit)) {
+    // Match the exact source declaration whose call requirements were
+    // imported. Transitive coverage without a contract only permits HIR
+    // pruning. Package source never acquires compiler privileges.
+    const auto *unit = sourceGraph->findUnit(currentSourceUnit);
+    if (trustedBodies != TrustedBodyAnalysis::Reachable || buildingPreamble ||
+        !unit || !unit->verifiedPackageBodies || !unit->checkedFunctions ||
+        stmt.isConstexpr() || stmt.isMacro() || stmt.name().generated ||
+        stmt.name().source.text() != unit->path.native() ||
+        !unit->checkedFunctions->contains(stmt.name().position))
+      return false;
   }
   if (stmt.isVirtual() || stmt.isOverride() || stmt.isPure()) {
     return false;
@@ -7225,7 +7235,13 @@ auto SemanticVisitor::Impl::visitConceptDecl(const ConceptDecl &stmt) -> void {
 }
 auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
     -> void {
-  const DeclarationOrderScope declarationOrder{*this, stmt};
+  // An on-demand body can run after the lexical walk or in a worker with
+  // its own declaration counter. A local initializer must still see the
+  // namespace declarations that preceded its enclosing function.
+  std::optional<DeclarationOrderScope> declarationOrder;
+  if (!currentFunctionDeclaration ||
+      !deferredBodyIndex.contains(currentFunctionDeclaration))
+    declarationOrder.emplace(*this, stmt);
   // Runs once the declaration (and its construction) has been analyzed.
   struct WrittenRegions {
     Impl &impl;

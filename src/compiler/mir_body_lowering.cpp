@@ -3846,28 +3846,23 @@ private:
   // CFG (including backedges), stopping at already emitted retirements. This
   // is only an endpoint eligibility test; the loan verifier remains responsible
   // for proving the resulting conditional activity and owner validity.
-  [[nodiscard]] bool retainedLoanCanReach(MirLoanId id,
-                                          MirBlockId endpoint) const {
-    std::vector<std::pair<MirBlockId, std::size_t>> pending;
-    for (const auto &block : output.blocks)
-      for (std::size_t index = 0; index < block.instructions.size(); ++index) {
-        const auto &instruction = block.instructions[index];
-        if (instruction.loan == id &&
-            instruction.kind != MirInstructionKind::EndBorrow &&
-            instruction.kind != MirInstructionKind::ActivateBorrow)
-          pending.emplace_back(block.id, index + 1);
-      }
-    std::set<std::pair<MirBlockId, std::size_t>> seen;
+  using LoanStart = std::pair<MirBlockId, std::size_t>;
+  [[nodiscard]] std::vector<bool>
+  retainedLoanEntries(MirLoanId id, std::vector<LoanStart> pending) const {
+    std::vector<bool> reached(output.blocks.size() + 1);
     while (!pending.empty()) {
       const auto point = pending.back();
       pending.pop_back();
-      if (!seen.insert(point).second)
-        continue;
       const auto *block = output.findBlock(point.first);
       if (!block)
         continue;
-      if (point.first == endpoint && point.second == 0)
-        return true;
+      // A producer starts *inside* its block. Only a CFG edge can reach
+      // the entry, including a backedge to the producer's own block.
+      if (point.second == 0) {
+        if (reached[point.first])
+          continue;
+        reached[point.first] = true;
+      }
       bool retired = false;
       for (auto index = point.second; index < block->instructions.size();
            ++index)
@@ -3881,23 +3876,43 @@ private:
              mir_detail::terminatorSuccessors(block->terminator))
           pending.emplace_back(successor, 0);
     }
-    return false;
+    return reached;
   }
 
   void reconcileRetainedFailureEndpoints() {
-    for (auto &plan : plannedFailureCleanup) {
-      const auto scopeOf = [&](HirBindingId binding) {
-        for (std::size_t index = 0; index < plan.scopeBindings.size(); ++index)
-          if (std::find(plan.scopeBindings[index].begin(),
-                        plan.scopeBindings[index].end(),
-                        binding) != plan.scopeBindings[index].end())
-            return index;
-        return plan.scopeBindings.size();
-      };
-      for (const auto id : conditionalRetainedLoans) {
-        const auto *loan = output.findLoan(id);
-        if (!loan || !retainedLoanCanReach(id, plan.parameterBlock) ||
-            std::any_of(
+    if (plannedFailureCleanup.empty() || conditionalRetainedLoans.empty())
+      return;
+    // All plans observe the same immutable CFG. Index producers once and
+    // traverse it once per loan, preserving loan order in each schedule.
+    std::map<MirLoanId, std::vector<LoanStart>> starts;
+    for (const auto &block : output.blocks)
+      for (std::size_t index = 0; index < block.instructions.size(); ++index) {
+        const auto &instruction = block.instructions[index];
+        if (instruction.loan &&
+            instruction.kind != MirInstructionKind::EndBorrow &&
+            instruction.kind != MirInstructionKind::ActivateBorrow &&
+            conditionalRetainedLoans.contains(*instruction.loan))
+          starts[*instruction.loan].emplace_back(block.id, index + 1);
+      }
+    for (auto &[id, producers] : starts) {
+      const auto *loan = output.findLoan(id);
+      if (!loan)
+        continue;
+      const auto reached = retainedLoanEntries(id, std::move(producers));
+      for (auto &plan : plannedFailureCleanup) {
+        if (plan.parameterBlock >= reached.size() ||
+            !reached[plan.parameterBlock])
+          continue;
+        const auto scopeOf = [&](HirBindingId binding) {
+          for (std::size_t index = 0; index < plan.scopeBindings.size();
+               ++index)
+            if (std::find(plan.scopeBindings[index].begin(),
+                          plan.scopeBindings[index].end(),
+                          binding) != plan.scopeBindings[index].end())
+              return index;
+          return plan.scopeBindings.size();
+        };
+        if (std::any_of(
                 plan.steps.begin(), plan.steps.end(), [&](const auto &step) {
                   return step.kind == PlannedCleanupStep::Kind::EndBorrow &&
                          step.loan == id;
@@ -22090,7 +22105,11 @@ MirBody MirLowerer::lowerBody(
       return std::move(*previous);
     }
     verification->recordRoundBody(false);
-    inputs = &rounds->dependencies[{kind, owner}];
+    // Function slots are allocated before dispatch. A worker can only
+    // change its own vector, never the structure of this map.
+    inputs = kind == MirBodyKind::Function
+                 ? &rounds->dependencies.at({kind, owner})
+                 : &rounds->dependencies[{kind, owner}];
     inputs->clear();
   }
   mir_detail::BodyFailureInputs effectInputs(definedFailureEffects, inputs);

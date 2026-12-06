@@ -1261,6 +1261,11 @@ and external names use exact source bytes plus the shortest lexicographically
 least include route. It then assigns one-based `FailureSiteId` values and
 computes the SHA-256 identity over the immutable descriptor serialization.
 
+Staged constant evaluation computes the logical source table once per
+immutable source graph, source manager and entry path in a frontend request.
+Every staged HIR still gets its own origin validation, outcome sets, site
+assignments and descriptor digest. An ordinary build creates a fresh table.
+
 `FrontendResult::failureMetadata` owns that product. MIR copies it and maps
 every local detector origin to its exact site; propagating calls remain
 un-sited. HIR still owns only compiler vocabulary and snapshot-local

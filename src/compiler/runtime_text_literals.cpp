@@ -166,6 +166,33 @@ bool ordinaryRuntimeFunction(const FunctionInfo *function) {
          !function->declaration->isProceduralMacro();
 }
 
+// A plain string token always has type string_view. Deducing a bare
+// by-value type parameter from it observes only that type, never the bytes.
+// Require the exact selected substitution as well as the lowered argument.
+// Packs and value arguments need a separate parameter-to-slot mapping.
+bool runtimeTextParameter(const FunctionInfo &target,
+                          const HirFunctionInstance &instance,
+                          std::size_t index) {
+  const auto &formal = target.parameterTypes[index];
+  if (formal == SemanticType::StringView)
+    return true;
+  if (formal.kind != SemanticType::TypeParameter || target.parameterPack ||
+      !instance.valueArguments.empty() ||
+      target.genericParameters.size() != instance.typeArguments.size() ||
+      index >= instance.parameterTypes.size() ||
+      instance.parameterTypes[index] != SemanticType::StringView)
+    return false;
+  bool exact = false;
+  for (std::size_t i = 0; i < target.genericParameters.size(); ++i) {
+    const auto &parameter = target.genericParameters[i];
+    if (parameter.value || parameter.pack)
+      return false;
+    if (formal == SemanticType::typeParameter(parameter.id))
+      exact = instance.typeArguments[i] == SemanticType::StringView;
+  }
+  return exact;
+}
+
 // Start at original ordinary function statements. Following emitted HIR alone
 // would also find expressions spliced by macros, expanded default arguments,
 // and copies of a constant-evaluated body.
@@ -464,11 +491,8 @@ private:
       if (!input || input->source != original)
         continue;
       if (const auto *literal = exprAs<LiteralExpr>(original)) {
-        // Require the declared formal as well as its concrete HIR type. This
-        // rules out converting constructors, reference binding, and constraints
-        // whose input would be a deduced type or value.
-        if (target->parameterTypes[arg.parameterIndex] ==
-                SemanticType::StringView &&
+        // A conversion or reference binding cannot certify a data-only edit.
+        if (runtimeTextParameter(*target, *instance, arg.parameterIndex) &&
             arg.parameterType == SemanticType::StringView &&
             input->info.type == SemanticType::StringView &&
             input->kind == HirValueKind::Literal && input->literal &&

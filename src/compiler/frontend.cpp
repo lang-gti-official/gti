@@ -2469,6 +2469,9 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
   mir_detail::VerificationSession verification(
       options.mirVerificationCache.get(), options.workMetrics);
   MirLowerer lowerer(verification.enabled() ? &verification : nullptr);
+  lowerer.functionJobs = options.mirLoweringJobs;
+  if (options.workMetrics)
+    lowerer.peakFunctionWorkers = &options.workMetrics->mirLoweringWorkers;
   std::optional<MirProgram> checkedApplication;
   if (hir.reachable && !options.retainApplicationBodies) {
     const PhaseTimeScope applicationMirTimeScope(

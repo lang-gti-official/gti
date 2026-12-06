@@ -85,6 +85,8 @@ struct FrontendWorkMetrics {
   std::size_t semanticQueryCatalogReuses = 0;
   // Expression requirements inheriting namespace flow from the exact seal.
   std::size_t semanticQueryNamespaceReuses = 0;
+  // Isolated probes borrowing the suspended analyzer's namespace indexes.
+  std::size_t semanticQueryNamespaceShares = 0;
   // Concrete result workers that analyzed a private delta directly over
   // the suspended caller's model.
   std::size_t semanticBorrowSummaryBaseReuses = 0;
@@ -99,6 +101,8 @@ struct FrontendWorkMetrics {
   // whatever body-local checking MIR performs. Zero when analysis stopped
   // before MIR.
   std::size_t mirMicroseconds = 0;
+  // Largest worker group used for a round of function lowering.
+  std::size_t mirLoweringWorkers = 0;
   // Application MIRs reused when narrowing the checked program to its roots.
   std::size_t mirReachablePrefixReuses = 0;
   std::size_t mirReachablePrefixFallbacks = 0;
@@ -114,6 +118,7 @@ struct FrontendWorkMetrics {
   std::size_t semanticBorrowSummaryCandidateInspections = 0;
   std::size_t semanticBorrowSummaryFunctions = 0;
   std::size_t constexprMirExecutions = 0;
+  std::size_t constexprSourceTableBuilds = 0;
   std::size_t proceduralExecutions = 0;
   // Procedural invocations executing previously verified MIR on fresh input.
   std::size_t proceduralClosureReuses = 0;
@@ -176,11 +181,13 @@ struct FrontendWorkMetrics {
     semanticQueryWorkers = 0;
     semanticQueryCatalogReuses = 0;
     semanticQueryNamespaceReuses = 0;
+    semanticQueryNamespaceShares = 0;
     semanticBorrowSummaryBaseReuses = 0;
     semanticEffectQueryReuses = 0;
     semanticEffectQueryRecords = 0;
     hirOmittedInstanceBodies = 0;
     mirMicroseconds = 0;
+    mirLoweringWorkers = 0;
     mirReachablePrefixReuses = mirReachablePrefixFallbacks = 0;
     mirRoundBodyLowerings = mirRoundBodyReuses = mirEndpointBodyReuses = 0;
     mirDominanceReuses = mirBoundaryQueries = mirBoundaryReuses = 0;
@@ -188,6 +195,7 @@ struct FrontendWorkMetrics {
     semanticBorrowSummaryCandidateInspections = 0;
     semanticBorrowSummaryFunctions = 0;
     constexprMirExecutions = 0;
+    constexprSourceTableBuilds = 0;
     proceduralExecutions = 0;
     proceduralClosureReuses = 0;
     proceduralExpansionReuses = 0;

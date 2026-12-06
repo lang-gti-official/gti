@@ -6,6 +6,7 @@
 #include "diagnostic_registry.h"
 #include "gti/ast_clone.h"
 #include "gti/compiled_scalar_signature.h"
+#include "gti/failure_metadata.h"
 #include "gti/frontend_work.h"
 #include "gti/generic_instantiation_limits.h"
 #include "gti/instance_analysis_cache.h"
@@ -2227,6 +2228,7 @@ private:
     // so tests can prove a program means the same with and without them.
     bool enabled = true;
     std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
+    std::shared_ptr<FailureMetadataBuilder::Session> failureSources;
     // Interned environments: whether a concrete reanalysis is open, then the
     // definitions and constructors a worker may execute and those HIR may
     // lower, each sorted.
@@ -8489,7 +8491,9 @@ private:
     for (std::size_t round = 0;; ++round) {
       const AttemptCheckpoint checkpoint = captureAttemptCheckpoint();
       const std::uint64_t startRevision = context->revision();
-      BodyContext::AttemptNeeds needs{.resolving = resolving};
+      BodyContext::AttemptNeeds needs{
+          .resolving = resolving,
+          .canReschedule = resolving && round + 1 < bodyDemandRoundLimit};
       auto result = [&] {
         const BodyAttemptScope scope(*context, needs);
         return attempt();

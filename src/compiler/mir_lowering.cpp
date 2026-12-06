@@ -8,6 +8,12 @@
 #include "mir_verification_session.h"
 #include "mir_verification_support.h"
 
+#include <llvm/Support/thread.h>
+
+#include <atomic>
+#include <exception>
+#include <utility>
+
 namespace lang {
 
 SourceDebugRecord<MirSourceDebugTables>
@@ -324,6 +330,10 @@ MirLowerer::lowerVerified(const HirProgram &source,
                           ProofRetention retention) const {
   mir_detail::LoweringRounds rounds;
   auto *reuse = verification ? &rounds : nullptr;
+  if (reuse)
+    for (const auto &instance : source.functionInstances())
+      rounds.dependencies.try_emplace(mir_detail::LoweringRounds::Address{
+          MirBodyKind::Function, instance.id});
   MirLoweringResult seed = lowerProgram(
       source, failureMetadata, MirDefinedFailureEffects{}, false, nullptr);
   // Borrow publication in the seed may be incomplete: callees have not yet
@@ -600,8 +610,11 @@ MirLoweringResult MirLowerer::lowerProgram(
     result.program.classes.push_back(std::move(lowered));
   }
 
-  result.program.functions.reserve(source.functionInstances().size());
-  for (const HirFunctionInstance &instance : source.functionInstances()) {
+  const auto &functions = source.functionInstances();
+  const auto lowerFunction = [&](std::size_t index,
+                                 MirCarrierAnalysis *analysis, bool &bodyValid,
+                                 std::vector<MirLoweringError> &errors) {
+    const auto &instance = functions[index];
     // An instance whose body HIR omitted (see `HirFunctionInstance::
     // bodyOmitted`) lowers as a signature-only declaration: its MIR body is
     // the canonical bodyless skeleton over its parameter bindings, and its
@@ -615,6 +628,25 @@ MirLoweringResult MirLowerer::lowerProgram(
       signatureOnly = instance;
       signatureOnly->source = nullptr;
     }
+    const bool implicitZeroReturn = !instance.owner &&
+                                    instance.source != nullptr &&
+                                    instance.source->name().lexeme == "main";
+    result.program.functions[index].body = lowerBody(
+        rounds, source, failureMetadata, instance.body, MirBodyKind::Function,
+        instance.returnType, {}, definedFailureEffects, retainingProgram,
+        analysis, bodyValid, errors, instance.id, implicitZeroReturn, nullptr,
+        signatureOnly ? &*signatureOnly : &instance, nullptr, nullptr, nullptr,
+        nullptr, compilerTrustedSourceUnit(source, instance.sourceUnit));
+  };
+  // Class metadata, signatures and imports are published in HIR order. Only
+  // dense owner IDs give each worker exclusive access to a previous-round
+  // body and to its own callee-effect dependency list.
+  unsigned workers =
+      functions.size() < 64 ? 1u : std::clamp(functionJobs, 1u, 4u);
+  result.program.functions.reserve(functions.size());
+  for (const HirFunctionInstance &instance : functions) {
+    if (instance.id != result.program.functions.size() + 1)
+      workers = 1;
     if (instance.source && !instance.source->body() && !instance.bodyOmitted &&
         instance.linkage == LanguageLinkage::Gti) {
       const auto &units = source.analysisSeal().sourceGraph.units;
@@ -625,9 +657,6 @@ MirLoweringResult MirLowerer::lowerProgram(
                                      instance.source->name().position))
         result.program.noAmbientStorageImports_.insert(instance.id);
     }
-    const bool implicitZeroReturn = !instance.owner &&
-                                    instance.source != nullptr &&
-                                    instance.source->name().lexeme == "main";
     std::vector<MirCallableParameter> callableParameters;
     callableParameters.reserve(instance.callableParameters.size());
     for (const HirCallableParameter &parameter : instance.callableParameters) {
@@ -722,15 +751,79 @@ MirLoweringResult MirLowerer::lowerProgram(
          .mayRaiseDefinedFailure =
              definedFailureEffects.functions.empty() || instance.id == 0 ||
              instance.id > definedFailureEffects.functions.size() ||
-             definedFailureEffects.functions[instance.id - 1],
-         .body = lowerBody(
-             rounds, source, failureMetadata, instance.body,
-             MirBodyKind::Function, instance.returnType, {},
-             definedFailureEffects, retainingProgram, retainingAnalysis, valid,
-             result.errors, instance.id, implicitZeroReturn, nullptr,
-             signatureOnly ? &*signatureOnly : &instance, nullptr, nullptr,
-             nullptr, nullptr,
-             compilerTrustedSourceUnit(source, instance.sourceUnit))});
+             definedFailureEffects.functions[instance.id - 1]});
+  }
+  if (peakFunctionWorkers)
+    *peakFunctionWorkers = std::max<std::size_t>(*peakFunctionWorkers, workers);
+  if (workers == 1) {
+    for (std::size_t index = 0; index < functions.size(); ++index)
+      lowerFunction(index, retainingAnalysis, valid, result.errors);
+  } else {
+    struct Completion {
+      bool valid = true;
+      std::vector<MirLoweringError> errors;
+      MirCleanupSharingStatistics sharing;
+      std::exception_ptr failure;
+    };
+    std::vector<Completion> completed(functions.size());
+    // Carrier analyses own mutable flow caches and solver stacks. Copy only
+    // converged summaries from the previous immutable snapshot, before
+    // handing the original analysis to worker zero.
+    std::vector<std::unique_ptr<MirCarrierAnalysis>> analyses(workers);
+    if (retainingAnalysis)
+      for (unsigned i = 1; i < workers; ++i)
+        analyses[i] = std::make_unique<MirCarrierAnalysis>(
+            retainingAnalysis->program(), *retainingAnalysis);
+    const bool shareExits = shareExitCleanup_;
+    const bool shareFailures = shareFailureCleanup_;
+    std::atomic<std::size_t> next = 0;
+    const auto run = [&](unsigned worker) {
+      shareExitCleanup_ = shareExits;
+      shareFailureCleanup_ = shareFailures;
+      auto *analysis = worker ? analyses[worker].get() : retainingAnalysis;
+      for (;;) {
+        const auto index = next.fetch_add(1, std::memory_order_relaxed);
+        if (index >= functions.size())
+          break;
+        auto &slot = completed[index];
+        try {
+          lowerFunction(index, analysis, slot.valid, slot.errors);
+          slot.sharing = std::exchange(cleanupSharingStatistics_, {});
+        } catch (...) {
+          slot.failure = std::current_exception();
+          break;
+        }
+      }
+    };
+    std::vector<llvm::thread> threads;
+    threads.reserve(workers);
+    const auto join = [&] {
+      for (auto &thread : threads)
+        thread.join();
+    };
+    try {
+      for (unsigned i = 0; i < workers; ++i)
+        threads.emplace_back(std::optional<unsigned>{8u << 20}, run, i);
+    } catch (...) {
+      join();
+      throw;
+    }
+    join();
+    // Lowering failures, diagnostics and fallback statistics follow the
+    // exact serial order even when other workers finished first.
+    for (auto &slot : completed) {
+      if (slot.failure)
+        std::rethrow_exception(slot.failure);
+      valid = valid && slot.valid;
+      for (auto &error : slot.errors)
+        result.errors.push_back(std::move(error));
+      auto &stats = cleanupSharingStatistics_;
+      stats.exitSharingBodies += slot.sharing.exitSharingBodies;
+      stats.exitSharingBodyFallbacks += slot.sharing.exitSharingBodyFallbacks;
+      if (slot.sharing.exitSharingBodyFallbacks)
+        stats.lastExitSharingBodyFallback =
+            std::move(slot.sharing.lastExitSharingBodyFallback);
+    }
   }
 
   if (const std::optional<HirEmbeddingPlan> &sourcePlan =

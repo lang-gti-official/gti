@@ -1,0 +1,83 @@
+// A closure that borrows a polymorphic object, a local, a base view or
+// `this`, reaches the caller's object in place: fields read and write through
+// the capture, virtual calls dispatch on it, it converts to a base reference,
+// and an override can pass such a closure, with a by-value capture beside it,
+// to a generic callee.
+//@ run-pass
+import std.utility;
+
+struct Event {
+  int value = 0;
+  Event(int value) : value(value) {}
+};
+
+void keep<T>(mut T& value, int amount) {
+  if (amount < 0) return;
+}
+
+int call<F>(mut F callback) {
+  callback(1);
+  return 0;
+}
+
+interface Runner {
+  void run(Event event) mut;
+  int weight();
+};
+
+class Counter : public Runner {
+public:
+  mut int count = 1;
+  Counter() {}
+  void run(Event event) mut override {
+    [[discard]] call([mut &this, event](int step) -> void {
+      this.count = this.count + step + event.value;
+    });
+  }
+  int weight() override { return this.count * 10; }
+  int peek() {
+    auto read = [&this](int extra) -> int { return this.count + extra; };
+    return read(1);
+  }
+};
+
+class Holder<T> : public Runner {
+  mut T state;
+  mut int calls = 0;
+
+public:
+  Holder(T state) : state(std::move(state)) {}
+  void run(Event event) mut override {
+    [[discard]] call([mut &this, event](int step) -> void {
+      keep(this.state, step);
+      this.calls = this.calls + step + event.value;
+    });
+  }
+  int weight() override { return this.calls; }
+  T get() { return this.state; }
+};
+
+int weigh(Runner& runner) { return runner.weight(); }
+
+int main() {
+  mut Counter counter{};
+  mut auto bump = [mut &counter](int step) -> void {
+    counter.count = counter.count + step;
+  };
+  bump(2);
+  if (counter.count != 3) return 1;
+  counter.run(Event(4));
+  if (counter.count != 8) return 2;
+  if (counter.peek() != 9) return 3;
+  auto dispatch = [&counter]() -> int { return counter.weight(); };
+  if (dispatch() != 80) return 4;
+  auto view = [&counter]() -> int { return weigh(counter); };
+  if (view() != 80) return 5;
+  Runner& base = counter;
+  auto viewed = [&base]() -> int { return base.weight() + weigh(base); };
+  if (viewed() != 160) return 8;
+  mut Holder<int> holder{1};
+  holder.run(Event(2));
+  if (holder.weight() != 3) return 6;
+  return holder.get() == 1 ? 0 : 7;
+}

@@ -1,6 +1,6 @@
 #include "semantic_analyzer_impl.h"
 
-#include "gti/failure_metadata.h"
+#include "failure_metadata_session.h"
 #include "gti/hir.h"
 #include "gti/mir_constant_evaluator.h"
 #include "mir_verification_session.h"
@@ -1333,11 +1333,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   }
   // Building keys reads every definition's record; that is not a demand.
   std::vector<FunctionId> keyCompleted;
-  const bool trackPendingMacro =
-      context.procedural && !expressionRoot && requestSession.stagedConstants &&
-      requestSession.stagedConstants->proceduralVerificationCache &&
-      requestSession.stagedConstants->proceduralVerificationCache
-          ->stagedMacroStore();
+  const bool trackPendingMacro = context.procedural && !expressionRoot;
   std::unordered_map<FunctionId, const FunctionDecl *> pendingMacroDefinitions;
   {
     const FunctionDemandScope pauseStaging(stagingModel, nullptr);
@@ -1511,6 +1507,28 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       }
       return std::nullopt;
     }
+    // A procedural closure can reach deferred standard-library definitions
+    // through concrete instances. Resolve this frontier together before
+    // lowering an incomplete program. The owning attempt restores its charges
+    // and rebuilds HIR with the normal body checks. A worker, a held-back
+    // preamble or the final attempt must still produce an ordinary result.
+    if (const auto &bodies = requestSession.bodyContext;
+        !pendingMacroDefinitions.empty() && bodies && bodies->ownedBy(this) &&
+        bodies->canRescheduleAttempt()) {
+      bool requested = false;
+      for (const auto &instance : hir.program.functionInstances()) {
+        auto found = pendingMacroDefinitions.find(instance.declaration);
+        if (found == pendingMacroDefinitions.end() ||
+            bodies->state(found->second) != BodyState::Deferred ||
+            !deferredBodyIndex.contains(found->second) ||
+            !sourceGraph->isCompilerTrusted(instance.sourceUnit))
+          continue;
+        noteBodyNeed(found->second);
+        requested = true;
+      }
+      if (requested)
+        return std::nullopt;
+    }
     appendStagedWarnings(hir.diagnostics);
     if (hir.program.requiresNativeObjectLayout())
       semanticModel.requireNativeObjectLayout();
@@ -1520,8 +1538,15 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     }
     auto metadata = [&] {
       const PhaseTimeScope metadataScope("constexpr-staged-failure-metadata");
-      return FailureMetadataBuilder().build(*sourceGraph, *sources, hir.program,
-                                            entry->path);
+      auto &session = stagedConstants->failureSources;
+      if (!session || !stagedConstants->enabled ||
+          !session->matches(*sourceGraph, *sources, entry->path)) {
+        session = std::make_shared<FailureMetadataBuilder::Session>(
+            *sourceGraph, *sources, entry->path);
+        if (workMetrics)
+          ++workMetrics->constexprSourceTableBuilds;
+      }
+      return session->build(hir.program);
     }();
     if (!metadata.valid()) {
       needPendingCallees();

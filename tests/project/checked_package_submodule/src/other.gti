@@ -1,0 +1,2 @@
+export module framework.other;
+export int unrelated() { return 1; }

@@ -21,6 +21,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <utility>
 namespace lang::driver {
 using compiled_module::appendEmbeddedInputs;
 using compiled_module::encodePackage;
@@ -945,7 +946,7 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     options.codegen = {};
     options.packageCode = &code;
     auto closure =
-        packageBodyContext(request, inputs, inputs.sourceGraph.entryUnit());
+        packageBodyContext(request, inputs, {inputs.sourceGraph.entryUnit()});
     auto programs = std::make_shared<compiled_module::PackageStagedPrograms>();
     for (const auto &path : result.sourceFiles)
       programs->includeConstantSource(path.string());
@@ -957,9 +958,11 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     auto frontend = detail::analyzeForArtifact(
         producerRequest.withFrontendReuse(reuse), std::move(inputs), nullptr);
     if (request.rawPointerAudit() == RawPointerAuditMode::Off &&
-        frontend.canGenerateCode() && !closure.empty() &&
+        frontend.canGenerateCode() && !closure.digest.empty() &&
         frontend.diagnostics.empty() && !frontend.hadSuppressedDiagnostics) {
-      archive.checkedClosure = std::move(closure);
+      archive.checkedClosure = std::move(closure.digest);
+      if (closure.units.size() <= compiled_module::maxCheckedUnits)
+        archive.checkedUnits = std::move(closure.units);
       archive.verifiedBodies = reuse.mir->verifiedFunctionSnapshot();
       archive.hirExpressions = reuse.hirExpressions->snapshot();
       archive.stagedPrograms = programs->take();
@@ -1617,6 +1620,7 @@ CompiledLibraryInputs prepareScalarConsumer(
   struct BodyCoverage {
     std::filesystem::path root;
     std::string digest;
+    std::set<std::string> units;
     std::vector<std::filesystem::path> sources;
     std::filesystem::path packageRoot;
     std::map<std::string, CheckedPackageFunctions> functions;
@@ -1696,9 +1700,9 @@ CompiledLibraryInputs prepareScalarConsumer(
     if (!detached && !package.checkedClosure.empty())
       coverage.push_back(
           {selected.interfacePath, std::move(package.checkedClosure),
-           selected.sourceFiles, root, std::move(package.checkedFunctions),
-           std::move(package.checkedTypes), std::move(package.verifiedBodies),
-           std::move(package.hirExpressions),
+           std::move(package.checkedUnits), selected.sourceFiles, root,
+           std::move(package.checkedFunctions), std::move(package.checkedTypes),
+           std::move(package.verifiedBodies), std::move(package.hirExpressions),
            std::move(package.stagedPrograms)});
     verifyCompiledScalarObject(bundle.objects.front().bytes, request.target(),
                                {package.symbols.begin(), package.symbols.end()},
@@ -1764,11 +1768,22 @@ CompiledLibraryInputs prepareScalarConsumer(
         !request.program().testSuite) {
       auto &graph = inputs.compilation.sourceGraph;
       for (auto &record : coverage) {
-        std::set<SourceUnitId> verifiedClosure;
-        auto root = graph.sourceUnitForPath(record.root.string());
-        if (!root || root == graph.entryUnit() ||
-            packageBodyContext(request, inputs.compilation, root,
-                               &verifiedClosure) != record.digest)
+        const auto root = graph.sourceUnitForPath(record.root.string());
+        std::vector<SourceUnitId> roots;
+        if (root)
+          roots.push_back(root);
+        else if (!record.units.empty())
+          for (const auto &path : record.sources)
+            if (auto id = graph.sourceUnitForPath(path.string()))
+              roots.push_back(id);
+        auto current =
+            packageBodyContext(request, inputs.compilation, std::move(roots));
+        if (current.digest.empty() ||
+            current.closure.contains(graph.entryUnit()))
+          continue;
+        if ((root && current.digest != record.digest) ||
+            (!record.units.empty() &&
+             !std::ranges::includes(record.units, current.units)))
           continue;
         if (!record.verifiedBodies.empty())
           inputs.compilation.packageFunctionReceipts.push_back(
@@ -1779,7 +1794,7 @@ CompiledLibraryInputs prepareScalarConsumer(
         inputs.compilation.packageStagedPrograms.merge(record.stagedPrograms);
         for (const auto &path : record.sources)
           if (auto id = graph.sourceUnitForPath(path.string());
-              id && id != graph.entryUnit() && verifiedClosure.contains(id)) {
+              id && current.closure.contains(id)) {
             const auto relative =
                 path.lexically_relative(record.packageRoot).generic_string();
             auto rows = record.functions.find(relative);
@@ -1794,11 +1809,30 @@ CompiledLibraryInputs prepareScalarConsumer(
               checked = std::make_shared<CheckedPackageFunctions>(
                   std::move(rows->second));
             }
+            if (!std::as_const(graph).findUnit(id)->verifiedPackageBodies)
+              ++code->verifiedUnits;
             graph.markVerifiedPackageBodies(id, std::move(checked),
                                             std::move(types));
-            ++code->verifiedUnits;
           }
+        // The producer retained and checked every application body in its
+        // dependency closure, including ordinary source dependencies without
+        // an archive of their own. Only their unreachable-body scheduling
+        // transfers. Their contracts and symbols belong to their own owner.
+        for (const auto id : current.closure) {
+          const auto *unit = std::as_const(graph).findUnit(id);
+          if (unit->role != SourceUnitRole::Application ||
+              !unit->packageIdentity || unit->verifiedPackageBodies)
+            continue;
+          graph.markVerifiedPackageBodies(id, nullptr, nullptr);
+          ++code->verifiedUnits;
+        }
       }
+    }
+    if (!code->partitionSources.empty()) {
+      const auto &graph = inputs.compilation.sourceGraph;
+      for (const auto &unit : graph.sourceUnits())
+        if (graph.isCompilerTrusted(unit.id) || unit.verifiedPackageBodies)
+          code->dependencySources.insert(unit.id);
     }
     inputs.compilation.packageCode = std::move(code);
     inputs.objects = std::move(packageObjects);
@@ -2181,6 +2215,8 @@ CompiledLibrarySnapshot reusableCompiledScalarLibrarySnapshot(
     if (target.packageCode) {
       if (!bundle.packageCode ||
           (!bundle.interfaceMetadata.starts_with(packageMagic) &&
+           !bundle.interfaceMetadata.starts_with(
+               compiled_module::typedPackageMagic) &&
            !bundle.interfaceMetadata.starts_with("gti.package-code.3\n")))
         return {};
       auto proof = findLocalCompiledPackage(hash(*bytes));

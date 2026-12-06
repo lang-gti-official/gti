@@ -140,6 +140,12 @@ public:
   [[nodiscard]] bool debugInfo() const;
   [[nodiscard]] LlvmInstrumentationMode llvmInstrumentation() const;
   [[nodiscard]] LlvmCodegenUnits llvmCodegenUnits() const { return codegen; }
+  [[nodiscard]] unsigned mirLoweringJobs() const { return mirJobs; }
+  [[nodiscard]] CompilationRequest withMirLoweringJobs(unsigned jobs) const {
+    auto result = *this;
+    result.mirJobs = jobs;
+    return result;
+  }
   [[nodiscard]] CompilationRequest
   withLlvmCodegenUnits(LlvmCodegenUnits policy) const {
     auto result = *this;
@@ -210,6 +216,7 @@ private:
   BackendKind selectedBackend = BackendKind::Llvm;
   LlvmInstrumentationMode instrumentationMode = LlvmInstrumentationMode::None;
   LlvmCodegenUnits codegen;
+  unsigned mirJobs = 1;
   std::vector<PackageSourceRoot> packageSourceRootSet;
   ConfigurationFlags configuredFlags;
   ConfigurationFlags declaredFlags;

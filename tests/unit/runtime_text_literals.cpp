@@ -17,6 +17,9 @@ GTI_UNIT_TEST(runtime_text_literals) {
   const std::string program = R"GTI(
 import std.source_location;
 int consume(std::string_view text) { return 1; }
+int direct<T>(T value) { return 2; }
+int borrowed<T>(T& value) { return 2; }
+consteval int immediate_generic<T>(T value) { return 2; }
 int pass<T>(T& run) { return run(); }
 consteval int immediate(std::string_view text) { return 3; }
 constexpr int folded() { return immediate("constant"); }
@@ -37,6 +40,9 @@ int open_window() {
 }
 int main() {
   int first = consume("same");
+  int by_value = direct("by_value");
+  int by_reference = borrowed("by_reference");
+  int folded_generic = immediate_generic("immediate_generic");
   int h = helper();
   int window = open_window();
   int second = pass([]() -> int { return consume("nested"); });
@@ -67,9 +73,9 @@ int main() {
       return 1;
     found.emplace(site.bytes, site.quoteOffset);
   }
-  if (found.size() != 5 || found.count("same") != 2 ||
-      found.count("nested") != 1 || found.count("tail") != 1 ||
-      found.count("title") != 1) {
+  if (found.size() != 6 || found.count("same") != 2 ||
+      found.count("by_value") != 1 || found.count("nested") != 1 ||
+      found.count("tail") != 1 || found.count("title") != 1) {
     std::cerr << "Unexpected certified literals:";
     for (const auto &[text, offset] : found)
       std::cerr << ' ' << text << '@' << offset;
