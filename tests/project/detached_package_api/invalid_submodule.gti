@@ -1,0 +1,4 @@
+export module print;
+export namespace printing {
+    int& borrowed_page() { int local = 3; return local; }
+}

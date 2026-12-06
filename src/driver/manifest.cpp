@@ -2714,9 +2714,9 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
         }
         validateFields(*targetTable,
                        {"kind", "linkage", "root", "exports", "native",
-                        "defines", "functions", "compiled-library",
-                        "compiled-libraries", "compiled-dependencies",
-                        "macos-bundle"},
+                        "defines", "functions", "library-profile",
+                        "compiled-library", "compiled-libraries",
+                        "compiled-dependencies", "macos-bundle"},
                        "target", sourceName, source, result.diagnostics);
         const std::optional<std::string> kind =
             requiredString(*targetTable, "kind", "target", sourceName, source,
@@ -2945,6 +2945,15 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
             if (header && header->interface && !lexer.hadError())
               parsedTarget.libraryModule = header->declaration.lexeme;
           }
+          if (const auto *setting = targetTable->get("library-profile")) {
+            if (setting->value<std::string>() != "package" ||
+                targetTable->contains("functions"))
+              targetError(*setting,
+                          "The package library profile exports the package "
+                          "module and cannot select individual functions.");
+            else
+              parsedTarget.packageCode = true;
+          }
           const auto *functions = targetTable->get("functions");
           parsedTarget.compiledFunctions =
               stringArray(*targetTable, "functions", "GTI library target",
@@ -2962,6 +2971,9 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
                                         "identifiers, optionally qualified by "
                                         "namespaces with '::'.");
           }
+        } else if (const auto *setting = targetTable->get("library-profile")) {
+          targetError(*setting,
+                      "library-profile requires a gti-library target.");
         } else if (const auto *functions = targetTable->get("functions")) {
           targetError(*functions,
                       "Only a gti-library target may select 'functions'.");
@@ -3214,11 +3226,13 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
             "Inferred library target name conflicts with a declared target; "
             "declare the library explicitly."));
       } else {
-        targets.push_back({.name = name,
-                           .kind = ProjectTargetKind::CompiledLibrary,
-                           .root = module->second,
-                           .declaration = package.sourceRootDeclaration,
-                           .libraryModule = module->first});
+        targets.push_back(
+            {.name = name,
+             .kind = ProjectTargetKind::CompiledLibrary,
+             .root = module->second,
+             .declaration = package.sourceRootDeclaration,
+             .libraryModule = module->first,
+             .packageCode = !package.moduleImplementations.empty()});
         package.defaultLibrary = std::move(name);
       }
     }

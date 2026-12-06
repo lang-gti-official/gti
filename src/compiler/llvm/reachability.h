@@ -4,6 +4,9 @@
 
 #include <optional>
 
+namespace lang {
+struct LlvmPackageCode;
+}
 namespace lang::native_llvm {
 
 struct Reachability {
@@ -31,6 +34,8 @@ dynamicOwnerAllocation(const MirProgram &program,
 
 // Unknown indirect dispatch conservatively retains the complete executable
 // inventory. Omission is never inferred from a source spelling or visibility.
-[[nodiscard]] Reachability reachableProgram(const LoweredProgram &program);
+[[nodiscard]] Reachability
+reachableProgram(const LoweredProgram &program,
+                 const LlvmPackageCode *packageCode = nullptr);
 
 } // namespace lang::native_llvm

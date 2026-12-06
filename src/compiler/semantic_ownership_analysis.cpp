@@ -73,8 +73,33 @@ auto SemanticVisitor::Impl::reportMissingLambdaCapture(const Token &use)
   return true;
 }
 
+auto SemanticVisitor::Impl::checkedPackageTraits(const SemanticType &type) const
+    -> const SemanticTypeTraits * {
+  if (!bodyPhaseActive || !sourceGraph || type.kind != SemanticType::Class ||
+      !type.classId || type.classId > classes.size() ||
+      !type.arguments.empty() || !type.valueArguments.empty())
+    return nullptr;
+  const auto &owner = classInfo(type.classId);
+  const auto *unit = sourceGraph->findUnit(owner.sourceUnit);
+  if (!unit || !unit->checkedTypes || !owner.declaration ||
+      owner.name.generated || owner.name.source.text() != unit->path.native())
+    return nullptr;
+  auto row = unit->checkedTypes->classes.find(owner.name.position);
+  if (row == unit->checkedTypes->classes.end())
+    return nullptr;
+  // The current declaration catalog has resolved all fields and lifecycle
+  // operations. Its independent result must agree with the producer's.
+  const auto *live = semanticModel.findClassType(type.classId);
+  return live && live->declaration == owner.declaration &&
+                 live->traits == row->second
+             ? &row->second
+             : nullptr;
+}
+
 auto SemanticVisitor::Impl::typeTraits(const SemanticType &type) const
     -> SemanticTypeTraits {
+  if (auto *checked = checkedPackageTraits(type))
+    return *checked;
   std::vector<SemanticType> visiting;
   SemanticTypeTraits traits = typeTraits(type, visiting);
   std::vector<SemanticType> capabilityVisiting;
@@ -87,6 +112,8 @@ auto SemanticVisitor::Impl::typeTraits(const SemanticType &type) const
 
 auto SemanticVisitor::Impl::containsBorrowedState(
     const SemanticType &type) const -> bool {
+  if (auto *checked = checkedPackageTraits(type))
+    return checked->containsBorrowedState;
   // Ownership classification is complete before typeTraits adds concurrency
   // transfer and sharing capabilities.
   std::vector<SemanticType> visiting;
@@ -3795,16 +3822,33 @@ auto SemanticVisitor::Impl::hasMirRetainingReceiver(
   const auto *function = currentFunctionInfo();
   // Source methods can export independently checked retaining-write effects.
   // This defers a storage obligation to MIR; it does not prove the source
-  // value lives long enough or authorize raw/indirect storage.
+  // value lives long enough or authorize raw/indirect storage. A reference
+  // member's referent is not the receiver's storage, so a write through one
+  // leaves the receiver and keeps the ownerless-text obligation. A receiver
+  // whose class holds borrowed state publishes no text (textPublicationOwner):
+  // its text fields hold only ownerless text, so a store into one keeps the
+  // obligation too, and reading such a field back needs no receiver origin.
+  const SemanticType receiverType =
+      place.root != nullptr && place.root->type.kind == SemanticType::Class
+          ? place.root->type
+      : function != nullptr && function->ownerClass != 0
+          ? openClassType(function->ownerClass)
+          : SemanticType(SemanticType::Unknown);
   return function && function->bodyDeclaration() &&
          function->linkage == LanguageLinkage::Gti &&
          !function->virtualMethod && !function->overrideMethod &&
          place.receiver && !place.projections.empty() &&
+         !containsBorrowedState(receiverType) &&
          std::all_of(
              place.projections.begin(), place.projections.end(),
-             [](const auto &projection) {
-               return projection.kind == PlaceProjectionKind::Field ||
-                      projection.kind == PlaceProjectionKind::ConstantIndex ||
+             [&](const auto &projection) {
+               if (projection.kind == PlaceProjectionKind::Field) {
+                 const auto *field =
+                     semanticModel.database().findSymbol(projection.field);
+                 return field == nullptr ||
+                        field->type.kind != SemanticType::Reference;
+               }
+               return projection.kind == PlaceProjectionKind::ConstantIndex ||
                       projection.kind == PlaceProjectionKind::DynamicIndex;
              });
 }

@@ -1,0 +1,80 @@
+// Dropping a polymorphic owner runs the cleanup of whichever complete object
+// it holds. When every complete object the program can put there cleans up
+// privately, the drop leaves a callee's retaining effects resolved, so a text
+// input the callee never stores needs no owner or ownerless proof, wherever
+// the caller's text came from.
+//@ run-pass
+//@ stdout: 4
+import std.functional;
+import std.memory;
+import std.string;
+
+struct Registry {
+  mut std::string_view title = "";
+  mut int32_t opened = 0;
+  Registry() = default;
+};
+
+interface Shape { int32_t sides(); };
+class Triangle : public Shape {
+  mut int32_t drops = 0;
+
+public:
+  Triangle() = default;
+  ~Triangle() { this.drops = this.drops + 1; }
+  int32_t sides() override { return 3; }
+};
+class Square : public Shape {
+public:
+  Square() = default;
+  int32_t sides() override { return 4; }
+};
+
+// The receiver can reach borrowed text storage, so a retaining effect it
+// could not resolve would demand a proof for every text input.
+class Context {
+  mut Registry& registry;
+
+public:
+  Context(mut Registry& registry) : registry(registry) {}
+  // Destroys an erased callable and a user-defined polymorphic owner.
+  void open(std::string_view title, std::unique_ptr<Shape> shape) mut {
+    std::move_only_function<void()> handler{};
+    this.registry.opened = this.registry.opened + 1;
+  }
+};
+
+std::unique_ptr<Shape> triangle() {
+  return std::upcast_unique<Shape, Triangle>(std::make_unique<Triangle>());
+}
+
+void launch<Start>(Start& start, std::string_view argument) {
+  mut Registry registry{};
+  mut Context cx{registry};
+  start(cx, argument);
+}
+
+void forward(mut Context& cx, std::string_view title,
+             std::unique_ptr<Shape> shape) {
+  cx.open(title, std::move(shape));
+}
+
+int main() {
+  // A captured literal, a captured view of an owner, and a lambda formal.
+  std::string_view name = "Agency";
+  launch([name](mut Context& cx, std::string_view unused) -> void {
+    cx.open(name, triangle());
+  }, "");
+  std::string owner = std::string("dynamic");
+  std::string_view view = owner.view();
+  launch([view](mut Context& cx, std::string_view unused) -> void {
+    forward(cx, view, triangle());
+  }, "");
+  launch([](mut Context& cx, std::string_view argument) -> void {
+    cx.open(argument, triangle());
+  }, "argument");
+  std::unique_ptr<Shape> other =
+      std::upcast_unique<Shape, Square>(std::make_unique<Square>());
+  std::println(other->sides());
+  return 0;
+}

@@ -858,7 +858,8 @@ ProjectBuildPlan makeBuildPlan(
       modelIdentity += "\nexport:" + selected.symbol + '=' + selected.function;
   }
   if (selectedTarget.kind == ProjectTargetKind::CompiledLibrary) {
-    modelIdentity += "\ngti-library";
+    modelIdentity +=
+        selectedTarget.packageCode ? "\ngti-package-library" : "\ngti-library";
     for (const auto &name : selectedTarget.compiledFunctions)
       modelIdentity += "\nfunction:" + name;
   }
@@ -973,7 +974,7 @@ ProjectBuildPlan makeBuildPlan(
              configuration.declaredConfigurationFlags(),
              rawPointerAuditLibraryFindings, backend,
              selectedTarget.compiledFunctions, std::nullopt, compiledImports,
-             selectedTarget.macosBundle)
+             selectedTarget.macosBundle, selectedTarget.packageCode)
       .withCompileLimits(compileLimits);
 }
 
@@ -1099,6 +1100,7 @@ std::optional<ProjectBuildPlan> makeCompiledBuildPlan(
       CompiledLibraryImport input{
           package.name, edge.target, {}, edge.interfacePath};
       input.automatic = edge.automatic && dependency->compiledFunctions.empty();
+      input.packageCode = dependency->packageCode;
       if (edge.interfacePath.empty()) {
         if (dependency->libraryModule.empty()) {
           fail(edge.declaration,
@@ -1373,7 +1375,7 @@ ProjectBuildPlan::ProjectBuildPlan(
     std::vector<std::string> compiledFunctions,
     std::optional<CompiledLibraryImport> compiledImport,
     std::vector<CompiledLibraryImport> compiledImports,
-    std::optional<MacosBundleSettings> bundle)
+    std::optional<MacosBundleSettings> bundle, bool packageCode)
     : projectManifestPath(std::move(manifestPath)),
       projectRoot(std::move(packageRoot)),
       projectWorkspaceRoot(std::move(workspaceRoot)),
@@ -1399,6 +1401,7 @@ ProjectBuildPlan::ProjectBuildPlan(
       resolvedToolchain(std::move(toolchain)),
       resolvedExports(std::move(exports)),
       resolvedCompiledFunctions(std::move(compiledFunctions)),
+      packageCode(packageCode),
       resolvedCompiledImports(normalizeCompiledLibraryImports(
           std::move(compiledImport), std::move(compiledImports))),
       sourceDebugInfo(debugInfo), rawPointerAuditMode(rawPointerAudit),
@@ -1465,7 +1468,7 @@ std::optional<CompiledLibraryTarget> ProjectBuildPlan::compiledLibrary() const {
   if (projectTargetKind != ProjectTargetKind::CompiledLibrary)
     return std::nullopt;
   return CompiledLibraryTarget{projectPackageName, projectTargetName,
-                               resolvedCompiledFunctions};
+                               resolvedCompiledFunctions, packageCode};
 }
 const std::optional<CompiledLibraryImport> &
 ProjectBuildPlan::compiledImport() const {

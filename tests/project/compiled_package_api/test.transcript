@@ -1,0 +1,28 @@
+// A named multi-module package exposes nominal and generic APIs, reuses its native object after edits, and checks invalidated callers.
+$ cd app
+$ gti run --verbose
+stderr: reused compiled package code at
+stderr: reused package body verification for 2 source units
+stderr: loaded checked body contracts for
+$ sh -c "cp build/gti/packages/framework/dev/*/framework.gtilib ../before.gtilib"
+$ sh -c "sed 's/? 0 : 1/? 0 : 2/' src/main.gti > edit && mv edit src/main.gti"
+$ gti run --verbose
+stderr: compiled library source/configuration/dependency fingerprints match
+stderr: reused verified bodies; changed body queries: 1
+stderr: reused compiled package code at
+$ sh -c "cmp build/gti/packages/framework/dev/*/framework.gtilib ../before.gtilib"
+$ sh -c "sed 's/first/second/' src/main.gti > edit && mv edit src/main.gti"
+$ gti run --verbose
+stdout: second
+stderr: reused verified code for runtime text edits
+stderr: reused compiled package code at
+$ cp src/main.gti valid.gti
+$ cp ../escape.gti src/main.gti
+$ gti build
+? 65
+stderr: GTI-S2017
+$ cp valid.gti src/main.gti
+$ sh -c "sed 's/bool accept(int value)/bool accept(bool value)/; s/return same(value);/return value;/' ../dep/src/values.gti > changed && mv changed ../dep/src/values.gti"
+$ gti build
+? 65
+stderr: requires 'bool'

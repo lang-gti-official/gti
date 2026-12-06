@@ -51,6 +51,8 @@ struct LibraryBundle {
                                   // functions.
   bool templateOnly =
       false; // Generic declaration and dependent bodies, no concrete object.
+  bool packageCode =
+      false; // Multi-module project interface with a native object.
   friend bool operator==(const LibraryBundle &,
                          const LibraryBundle &) = default;
 };

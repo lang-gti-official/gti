@@ -1821,6 +1821,32 @@ void partialFactsExtendLiveness() {
   expect(ends.after.empty(),
          "unmapped retained storage forbids an early loan end");
 }
+void reusedBodyStorageIsReindexed() {
+  // A later body can occupy a freed body's storage with the same sizes.
+  // Rewriting one body in place reproduces that: the same addresses now hold
+  // different statement identities, and liveness must follow the new ones.
+  HirBody hir;
+  hir.bindings = {{.id = 1, .info = {.symbol = 10}}};
+  hir.values = {{.id = 1, .kind = HirValueKind::Variable, .symbol = 10}};
+  hir.statements = {{.id = 1, .kind = HirStatementKind::Variable, .binding = 1},
+                    {.id = 2, .kind = HirStatementKind::Expression, .value = 1},
+                    {.id = 3, .kind = HirStatementKind::Expression},
+                    {.id = 4, .kind = HirStatementKind::Empty}};
+  hir.roots = {1, 2, 3, 4};
+  const LoanFacts loan{.id = 1, .carriers = {1}};
+  const auto retained = [](HirBindingId) -> std::size_t { return 0; };
+  expect(deriveLoanEnds(hir, {loan}, retained).after.contains(2),
+         "the first body's read ends its loan");
+  const auto *storage = hir.statements.data();
+  hir.statements[1] = {
+      .id = 3, .kind = HirStatementKind::Expression, .value = 1};
+  hir.statements[2] = {.id = 2, .kind = HirStatementKind::Expression};
+  expect(hir.statements.data() == storage,
+         "the rewritten body keeps its storage");
+  const auto ends = deriveLoanEnds(hir, {loan}, retained);
+  expect(ends.after.contains(3) && !ends.after.contains(2),
+         "a body at reused storage is indexed by its own statements");
+}
 void run() {
   intrinsicRetentionEffects();
   constantStorageRetentionEffects();
@@ -1857,6 +1883,7 @@ void run() {
   expirationAcrossLoopReentry();
   copiedTextSeparatesReferenceStorage();
   partialFactsExtendLiveness();
+  reusedBodyStorageIsReindexed();
   std::cout << "MIR carrier flow tests passed\n";
 }
 
@@ -2093,4 +2120,49 @@ GTI_UNIT_TEST(replaced_record_and_pack_proofs) {
     return 77;
   replacedRecordAndPackProofs();
   return failures == 0 ? 0 : 1;
+}
+
+// Full class identity and lookup multiplicity survive nested verification
+// scopes.
+GTI_UNIT_TEST(mir_class_type_index) {
+  using namespace lang;
+  using carrier_flow_tests::expect;
+  const auto number = SemanticType::classType(1, {SemanticType::Int32});
+  const auto flag = SemanticType::classType(1, {SemanticType::Bool});
+  MirProgram program;
+  MirClassInstance first, second;
+  first.id = 1;
+  first.type = number;
+  second.id = 2;
+  second.type = flag;
+  MirProgramTestAccess::classes(program, {first, second});
+  MirProgram ambiguous;
+  MirProgramTestAccess::classes(ambiguous, {first, first});
+  const auto check = [&] {
+    expect(findMirClassByType(program, flag, MirClassTypeMatch::Unique) ==
+               &program.classInstances()[1],
+           "type arguments select the matching instance");
+    expect(
+        findMirClassByType(ambiguous, number, MirClassTypeMatch::First) ==
+                &ambiguous.classInstances().front() &&
+            !findMirClassByType(ambiguous, number, MirClassTypeMatch::Unique) &&
+            !findMirClassByType(ambiguous, flag, MirClassTypeMatch::First),
+        "duplicate and missing instances preserve verifier policy");
+  };
+  check();
+  {
+    MirCarrierAnalysis outer(program);
+    MirCarrierAnalysisScope scope(outer);
+    check();
+    {
+      MirCarrierAnalysis inner(ambiguous);
+      MirCarrierAnalysisScope nested(inner);
+      check();
+    }
+    check();
+  }
+  MirProgramTestAccess::classes(program, {first});
+  expect(!findMirClassByType(program, flag, MirClassTypeMatch::First),
+         "a completed scope retains no index over edited MIR");
+  return 0;
 }

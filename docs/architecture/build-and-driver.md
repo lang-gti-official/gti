@@ -936,7 +936,10 @@ partitioning with that count. Library producers, compiled imports and build
 reports retain their existing artifact modes by default. On an eligible
 `-O0` build, GTI groups ordinary function definitions by source unit, assigns
 generated functions deterministically, and places shared data such as failure
-descriptors in a separate unit. After resolving linkage and removing unused
+descriptors in a separate unit. With at least four units the entry source
+gets its own code partition so changing it avoids emitting unrelated
+dependencies. Builds using package partitions retain their dedicated
+consumer and dependency groups. After resolving linkage and removing unused
 declarations, each unit's LLVM input, producer, partition and configuration
 identify its cached object. A hit skips the unit's LLVM optimization and
 machine-code generation. An edited body or a changed field access in a caller
@@ -957,8 +960,23 @@ its previous list of tests to construct the dispatcher before semantic analysis.
 GTI checks the complete current test inventory against that list and retries
 ordinary discovery if a test changed or the speculative check reports a diagnostic.
 
-The semantic checker, HIR and initial MIR lowering still process the current
-target. HIR can restore a body’s full-expression assignments when its current
+When an edit needs the ordinary frontend, the semantic checker processes the
+current target. A clean incremental build also records the source digest of
+each unit and a digest of all inputs outside eligible function bodies. The
+parser supplies the body boundaries. Signatures, dispatch declarations,
+templates, compile-time code, embedded assets and the import graph stay in
+the shared digest. A change to that digest requires a fresh application check.
+
+On a match, GTI walks the reverse import graph from every changed unit.
+An interface and its implementations invalidate each other. The entry unit,
+changed units and their transitive importers still contribute all their
+declarations to HIR and MIR checking, including unreachable callers. Other
+units can reuse the previous check of their unused declarations. The current
+executable roots still demand and check every reachable instance. A private
+compiler stamp authenticates the entire record. Tests, raw-pointer audits
+and cache-disabled builds take the complete path.
+
+HIR can restore a body’s full-expression assignments when its current
 value edges and ordered roots match a previous lowering. Root selection and
 cleanup obligations still use the current semantic model. Both the application
 borrow check and executable MIR lowering can restore identical expression-boundary
@@ -979,13 +997,32 @@ facts to the compiler configuration that produced them. A missing, replaced
 or damaged stamp sends the function through normal verification.
 Verbose output counts restored function proofs, expression boundaries and
 reuse between lowering rounds separately.
-GTI still generates initial LLVM IR on a target miss.
+Project builds on macOS and Linux can also restore a verified procedural macro
+program from an earlier compiler process. The frontend checks the current
+macro and its reachable helpers and constructs their HIR. The cache key covers
+the checked HIR, admitted source bytes and parser tokens of its source
+dependencies, type and borrow contracts, target and failure metadata. The
+driver binds the artifact digest and its input key to a separate private
+per-user stamp for this compiler, entry and configuration. The interpreter
+restores a bounded MIR representation and rebinds snapshot-scoped contracts
+against the current semantic model. It checks the reconstructed program digest
+and reruns whole-program and borrow verification before interpretation. Edited
+helpers, unsupported inputs, damaged artifacts and missing attestations take
+the ordinary lowering path. If an incomplete closure previously failed to
+lower, an authenticated retry hint can reschedule it while one of its actual
+constexpr helpers is still pending. Checking resumes with current definitions.
+Every invocation supplies its own token arena,
+source locations, hygiene and execution limits. Verbose builds report
+restored macro programs separately from body proofs.
+
+GTI generates initial LLVM IR on a target miss unless it can reuse a
+verified executable snapshot as described below.
 Optimized builds, debug information
 and LLVM constructs requiring whole-module treatment keep the whole-module
 pipeline, followed by machine-code unit reuse where supported.
 
-A hosted executable built in incremental mode at `-O0` can also reuse its
-verified code after an edit to a runtime string argument. During a normal
+A hosted executable built in incremental mode at `-O0` can reuse verified
+code after an edit to a runtime string argument. During a normal
 build, the frontend identifies eligible string literals in application code
 and records their concrete uses. LLVM gives each eligible source position a
 descriptor in a separate data object. Equal strings still share their backing
@@ -995,8 +1032,7 @@ On a subsequent build the driver checks the complete source graph, compiler,
 configuration and native inputs. It reconstructs the previous source identity
 by substituting the recorded bytes at the certified positions. A match lets it
 regenerate the data object and link it with the previously compiled code.
-Every other source change goes through the normal frontend. Verbose output
-reports when GTI reuses verified code for runtime text edits.
+Verbose output reports when GTI reuses verified code for runtime text edits.
 
 This path accepts plain, unescaped printable ASCII in a checked call taking
 a string view by value. An edit that changes token width also requires proof
@@ -1004,11 +1040,37 @@ that the change preserves observable source locations. Compile-time uses,
 debug info, instrumentation and unreadable or mismatched cache records take
 the normal build path.
 
+Multi-unit builds also record checked function inputs and their LLVM units
+in the snapshot. Each unit containing an input keeps bitcode from before
+machine-code generation. Compiler-only markers associate each input with
+its definition or operand and are removed before optimization. The driver
+checks the snapshot digest against a private per-user stamp before decoding
+any bitcode. A missing stamp or an edit outside the recorded inputs selects
+the normal compilation pipeline.
+
+For a closed function on `int` and `bool`, the input is the entire body
+and its environment consists of the declared value parameters. Only
+built-in scalar operations and local control flow are eligible. GTI checks
+the changed body through the frontend, including MIR verification, and
+compares its result type, parameter types, failure ABI and effects with
+the previous contract. A new lookup, borrow, possible defined failure or
+other contract change sends the program through normal caller checking.
+In larger functions a plain Boolean or unsuffixed decimal integer returned
+directly or through conditional result arms can be checked independently
+when its default type and the verified return type agree. The compiler
+requires a unique source-to-HIR correspondence and a matching MIR literal.
+
+On a match GTI rebuilds only the affected LLVM units, checks their marker
+inventory and verifies the resulting IR. A successful build advances the
+snapshot so the next edit need only check newly changed inputs. Verbose
+output counts distinct changed bodies and reused code generation units.
+
 Eligible native C, C++, Objective-C and Objective-C++ inputs, including those
 from dependency packages, also reuse individual objects. Each key includes
 compiler and environment identity, compile arguments, declared include trees,
-and the discovered header and preprocessed contents. A compiler invocation
-that emits diagnostics runs again so its output remains observable. Native
+and the discovered header and preprocessed contents. The object cache records successful compiler output alongside each object.
+Verbose builds replay that output when restoring the object. An invocation
+whose output names its temporary staging file runs again. Native
 object reuse requires ordinary cache admission and is disabled for debug
 information, instrumentation and build reports.
 
@@ -3771,6 +3833,69 @@ driver uses source for that library so both paths share its storage.
 An explicit request to build that
 library reports the unsupported interface. Read-only source checks can resolve
 ordinary imports before any library has been built.
+
+### Compiled packages with a source interface
+
+A package that registers separate module implementation units and exposes a
+conventional `src/lib.gti` gets a package-profile library by default. The
+archive carries the mapping from each interface to its implementation units.
+This also applies to packages fetched from the registry. An explicit library
+target chooses its own profile, and `default-library = false` disables inference.
+
+A framework can also select the package profile explicitly:
+
+```toml
+[targets.glazier]
+kind = "gti-library"
+root = "src/lib.gti"
+library-profile = "package"
+```
+
+An executable writes `import glazier;`. The project driver builds the selected
+target, reuses its `.gtilib` on subsequent app builds, and links its native
+object. The package root can re-export other modules. The archive preserves
+their source declarations so that nominal types, overloads, interfaces, macros,
+generic definitions and borrow contracts retain their ordinary GTI meaning.
+A source dependency uses its package manifest and lockfile. An application can
+also distribute the archive on its own and select it with
+`[targets.app.compiled-library]`. Set `package`, `target`, `path` and
+`interface` as for other artifact selections. A consumer can use the ordinary
+package import or quote the selected interface path. The producer verifies and archives independently importable public submodules
+alongside the root. An import of the root exposes its own exports and explicit
+re-exports. A consumer can import a submodule directly. The archive records the
+module map, implementation units, dependency names and versions, and the bytes
+read by `embed_bytes`. The consumer supplies the required transitive packages
+and native link inputs. The compiler resolves embedded files against the
+archived inventory and checks the imported GTI using ordinary package rules.
+A local verification receipt for the exact archive permits native code reuse.
+Without that receipt, the consumer generates code from the checked interface.
+
+The compiler verifies the producer before recording its output. Reuse checks
+the compiler, target, profile, sources, embedded inputs, dependencies and exact
+artifact bytes. Reachable app calls and concrete specializations are checked
+in the consumer. A warning-free verification of the same complete source
+closure also covers unused concrete package bodies. The LLVM backend reuses a
+native function when the consumer's checked implementation matches its archived
+implementation. Address-sensitive uses keep their original identity. In
+incremental development builds, package specializations are partitioned by
+source independently of app functions, so a change confined to the app can
+reuse their object files. Changes to a public signature or a dependency
+invalidate the corresponding evidence and recheck affected calls.
+
+Package archives also carry checked copy, move, borrow and transfer properties
+of concrete classes. Consumers compare these against their resolved class
+declarations before reusing them during body checking. The archive records
+portable call requirements inferred from function bodies, HIR full-expression
+assignments, and separate receipts for MIR structure and loan checks. A locally
+verified producer may include executable MIR for checked constexpr functions,
+constructors, and procedural macros. The consumer verifies the
+restored program and evaluates it with the current arguments and limits.
+A consumer imports these records only after matching the producer's complete
+dependency closure and its local archive receipt. Each query still checks its
+own inputs. Functions whose borrow facts refer to producer-local symbols use
+ordinary analysis. Detached packages, audits, and complete checks use the
+ordinary source path. The final program goes through interprocedural borrow
+and lifetime verification.
 
 A producer may also select a specific set of exported functions explicitly:
 

@@ -1,6 +1,7 @@
 #include "gti/mir_effects.h"
 #include "gti/checked_integer.h"
 #include "gti/mir_verifier.h"
+#include "mir_carrier_flow.h"
 #include "mir_verification_queries.h"
 
 #include <algorithm>
@@ -1056,13 +1057,8 @@ bool isMirStructuralValueType(const MirProgram &program,
     }
     if (type.kind != SemanticType::Class)
       return false;
-    const MirClassInstance *owner = nullptr;
-    for (const auto &candidate : program.classInstances())
-      if (candidate.type.classId == type.classId && candidate.type == type) {
-        if (owner)
-          return false;
-        owner = &candidate;
-      }
+    const auto *owner =
+        findMirClassByType(program, type, MirClassTypeMatch::Unique);
     if (!owner || owner->traits.containsBorrowedState ||
         owner->compilerCapability != CompilerCapabilityTypeKind::None ||
         owner->unionLayout || owner->abstract || owner->polymorphic ||
@@ -2552,14 +2548,8 @@ bool mirTypeRelocationIsDefinedFailureFree(const MirProgram &program,
     }
     if (candidate.kind != SemanticType::Class)
       return false;
-    const MirClassInstance *owner = nullptr;
-    for (const auto &instance : program.classInstances()) {
-      if (instance.type != candidate)
-        continue;
-      if (owner != nullptr)
-        return false;
-      owner = &instance;
-    }
+    const auto *owner =
+        findMirClassByType(program, candidate, MirClassTypeMatch::Unique);
     if (owner == nullptr ||
         owner->moveConstructor != SpecialMemberStatus::Generated ||
         owner->unionLayout || !classes.insert(owner->id).second)

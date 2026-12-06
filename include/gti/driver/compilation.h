@@ -17,6 +17,7 @@
 #include "gti/target.h"
 
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -35,6 +36,10 @@ class SemanticPreambleCache;
 } // namespace lang
 
 namespace lang::driver {
+
+namespace detail {
+struct VerifiedUnitQueries;
+}
 
 // Long-lived callers can share in-memory syntax and semantic preambles.
 // Incremental project builds also supply independently keyed, durable phase
@@ -154,6 +159,14 @@ public:
   [[nodiscard]] const PackageWarningPolicy &packageWarnings() const;
   // Retain concrete application bodies for compiled-library export binding;
   // compiler-trusted bodies are still discovered only when reached.
+  [[nodiscard]] bool includesPackageInterfaces() const {
+    return packageInterfaces_;
+  }
+  [[nodiscard]] CompilationRequest withPackageInterfaces() const {
+    auto result = *this;
+    result.packageInterfaces_ = true;
+    return result;
+  }
   [[nodiscard]] bool applicationBodies() const { return applicationBodies_; }
   [[nodiscard]] CompilationRequest withApplicationBodies() const {
     auto result = *this;
@@ -206,6 +219,7 @@ private:
   PackageWarningPolicy packageWarningPolicy;
   bool entryPointRequired = false;
   bool applicationBodies_ = false;
+  bool packageInterfaces_ = false;
   bool functionDefinitionsRequired = false;
   bool sourceDebugInfo = false;
   RawPointerAuditMode rawPointerAuditMode = RawPointerAuditMode::Off;
@@ -235,6 +249,13 @@ struct CompilationInputs {
   std::vector<Diagnostic> diagnostics;
   bool sourceValid = false;
   std::string standardLibraryBundleDigest;
+  std::string projectLibraryBundleDigest;
+  std::vector<std::string> packageFunctionReceipts;
+  std::vector<std::string> packageHirExpressions;
+  std::map<std::string, std::string> packageStagedPrograms;
+  std::shared_ptr<LlvmPackageCode> packageCode;
+  // Invocation-local state owned by the incremental project build.
+  detail::VerifiedUnitQueries *unitQueries = nullptr;
 
   [[nodiscard]] bool succeeded() const { return sourceValid; }
 };

@@ -11,12 +11,15 @@
 #include <vector>
 
 namespace lang::driver {
+class CompiledPackageProof;
+using LocalPackageProof = std::shared_ptr<const CompiledPackageProof>;
 using CompiledLibrarySnapshot = std::shared_ptr<const std::string>;
 // Local provenance from a source build or a validated reuse receipt. A
 // distributed artifact has no local source files.
 struct ProjectLibrarySnapshot {
   CompiledLibrarySnapshot bytes;
   std::vector<std::filesystem::path> sourceFiles;
+  LocalPackageProof packageProof = {};
 };
 // Resolved project policy. The compiler owns export selection and callable
 // validation; these values never grant source visibility or native ABI trust.
@@ -24,6 +27,7 @@ struct CompiledLibraryTarget {
   std::string package;
   std::string target;
   std::vector<std::string> functions;
+  bool packageCode = false;
 };
 
 struct CompiledLibraryImport {
@@ -39,7 +43,9 @@ struct CompiledLibraryImport {
   // Public module registered for a package-selected virtual interface.
   std::string moduleName;
   bool automatic = false;
+  bool packageCode = false;
   std::vector<std::filesystem::path> sourceFiles;
+  LocalPackageProof packageProof = {};
 };
 
 // One project build's bounded artifact selection. Paths identify selections;
@@ -47,7 +53,8 @@ struct CompiledLibraryImport {
 class CompiledLibrarySnapshots {
 public:
   void retain(const std::filesystem::path &, CompiledLibrarySnapshot,
-              std::vector<std::filesystem::path> sourceFiles = {});
+              std::vector<std::filesystem::path> sourceFiles = {},
+              LocalPackageProof packageProof = {});
   [[nodiscard]] std::vector<CompiledLibraryImport>
       select(std::span<const CompiledLibraryImport>);
 

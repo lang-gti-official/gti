@@ -110,6 +110,9 @@ public:
   // from a separate native object. Other literal expressions stay constants.
   [[nodiscard]] llvm::GlobalVariable *
   runtimeTextDescriptor(MirBodyAddress body, const MirInstruction &instruction);
+  [[nodiscard]] std::optional<std::size_t>
+  bodyQueryInput(MirBodyAddress body, const MirInstruction &instruction) const;
+  static void markBodyInput(llvm::Instruction &instruction, std::size_t index);
   // Rejects unresolved GTI definitions, then verifies before and after the
   // selected LLVM pipeline. Never returns partial object bytes on failure.
   [[nodiscard]] BackendArtifact emitObject();
@@ -142,6 +145,8 @@ private:
       runtimeTextUses_;
   // A disengaged count rejects a mismatch in any lowered use of this site.
   std::vector<std::optional<std::size_t>> pendingTextUses_;
+  std::map<std::tuple<MirBodyKind, std::size_t, HirValueId>, std::size_t>
+      bodyQueryUses_;
 };
 
 [[nodiscard]] std::string emitMachineObject(llvm::Module &module,

@@ -7,6 +7,7 @@
 #include <utility>
 
 namespace lang {
+class MirVerificationCache;
 
 // A closed, immutable program for the constant interpreter. Only a successful
 // whole-program lowering can construct it. The caller can execute it repeatedly
@@ -17,6 +18,13 @@ public:
   lower(const HirProgram &source, const FailureMetadata &metadata,
         mir_detail::VerificationSession *reuse,
         std::vector<MirLoweringError> &errors);
+
+  [[nodiscard]] static std::unique_ptr<const StagedMirProgram>
+  prepareCached(const HirProgram &hir, const FailureMetadata &metadata,
+                const SourceGraph &graph, const SemanticModel &model,
+                MirVerificationCache &cache,
+                mir_detail::VerificationSession &reuse, bool canRetryPending,
+                bool procedural, std::vector<MirLoweringError> &errors);
 
   [[nodiscard]] const MirProgram &program() const { return program_; }
   [[nodiscard]] MirConstantEvaluation

@@ -1069,14 +1069,9 @@ concreteMirTypeTraits(const MirProgram &program, const SemanticType &type,
       256 + program.lambdaInstances().size() + program.classInstances().size())
     return std::nullopt;
   if (type.kind == SemanticType::Class) {
-    const auto owner = std::find_if(program.classInstances().begin(),
-                                    program.classInstances().end(),
-                                    [&](const MirClassInstance &candidate) {
-                                      return candidate.type == type;
-                                    });
-    return owner == program.classInstances().end()
-               ? std::nullopt
-               : std::optional{owner->traits};
+    const auto *owner =
+        findMirClassByType(program, type, MirClassTypeMatch::First);
+    return owner == nullptr ? std::nullopt : std::optional{owner->traits};
   }
   if (type.kind == SemanticType::Enum) {
     if (const auto *enumeration = program.findPayloadEnum(type))
@@ -1189,10 +1184,9 @@ storagePayloadTraits(const MirProgram &program, const SemanticType &type,
     return true;
   };
   if (type.kind == SemanticType::Class) {
-    const auto owner = std::find_if(
-        program.classInstances().begin(), program.classInstances().end(),
-        [&](const auto &candidate) { return candidate.type == type; });
-    if (owner == program.classInstances().end())
+    const auto *owner =
+        findMirClassByType(program, type, MirClassTypeMatch::First);
+    if (owner == nullptr)
       return std::nullopt;
     for (const auto &base : owner->structuralBases)
       if (!base.interface && !include(base.type, false))
@@ -1275,10 +1269,9 @@ conditionalCapabilities(const MirProgram &program, const SemanticType &type,
   if (type.kind != SemanticType::Class ||
       std::find(visiting.begin(), visiting.end(), type) != visiting.end())
     return false;
-  const auto found = std::find_if(
-      program.classInstances().begin(), program.classInstances().end(),
-      [&](const auto &candidate) { return candidate.type == type; });
-  if (found == program.classInstances().end() ||
+  const auto *found =
+      findMirClassByType(program, type, MirClassTypeMatch::First);
+  if (found == nullptr ||
       found->transferPolicy == ConcurrencyCapabilityPolicy::Denied)
     return false;
   visiting.push_back(type);
@@ -3927,6 +3920,35 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
                       .source = instruction.operands[index].place,
                       .designatedFields = {lambda->captureSymbols[index]},
                       .access = lambda->captureTypes[index].referenceAccess});
+              // A borrowed local shell with borrowed state also keeps each
+              // owner its Stored loan protects, under that loan.
+              const auto *place =
+                  body.findPlace(instruction.operands[index].place);
+              const auto found = place != nullptr
+                                     ? bindingLoans.find(place->binding)
+                                     : bindingLoans.end();
+              const MirLoan *shell =
+                  found != bindingLoans.end() && !found->second.empty()
+                      ? body.findLoan(found->second.front())
+                      : nullptr;
+              if (shell != nullptr && shell->kind != MirLoanKind::Stored &&
+                  shell->storedDependency != 0)
+                shell = body.findLoan(shell->storedDependency);
+              if (place != nullptr && shell != nullptr &&
+                  shell->kind == MirLoanKind::Stored && !shell->entry &&
+                  place->root == MirPlaceRootKind::Binding &&
+                  place->capture == 0 && place->projections.empty() &&
+                  place->traits.containsBorrowedState &&
+                  (place->type.kind == SemanticType::Class ||
+                   place->type.kind == SemanticType::Lambda ||
+                   place->type.kind == SemanticType::StringView ||
+                   place->type.kind == SemanticType::CString))
+                for (auto dependency : concreteDependencies(*shell)) {
+                  dependency.designatedFields.insert(
+                      dependency.designatedFields.begin(),
+                      lambda->captureSymbols[index]);
+                  borrows.emplace_back(index, std::move(dependency));
+                }
               continue;
             }
             const auto paths = findStoredCarrierReferences(
@@ -5272,6 +5294,53 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
         if (supported)
           inlineSources = std::move(sources);
       }
+      // A whole local view or carrier copied into the call can have been
+      // replaced since its first owner, so its historical binding inventory
+      // names several sources. The copy itself reads exactly the groups the
+      // binding holds at this evaluation. When they agree on one available
+      // source, that is the owner the call selects. When a join left several
+      // owners, the result is rooted at the binding that carries them all.
+      const auto currentCarrierSource =
+          [&](const MirOperand &operand) -> std::optional<MirPlaceId> {
+        if (operand.kind != MirOperandKind::Value)
+          return std::nullopt;
+        const auto *input = definitionFor(body, operand.value);
+        if (!input || input->kind != MirInstructionKind::CallInput ||
+            input->callInputKind != HirCallInputKind::Value ||
+            input->operands.size() != 1 ||
+            input->operands.front().kind != MirOperandKind::Value)
+          return std::nullopt;
+        const auto *copy = definitionFor(body, input->operands.front().value);
+        if (!copy || copy->kind != MirInstructionKind::Load ||
+            copy->operands.size() != 1 ||
+            copy->operands.front().kind != MirOperandKind::Copy)
+          return std::nullopt;
+        const auto *place = body.findPlace(copy->operands.front().place);
+        if (!place || place->root != MirPlaceRootKind::Binding ||
+            !place->projections.empty() ||
+            !isPotentiallyBorrowedCarrier(program, place->type))
+          return std::nullopt;
+        if (!carriedValues)
+          carriedValues = carrierAnalysis.flow(body);
+        const auto read = carriedValues->reads.find(copy->id);
+        const auto expired = carriedValues->unavailableReads.find(copy->id);
+        if (read == carriedValues->reads.end() || !read->second ||
+            read->second->empty() ||
+            expired == carriedValues->unavailableReads.end() ||
+            !expired->second || !expired->second->empty())
+          return std::nullopt;
+        std::optional<MirPlaceId> source;
+        bool several = false;
+        for (const auto id : *read->second) {
+          const auto *held = body.findLoan(id);
+          if (!held || std::find(held->carriers.begin(), held->carriers.end(),
+                                 place->binding) == held->carriers.end())
+            return std::nullopt;
+          several = several || (source && *source != held->source);
+          source = held->source;
+        }
+        return several ? std::optional<MirPlaceId>{place->id} : source;
+      };
       std::optional<MirPlaceId> expectedSource;
       if (instruction.borrowOrigin == BorrowOriginKind::Receiver) {
         if (instruction.kind != MirInstructionKind::Call ||
@@ -5281,6 +5350,8 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
               block.id, instruction.id);
         }
         expectedSource = selectedSource(*instruction.receiver);
+        if (!expectedSource)
+          expectedSource = currentCarrierSource(*instruction.receiver);
       } else if (instruction.borrowOrigin == BorrowOriginKind::Argument) {
         if (instruction.borrowArgument >= instruction.operands.size()) {
           return verificationFailure(
@@ -5366,6 +5437,9 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
         };
         if (const auto source = currentFieldSource())
           expectedSource = source;
+        if (!expectedSource)
+          expectedSource = currentCarrierSource(
+              instruction.operands[instruction.borrowArgument]);
       }
       if (inlineSources && !inlineSources->empty()) {
         const auto selected = std::find_if(
@@ -6313,12 +6387,9 @@ findStoredCarrierReferenceInventory(const MirProgram &program,
                  ? std::optional{std::vector<MirStoredCarrierReference>{}}
                  : std::nullopt;
     }
-    const auto instance = std::find_if(program.classInstances().begin(),
-                                       program.classInstances().end(),
-                                       [&](const MirClassInstance &candidate) {
-                                         return candidate.type == current;
-                                       });
-    if (instance == program.classInstances().end()) {
+    const auto *instance =
+        findMirClassByType(program, current, MirClassTypeMatch::First);
+    if (instance == nullptr) {
       visiting.pop_back();
       return std::nullopt;
     }
@@ -7405,7 +7476,9 @@ verifyCarrierShellDependencies(const MirProgram &program, const MirBody &body,
           findMirTemporaryCarrierDependency(body, *dependencySource);
       expected = temporary ? temporary.loan->id : 0;
     } else if (dependencySource->root == MirPlaceRootKind::Binding ||
-               dependencySource->root == MirPlaceRootKind::This) {
+               dependencySource->root == MirPlaceRootKind::This ||
+               (dependencySource->root == MirPlaceRootKind::Symbol &&
+                dependencySource->capture != 0)) {
       for (const auto &candidate : body.loans) {
         const auto *entrySource = body.findPlace(candidate.source);
         // verifyStoredEntryPaths has already independently checked every
@@ -7416,6 +7489,7 @@ verifyCarrierShellDependencies(const MirProgram &program, const MirBody &body,
             entrySource != nullptr &&
             entrySource->root == dependencySource->root &&
             entrySource->binding == dependencySource->binding &&
+            entrySource->capture == dependencySource->capture &&
             (entrySource->projections.empty() ||
              (entrySource->projections.size() == 1 &&
               entrySource->projections.front().kind ==
@@ -14547,17 +14621,7 @@ namespace {
 [[nodiscard]] const MirClassInstance *
 uniqueMirClassInstanceForType(const MirProgram &program,
                               const SemanticType &type) {
-  const MirClassInstance *result = nullptr;
-  for (const MirClassInstance &instance : program.classInstances()) {
-    if (instance.type != type) {
-      continue;
-    }
-    if (result != nullptr) {
-      return nullptr;
-    }
-    result = &instance;
-  }
-  return result;
+  return findMirClassByType(program, type, MirClassTypeMatch::Unique);
 }
 
 [[nodiscard]] const MirClassInstance *

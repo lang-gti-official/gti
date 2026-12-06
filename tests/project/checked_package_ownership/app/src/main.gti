@@ -1,0 +1,6 @@
+import ui;
+int main() {
+    ui::Token original{};
+    ui::Token copy = original;
+    return ui::read(copy);
+}

@@ -6,6 +6,7 @@
 #include <iostream>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <variant>
 
@@ -13,35 +14,50 @@ namespace lang {
 namespace {
 
 // HirBody's lookups scan linearly; liveness looks up every value and
-// statement of a body, so index the body once instead (keyed by its storage,
-// which is fixed while one body is analysed).
+// statement of a body, so deriveLoanEnds indexes its body once. The index
+// lives only as long as that analysis: a freed body's storage can be reused
+// by a later body of the same size, so storage addresses cannot identify a
+// body across analyses.
 struct BodyIndex {
-  const HirValue *valuesData = nullptr;
-  std::size_t valueCount = 0;
-  const HirStatement *statementsData = nullptr;
-  std::size_t statementCount = 0;
+  const HirBody *body = nullptr;
   std::unordered_map<HirValueId, const HirValue *> values;
   std::unordered_map<HirStatementId, const HirStatement *> statements;
+
+  explicit BodyIndex(const HirBody &indexed) : body(&indexed) {
+    values.reserve(indexed.values.size());
+    for (const HirValue &value : indexed.values)
+      values.emplace(value.id, &value);
+    statements.reserve(indexed.statements.size());
+    for (const HirStatement &statement : indexed.statements)
+      statements.emplace(statement.id, &statement);
+  }
+};
+
+thread_local const BodyIndex *activeIndex = nullptr;
+
+// Installs the index of the body one deriveLoanEnds call analyses.
+class BodyIndexScope {
+public:
+  explicit BodyIndexScope(const HirBody &body)
+      : index(body), previous(activeIndex) {
+    activeIndex = &index;
+  }
+  ~BodyIndexScope() { activeIndex = previous; }
+  BodyIndexScope(const BodyIndexScope &) = delete;
+  BodyIndexScope &operator=(const BodyIndexScope &) = delete;
+
+private:
+  BodyIndex index;
+  const BodyIndex *previous;
 };
 
 const BodyIndex &indexOf(const HirBody &body) {
-  thread_local BodyIndex index;
-  if (index.valuesData != body.values.data() ||
-      index.valueCount != body.values.size() ||
-      index.statementsData != body.statements.data() ||
-      index.statementCount != body.statements.size()) {
-    index = BodyIndex{.valuesData = body.values.data(),
-                      .valueCount = body.values.size(),
-                      .statementsData = body.statements.data(),
-                      .statementCount = body.statements.size()};
-    index.values.reserve(body.values.size());
-    for (const HirValue &value : body.values)
-      index.values.emplace(value.id, &value);
-    index.statements.reserve(body.statements.size());
-    for (const HirStatement &statement : body.statements)
-      index.statements.emplace(statement.id, &statement);
-  }
-  return index;
+  if (activeIndex && activeIndex->body == &body)
+    return *activeIndex;
+  // Any other body is indexed afresh for this lookup.
+  thread_local std::optional<BodyIndex> other;
+  other.emplace(body);
+  return *other;
 }
 
 const HirValue *indexedValue(const HirBody &body, HirValueId id) {
@@ -267,6 +283,7 @@ bool conflictsWithLoan(const HirBody &body, const StatementTree &tree,
 MirDerivedLoanEnds
 deriveLoanEnds(const HirBody &body, const std::vector<LoanFacts> &loans,
                const std::function<std::size_t(HirBindingId)> &retainedLoanOf) {
+  const BodyIndexScope indexed(body);
   MirDerivedLoanEnds result;
   std::unordered_map<std::size_t, const LoanFacts *> factsById;
   for (const LoanFacts &loan : loans)

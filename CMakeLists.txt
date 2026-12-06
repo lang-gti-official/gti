@@ -664,6 +664,7 @@ add_library(
   "src/compiler/mir_dominance.cpp"
   "src/compiler/mir_verification_cache.cpp"
   "src/compiler/mir_body_verification_key.cpp"
+  "src/compiler/mir_staged_program_codec.cpp"
   "src/compiler/mir_failure_effects.cpp"
   "src/compiler/mir_hosted_startup_builder.cpp"
   "src/compiler/mir_lowering.cpp"
@@ -773,6 +774,7 @@ add_library(
   "src/compiler/llvm/admission.cpp"
   "src/compiler/llvm/coverage.cpp"
   "src/compiler/llvm/session.cpp"
+  "src/compiler/llvm/package_code.cpp"
   "src/compiler/llvm/runtime_text.cpp"
   "src/compiler/llvm/loop_invariants.cpp"
   "src/compiler/llvm/checked_reductions.cpp"
@@ -966,6 +968,7 @@ add_library(
   "gti_driver" STATIC
   "${GTI_STDLIB_REGISTRY}"
   "src/driver/library_bundle.cpp"
+  "src/driver/compiled_module_archive.cpp"
   "src/driver/compiled_scalar_library.cpp"
   "src/driver/embedding_library.cpp"
   "src/driver/bindgen_import.cpp"

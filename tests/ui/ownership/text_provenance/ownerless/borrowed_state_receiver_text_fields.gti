@@ -1,0 +1,40 @@
+// Text fields of a class with borrowed state: such a class publishes no text,
+// so a method's store into its own text field takes ownerless text, and a
+// method that returns that field returns ownerless text (L-OWN-02). The
+// caller may keep the result after the object is gone.
+//@ run-pass
+import std.string;
+
+struct Holder {
+  mut std::string_view text = "";
+  Holder() = default;
+};
+
+class Context {
+  mut Holder& holder;
+  mut std::string_view own = "";
+  mut std::string_view slots[2] = {"", ""};
+
+public:
+  Context(mut Holder& holder) : holder(holder) {}
+  void keep(std::string_view text) mut { this.own = text; }
+  void slot(std::string_view text) mut { this.slots[1] = text; }
+  std::string_view kept() { return this.own; }
+  std::string_view slotted() { return this.slots[1]; }
+};
+
+mut std::string_view saved = "";
+
+int main() {
+  mut Holder holder{};
+  std::string_view label = "label";
+  {
+    mut Context context{holder};
+    context.keep("four");
+    context.slot(label);
+    std::println(context.kept());
+    saved = context.slotted();
+  }
+  std::println(saved);
+  return 0;
+}

@@ -72,9 +72,11 @@ public:
 };
 } // namespace
 struct MirVerificationCache::Storage {
+  std::shared_ptr<StagedMacroStore> programs;
+  std::atomic<std::size_t> replayedPrograms{0}, replayedConstants{0};
   FactTable<MirDominanceInfo> dominance;
   FactTable<std::monostate> boundaries;
-  std::atomic<std::size_t> restoredHits{0}, roundReuses{0};
+  std::atomic<std::size_t> restoredHits{0}, roundReuses{0}, proceduralHits{0};
   // Restore once before analysis. Retain only functions reached and proven by
   // this invocation when publishing the next receipt set.
   static constexpr std::size_t maxReceipts = 65536, receiptBytes = 33;
@@ -87,28 +89,62 @@ struct MirVerificationCache::Storage {
 MirVerificationCache::MirVerificationCache()
     : storage(std::make_unique<Storage>()) {}
 MirVerificationCache::~MirVerificationCache() = default;
+void MirVerificationCache::setStagedMacroStore(
+    std::shared_ptr<StagedMacroStore> store) {
+  storage->programs = std::move(store);
+}
+const StagedMacroStore *MirVerificationCache::stagedMacroStore() const {
+  return storage->programs.get();
+}
+std::shared_ptr<StagedMacroStore>
+MirVerificationCache::sharedStagedMacroStore() const {
+  return storage->programs;
+}
+void MirVerificationCache::recordStagedConstantReplay() {
+  ++storage->replayedConstants;
+}
+std::size_t MirVerificationCache::restoredStagedConstantPrograms() const {
+  return storage->replayedConstants;
+}
+void MirVerificationCache::recordStagedMacroReplay() {
+  ++storage->replayedPrograms;
+}
+std::size_t MirVerificationCache::restoredStagedMacroPrograms() const {
+  return storage->replayedPrograms;
+}
 
 void MirVerificationCache::restoreVerifiedFunctionSnapshot(
     std::string_view authenticated, bool authenticatedBoundaries) {
+  {
+    std::lock_guard lock(storage->functionMutex);
+    storage->authenticatedBoundaries = authenticatedBoundaries;
+    storage->restoredFunctions.clear();
+    storage->currentFunctions.clear();
+    storage->functionHits = 0;
+    storage->loanHits = 0;
+  }
+  importVerifiedFunctionSnapshot(authenticated);
+}
+
+void MirVerificationCache::importVerifiedFunctionSnapshot(
+    std::string_view authenticated) {
   std::lock_guard lock(storage->functionMutex);
   storage->collectFunctions = true;
-  storage->authenticatedBoundaries = authenticatedBoundaries;
-  storage->restoredFunctions.clear();
-  storage->currentFunctions.clear();
-  storage->functionHits = 0;
-  storage->loanHits = 0;
   if (!authenticated.starts_with(functionReceiptFormat))
     return;
   authenticated.remove_prefix(functionReceiptFormat.size());
   if (authenticated.size() % Storage::receiptBytes ||
       authenticated.size() / Storage::receiptBytes > Storage::maxReceipts)
     return;
-  while (!authenticated.empty()) {
-    if (authenticated.front() != mir_detail::structureReceiptTag &&
-        authenticated.front() != mir_detail::loanReceiptTag) {
-      storage->restoredFunctions.clear();
+  for (size_t offset = 0; offset < authenticated.size();
+       offset += Storage::receiptBytes) {
+    auto tag = authenticated[offset];
+    if (tag != mir_detail::structureReceiptTag &&
+        tag != mir_detail::loanReceiptTag)
       return;
-    }
+  }
+  while (!authenticated.empty() &&
+         storage->restoredFunctions.size() < Storage::maxReceipts) {
     storage->restoredFunctions.emplace(
         authenticated.substr(0, Storage::receiptBytes));
     authenticated.remove_prefix(Storage::receiptBytes);
@@ -127,6 +163,9 @@ std::string MirVerificationCache::verifiedFunctionSnapshot() const {
   return bytes;
 }
 
+std::size_t MirVerificationCache::restoredProceduralBodyHits() const {
+  return storage->proceduralHits;
+}
 std::size_t MirVerificationCache::restoredFunctionHits() const {
   std::lock_guard lock(storage->functionMutex);
   return storage->functionHits;
@@ -190,8 +229,9 @@ std::size_t MirVerificationCache::reusedLowerings() const {
 }
 namespace mir_detail {
 VerificationSession::VerificationSession(MirVerificationCache *cache,
-                                         FrontendWorkMetrics *work)
-    : cache(cache), work(work) {}
+                                         FrontendWorkMetrics *work,
+                                         bool procedural)
+    : cache(cache), work(work), procedural(procedural) {}
 
 bool VerificationSession::functionReceiptsEnabled() const {
   return cache && cache->storage->collectFunctions;
@@ -206,9 +246,11 @@ bool VerificationSession::reuseVerifiedFunction(const std::string &key) {
     return false;
   if (s.currentFunctions.size() < s.maxReceipts) {
     s.currentFunctions.insert(key);
-    if (key.front() == structureReceiptTag)
+    if (key.front() == structureReceiptTag) {
       ++s.functionHits;
-    else
+      if (procedural)
+        ++s.proceduralHits;
+    } else
       ++s.loanHits;
   }
   return true;

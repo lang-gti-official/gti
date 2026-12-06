@@ -1,0 +1,31 @@
+// A view reassigned outright to another owner lends that owner to a later borrowing call on it.
+//@ run-pass
+import std.string;
+import std.string_view;
+
+bool starts_second(std::string_view one, std::string_view two) {
+  mut std::string_view source = one;
+  source = two;
+  return source.substr(0u64, 1u64) == "c";
+}
+
+uint64_t from_formal_to_local(std::string_view entry) {
+  std::string owned{"local"};
+  mut std::string_view source = entry;
+  source = owned.view();
+  return source.substr(1u64).size();
+}
+
+uint64_t from_local_to_formal(std::string_view entry) {
+  std::string owned{"local"};
+  mut std::string_view source = owned.view();
+  source = entry;
+  return source.substr(1u64).size();
+}
+
+int main() {
+  if (!starts_second("ab", "cd")) return 1;
+  if (from_formal_to_local("xy") != 4u64) return 2;
+  if (from_local_to_formal("xyz") != 2u64) return 3;
+  return 0;
+}

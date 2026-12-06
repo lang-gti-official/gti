@@ -3344,6 +3344,12 @@ another body restores the previous index; thread-local scope isolates concurrent
 verification. No index survives a body edit, and mutable lowering queries retain
 the scan path.
 
+During whole-program verification, class layout and relocation queries group
+instances by class declaration and compare the complete instantiated type. Queries
+that require a unique instance reject duplicate matches. The index belongs to
+the immutable verification session. Queries outside that session scan the current
+program.
+
 Text-contract verification likewise retains each body's Stored dependencies in
 inventory order for its read-only invocation. Operand designation checks still
 apply their complete field/path predicates and first-match rules, but do not
@@ -3660,7 +3666,18 @@ the other holds both groups after the `if`. Missing branch authority is not
 treated as a proven empty alternative: the absent path is ownerless only when
 the converged carrier flow holds the present path's groups and otherwise only
 the contents its Stored groups relay from a whole local, since carrier flow
-reports a relayed view with its source's groups as well. Cleanup removes
+reports a relayed view with its source's groups as well. A view returned by
+`std::syntax::text` or `std::syntax::kind` holds no group in carrier flow, as
+a string literal does not: the staged executor copies that text into an owning
+constant. A text view returned by a source function with no borrow origin
+holds none either, since text contracts prove such a function returns only
+ownerless text, and neither does a view borrowed from by-value text arguments
+that hold none, such as a slice of a literal. The program verifier checks a
+call that borrows a whole local view
+or carrier against the groups that local holds when the call copies it, not
+against every value it ever held: one shared source is that source, and
+several after a join root the result at the local itself, as lowering does.
+Cleanup removes
 only the ended group from a local's set, and canonical place queries receive all
 remaining candidates. At a completed loop exit, lowering can request the
 existing carrier-flow solver's converged block-entry facts rather than restore
@@ -3912,9 +3929,18 @@ proof; the cached effect is not an independent contract. This does not bypass th
 separate typed text-storage checks.
 
 A generated `Drop` does not make a retaining summary incomplete when its exact
-cleanup recipe has no source destructor or polymorphic cleanup. Passive ordinary
+cleanup recipe's effects are private: every source destructor it runs writes
+only the dying receiver or its own locals, with complete effects. Passive ordinary
 records are checked against their exact nominal class and generated destructor
-metadata. This describes absence of retaining writes only: cleanup execution,
+metadata. A polymorphic owner runs whichever complete object's cleanup it holds.
+A MIR program is closed, so its selection is every concrete class instance that
+is or derives from the owner's pointee view, and the owner's cleanup is private
+when each of those recipes is. One implementation with unresolved cleanup keeps
+every owner of its view conservative, including owners that never hold it. A
+class with an unresolved base leaves every selection unknown, and a cycle back
+to a view being proved stays conservative. Summary discovery and unchanged-program
+reuse follow the same selected destructor bodies.
+This describes absence of retaining writes only: cleanup execution,
 loan validity and lifecycle verification remain separate. Replacement cleanup
 can preserve the summary when its exact destination cleanup recipe, paired
 assignment and private destructor effects are established. Program verification
@@ -4181,8 +4207,14 @@ rejects a body whose semantic entries it did not derive itself.
 A closure's capture dependencies are MIR's too. A borrowing capture lends its
 input place, keyed by what it names (through a reference binding, the
 referent that binding's loan protects; an enclosing closure's by-value
-capture, that capture). A copied reference keeps the loan it was copied
-from. A by-value capture that holds borrowed state carries every owner of
+capture, that capture). A local shell that holds borrowed state, such as a
+view of an owner, a class holding a reference or a borrowing lambda, carries
+the `Stored` loan protecting its owners rather than its own storage. Borrowing
+it lends the shell as an owned local, with no parent, and adds each owner that
+loan protects, prefixed by the capture's environment field and parented by
+that loan, as a reference to the shell keeps it as its stored dependency. The
+program verifier derives that owner list from the binding's own loan. A copied
+reference keeps the loan it was copied from. A by-value capture that holds borrowed state carries every owner of
 the captured value's loan, its fields prefixed by the capture's environment
 field; copying reborrows those owners below the source's loan, moving
 transfers them. A parallel scope keeps a task argument's loan exactly when
@@ -5954,6 +5986,16 @@ a root loan, as it is when the formal has no entry loan. A carrier returned by
 a method of an accessor's result keeps that transient accessor chain alive,
 child-first, up to the semantic owner, exactly as an accessor result passed to
 a constructor does.
+
+A capture whose referent is text, or holds stored references, also gets the
+abstract caller-owned `Stored` entry a reference formal gets. The capture's
+`Parameter` entry names that entry as its stored dependency, so a view read,
+edited or replaced through `[&view]` or `[mut &view]` has the same exact shell
+owner a view reached through a `std::string_view&` formal has. The shell check
+matches the entry to its own capture slot; another capture of the same lambda
+never supplies it. In the enclosing body, forming such a closure over a view
+that borrows a local owner keeps that owner borrowed until the closure's last
+use, as described under closure capture dependencies.
 
 The closure environment, not a binding, holds a capture's entry loan for the
 whole call, so that loan has no carriers and a body-local reference alias never

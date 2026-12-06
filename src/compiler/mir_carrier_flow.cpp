@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <deque>
+#include <functional>
 #include <iterator>
 #include <set>
 #include <tuple>
@@ -109,6 +110,85 @@ namespace {
 using Fact = MirCarriedLoans;
 using Root = MirCarrierRoot;
 using Aliases = std::optional<std::vector<Root>>;
+// The complete objects a polymorphic owner's cleanup may select. A MIR program
+// is closed: every object an owner can hold has a concrete class instance in
+// it, and that instance is or derives from the owner's pointee view. A class
+// with an unresolved base makes the selection unknown for every view.
+struct DynamicCleanupSelections {
+  bool complete = true;
+  std::map<HirClassInstanceId, std::vector<HirClassInstanceId>> concrete;
+
+  explicit DynamicCleanupSelections(const MirProgram &program) {
+    for (const auto &owner : program.classInstances()) {
+      if (owner.abstract)
+        continue;
+      std::set<HirClassInstanceId> views{owner.id};
+      std::vector<HirClassInstanceId> pending{owner.id};
+      while (!pending.empty()) {
+        const auto *current = program.findClassInstance(pending.back());
+        pending.pop_back();
+        if (!current) {
+          complete = false;
+          return;
+        }
+        for (const auto *bases : {&current->bases, &current->structuralBases})
+          for (const auto &base : *bases)
+            if (views.insert(base.instance).second)
+              pending.push_back(base.instance);
+      }
+      for (const auto view : views)
+        concrete[view].push_back(owner.id);
+    }
+  }
+  // Exact cleanup recipes of every selectable complete object, in the order
+  // of concrete[view], or null when the selection is unknown. A passive
+  // object has no recipe.
+  using Recipes = std::vector<std::optional<MirDropType>>;
+  [[nodiscard]] const Recipes *recipes(const MirProgram &program,
+                                       HirClassInstanceId view) const {
+    if (!complete || !program.findClassInstance(view))
+      return nullptr;
+    const auto [cached, fresh] = recipeCache.try_emplace(view);
+    if (fresh)
+      if (const auto found = concrete.find(view); found != concrete.end())
+        for (const auto id : found->second)
+          cached->second.push_back(mirUniqueCleanupType(
+              program, program.findClassInstance(id)->type));
+    return &cached->second;
+  }
+
+private:
+  mutable std::map<HirClassInstanceId, Recipes> recipeCache;
+};
+// Destructor bodies a cleanup recipe may run, including those of every
+// complete object a polymorphic owner within it may select.
+std::vector<HirDestructorInstanceId>
+cleanupDestructorReach(const MirProgram &program,
+                       const DynamicCleanupSelections &selections,
+                       const MirDropType &recipe) {
+  std::vector<HirDestructorInstanceId> result;
+  std::set<HirClassInstanceId> views;
+  const auto visit = [&](const auto &self, const MirDropType &step) -> void {
+    if (step.polymorphicCleanup && step.uniquePointeeClass &&
+        views.insert(*step.uniquePointeeClass).second)
+      if (const auto selected =
+              selections.recipes(program, *step.uniquePointeeClass))
+        for (const auto &candidate : *selected)
+          if (candidate) {
+            const auto targets = mirDropDestructorTargets(*candidate);
+            result.insert(result.end(), targets.begin(), targets.end());
+            self(self, *candidate);
+          }
+    for (const auto &child : step.aggregate)
+      self(self, child);
+  };
+  const auto direct = mirDropDestructorTargets(recipe);
+  result.insert(result.end(), direct.begin(), direct.end());
+  visit(visit, recipe);
+  std::sort(result.begin(), result.end());
+  result.erase(std::unique(result.begin(), result.end()), result.end());
+  return result;
+}
 struct AnalysisContext {
   const MirProgram *program = nullptr;
   std::unordered_map<const SemanticType *, bool> scalarLayouts;
@@ -145,6 +225,15 @@ struct AnalysisContext {
       constructorEffects;
   std::map<HirConstructorInstanceId, Cached<bool>> localConstructions;
   std::map<HirDestructorInstanceId, Cached<bool>> privateCleanups;
+  // Polymorphic owner cleanup, keyed by the owner's pointee view.
+  std::map<HirClassInstanceId, Cached<bool>> privateDynamicCleanups;
+  std::set<HirClassInstanceId> activeDynamicCleanups;
+  std::optional<DynamicCleanupSelections> dynamicSelections;
+  const DynamicCleanupSelections &selections() {
+    if (!dynamicSelections)
+      dynamicSelections.emplace(*program);
+    return *dynamicSelections;
+  }
 
   void changed(HirFunctionInstanceId id) { changedAt[id] = ++generation; }
   void read(HirFunctionInstanceId id) {
@@ -678,10 +767,52 @@ void record(std::map<Key, Fact> &facts, Key id, const Fact &value) {
   if (!inserted)
     join(found->second, value);
 }
+bool passiveObject(const MirProgram &program, const SemanticType &type);
+bool privateCleanupEffects(const MirDropType &recipe, AnalysisContext &context);
+// A polymorphic owner runs the cleanup of whichever complete object it holds.
+// Its effects are private when every selectable complete object's are. A
+// cycle through the same view has no finite proof here and stays conservative.
+bool privateDynamicCleanup(HirClassInstanceId view, AnalysisContext &context) {
+  if (const bool *cached = context.lookup(context.privateDynamicCleanups, view))
+    return *cached;
+  if (!context.enter(context.activeDynamicCleanups, view))
+    return false;
+  SummaryReads reads(context);
+  const auto *selected = context.selections().recipes(*context.program, view);
+  bool admitted = selected != nullptr;
+  if (selected) {
+    const auto &candidates = context.selections().concrete;
+    const auto found = candidates.find(view);
+    for (std::size_t index = 0; admitted && index < selected->size(); ++index) {
+      const auto &recipe = (*selected)[index];
+      admitted =
+          recipe ? privateCleanupEffects(*recipe, context)
+                 : passiveObject(
+                       *context.program,
+                       context.program->findClassInstance(found->second[index])
+                           ->type);
+    }
+  }
+  context.activeDynamicCleanups.erase(view);
+  reads.remember(context.privateDynamicCleanups, view, admitted);
+  return admitted;
+}
 bool privateCleanupEffects(const MirDropType &recipe,
                            AnalysisContext &context) {
   const auto *program = context.program;
-  if (!program || mirDropHasPolymorphicCleanup(recipe))
+  if (!program)
+    return false;
+  const auto dynamicPrivate = [&](const auto &self,
+                                  const MirDropType &step) -> bool {
+    if (step.polymorphicCleanup &&
+        (!step.uniquePointeeClass ||
+         !privateDynamicCleanup(*step.uniquePointeeClass, context)))
+      return false;
+    return std::all_of(
+        step.aggregate.begin(), step.aggregate.end(),
+        [&](const MirDropType &child) { return self(self, child); });
+  };
+  if (!dynamicPrivate(dynamicPrivate, recipe))
     return false;
   for (const auto target : mirDropDestructorTargets(recipe)) {
     if (const bool *cached = context.lookup(context.privateCleanups, target)) {
@@ -1585,7 +1716,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       }
       // Reconstruct each exact cleanup recipe. Source destructors must prove
       // that their executable writes stay in the dying receiver or private
-      // locals; unknown and dynamic cleanup remain conservative.
+      // locals. Polymorphic owner cleanup must prove the same of every
+      // complete object it may select; unknown cleanup remains conservative.
       // This is a retention fact, not permission to remove cleanup or loans.
       const bool nonRetainingCleanup = [&] {
         if (!program || instruction.kind != MirInstructionKind::Drop)
@@ -1611,8 +1743,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               exact =
                   MirDropType{.type = owner->type, .classInstance = owner->id};
           }
-          if (!exact || *exact != obligation->dropType ||
-              mirDropHasPolymorphicCleanup(*exact))
+          if (!exact || *exact != obligation->dropType)
             return false;
           if (!privateCleanupEffects(*exact, context))
             return false;
@@ -2208,6 +2339,71 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         expiredProduced = checkedCallEffects && modeledCallReturn
                               ? expiredCallReturned
                               : Fact{};
+        // A source function returning text with no borrow origin returns only
+        // ownerless text: text contracts reject any return that does not
+        // derive from literals or from formals its callers must pass
+        // ownerless text. Its result therefore holds no owner.
+        if (!produced && program && instruction.functionTarget &&
+            instruction.dispatch == CallDispatch::Static &&
+            instruction.borrowOrigin == BorrowOriginKind::None &&
+            instruction.borrowFields.empty() &&
+            (instruction.info.type.kind == SemanticType::StringView ||
+             instruction.info.type.kind == SemanticType::CString))
+          if (const auto *callee =
+                  program->findFunctionInstance(*instruction.functionTarget);
+              callee && callee->definitionKind == MirDefinitionKind::Source &&
+              callee->returnType == instruction.info.type &&
+              callee->returnBorrowOrigin == BorrowOriginKind::None &&
+              callee->returnBorrowFields.empty() &&
+              !callee->completeReturnBorrow) {
+            produced = empty();
+            expiredProduced = empty();
+          }
+        // A text view whose declared borrow origin is by-value text arguments
+        // refers into their referents. When every such argument is known to
+        // hold no owner, as a slice of a literal or of ownerless text does,
+        // the result holds none either. The program verifier checks the
+        // callee's body against that origin; unknown arguments stay unknown.
+        if (!produced &&
+            instruction.borrowOrigin == BorrowOriginKind::Argument &&
+            instruction.borrowFields.empty() &&
+            instruction.info.category == ValueCategory::Value &&
+            (instruction.info.type.kind == SemanticType::StringView ||
+             instruction.info.type.kind == SemanticType::CString)) {
+          const auto suppliers =
+              instruction.borrowArguments.empty()
+                  ? std::vector<std::size_t>{instruction.borrowArgument}
+                  : instruction.borrowArguments;
+          const bool ownerless = std::all_of(
+              suppliers.begin(), suppliers.end(), [&](std::size_t index) {
+                if (index >= instruction.operands.size() ||
+                    index >= instruction.parameterTypes.size())
+                  return false;
+                const auto kind = instruction.parameterTypes[index].kind;
+                if (kind != SemanticType::StringView &&
+                    kind != SemanticType::CString)
+                  return false;
+                const Fact held =
+                    operandFact(body, state, instruction.operands[index]);
+                const Fact expired =
+                    operandFact(body, state, instruction.operands[index], true);
+                return held && held->empty() && expired && expired->empty();
+              });
+          if (ownerless) {
+            produced = empty();
+            expiredProduced = empty();
+          }
+        }
+        // Syntax inspection copies its text into an owning constant in the
+        // verified-MIR executor and lends no view into the input arena (see
+        // the matching text-contract rule). The view it returns holds no
+        // dependency, as a string literal does not.
+        if ((instruction.intrinsic == IntrinsicKind::SyntaxText ||
+             instruction.intrinsic == IntrinsicKind::SyntaxKind) &&
+            instruction.info.type == SemanticType::StringView) {
+          produced = empty();
+          expiredProduced = empty();
+        }
       }
       if (!produced)
         result.complete = false;
@@ -2957,7 +3153,8 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
       if (!visited.insert(&nested).second)
         return;
       const auto cleanup = [&](const MirDropType &recipe) {
-        for (const auto target : mirDropDestructorTargets(recipe))
+        for (const auto target : cleanupDestructorReach(
+                 *context.program, context.selections(), recipe))
           if (const auto *destructor =
                   context.program->findDestructorInstance(target))
             self(self, destructor->body);
@@ -3050,6 +3247,8 @@ struct MirCarrierAnalysis::Impl {
   // Set while a MirCarrierAnalysisScope holds the program immutable.
   bool memoize = false;
   std::set<const MirBody *> programBodies;
+  std::unordered_map<ClassId, std::vector<const MirClassInstance *>>
+      classesByDeclaration;
   std::map<std::pair<const MirBody *, bool>, MirCarrierFlow> flows;
   // Flows of the same bodies analysed without program context.
   std::map<std::pair<const MirBody *, bool>, MirCarrierFlow> programlessFlows;
@@ -3068,6 +3267,8 @@ MirCarrierAnalysisScope::MirCarrierAnalysisScope(MirCarrierAnalysis &analysis)
   if (!impl.memoize) {
     impl.memoize = true;
     impl.session = ++nextCarrierSession;
+    for (const auto &instance : impl.context.program->classInstances())
+      impl.classesByDeclaration[instance.type.classId].push_back(&instance);
     for (const MirBodyAddress address :
          enumerateMirBodyAddresses(*impl.context.program))
       if (const MirBody *body = findMirBody(*impl.context.program, address))
@@ -3084,6 +3285,36 @@ MirCarrierAnalysis *activeMirCarrierAnalysis(const MirProgram &program) {
   return activeCarrierAnalysis && &activeCarrierAnalysis->program() == &program
              ? activeCarrierAnalysis
              : nullptr;
+}
+
+const MirClassInstance *findMirClassByType(const MirProgram &program,
+                                           const SemanticType &type,
+                                           MirClassTypeMatch match) {
+  const auto search = [&](const auto &rows,
+                          auto instanceOf) -> const MirClassInstance * {
+    const MirClassInstance *found = nullptr;
+    for (const auto &row : rows) {
+      const auto &instance = instanceOf(row);
+      if (instance.type.classId != type.classId || instance.type != type)
+        continue;
+      if (match == MirClassTypeMatch::First)
+        return &instance;
+      if (found)
+        return nullptr;
+      found = &instance;
+    }
+    return found;
+  };
+  if (const auto *analysis = activeMirCarrierAnalysis(program)) {
+    const auto &classes = analysis->implementation->classesByDeclaration;
+    const auto it = classes.find(type.classId);
+    if (it == classes.end())
+      return nullptr;
+    return search(it->second, [](const MirClassInstance *row) -> const auto & {
+      return *row;
+    });
+  }
+  return search(program.classInstances(), std::identity{});
 }
 
 std::uint64_t activeMirCarrierSession(const MirProgram &program) {
@@ -3134,6 +3365,8 @@ MirCarrierAnalysis::reusingUnchanged(const MirProgram &program,
     std::set<HirFunctionInstanceId> callees;
   };
   std::map<HirFunctionInstanceId, Inputs> inputs;
+  // Equal class tables select the same complete objects in both programs.
+  const DynamicCleanupSelections selections(program);
   for (const auto &[id, effects] : donor.implementation->context.callEffects) {
     (void)effects;
     const auto *before = previous.findFunctionInstance(id);
@@ -3153,7 +3386,8 @@ MirCarrierAnalysis::reusingUnchanged(const MirProgram &program,
         if (!entry.unchanged || !visited.insert(&nested).second)
           return;
         const auto cleanup = [&](const MirDropType &recipe) {
-          for (const auto target : mirDropDestructorTargets(recipe)) {
+          for (const auto target :
+               cleanupDestructorReach(program, selections, recipe)) {
             const auto *old = previous.findDestructorInstance(target);
             const auto *now = program.findDestructorInstance(target);
             if (!old || !now || old->body != now->body) {

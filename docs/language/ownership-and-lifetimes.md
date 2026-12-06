@@ -3305,6 +3305,21 @@ an ordinary view parameter forwarded to a storing constructor is potentially
 dynamic, even if some callers happen to pass literals. Conditional expressions
 cannot erase a dynamic operand's dependency.
 
+A method that writes a text parameter through one of its receiver's reference
+members, as in `this.holder.text = text` where `holder` is a `mut Holder&`
+member, stores into the referent rather than into the receiver. That parameter
+requires ownerless text at every call, like a store into any storage outside the
+receiver, so passing `owner.view()` reports `GTI-S2045` at the call while a
+literal-backed view is accepted.
+
+A class that holds borrowed state, such as a reference member, does not publish
+text: its own text fields hold only ownerless text. A method that stores a text
+parameter into one of those fields, as in `this.own = text`, therefore requires
+ownerless text at every call in the same way, and a method that returns such a
+field returns ownerless text that the caller may keep after the object is gone.
+A class without borrowed state may instead retain a caller's dynamic text in its
+fields, with the receiver as the result's origin.
+
 ### Text a lambda captured
 
 A copy or move capture of a `std::string_view` or `c_string` holds the view its

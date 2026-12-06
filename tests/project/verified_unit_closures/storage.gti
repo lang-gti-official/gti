@@ -1,0 +1,2 @@
+export module storage;
+export mut int state = 2;

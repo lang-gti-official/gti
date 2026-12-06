@@ -226,7 +226,7 @@ queryLlvmBackendIdentity(const TargetInfo &target, LlvmBackendOptions options,
             static_cast<std::uint64_t>(machine->getOptLevel()),
         .codegenUnits = options.codegen.units,
         .partitioner = options.codegen.units == 1    ? "single"
-                       : options.codegen.incremental ? "llvm-incremental-v3"
+                       : options.codegen.incremental ? "llvm-incremental-v4"
                                                      : "llvm-name-hash-v1",
         .debugInfo = options.debugInfo,
         .instrumentation =
@@ -272,7 +272,19 @@ BackendArtifact LlvmBackend::generate(LoweredProgram program) {
   // Admission, lowering and emission share one immutable program snapshot.
   const native_llvm::HierarchyStorageScope hierarchyStorage(
       verified->program().mir());
-  const LlvmAdmissionPlan admission = planLlvmAdmission(*verified, options);
+  auto admission = planLlvmAdmission(*verified, options);
+  // Some legal operations are supported only in particular executable
+  // contexts. Uncalled functions are optional native exports. Try a smaller
+  // export closure, always under the ordinary complete admission policy.
+  if (options.packageCode && options.packageCode->producer &&
+      !admission.admitted()) {
+    for (auto roots : {LlvmPackageRoots::StaticCalls, LlvmPackageRoots::None}) {
+      options.packageCode->roots = roots;
+      admission = planLlvmAdmission(*verified, options);
+      if (admission.admitted())
+        break;
+    }
+  }
   if (const auto *unsupported = admission.firstUnsupported()) {
     if (!unsupported->source.source.empty()) {
       throw BackendUnsupportedError(admission.limitation(),

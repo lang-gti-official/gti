@@ -268,8 +268,7 @@ struct ProjectOptions {
     // Apply the default after resolving the target. Library producers and
     // provenance reports retain their own artifact/publication contracts.
     const bool eligible =
-        plan && !buildReport && plan->compiledImports().empty() &&
-        plan->backend() == lang::BackendKind::Llvm &&
+        plan && !buildReport && plan->backend() == lang::BackendKind::Llvm &&
         (plan->targetKind() == lang::driver::ProjectTargetKind::Executable ||
          plan->targetKind() == lang::driver::ProjectTargetKind::Test);
     const bool enabled = incremental.value_or(eligible && !codegenUnits);
@@ -2694,6 +2693,19 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     if (result.cache.nativeSources)
       std::cerr << "; reused " << result.cache.reusedNativeSources << "/"
                 << result.cache.nativeSources << " native source objects";
+    if (result.cache.packageCalls)
+      std::cerr << "; reused compiled package code at "
+                << result.cache.packageCalls << " call sites";
+    if (result.cache.packageObjectUnits)
+      std::cerr << "; reused " << result.cache.reusedPackageObjectUnits << "/"
+                << result.cache.packageObjectUnits
+                << " package specialization objects";
+    if (result.cache.verifiedPackageUnits)
+      std::cerr << "; reused package body verification for "
+                << result.cache.verifiedPackageUnits << " source units";
+    if (result.cache.checkedPackageFunctions)
+      std::cerr << "; loaded checked body contracts for "
+                << result.cache.checkedPackageFunctions << " package functions";
     if (result.cache.reusedParsedUnits)
       std::cerr << "; restored parsed bodies in "
                 << result.cache.reusedParsedUnits << " source units";
@@ -2711,6 +2723,15 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     if (result.cache.reusedVerifiedFunctions)
       std::cerr << "; reused " << result.cache.reusedVerifiedFunctions
                 << " verified function bodies";
+    if (result.cache.reusedProceduralBodies)
+      std::cerr << "; reused " << result.cache.reusedProceduralBodies
+                << " procedural macro body proofs";
+    if (result.cache.restoredStagedConstantPrograms)
+      std::cerr << "; restored " << result.cache.restoredStagedConstantPrograms
+                << " compiled package constexpr programs";
+    if (result.cache.restoredStagedMacroPrograms)
+      std::cerr << "; restored " << result.cache.restoredStagedMacroPrograms
+                << " compiled procedural macro programs";
     if (result.cache.reusedVerifiedLoanChecks)
       std::cerr << "; reused " << result.cache.reusedVerifiedLoanChecks
                 << " function borrow checks";
@@ -2718,7 +2739,7 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
   }
   for (const lang::driver::NativeCCompilationResult &compilation :
        result.cCompilations) {
-    if (verbose) {
+    if (verbose && !compilation.command.empty()) {
       std::cerr << lang::driver::renderCommand(compilation.command) << '\n';
     }
     if (compilation.process.driverDiagnostic) {
@@ -2734,7 +2755,7 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
   }
   for (const lang::driver::NativeCppCompilationResult &compilation :
        result.cppCompilations) {
-    if (verbose) {
+    if (verbose && !compilation.command.empty()) {
       std::cerr << lang::driver::renderCommand(compilation.command) << '\n';
     }
     if (compilation.process.driverDiagnostic) {
@@ -3187,14 +3208,16 @@ int buildProjectPlan(
       return status;
     try {
       libraries.retain(dependency.output(), std::move(artifact.bytes),
-                       std::move(artifact.sourceFiles));
+                       std::move(artifact.sourceFiles),
+                       std::move(artifact.packageProof));
     } catch (const std::exception &error) {
       std::cerr << "gti: compiled library: " << error.what() << '\n';
       return exitCode(ExitStatus::Compilation);
     }
   }
   if (plan.compiledLibrary() &&
-      (!plan.buildScripts().empty() || !plan.bindgenImports().empty())) {
+      ((!plan.compiledLibrary()->packageCode && !plan.buildScripts().empty()) ||
+       !plan.bindgenImports().empty())) {
     if (unsupportedLibrary && capturedLibrary) {
       *unsupportedLibrary = plan.manifestPath();
       return exitCode(ExitStatus::Usage);
@@ -3239,7 +3262,8 @@ int buildProjectPlan(
   lang::driver::NativeInputs nativeInputs = plan.nativeInputs();
   const unsigned nativeJobs = options.jobs.value_or(
       std::min(4u, std::max(1u, std::thread::hardware_concurrency())));
-  if (!plan.buildScripts().empty()) {
+  if (!plan.buildScripts().empty() &&
+      !(plan.compiledLibrary() && plan.compiledLibrary()->packageCode)) {
     const std::string hostCppCompiler =
         lang::driver::targetTriple(plan.target()) ==
                 lang::driver::targetTriple(lang::TargetInfo::host())
@@ -3366,7 +3390,8 @@ int buildProjectPlan(
   }
   if (capturedLibrary != nullptr && result.succeeded())
     *capturedLibrary = {result.compiledLibrarySnapshot,
-                        result.compiledSourceFiles};
+                        result.compiledSourceFiles,
+                        result.compiledPackageProof};
   progress.finish(status == exitCode(ExitStatus::Success));
   return status;
 }

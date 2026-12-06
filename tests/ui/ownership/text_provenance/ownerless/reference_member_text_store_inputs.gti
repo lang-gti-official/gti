@@ -1,0 +1,43 @@
+// Reference member text stores: a method that writes a text formal through a
+// receiver's reference member stores into the referent, so the formal takes
+// ownerless text, as a store into any other outside storage does (L-OWN-02).
+//@ run-pass
+import std.string;
+
+struct Holder {
+  mut std::string_view text = "";
+  mut std::string_view slots[2] = {"", ""};
+  Holder() = default;
+};
+
+class Context {
+  mut Holder& holder;
+  mut std::string_view own = "";
+
+public:
+  Context(mut Holder& holder) : holder(holder) {}
+  void store(std::string_view text) mut { this.holder.text = text; }
+  void slot(std::string_view text) mut { this.holder.slots[1] = text; }
+  void keep(std::string_view text) mut { this.own = text; }
+  bool kept(std::string_view text) { return this.own == text; }
+};
+
+void forward(mut Context& context, std::string_view text) {
+  context.store(text);
+}
+
+int main() {
+  mut Holder holder{};
+  {
+    mut Context context{holder};
+    context.store("one");
+    context.slot("two");
+    std::string_view three = "three";
+    context.keep(three);
+    if (context.kept("three"))
+      forward(context, three);
+  }
+  std::println(holder.slots[1]);
+  std::println(holder.text);
+  return 0;
+}

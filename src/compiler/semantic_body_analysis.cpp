@@ -244,6 +244,8 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
       std::make_shared<ProgramConcreteEffectState>();
   requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
   requestSession.stagedConstants->enabled = reuseConstantEvaluations;
+  requestSession.stagedConstants->proceduralVerificationCache =
+      proceduralVerificationCache;
   requestSession.cThreadCallUses.clear();
   requestSession.rawBorrowCallUses.clear();
   requestSession.rawResultQueries.reset();
@@ -4931,13 +4933,9 @@ auto SemanticVisitor::Impl::ensureBodyAnalyzed(const FunctionInfo &function)
       bodiesInProgress.contains(declaration)) {
     return;
   }
-  const auto deferred = std::find_if(
-      deferredBodies.begin(), deferredBodies.end(),
-      [declaration](const RequestSessionState::DeferredBody &body) {
-        return body.declaration == declaration;
-      });
-  if (deferred != deferredBodies.end()) {
-    const RequestSessionState::DeferredBody body = *deferred;
+  const auto deferred = deferredBodyIndex.find(declaration);
+  if (deferred != deferredBodyIndex.end()) {
+    const auto body = deferredBodies.at(deferred->second);
     BodyLocalState enclosing = captureBodyLocalState();
     const std::size_t enclosingOrder = currentDeclarationOrder;
     enterDeclarationContext(body.namespaceScope, body.sourceUnit, body.owner);

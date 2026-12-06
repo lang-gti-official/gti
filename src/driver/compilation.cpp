@@ -1,6 +1,7 @@
 #include "gti/driver/compilation.h"
 
 #include "compilation_pipeline.h"
+#include "compiled_module_archive.h"
 #include "gti/driver/borrow_dependencies.h"
 
 #ifndef GTI_HAS_CPP_BACKEND
@@ -10,6 +11,7 @@
 #include "gti/cpp_backend.h"
 #endif
 #include "gti/frontend.h"
+#include "gti/hir_expression_cache.h"
 #include "gti/llvm_backend.h"
 #include "gti/llvm_runtime_text.h"
 #include "gti/lowered_program_builder.h"
@@ -19,6 +21,7 @@
 #include "gti/runtime_text_literals.h"
 #include "gti/source_loader.h"
 #include "gti/support.h"
+#include "runtime_text_replay.h"
 
 #include <algorithm>
 #include <exception>
@@ -64,6 +67,29 @@ FrontendResult analyze(const CompilationRequest &request,
   options.lowerReachableOnly = true;
   options.lowerLibraryReachableOnly = artifact;
   options.retainApplicationBodies = artifact && request.applicationBodies();
+  if (!artifact || request.applicationBodies() || request.program().testSuite ||
+      options.rawPointerAudit != RawPointerAuditMode::Off)
+    inputs.sourceGraph.clearVerifiedPackageBodies();
+  else if (!inputs.packageFunctionReceipts.empty() ||
+           !inputs.packageStagedPrograms.empty() ||
+           !inputs.packageHirExpressions.empty()) {
+    if (!options.hirExpressions)
+      options.hirExpressions = std::make_shared<HirExpressionCache>();
+    for (const auto &rows : inputs.packageHirExpressions)
+      options.hirExpressions->importSnapshot(rows);
+    if (!options.mirVerificationCache)
+      options.mirVerificationCache = std::make_shared<MirVerificationCache>();
+    auto &cache = *options.mirVerificationCache;
+    for (const auto &rows : inputs.packageFunctionReceipts)
+      cache.importVerifiedFunctionSnapshot(rows);
+    auto programs = std::make_shared<compiled_module::PackageStagedPrograms>(
+        std::move(inputs.packageStagedPrograms),
+        cache.sharedStagedMacroStore());
+    for (const auto &unit : inputs.sourceGraph.sourceUnits())
+      if (unit.verifiedPackageBodies)
+        programs->includeConstantSource(unit.path.string());
+    cache.setStagedMacroStore(std::move(programs));
+  }
   const auto finish = [&](FrontendResult result) {
     // Include-fix trials analyse one-off import graphs. Each would select a
     // trusted prefix of its own, which costs more than the trial; they
@@ -74,11 +100,12 @@ FrontendResult analyze(const CompilationRequest &request,
                           {request.standardLibrary().prelude}, {},
                           {request.standardLibrary().root},
                           request.packageSources());
-    std::erase_if(result.diagnostics, [&](const Diagnostic &diagnostic) {
-      return request.warnings().suppresses(diagnostic) ||
-             request.packageWarnings().suppresses(diagnostic,
-                                                  result.sourceGraph);
-    });
+    result.hadSuppressedDiagnostics =
+        std::erase_if(result.diagnostics, [&](const Diagnostic &diagnostic) {
+          return request.warnings().suppresses(diagnostic) ||
+                 request.packageWarnings().suppresses(diagnostic,
+                                                      result.sourceGraph);
+        }) != 0;
     detail::restoreInstalledDiagnosticSources(result);
     return result;
   };
@@ -102,9 +129,22 @@ FrontendResult analyze(const CompilationRequest &request,
     options.rawPointerAudit = RawPointerAuditMode::Off;
     options.reportLibraryAuditFindings = false;
   }
-  FrontendResult result = Frontend(options).analyzeLoaded(
-      request.entry(), std::move(inputs.sourceGraph), std::move(inputs.sources),
-      std::move(inputs.diagnostics), inputs.sourceValid);
+  auto parseOptions = options;
+  if (inputs.unitQueries)
+    parseOptions.stopAfter = FrontendPhase::Parsing;
+  FrontendResult result =
+      Frontend(parseOptions)
+          .analyzeLoaded(request.entry(), std::move(inputs.sourceGraph),
+                         std::move(inputs.sources),
+                         std::move(inputs.diagnostics), inputs.sourceValid);
+  if (inputs.unitQueries) {
+    inputs.unitQueries->schedule(result);
+    result =
+        Frontend(options).analyzeParsed(request.entry(), std::move(result));
+    if (!result.canGenerateCode() || !result.diagnostics.empty() ||
+        result.hadSuppressedDiagnostics)
+      inputs.unitQueries->current.clear();
+  }
   if (auditDiagnostics && result.canGenerateCode())
     result.diagnostics = std::move(*auditDiagnostics);
   return finish(std::move(result));
@@ -419,7 +459,8 @@ CompilationInputs loadCompilationInputs(
         request.entry(), std::nullopt, preludes, overrides,
         {request.standardLibrary().root}, std::nullopt,
         request.packageSources(), request.target(),
-        request.configurationFlags(), request.declaredConfigurationFlags());
+        request.configurationFlags(), request.declaredConfigurationFlags(),
+        request.includesPackageInterfaces());
     loadProgress.update({}, inputs.sourceGraph.sourceUnits().size(),
                         inputs.sourceGraph.sourceUnits().size());
   }
@@ -532,7 +573,8 @@ namespace {
 std::unique_ptr<Backend>
 selectedBackend(const CompilationRequest &request,
                 LlvmCodegenUnitCache *unitCache = nullptr,
-                LlvmRuntimeTextPlan *runtimeText = nullptr) {
+                LlvmRuntimeTextPlan *runtimeText = nullptr,
+                LlvmPackageCode *packageCode = nullptr) {
   switch (request.backend()) {
   case BackendKind::Cpp:
     return makeCppBackend(request);
@@ -540,6 +582,7 @@ selectedBackend(const CompilationRequest &request,
     auto options = llvmBackendOptions(request);
     options.unitCache = unitCache;
     options.runtimeText = runtimeText;
+    options.packageCode = packageCode;
     return std::make_unique<LlvmBackend>(options);
   }
   }
@@ -561,13 +604,18 @@ CompilationResult compileToSelectedBackend(const CompilationRequest &request,
                                            LlvmCodegenUnitCache *unitCache,
                                            LlvmRuntimeTextPlan *runtimeText) {
   auto compile = request.withDefinitionClosure();
+  auto packageCode = inputs.packageCode;
   FrontendResult frontend =
       detail::analyzeForArtifact(compile, std::move(inputs), progress);
   if (runtimeText) {
     *runtimeText = {};
-    runtimeText->sites = verifiedRuntimeTextLiterals(frontend);
+    runtimeText->sites = verifiedRuntimeTextLiterals(
+        frontend, compile.llvmCodegenUnits().units > 1
+                      ? &runtimeText->bodies.inputs
+                      : nullptr);
   }
-  auto backend = selectedBackend(compile, unitCache, runtimeText);
+  auto backend =
+      selectedBackend(compile, unitCache, runtimeText, packageCode.get());
   return detail::generateArtifact(compile, std::move(frontend), *backend,
                                   progress);
 }

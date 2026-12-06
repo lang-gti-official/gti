@@ -244,6 +244,7 @@ struct ProjectTarget {
   std::vector<SourceSpan> defineDeclarations;
   ProjectNativeSettings native;
   std::string libraryModule;
+  bool packageCode = false;
   std::optional<MacosBundleSettings> macosBundle;
 };
 

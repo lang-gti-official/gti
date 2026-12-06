@@ -1,12 +1,16 @@
 #include "mir_body_verification_key.h"
+#include "gti/diagnostic.h"
+#include "gti/source_graph.h"
 #include "mir_carrier_flow.h"
 #include "mir_verification_queries.h"
+#include "staged_syntax_identity.h"
 
 #include <llvm/ADT/ArrayRef.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/Support/BLAKE3.h>
 
 #include <concepts>
+#include <set>
 #include <string>
 #include <type_traits>
 
@@ -22,6 +26,14 @@ public:
   BodyKeyWriter(const MirBody &body, const MirProgram *program)
       : placeSnapshot(body.placeDomain.snapshot),
         semanticSnapshot(program ? program->semanticSnapshot() : 0) {}
+  BodyKeyWriter(const HirProgram &hir, const SourceGraph &graph,
+                const SemanticModel &model)
+      : placeSnapshot(hir.module().placeDomain.snapshot),
+        semanticSnapshot(hir.analysisSeal().programSnapshot), graph(&graph) {
+    maxBytes = 96 * 1024 * 1024;
+    for (const auto *stmt : model.analysisSeal().activeStatements)
+      canonical.insert(stmt);
+  }
   llvm::SmallVector<char, 2048> bytes;
   bool complete = true;
   bool relativeSourceLabels = false;
@@ -30,8 +42,12 @@ public:
     (write(values), ...);
   }
 
-  void write(bool value) { bytes.push_back(value ? 1 : 0); }
-  template <std::integral T> void write(T value) {
+  template <std::same_as<bool> T> void write(T value) {
+    bytes.push_back(value ? 1 : 0);
+  }
+  template <std::integral T>
+    requires(!std::same_as<T, bool>)
+  void write(T value) {
     auto remaining = static_cast<std::make_unsigned_t<T>>(value);
     while (remaining >= 0x80U) {
       bytes.push_back(static_cast<char>((remaining & 0x7fU) | 0x80U));
@@ -78,7 +94,10 @@ public:
         complete = false;
         return;
       }
-      write(value);
+      if constexpr (std::same_as<T, bool>)
+        write(static_cast<bool>(value));
+      else
+        write(value);
     }
   }
   template <typename T> void write(const std::optional<T> &value) {
@@ -120,7 +139,29 @@ public:
       complete = false;
     write(id == placeSnapshot);
   }
-  static constexpr std::size_t maxBytes = 4 * 1024 * 1024;
+  // Keep ordinary function receipts small. A staged program may contain
+  // many bodies; its caller supplies a separate bound for the entire key.
+  std::size_t maxBytes = 4 * 1024 * 1024;
+
+  template <class T, std::size_t N> void write(const std::array<T, N> &value) {
+    for (const auto &element : value)
+      write(element);
+  }
+  void write(const TargetDataLayout &layout) {
+    fields(layout.supported(), layout.endianness(), layout.pointerWidthBits());
+    for (std::size_t i = 0; i < targetScalarKindCount; ++i)
+      write(layout.scalarLayout(static_cast<TargetScalarKind>(i)));
+  }
+  void write(const FailureMetadata &metadata) {
+    fields(metadata.artifactIdentity(), metadata.descriptorBytes(),
+           metadata.sourceUnits(), metadata.sites(), metadata.assignments(),
+           metadata.callerAssignments(), metadata.callerOutcomes());
+  }
+  void write(const std::unordered_set<HirFunctionInstanceId> &imports) {
+    std::vector<HirFunctionInstanceId> ordered(imports.begin(), imports.end());
+    std::sort(ordered.begin(), ordered.end());
+    write(ordered);
+  }
 
   std::string finish(char tag) const {
     if (!complete || bytes.size() > maxBytes)
@@ -138,6 +179,162 @@ private:
   // the normal verifier handle any reference to another snapshot.
   std::uint64_t placeSnapshot = 0;
   std::uint64_t semanticSnapshot = 0;
+  const SourceGraph *graph = nullptr;
+  // Preserve aliasing with process-independent ordinals. Unrelated object
+  // categories can share an address (for instance, a first data member).
+  std::unordered_map<const void *,
+                     std::unordered_map<const void *, std::size_t>>
+      syntaxNodes;
+  std::size_t syntaxNodeCount = 0;
+  std::set<std::string> sourceDependencies;
+  std::unordered_set<const Stmt *> canonical;
+  void sourceDependency(const std::string &name) {
+    if (name.empty() || !graph) {
+      complete = false;
+      return;
+    }
+    const bool first = sourceDependencies.insert(name).second;
+    write(first);
+    if (!first)
+      return;
+    auto it =
+        std::find_if(graph->sourceUnits().begin(), graph->sourceUnits().end(),
+                     [&](const auto &u) { return u.path.string() == name; });
+    if (it == graph->sourceUnits().end() || it->stagedMacroSourceKey.empty()) {
+      complete = false;
+      return;
+    }
+    fields(it->stagedMacroSourceKey, it->embeddedFiles.size());
+    for (const auto &embedded : it->embeddedFiles) {
+      if (!embedded.bytes) {
+        complete = false;
+        return;
+      }
+      fields(embedded.keyword, embedded.storageOffset, embedded.spelling,
+             *embedded.bytes);
+    }
+  }
+  template <class Syntax> void syntax(const Syntax &node) {
+    StagedSyntaxOrigins origins{[this](const Token &token) {
+                                  write(token);
+                                  if (!token.source.text().empty())
+                                    sourceDependency(token.source.text());
+                                },
+                                [this](const SourceSpan &span) {
+                                  write(span);
+                                  if (!span.source.empty())
+                                    sourceDependency(span.source);
+                                }};
+    auto bytes = stagedSyntaxBytes(node, origins);
+    if (bytes)
+      write(*bytes);
+    else
+      complete = false;
+  }
+  template <class T> void write(const T *node) {
+    if (!node) {
+      write(size_t(0));
+      return;
+    }
+    if constexpr (std::derived_from<T, Expr> && !std::same_as<T, Expr>) {
+      write(static_cast<const Expr *>(node));
+      return;
+    } else if constexpr (std::derived_from<T, Stmt> && !std::same_as<T, Stmt>) {
+      write(static_cast<const Stmt *>(node));
+      return;
+    }
+    static const char schema = 0;
+    auto [found, first] =
+        syntaxNodes[&schema].emplace(node, syntaxNodeCount + 1);
+    if (first)
+      ++syntaxNodeCount;
+    write(found->second);
+    if (!first || !complete)
+      return;
+    if constexpr (std::derived_from<T, Expr>) {
+      fields(node->exprKind(), node->writtenOrigin());
+      syntax(*node);
+    } else if constexpr (std::derived_from<T, Stmt>) {
+      fields(node->stmtKind(), node->extent());
+      if (node->extent())
+        sourceDependency(node->extent()->source);
+      if (const auto *v = stmtAs<VariableDecl>(node)) {
+        // Range lowering synthesizes bindings without written statement spans.
+        // Their type, initializer, origin and lowering roles are all
+        // observable.
+        write(unsigned(1));
+        if (!v->name().source.text().empty())
+          sourceDependency(v->name().source.text());
+        fields(v->mutability(), v->type(), v->name(), v->initializer(),
+               v->staticKeyword(), v->isRangeBinding(), v->constexprKeyword(),
+               v->isRangeOwner(), v->isRangeIterator(), v->mutKeyword(),
+               v->isRangeElementOwner(), v->linkage(), v->nativeLinkName(),
+               v->threadLocalKeyword(), v->declarationAttributes());
+      } else if (!node->extent()) {
+        write(unsigned(2));
+        syntax(*node);
+      } else if (canonical.contains(node)) {
+        write(unsigned(3));
+        // These declaration objects belong to the current parsed program.
+        // Bind their complete source, plus current body admission (a library
+        // may supply a declaration before its body becomes available).
+        if (const auto *f = stmtAs<FunctionDecl>(node))
+          fields(f->name(), bool(f->body()), f->runtimeBinding(),
+                 f->receiverMutability(), f->operatorName());
+        else if (const auto *c = stmtAs<ConstructorDecl>(node))
+          write(bool(c->body()));
+        else if (const auto *d = stmtAs<DestructorDecl>(node))
+          write(bool(d->body()));
+      } else {
+        write(unsigned(4));
+        syntax(*node);
+      }
+    } else {
+      write(*node);
+    }
+  }
+  void write(const Expr &e) { write(&e); }
+  void write(const Stmt &s) { write(&s); }
+  template <class A, class B> void write(const std::pair<A, B> &v) {
+    fields(v.first, v.second);
+  }
+  void write(const SemanticIntrinsicCallContractProof &p) {
+    fields(p.source(), p.contract());
+  }
+  void write(const SemanticOwnerlessTextContractProof &p) {
+    fields(p.source(), p.function(), p.parameters(), p.required(),
+           p.requiredFields(), p.published());
+    proofSnapshot(p.snapshot());
+  }
+  void write(const SemanticNoNormalBorrowResultProof &p) {
+    fields(p.source(), p.call());
+    proofSnapshot(p.snapshot());
+  }
+  void write(const SemanticContextualConstructionProof &p) {
+    fields(p.source(), p.construction());
+    proofSnapshot(p.snapshot());
+  }
+  void write(const SemanticCallerLocationProof &p) {
+    fields(p.source(), p.origin());
+    proofSnapshot(p.snapshot());
+  }
+  void write(const SemanticDirectInitializationProof &p) {
+    fields(p.source(), p.producer(), p.type());
+    proofSnapshot(p.snapshot());
+  }
+  void write(const SemanticImmediateVoidCompletionProof &p) {
+    fields(p.source(), p.expression(), p.function());
+    proofSnapshot(p.snapshot());
+  }
+  void write(const SemanticEmptyReturnConstructionProof &p) {
+    fields(p.source(), p.construction(), p.unsafeConstruction(),
+           p.immediateRequired(), p.immediateValue());
+    proofSnapshot(p.snapshot());
+  }
+  void proofSnapshot(uint64_t id) {
+    if (id != semanticSnapshot)
+      complete = false;
+  }
   void writeSnapshot(std::uint64_t id) {
     if (id && id != placeSnapshot)
       complete = false;
@@ -208,209 +405,15 @@ private:
         MEMBERS(MIR_SOURCE_VALUE, MIR_SOURCE_STATEMENT, MIR_SOURCE_VALUES));   \
   }
 
-  MIR_RECEIPT_FIELDS(SourceDebugRecord<MirSourceDebugTables>, collection,
+#include "mir_staged_hir_fields.inc"
+#include "mir_structural_fields.inc"
+  MIR_RECEIPT_FIELDS(SourceDebugRecord<HirSourceDebugTables>, collection,
                      tables)
-  MIR_RECEIPT_FIELDS(MirCarrierRoot, kind, identity, packElement)
-  MIR_RECEIPT_FIELDS(MirCarrierFlow, entryRoots, reads, unavailableReads,
-                     receiverReads, unavailableReceiverReads,
-                     resultSourceContents, unavailableResultSourceContents,
-                     stores, storeInputs, storeTargets, storeInputsByTarget,
-                     retainingInputs, returned, copiedCallResults,
-                     unavailableCopiedCallResults, exits, unavailableExits,
-                     complete, effectsComplete, incompleteEffectInstructions)
-  MIR_RECEIPT_FIELDS(BinaryFloat, bits, format)
-  MIR_RECEIPT_FIELDS(BorrowAlternativePath, conditions)
-  MIR_RECEIPT_FIELDS(BorrowDependencyCondition, subobject, enumeration, variant)
-  MIR_RECEIPT_FIELDS(BorrowOriginPlace, root, projections)
-  MIR_RECEIPT_FIELDS(BorrowedFieldOrigin, resultFields, origin, parameter,
-                     globalRoot, sourceFields, access, resultConditions,
-                     sourceConditions)
-  MIR_RECEIPT_FIELDS(CallableArgumentBoundary, parameterIndex, boundary)
-  MIR_RECEIPT_FIELDS(CallerLocationOrigin, sourceUnit, start, end, line)
-  MIR_RECEIPT_FIELDS(CharacterLiteral, value)
-  MIR_RECEIPT_FIELDS(CheckedIntegerDomain, width, signedValue)
-  MIR_RECEIPT_FIELDS(CompileTimeValue, kind, value, parameterId, expression)
-  MIR_RECEIPT_FIELDS(ConstantAggregate, kind, identity, exactType, elements,
-                     fields, variant, packedBytes, staticAddress)
-  MIR_RECEIPT_FIELDS(ConstantAggregateField, symbol, value)
-  MIR_RECEIPT_FIELDS(ConstantAggregateValue, value)
-  MIR_RECEIPT_FIELDS(ConstantEnum, enumId, value)
-  MIR_RECEIPT_FIELDS(ConstantInteger, negative, magnitude, domain)
-  MIR_RECEIPT_FIELDS(ConstantStorageAddress, symbol, path, arrayOffset)
-  MIR_RECEIPT_FIELDS(ConstantStorageProjection, field, index)
-  MIR_RECEIPT_FIELDS(DefinedFailureOperation, localOrigins, propagation)
-  MIR_RECEIPT_FIELDS(DefinedFailureOrigin, outcomes, sourceUnit, start, end,
-                     line)
-  MIR_RECEIPT_FIELDS(DefinedFailureOutcome, code, detail)
-  MIR_RECEIPT_FIELDS(EnumConstant, negative, magnitude)
-  MIR_RECEIPT_FIELDS(ExpressionInfo, type, category, access, traits,
-                     updateArithmeticType)
-  MIR_RECEIPT_FIELDS(GenericValueExpression, kind, token, value, parameterId,
-                     left, right)
-  MIR_RECEIPT_FIELDS(HirSourceLocal, id, scope, binding, symbol, type, name,
-                     declaration, parameter, receiver)
-  MIR_RECEIPT_FIELDS(LambdaEnclosingArguments, classTypes, functionTypes,
-                     classValues, functionValues)
-  MIR_RECEIPT_FIELDS(MirBlock, id, programInitializationStep, failureParameter,
-                     activeFailure, parameters, instructions, terminator,
-                     reachable)
-#define MIR_BLOCK_PARAMETER_MEMBERS(valueId, statementId, valueIds)            \
-  value, type, valueId(sourceValue), statementId(sourceStatement)
-  MIR_LABELED_RECORD(MirBlockParameter, MIR_BLOCK_PARAMETER_MEMBERS)
-#undef MIR_BLOCK_PARAMETER_MEMBERS
-  MIR_RECEIPT_FIELDS(MirBody, kind, hasCallerLocation,
-                     compilerTrustedSynchronization, placeDomain, entry,
-                     returnType, blocks, places, loans, fullExpressions,
-                     cleanupBoundaries, dropObligations, failureRecords,
-                     programConstantSubstitutions, rangeIterations, values,
-                     valueUses, sourceDebug)
-  MIR_RECEIPT_FIELDS(MirBodyAddress, kind, owner)
-  MIR_RECEIPT_FIELDS(MirBorrowDependencySet, dependencies, possibleAlternatives)
-  MIR_RECEIPT_FIELDS(MirCleanupBoundary, id, hostedStartupOperation, kind,
-                     obligations)
-  MIR_RECEIPT_FIELDS(MirDebugPoint, block, instruction, after, blockEntry)
-#define MIR_DROP_OBLIGATION_MEMBERS(valueId, statementId, valueIds)            \
-  id, hostedStartupOperation, hirObligation, constructionOrder, kind, place,   \
-      binding, valueId(value), generatedValue, hirFullExpression,              \
-      fullExpression, dropType, initiallyActive
-  MIR_LABELED_RECORD(MirDropObligation, MIR_DROP_OBLIGATION_MEMBERS)
-#undef MIR_DROP_OBLIGATION_MEMBERS
-  MIR_RECEIPT_FIELDS(MirDropType, type, classInstance, lambdaInstance,
-                     destructor, fixedArray, uniquePointeeClass,
-                     polymorphicCleanup, uniqueOwnerField, uniqueOwnerBase,
-                     captureIndex, payloadVariant, payloadField,
-                     recursiveCleanup, aggregate, requiresActiveCleanup)
-  MIR_RECEIPT_FIELDS(MirFailureRecord, id, kind, hostedStartupOperation,
-                     producerBlock, producerInstruction, parameterBlock)
-  MIR_RECEIPT_FIELDS(MirFixedArrayDropSchedule, extents, leafType,
-                     leafClassInstance)
-#define MIR_FULL_EXPRESSION_MEMBERS(valueId, statementId, valueIds)            \
-  id, hirExpression, statementId(statement), constructorInitializer,           \
-      valueIds(roots)
-  MIR_LABELED_RECORD(MirFullExpression, MIR_FULL_EXPRESSION_MEMBERS)
-#undef MIR_FULL_EXPRESSION_MEMBERS
-#define MIR_INSTRUCTION_MEMBERS(valueId, statementId, valueIds)                \
-  id, kind, tombstone, hostedStartupOperation, threadLocalStorage,             \
-      valueId(hirValue), statementId(hirStatement), valueId(callSite),         \
-      constructorInitializer, callInputRole, callInputIndex, callInputKind,    \
-      retainedOwnerPlace, defaultArgument, preparedParameterDrop,              \
-      successResultDrop, successResultDestination, unsafeOperation,            \
-      rawMemoryAccess, result, destination, receiver, operands,                \
-      parameterTypes, closureCaptureTypes, closureCaptureModes, loan,          \
-      borrowOrigin, borrowArgument, borrowAccess, borrowArguments,             \
-      borrowFields, dependentTextPublication, provisionalTextRelays,           \
-      borrowPlace, restoresReferenceResult, restoredBorrowFields, operation,   \
-      literal, literalProvenance, programConstantSubstitution, enumOwner,      \
-      enumValue, enumVariant, payloadIndex, payloadExtractionKind, intrinsic,  \
-      intrinsicCallContract, objectLayoutType, neverReturns,                   \
-      noNormalBorrowResult, tracksCaller, callerLocation, callerLocationSite,  \
-      forwardsCallerLocation, sourceLocation, synchronization, definedFailure, \
-      elementCleanup, replacementCleanup, replacementPair, localFailureSites,  \
-      safetyDischarges, dispatch, dispatchOwner, functionTarget,               \
-      functionPointerFunctionTarget, functionPointerLambdaTarget,              \
-      nativeCalleeType, nativeCallbackAdapter, threadTaskAdapter,              \
-      scopedThreadTasks, constructorTarget, objectAllocation, bodyTarget,      \
-      constructorKind, lambdaTarget, callableArguments, callableBoundary,      \
-      callableInvocation, info, ownership, lifecycle, fullExpressionEnd,       \
-      earlyExitFullExpressionEnd, cleanupBoundaryEnd
-  MIR_LABELED_RECORD(MirInstruction, MIR_INSTRUCTION_MEMBERS)
-#undef MIR_INSTRUCTION_MEMBERS
-  MIR_RECEIPT_FIELDS(MirLifecycleEvent, kind, source, target, conditional,
-                     failureCleanup)
-  MIR_RECEIPT_FIELDS(MirLiteralProvenance, kind, sourceValue, sourceOperation,
-                     sourceValues)
-#define MIR_LOAN_MEMBERS(valueId, statementId, valueIds)                       \
-  id, parent, storedDependency, kind, source, additionalDependencies,          \
-      referenceSelection, access, valueId(producedBy), carriers, storedField,  \
-      designatedFields, conditions, lifecycleBound, twoPhase, entry, escapes
-  MIR_LABELED_RECORD(MirLoan, MIR_LOAN_MEMBERS)
-#undef MIR_LOAN_MEMBERS
-  MIR_RECEIPT_FIELDS(MirLoanDependency, source, parent, designatedFields,
-                     access, conditions)
-  MIR_RECEIPT_FIELDS(MirOperand, kind, value, place, loan, literal, type)
-#define MIR_PLACE_MEMBERS(valueId, statementId, valueIds)                      \
-  id, hostedStartupOperation, root, binding, symbol, capture, temporary,       \
-      value, loan, projections, type, access, traits, valueId(sourceValue),    \
-      key, foreignStorage, initiallyAvailable
-  MIR_LABELED_RECORD(MirPlace, MIR_PLACE_MEMBERS)
-#undef MIR_PLACE_MEMBERS
-  MIR_RECEIPT_FIELDS(MirPlaceProjection, kind, field, index, constantIndex,
-                     selection)
-#define MIR_PROGRAM_CONSTANT_SUBSTITUTION_MEMBERS(valueId, statementId,        \
-                                                  valueIds)                    \
-  valueId(hirValue), constant
-  MIR_LABELED_RECORD(MirProgramConstantSubstitution,
-                     MIR_PROGRAM_CONSTANT_SUBSTITUTION_MEMBERS)
-#undef MIR_PROGRAM_CONSTANT_SUBSTITUTION_MEMBERS
-#define MIR_RANGE_ENDPOINT_PARKING_MEMBERS(valueId, statementId, valueIds)     \
-  cursor, valueId(endValue), beginCall, endCall, endReceiver, park, restore,   \
-      failureRestores
-  MIR_LABELED_RECORD(MirRangeEndpointParking,
-                     MIR_RANGE_ENDPOINT_PARKING_MEMBERS)
-#undef MIR_RANGE_ENDPOINT_PARKING_MEMBERS
-#define MIR_RANGE_ITERATION_MEMBERS(valueId, statementId, valueIds)            \
-  id, statementId(hirStatement), statementId(coreLoop), strategy, rangeType,   \
-      iteratorType, sentinelType, elementType, elementAccess, owner,           \
-      rangeCarrier, iterator, sentinel, element, elementOwner,                 \
-      statementId(elementOwnerStatement), rangeLoan, elementLoan,              \
-      elementOwnerLoan, elementAccessValue, valueId(elementAccessSource),      \
-      dereferenceFunction, elementOwnerDrop, elementSourceDrop, ownerDrop,     \
-      conditionEntryBlock, conditionBlock, bodyBlock, incrementBlock,          \
-      cleanupBlock, exitBlock, arrayLength, ownsRangeTemporary,                \
-      materializesElementValue, elementBorrowsCursorRegions, endpointParking
-  MIR_LABELED_RECORD(MirRangeIteration, MIR_RANGE_ITERATION_MEMBERS)
-#undef MIR_RANGE_ITERATION_MEMBERS
-  MIR_RECEIPT_FIELDS(MirReferenceSelection, value, carrier, transferredFrom,
-                     fields, conditions, reference)
-  MIR_RECEIPT_FIELDS(MirSafetyDischarge, family, origin, outcome)
-  MIR_RECEIPT_FIELDS(MirScopedThreadTask, adapter, dependency)
-  MIR_RECEIPT_FIELDS(MirSourceDebugTables, domain, scopes, locals, statements,
-                     values, localEnds, valueEvents)
-  MIR_RECEIPT_FIELDS(MirSourceLocal, declaration, place, policy)
-  MIR_RECEIPT_FIELDS(MirSourceLocalEnd, local, point)
-  MIR_RECEIPT_FIELDS(MirSourceValueEvent, local, point, value)
-  MIR_RECEIPT_FIELDS(MirSwitchTarget, value, target, arguments)
-#define MIR_TERMINATOR_MEMBERS(valueId, statementId, valueIds)                 \
-  kind, hostedStartupOperation, valueId(hirValue), statementId(hirStatement),  \
-      value, returnLoan, invokeInstruction, failureRecord, target, elseTarget, \
-      targetArguments, elseArguments, switchTargets, successLifecycle,         \
-      provenance
-  MIR_LABELED_RECORD(MirTerminator, MIR_TERMINATOR_MEMBERS)
-#undef MIR_TERMINATOR_MEMBERS
-  MIR_RECEIPT_FIELDS(MirTerminatorProvenance, kind, foldSourceValue)
-#define MIR_VALUE_MEMBERS(valueId, statementId, valueIds)                      \
-  id, hostedStartupOperation, valueId(sourceValue), info, definitionBlock,     \
-      definition, borrowDependencies
-  MIR_LABELED_RECORD(MirValue, MIR_VALUE_MEMBERS)
-#undef MIR_VALUE_MEMBERS
-  MIR_RECEIPT_FIELDS(MirValueUse, value, kind, block, instruction, place,
-                     edgeTarget, edgeIndex, operandIndex)
-  MIR_RECEIPT_FIELDS(OwnershipEvent, kind, place, before, after, reachable)
-  MIR_RECEIPT_FIELDS(OwnershipStateSet, bits)
-  MIR_RECEIPT_FIELDS(PlaceKey, domain, root, receiver, projections)
-  MIR_RECEIPT_FIELDS(PlaceProjection, kind, field, index, selection)
-  MIR_RECEIPT_FIELDS(RestoredBorrowField, fields, referenceType)
-  MIR_RECEIPT_FIELDS(SemanticType, kind, nativeCScalar, arguments,
-                     valueArguments, classId, enumId, genericParameterId,
-                     functionId, lambdaId, lambdaParameterCount,
-                     lambdaCaptureCount, lambdaContext, arrayLength,
-                     arrayLengthParameterId, referenceAccess, pointerAccess,
-                     signatureReceiver, concretePack, projectionConcept,
-                     projectionMember)
-  MIR_RECEIPT_FIELDS(SemanticTypeTraits, ownership, drop, copyable, movable,
-                     copyAssignable, moveAssignable, containsBorrowedState,
-                     transferCapable, shareCapable, relocation)
-  MIR_RECEIPT_FIELDS(SourceDebugAnchor, id, scope, source)
-  MIR_RECEIPT_FIELDS(SourceDebugScope, id, parent, sourceUnit, source,
-                     expansion)
-  MIR_RECEIPT_FIELDS(SourceLocationLiteral, file, function, line, column)
-  MIR_RECEIPT_FIELDS(SourceSpan, source, start, end, line)
-  MIR_RECEIPT_FIELDS(SwitchCaseValue, kind, type, value, enumOwner)
-  MIR_RECEIPT_FIELDS(SynchronizationOperation, kind, order, failureOrder)
-  MIR_RECEIPT_FIELDS(Token, kind, numericSuffix, sourceLength, lexeme, literal,
-                     position, line, source, completion, generated, expansion,
-                     leadingDocumentationMarkdown, configurationFlagDefined,
-                     configurationFlagReference)
+  void write(const HirSourceDebugTables &) { complete = false; }
+  // Debug source tables carry independently sealed pointer mappings; miss
+  // conservatively until they have their own portable identity.
+  void write(const BindingDependency &) { complete = false; }
+  void write(const AppliedConceptRequirement &) { complete = false; }
 #undef MIR_LABELED_RECORD
 #undef MIR_SOURCE_VALUES
 #undef MIR_SOURCE_STATEMENT
@@ -419,6 +422,70 @@ private:
 #undef MIR_RECEIPT_FIELDS
 };
 } // namespace
+
+// Use absolute IDs and a common snapshot to preserve cross-body links. The
+// staged input and reconstructed program have separate digest domains.
+// Decompose even private fields exhaustively to make format changes explicit.
+struct StagedProgramIdentity {
+  static std::string input(const HirProgram &hir,
+                           const FailureMetadata &metadata,
+                           const SourceGraph &graph,
+                           const SemanticModel &model) {
+    BodyKeyWriter w(hir, graph, model);
+    const auto &[FOREIGN, owners, native, valid, debug, execution, kind, seal,
+                 enums, symbols, classes, functions, adapters, tasks, ctors,
+                 dtors, lambdas, initialization, entry, embedding, module, tls,
+                 sourceValues] = hir;
+    // owners simply keep source nodes alive. The identity includes every
+    // referenced node. The auxiliary reverse lookup index is not an input to
+    // MIR construction. The analysis seal supplies target and source trust.
+    w.fields(FOREIGN, native, valid, debug, execution, kind, seal.target,
+             seal.sourceGraph, enums, symbols, classes, functions, adapters,
+             tasks, ctors, dtors, lambdas, initialization, entry, embedding,
+             module, tls, metadata);
+    return w.finish('H');
+  }
+  static std::string key(const MirProgram &program) {
+    BodyKeyWriter writer(program.module(), &program);
+    writer.maxBytes = 64 * 1024 * 1024;
+    const auto &[foreignStorage, nativeObjectLayout, semanticSnapshot, valid,
+                 sourceDebugProfile, target, executionProfile, programKind,
+                 failureMetadata, embeddingPlan, programInitialization,
+                 hostedStartupPlan, hostedStartupBody, moduleBody,
+                 threadLocalStorage, payloadEnums, integralEnums, classes,
+                 noAmbientStorageImports, functions, nativeCallbacks,
+                 threadTasks, constructors, destructors, lambdas] = program;
+    writer.fields('P', foreignStorage, nativeObjectLayout,
+                  semanticSnapshot != 0,
+                  semanticSnapshot == moduleBody.placeDomain.snapshot, valid,
+                  sourceDebugProfile, target, executionProfile, programKind,
+                  failureMetadata, embeddingPlan, programInitialization,
+                  hostedStartupPlan, hostedStartupBody, moduleBody,
+                  threadLocalStorage, payloadEnums, integralEnums, classes,
+                  noAmbientStorageImports, functions, nativeCallbacks,
+                  threadTasks, constructors, destructors, lambdas);
+    return writer.finish('P');
+  }
+};
+
+std::string stagedSourceKey(const SourceUnit &unit, std::string_view text) {
+  if (!unit.tokens || unit.compiledTemplate)
+    return {};
+  BodyKeyWriter writer;
+  writer.maxBytes = 48 * 1024 * 1024;
+  writer.fields(unit.path.string(), text, *unit.tokens);
+  return writer.finish('U');
+}
+
+std::string stagedInputKey(const HirProgram &hir,
+                           const FailureMetadata &metadata,
+                           const SourceGraph &graph,
+                           const SemanticModel &model) {
+  return StagedProgramIdentity::input(hir, metadata, graph, model);
+}
+std::string stagedProgramVerificationKey(const MirProgram &program) {
+  return StagedProgramIdentity::key(program);
+}
 
 bool copiedReferenceCallResult(const MirInstruction &producer,
                                const MirProgram *program) {

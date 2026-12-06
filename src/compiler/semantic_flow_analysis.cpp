@@ -15662,15 +15662,7 @@ auto SemanticVisitor::Impl::parameterBindingType(
 auto SemanticVisitor::Impl::literalType(const Literal &literal)
     -> SemanticType {
   if (const auto *value = std::get_if<std::uint64_t>(&literal)) {
-    if (*value <=
-        static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max())) {
-      return SemanticType::Int32;
-    }
-    if (*value <=
-        static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
-      return SemanticType::Int64;
-    }
-    return SemanticType::UInt64;
+    return defaultIntegerLiteralType(*value);
   }
   if (const auto *floating = std::get_if<BinaryFloat>(&literal)) {
     return floating->format == BinaryFloatFormat::Binary32

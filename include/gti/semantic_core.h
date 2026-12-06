@@ -836,6 +836,16 @@ struct AppliedConceptRequirement {
 [[nodiscard]] std::optional<CheckedIntegerDomain>
 constantIntegerDomain(const SemanticType &type);
 
+// Before any contextual conversion of an unsuffixed positive integer.
+[[nodiscard]] inline SemanticType::Kind
+defaultIntegerLiteralType(std::uint64_t value) {
+  if (value <= INT32_MAX)
+    return SemanticType::Int32;
+  if (value <= INT64_MAX)
+    return SemanticType::Int64;
+  return SemanticType::UInt64;
+}
+
 [[nodiscard]] std::optional<BinaryFloatFormat>
 semanticFloatFormat(const SemanticType &type);
 
@@ -940,6 +950,12 @@ struct SemanticTypeTraits {
 
   friend bool operator==(const SemanticTypeTraits &,
                          const SemanticTypeTraits &) = default;
+};
+
+// Producer-checked properties of concrete package declarations, indexed by
+// their name offset within a source unit whose complete closure was matched.
+struct CheckedPackageTypes {
+  std::map<std::size_t, SemanticTypeTraits> classes;
 };
 
 // Nominal class traits require collected field metadata. Semantic analysis

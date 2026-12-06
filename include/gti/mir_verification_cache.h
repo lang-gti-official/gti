@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -10,12 +11,37 @@ namespace mir_detail {
 class VerificationSession;
 }
 
+// Disk-backed project storage for authenticated interpreter programs. No
+// ordinary cache file is authority for executable staged code.
+class StagedMacroStore {
+public:
+  // Separate ordinary constexpr programs from procedural programs and their
+  // retry hints in bounded project stores.
+  static constexpr std::string_view constantKeyPrefix = "constexpr:";
+  virtual ~StagedMacroStore() = default;
+  virtual bool cachesPackageConstants() const { return false; }
+  virtual bool containsPackageSource(std::string_view) const { return false; }
+  virtual std::optional<std::string> read(std::string_view key) const = 0;
+  virtual void write(std::string_view key, std::string_view program) const = 0;
+  virtual void writeRetryHint(std::string_view key,
+                              std::string_view hint) const {
+    write(key, hint);
+  }
+};
+
 // Bounded verification facts shared by editor snapshots or project builds.
 // Whole-program and interprocedural verification remain separate.
 class MirVerificationCache final {
 public:
   MirVerificationCache();
   ~MirVerificationCache();
+  void setStagedMacroStore(std::shared_ptr<StagedMacroStore> store);
+  const StagedMacroStore *stagedMacroStore() const;
+  std::shared_ptr<StagedMacroStore> sharedStagedMacroStore() const;
+  void recordStagedMacroReplay();
+  void recordStagedConstantReplay();
+  std::size_t restoredStagedConstantPrograms() const;
+  std::size_t restoredStagedMacroPrograms() const;
   // Exact, bounded input keys of completed expression-boundary checks. A
   // restored row answers this one structural query only.
   std::string boundarySnapshot() const;
@@ -29,8 +55,12 @@ public:
   // authenticated producer. Restore snapshots before starting verification.
   void restoreVerifiedFunctionSnapshot(std::string_view authenticated,
                                        bool authenticatedBoundaries = false);
+  // Add authenticated dependency results without replacing the application's
+  // receipts or changing the trust of its expression-boundary cache.
+  void importVerifiedFunctionSnapshot(std::string_view authenticated);
   [[nodiscard]] std::string verifiedFunctionSnapshot() const;
   [[nodiscard]] std::size_t restoredFunctionHits() const;
+  [[nodiscard]] std::size_t restoredProceduralBodyHits() const;
   [[nodiscard]] std::size_t restoredFunctionLoanHits() const;
 
 private:

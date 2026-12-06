@@ -124,8 +124,10 @@ struct FrontendOptions {
   bool lowerReachableOnly = false;
   // With `lowerReachableOnly`, lower compiler-trusted (prelude and
   // standard-library) declarations only when the program roots reach them. The
-  // entry unit and every application or package unit are still lowered
-  // completely, so their diagnostics are unchanged. Library instances that
+  // entry unit and unverified application units are still lowered completely.
+  // A local package verified with the same complete dependency closure may
+  // schedule its concrete bodies on demand. Its reachable specializations
+  // still receive the normal checks. Library instances that
   // nothing reaches are not concretely analyzed. Artifact builds set this; `gti
   // check` does not, so its diagnostics remain complete.
   bool lowerLibraryReachableOnly = false;
@@ -233,6 +235,7 @@ struct FrontendResult {
   // Sorted semantic test names; empty for ordinary and legacy main programs.
   std::vector<std::string> testCases;
   bool sourceValid = false;
+  bool hadSuppressedDiagnostics = false;
   bool syntaxValid = false;
   bool semanticValid = false;
   bool hirValid = false;
