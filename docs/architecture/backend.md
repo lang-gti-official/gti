@@ -5808,7 +5808,13 @@ without attaching a guessed weight to a source value or forcing an inlining
 decision. It adds no `nounwind`, `noreturn`, alias or memory-effect promise;
 ordinary startup/thread-local services do not inherit this classification.
 
-All GTI functions use deterministic `__gti_native_v2_f<instance-id>` names.
+Private GTI functions use `__gti_native_v2_fs1_<digest>` when their concrete
+instance has a stable identity. Constructors, destructors, closure bodies,
+record initializers, pointer adapters and LLVM record types use the same
+suffix within their respective name spaces. Unrepresentable or ambiguous
+instances retain the build-local numeric suffix. C linkage, imported bindings,
+explicit module symbols and the executable entry point keep their existing
+names. Only the sealed lowered program supplies these identities to LLVM.
 Declaration planning retains source spans as private metadata and records
 definition obligations before body emission, enabling recursion without name
 lookup or upstream access. Unlowered required definitions cannot be emitted as

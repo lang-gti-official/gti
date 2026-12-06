@@ -1050,10 +1050,8 @@ int main() { return evaluate(2) - 2; }
   // native O10 coverage claim. The original rejected admission is unchanged.
   lowerScalarProgram(session, admission);
   const auto nativeBody = [&](MirBodyAddress address) {
-    auto *function = session.module().getFunction(
-        "__gti_native_v1_body_" +
-        std::to_string(static_cast<unsigned>(address.kind)) + "_" +
-        std::to_string(address.owner));
+    auto *function =
+        session.module().getFunction(session.privateSymbol(address));
     if (!function)
       throw std::runtime_error("static lifecycle test lost its native body");
     return function;
@@ -3196,10 +3194,8 @@ void testGeneratedEmpty() {
   auto dispatch = DispatchStructuralTestAccess::inspect(session);
   Failures failureChannel(session);
   const auto nativeBody = [&](MirBodyAddress address) {
-    auto *function = session.module().getFunction(
-        "__gti_native_v1_body_" +
-        std::to_string(static_cast<unsigned>(address.kind)) + "_" +
-        std::to_string(address.owner));
+    auto *function =
+        session.module().getFunction(session.privateSymbol(address));
     if (!function)
       throw std::runtime_error("generated-empty test lost its native body");
     return function;
@@ -3592,9 +3588,7 @@ int inspect(int input) { Value value{input}; return value.read(); }
     expect(placeholder, "exact ordinary/reference field inventory retains its "
                         "declaration-only identity");
     auto *native = session.module().getFunction(
-        "__gti_native_v1_body_" +
-        std::to_string(static_cast<unsigned>(MirBodyKind::FieldInitializers)) +
-        "_" + std::to_string(owner->id));
+        session.privateSymbol({MirBodyKind::FieldInitializers, owner->id}));
     expect(native && std::all_of(
                          native->begin(), native->end(),
                          [](const auto &block) {

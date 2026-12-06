@@ -4,6 +4,7 @@
 #include "gti/compiled_interface_types.h"
 #include "gti/compiled_scalar_signature.h"
 #include "gti/diagnostic.h"
+#include "gti/instance_identities.h"
 #include "gti/mir.h"
 #include "gti/target.h"
 
@@ -873,6 +874,9 @@ class CompiledScalarUnitBuilder;
 
 class LoweredProgram final {
 public:
+  [[nodiscard]] const PersistentInstanceIdentities &instanceIdentities() const {
+    return identities_;
+  }
   LoweredProgram(const LoweredProgram &) = default;
   LoweredProgram(LoweredProgram &&) noexcept = default;
   LoweredProgram &operator=(const LoweredProgram &) = default;
@@ -998,6 +1002,7 @@ public:
 
 private:
   LoweredProgram() = default;
+  PersistentInstanceIdentities identities_;
   std::map<SymbolId, std::string> compiledModuleStorage_;
   std::vector<CompiledModuleBinding> compiledModuleBindings_;
   bool compiledScalarProducer_ = false;

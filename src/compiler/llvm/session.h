@@ -79,6 +79,8 @@ public:
   ~Session();
 
   [[nodiscard]] const LoweredProgram &program() const;
+  [[nodiscard]] std::string privateSymbol(MirBodyAddress) const;
+  [[nodiscard]] std::string instanceSuffix(MirBodyAddress) const;
   [[nodiscard]] llvm::LLVMContext &context() { return context_; }
   [[nodiscard]] llvm::Module &module() { return module_; }
   [[nodiscard]] Layouts &layouts() { return *layouts_; }

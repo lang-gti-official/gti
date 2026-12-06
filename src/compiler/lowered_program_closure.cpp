@@ -235,6 +235,13 @@ std::uint64_t constructionSeal(const LoweredProgram &program) {
   SealHashBuffer hash;
   std::ostream output(&hash);
   LoweredProgramPrinter().print(program, output);
+  const auto &ids = program.instanceIdentities();
+  for (const auto *rows : {&ids.classes, &ids.functions, &ids.constructors,
+                           &ids.destructors, &ids.lambdas}) {
+    output << rows->size() << ':';
+    for (const auto &key : *rows)
+      output << key.size() << ':' << key;
+  }
   output.flush();
   return hash.finish();
 }
