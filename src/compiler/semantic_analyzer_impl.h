@@ -1802,6 +1802,7 @@ private:
     AccessModifier enclosingAccess = AccessModifier::Public;
     std::unordered_map<std::string, ClassId> nestedTypes;
     ClassId exactSpecializationPrimary = 0;
+    bool hasExactSpecializations = false;
     // Disjoint source definitions share a lookup name, not a
     // concrete class identity. The first registered definition owns the list.
     ClassId definitionFamilyPrimary = 0;

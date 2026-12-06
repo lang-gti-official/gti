@@ -1765,6 +1765,13 @@ is a `ValueFlowState` copy, constexpr binding values remain model/body facts,
 and a seal-shape assertion guards body and concrete-instance analysis against
 catalog insertion or identity drift.
 
+Each primary class records whether it has any exact specializations. A lookup
+with no alternatives can keep its existing identity without scanning unrelated
+classes. For constructor lookups, each model indexes constructor syntax by its
+declaring class. Replacing lifecycle facts rebuilds that owner's entries.
+A copy resolves the constructor in its own lifecycle, and an instance delta
+checks its local entries before reading the base.
+
 The selected target, source-graph pointer, tooling-occurrence mode, and metrics
 sink are visitor configuration and remain outside the session. Reusing a
 visitor therefore preserves configuration but cannot preserve names, compiler

@@ -5214,6 +5214,9 @@ auto SemanticVisitor::Impl::toolingSymbolFor(const Symbol &symbol) -> SymbolId {
 
 auto SemanticVisitor::Impl::genericParameterInfo(GenericParameterId id) const
     -> const GenericParameterInfo * {
+  // Identities start at one. An ordinary concrete substitution has no binder.
+  if (!id)
+    return nullptr;
   for (const EnumInfo &owner : enums) {
     const auto found = std::find_if(
         owner.genericParameters.begin(), owner.genericParameters.end(),
@@ -5381,7 +5384,7 @@ auto SemanticVisitor::Impl::recordTypeUse(const TypeRef &type) -> void {
                                     parameter->projectionMember);
     } else if (info != nullptr) {
       symbol = symbolForDeclaration(info->name);
-    } else {
+    } else if (parameter->kind == SemanticType::TypeParameter) {
       // Declaration attributes are resolved before the enclosing class enters
       // the class catalog. Its generic binders already have stable symbols.
       for (const auto &candidate : semanticModel.database().symbols()) {

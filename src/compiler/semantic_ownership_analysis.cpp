@@ -13094,11 +13094,7 @@ auto SemanticVisitor::Impl::metaHasStableDeclarations(
         owner->definitionFamilyMembers.size() > 1 ||
         (owner->definitionFamilyPrimary != 0 &&
          owner->definitionFamilyPrimary != owner->id) ||
-        std::any_of(exactClassSpecializations.begin(),
-                    exactClassSpecializations.end(),
-                    [&](const ExactClassSpecialization &specialization) {
-                      return specialization.primary == owner->id;
-                    }))
+        owner->hasExactSpecializations)
       return false;
     const auto substitution = classSubstitution(subject);
     for (const auto &base : owner->bases)

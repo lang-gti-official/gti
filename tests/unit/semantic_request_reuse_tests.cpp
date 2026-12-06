@@ -75,6 +75,46 @@ int main() {
          "a new request should have no result workers from earlier requests");
 }
 
+void testConstructorLookupInACopy() {
+  const auto source = lang::Frontend().analyze("constructor-owners.gti", R"(
+struct Item {
+  Item() = default;
+  Item(int value) : number(value) {}
+  Item(Item& source) = default;
+  Item(Item&& source) = default;
+  int number = 0;
+};
+struct Other { Other() = default; };
+int main() { return Item(2).number; }
+)");
+  expect(source.canGenerateCode(), "constructor lookup fixture should compile");
+  const auto copy = source.semantics;
+  std::size_t visited = 0;
+  const auto check = [&](const lang::ConstructorInfo &constructor) {
+    const auto *declaration = constructor.declaration;
+    expect(declaration && copy.findConstructor(*declaration) == &constructor &&
+               source.semantics.findConstructor(*declaration) != &constructor,
+           "a copied model must resolve its own lifecycle record");
+    ++visited;
+  };
+  for (const auto &declaration : source.program.declarations()) {
+    const auto *owner = lang::stmtAs<lang::ClassDecl>(declaration.get());
+    if (!owner)
+      continue;
+    const auto *lifecycle = copy.findClassLifecycle(*owner);
+    if (!lifecycle)
+      continue;
+    for (const auto &constructor : lifecycle->constructors)
+      check(constructor);
+    if (lifecycle->declaredCopyConstructor)
+      check(*lifecycle->declaredCopyConstructor);
+    if (lifecycle->declaredMoveConstructor)
+      check(*lifecycle->declaredMoveConstructor);
+  }
+  expect(visited == 5,
+         "lookup should cover both owners, ordinary overloads, copy and move");
+}
+
 void testSemanticVisitorRequestReuse() {
   // Checked borrow ancestry uses exact source-unit/declaration identities.
   // Supply those facts even when exercising the lower-level visitor directly.
@@ -247,6 +287,7 @@ int main() { int value = 7;
 GTI_UNIT_TEST(semantic_request_reuse) {
   testSemanticVisitorRequestReuse();
   testNestedBorrowSummaryBases();
+  testConstructorLookupInACopy();
   assertionReset();
   repeatedSemanticRequest();
   return failures == 0 ? 0 : 1;
