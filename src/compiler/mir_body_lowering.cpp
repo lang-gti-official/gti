@@ -1029,6 +1029,7 @@ public:
   }
 
   [[nodiscard]] bool isValid() const { return valid; }
+  [[nodiscard]] bool checkedFunction() const { return functionProof; }
   // Whether any exit was lowered through the shared exit ladders, and
   // whether one of them joined another exit's cleanup.
   [[nodiscard]] bool usedExitSharing() const { return exitSharingUsed; }
@@ -3827,10 +3828,13 @@ private:
     // read. The rebuild and whole-program verification check every body.
     if (!retainingProgram && !retainingAnalysis)
       return;
-    verification =
-        retainingAnalysis
-            ? verifyMirBody(output, 0, *retainingAnalysis, verificationSession)
-            : verifyMirBody(output, 0, verificationSession, retainingProgram);
+    const auto owner = function ? function->id : 0;
+    verification = retainingAnalysis
+                       ? verifyMirBody(output, owner, *retainingAnalysis,
+                                       verificationSession)
+                       : verifyMirBody(output, owner, verificationSession,
+                                       retainingProgram);
+    functionProof = owner && retainingAnalysis && verification.valid();
     valid = verification.valid() && valid;
   }
 
@@ -21955,6 +21959,7 @@ private:
 
   const HirProgram &program;
   MirVerificationResult verification;
+  bool functionProof = false;
   std::optional<std::pair<HirValueId, std::string>> firstRejection;
   const FailureMetadata &failureMetadata;
   const HirBody &source;
@@ -22344,6 +22349,13 @@ MirBody MirLowerer::lowerBody(
                                    "before program initialization"});
   }
   valid = valid && lowerer->isValid();
+  // The synchronization marker is assigned after body verification. Only
+  // publish a proof when that assignment left the checked body unchanged.
+  if (rounds && !result.compilerTrustedSynchronization &&
+      kind == MirBodyKind::Function && owner &&
+      owner <= rounds->checkedFunctions.size() && function &&
+      function->id == owner && lowerer->isValid() && lowerer->checkedFunction())
+    rounds->checkedFunctions[owner - 1] = 1;
   return result;
 }
 
