@@ -1,0 +1,96 @@
+{
+  "schema": 1,
+  "base": "0d727dbb1c0d4c4612ee7113ed891b010e151b4f",
+  "members": [
+    {
+      "pr": 804,
+      "head": "5c7155ba113bf5e1b926f0f0c1f0d7d4e1e6f65d",
+      "plan": {
+        "tier": "T2",
+        "rationale": "Rollup member #804: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate",
+        "regressions": [
+          "gti_test_ui"
+        ],
+        "owning": [
+          "cleanup_bound_borrow_mutations",
+          "executable_entry_semantics",
+          "foreign_variable_borrow",
+          "protocol_requirements_runtime",
+          "reference_parameter_pack_mir",
+          "semantic_header_boundary",
+          "semantic_header_self_containment",
+          "source_sparse_storage_contract",
+          "text_address_bridge_contract",
+          "unsafe_function_contract"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #804; a rollup reproduces no member failure"
+        },
+        "broader": [
+          "cleanup_bound_borrow_mutations",
+          "executable_entry_semantics",
+          "foreign_variable_borrow",
+          "protocol_requirements_runtime",
+          "reference_parameter_pack_mir",
+          "semantic_header_boundary",
+          "semantic_header_self_containment",
+          "source_sparse_storage_contract",
+          "text_address_bridge_contract",
+          "unsafe_function_contract"
+        ]
+      }
+    },
+    {
+      "pr": 821,
+      "head": "69a4d74963401c1a4d5fc97f7a15c107d2b070b9",
+      "plan": {
+        "tier": "T2",
+        "rationale": "Rollup member #821: its declared Validation T0/T1 tests; the merge queue runs the complete suite on the combined candidate; its tier was not declared, so it is recorded as T2",
+        "regressions": [
+          "gti_test_ui"
+        ],
+        "owning": [
+          "gti_unit_tests",
+          "mir_verifier_hardening",
+          "mir_loan_normalization",
+          "borrow_carrier_receivers",
+          "borrow_dependency_monotonicity",
+          "driver_pipeline",
+          "llvm_cache_project_workflows",
+          "trusted_body_analysis_fixtures"
+        ],
+        "cross_phase": [],
+        "unaffected": "Not assessed per member by the rollup bot; the merge queue runs every registered test",
+        "targets": [
+          "gti"
+        ],
+        "platforms": [
+          "darwin",
+          "linux"
+        ],
+        "reproduction": {
+          "exception": "Recorded in the description of #821; a rollup reproduces no member failure"
+        },
+        "broader": [
+          "gti_unit_tests",
+          "mir_verifier_hardening",
+          "mir_loan_normalization",
+          "borrow_carrier_receivers",
+          "borrow_dependency_monotonicity",
+          "driver_pipeline",
+          "llvm_cache_project_workflows",
+          "trusted_body_analysis_fixtures"
+        ]
+      }
+    }
+  ]
+}
