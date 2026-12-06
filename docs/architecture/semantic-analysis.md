@@ -1282,7 +1282,15 @@ not an inferred owner for an empty alternative. The current dependency-free
 enum slice collects every structurally reachable explicit return and demands
 callee bodies before transporting their facts. Concrete generic result queries
 reuse ordinary instance analysis in isolated workers keyed by declaration and
-exact owner/type/value arguments. Recursive or unavailable evidence stays
+exact owner/type/value arguments. During a synchronous query the caller pauses.
+The worker reads the caller's current model through the usual instance delta,
+including when that model is itself a delta. Writes and borrow tables stay
+local. Function lookups still record late body demands. Namespace indexes
+detach on the first edit. The worker and its delta die before the caller
+resumes, and only the normalized result enters the summary table. Workers
+retained across calls, such as staged constant evaluators, own their snapshots.
+
+Recursive or unavailable evidence stays
 unknown; a callable with no normal return does not obtain a vacuous empty
 contract. The synthetic residual return of a prefix `?` contributes its
 selected constructor or `std::from` call's complete set, with no input

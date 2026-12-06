@@ -5474,18 +5474,20 @@ auto SemanticVisitor::Impl::completeBorrowQuery(
   ++state->depth;
   auto worker = std::make_unique<Impl>(
       target, sourceGraph, false, workMetrics, sources, rawPointerAudit, false,
-      TrustedBodyAnalysis::Complete, sourceDebugProfile, compileLimits);
+      TrustedBodyAnalysis::Complete, sourceDebugProfile, compileLimits,
+      &semanticModel);
   if (state->idleCatalogs.empty())
     worker->catalog = catalog.snapshotForInstanceAnalysis();
   else {
     worker->catalog = std::move(state->idleCatalogs.back());
     state->idleCatalogs.pop_back();
   }
-  worker->semanticModel = semanticModel;
   worker->macroLookup = macroLookup;
   worker->macroLookupBase = macroLookupBase;
   worker->nextExpansion = nextExpansion;
-  worker->valueFlow = valueFlow;
+  // As in raw-result queries, namespace indexes detach before any edit.
+  // The parent resumes only after this worker releases its shared indexes.
+  worker->valueFlow.assignSharingNamespaces(valueFlow);
   worker->valueFlow.rebindCallables(worker->catalog);
   for (const auto *definition : constexprDefinitionsAnalyzed)
     if (declaredBeforeCurrent(definition))

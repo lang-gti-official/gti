@@ -2,12 +2,14 @@
 // diagnostics never leak from one request into the next. Library API with no
 // source-level observable. (Moved unchanged from
 // the former compiler_diagnostics_tests.cpp.)
+#include "gti/frontend.h"
 #include "gti/lexer.h"
 #include "gti/parser.h"
 #include "gti/semantic_analyzer.h"
 #include "gti/source_loader.h"
 #include "unit_test.h"
 
+#include <algorithm>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -32,6 +34,45 @@ const lang::FunctionDecl *findTopLevelFunction(const lang::Program &program,
       return function;
   }
   return nullptr;
+}
+
+void testNestedBorrowSummaryBases() {
+  lang::FrontendWorkMetrics metrics;
+  lang::FrontendOptions options;
+  options.workMetrics = &metrics;
+  const auto analyze = [&](std::string source) {
+    return lang::Frontend(options).analyze("nested-summary.gti",
+                                           std::move(source));
+  };
+  const std::string program = R"(
+struct View<T> {
+  T& value;
+  View(T& owner) : value(owner) {}
+};
+View<T> wrap<T>(T& owner) { return View<T>(owner); }
+View<T> relay<T>(T& owner) { return wrap(owner); }
+
+int main() {
+  mut int first = 1;
+  mut int second = 2;
+  auto view = relay(first);
+)";
+  const auto valid = analyze(program + "second = 3; return view.value; }");
+  expect(valid.canGenerateCode() &&
+             metrics.semanticBorrowSummaryBaseReuses >= 3,
+         "both generic calls and the constructor should read through their "
+         "suspended caller's model without borrowing an unrelated owner");
+  const auto invalid =
+      analyze(program + "second = 3; first = 4; return view.value; }");
+  expect(invalid.mirBorrowRejected &&
+             metrics.semanticBorrowSummaryBaseReuses >= 3 &&
+             std::any_of(invalid.diagnostics.begin(), invalid.diagnostics.end(),
+                         [](const auto &d) { return d.code == "GTI-S2017"; }),
+         "a nested result must still protect the original owner");
+  const auto plain = analyze("int main() { return 0; }");
+  expect(plain.canGenerateCode() &&
+             metrics.semanticBorrowSummaryBaseReuses == 0,
+         "a new request should have no result workers from earlier requests");
 }
 
 void testSemanticVisitorRequestReuse() {
@@ -205,6 +246,7 @@ int main() { int value = 7;
 
 GTI_UNIT_TEST(semantic_request_reuse) {
   testSemanticVisitorRequestReuse();
+  testNestedBorrowSummaryBases();
   assertionReset();
   repeatedSemanticRequest();
   return failures == 0 ? 0 : 1;
