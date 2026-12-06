@@ -1,0 +1,29 @@
+// A carrier result in one region supplied by two by-value exclusive carriers
+// keeps both owners exclusively borrowed: the second supplier lends at its own
+// exclusive access, not as a shared read.
+//@ run-pass
+struct Buffer {
+  mut int32_t size;
+};
+class View<lifetime a> {
+public:
+  mut Buffer&<a> buffer;
+  View(mut Buffer&<a> buffer) : buffer(buffer) {}
+};
+View<a> choose<lifetime a>(View<a> first, View<a> second, bool pick_first) {
+  if (pick_first) { return first; }
+  return second;
+}
+int main() {
+  mut Buffer one{.size = 1};
+  mut Buffer two{.size = 10};
+  {
+    mut View selected = choose(View(one), View(two), false);
+    selected.buffer.size += 1;
+  }
+  {
+    mut View selected = choose(View(one), View(two), true);
+    selected.buffer.size += 5;
+  }
+  return one.size == 6 && two.size == 11 ? 0 : 1;
+}

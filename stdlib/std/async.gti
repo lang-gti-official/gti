@@ -19,6 +19,12 @@ export module async;
 // that point. A frame scheduled during a round runs in a later one, so a busy
 // run queue delays an expired timer by at most one round. When nothing is
 // queued, `run` blocks the thread until the earliest deadline.
+//
+// Every scheduler reading goes through `async_clock_now`. Under
+// `run_with_virtual_clock` it returns a thread-local virtual reading instead
+// of the steady clock: it starts at the real reading when the call begins and
+// changes only when nothing is runnable, jumping straight to the earliest
+// deadline instead of blocking. Every round then depends only on the program.
 
 import std.meta;
 import std.vector;
@@ -99,14 +105,28 @@ namespace gti_internal {
     async_timers[second] = earlier;
   }
 
+  // Whether `run_with_virtual_clock` drives this thread, and its reading in
+  // steady-clock nanoseconds.
+  thread_local mut bool async_virtual_clock = false;
+  thread_local mut int64_t async_virtual_now = 0;
+
   // Nanoseconds on the steady clock; the scheduler cannot order timers
   // without it, so a failed read is a panic.
-  int64_t async_clock_now() {
+  int64_t async_real_clock_now() {
     auto reading = std::chrono::steady_clock::now();
     if (!reading) {
       gti_internal::panic("std::async: the steady clock is unavailable");
     }
     return reading.value().time_since_origin().count();
+  }
+
+  // The scheduler's reading: virtual under `run_with_virtual_clock`, else the
+  // steady clock.
+  int64_t async_clock_now() {
+    if (async_virtual_clock) {
+      return async_virtual_now;
+    }
+    return async_real_clock_now();
   }
 
   void async_timer_push(int64_t deadline, gti_internal::async_waker waker) {
@@ -166,9 +186,16 @@ namespace gti_internal {
   }
 
   // Blocks the thread until the earliest deadline has passed. A sleep can
-  // end early when interrupted, so the clock decides.
+  // end early when interrupted, so the clock decides. The virtual clock
+  // instead jumps to that deadline; it never moves backwards.
   void async_wait_for_timer() {
     int64_t deadline = async_timers[0].deadline;
+    if (async_virtual_clock) {
+      if (async_virtual_now < deadline) {
+        async_virtual_now = deadline;
+      }
+      return;
+    }
     while (true) {
       int64_t now = async_clock_now();
       if (deadline <= now) {
@@ -238,6 +265,44 @@ export namespace std::async {
     }
   }
 
+  /// Runs scheduled tasks on this thread until `task` finishes, as `run`
+  /// does, on a deterministic virtual clock instead of the steady clock.
+  /// `now()`, `sleep` and the scheduler read it. It starts at the steady
+  /// clock's reading when the call begins and advances only when no task is
+  /// runnable, straight to the earliest deadline, without blocking the
+  /// thread. So sleeps take no wall time and their order and elapsed virtual
+  /// time depend only on the program. The task argument starts before the
+  /// call: its code before its first suspension reads the steady clock.
+  /// Panics as `run` does, including when nested inside a running task.
+  T run_with_virtual_clock<T>(std::task<T> task) {
+    if (gti_internal::async_failure_cleanup_active()) {
+      gti_internal::panic("std::async::run_with_virtual_clock cannot run tasks during failure cleanup");
+    }
+    if (gti_internal::async_running) {
+      gti_internal::panic("std::async::run_with_virtual_clock cannot be nested inside a running task");
+    }
+    gti_internal::async_virtual_now = gti_internal::async_real_clock_now();
+    gti_internal::async_virtual_clock = true;
+    if constexpr (std::meta::type<T>().is_void()) {
+      std::async::run(std::move(task));
+      gti_internal::async_virtual_clock = false;
+    } else {
+      T result = std::async::run(std::move(task));
+      gti_internal::async_virtual_clock = false;
+      return result;
+    }
+  }
+
+  /// The scheduler's current reading: the virtual clock's under
+  /// `run_with_virtual_clock`, else `std::chrono::steady_clock`'s. `sleep`
+  /// measures from it, so a deadline for `sleep_until` computed from `now()`
+  /// follows the virtual clock too; `steady_clock::now()` always reads the
+  /// real clock. Panics if the steady clock cannot be read.
+  std::chrono::steady_time_point now() {
+    return std::chrono::steady_time_point(
+        std::chrono::nanoseconds(gti_internal::async_clock_now()));
+  }
+
   /// What `yield_now()` returns: awaiting it always suspends and schedules
   /// the awaiting task behind every task already scheduled.
   struct yield_awaitable {
@@ -257,8 +322,9 @@ export namespace std::async {
   enum class wait_error { cancelled };
 
   /// What `sleep` and `sleep_until` return: awaiting it suspends the caller
-  /// until its deadline on `std::chrono::steady_clock` has passed. It always
-  /// suspends, even when the deadline has already passed.
+  /// until the scheduler's clock (`now()`) has passed its deadline, a
+  /// `std::chrono::steady_clock` reading. It always suspends, even when the
+  /// deadline has already passed.
   class sleep_awaitable {
     int64_t deadline_nanoseconds;
 
@@ -279,7 +345,8 @@ export namespace std::async {
     return point;
   }
 
-  /// Suspends the caller for at least `duration`, measured from this call.
+  /// Suspends the caller for at least `duration`, measured from `now()` at
+  /// this call.
   /// A zero or negative duration still suspends, like `sleep_until` with a
   /// past deadline; a duration past the clock's range sleeps until its end.
   sleep_awaitable sleep<std::chrono::duration_type D>(D duration) {

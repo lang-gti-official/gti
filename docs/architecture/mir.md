@@ -5603,8 +5603,12 @@ borrowed state, each at its own access, with a mutable supplier first; with no
 such parameter it is implicitly `static` (origin `Global`), like any carrier
 result no input can supply. A call is then an ordinary borrow-carrier call:
 the caller's MIR gets a `Stored` loan on the first supplier with the others as
-`additionalDependencies`, carried by the binding that owns the task and moved
-with it, and the loan ends with the task's last use, which the
+`additionalDependencies` (slice 3a: the primary at the call's declared access,
+so a shared task relayed through a task parameter is held exclusively; every
+other supplier at its argument's own access, found through the loan its value
+retains when it is a temporary or a moved carrier, and recorded even when it
+lends the primary's own place at another access; the program verifier checks
+exactly that), carried by the binding that owns the task and moved with it, and the loan ends with the task's last use, which the
 task-consumption audit makes its consumption by `await` (`await_resume` passes
 it to `async_task_take`) or by `std::async::run`. So the caller cannot use a
 borrowed owner in a conflicting way while the task lives, and the frame's own

@@ -1,0 +1,37 @@
+// Two task (or carrier) arguments of one async call cannot hold conflicting
+// borrows of one owner.
+struct Buffer {
+  mut int32_t size;
+};
+class View {
+public:
+  mut Buffer& buffer;
+  View(mut Buffer& buffer) : buffer(buffer) {}
+};
+async int32_t peek(Buffer& buffer) { return buffer.size; }
+async int32_t bump(mut Buffer& buffer) {
+  buffer.size += 1;
+  return buffer.size;
+}
+async int32_t both(std::task<int32_t> first, std::task<int32_t> second) {
+  int32_t a = await first;
+  int32_t b = await second;
+  return a + b;
+}
+async int32_t views(mut View first, mut View second) {
+  first.buffer.size += 1;
+  return first.buffer.size + second.buffer.size;
+}
+async int32_t two_writers() {
+  mut Buffer x{.size = 0};
+  return await both(bump(x), bump(x));  //~ ERROR GTI-S2017 Call creates overlapping reference accesses
+}
+async int32_t writer_and_reader() {
+  mut Buffer x{.size = 0};
+  return await both(bump(x), peek(x));  //~ ERROR GTI-S2017 Call creates overlapping reference accesses
+}
+async int32_t two_views() {
+  mut Buffer x{.size = 0};
+  return await views(View(x), View(x));  //~ ERROR GTI-S2017 Call creates overlapping reference accesses
+}
+int main() { return 0; }

@@ -4088,6 +4088,164 @@ GTI_UNIT_TEST(async_task_loans) {
   return async_loans::failures == 0 ? 0 : 1;
 }
 
+// Async slice 3a: a call with two by-value task parameters composes one
+// result loan from both tasks. The primary supplier holds the call's declared
+// access (a task type grants exclusive access, so a shared task is relayed
+// exclusively, never more weakly); every other supplier keeps its own
+// argument's access, including a second shared lender of the primary's own
+// place.
+namespace async_suppliers {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+constexpr std::string_view source = R"(
+struct Buffer {
+  mut int32_t size;
+};
+async int32_t peek(Buffer& buffer) { return buffer.size; }
+async int32_t bump(mut Buffer& buffer) {
+  buffer.size += 1;
+  return buffer.size;
+}
+async int32_t both(std::task<int32_t> first, std::task<int32_t> second) {
+  int32_t a = await first;
+  int32_t b = await second;
+  return a + b;
+}
+async int32_t mixed() {
+  mut Buffer x{.size = 1};
+  Buffer y{.size = 2};
+  return await both(bump(x), peek(y));
+}
+async int32_t upgraded() {
+  mut Buffer x{.size = 1};
+  Buffer y{.size = 2};
+  return await both(peek(y), bump(x));
+}
+async int32_t shared() {
+  Buffer z{.size = 3};
+  return await both(peek(z), peek(z));
+}
+int main() { return 0; }
+)";
+
+lang::FrontendResult analyze() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-suppliers/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+enum class Shape { Mixed, Upgraded, Shared };
+
+// The composed call of `both` in the caller of the given shape: its result
+// loan has one additional dependency, mutable for `upgraded`, shared on
+// another place for `mixed`, and shared on the primary's place for `shared`.
+struct Composed {
+  lang::MirInstruction *call = nullptr;
+  lang::MirLoan *loan = nullptr;
+};
+
+Composed findComposed(lang::MirProgram &program, Shape shape) {
+  for (auto &function : lang::MirProgramTestAccess::functions(program)) {
+    if (!function.body.async)
+      continue;
+    for (auto &block : function.body.blocks)
+      for (auto &instruction : block.instructions) {
+        if (instruction.kind != lang::MirInstructionKind::Call ||
+            instruction.borrowArguments.size() != 2 || !instruction.loan)
+          continue;
+        lang::MirLoan *loan = nullptr;
+        for (auto &candidate : function.body.loans)
+          if (candidate.id == *instruction.loan)
+            loan = &candidate;
+        if (loan == nullptr || loan->additionalDependencies.size() != 1)
+          continue;
+        const auto &extra = loan->additionalDependencies.front();
+        const bool samePlace = extra.source == loan->source;
+        const bool matches =
+            shape == Shape::Shared
+                ? samePlace && extra.access == lang::AccessMode::ReadOnly
+            : shape == Shape::Mixed
+                ? !samePlace && extra.access == lang::AccessMode::ReadOnly
+                : !samePlace && extra.access == lang::AccessMode::Mutable;
+        if (matches)
+          return {&instruction, loan};
+      }
+  }
+  return {};
+}
+
+void composedSuppliers() {
+  const lang::FrontendResult frontend = analyze();
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(), "the two-task fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
+         "the unmodified two-task program verifies");
+  {
+    lang::MirProgram program = frontend.mir;
+    for (const auto shape : {Shape::Mixed, Shape::Upgraded, Shape::Shared}) {
+      const auto found = findComposed(program, shape);
+      expect(found.loan != nullptr &&
+                 found.loan->access == lang::AccessMode::Mutable,
+             "each composed task call holds its primary supplier at the "
+             "call's exclusive access and its other supplier at its own");
+    }
+  }
+  const auto forged = [&](const char *message, Shape shape, auto &&mutate) {
+    lang::MirProgram program = frontend.mir;
+    const auto found = findComposed(program, shape);
+    expect(found.loan != nullptr, message);
+    if (found.loan == nullptr)
+      return;
+    mutate(found);
+    expect(!lang::verifyMirProgram(program).valid(), message);
+  };
+  forged("MIR rejects an exclusive task supplier relayed as shared",
+         Shape::Upgraded, [](const Composed &found) {
+           found.loan->additionalDependencies.front().access =
+               lang::AccessMode::ReadOnly;
+         });
+  forged("MIR rejects a shared secondary supplier relayed as exclusive",
+         Shape::Mixed, [](const Composed &found) {
+           found.loan->additionalDependencies.front().access =
+               lang::AccessMode::Mutable;
+         });
+  forged("MIR rejects a composed loan that drops a second lender of the "
+         "primary's place",
+         Shape::Shared, [](const Composed &found) {
+           found.loan->additionalDependencies.clear();
+         });
+  forged("MIR rejects an exclusive primary supplier relayed as shared",
+         Shape::Mixed, [](const Composed &found) {
+           found.call->borrowAccess = lang::AccessMode::ReadOnly;
+           found.loan->access = lang::AccessMode::ReadOnly;
+         });
+}
+
+} // namespace
+} // namespace async_suppliers
+
+GTI_UNIT_TEST(async_task_suppliers) {
+  async_suppliers::composedSuppliers();
+  return async_suppliers::failures == 0 ? 0 : 1;
+}
+
 GTI_UNIT_TEST(async_frame_lowering) {
   const lang::FrontendResult frontend = async_frames::analyze();
   for (const auto &diagnostic : frontend.diagnostics)

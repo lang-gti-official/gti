@@ -906,6 +906,15 @@ findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place) {
       return true;
     if (id == loan->source && staticCarrierRootLoan(body, *loan))
       return true;
+    // A carrier moved out of a binding relays the static root its own call
+    // produced (`f(std::move(task))` where the task borrows nothing): that
+    // root still designates only static storage, whichever full expression
+    // produced it.
+    if (std::any_of(
+            body.loans.begin(), body.loans.end(), [&](const MirLoan &root) {
+              return root.source == id && staticCarrierRootLoan(body, root);
+            }))
+      return true;
     for (const auto &ownerDrop : body.dropObligations) {
       const auto *root = body.findPlace(ownerDrop.place);
       if (ownerDrop.kind != MirDropObligationKind::Value || root == nullptr ||

@@ -3969,6 +3969,41 @@
       ]
     },
     {
+      "id": "async.virtual_clock",
+      "source": "stdlib/std/async.gti",
+      "status": "executable",
+      "operations": [
+        "gti_internal::async_real_clock_now",
+        "gti_internal::async_virtual_clock",
+        "gti_internal::async_virtual_now",
+        "std::async::now",
+        "std::async::run_with_virtual_clock"
+      ],
+      "test_paths": [
+        "tests/ui/async/runtime/virtual_clock_auto_advance.gti",
+        "tests/ui/async/runtime/virtual_clock_deadline_order.gti",
+        "tests/ui/async/runtime/virtual_clock_elapsed.gti",
+        "tests/ui/async/runtime/virtual_clock_equal_deadline_fifo.gti",
+        "tests/ui/async/runtime/virtual_clock_nested.gti",
+        "tests/ui/async/runtime/virtual_clock_real_clock.gti"
+      ],
+      "required_instantiations": [
+        "sleepers waking in deadline order at exact virtual deadlines",
+        "equal deadlines waking first in, first out at one virtual reading",
+        "exact virtual elapsed time for every duration unit, sleep_until and a sleep loop",
+        "the clock holding still while a task is runnable and jumping when only timers are pending",
+        "the steady clock and std::async::run unaffected by a virtual run",
+        "nested run_with_virtual_clock panics"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "stdlib/std/async.gti",
+        "tests/slow/async/virtual_clock_auto_advance_o3.gti",
+        "tests/slow/async/virtual_clock_deadline_order_o3.gti",
+        "tests/slow/async/virtual_clock_elapsed_o3.gti"
+      ]
+    },
+    {
       "id": "atomic.executable",
       "source": "stdlib/std/atomic.gti",
       "status": "executable",

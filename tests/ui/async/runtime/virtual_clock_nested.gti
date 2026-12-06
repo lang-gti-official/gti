@@ -1,0 +1,15 @@
+// run_with_virtual_clock drives the outermost task like std::async::run;
+// calling it from inside a running task panics.
+//@ run-fail
+//@ exit-code: 70
+//@ stderr-contains: std::async::run_with_virtual_clock cannot be nested inside a running task
+import std.async;
+
+async int32_t leaf() { return 1; }
+
+async int32_t nesting() {
+  await std::async::yield_now();
+  return std::async::run_with_virtual_clock(leaf());
+}
+
+int main() { return std::async::run(nesting()); }

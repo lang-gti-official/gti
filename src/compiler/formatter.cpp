@@ -1799,7 +1799,8 @@ private:
             lexeme.text == "static" || lexeme.text == "thread_local" ||
             lexeme.text == "constexpr" || lexeme.text == "consteval" ||
             lexeme.text == "mut" || lexeme.text == "unsafe" ||
-            lexeme.text == "implicit" || lexeme.text == "#macro");
+            lexeme.text == "implicit" || lexeme.text == "async" ||
+            lexeme.text == "#macro");
   }
 
   static bool isDeclarationBoundary(const Lexeme *lexeme) {

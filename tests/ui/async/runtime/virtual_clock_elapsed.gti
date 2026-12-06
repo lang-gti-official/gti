@@ -1,0 +1,66 @@
+// Under the virtual clock a sleep lasts exactly its duration in every unit,
+// measured with std::async::now(), and a loop of sleeps exactly their sum. A
+// past, zero or negative deadline still suspends but does not move the
+// clock.
+//@ run-pass
+//@ stdout: milliseconds 3000000
+//@ stdout: microseconds 2500000
+//@ stdout: nanoseconds 1000000
+//@ stdout: hours 7200000000000
+//@ stdout: until 90000000000
+//@ stdout: loop 7500000
+//@ stdout: past 0
+//@ stdout: zero 0
+//@ stdout: negative 0
+import std.async;
+import std.chrono;
+
+int64_t now_nanoseconds() {
+  return std::async::now().time_since_origin().count();
+}
+
+void report(std::string_view label, int64_t start) {
+  std::print(label);
+  std::print(" ");
+  std::println(now_nanoseconds() - start);
+}
+
+async expected<void, std::async::wait_error> measure() {
+  await std::async::yield_now();
+  mut int64_t start = now_nanoseconds();
+  ?await std::async::sleep(std::chrono::milliseconds(3));
+  report("milliseconds", start);
+  start = now_nanoseconds();
+  ?await std::async::sleep(std::chrono::microseconds(2500));
+  report("microseconds", start);
+  start = now_nanoseconds();
+  ?await std::async::sleep(std::chrono::nanoseconds(1000000));
+  report("nanoseconds", start);
+  start = now_nanoseconds();
+  ?await std::async::sleep(std::chrono::hours(2));
+  report("hours", start);
+  start = now_nanoseconds();
+  ?await std::async::sleep_until(std::chrono::steady_time_point(
+      std::chrono::nanoseconds(start + 90000000000i64)));
+  report("until", start);
+  start = now_nanoseconds();
+  for (mut int32_t index = 0; index < 5; index += 1) {
+    ?await std::async::sleep(std::chrono::microseconds(1500));
+  }
+  report("loop", start);
+  start = now_nanoseconds();
+  ?await std::async::sleep_until(std::chrono::steady_time_point(
+      std::chrono::nanoseconds(start - 1000000000i64)));
+  report("past", start);
+  start = now_nanoseconds();
+  ?await std::async::sleep(std::chrono::seconds(0));
+  report("zero", start);
+  start = now_nanoseconds();
+  ?await std::async::sleep(std::chrono::milliseconds(-5));
+  report("negative", start);
+  return;
+}
+
+int main() {
+  return std::async::run_with_virtual_clock(measure()).has_value() ? 0 : 1;
+}

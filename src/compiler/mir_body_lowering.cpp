@@ -12360,7 +12360,22 @@ private:
                         });
         }
         const MirPlaceId source = borrowOriginPlace(dependency, originCall);
-        const MirLoanId inherited = operandLoan(originCall.operands[parameter]);
+        // A by-value carrier argument that is a temporary or a moved binding
+        // has no place of its own. It lends the loans its value retains, as
+        // the primary supplier above relays a moved binding's loan; without
+        // them its permission would be lost, not merely its ancestry.
+        MirLoanId inherited = operandLoan(originCall.operands[parameter]);
+        if (inherited == 0 && parameter < arguments.size() &&
+            parameter < value.parameterTypes.size() &&
+            value.parameterTypes[parameter].kind != SemanticType::Reference) {
+          const HirBindingId transferred =
+              movedBorrowCarrierBinding(arguments[parameter]);
+          if (const auto found = bindingLoans.find(transferred);
+              transferred != 0 && found != bindingLoans.end())
+            inherited = found->second.exact();
+          if (inherited == 0)
+            inherited = loanForValue(arguments[parameter]);
+        }
         const AccessMode access =
             parameter < value.parameterTypes.size() &&
                     value.parameterTypes[parameter].kind ==
@@ -12369,7 +12384,15 @@ private:
             : inherited != 0 && inherited <= output.loans.size()
                 ? output.loans[inherited - 1].access
                 : AccessMode::ReadOnly;
-        if (source != 0 && source != origin) {
+        // A supplier of the primary's own place adds nothing at the primary's
+        // access, but keeps its own record when it lends that place at a
+        // different one (two tasks that read one owner, relayed through a
+        // result whose type grants exclusive access).
+        if (source != 0 &&
+            (source != origin ||
+             ((value.borrowOrigin != BorrowOriginKind::Argument ||
+               parameter != value.borrowArgument) &&
+              access != output.loans[loan - 1].access))) {
           output.loans[loan - 1].additionalDependencies.push_back(
               {.source = source, .access = access});
         }

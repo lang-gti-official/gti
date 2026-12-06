@@ -1,6 +1,6 @@
 # Async Functions and Await
 
-Status: Working draft of slices 1 and 2 of the draft
+Status: Working draft of slices 1 and 2, and the first steps of slice 3, of the draft
 [RFC 0015](https://github.com/lang-gti-official/rfcs/pull/16). The RFC is not
 an accepted design; this chapter records what the reference compiler
 implements today and marks the RFC's other parts as future work.
@@ -135,10 +135,13 @@ already driving, and when it is called during failure cleanup (section 7).
 the process's monotonic clock (`std.chrono` names the argument types):
 
 - `std::async::sleep(duration)` takes any `std::chrono` duration and fixes
-  its deadline when it is called, at the clock's current reading plus
-  `duration`. A duration past the clock's range sleeps until the end of that
-  range instead of failing.
+  its deadline when it is called, at the scheduler's current reading
+  (`std::async::now()`) plus `duration`. A duration past the clock's range
+  sleeps until the end of that range instead of failing.
 - `std::async::sleep_until(deadline)` takes a `std::chrono::steady_time_point`.
+- `std::async::now()` returns the scheduler's reading as a
+  `std::chrono::steady_time_point`: the steady clock's, except under the
+  virtual clock below. Compute `sleep_until` deadlines from it.
 
 Both return a `std::async::sleep_awaitable`. Awaiting it suspends the task
 until the deadline has passed and produces
@@ -182,8 +185,44 @@ order among tasks that are runnable together. Programs that need a fixed
 interleaving give the tasks involved one shared deadline, as
 `sleep_until` allows.
 
-If the steady clock cannot be read, `sleep` and `run` panic. The timer queue
-belongs to the thread, like the run queue.
+If the steady clock cannot be read, `sleep`, `now` and `run` panic. The
+timer queue belongs to the thread, like the run queue.
+
+**Virtual clock.** `T std::async::run_with_virtual_clock<T>(std::task<T>
+task)` drives tasks exactly as `run` does, but on a virtual clock instead of
+the steady clock. The virtual reading starts at the steady clock's reading
+when the call begins and changes only when no task is runnable: instead of
+blocking the thread, `run_with_virtual_clock` moves the virtual clock straight
+to the earliest deadline. The scheduler, `std::async::now()` and `sleep` read
+the virtual clock, so every round depends only on the program: tests can
+assert exact wake orders and exact elapsed virtual times, and hours of sleep
+take no wall time.
+
+```gti
+import std.async;
+import std.chrono;
+
+async expected<int64_t, std::async::wait_error> nap() {
+  await std::async::yield_now();
+  auto start = std::async::now();
+  ?await std::async::sleep(std::chrono::hours(2));
+  return std::async::now().time_since_origin().count() -
+         start.time_since_origin().count();  // exactly two hours
+}
+
+int main() {
+  auto slept = std::async::run_with_virtual_clock(nap());
+  return slept.has_value() && slept.value() == 7200000000000i64 ? 0 : 1;
+}
+```
+
+The task argument starts before the call (section 2), so its code before its
+first suspension still reads the steady clock; a test that measures from the
+start awaits `yield_now()` first, as above. `std::chrono::steady_clock::now()`
+always reads the real clock, inside a virtual run too, and after the call
+returns `now()`, `sleep` and `run` use the steady clock again.
+`run_with_virtual_clock` panics where `run` does, including when it is called
+from inside a running task.
 
 ## 6. Borrowing
 
@@ -193,9 +232,10 @@ valid across `await`, and a borrow may stay open across a suspension, such as
 an argument that borrows a temporary in `use(make(), await next())`.
 
 An async function may take reference parameters and by-value parameters that
-hold borrowed state. The task holds the loans of those arguments until it is
-consumed, so the caller cannot use a borrowed owner in a conflicting way while
-the task lives; such a use is the ordinary borrow error `GTI-S2017`:
+hold borrowed state, any number of each. The task holds the loans of those
+arguments until it is consumed, so the caller cannot use a borrowed owner in a
+conflicting way while the task lives; such a use is the ordinary borrow error
+`GTI-S2017`:
 
 ```gti
 struct Buffer {
@@ -218,6 +258,16 @@ async int32_t caller() {
   return size;
 }
 ```
+
+Each such argument keeps its own access in the task, except that the task's
+first borrowing argument is held at the task's own access: exclusive when any
+borrowing parameter's type grants exclusive access. A `std::task<T>` grants
+exclusive access, so passing tasks to a function such as
+`async int32_t both(std::task<int32_t> a, std::task<int32_t> b)` holds what
+`a` borrows exclusively even when `a` only reads it, while `b` keeps its own
+access: a caller may read what `b` reads, but not what `a` reads, until the
+combined task is consumed. Two arguments that borrow one owner in conflicting
+ways are rejected at the call (`GTI-S2017`).
 
 ## 7. Failure
 
@@ -244,8 +294,7 @@ These parts of RFC 0015 are future work:
 - cancellation, task groups and the awaited `cancel()` (slice 3), which will
   also allow a `?` exit while a task is owned and make a sleep end early with
   `wait_error::cancelled`;
-- async sockets, HTTP and processes (slices 4 and 5), and a test clock for
-  timers;
+- async sockets, HTTP and processes (slices 4 and 5);
 - multi-threaded scheduling, and sending tasks between threads;
 - user-defined awaitable types;
 - the C++ backend, which rejects async functions; they require the LLVM

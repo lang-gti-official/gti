@@ -6090,9 +6090,19 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
       {
         std::vector<MirLoanDependency> expectedSources;
         const auto appendSources = [&](const MirOperand &operand,
-                                       const SemanticType *parameter =
-                                           nullptr) {
+                                       const SemanticType *parameter = nullptr,
+                                       bool primary = false) {
           auto sources = dependencySources(dependencySources, operand);
+          // The primary supplier's loan holds the call's declared result
+          // access, checked above. A by-value carrier whose own loan is
+          // shared lends it at that access when the result type grants
+          // exclusive access (a task relays a read-only borrow through its
+          // mutable stored reference): the result is stricter than its
+          // input, never weaker. Every other supplier keeps its own access.
+          if (primary && parameter != nullptr &&
+              parameter->kind != SemanticType::Reference && !sources.empty() &&
+              instruction.borrowAccess == AccessMode::Mutable)
+            sources.front().access = AccessMode::Mutable;
           // A direct reference input lends exactly its declared permission,
           // irrespective of the mutability of the caller's owning binding.
           // Borrowed-carrier inputs retain their independently checked fields.
@@ -6126,7 +6136,10 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
             appendSources(instruction.operands[parameter],
                           parameter < instruction.parameterTypes.size()
                               ? &instruction.parameterTypes[parameter]
-                              : nullptr);
+                              : nullptr,
+                          instruction.borrowOrigin ==
+                                  BorrowOriginKind::Argument &&
+                              parameter == instruction.borrowArgument);
           }
         }
         if (inlineSources)
