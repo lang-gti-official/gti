@@ -3352,6 +3352,10 @@ int buildProjectPlan(
     progress.finish(false);
     return exitCode(ExitStatus::Compilation);
   }
+  // Unit flags describe the requested target. A recursively built dependency
+  // keeps its single-unit producer contract even for an incremental consumer.
+  const auto codegen =
+      capturedLibrary ? lang::LlvmCodegenUnits{} : options.codegenPolicy(&plan);
   const lang::driver::ExecutableBuildResult result =
       lang::driver::buildExecutable(
           lang::driver::ExecutableBuildRequest(
@@ -3365,7 +3369,7 @@ int buildProjectPlan(
                   plan.rawPointerAuditLibraryFindings())
                   .withBackend(plan.backend())
                   .withMirLoweringJobs(nativeJobs)
-                  .withLlvmCodegenUnits(options.codegenPolicy(&plan))
+                  .withLlvmCodegenUnits(codegen)
                   .withCompileLimits(plan.compileLimits()),
               toolchain, plan.generatedSource(), plan.output(), cppCompiler,
               nativeInputs, plan.keepCpp(), true, options.verbose,
@@ -3751,8 +3755,7 @@ int runProjectAttempt(
 
   lang::driver::ProjectBuildOverrides overrides;
   overrides.automaticLibraries = options.command != ProjectCommand::Check &&
-                                 !options.emitMir && !options.buildReport &&
-                                 options.codegenPolicy().units == 1;
+                                 !options.emitMir && !options.buildReport;
   overrides.sourceOnlyLibraries = sourceOnlyLibraries;
   overrides.optimization = options.optimization;
   overrides.cppStandard = options.standard;
