@@ -977,7 +977,9 @@ compiler stamp authenticates the entire record. Tests, raw-pointer audits
 and cache-disabled builds take the complete path.
 
 HIR can restore a body’s full-expression assignments when its current
-value edges and ordered roots match a previous lowering. Root selection and
+value edges and ordered roots match a previous lowering. Value labels are
+relative to the body's first value, so renumbering an unrelated body cannot
+invalidate an otherwise identical assignment. Root selection and
 cleanup obligations still use the current semantic model. Both the application
 borrow check and executable MIR lowering can restore identical expression-boundary
 queries from the previous build. This includes checks in imported application
@@ -987,7 +989,10 @@ application check still verifies the current program and its call contracts.
 Across invocations, an incremental executable or test build on macOS or Linux
 can also reuse the structural verification of a function body. The verifier
 keys the proof on the lowered body and the callee facts its structural checks
-consult. The verifier reconstructs the current flow of borrowed values through
+consult. For checks imported from a verified package, the compiler matches
+declarations and concrete instances by their source and checked arguments
+even when the consumer numbered them differently. The verifier reconstructs
+the current flow of borrowed values through
 calls and storage. It can reuse a successful body-local borrow check when that
 flow also matches. A change to a callee can invalidate its unchanged callers.
 Whole-program lifetime and persistent-storage checks still run. The driver publishes proofs

@@ -31,6 +31,27 @@ GTI_UNIT_TEST(incremental_hir_expression_inputs) {
       return 1;
     value.fullExpression = 0;
   }
+  // An unrelated function shifted all the program-wide labels. Keep the
+  // same graph, then change a single edge and the distinction from zero.
+  auto shifted = body;
+  for (auto &value : shifted.values)
+    value.id += 40;
+  shifted.values[2].operands = {41};
+  shifted.values[2].receiver = 42;
+  shifted.fullExpressions.front().roots = {43};
+  const auto shiftedKey = warm.key(shifted);
+  if (shiftedKey != key || !warm.apply(shiftedKey, shifted))
+    return 1;
+  for (auto &value : shifted.values) {
+    if (value.fullExpression != 1)
+      return 1;
+    value.fullExpression = 0;
+  }
+  for (HirValueId id : {0, 41, 43}) {
+    shifted.values[2].receiver = id;
+    if (warm.apply(warm.key(shifted), shifted))
+      return 1;
+  }
   body.values[2].receiver.reset();
   if (warm.apply(warm.key(body), body))
     return 1;

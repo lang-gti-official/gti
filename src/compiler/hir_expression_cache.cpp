@@ -36,19 +36,38 @@ std::string HirExpressionCache::key(const HirBody &body) const {
     else
       word(bytes, static_cast<std::uint32_t>(n));
   };
+  // A completed value graph uses program-wide labels. They can all shift
+  // when another consumer instantiates a different function first. Keep
+  // zero separate and preserve every relative edge, including missing,
+  // repeated and out-of-order targets. The old key began with a positive
+  // number of values and must never match this representation.
+  append(0);
+  const auto base = body.values.front().id;
+  const auto value = [&](HirValueId id) {
+    if (id == 0) {
+      append(0);
+      return;
+    }
+    const auto delta = id >= base ? id - base : base - id;
+    if (delta > (std::numeric_limits<std::uint32_t>::max() - 2) / 2) {
+      valid = false;
+      return;
+    }
+    append(2 * delta + (id >= base ? 1 : 2));
+  };
   append(body.values.size());
   for (const auto &v : body.values) {
     if (v.fullExpression || !valid)
       return {};
-    append(v.id);
+    value(v.id);
     append(v.operands.size() + v.sequencedInputs.size() +
            v.receiver.has_value());
     for (auto id : v.operands)
-      append(id);
+      value(id);
     for (auto id : v.sequencedInputs)
-      append(id);
+      value(id);
     if (v.receiver)
-      append(*v.receiver);
+      value(*v.receiver);
   }
   append(body.fullExpressions.size());
   for (const auto &e : body.fullExpressions) {
@@ -57,7 +76,7 @@ std::string HirExpressionCache::key(const HirBody &body) const {
     append(e.id);
     append(e.roots.size());
     for (auto id : e.roots)
-      append(id);
+      value(id);
   }
   return valid ? std::move(bytes) : std::string{};
 }

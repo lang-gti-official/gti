@@ -7323,7 +7323,8 @@ verifyMirLoanFlow(const MirBody &body, std::size_t owner,
   std::string loanKey;
   if (reuse && !structuralKey.empty() && hidden.empty() && !direct && !query &&
       persistent.empty() && !observations) {
-    loanKey = mir_detail::functionLoanVerificationKey(structuralKey, carried);
+    loanKey = mir_detail::functionLoanVerificationKey(
+        structuralKey, carried, reuse->identitiesFor(body));
     if (!loanKey.empty() && reuse->reuseVerifiedFunction(loanKey))
       return {};
   }
@@ -12381,7 +12382,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
   std::string functionKey;
   if (!observations && body.kind == MirBodyKind::Function && reuse &&
       reuse->functionReceiptsEnabled()) {
-    functionKey = mir_detail::functionBodyVerificationKey(body, program);
+    functionKey = mir_detail::functionBodyVerificationKey(
+        body, program, reuse->identitiesFor(body));
     if (!functionKey.empty() && reuse->reuseVerifiedFunction(functionKey))
       return verifyMirLoanFlow(body, owner, {}, nullptr, nullptr, {},
                                observations, program, analysis, reuse,
