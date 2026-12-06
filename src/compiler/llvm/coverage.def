@@ -569,6 +569,7 @@ LLVM_COVERAGE_ENTRY(AsyncWakerIsNone, 13, LLVM_COVERAGE_IMPLEMENTED("llvm_class_
 LLVM_COVERAGE_ENTRY(AsyncWakerNext, 13, LLVM_COVERAGE_IMPLEMENTED("llvm_class_execution", "async-frames"), None, "draft RFC 0015 heap frame: ramp, resume function and frame header operations")
 LLVM_COVERAGE_ENTRY(AsyncWakerSetNext, 13, LLVM_COVERAGE_IMPLEMENTED("llvm_class_execution", "async-frames"), None, "draft RFC 0015 heap frame: ramp, resume function and frame header operations")
 LLVM_COVERAGE_ENTRY(AsyncWakerResume, 13, LLVM_COVERAGE_IMPLEMENTED("llvm_class_execution", "async-frames"), None, "draft RFC 0015 heap frame: ramp, resume function and frame header operations")
+LLVM_COVERAGE_ENTRY(AsyncFailureCleanupActive, 13, LLVM_COVERAGE_IMPLEMENTED("llvm_class_execution", "async-frames"), None, "draft RFC 0015 run queue: reads the thread's failure-cleanup context")
 LLVM_COVERAGE_SENTINEL(Count)
 LLVM_COVERAGE_END()
 

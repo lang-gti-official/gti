@@ -5626,9 +5626,10 @@ destroying an aggregate that may still own a running task is `GTI-S2137`.
 Without that rule the aggregate's destruction would end the loan while the
 frame could still run from the queue and write through it. Moving out the one
 field that owns the aggregate's task empties it as moving the aggregate does.
-Failure cleanup still ends a task without consuming it; the frame is then
-never resumed unless cleanup itself runs the queue (see the plan's open
-items).
+Failure cleanup still ends a task without consuming it. Its frame stays
+allocated and may stay queued, or await a queued frame, while holding loans
+whose referents the same cleanup destroys, so `std::tasks::run` refuses to
+run during failure cleanup (described below) and the frame never resumes.
 
 `lowerMirAsyncFrames` runs as the last optimizer stage at every level,
 including O0, on bodies no pass has edited. It keeps the body, its blocks and
@@ -5686,6 +5687,20 @@ lower reachable bodies only, and synchronous code consumes a task only through
 are retained. Safety-check discharge skips async bodies: a discharge must
 replay on the frame-lowered body, whose resume dispatch enters suspension
 blocks past the guards that proved it.
+
+Only `std::tasks::run` resumes frames (through `async_waker_resume`, which is
+compiler-private), and it first asks the `async_failure_cleanup_active`
+intrinsic whether the thread is inside a failure-cleanup scope, panicking if
+so. The argument that this suffices: the task audit rejects every normal path
+that may destroy a task, so only a failure chain destroys one; every body
+whose failure chain runs code enters the thread's cleanup scope at the
+chain's first instruction and leaves it only to propagate, and a chain never
+rejoins normal execution, so every later call to `run` on that thread is
+inside a scope until the process or managed worker ends. A failure inside a
+task `run` drives is contained in that frame and terminates without returning
+to the loop. The abandoned frames are never released; the failing process or
+worker ends first. Task cancellation (slice 3) replaces this with an awaited
+cancel.
 
 The LLVM backend's frame representation is described in
 [the backend document](backend.md#llvm-async-frames).

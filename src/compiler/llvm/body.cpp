@@ -1070,6 +1070,9 @@ private:
                     resume, {woken});
       return nullptr;
     }
+    case IntrinsicKind::AsyncFailureCleanupActive:
+      expect(0);
+      return failures.cleanupActive(ir);
     default:
       throw BackendUnsupportedError(
           "LLVM task abandonment arrives with async cancellation");
@@ -1459,7 +1462,7 @@ private:
         return threads.emit(ir, threadStage);
       }
       if (instruction.intrinsic >= IntrinsicKind::AsyncTaskReady &&
-          instruction.intrinsic <= IntrinsicKind::AsyncWakerResume)
+          instruction.intrinsic <= IntrinsicKind::AsyncFailureCleanupActive)
         return asyncOperation(instruction);
       if (instruction.intrinsic == IntrinsicKind::FunctionPointerFromItem)
         return formFunctionPointer(instruction);

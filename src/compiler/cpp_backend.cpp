@@ -152,6 +152,11 @@ BackendArtifact CppBackend::generate(LoweredProgram program) {
         findMirBody(verified->program().mir(), row.identity.address);
     if (!body)
       continue;
+    // Draft RFC 0015 frames exist only in the LLVM backend; this frozen
+    // backend (ADR 031) has no frame representation.
+    if (body->async || body->asyncResume)
+      throw BackendUnsupportedError("async functions require the LLVM backend",
+                                    row.identity.source);
     for (const auto &constant : body->programConstantSubstitutions)
       if (std::holds_alternative<ConstantAggregateValue>(constant.constant))
         throw BackendUnsupportedError(

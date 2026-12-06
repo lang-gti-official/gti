@@ -50,8 +50,18 @@ namespace gti_internal {
 export namespace std::tasks {
   /// Runs scheduled tasks on this thread until `task` finishes, then returns
   /// its result. Panics when no task is runnable before `task` finishes,
-  /// and when called from inside a task that `run` is already driving.
+  /// when called from inside a task that `run` is already driving, and when
+  /// called during failure cleanup.
   T run<T>(std::task<T> task) {
+    // Failure cleanup is the only code that destroys an unfinished task, and
+    // a failure never rejoins normal execution. That task's frame, and any
+    // queued frame whose completion would wake it, may hold borrows of
+    // storage cleanup has already destroyed, so no frame may resume from here
+    // on. Checking at entry suffices: a failure inside a running task
+    // terminates there and never returns to the loop below.
+    if (gti_internal::async_failure_cleanup_active()) {
+      gti_internal::panic("std::tasks::run cannot run tasks during failure cleanup");
+    }
     if (gti_internal::async_running) {
       gti_internal::panic("std::tasks::run cannot be nested inside a running task");
     }

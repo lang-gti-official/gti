@@ -942,6 +942,10 @@ gti_rt_failure_cleanup_leave_v1(const gti_failure_record_v2 *token) {
   incomingCleanup = {};
 }
 
+extern "C" uint8_t gti_rt_failure_cleanup_active_v1(void) {
+  return incomingCleanup.record != nullptr ? 1 : 0;
+}
+
 extern "C" void gti_rt_failure_cleanup_check_v1(
     const gti_failure_record_v2 *secondary,
     const gti_failure_artifact_descriptor_v1 *artifact) {

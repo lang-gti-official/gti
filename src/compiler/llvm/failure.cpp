@@ -366,6 +366,14 @@ void Failures::leaveCleanup(llvm::IRBuilder<> &ir, llvm::Value *token) {
   ir.CreateBr(done);
   ir.SetInsertPoint(done);
 }
+llvm::Value *Failures::cleanupActive(llvm::IRBuilder<> &ir) {
+  if (!containment_)
+    return ir.CreateICmpNE(ir.CreateCall(declareRuntimeService(
+                               session, RuntimeService::FailureCleanupActive)),
+                           ir.getInt8(0));
+  return ir.CreateIsNotNull(
+      ir.CreateLoad(session.layouts().pointer(), slot(ir, incomingRecord_)));
+}
 void Failures::checkIncomingCleanup(llvm::IRBuilder<> &ir,
                                     llvm::Value *secondary) {
   if (!containment_) {

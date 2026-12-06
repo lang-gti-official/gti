@@ -426,6 +426,8 @@ namespace gti_internal {
   void async_waker_set_next(gti_internal::async_waker waker, gti_internal::async_waker next);
   // Runs the frame until it next suspends or completes.
   void async_waker_resume(gti_internal::async_waker waker);
+  // Whether this thread is running failure cleanup.
+  bool async_failure_cleanup_active();
 }
 
 // Results are ordinary source classes in the global prelude vocabulary.

@@ -1,0 +1,54 @@
+// Async functions and await (draft RFC 0015, slice 1). Calling an async
+// function starts a task, which runs until its first `await` that suspends;
+// `std::tasks::run` drives every scheduled task on this thread, first in,
+// first out, until the task it is given finishes. `yield_now` lets the other
+// scheduled tasks run first. A task may borrow its caller's storage: the
+// caller cannot touch that storage again until the task is awaited.
+import std.tasks;
+
+struct Tally {
+  mut int32_t total;
+};
+
+// Counts to `rounds`, adding into `tally` and yielding after each step, so
+// several counters interleave in the order they were started.
+async int32_t count(int32_t id, int32_t rounds, mut Tally& tally) {
+  for (mut int32_t round = 1; round <= rounds; round += 1) {
+    std::print("counter ");
+    std::print(id);
+    std::print(" step ");
+    std::println(round);
+    tally.total += round;
+    await std::tasks::yield_now();
+  }
+  return id * 100 + rounds;
+}
+
+// Each counter borrows its own tally, so all three may run at once.
+async int32_t interleave() {
+  mut Tally first{.total = 0};
+  mut Tally second{.total = 0};
+  mut Tally third{.total = 0};
+  std::task<int32_t> a = count(1, 2, first);
+  std::task<int32_t> b = count(2, 3, second);
+  std::task<int32_t> c = count(3, 1, third);
+  int32_t results = await a + await b + await c;
+  // Every task was awaited, so the tallies are free again.
+  return results + first.total + second.total + third.total;
+}
+
+// A task that never suspends has finished before the call returns; awaiting
+// it takes its result without suspending.
+async int32_t ready() { return 7; }
+
+async int32_t both() {
+  std::task<int32_t> done = ready();
+  return await done + await interleave();
+}
+
+int main() {
+  int32_t result = std::tasks::run(both());
+  std::print("result ");
+  std::println(result);
+  return result == 7 + 102 + 203 + 301 + 3 + 6 + 1 ? 0 : 1;
+}

@@ -143,9 +143,14 @@ SignaturePrinter::function(const FunctionInfo &info,
   if (declaration != nullptr && declaration->isConstexpr()) {
     result += declaration->isConsteval() ? "consteval " : "constexpr ";
   }
+  // `async T f(...)` is written with its body's result type; the call's
+  // std::task<T> follows from the keyword, so show the source spelling.
   if (declaration != nullptr && declaration->isAsync()) {
     result += "async ";
   }
+  const bool async = declaration != nullptr && declaration->isAsync() &&
+                     returnType.kind == SemanticType::Class &&
+                     returnType.arguments.size() == 1;
   const bool conversion =
       declaration != nullptr && declaration->operatorName() &&
       (declaration->operatorName()->kind == OverloadedOperator::Conversion ||
@@ -165,9 +170,9 @@ SignaturePrinter::function(const FunctionInfo &info,
       result += types.print(returnType) + " ";
     result += functionName(info);
   } else {
-    result += regionType(returnType, declaration == nullptr
-                                         ? nullptr
-                                         : &declaration->returnType()) +
+    result += regionType(async ? returnType.arguments.front() : returnType,
+                         declaration == nullptr ? nullptr
+                                                : &declaration->returnType()) +
               " " + functionName(info);
   }
   if (selected != nullptr &&

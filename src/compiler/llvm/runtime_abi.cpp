@@ -168,6 +168,11 @@ llvm::Function *declareRuntimeService(Session &session,
     name = "gti_rt_failure_cleanup_check_v1";
     parameters = {ptr, ptr};
     break;
+  case RuntimeService::FailureCleanupActive:
+    noUnwind = true;
+    name = "gti_rt_failure_cleanup_active_v1";
+    result = llvm::Type::getInt8Ty(context);
+    break;
   }
   if (name.empty())
     throw std::logic_error("unknown LLVM runtime service identity");

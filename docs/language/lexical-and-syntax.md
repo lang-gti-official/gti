@@ -91,11 +91,10 @@ conformance block rather than a loop ([protocol
 concepts](concepts.md#protocol-concepts-and-conformance-blocks)). `typename`
 was already reserved as a C++ spelling, so no valid program changes meaning.
 
-`async` and `await` are keywords reserved for asynchronous functions, which
-are proposed by the draft
-[RFC 0015](https://github.com/lang-gti-official/rfcs/pull/16) and not
-implemented. Neither may be used as an identifier (`GTI-P0002`). The compiler
-parses the proposed syntax only so that it can reject it precisely:
+`async` and `await` are keywords of asynchronous functions, proposed by the
+draft [RFC 0015](https://github.com/lang-gti-official/rfcs/pull/16) and
+implemented in part ([async functions and await](async.md)). Neither may be
+used as an identifier (`GTI-P0002`). The syntax is:
 
 - `async` is a function declaration specifier in the position of `constexpr`
   and `consteval`, after `unsafe`, `virtual` and `static` and before `mut` and
@@ -109,11 +108,11 @@ parses the proposed syntax only so that it can reject it precisely:
   prefix operators, so `?await x` is `?(await x)` and `await a + b` is
   `(await a) + b`. `await` with no operand is a syntax error.
 
-Semantic analysis rejects every async function (`GTI-S2131`) and every
-`await` that is not directly inside an async function (`GTI-S2132`), including
-one in a lambda, an initializer or a default argument. An `await` directly in
-an async function's body is covered by that function's `GTI-S2131` and is not
-reported again. No async program reaches HIR, MIR or a backend.
+Semantic analysis rejects the async forms that are parsed but not supported
+yet, such as members and `main` (`GTI-S2131`), and every `await` that is not
+directly inside an async function (`GTI-S2132`), including one in a lambda,
+an initializer or a default argument. The [async chapter](async.md) states
+the accepted forms and their meaning.
 
 `sizeof` and `alignof` are reserved word operators. They cannot be used as
 identifiers and are accepted only in the parenthesized type forms

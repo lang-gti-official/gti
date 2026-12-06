@@ -1,0 +1,181 @@
+# Async Functions and Await
+
+Status: Working draft of slice 1 of the draft
+[RFC 0015](https://github.com/lang-gti-official/rfcs/pull/16). The RFC is not
+an accepted design; this chapter records what the reference compiler
+implements today and marks the RFC's other parts as future work.
+
+An async function is a function whose body can pause at an `await` and
+continue later, without a thread of its own. Calling one starts a **task**;
+awaiting the task waits for its body to finish and takes its result. Slice 1
+runs tasks on one thread with a deterministic scheduler and has no I/O,
+timers or cancellation yet.
+
+## 1. Declaring an async function
+
+`async` is a function declaration specifier written where `constexpr` would
+be ([lexical syntax](lexical-and-syntax.md#23-tokens-and-identifiers)):
+
+```gti
+import std.tasks;
+
+async int32_t answer(int32_t base) {
+  await std::tasks::yield_now();
+  return base + 1;
+}
+```
+
+The declared result type is what the body returns. A call has the type
+`std::task<T>`, where `T` is that declared type; `async void f()` returns
+`std::task<void>`. Generic async functions are supported and instantiate like
+other generic functions.
+
+Slice 1 accepts namespace-scope functions only. These forms are rejected with
+`GTI-S2131` ("not supported yet"): member functions, `main`, parameter packs,
+macros and test functions, native linkage, and native callbacks. Constructors,
+destructors, operators, conversions, async lambdas and repeated or
+`constexpr`-combined `async` are syntax errors. The result type cannot be a
+reference or hold borrowed state, a task included (`GTI-S2133`): the result
+outlives the call.
+
+An async function is called to start a task; it cannot be used as a function
+value, function pointer or callable (`GTI-S2139`).
+
+## 2. Tasks
+
+`std::task<T>` is a prelude class. A task owns the running or finished body
+of one call. It is move-only, cannot be copied, and cannot be transferred to
+or shared with another thread.
+
+**Eager start.** A call runs the body immediately, on the caller's thread,
+until its first suspension or until it returns. A task that never suspends
+has finished before the call returns.
+
+**Every task must be consumed.** A task is consumed by awaiting it or by
+passing it to `std::tasks::run`; moving it to another owner keeps it alive.
+The compiler rejects:
+
+- an expression statement that discards a task (`GTI-S2136`);
+- a normal path that can reach the end of a task's scope, a `return`,
+  `break` or `continue` while the task is still owned, including through an
+  aggregate, payload, capture or container that owns it (`GTI-S2137`); the
+  diagnostic points at the task's creation and names the exit;
+- a `?` exit while a task is still owned (`GTI-S2138`). Waiting for such a
+  task first requires cancellation, which slice 1 does not have.
+
+## 3. Await
+
+`await operand` is a prefix operator inside an async function body. Its
+operand must satisfy the prelude concept `std::awaitable`; only standard
+library units may declare conformance blocks for it (`GTI-S2134`). Slice 1
+has two awaitable types: `std::task<T>`, whose `await` produces `T`, and
+`std::tasks::yield_awaitable`.
+
+`await` owns its operand. A temporary is consumed in place, and a named local
+or by-value parameter is moved, so it is unavailable afterwards. Awaiting any
+other place, such as a field or the referent of a reference, is `GTI-S2135`.
+An `await` outside an async function, including in a lambda inside one, is
+`GTI-S2132`.
+
+Awaiting a finished task takes its result without suspending. Awaiting an
+unfinished one suspends the awaiting body; when the awaited body returns, the
+awaiting task is scheduled and resumes with the result.
+
+`await` has the precedence of the other prefix operators, so `?await f()`
+applies `?` to the awaited result and propagates an error value out of the
+awaiting async function:
+
+```gti
+async expected<int32_t, lookup_error> combined(int32_t key) {
+  int32_t first = ?await lookup(1);
+  int32_t second = ?await lookup(key);
+  return first + second;
+}
+```
+
+## 4. Running tasks: `std.tasks`
+
+The scheduler is the standard module `std.tasks`, imported explicitly; it is
+not part of the `std` aggregate. RFC 0015 names it `std.async`, which cannot
+be spelled while `async` is a keyword, so the module name is provisional.
+
+- `T std::tasks::run<T>(std::task<T> task)` drives tasks on the current
+  thread until `task` finishes and returns its result. It is the bridge from
+  synchronous code: start the outermost task and pass it to `run`.
+- `std::tasks::yield_now()` returns a `yield_awaitable`; awaiting it
+  suspends the caller and schedules it behind every task already scheduled.
+
+Scheduling is first in, first out: tasks resume in the order they were
+scheduled, so the same program always interleaves the same way. A build
+whose program keeps an async function's body but does not import `std.tasks`
+stops with `GTI-S2131`: a finishing task wakes its awaiter through that
+module's run queue.
+
+`std::tasks::run` panics when no task is runnable before `task` finishes,
+when it is called from inside a task that `run` is already driving, and when
+it is called during failure cleanup (section 6).
+
+## 5. Borrowing
+
+Each local of an async function lives in the task's frame, which does not
+move while the task is suspended. References between locals therefore stay
+valid across `await`, and a borrow may stay open across a suspension, such as
+an argument that borrows a temporary in `use(make(), await next())`.
+
+An async function may take reference parameters and by-value parameters that
+hold borrowed state. The task holds the loans of those arguments until it is
+consumed, so the caller cannot use a borrowed owner in a conflicting way while
+the task lives; such a use is the ordinary borrow error `GTI-S2017`:
+
+```gti
+struct Buffer {
+  mut int32_t size;
+  void clear() mut { this.size = 0; }
+};
+
+async int32_t fill(mut Buffer& buffer) {
+  await std::tasks::yield_now();
+  buffer.size += 1;
+  return buffer.size;
+}
+
+async int32_t caller() {
+  mut Buffer buffer{.size = 0};
+  auto pending = fill(buffer);
+  // buffer.clear();  // GTI-S2017: the task still borrows buffer mutably
+  int32_t size = await pending;
+  buffer.clear();      // accepted: the task was consumed
+  return size;
+}
+```
+
+## 6. Failure
+
+A failure inside a task is contained there: the task's live locals are
+cleaned up and the process terminates with the failure report, as for any
+other failure ([execution](execution.md)). A failure in synchronous code runs
+its ordinary cleanup and terminates.
+
+Failure cleanup is the only code that destroys a task without consuming it.
+The destroyed task's frame may still be scheduled, or be awaiting a task that
+is, and it may borrow storage that the same cleanup destroys. Such a frame
+must never run again, so `std::tasks::run` called during failure cleanup, for
+example from a destructor, panics before any task resumes. That panic is a
+second failure, reported as `GTI-R0014` with both records. The frame of a
+task destroyed this way is not released: its memory is reclaimed when the
+failing process or managed worker thread ends.
+
+## 7. Not yet supported
+
+These parts of RFC 0015 are future work:
+
+- async member functions, async `main`, async lambdas, and async functions
+  with parameter packs;
+- cancellation, task groups and the awaited `cancel()` (slice 3), which will
+  also allow a `?` exit while a task is owned;
+- timers and a sleep awaitable (slice 2), and async sockets, HTTP and
+  processes (slices 4 and 5);
+- multi-threaded scheduling, and sending tasks between threads;
+- user-defined awaitable types;
+- the C++ backend, which rejects async functions; they require the LLVM
+  backend.

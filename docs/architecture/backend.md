@@ -6701,8 +6701,10 @@ The intrinsics operate on the header: `async_task_ready` reads `done`;
 `async_task_set_waiter` records the waker and returns whether the task is
 unfinished; `async_task_take` moves the result out of the frame and releases
 it; the waker operations read and write `next`, and `async_waker_resume` calls
-the stored resume function. `async_task_abandon` is unsupported until async
-cancellation. With debug information the resume function carries the async
+the stored resume function. `async_failure_cleanup_active` reads the thread's
+failure-cleanup context: the generated thread-local record under managed-worker
+containment, otherwise the runtime's `gti_rt_failure_cleanup_active_v1`.
+`async_task_abandon` is unsupported until async cancellation. With debug information the resume function carries the async
 function's line table but no local variables (`DebugInfo::beginAsyncResume`).
 
 ### LLVM code generation units

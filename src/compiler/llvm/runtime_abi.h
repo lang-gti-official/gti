@@ -28,6 +28,7 @@ enum class RuntimeService {
   EnterFailureCleanup,
   LeaveFailureCleanup,
   CheckFailureCleanup,
+  FailureCleanupActive,
   EnterThreadFailureSink,
   LeaveThreadFailureSink,
   PublishThreadFailure,

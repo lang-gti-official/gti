@@ -8333,6 +8333,8 @@ auto SemanticVisitor::Impl::trustedIntrinsicKind(
         {"async_waker_next", IntrinsicKind::AsyncWakerNext},
         {"async_waker_set_next", IntrinsicKind::AsyncWakerSetNext},
         {"async_waker_resume", IntrinsicKind::AsyncWakerResume},
+        {"async_failure_cleanup_active",
+         IntrinsicKind::AsyncFailureCleanupActive},
     };
     for (const auto &[spelling, intrinsic] : async)
       if (name == spelling)
@@ -14847,7 +14849,7 @@ auto SemanticVisitor::Impl::analyzeIntrinsicCall(
     return;
   }
   if (intrinsic >= IntrinsicKind::AsyncTaskReady &&
-      intrinsic <= IntrinsicKind::AsyncWakerResume) {
+      intrinsic <= IntrinsicKind::AsyncFailureCleanupActive) {
     analyzeAsyncIntrinsicCall(expr, declaration);
     bindIntrinsicCallDeclaration(expr, declaration);
     return;

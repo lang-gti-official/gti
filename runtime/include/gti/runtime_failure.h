@@ -220,6 +220,9 @@ void gti_rt_failure_cleanup_leave_v1(const gti_failure_record_v2 *token);
 void gti_rt_failure_cleanup_check_v1(
     const gti_failure_record_v2 *secondary,
     const gti_failure_artifact_descriptor_v1 *artifact);
+/* 1 while the current thread is inside a cleanup scope entered above, else 0.
+ * A failure chain enters its scope before running any cleanup code. */
+uint8_t gti_rt_failure_cleanup_active_v1(void);
 
 gti_failure_report_result_v1 gti_rt_failure_write_report_v2(
     const gti_failure_record_v2 *record,

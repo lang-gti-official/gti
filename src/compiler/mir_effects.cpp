@@ -532,6 +532,9 @@ constexpr auto intrinsicEffects = std::to_array<MirEffectTraits>({
                     .invokesRuntime = true,
                     .mayTrap = true,
                     .invokesUserCode = true}, // AsyncWakerResume
+    // Reads the thread's failure-cleanup context.
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .invokesRuntime = true}, // AsyncFailureCleanupActive
 });
 
 constexpr auto synchronizationEffects = std::to_array<MirEffectTraits>({
@@ -877,6 +880,7 @@ constexpr auto intrinsicNames = std::to_array<std::string_view>({
     "async-waker-next",
     "async-waker-set-next",
     "async-waker-resume",
+    "async-failure-cleanup-active",
 });
 
 constexpr auto synchronizationNames = std::to_array<std::string_view>({

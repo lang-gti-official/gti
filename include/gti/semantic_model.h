@@ -547,6 +547,9 @@ enum class IntrinsicKind {
   AsyncWakerNext,
   AsyncWakerSetNext,
   AsyncWakerResume,
+  // Whether this thread is running failure cleanup. A failure chain never
+  // rejoins normal execution, so std.tasks refuses to resume frames there.
+  AsyncFailureCleanupActive,
   Count,
 };
 

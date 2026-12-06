@@ -27,7 +27,8 @@ Focused current contracts add detail for
 [concepts](concepts.md), [expected values](expected.md),
 [ranges](ranges.md), [raw pointers](raw-pointers.md),
 [native C interoperation](native-c-interop.md),
-[concurrency and atomics](concurrency.md), [I/O](io.md),
+[concurrency and atomics](concurrency.md),
+[async functions and await](async.md) (draft RFC 0015, slice 1), [I/O](io.md),
 [clocks](chrono.md), [processes](process.md), [filesystem](filesystem.md),
 [HTTP and URLs](http.md), [JSON](json.md), [regular expressions](regex.md),
 [binary-to-text encoding](encoding.md), and

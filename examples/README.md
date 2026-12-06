@@ -234,6 +234,7 @@ You do not need to read the entire sequence to find an API pattern:
 | Give a source class owned, void and borrowed profiles | [168: source value profiles](168-source-value-profiles.gti) |
 | Use global source-defined results with constexpr, callbacks and checked borrows | [169: source expected](169-source-expected.gti) |
 | Keep independent per-thread state with lazy initialization and deterministic cleanup | [175: thread-local storage](175-thread-local-storage.gti) |
+| Interleave several computations on one thread with `async` functions, `await` and `std::tasks::run` | [200: async yield](200-async-yield.gti) |
 | Keep views of a local string in a value's text fields without copying the text | [170: view fields](170-view-fields.gti) |
 | Return a caller's text through recursive functions and methods without copying it | [171: recursive text relays](171-recursive-text-relays.gti) |
 | Share an object's lifetime without deep-copying it | [98: shared ownership](098-shared-ownership.gti) |
@@ -455,6 +456,7 @@ the modules other examples import.
 | `193-tcp-line-server.gti` | A loopback line service: `std::tcp::listen`/`connect` by host and port, `serve` driving an application type through the `connection_handler` protocol concept, and `buffered_stream` frames borrowed in place (`span<uint8_t, this>`) until `consume` (LLVM). |
 | `194-borrowed-containers.gti` | Multiple external owners in vectors of text views and shared-reference records; direct indexed copies preserve owners independently of container growth and scope (LLVM). |
 | `194-string-view-subviews.gti` | Counted sub-views: `substr` with clamped counts, in-place `remove_prefix`/`remove_suffix` trimming, owner relay through a by-value `mut` view parameter, and the `GTI-R0007` boundary (LLVM). |
+| `200-async-yield.gti` | Async functions (draft RFC 0015, slice 1): eager start, first-in-first-out interleaving through `std::tasks::yield_now`, tasks borrowing their caller's storage until awaited, awaiting a finished task, and `std::tasks::run` (LLVM). |
 | `197-borrowed-yield-cursors.gti` | Cursors whose read-only `operator*` yields a borrow carrier in the cursor's own lifetime parameter: `std::span` frames and an application view type, kept across `++`, bound by value and `auto&` in range-for, `std::input_iterator`/`std::forward_iterator` and a generic algorithm (LLVM). |
 | `143-checked-container-iteration.gti` | shared forward-list cursor copies, exclusive reverse vector writes, predecessor-based linked traversal, and ordered map/set reverse access |
 | `144-checked-view-iteration.gti` | shared and exclusive text/subspan cursors, resource-backed reverse access, and no-copy paired proxies retaining two owning buffers |

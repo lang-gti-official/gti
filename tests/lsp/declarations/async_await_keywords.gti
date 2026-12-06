@@ -1,12 +1,11 @@
-// 'async' and 'await' are keyword tokens, the editor publishes the
-// not-yet-implemented rejection, hover keeps the specifier, and formatting
-// keeps prefix 'await'.
+// 'async' and 'await' are keyword tokens, hover keeps the specifier and the
+// written result type, and formatting keeps prefix 'await'.
 //@ token @async: keyword
 //@ token @await: keyword
-//@ hover @call: async int32_t answer()
+//@ hover @call: async expected<int32_t, int32_t> answer()
 //@ formatting: return ?await answer();
-/*@async*/async int32_t answer() { return 42; }  //~ ERROR GTI-S2131
-async int32_t forward() {  //~ ERROR GTI-S2131
+/*@async*/async expected<int32_t, int32_t> answer() { return 42; }
+async expected<int32_t, int32_t> forward() {
   return ?/*@await*/await /*@call*/answer();
 }
 int main() { return 0; }
