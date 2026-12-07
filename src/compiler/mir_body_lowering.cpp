@@ -17864,12 +17864,18 @@ private:
     }
     if (site.capture != 0 && lambda != nullptr &&
         site.capture <= lambda->captures.size()) {
+      // The place is the environment field itself, so its access is the
+      // capture's own, as a formal's is its binding's: only a mutable
+      // borrowing capture is mutable. The entry loan keeps the access of the
+      // stored references it describes.
       const auto &field = lambda->captures[site.capture - 1];
       return appendPlace({.root = MirPlaceRootKind::Symbol,
                           .symbol = site.captureSymbol,
                           .capture = site.capture,
                           .type = field.type,
-                          .access = access,
+                          .access = field.mode == LambdaCaptureMode::BorrowMut
+                                        ? AccessMode::Mutable
+                                        : AccessMode::ReadOnly,
                           .traits = field.traits,
                           .key = PlaceKey{.domain = output.placeDomain,
                                           .root = site.captureSymbol},
