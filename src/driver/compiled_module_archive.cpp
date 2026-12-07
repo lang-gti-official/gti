@@ -565,7 +565,7 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
   for (const auto &[name, retention] : result.retentions)
     if (!result.symbols.contains(name))
       throw std::invalid_argument("unbound checked package retention");
-  // An older archive does not say what its results hold.
+  // An older archive does not say what its functions keep.
   if (!retentions) {
     result.nativeClosure.clear();
     result.storage.clear();

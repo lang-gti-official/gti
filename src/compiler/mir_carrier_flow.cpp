@@ -6,7 +6,6 @@
 #include "mir_function_summary.h"
 #include "mir_verification_queries.h"
 
-#include <charconv>
 #include <llvm/Support/thread.h>
 
 #include <algorithm>
@@ -17,6 +16,7 @@
 #include <iterator>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <tuple>
 #include <type_traits>
 #include <unordered_map>
@@ -2761,30 +2761,30 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
 std::optional<std::string>
 packageRetention(const MirFunctionInstance &function,
                  const MirRetainingStoreEffects &effects) {
-  if (!effects.effects.empty())
-    return std::nullopt;
   bool named = true;
   const auto name = [&](Root root) {
     if (root.kind == MirPlaceRootKind::This && !root.packElement)
       return std::string("0");
     const auto index =
-        root.packElement
+        root.packElement || function.parameterBindings.size() !=
+                                function.parameterTypes.size()
             ? std::nullopt
             : mirRetainingParameterIndex(function.body, function.parameterTypes,
                                          function.parameterBindings, root);
     named = named && index;
     return std::to_string(index.value_or(0) + 1);
   };
-  std::string returned = effects.returnedOrigins ? "" : "unknown";
-  if (effects.returnedOrigins)
+  std::string record = effects.complete ? "complete" : "partial";
+  if (!effects.returnedOrigins)
+    record += " ?";
+  else
     for (const auto root : *effects.returnedOrigins)
-      returned += (returned.empty() ? "" : ",") + name(root);
-  if (effects.complete && returned.empty())
-    return std::string();
-  if (!named ||
-      function.parameterBindings.size() != function.parameterTypes.size())
+      record += " " + name(root);
+  for (const auto &effect : effects.effects)
+    record += " " + name(effect.destination) + "<" + name(effect.source);
+  if (!named)
     return std::nullopt;
-  return (effects.complete ? "complete;" : "partial;") + returned;
+  return record == "complete" ? std::string() : record;
 }
 
 std::map<MirLoanId, MirConservativeRetention>
@@ -3035,30 +3035,42 @@ MirRetainingStoreEffects deriveSourceEffects(
 }
 
 MirRetainingStoreEffects importedEffects(const MirFunctionInstance &function,
-                                         std::string_view record) {
+                                         const std::string &record) {
   MirRetainingStoreEffects result{.returnedOrigins = std::vector<Root>{},
-                                  .complete = !record.starts_with("partial;")};
-  record.remove_prefix(std::min(record.size(), record.find(';') + 1));
-  if (record == "unknown")
-    result.returnedOrigins.reset();
-  else
-    while (!record.empty()) {
-      const auto end = record.data() + record.size();
-      std::size_t index = 0;
-      const auto parsed = std::from_chars(record.data(), end, index);
-      if (parsed.ec != std::errc{} ||
-          index > function.parameterBindings.size() ||
-          (index == 0 && !function.owner))
-        return {};
-      result.returnedOrigins->push_back(
-          index == 0 ? Root{MirPlaceRootKind::This, 0}
-                     : Root{MirPlaceRootKind::Binding,
-                            function.parameterBindings[index - 1]});
-      record.remove_prefix(parsed.ptr == end ? record.size()
-                                             : parsed.ptr + 1 - record.data());
+                                  .complete = true};
+  bool valid = true;
+  const auto root = [&](std::istream &input) -> Root {
+    std::size_t index = 0;
+    if (!(input >> index) || index > function.parameterBindings.size() ||
+        (index == 0 && !function.owner)) {
+      valid = false;
+      return {};
     }
+    return index == 0 ? Root{MirPlaceRootKind::This, 0}
+                      : Root{MirPlaceRootKind::Binding,
+                             function.parameterBindings[index - 1]};
+  };
+  std::istringstream fields(record);
+  std::string field;
+  if (fields >> field)
+    result.complete = field == "complete";
+  while (fields >> field) {
+    if (field == "?") {
+      result.returnedOrigins.reset();
+      continue;
+    }
+    std::istringstream input(field);
+    const auto first = root(input);
+    if (input.get() == '<')
+      result.effects.push_back({first, root(input)});
+    else if (result.returnedOrigins)
+      result.returnedOrigins->push_back(first);
+  }
+  if (!valid)
+    return {};
   if (result.returnedOrigins)
     std::ranges::sort(*result.returnedOrigins);
+  std::ranges::sort(result.effects);
   return result;
 }
 

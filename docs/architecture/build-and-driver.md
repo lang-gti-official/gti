@@ -4040,12 +4040,13 @@ semantic analysis. HIR can match their resolved field paths and alternatives
 against the native entry. Global return places, restored references and
 unresolved proofs require the source body.
 
-Version 9 also records which inputs a function's result may hold, and whether
-the producer could determine everything the function keeps. A caller's borrow
-checking combines these facts for the functions it calls, however deep the
-chain, so a call to a bound function must answer as its body would.
-A function that keeps an input, or that reads values an owner holds, has no
-native entry. An archive of an older version binds no entries.
+Version 9 also records which inputs a function's result may hold, which inputs
+hold another after the call, and whether the producer could determine all of
+them. A caller's borrow checking combines these facts for the functions it
+reaches through any number of calls, so a bound function must answer as its
+body would. A function that reads values held by one of its inputs' storage has
+no native entry, because callers also inspect that body. An archive of an older
+version binds no entries.
 
 A native entry can also name scalar globals owned by its package. MIR
 computes the transitive read and write set. It is the summary a consumer
