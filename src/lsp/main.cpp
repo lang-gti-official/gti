@@ -2172,6 +2172,8 @@ ProjectAnalysisInputs resolveProjectAnalysisInputs(
   result.packageWarnings = facts.packageWarnings(profile->name);
   result.includeSearchRoots = lang::driver::projectIncludeSearchRoots(facts);
   if (projectTarget != nullptr &&
+      (projectTarget->kind == lang::driver::ProjectTargetKind::Executable ||
+       projectTarget->kind == lang::driver::ProjectTargetKind::Test) &&
       canonicalPath(projectTarget->root) == canonicalPath(entryPath)) {
     result.requireEntryPoint = true;
     result.program.testSuite =

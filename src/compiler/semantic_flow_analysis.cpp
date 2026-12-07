@@ -2054,6 +2054,10 @@ auto SemanticVisitor::Impl::programInitializationUnitOrder() const
     visit(prelude);
   }
   visit(sourceGraph->entryUnit());
+  // A package is checked with all its public modules, imported or not.
+  for (const auto &unit : sourceGraph->sourceUnits())
+    if (unit.role == SourceUnitRole::Application)
+      visit(unit.id);
   return result;
 }
 
