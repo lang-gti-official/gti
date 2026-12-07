@@ -1000,7 +1000,8 @@ An interface and its implementations invalidate each other. The entry unit,
 changed units and their transitive importers still contribute all their
 declarations to HIR and MIR checking, including unreachable callers. Other
 units can reuse the previous check of their unused declarations. The current
-executable roots still demand and check every reachable instance. A private
+executable roots still demand every reachable instance. A matching checked
+package entry can satisfy a demand without reconstructing its body. A private
 compiler stamp authenticates the entire record. Tests, raw-pointer audits
 and cache-disabled builds take the complete path.
 
@@ -3866,6 +3867,12 @@ and borrow checks as application source. The installed toolchain can instead
 restore its independently authenticated recipes directly. Neither route
 requires the library’s implementation files or a list of future element types.
 
+When a development build selects a generic project dependency automatically,
+the compiler can put its already checked instances in a package object alongside
+the source interface. The original exported generic declaration remains
+available for new consumer instantiations. Explicit recipe targets and the
+installed standard library retain their distribution formats.
+
 A registered interface at `<source-root>/lib.gti` supplies the default GTI
 library. The target takes the package name, or the package name with a
 `-lib` suffix when the executable already uses it. With no target table, a
@@ -3939,11 +3946,54 @@ Without that receipt, the consumer generates code from the checked interface.
 
 The compiler verifies the producer before recording its output. Reuse checks
 the compiler, target, profile, sources, embedded inputs, dependencies and exact
-artifact bytes. Reachable app calls and concrete specializations are checked
-in the consumer. A warning-free verification of the same complete source
-closure also covers unused concrete package bodies. The LLVM backend reuses a
-native function when the consumer's checked implementation matches its archived
-implementation. Address-sensitive uses keep their original identity. In
+artifact bytes. A warning-free verification of the same complete source closure also covers
+unused concrete package bodies.
+
+At development optimization level, the producer indexes native entries by
+the package identity, the active transitive source graph, the concrete
+declaration and arguments, and the portable call contract. The archive's
+verified symbol inventory is the index. An archive mounted at a new location
+can use its own package-relative paths. Its other dependencies, configuration,
+embedded bytes and compiler inputs must still match. The local receipt covers
+the exact archive, including both the object and the index. Version 7 keeps
+the package-relative native identity separate from the local verification
+fingerprint. A direct submodule import can use that index when the current
+transitive unit fingerprints are a subset of the verified producer graph.
+A detached import recomputes its package-relative identity from its full
+archived root. Older archives without the native identity take the ordinary
+body path.
+
+Version 8 records a digest of a checked result's parameter or receiver
+suppliers, their access modes and the complete dependency contract. Semantic
+analysis defers a borrowing body only when the signature reconstructs that
+digest. Contracts that need concrete field or enum identities still require
+semantic analysis. HIR can match their resolved field paths and alternatives
+against the native entry. Global return places, restored references and
+unresolved proofs require the source body.
+
+A native entry can also name scalar globals owned by its package. MIR
+computes the transitive read and write set. LLVM independently follows
+direct calls and scalar loads and stores, including cycles, and requires
+exact agreement before emitting the entry. The application retains its
+initialization plan. Matching weak definitions coalesce into one storage
+location, so writes from either side are visible to the other. A missing
+or ambiguous root, address escape, thread-local storage or an unrepresented
+operation prevents reuse of the affected closure.
+
+Before demanding a body, HIR discovery looks up the resolved instance. A hit
+installs a signature, including its parameter bindings, and leaves MIR to
+check the caller against conservative declaration effects. Lowering confirms
+the final concrete identity again. A checked package definition carries
+separate provenance in MIR so a temporary argument still requires a verified
+GTI target, an exact parameter, a call-scoped loan and a non-escaping result.
+A scalar facade's storage proof cannot stand in for that provenance. The producer adapts a proven infallible
+definition to the ordinary fallible declaration ABI. Direct calls within the
+object share private definitions. Exclusions propagate backwards through the
+call graph, including cycles. References to unbound storage, callbacks,
+indirect calls and nonportable operations keep their callers on the ordinary
+path. A missing or ambiguous identity, a new specialization, or a return
+borrow contract that needs body-local places also requires ordinary checking.
+A consumer never generates LLVM text to decide whether an entry matches. In
 incremental development builds, package specializations are partitioned by
 source independently of app functions, so a change confined to the app can
 reuse their object files. With at least six code generation units, the

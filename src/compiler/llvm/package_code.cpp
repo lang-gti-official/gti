@@ -1,16 +1,15 @@
 #include "package_code.h"
-#include "gti/compiled_interface_names.h"
-#include <llvm/ADT/StringExtras.h>
+#include "abi.h"
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/Module.h>
-#include <llvm/Support/SHA256.h>
 #include <llvm/Transforms/Utils/Cloning.h>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace lang::native_llvm {
 namespace {
-using Captures = llvm::SmallVector<llvm::Constant *, 8>;
 
 // These operations keep their meaning across native module boundaries.
 bool portableIntrinsic(const llvm::Function &fn) {
@@ -36,30 +35,14 @@ bool portableIntrinsic(const llvm::Function &fn) {
   }
 }
 
-enum class OperandScope { Local, Address, Unsupported };
-OperandScope operandScope(const llvm::Value &value) {
-  if (llvm::isa<llvm::BlockAddress, llvm::InlineAsm>(value))
-    return OperandScope::Unsupported;
-  if (auto *var = llvm::dyn_cast<llvm::GlobalVariable>(&value))
-    return var->isThreadLocal() ? OperandScope::Unsupported
-                                : OperandScope::Address;
-  if (auto *fn = llvm::dyn_cast<llvm::Function>(&value))
-    return fn->isIntrinsic() ? OperandScope::Unsupported
-                             : OperandScope::Address;
-  if (llvm::isa<llvm::GlobalValue>(value))
-    return OperandScope::Unsupported;
-  auto result = OperandScope::Local;
-  if (auto *constant = llvm::dyn_cast<llvm::Constant>(&value))
-    for (const auto &part : constant->operands()) {
-      auto scope = operandScope(*part);
-      if (scope == OperandScope::Unsupported)
-        return scope;
-      if (scope == OperandScope::Address)
-        result = scope;
-    }
-  if (result == OperandScope::Address && !value.getType()->isPointerTy())
-    return OperandScope::Unsupported;
-  return result;
+bool localConstant(const llvm::Value &v) {
+  if (llvm::isa<llvm::GlobalValue, llvm::BlockAddress, llvm::InlineAsm>(v))
+    return false;
+  auto *constant = llvm::dyn_cast<llvm::Constant>(&v);
+  return !constant ||
+         std::ranges::all_of(constant->operands(), [](const llvm::Use &u) {
+           return localConstant(*u);
+         });
 }
 
 bool directService(const llvm::Function &callee,
@@ -69,11 +52,10 @@ bool directService(const llvm::Function &callee,
           package.runtimeSymbols.contains(callee.getName().str()));
 }
 
-// Each pointer crossing the object boundary is supplied by the consumer.
-// This preserves the address of its statics, literal storage and callbacks.
-// Capture the whole constant operand, including any GEP or address-space cast.
-std::optional<Captures> bodyCaptures(llvm::Function &fn,
-                                     const LlvmPackageCode &package) {
+using Roots = std::unordered_map<llvm::GlobalVariable *, std::string>;
+using Effects = std::map<std::string, bool>;
+bool portableDefinition(llvm::Function &fn, const Roots &roots,
+                        Effects &observed) {
   if (fn.isDeclaration() || fn.isVarArg() || fn.hasGC() ||
       fn.hasPersonalityFn() || fn.hasPrefixData() || fn.hasPrologueData() ||
       fn.hasComdat() || fn.hasSection() ||
@@ -81,132 +63,57 @@ std::optional<Captures> bodyCaptures(llvm::Function &fn,
       fn.hasFnAttribute(llvm::Attribute::InlineHint) ||
       fn.hasFnAttribute(llvm::Attribute::Naked) ||
       fn.hasFnAttribute(llvm::Attribute::ReturnsTwice) || fn.isConvergent())
-    return {};
+    return false;
   llvm::SmallVector<std::pair<unsigned, llvm::MDNode *>> metadata;
   fn.getAllMetadata(metadata);
   if (std::ranges::any_of(metadata, [&](const auto &entry) {
         return entry.first != fn.getContext().getMDKindID("gti.source");
       }))
-    return {};
+    return false;
   // Some calling conventions reserve the last argument, and some ABI-only
   // operands cannot be passed through the uniform native entry point.
   if (fn.getCallingConv() != llvm::CallingConv::C)
-    return {};
+    return false;
   for (const auto &arg : fn.args())
     if (arg.hasInAllocaAttr() ||
         arg.hasAttribute(llvm::Attribute::Preallocated) ||
         arg.hasSwiftSelfAttr() || arg.hasSwiftErrorAttr())
-      return {};
-  Captures captures;
+      return false;
   for (auto &block : fn) {
     if (block.hasAddressTaken())
-      return {};
+      return false;
     for (auto &inst : block) {
       if (inst.hasMetadata() || inst.isEHPad())
-        return {};
+        return false;
       const auto *call = llvm::dyn_cast<llvm::CallBase>(&inst);
       if (call && (!llvm::isa<llvm::CallInst>(call) || call->isInlineAsm() ||
                    call->hasOperandBundles() || call->isMustTailCall() ||
                    call->isConvergent() ||
                    call->hasFnAttr(llvm::Attribute::ReturnsTwice)))
-        return {};
+        return false;
+      if (call && !call->getCalledFunction())
+        return false;
       for (auto &use : inst.operands()) {
-        if (call && call->isCallee(&use)) {
-          if (auto *target = call->getCalledFunction()) {
-            if (directService(*target, package))
-              continue;
-            // ABI attributes on an indirect call must be explicit at its
-            // site. Keep unfamiliar native and intrinsic calls on the
-            // ordinary compilation path.
-            if (target->isDeclaration() || target->isIntrinsic() ||
-                target->getCallingConv() != call->getCallingConv() ||
-                target->getAttributes().getRetAttrs() !=
-                    call->getAttributes().getRetAttrs())
-              return {};
-            for (unsigned i = 0; i < target->arg_size(); ++i)
-              if (target->getAttributes().getParamAttrs(i) !=
-                  call->getAttributes().getParamAttrs(i))
-                return {};
-          }
-        }
-        switch (operandScope(*use)) {
-        case OperandScope::Local:
-          break;
-        case OperandScope::Unsupported:
-          return {};
-        case OperandScope::Address: {
-          if (!package.allowBindings ||
-              (call && call->isArgOperand(&use) &&
-               call->paramHasAttr(call->getArgOperandNo(&use),
-                                  llvm::Attribute::ImmArg)))
-            return {};
-          auto *constant = llvm::cast<llvm::Constant>(use.get());
-          if (!llvm::is_contained(captures, constant))
-            captures.push_back(constant);
-          if (captures.size() > 16)
-            return {};
-          break;
-        }
-        }
+        if ((call && call->isCallee(&use)) || localConstant(*use))
+          continue;
+        // Accept direct scalar loads/stores only. An escaping address or
+        // pointer arithmetic cannot be justified by a root read/write row.
+        auto *global = llvm::dyn_cast<llvm::GlobalVariable>(use.get());
+        if (!global || !roots.contains(global))
+          return false;
+        if (auto *load = llvm::dyn_cast<llvm::LoadInst>(&inst);
+            load && load->isSimple() && load->getPointerOperand() == global)
+          observed.try_emplace(roots.at(global), false);
+        else if (auto *store = llvm::dyn_cast<llvm::StoreInst>(&inst);
+                 store && store->isSimple() &&
+                 store->getPointerOperand() == global)
+          observed[roots.at(global)] = true;
+        else
+          return false;
       }
     }
   }
-  return captures;
-}
-
-llvm::Function *external(llvm::Module &module, const llvm::Function &original,
-                         llvm::StringRef name, const Captures &captures) {
-  llvm::SmallVector<llvm::Type *> types(original.getFunctionType()->params());
-  for (const auto *value : captures)
-    types.push_back(value->getType());
-  auto *type = llvm::FunctionType::get(original.getReturnType(), types,
-                                       original.isVarArg());
-  if (auto *existing = module.getFunction(name)) {
-    if (existing->getFunctionType() != type ||
-        existing->getCallingConv() != original.getCallingConv())
-      throw std::logic_error("incompatible compiled package function identity");
-    return existing;
-  }
-  auto *fn = llvm::Function::Create(type, llvm::GlobalValue::ExternalLinkage,
-                                    original.getAddressSpace(), name, &module);
-  fn->setCallingConv(original.getCallingConv());
-  fn->setAttributes(original.getAttributes());
-  if (!captures.empty())
-    fn->removeFnAttr(llvm::Attribute::Memory);
-  return fn;
-}
-
-void cloneBody(llvm::Module &module, llvm::Function &source,
-               llvm::StringRef name, const Captures &captures,
-               const LlvmPackageCode &package) {
-  auto *copy = external(module, source, name, captures);
-  if (!copy->isDeclaration())
-    return;
-  llvm::ValueToValueMapTy values;
-  for (auto &arg : source.args())
-    values[&arg] = copy->getArg(arg.getArgNo());
-  for (size_t i = 0; i < captures.size(); ++i)
-    values[captures[i]] = copy->getArg(source.arg_size() + i);
-  for (auto &block : source)
-    for (auto &inst : block)
-      if (auto *call = llvm::dyn_cast<llvm::CallBase>(&inst))
-        if (auto *fn = call->getCalledFunction();
-            fn && directService(*fn, package))
-          values[fn] = external(module, *fn, fn->getName(), {});
-  llvm::SmallVector<llvm::ReturnInst *, 4> returns;
-  llvm::CloneFunctionInto(copy, &source, values,
-                          llvm::CloneFunctionChangeType::DifferentModule,
-                          returns);
-  if (!captures.empty())
-    copy->removeFnAttr(llvm::Attribute::Memory);
-  copy->setMetadata("gti.source", nullptr);
-  for (auto &block : *copy) {
-    block.setName("");
-    for (auto &inst : block)
-      inst.setName("");
-  }
-  for (auto &arg : copy->args())
-    arg.setName("");
+  return true;
 }
 
 std::unique_ptr<llvm::Module> moduleLike(llvm::Module &source) {
@@ -217,91 +124,213 @@ std::unique_ptr<llvm::Module> moduleLike(llvm::Module &source) {
   return result;
 }
 
-struct Binding {
-  llvm::Function *source;
-  std::string symbol;
-  Captures captures;
-};
-void bindDefinition(llvm::Module &module, const Binding &binding,
-                    LlvmPackageCode &package) {
-  auto &original = *binding.source;
-  const auto &captures = binding.captures;
-  auto *callee = external(module, original, binding.symbol, captures);
-  llvm::SmallVector<llvm::CallInst *> calls;
-  for (auto *use : original.users())
-    if (auto *call = llvm::dyn_cast<llvm::CallInst>(use);
-        call && call->getCalledFunction() == &original &&
-        !call->isMustTailCall() && !call->hasOperandBundles() &&
-        !call->hasMetadata() &&
-        call->getFunctionType() == original.getFunctionType() &&
-        call->getCallingConv() == original.getCallingConv())
-      if (!llvm::is_contained(calls, call))
-        calls.push_back(call);
-  // Keep the source function's address available for vtables and callbacks.
-  // Rewrite direct calls with their original ABI and the consumer's bindings.
-  for (auto *call : calls) {
-    if (captures.empty()) {
-      call->setCalledFunction(callee);
-    } else {
-      llvm::SmallVector<llvm::Value *> args(call->args());
-      args.append(captures.begin(), captures.end());
-      auto *replacement = llvm::CallInst::Create(
-          callee->getFunctionType(), callee, args, "", call->getIterator());
-      replacement->setCallingConv(call->getCallingConv());
-      replacement->setAttributes(call->getAttributes());
-      replacement->removeFnAttr(llvm::Attribute::Memory);
-      replacement->setDebugLoc(call->getDebugLoc());
-      replacement->copyMetadata(*call);
-      replacement->takeName(call);
-      call->replaceAllUsesWith(replacement);
-      call->eraseFromParent();
+// A reusable native closure can reference only verified package storage.
+// Source locations, callbacks and unbound data exclude the whole reverse
+// call graph. Private callees need no separately exportable contract.
+using Definitions =
+    std::span<const std::pair<HirFunctionInstanceId, llvm::Function *>>;
+void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
+                        const LoweredProgram &program, Definitions definitions,
+                        LlvmPackageCode &package, Abi &abi) {
+  auto promised = std::move(package.storageEffects);
+  package.storageEffects.clear();
+  if (package.checkedEntries.empty())
+    return;
+  Roots storage;
+  std::map<std::string, llvm::GlobalVariable *> byName;
+  for (const auto &[id, name] : package.storageSymbols) {
+    auto *g = module.getGlobalVariable("__gti_native_v1_g" + std::to_string(id),
+                                       true);
+    if (g && g->hasInternalLinkage() && !g->isThreadLocal() &&
+        g->hasInitializer() &&
+        (g->getValueType()->isIntegerTy() ||
+         g->getValueType()->isFloatingPointTy()) &&
+        localConstant(*g->getInitializer())) {
+      storage.emplace(g, name);
+      byName.emplace(name, g);
     }
-    ++package.reusedCalls;
+  }
+  using Fn = llvm::Function *;
+  std::unordered_map<Fn, Effects> accessed;
+  std::unordered_map<Fn, std::vector<Fn>> callers, callees;
+  std::unordered_set<Fn> excluded;
+  std::vector<Fn> pending;
+  for (auto &fn : module) {
+    if (directService(fn, package))
+      continue;
+    if (!portableDefinition(fn, storage, accessed[&fn])) {
+      pending.push_back(&fn);
+      continue;
+    }
+    for (auto &block : fn)
+      for (auto &inst : block) {
+        if (auto *call = llvm::dyn_cast<llvm::CallBase>(&inst)) {
+          auto *callee = call->getCalledFunction();
+          callers[callee].push_back(&fn);
+          callees[&fn].push_back(callee);
+        }
+      }
+  }
+  while (!pending.empty()) {
+    auto *fn = pending.back();
+    pending.pop_back();
+    if (excluded.insert(fn).second)
+      for (auto *parent : callers[fn])
+        pending.push_back(parent);
+  }
+  // A native closure may touch only the roots certified by the producer.
+  // Propagate reads and writes independently of the MIR proof, including SCCs.
+  for (auto &[fn, row] : accessed)
+    if (!row.empty() && !excluded.contains(fn))
+      pending.push_back(fn);
+  while (!pending.empty()) {
+    auto *fn = pending.back();
+    pending.pop_back();
+    for (auto *parent : callers[fn]) {
+      if (excluded.contains(parent) || parent == fn)
+        continue;
+      bool changed = false;
+      for (const auto &[name, write] : accessed.at(fn)) {
+        auto [it, added] = accessed.at(parent).try_emplace(name, write);
+        changed |= added || (write && !it->second);
+        it->second |= write;
+      }
+      if (changed)
+        pending.push_back(parent);
+    }
+  }
+  std::set<std::string> used;
+  std::vector<std::pair<HirFunctionInstanceId, Fn>> roots;
+  for (auto [id, fn] : definitions) {
+    if (!package.checkedEntries.contains(id) || excluded.contains(fn) ||
+        program.instanceIdentities().functions.at(id - 1).empty())
+      continue;
+    const auto &name = package.checkedEntries.at(id);
+    const auto &actual = accessed.at(fn);
+    auto expected = promised.find(name);
+    if (expected == promised.end() ? !actual.empty()
+                                   : expected->second != actual)
+      continue;
+    if (roots.size() + used.size() + actual.size() >= 4096)
+      continue;
+    if (!actual.empty()) {
+      package.storageEffects.emplace(name, actual);
+      for (const auto &effect : actual)
+        used.insert(effect.first);
+    }
+    roots.emplace_back(id, fn);
+    pending.push_back(fn);
+  }
+  llvm::ValueToValueMapTy values;
+  // The application emits the same weak definition for each rebound root.
+  // The linker coalesces them, including for direct submodule imports.
+  for (const auto &name : used) {
+    auto *global = byName.at(name);
+    auto *shared = new llvm::GlobalVariable(
+        product, global->getValueType(), false,
+        llvm::GlobalValue::WeakODRLinkage, global->getInitializer(), name);
+    shared->setAlignment(global->getAlign());
+    values[global] = shared;
+    package.symbols.insert(name);
+  }
+  std::vector<Fn> copied;
+  while (!pending.empty()) {
+    auto *fn = pending.back();
+    pending.pop_back();
+    if (values.count(fn))
+      continue;
+    if (directService(*fn, package)) {
+      auto *service = llvm::Function::Create(
+          fn->getFunctionType(), llvm::GlobalValue::ExternalLinkage,
+          fn->getAddressSpace(), fn->getName(), &product);
+      service->setCallingConv(fn->getCallingConv());
+      service->setAttributes(fn->getAttributes());
+      values[fn] = service;
+      continue;
+    }
+    auto *copy = llvm::Function::Create(
+        fn->getFunctionType(), llvm::GlobalValue::InternalLinkage,
+        fn->getAddressSpace(), "package.local", &product);
+    copy->setCallingConv(fn->getCallingConv());
+    copy->setAttributes(fn->getAttributes());
+    values[fn] = copy;
+    copied.push_back(fn);
+    for (auto *child : callees[fn])
+      pending.push_back(child);
+  }
+  for (auto *fn : copied) {
+    auto *copy = llvm::cast<llvm::Function>(values.lookup(fn));
+    for (auto &arg : fn->args())
+      values[&arg] = copy->getArg(arg.getArgNo());
+    llvm::SmallVector<llvm::ReturnInst *, 4> returns;
+    llvm::CloneFunctionInto(copy, fn, values,
+                            llvm::CloneFunctionChangeType::DifferentModule,
+                            returns);
+    copy->setDSOLocal(true);
+    copy->setMetadata("gti.source", nullptr);
+  }
+  for (auto [id, fn] : roots) {
+    auto *copy = llvm::cast<llvm::Function>(values.lookup(fn));
+    auto &name = package.checkedEntries.at(id);
+    const auto &f = program.mir().functionInstances().at(id - 1);
+    // MIR reasons about an opaque declaration conservatively. Give it the
+    // usual fallible ABI even if the producer proved this definition total.
+    const bool receiver = f.owner && !f.staticMember;
+    auto entry =
+        abi.gti(f.returnType, f.parameterTypes, true, receiver, f.tracksCaller);
+    if (f.mayRaiseDefinedFailure) {
+      if (copy->getFunctionType() != entry.type)
+        throw std::logic_error("invalid checked package ABI");
+      copy->setLinkage(llvm::GlobalValue::ExternalLinkage);
+      copy->setName(name);
+    } else {
+      auto direct = abi.gti(f.returnType, f.parameterTypes, false, receiver,
+                            f.tracksCaller);
+      auto *wrapper = llvm::Function::Create(
+          entry.type, llvm::GlobalValue::ExternalLinkage, name, &product);
+      entry.applyTo(*wrapper);
+      llvm::IRBuilder<> ir(
+          llvm::BasicBlock::Create(product.getContext(), "", wrapper));
+      llvm::SmallVector<llvm::Value *> args;
+      for (auto &arg : wrapper->args()) {
+        if (arg.getArgNo() == entry.failureDestination ||
+            (arg.getArgNo() == entry.resultDestination &&
+             !direct.resultDestination))
+          continue;
+        args.push_back(&arg);
+      }
+      auto *result = ir.CreateCall(copy, args);
+      direct.applyTo(*result);
+      if (!result->getType()->isVoidTy())
+        ir.CreateStore(result, wrapper->getArg(*entry.resultDestination));
+      ir.CreateRet(ir.getTrue());
+    }
+    package.symbols.insert(name);
   }
 }
+
 } // namespace
 
 std::unique_ptr<llvm::Module> preparePackageCode(
     llvm::Module &module, const LoweredProgram &program,
     std::span<const std::pair<HirFunctionInstanceId, llvm::Function *>>
         definitions,
-    LlvmPackageCode &package) {
+    LlvmPackageCode &package, Abi &abi) {
   auto product = package.producer ? moduleLike(module) : nullptr;
-  std::vector<Binding> bindings;
-  for (const auto &[id, fn] : definitions) {
-    const auto *instance = program.findFunctionInstance(id);
-    if (!instance)
-      continue;
-    const auto owner = package.sourceScopes.find(instance->sourceUnit);
-    if (owner == package.sourceScopes.end())
-      continue;
-    auto captures = bodyCaptures(*fn, package);
-    if (!captures)
-      continue;
-    auto candidate = moduleLike(module);
-    cloneBody(*candidate, *fn, "body", *captures, package);
-    std::string contract;
-    llvm::raw_string_ostream stream(contract);
-    stream << owner->second << '\n';
-    candidate->print(stream, nullptr);
-    const auto digest =
-        llvm::SHA256::hash(llvm::arrayRefFromStringRef(contract));
-    auto symbol =
-        std::string(compiledModuleFunctionPrefix) + llvm::toHex(digest, true);
-    if (product) {
-      if (package.symbols.size() >= 4096)
-        continue;
-      cloneBody(*product, *fn, symbol, *captures, package);
-      package.symbols.insert(std::move(symbol));
-    } else if (package.symbols.contains(symbol)) {
-      if (module.getNamedValue(symbol))
-        throw BackendUnsupportedError(
-            "package native symbol collides with an existing declaration");
-      bindings.push_back({fn, std::move(symbol), std::move(*captures)});
+  if (product)
+    emitCheckedEntries(*product, module, program, definitions, package, abi);
+  else {
+    for (const auto &[id, name] : program.packageEntries()) {
+      if (!package.symbols.contains(name))
+        throw std::logic_error("missing checked package object");
+      package.checkedEntries.emplace(id, name);
+      if (auto *fn = module.getFunction(name))
+        for (auto *use : fn->users())
+          if (auto *call = llvm::dyn_cast<llvm::CallBase>(use);
+              call && call->getCalledFunction() == fn)
+            ++package.reusedCalls;
     }
   }
-  for (const auto &binding : bindings)
-    bindDefinition(module, binding, package);
   return product;
 }
 } // namespace lang::native_llvm

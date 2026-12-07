@@ -6,6 +6,7 @@
 #include "gti/hir_instance_index.h"
 #include "gti/semantic_model.h"
 #include "gti/target.h"
+#include <map>
 
 #include <algorithm>
 #include <cstddef>
@@ -933,8 +934,13 @@ struct HirEmbeddingPlan {
                          const HirEmbeddingPlan &) = default;
 };
 
+struct HirPackageEntry {
+  std::shared_ptr<const struct CheckedPackageEntries> record;
+  std::map<SymbolId, AccessMode> storage;
+};
 class HirProgram {
 public:
+  [[nodiscard]] const auto &packageEntries() const { return packageEntries_; }
   [[nodiscard]] bool requiresNativeObjectLayout() const {
     return nativeObjectLayout_;
   }
@@ -1090,6 +1096,9 @@ private:
   std::vector<HirEnum> enums;
   std::vector<SymbolRecord> concreteSymbols;
   std::vector<HirClassInstance> classes;
+  // Installed only during executable discovery. These object receipts are
+  // never serialized as staged HIR or inherited by editor omissions.
+  std::unordered_map<HirFunctionInstanceId, HirPackageEntry> packageEntries_;
   std::vector<HirFunctionInstance> functions;
   std::vector<HirNativeCallbackAdapter> nativeCallbacks;
   std::vector<HirThreadTaskAdapter> threadTasks;
@@ -1184,6 +1193,7 @@ struct HirLoweringScope {
   // other code, with the library location kept as related information.
   std::vector<std::string> trustedSources;
   HirExpressionCache *expressionCache = nullptr;
+  const class SourceGraph *packageGraph = nullptr;
 };
 
 class HirLowerer {

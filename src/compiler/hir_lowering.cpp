@@ -1,5 +1,7 @@
 #include "gti/hir.h"
 #include "gti/hir_expression_cache.h"
+#include "gti/instance_identities.h"
+#include "gti/source_graph.h"
 #include <cstdlib>
 
 #include "diagnostic_registry.h"
@@ -21,6 +23,7 @@ public:
         completeDeclarations(std::move(scope.completeDeclarations)),
         borrowCheckedDeclarations(std::move(scope.borrowCheckedDeclarations)),
         expressionCache(scope.expressionCache),
+        packageGraph(scope.packageGraph),
         omitLibraryOnlyBodies(scope.omitLibraryOnlyBodies),
         trustedUnits(scope.trustedUnits.begin(), scope.trustedUnits.end()),
         trustedSources(scope.trustedSources.begin(),
@@ -307,6 +310,8 @@ private:
   void initialize(const SemanticModel &semantics,
                   SemanticInstanceProvider &provider) {
     instanceProvider = &provider;
+    packageKeys.reset();
+    packageRoots.clear();
     baseModel = &semantics;
     editedDeclaration = nullptr;
     replacementBody = nullptr;
@@ -1205,6 +1210,9 @@ private:
     prefix.concreteSymbols.resize(counts.symbols);
     prefix.classes.resize(counts.classes);
     prefix.functions.resize(counts.functions);
+    std::erase_if(prefix.packageEntries_, [&](const auto &entry) {
+      return entry.first > counts.functions;
+    });
     prefix.nativeCallbacks.resize(counts.nativeCallbacks);
     prefix.threadTasks.resize(counts.threadTasks);
     prefix.constructors.resize(counts.constructors);
@@ -2606,6 +2614,65 @@ private:
         baseModel->findFunction(snapshot.declaration);
     if (declaration == nullptr || declaration->declaration == nullptr) {
       return;
+    }
+    if (packageGraph) {
+      const auto *unit = packageGraph->findUnit(snapshot.sourceUnit);
+      if (unit && (packageGraph->isCompilerTrusted(unit->id) ||
+                   !unit->verifiedPackageBodies ||
+                   (snapshot.source &&
+                    baseModel->hasAnalyzedFunctionBody(*snapshot.source)) ||
+                   (unit->checkedFunctions && snapshot.source &&
+                    unit->checkedFunctions->contains(
+                        snapshot.source->name().position)))) {
+        for (const auto &entries : unit->packageEntries) {
+          if (!packageKeys)
+            packageKeys = std::make_unique<PackageInstanceKeys>(*baseModel,
+                                                                output.program);
+          const auto symbol = packageKeys->symbol(entries->scope, snapshot.id);
+          if (symbol.empty() || !entries->symbols.contains(symbol))
+            continue;
+          HirPackageEntry entry{entries, {}};
+          if (auto effects = entries->storage.find(symbol);
+              effects != entries->storage.end()) {
+            // Rebind only within this authenticated source closure. A missing
+            // or ambiguous storage root requires the original source body.
+            auto &roots = packageRoots[entries.get()];
+            if (roots.empty()) {
+              for (const auto &s : baseModel->database().symbols()) {
+                if (s.kind != SymbolKind::GlobalVariable)
+                  continue;
+                auto *sourceUnit = packageGraph->findUnit(s.sourceUnit);
+                if (!sourceUnit ||
+                    packageGraph->isCompilerTrusted(s.sourceUnit) ||
+                    std::ranges::find(sourceUnit->packageEntries, entries) ==
+                        sourceUnit->packageEntries.end())
+                  continue;
+                auto name = packageStorageKey(entries->scope, s);
+                if (!name.empty()) {
+                  auto [it, inserted] = roots.emplace(name, s.id);
+                  if (!inserted)
+                    it->second = 0;
+                }
+              }
+            }
+            for (const auto &[key, write] : effects->second) {
+              auto found = roots.find(key);
+              if (found == roots.end() || !found->second)
+                break;
+              entry.storage.emplace(found->second, write
+                                                       ? AccessMode::Mutable
+                                                       : AccessMode::ReadOnly);
+            }
+            if (entry.storage.size() != effects->second.size())
+              continue;
+          }
+          lowerSignatureOnlyFunction(index, *declaration);
+          auto &f = output.program.functions[index];
+          f.bodyOmitted = true;
+          output.program.packageEntries_.emplace(f.id, std::move(entry));
+          return;
+        }
+      }
     }
     std::vector<SemanticType> classArguments;
     std::vector<CompileTimeValue> classValueArguments;
@@ -8167,6 +8234,10 @@ private:
   // Library-only instance bodies are analysed but not lowered; see
   // `HirLoweringScope::omitLibraryOnlyBodies`.
   HirExpressionCache *expressionCache = nullptr;
+  const SourceGraph *packageGraph;
+  std::unique_ptr<PackageInstanceKeys> packageKeys;
+  std::map<const CheckedPackageEntries *, std::map<std::string, SymbolId>>
+      packageRoots;
   bool omitLibraryOnlyBodies = false;
   std::unordered_set<SourceUnitId> trustedUnits;
   std::unordered_set<std::string> trustedSources;

@@ -2,6 +2,7 @@
 
 #include "gti/failure_metadata.h"
 #include "gti/hir.h"
+#include <map>
 
 #include <algorithm>
 #include <concepts>
@@ -2035,6 +2036,12 @@ public:
   importedWithoutAmbientStorage(HirFunctionInstanceId id) const {
     return noAmbientStorageImports_.contains(id);
   }
+  [[nodiscard]] const auto &checkedPackageDefinitions() const {
+    return checkedPackageDefinitions_;
+  }
+  [[nodiscard]] bool checkedPackageDefinition(HirFunctionInstanceId id) const {
+    return checkedPackageDefinitions_.contains(id);
+  }
   [[nodiscard]] bool requiresNativeObjectLayout() const {
     return nativeObjectLayout_;
   }
@@ -2257,6 +2264,10 @@ private:
   std::vector<MirClassInstance> classes;
   // Only authenticated bodyless declarations may carry this contract.
   std::unordered_set<HirFunctionInstanceId> noAmbientStorageImports_;
+  // Unlike a scalar facade, this is an ordinary GTI definition checked in
+  // the producer. A no-storage proof alone is not a lifetime contract.
+  std::map<HirFunctionInstanceId, std::map<SymbolId, AccessMode>>
+      checkedPackageDefinitions_;
   std::vector<MirFunctionInstance> functions;
   std::vector<MirNativeCallbackAdapter> nativeCallbacks;
   std::vector<MirThreadTaskAdapter> threadTasks;

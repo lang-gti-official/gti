@@ -1,6 +1,7 @@
 #include "gti/compiled_scalar_unit.h"
 #include "gti/compiled_interface_names.h"
 #include "gti/compiled_interface_types.h"
+#include "gti/hir.h"
 #include "gti/persistent_declaration.h"
 #include "gti/source_graph.h"
 #include "lowered_program_closure.h"
@@ -13,6 +14,59 @@
 #include <set>
 #include <stdexcept>
 namespace lang {
+std::map<HirFunctionInstanceId, std::string>
+projectPackageEntries(const SemanticModel &model, const HirProgram &hir,
+                      const MirProgram &mir, std::string_view scope,
+                      PackageStorageEffects &storage,
+                      std::map<SymbolId, std::string> &roots) {
+  PackageInstanceKeys keys(model, hir);
+  const auto closed = functionStorageSummaries(mir, true);
+  std::set<std::string> names, duplicates;
+  for (const auto &step : mir.programInitializationPlan().steps) {
+    const auto *s = model.database().findSymbol(step.symbol);
+    // Only storage is shared. The consumer retains the source initializer.
+    if (!s || step.storageKind != ProgramStorageKind::NamespaceGlobal ||
+        step.requiresActiveCleanup || step.nativeRetirement ||
+        step.sourceCleanup)
+      continue;
+    auto name = packageStorageKey(scope, *s);
+    if (name.empty())
+      continue;
+    if (!names.insert(name).second)
+      duplicates.insert(name);
+    roots.emplace(step.symbol, std::move(name));
+  }
+  std::erase_if(
+      roots, [&](const auto &row) { return duplicates.contains(row.second); });
+  std::map<HirFunctionInstanceId, std::string> entries;
+  std::set<std::string> seen, ambiguous;
+  for (const auto &f : hir.functionInstances()) {
+    auto name = keys.symbol(scope, f.id);
+    if (name.empty())
+      continue;
+    if (!seen.insert(name).second)
+      ambiguous.insert(name);
+    if (!f.id || f.id > closed.size() || closed[f.id - 1].unknown)
+      continue;
+    const auto &summary = closed[f.id - 1];
+    std::map<std::string, bool> effects;
+    for (const auto &access : summary.accesses) {
+      auto it = roots.find(access.symbol);
+      if (it == roots.end() || !access.projections.empty() ||
+          access.destructiveTransfer)
+        break;
+      effects.emplace(it->second, access.access == AccessMode::Mutable);
+    }
+    if (effects.size() != summary.accesses.size() || effects.size() > 256)
+      continue;
+    if (!effects.empty())
+      storage.emplace(name, std::move(effects));
+    entries.emplace(f.id, std::move(name));
+  }
+  std::erase_if(
+      entries, [&](const auto &row) { return ambiguous.contains(row.second); });
+  return entries;
+}
 namespace {
 constexpr std::array scalarTypes{std::pair{SemanticType::Void, "void"},
                                  std::pair{SemanticType::Int8, "int8_t"},
@@ -749,7 +803,8 @@ verifyCompiledScalarUnit(const LoweredProgram &program) {
       errors.push_back("duplicate compiled scalar binding");
   }
   for (const auto &f : program.mir().functionInstances())
-    if (requiresScalarImportBinding(f) && !ids.contains(f.id))
+    if (requiresScalarImportBinding(f) && !ids.contains(f.id) &&
+        !program.packageEntries().contains(f.id))
       errors.push_back("unbound GTI declaration in compiled scalar unit");
   return errors;
 }
@@ -819,6 +874,7 @@ LoweredProgram CompiledScalarUnitBuilder::bindScoped(
     bindOne(input, true);
   for (const auto &function : program.mir().functionInstances())
     if (requiresScalarImportBinding(function) &&
+        !program.packageEntries().contains(function.id) &&
         !program.compiledScalarBinding(function.id))
       throw std::invalid_argument(
           "unbound GTI declaration in compiled scalar unit");

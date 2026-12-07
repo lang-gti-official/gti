@@ -1,0 +1,1 @@
+Use checked package entries during concrete function discovery in development builds. Bind closed native call graphs by identity and retain ordinary checks for new instances and nonportable contracts.

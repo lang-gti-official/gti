@@ -874,6 +874,7 @@ class CompiledScalarUnitBuilder;
 
 class LoweredProgram final {
 public:
+  [[nodiscard]] const auto &packageEntries() const { return packageEntries_; }
   [[nodiscard]] const PersistentInstanceIdentities &instanceIdentities() const {
     return identities_;
   }
@@ -1004,6 +1005,7 @@ private:
   LoweredProgram() = default;
   PersistentInstanceIdentities identities_;
   std::map<SymbolId, std::string> compiledModuleStorage_;
+  std::unordered_map<LoweredFunctionInstanceId, std::string> packageEntries_;
   std::vector<CompiledModuleBinding> compiledModuleBindings_;
   bool compiledScalarProducer_ = false;
   std::vector<CompiledScalarBinding> compiledScalarBindings_;

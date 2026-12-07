@@ -2379,6 +2379,9 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
         if (result.sourceGraph.isCompilerTrusted(unit.id))
           scope.trustedUnits.push_back(unit.id);
     }
+    if (options.lowerReachableOnly && includeLibraryBodies &&
+        !options.lowerEntryUnitOnly)
+      scope.packageGraph = &result.sourceGraph;
     return HirLowerer(options.target, scope)
         .lower(result.program, semantic.model(), semantic);
   }();
