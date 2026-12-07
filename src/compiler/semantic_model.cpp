@@ -369,6 +369,14 @@ SymbolId SemanticDatabase::symbolIdentityCeiling() const {
   return baseSymbolCount + symbolRecords.size();
 }
 
+bool SemanticDatabase::identityUnassigned(SymbolId id) const {
+  if (id == 0 || id <= baseSymbolCount)
+    return false;
+  const SymbolId local = id - baseSymbolCount;
+  return local > symbolRecords.size() ||
+         symbolRecords[local - 1].sourceUnit == 0;
+}
+
 [[nodiscard]] const SymbolRecord *
 SemanticDatabase::findSymbol(SymbolId id) const {
   if (id == 0) {

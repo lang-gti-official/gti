@@ -10,6 +10,10 @@
 // library unit, user-typed (ineligible) instances and complete analysis. The
 // corpus gate analyses every example fresh, then twice through one cache, and
 // requires identical results each time.
+//
+// A bounded analysis without a cache also reuses instances within itself
+// (FrontendOptions::reuseInstancesWithinAnalysis), so every "fresh" baseline
+// here turns that off, and a separate check compares it with the baseline.
 #include "gti/frontend.h"
 #include "gti/instance_analysis_cache.h"
 #include "gti/mir_printer.h"
@@ -62,16 +66,18 @@ struct Analysis {
   lang::FrontendWorkMetrics metrics;
 };
 
-Analysis analyze(
-    const std::filesystem::path &root, const std::filesystem::path &entry,
-    Mode mode, Caches *caches = nullptr,
-    std::optional<std::string> source = std::nullopt,
-    const std::unordered_map<std::string, std::string> &overrides = {},
-    lang::TrustedBodyAnalysis bodies = lang::TrustedBodyAnalysis::Reachable) {
+Analysis
+analyze(const std::filesystem::path &root, const std::filesystem::path &entry,
+        Mode mode, Caches *caches = nullptr,
+        std::optional<std::string> source = std::nullopt,
+        const std::unordered_map<std::string, std::string> &overrides = {},
+        lang::TrustedBodyAnalysis bodies = lang::TrustedBodyAnalysis::Reachable,
+        bool withinAnalysis = false) {
   Analysis analysis;
   lang::FrontendOptions options;
   options.analyzeRecoveredProgram = true;
   options.trustedBodies = bodies;
+  options.reuseInstancesWithinAnalysis = withinAnalysis;
   options.workMetrics = &analysis.metrics;
   if (mode == Mode::Editor) {
     options.stopAfter = lang::FrontendPhase::Hir;
@@ -637,6 +643,49 @@ void checkViewRelays(const std::filesystem::path &root,
   }
 }
 
+// Without a cache, a bounded analysis keeps its own concrete instance
+// analyses, of user-defined types too, and HIR reuses those the
+// program-effect sweep already made. The result must equal an analysis
+// without that reuse. The reflection entries expand member loops inside
+// generic instances, whose synthesized syntax the sweep's worker owns; the
+// project test `instance_reuse_reflection` builds such a program through the
+// driver, where an analysis naming that freed syntax would be caught.
+void checkWithinAnalysis(const std::filesystem::path &root,
+                         const std::filesystem::path &directory) {
+  const std::vector<std::filesystem::path> entries{
+      write(directory / "within-library-user.gti", kLibraryUser),
+      write(directory / "within-view-relays.gti", kViewRelayUser),
+      root / "tests/ui/reflection/deferred_range.gti",
+      root / "examples/141-reflected-json.gti"};
+  for (const std::filesystem::path &entry : entries)
+    for (const Mode mode : {Mode::Editor, Mode::Artifact}) {
+      const std::string label =
+          entry.filename().string() +
+          (mode == Mode::Editor ? " editor snapshot" : " reachable artifact");
+      const Analysis fresh = analyze(root, entry, mode);
+      expect(fresh.result.diagnostics.empty() && fresh.result.hirValid,
+             label + ": the fixture is valid");
+      expect(fresh.metrics.semanticInstanceReuseHits == 0,
+             label + ": the baseline reuses nothing");
+      const Analysis local =
+          analyze(root, entry, mode, nullptr, std::nullopt, {},
+                  lang::TrustedBodyAnalysis::Reachable, true);
+      compare(label + " (reuse within one analysis)", outcome(fresh.result),
+              outcome(local.result));
+      expect(local.metrics.semanticInstanceReuseHits > 0,
+             label + ": HIR reuses the sweep's instance analyses");
+    }
+  // A bounded analysis with a cross-snapshot cache keeps that cache's
+  // trusted-only rule; complete analysis reuses nothing.
+  const auto entry = directory / "within-library-user.gti";
+  const Analysis complete =
+      analyze(root, entry, Mode::Artifact, nullptr, std::nullopt, {},
+              lang::TrustedBodyAnalysis::Complete, true);
+  expect(complete.metrics.semanticInstanceReuseHits == 0 &&
+             complete.metrics.semanticInstanceReuseStores == 0,
+         "complete analysis does not reuse instances within itself");
+}
+
 std::size_t corpusHits = 0;
 
 void checkCorpusEntry(const std::filesystem::path &root,
@@ -646,6 +695,10 @@ void checkCorpusEntry(const std::filesystem::path &root,
         entry.filename().string() +
         (mode == Mode::Editor ? " editor snapshot" : " reachable artifact");
     const std::string fresh = outcome(analyze(root, entry, mode).result);
+    compare(label + " (reuse within one analysis)", fresh,
+            outcome(analyze(root, entry, mode, nullptr, std::nullopt, {},
+                            lang::TrustedBodyAnalysis::Reachable, true)
+                        .result));
     Caches caches;
     compare(label + " (first analysis through the cache)", fresh,
             outcome(analyze(root, entry, mode, &caches).result));
@@ -697,6 +750,7 @@ int main(int argc, char *argv[]) {
   checkContainer(root, scratch);
   checkFixtures(root, scratch);
   checkViewRelays(root, scratch);
+  checkWithinAnalysis(root, scratch);
   std::filesystem::remove_all(scratch);
 
   std::vector<std::filesystem::path> entries;
