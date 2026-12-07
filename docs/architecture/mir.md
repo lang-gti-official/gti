@@ -3741,7 +3741,10 @@ that hold none, such as a slice of a literal. The program verifier checks a
 call that borrows a whole local view
 or carrier against the groups that local holds when the call copies it, not
 against every value it ever held: one shared source is that source, and
-several after a join root the result at the local itself, as lowering does.
+several after a join root the result at the local itself. Lowering publishes
+the same source: a text result borrowed from a joined view whose groups are all
+root loans of one owner borrows that owner, so it survives rebinding the local
+or the end of its scope, while any other joined set stays rooted at the local.
 Cleanup removes
 only the ended group from a local's set, and canonical place queries receive all
 remaining candidates. At a completed loop exit, lowering can request the

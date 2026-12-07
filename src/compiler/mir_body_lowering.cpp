@@ -8309,6 +8309,36 @@ private:
     return resolved == nullptr ? 0 : resolved->source;
   }
 
+  // A text view joined from several assignments (`if (b) view = other;`)
+  // holds several groups. When each is a root borrow of the same owner, text
+  // derived from the view borrows that owner, not the local holding the view:
+  // it survives a later assignment to that local and the end of its scope.
+  // Groups of several owners, or with other dependencies, stay rooted at the
+  // local, which alone names them all.
+  [[nodiscard]] MirPlaceId borrowedTextSourcePlace(HirValueId id) const {
+    if (const MirPlaceId source = borrowedSourcePlace(id))
+      return source;
+    const HirValue *value = findValue(id);
+    if (value == nullptr ||
+        (value->info.type.kind != SemanticType::StringView &&
+         value->info.type.kind != SemanticType::CString))
+      return 0;
+    const BindingLoanSet held = loansForValue(id);
+    MirPlaceId source = 0;
+    for (const MirLoanId group : held.groups) {
+      const MirLoan *loan = output.findLoan(group);
+      if (loan == nullptr || loan->kind != MirLoanKind::Stored ||
+          loan->access != AccessMode::ReadOnly || loan->parent != 0 ||
+          loan->storedDependency != 0 ||
+          !loan->additionalDependencies.empty() ||
+          !loan->designatedFields.empty() || !loan->conditions.empty() ||
+          loan->lifecycleBound || (source != 0 && source != loan->source))
+        return 0;
+      source = loan->source;
+    }
+    return source;
+  }
+
   // Whether class `derived` has `base` among its class and interface bases.
   [[nodiscard]] bool hasBase(const SemanticType &derived,
                              const SemanticType &base,
@@ -10369,9 +10399,15 @@ private:
         if (const MirPlaceId field =
                 formalTextFieldPlace(value, arguments[value.borrowArgument]))
           return canonicalBorrowSource(field);
-        if (const MirPlaceId source =
-                borrowedSourcePlace(arguments[value.borrowArgument]);
-            source != 0) {
+        // A reference parameter takes the view's own address instead.
+        const MirPlaceId source =
+            value.info.category == ValueCategory::Value &&
+                    value.borrowArgument < value.parameterTypes.size() &&
+                    value.parameterTypes[value.borrowArgument].kind !=
+                        SemanticType::Reference
+                ? borrowedTextSourcePlace(arguments[value.borrowArgument])
+                : borrowedSourcePlace(arguments[value.borrowArgument]);
+        if (source != 0) {
           return canonicalBorrowSource(source);
         }
       }
