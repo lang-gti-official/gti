@@ -2116,6 +2116,7 @@ struct SemanticSourceUnitSeal {
   // Sorted function-name byte offsets in the admitted, generated facade.
   std::vector<std::size_t> noAmbientStorageDeclarations;
 
+  std::string moduleName;
   friend bool operator==(const SemanticSourceUnitSeal &,
                          const SemanticSourceUnitSeal &) = default;
 };

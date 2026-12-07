@@ -3215,10 +3215,7 @@ llvm::Function *Bodies::function(MirBodyAddress address) {
     const auto plan = signature(address);
     output = llvm::Function::Create(
         plan.type, llvm::GlobalValue::InternalLinkage,
-        "__gti_native_v1_body_" +
-            std::to_string(static_cast<unsigned>(address.kind)) + "_" +
-            std::to_string(address.owner),
-        session.module());
+        session.privateSymbol(address), session.module());
     plan.applyTo(*output);
     session.requireDefinition(*output);
   } else

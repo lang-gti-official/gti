@@ -56,7 +56,7 @@ def main():
                 obj = output / f"thread-{mode}-O{level}.o"
                 run([args.emitter.resolve(), obj, str(mode), str(level), "thread-controls"])
                 text = Path(str(obj) + ".ll").read_text()
-                generated = re.findall(r"^define [^\n]*@__gti_native_v1_f\d+\([^\n]*\).*?^}", text, re.M | re.S)
+                generated = re.findall(r"^define [^\n]*@__gti_native_v\d+_f(?:s1_[0-9a-f]{64}|\d+)\([^\n]*\).*?^}", text, re.M | re.S)
                 assert generated
                 assert any("@__tsan_write4" in body for body in generated) == (mode == 4)
                 assert any("@__tsan_read4" in body for body in generated) == (mode == 4)

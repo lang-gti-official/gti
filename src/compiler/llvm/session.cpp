@@ -533,6 +533,52 @@ Session::Session(VerifiedLoweredProgram program, LlvmBackendOptions options)
 
 Session::~Session() = default;
 const LoweredProgram &Session::program() const { return input_.program(); }
+std::string Session::instanceSuffix(MirBodyAddress address) const {
+  const auto &ids = program().instanceIdentities();
+  auto suffix = [&](const std::vector<std::string> &keys) {
+    if (address.owner && address.owner <= keys.size() &&
+        !keys[address.owner - 1].empty())
+      return "s1_" + keys[address.owner - 1];
+    return std::to_string(address.owner);
+  };
+  switch (address.kind) {
+  case MirBodyKind::Function:
+    return suffix(ids.functions);
+  case MirBodyKind::Constructor:
+    return suffix(ids.constructors);
+  case MirBodyKind::Destructor:
+    return suffix(ids.destructors);
+  case MirBodyKind::Lambda:
+    return suffix(ids.lambdas);
+  case MirBodyKind::FieldInitializers:
+  case MirBodyKind::StaticFieldInitializers:
+    return suffix(ids.classes);
+  case MirBodyKind::ThreadLocalInitializer:
+  case MirBodyKind::HostedStartup:
+  case MirBodyKind::Module:
+    return std::to_string(address.owner);
+  }
+  throw std::logic_error("unknown private symbol kind");
+}
+
+std::string Session::privateSymbol(MirBodyAddress address) const {
+  constexpr const char *privatePrefix =
+#if defined(GTI_LLVM_C04_NATIVE_UNWIND)
+      "__gti_c04_unwind_v";
+#elif defined(GTI_LLVM_C04_MIR_EVALUATION)
+      "__gti_c04_status_v";
+#else
+      "__gti_native_v";
+#endif
+
+  if (address.kind == MirBodyKind::Function)
+    return privatePrefix + std::to_string(executionAbiVersion) + "_f" +
+           instanceSuffix(address);
+  return "__gti_native_v1_body_" +
+         std::to_string(static_cast<unsigned>(address.kind)) + "_" +
+         instanceSuffix(address);
+}
+
 bool Session::supportsNativeAtomic(const llvm::Function &function,
                                    unsigned bits,
                                    std::uint64_t alignment) const {

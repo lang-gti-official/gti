@@ -4646,6 +4646,34 @@ keys now identify exports in the bounded `.gtilib` interface described below. Th
 F1 remains in the build plan.
 
 
+### Concrete instance identities
+
+[RFC 0016](https://github.com/lang-gti-official/rfcs/pull/17) adds a separate
+compiler-private identity table for the checked HIR snapshot. The scalar
+metadata grammar above remains unchanged. Lowering indexes the table by local
+handles and seals it with the rest of the program. Only the digest enters a
+private native name. No digest can authorize reuse of a checked body.
+
+The versioned recipe frames each component by byte length and uses BLAKE3.
+A named module uses its registered package and logical module name. The
+package entry path identifies an unnamed application target. Library modules
+share the library domain across producer and consumer. Source-local names add
+the relative unit. Standard library units use their logical import names and
+direct compilation uses the entry filename and relative sources. Moving the
+checkout changes none of these components.
+
+Function identity includes the qualified name, receiver, operator, generic
+parameter shape, declaration parameter patterns and concrete arguments.
+Generic binders use class or callable positions. Type recipes preserve nominal
+owners, native scalar kinds, reference and pointer access, array lengths,
+function signatures, concrete packs, value arguments and closure contexts.
+Constructors and destructors refer to their concrete class. Lambda ordinals
+are local to the creating instance in source order. Positions, body text and
+ordinary result types do not identify overloads. A conversion operator also
+needs its destination type. Missing owners, open concrete types, cycles,
+ambiguous matches and over-budget recipes yield no persistent key. Interface,
+effect, lifetime, layout and body equivalence remain separate obligations.
+
 ### Nominal references across semantic snapshots
 
 `PersistentTypeRegistry` explicitly binds compiler-owned class/enum records to

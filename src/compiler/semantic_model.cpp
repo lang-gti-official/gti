@@ -302,6 +302,8 @@ SemanticAnalysisSeal makeSemanticAnalysisSeal(const Program &program,
   result.sourceGraph.preludeRoots = sourceGraph->preludeRoots();
   result.sourceGraph.units.reserve(sourceGraph->sourceUnits().size());
   for (const SourceUnit &unit : sourceGraph->sourceUnits()) {
+    const auto *module =
+        sourceGraph->findModule(sourceGraph->moduleForUnit(unit.id));
     result.sourceGraph.units.push_back(
         {.id = unit.id,
          .path = unit.path.generic_string(),
@@ -314,7 +316,8 @@ SemanticAnalysisSeal makeSemanticAnalysisSeal(const Program &program,
          .entry = unit.entry,
          .prelude = unit.prelude,
          .compiledScalarInterface = unit.compiledScalarInterface,
-         .noAmbientStorageDeclarations = unit.noAmbientStorageDeclarations});
+         .noAmbientStorageDeclarations = unit.noAmbientStorageDeclarations,
+         .moduleName = module ? module->name : std::string{}});
   }
   result.sourceGraph.dependencies.reserve(
       sourceGraph->dependencyEdges().size());

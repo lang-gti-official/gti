@@ -55,6 +55,15 @@ with their count targets, are in
 section records measurements and the gate; it does not claim any part of that
 design is implemented.
 
+### RFC 0016 slice 4
+
+The compiler now derives private native names from concrete instance
+identities. The cross-process test relocates the entry, adds an unrelated
+reachable function and changes a lambda body. The work bounds stay unchanged.
+The next slice must validate dependency records by identity, install checked
+summaries and link package code without regenerating LLVM IR to identify it.
+The current package matching rules and all borrow checks still apply.
+
 ## RFC 0007: LLVM admission cost (2026-11-18)
 
 Implementation of [RFC 0007](https://github.com/lang-gti-official/rfcs/pull/8)
