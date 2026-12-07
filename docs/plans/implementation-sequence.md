@@ -2343,8 +2343,9 @@ those bounds; the evidence is in
 
 ### C-TIME-06: Rust Build-Time Parity On The Glazier Examples
 
-**State:** target and baseline recorded; the first prerequisite, binding
-compiled package definitions by recorded summary, is not implemented.
+**State:** target and baseline recorded. Development builds bind the
+standard library as a compiled package that ships with the toolchain.
+Application records and constructor and destructor entries are not implemented.
 
 The target is to match the Rust GPUI ports of the seven Glazier examples in
 both cold builds and one-token edit rebuilds. On 2026-12-07 the median GTI
