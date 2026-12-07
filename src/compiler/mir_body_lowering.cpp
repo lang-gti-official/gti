@@ -14105,6 +14105,7 @@ private:
   }
 
   void normalizeSemanticLoanState(const std::vector<MirLoanId> &loans,
+                                  HirStatementId statement,
                                   std::vector<Scope> &scopeState,
                                   BindingLoanState &bindingLoanState) {
     const auto retained = lifecycleRetainedLoans({}, &scopeState);
@@ -14114,6 +14115,13 @@ private:
         continue;
       }
       if (!loanIsActive(scopeState, loan)) {
+        // A consuming call in the statement's own expression already ended
+        // this loan and recorded the statement as its acknowledged endpoint
+        // (as endSemanticLoans accepts): the edge simply starts without it.
+        const auto transferred = callTransferredLoanEndpoints.find(loan);
+        if (transferred != callTransferredLoanEndpoints.end() &&
+            transferred->second == statement)
+          continue;
         const auto *record = output.findLoan(loan);
         reject(record ? record->producedBy : 0,
                "derived branch endpoint refers to inactive loan " +
@@ -19835,7 +19843,7 @@ private:
     const auto loopTransferEndpoints = callTransferredLoanEndpoints;
     std::vector<Scope> exitScopes = loopScopes;
     BindingLoanState exitBindingLoans = loopBindingLoans;
-    normalizeSemanticLoanState(endedAfter(statement), exitScopes,
+    normalizeSemanticLoanState(endedAfter(statement), statement.id, exitScopes,
                                exitBindingLoans);
     if (naturalExitBlock != exitBlock) {
       current = naturalExitBlock;
@@ -19888,7 +19896,7 @@ private:
     const auto loopTransferEndpoints = callTransferredLoanEndpoints;
     std::vector<Scope> exitScopes = loopScopes;
     BindingLoanState exitBindingLoans = loopBindingLoans;
-    normalizeSemanticLoanState(endedAfter(statement), exitScopes,
+    normalizeSemanticLoanState(endedAfter(statement), statement.id, exitScopes,
                                exitBindingLoans);
     breakContexts.push_back({.target = exitBlock,
                              .keepScopes = loopScopes.size(),
@@ -19984,8 +19992,8 @@ private:
     const auto loopTransferEndpoints = callTransferredLoanEndpoints;
     std::vector<Scope> cleanupScopes = loopScopes;
     BindingLoanState cleanupBindingLoans = loopBindingLoans;
-    normalizeSemanticLoanState(endedAfter(statement), cleanupScopes,
-                               cleanupBindingLoans);
+    normalizeSemanticLoanState(endedAfter(statement), statement.id,
+                               cleanupScopes, cleanupBindingLoans);
     if (naturalExitBlock != cleanupBlock) {
       current = naturalExitBlock;
       scopes = loopScopes;
@@ -20611,7 +20619,7 @@ private:
     BindingLoanState exitBindingLoans = switchBindingLoans;
     for (const MirLoanId loan : subjectLoans)
       removeLoanFromState(loan, exitScopes, exitBindingLoans);
-    normalizeSemanticLoanState(endedAfter(statement), exitScopes,
+    normalizeSemanticLoanState(endedAfter(statement), statement.id, exitScopes,
                                exitBindingLoans);
     if (coversEveryValue && !statement.switchArms.empty()) {
       std::vector<MirLoanId> endedOnEveryArm = armEntryEnded(statement, 0);
