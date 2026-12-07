@@ -148,6 +148,22 @@ std::vector<LoweringLevel> loweringSchedule(const HirProgram &source,
       if (value.functionPointerLambdaTarget)
         edge(Kind::Lambda, *value.functionPointerLambdaTarget);
       if (value.intrinsic != IntrinsicKind::None) {
+        // Element removal invokes the destructor of the stored value,
+        // even when the pointer or optional storage itself has no drop.
+        if ((value.intrinsic == IntrinsicKind::ObjectDestroy ||
+             value.intrinsic == IntrinsicKind::OptionalStorageReset) &&
+            !value.operands.empty()) {
+          if (const auto *input =
+                  node.source->findValue(value.operands.front())) {
+            const auto &parameter = input->info.type;
+            const auto &storage = parameter.kind == SemanticType::Reference &&
+                                          parameter.arguments.size() == 1
+                                      ? parameter.arguments.front()
+                                      : parameter;
+            if (storage.arguments.size() == 1)
+              type(storage.arguments.front());
+          }
+        }
         type(value.info.type);
         for (auto operand : value.operands)
           if (const auto *input = node.source->findValue(operand))
