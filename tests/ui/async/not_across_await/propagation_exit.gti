@@ -1,0 +1,41 @@
+// The wait of a '?' exit suspends too. It has no source of its own, so the
+// error is at the '?'. Without an unfinished task the '?' does not suspend.
+//@ snapshot: diagnostics
+import std.async;
+
+[[not_across_await]] class Guard {
+  mut int32_t value;
+public:
+  Guard(int32_t value) : value(value) {}
+  Guard(Guard& other) = delete;
+  Guard(Guard&& other) = default;
+  ~Guard() { this.value = 0; }
+};
+async int32_t tick() {
+  await std::async::yield_now();
+  return 1;
+}
+void consume(Guard guard) {}
+expected<int32_t, int32_t> check(int32_t value) { return value; }
+
+async expected<int32_t, int32_t> held(int32_t input) {
+  auto pending = tick();
+  Guard guard{1};
+  int32_t value = ?check(input);  //~ ERROR GTI-S2141 This '?' exit waits for unfinished tasks and may suspend while 'guard' is still live
+  consume(std::move(guard));
+  return value + await pending;
+}
+async expected<int32_t, int32_t> no_task(int32_t input) {
+  Guard guard{1};
+  int32_t value = ?check(input);
+  consume(std::move(guard));
+  return value + await tick();
+}
+async expected<int32_t, int32_t> consumed(int32_t input) {
+  auto pending = tick();
+  consume(Guard(1));
+  int32_t value = ?check(input);
+  return value + await pending;
+}
+
+int main() { return 0; }

@@ -538,7 +538,8 @@ class-attribute        = IDENTIFIER [ "(" ( IDENTIFIER | constraint-expression )
    and sharing concepts or transparent type-fact queries using &&, || and
    parentheses. `attribute` marks a
    struct as an attribute type; `reflect_private` opens a class or struct's
-   private fields to reflected access. *)
+   private fields to reflected access; `not_across_await` keeps a class or
+   struct's values from being held across an `await`. *)
 
 (* A declared attribute names an `[[attribute]]` struct by qualified name and
    initializes its fields positionally or by designator with constant
@@ -649,7 +650,8 @@ access-specifier       = ( "public" | "protected" | "private" ) ":" ;
 
    An attribute list may precede only a class, struct, union, or interface. Semantics
    accepts `no_transfer`, `no_share`, `unsafe_transfer`, and `unsafe_share` on
-   ordinary classes/structs; interfaces instead accept `transfer` and `share`
+   ordinary classes/structs, and `not_across_await` beside any of them;
+   interfaces instead accept `transfer` and `share`
    requirements. A non-generic passive struct or union may use `c_abi` instead to opt
    into the closed native C record contract. It then contains only public
    instance fields from the admitted scalar, recursive pointer, fixed-array,

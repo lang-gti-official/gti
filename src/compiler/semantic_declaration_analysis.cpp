@@ -2583,8 +2583,9 @@ auto SemanticVisitor::Impl::registerClassAttributes(
                     "struct may instead opt into [[c_abi]], while an "
                     "incomplete native handle uses [[c_opaque]]. A struct "
                     "declared [[attribute]] annotates other declarations, "
-                    "and [[reflect_private]] opens private fields to "
-                    "reflected access.");
+                    "[[reflect_private]] opens private fields to reflected "
+                    "access, and [[not_across_await]] keeps values from "
+                    "being held across an 'await'.");
     diagnostics.emplace_back(std::move(diagnostic));
   };
   const auto setPolicy = [&](const Token &attribute, bool transfer,
@@ -2731,6 +2732,21 @@ auto SemanticVisitor::Impl::registerClassAttributes(
             "Declare the native handle as '[[c_opaque]] struct Name;'.");
         diagnostics.emplace_back(std::move(diagnostic));
       }
+    } else if (attribute.lexeme == "not_across_await") {
+      if (result.notAcrossAwaitSource) {
+        Diagnostic diagnostic =
+            makeDiagnostic("GTI-S2059", DiagnosticPhase::Semantics, attribute,
+                           "[[not_across_await]] is declared more than once.");
+        diagnostic.related.push_back({tokenSpan(*result.notAcrossAwaitSource),
+                                      "The first attribute is here."});
+        diagnostics.emplace_back(std::move(diagnostic));
+      } else if (interface) {
+        reportInvalid(attribute,
+                      "[[not_across_await]] applies to classes and structs, "
+                      "not to interfaces.");
+      } else {
+        result.notAcrossAwaitSource = attribute;
+      }
     } else if (attribute.lexeme == "attribute" ||
                attribute.lexeme == "reflect_private") {
       const bool attributeTag = attribute.lexeme == "attribute";
@@ -2843,6 +2859,19 @@ auto SemanticVisitor::Impl::registerClassAttributes(
     diagnostic.hints.emplace_back(
         "Use [[c_opaque]] for an incomplete pointer-only handle or "
         "[[c_abi]] for a complete passive record.");
+    diagnostics.emplace_back(std::move(diagnostic));
+  }
+  // Native records are passive data with no lifetime to end early.
+  if (result.notAcrossAwaitSource &&
+      (result.cAbiSource || result.cOpaqueSource)) {
+    Diagnostic diagnostic = makeDiagnostic(
+        result.cAbiSource ? "GTI-S2064" : "GTI-S2065",
+        DiagnosticPhase::Semantics, *result.notAcrossAwaitSource,
+        "[[not_across_await]] cannot be combined with [[c_abi]] or "
+        "[[c_opaque]].");
+    diagnostic.hints.emplace_back(
+        "Put the attribute on an ordinary GTI wrapper that owns the native "
+        "value.");
     diagnostics.emplace_back(std::move(diagnostic));
   }
   if (result.cAbiSource && (result.transferSource || result.shareSource)) {
@@ -3346,6 +3375,7 @@ auto SemanticVisitor::Impl::registerClasses(const StmtList &statements,
           .transferCondition = capabilityPolicies.transferCondition,
           .shareCondition = capabilityPolicies.shareCondition,
           .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value(),
+          .notAcrossAwait = capabilityPolicies.notAcrossAwaitSource.has_value(),
           .compilerPrivate =
               compilerPrivateDeclaration(currentSourceUnit, scope),
           .compilerCapability = compilerCapability,
@@ -5006,7 +5036,8 @@ auto SemanticVisitor::Impl::registerClassSpecializations(
         .sharePolicy = capabilityPolicies.share,
         .transferPolicySource = capabilityPolicies.transferSource,
         .sharePolicySource = capabilityPolicies.shareSource,
-        .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value()});
+        .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value(),
+        .notAcrossAwait = capabilityPolicies.notAcrossAwaitSource.has_value()});
     exactClassSpecializations.push_back(
         {.primary = *primaryId,
          .specialization = specializationId,
@@ -11277,6 +11308,7 @@ auto SemanticVisitor::Impl::recordClassTypes() -> void {
             .transferCondition = owner.transferCondition,
             .shareCondition = owner.shareCondition,
             .unsafeOwned = owner.unsafeOwned,
+            .notAcrossAwait = owner.notAcrossAwait,
             .compilerPrivate = owner.compilerPrivate,
             .reflectPrivate = owner.reflectPrivate,
             .computedTypeProjection =

@@ -297,6 +297,15 @@
     "arguments": 1
   },
   {
+    "id": "HeldAcrossAwait",
+    "code": "GTI-S2141",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "async",
+    "format": "{0} may suspend while {1} is still live; it is or owns a value of '{2}', which must not be held across a suspension.",
+    "arguments": 3
+  },
+  {
     "id": "AnalysisErrorLimit",
     "code": "GTI-D0002",
     "phase": "Driver",

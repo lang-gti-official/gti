@@ -788,7 +788,9 @@ std::mutex<int32_t> count{0};
 non-transferable, non-shareable `std::mutex_guard<T>`. A guard represents both
 the native lock obligation and an exclusive owner dependency on that mutex.
 While it is live, safe source cannot lock or move the owner again. Moving the
-guard transfers the obligation and leaves the source guard inert.
+guard transfers the obligation and leaves the source guard inert. A guard is
+`[[not_across_await]]`: an async function cannot hold one at an `await`
+(`GTI-S2141`, [async](async.md#12-values-not-held-across-await)).
 
 `get()` returns `T&` from a read-only guard or `mut T&` from a mutable guard.
 The returned loan is bounded by both the guard and its mutex owner: it cannot

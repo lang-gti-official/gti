@@ -2474,6 +2474,22 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
     check.internal = false;
     check.diagnostics = std::move(storage);
   };
+  // A value that a class author keeps from being held across an `await`
+  // (GTI-S2141) is judged on the same program, once its MIR is valid.
+  bool awaitsAudited = false;
+  const auto rejectedAwaitHolds = [&](const MirProgram &program,
+                                      const HirProgram &source) {
+    awaitsAudited = true;
+    auto holds =
+        mirAwaitHoldDiagnostics(program, source, model, entryPath.string());
+    if (holds.empty())
+      return false;
+    append(result.diagnostics, holds);
+    result.semanticValid = false;
+    result.mirBorrowRejected = true;
+    result.mirValid = false;
+    return true;
+  };
   mir_detail::VerificationSession verification(
       options.mirVerificationCache.get(), options.workMetrics);
   MirLowerer lowerer(verification.enabled() ? &verification : nullptr);
@@ -2527,6 +2543,8 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
           return;
         }
       } else {
+        if (rejectedAwaitHolds(complete.program, checked))
+          return;
         checkedApplication.emplace(std::move(complete.program));
       }
     }
@@ -2663,7 +2681,10 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
                                      std::move(primary), std::move(message));
     diagnostic.related = std::move(related);
     result.diagnostics.push_back(std::move(diagnostic));
+    return;
   }
+  if (!awaitsAudited)
+    (void)rejectedAwaitHolds(result.mir, result.hir);
 }
 
 void Frontend::appendParserDiagnostics(
@@ -2745,8 +2766,15 @@ verifyEditedBody(const SemanticModel &model, SemanticInstanceProvider &provider,
   auto mir = MirLowerer().lowerForDiagnostics(hir.program, metadata.metadata);
   if (!mir.diagnostics.empty() || cancelled())
     return std::nullopt;
-  if (mir.valid())
+  if (mir.valid()) {
+    // A value held across an await may relate to other declarations; the
+    // background pass reports it.
+    if (!mirAwaitHoldDiagnostics(mir.program, hir.program, model,
+                                 entry.string())
+             .empty())
+      return std::nullopt;
     return std::vector<Diagnostic>{};
+  }
   if (mir.errors.empty())
     return std::nullopt;
   for (const auto &error : mir.errors) {

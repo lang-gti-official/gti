@@ -1,0 +1,39 @@
+// A generic async function is judged per instance: only the instances whose
+// type argument is, or owns, a [[not_across_await]] value are rejected. A
+// generic class may be marked itself, and an exact specialization of it
+// decides for its own instance.
+import std.async;
+
+namespace locks {
+[[not_across_await]] class Guard<T> {
+  T value;
+public:
+  Guard(T value) : value(std::move(value)) {}
+};
+}
+class locks::Guard<bool> {
+public:
+  Guard() = default;
+};
+
+async int32_t keep<T>(T value) {
+  await std::async::yield_now();  //~ ERROR GTI-S2141 'value' is still live; it is or owns a value of 'locks::Guard'
+  return 1;
+}
+
+async int32_t marked() {
+  locks::Guard<int32_t> guard{1};
+  await std::async::yield_now();  //~ ERROR GTI-S2141 'guard'
+  return 1;
+}
+async int32_t specialized() {
+  locks::Guard<bool> guard{};
+  await std::async::yield_now();
+  return 1;
+}
+
+int main() {
+  int32_t plain = std::async::run(keep(1));
+  int32_t open = std::async::run(keep(locks::Guard<bool>()));
+  return plain + open + std::async::run(keep(locks::Guard<int32_t>(1)));
+}

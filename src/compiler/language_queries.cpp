@@ -1784,6 +1784,8 @@ public:
           result.notes.emplace_back("unsafe ownership assertion: generic "
                                     "payloads independently checked; "
                                     "no thread capability granted");
+        if (type->notAcrossAwait)
+          result.notes.emplace_back("values may not be held across an await");
         if (type->cOpaqueHandle) {
           result.notes.emplace_back(
               "opaque C handle: address-only through raw pointers");

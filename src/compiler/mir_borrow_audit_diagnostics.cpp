@@ -359,4 +359,89 @@ mirTaskConsumptionDiagnostics(const MirProgram &program, const HirProgram &hir,
   return diagnostics;
 }
 
+std::vector<Diagnostic>
+mirAwaitHoldDiagnostics(const MirProgram &program, const HirProgram &hir,
+                        const SemanticModel &semantics,
+                        const std::string &fallbackSource) {
+  std::vector<Diagnostic> diagnostics;
+  if (!semantics.hasNotAcrossAwaitClass())
+    return diagnostics;
+  const auto marked = [&](ClassId id) {
+    const ClassTypeInfo *type = semantics.findClassType(id);
+    return type != nullptr && type->notAcrossAwait;
+  };
+  for (const auto &finding : auditMirAwaitHolds(program, marked)) {
+    const BodySource source = hirBody(hir, finding.body);
+    if (source.body == nullptr)
+      continue;
+    // A `?` exit's generated await has no source of its own.
+    HirValueId site = finding.hirValue;
+    bool exitWait = false;
+    for (const HirValue &value : source.body->values)
+      if (value.propagation &&
+          std::find(value.propagation->exitWaits.begin(),
+                    value.propagation->exitWaits.end(),
+                    finding.hirValue) != value.propagation->exitWaits.end()) {
+        site = value.id;
+        exitWait = true;
+      }
+    std::optional<SourceSpan> origin;
+    std::string name;
+    for (const HirBinding &binding : source.body->bindings) {
+      if (finding.taskBinding == 0 || binding.id != finding.taskBinding)
+        continue;
+      const Token *token =
+          binding.variable != nullptr    ? &binding.variable->name()
+          : binding.parameter != nullptr ? &binding.parameter->name
+                                         : binding.payloadPattern;
+      // A desugared loop's hidden owner and cursor have no source name.
+      if (token != nullptr && !token->generated) {
+        origin = tokenSpan(*token);
+        name = token->lexeme;
+      }
+    }
+    const bool named = !name.empty();
+    if (!origin)
+      origin = valueSpan(*source.body, finding.taskOrigin);
+    const ClassTypeInfo *type = semantics.findClassType(finding.heldClass);
+    Diagnostic diagnostic = makeDiagnostic(
+        DiagnosticId::HeldAcrossAwait,
+        valueSpan(*source.body, site)
+            .value_or(source.declaration.value_or(
+                SourceSpan{fallbackSource, 0, 0, 1})),
+        {exitWait ? "This '?' exit waits for unfinished tasks and"
+                  : "This 'await'",
+         named              ? "'" + name + "'"
+         : finding.heldTask ? std::string("a task")
+                            : std::string("a temporary value"),
+         type == nullptr ? std::string("<unknown>") : type->qualifiedName});
+    if (origin != diagnostic.primary)
+      addRelated(diagnostic, origin,
+                 named ? "The value is declared here."
+                       : "The value is created here.");
+    if (type != nullptr && type->declaration != nullptr)
+      addRelated(diagnostic, tokenSpan(type->declaration->name()),
+                 "This type is declared [[not_across_await]].");
+    if (finding.body.kind == MirBodyKind::Function)
+      for (const HirFunctionInstance &instance : hir.functionInstances())
+        if (instance.id == finding.body.owner &&
+            (!instance.typeArguments.empty() ||
+             !instance.valueArguments.empty()))
+          addRelated(diagnostic, instance.instantiationSite,
+                     "This function is instantiated here.");
+    diagnostic.hints.emplace_back(
+        finding.heldTask
+            ? "A finished task keeps its result until it is awaited, so a "
+              "task cannot produce such a value; let the async function use "
+              "the value itself and return something else."
+        : exitWait
+            ? "End the value's scope, or move it away, before this '?', or "
+              "await the unfinished tasks first."
+            : "End the value's scope in a block of its own, or move it to a "
+              "function that destroys it, before the suspension.");
+    addUnique(diagnostics, std::move(diagnostic));
+  }
+  return diagnostics;
+}
+
 } // namespace lang

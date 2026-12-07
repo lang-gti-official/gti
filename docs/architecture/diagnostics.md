@@ -40,8 +40,8 @@ about the argument shape or span import. The path literal anchors file lookup,
 containment, file-kind, and resource-limit errors. Compilation and the editor
 use the same loaded snapshot for these diagnostics.
 
-`GTI-S2131` through `GTI-S2140` belong to draft RFC 0015 (async slices 1
-to 4).
+`GTI-S2131` through `GTI-S2141` belong to draft RFC 0015 (async slices 1
+to 6).
 Misplaced `async` and `await` used as a name are parser diagnostics
 (`GTI-P0001`, `GTI-P0002`). See
 [lexical syntax](../language/lexical-and-syntax.md#23-tokens-and-identifiers).
@@ -92,6 +92,16 @@ Misplaced `async` and `await` used as a name are parser diagnostics
   for a task the hint says to await it instead. MIR re-checks the rule and a
   disagreement is an internal error, never a silent acceptance. User code
   that writes the attribute gets `GTI-S2099`.
+- `GTI-S2141` rejects a value of a `[[not_across_await]]` type, or of a type
+  that owns one, that may still be owned at a suspension. It anchors at the
+  `await`, or at the `?` whose exit waits for tasks, once per value, and names
+  the local or a temporary. Related information gives the value's declaration
+  or creation, the marked class, and the site of a generic instance; the hint
+  says to end the value first. It comes from an audit of valid frontend MIR
+  ([MIR](mir.md#async-frames)), so it is reported only when the program has no
+  other error, and identically by a build at any level and by the editor.
+  A misplaced attribute is `GTI-S2059` like other class attributes
+  (`GTI-S2064` with `[[c_abi]]`).
 
 Status: Current infrastructure and conventions.
 

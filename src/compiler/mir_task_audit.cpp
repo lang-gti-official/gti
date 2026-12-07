@@ -3,6 +3,8 @@
 #include "mir_carrier_flow.h"
 
 #include <algorithm>
+#include <set>
+#include <utility>
 #include <vector>
 
 namespace lang {
@@ -14,7 +16,10 @@ namespace {
 // base, a payload, a capture, an array element or any type argument (an owning
 // pointer or a library container names its element only there). References
 // and raw pointers own nothing. The walk is conservative: a type argument
-// that holds no task still counts.
+// that holds no task still counts. Ending such a value on a normal path would
+// discard a running computation, which may still hold loans on its caller's
+// storage. Cancellation is a request, not a teardown, so every task must still
+// be awaited or moved away first, including a task an aggregate owns.
 bool ownsTask(const MirProgram &program, const SemanticType &type,
               std::vector<SemanticType> &visiting) {
   if (type.kind == SemanticType::Reference ||
@@ -52,17 +57,6 @@ bool ownsTask(const MirProgram &program, const SemanticType &type,
   owns = owns || any(type.arguments);
   visiting.pop_back();
   return owns;
-}
-
-// A drop obligation that may destroy a task. Ending one on a normal path
-// would discard a running computation, which may still hold loans on its
-// caller's storage. Cancellation is a request, not a teardown, so every
-// task must still be awaited or moved away first, including a task an
-// aggregate owns.
-bool taskObligation(const MirProgram &program,
-                    const MirDropObligation &obligation) {
-  std::vector<SemanticType> visiting;
-  return ownsTask(program, obligation.dropType.type, visiting);
 }
 
 // One part of a consuming member's receiver that may own a task: a field of
@@ -250,44 +244,146 @@ bool consumesReceiver(const MirProgram &program, const MirInstruction &call) {
   return false;
 }
 
-// Forward may-active dataflow over the body's lifecycle events, then every
-// normal-path Drop that may end an active task obligation, every non-consuming
-// call that destroys a moved receiver owning a task, and every normal return
-// of a consuming member whose receiver may still own a task.
-void auditBody(const MirProgram &program, const MirBody &body,
-               MirBodyAddress address,
-               std::vector<MirBorrowAuditFinding> &findings, bool firstOnly) {
-  const std::size_t count = body.dropObligations.size();
-  std::vector<bool> tasks(count + 1, false);
+// Forward may-active dataflow over a body's lifecycle events: which tracked
+// obligations (those whose type `owns` something the audit looks for) may
+// still own their value at each point.
+struct OwnershipFlow {
+  using State = std::vector<bool>;
+
+  const MirProgram &program;
+  const MirBody &body;
+  std::function<bool(const SemanticType &)> owns;
+  std::size_t count = 0;
+  std::vector<bool> tracked;
   bool any = false;
-  for (const MirDropObligation &obligation : body.dropObligations)
-    if (obligation.id != 0 && obligation.id <= count &&
-        taskObligation(program, obligation)) {
-      tasks[obligation.id] = true;
-      any = true;
-    }
-  const MirClassInstance *receiverClass = nullptr;
-  const std::vector<ReceiverTaskUnit> units =
-      receiverTaskUnits(program, address, receiverClass);
-  if ((!any && units.empty()) || body.entry == 0 ||
-      body.entry > body.blocks.size())
-    return;
-  // Receiver unit bits follow the obligation and place bits.
-  const std::size_t receiverBase = 2 * (count + 1);
+  // The task audit: parts of a consuming member's receiver, whose bits follow
+  // the obligation and place bits. A consuming call also finishes the tasks
+  // of a receiver temporary it aliases, which its caller destroys later.
+  std::vector<ReceiverTaskUnit> units;
+  bool consumingCallEmptiesReceiver = true;
+  // The await audit follows each owning field of an aggregate on its own:
+  // the aggregate owns nothing once every one was moved out.
+  struct Part {
+    MirDropObligationId obligation = 0;
+    std::vector<SymbolId> path;
+  };
+  std::vector<Part> parts;
+  std::vector<std::optional<State>> entries;
+
+  OwnershipFlow(const MirProgram &program, const MirBody &body,
+                std::function<bool(const SemanticType &)> owns)
+      : program(program), body(body), owns(std::move(owns)),
+        count(body.dropObligations.size()), tracked(count + 1, false) {
+    for (const MirDropObligation &obligation : body.dropObligations)
+      if (obligation.id != 0 && obligation.id <= count &&
+          this->owns(obligation.dropType.type)) {
+        tracked[obligation.id] = true;
+        any = true;
+      }
+  }
 
   // Per obligation: whether its lifecycle may be active, and whether its
   // place may still hold the value (a Move operand empties the place without
   // a lifecycle event; the scope-exit Drop then has nothing to destroy).
-  using State = std::vector<bool>;
-  const auto holds = [&](MirDropObligationId id) { return count + 1 + id; };
-  const auto set = [&](State &state, MirDropObligationId id, bool active) {
+  [[nodiscard]] std::size_t holds(MirDropObligationId id) const {
+    return count + 1 + id;
+  }
+  [[nodiscard]] std::size_t receiverUnit(std::size_t unit) const {
+    return 2 * (count + 1) + unit;
+  }
+  [[nodiscard]] std::size_t partBit(std::size_t part) const {
+    return receiverUnit(units.size()) + part;
+  }
+  [[nodiscard]] bool owned(const State &state, MirDropObligationId id) const {
+    if (!state[id] || !state[holds(id)])
+      return false;
+    bool divided = false;
+    for (std::size_t part = 0; part < parts.size(); ++part)
+      if (parts[part].obligation == id) {
+        if (state[partBit(part)])
+          return true;
+        divided = true;
+      }
+    return !divided;
+  }
+
+  // Divides each tracked aggregate into the field paths that own a tracked
+  // value. A class that `owns` by itself, through a base or only through a
+  // type argument is one part.
+  void divideAggregates() {
+    for (const MirDropObligation &obligation : body.dropObligations)
+      if (obligation.id != 0 && obligation.id <= count &&
+          tracked[obligation.id])
+        divide(obligation.id, obligation.dropType.type, {});
+  }
+  void divide(MirDropObligationId obligation, const SemanticType &type,
+              std::vector<SymbolId> path) {
+    const MirClassInstance *instance =
+        type.kind == SemanticType::Class && path.size() < 8
+            ? findMirClassByType(program, type, MirClassTypeMatch::First)
+            : nullptr;
+    bool whole =
+        instance == nullptr || instance->destructor || !type.arguments.empty();
+    if (!whole)
+      for (const auto &base : instance->structuralBases)
+        whole = whole || (!base.interface && owns(base.type));
+    bool any = false;
+    if (!whole)
+      for (const auto &field : instance->declaredFields)
+        if (owns(field.type)) {
+          any = true;
+          std::vector<SymbolId> nested = path;
+          nested.push_back(field.symbol);
+          divide(obligation, field.type, std::move(nested));
+        }
+    if (!any)
+      parts.push_back({obligation, std::move(path)});
+  }
+  // Moving a place empties the parts at or below it; writing one fills those
+  // and any part it is below.
+  void updateParts(State &state, MirPlaceId id, bool filled) const {
+    const MirPlace *place = parts.empty() ? nullptr : body.findPlace(id);
+    if (place == nullptr)
+      return;
+    for (std::size_t part = 0; part < parts.size(); ++part) {
+      const MirPlace *owner = body.findPlace(
+          body.dropObligations[parts[part].obligation - 1].place);
+      if (owner == nullptr || place->root != owner->root ||
+          place->binding != owner->binding || place->symbol != owner->symbol ||
+          place->temporary != owner->temporary ||
+          place->value != owner->value ||
+          place->projections.size() < owner->projections.size() ||
+          !std::equal(owner->projections.begin(), owner->projections.end(),
+                      place->projections.begin()))
+        continue;
+      const std::vector<SymbolId> &path = parts[part].path;
+      std::size_t depth = 0;
+      std::size_t index = owner->projections.size();
+      while (index < place->projections.size() && depth < path.size() &&
+             place->projections[index].kind == MirProjectionKind::Field &&
+             place->projections[index].field == path[depth]) {
+        ++index;
+        ++depth;
+      }
+      const bool atOrAbove = index == place->projections.size();
+      if (filled ? atOrAbove || depth == path.size() : atOrAbove)
+        state[partBit(part)] = filled;
+    }
+  }
+
+  void set(State &state, MirDropObligationId id, bool active) const {
     if (id != 0 && id <= count) {
       state[id] = active;
-      if (active)
+      if (active) {
         state[holds(id)] = true;
+        for (std::size_t part = 0; part < parts.size(); ++part)
+          if (parts[part].obligation == id)
+            state[partBit(part)] = true;
+      }
     }
-  };
-  const auto advance = [&](State &state, const MirLifecycleEvent &event) {
+  }
+
+  void advance(State &state, const MirLifecycleEvent &event) const {
     switch (event.kind) {
     case MirLifecycleEventKind::Initialize:
       set(state, event.target, true);
@@ -301,17 +397,22 @@ void auditBody(const MirProgram &program, const MirBody &body,
       set(state, event.target, true);
       break;
     case MirLifecycleEventKind::TransferOut:
-    case MirLifecycleEventKind::Drop:
       if (!event.conditional)
         set(state, event.source, false);
       break;
+    case MirLifecycleEventKind::Drop:
+      // A conditional drop has nothing to destroy on some path; on every path
+      // the lifetime is over afterwards.
+      set(state, event.source, false);
+      break;
     }
-  };
-  // Moving the one field of an aggregate that owns a task leaves the
-  // aggregate holding none: `std::move(owner.task)` empties it as moving
-  // the whole owner does.
-  const auto emptiesAggregate = [&](const MirDropObligation &obligation,
-                                    MirPlaceId movedPlace) {
+  }
+
+  // Moving the one field of an aggregate that owns a tracked value leaves the
+  // aggregate holding none: `std::move(owner.task)` empties it as moving the
+  // whole owner does.
+  [[nodiscard]] bool emptiesAggregate(const MirDropObligation &obligation,
+                                      MirPlaceId movedPlace) const {
     const MirPlace *owner = body.findPlace(obligation.place);
     const MirPlace *moved = body.findPlace(movedPlace);
     if (owner == nullptr || moved == nullptr ||
@@ -328,30 +429,30 @@ void auditBody(const MirProgram &program, const MirBody &body,
         findMirClassByType(program, owner->type, MirClassTypeMatch::First);
     if (instance == nullptr)
       return false;
-    std::vector<SemanticType> visiting;
     for (const auto &base : instance->structuralBases)
-      if (!base.interface && ownsTask(program, base.type, visiting))
+      if (!base.interface && owns(base.type))
         return false;
     for (const auto &field : instance->declaredFields)
-      if (field.symbol != moved->projections.back().field &&
-          ownsTask(program, field.type, visiting))
+      if (field.symbol != moved->projections.back().field && owns(field.type))
         return false;
     return true;
-  };
-  const auto step = [&](State &state, const MirInstruction &instruction) {
+  }
+
+  void step(State &state, const MirInstruction &instruction) const {
     const auto moved = [&](const MirOperand &operand) {
       if (operand.kind != MirOperandKind::Move || operand.place == 0)
         return;
       for (const MirDropObligation &obligation : body.dropObligations)
-        if (tasks[obligation.id] &&
+        if (tracked[obligation.id] &&
             (obligation.place == operand.place ||
-             emptiesAggregate(obligation, operand.place)))
+             (parts.empty() && emptiesAggregate(obligation, operand.place))))
           state[holds(obligation.id)] = false;
+      updateParts(state, operand.place, false);
       if (!units.empty())
         if (const MirPlace *place = body.findPlace(operand.place))
           for (std::size_t unit = 0; unit < units.size(); ++unit)
             if (movedReceiverUnit(program, *place, units[unit]))
-              state[receiverBase + unit] = false;
+              state[receiverUnit(unit)] = false;
     };
     for (const MirOperand &operand : instruction.operands)
       moved(operand);
@@ -372,9 +473,10 @@ void auditBody(const MirProgram &program, const MirBody &body,
         if (source.kind == MirOperandKind::Move && source.place != 0 &&
             input->lifecycle.empty()) {
           for (const MirDropObligation &obligation : body.dropObligations)
-            if (tasks[obligation.id] && obligation.place == source.place &&
+            if (tracked[obligation.id] && obligation.place == source.place &&
                 state[obligation.id])
               state[holds(obligation.id)] = true;
+          updateParts(state, source.place, true);
           break;
         }
         if (source.kind != MirOperandKind::Value)
@@ -385,77 +487,105 @@ void auditBody(const MirProgram &program, const MirBody &body,
     // A consuming member that aliases a caller-owned receiver temporary
     // finishes the receiver's tasks itself (it owns them like a by-value
     // parameter); the temporary the caller destroys afterwards holds none.
-    if (instruction.kind == MirInstructionKind::Call && instruction.receiver &&
+    if (consumingCallEmptiesReceiver &&
+        instruction.kind == MirInstructionKind::Call && instruction.receiver &&
         consumesReceiver(program, instruction))
       for (const MirDropObligationId id :
            aliasedReceiverObligations(body, instruction))
-        if (id <= count && tasks[id])
+        if (id <= count && tracked[id])
           state[holds(id)] = false;
     if (instruction.destination && instruction.kind != MirInstructionKind::Drop)
       for (const MirDropObligation &obligation : body.dropObligations)
-        if (tasks[obligation.id] &&
+        if (tracked[obligation.id] &&
             obligation.place == *instruction.destination)
           state[holds(obligation.id)] = true;
+    if (instruction.destination && instruction.kind != MirInstructionKind::Drop)
+      updateParts(state, *instruction.destination, true);
     for (const MirLifecycleEvent &event : instruction.lifecycle)
       advance(state, event);
-  };
-  std::vector<std::optional<State>> entries(body.blocks.size());
-  State initial(receiverBase + units.size(), false);
-  for (const MirDropObligation &obligation : body.dropObligations)
-    if (obligation.initiallyActive && obligation.id != 0 &&
-        obligation.id <= count)
-      set(initial, obligation.id, true);
-  for (std::size_t unit = 0; unit < units.size(); ++unit)
-    initial[receiverBase + unit] = true;
-  entries[body.entry - 1] = initial;
-  std::vector<MirBlockId> pending{body.entry};
-  const auto join = [&](MirBlockId target, const State &state) {
-    if (target == 0 || target > body.blocks.size())
-      return;
-    auto &entry = entries[target - 1];
-    bool changed = !entry.has_value();
-    if (!entry) {
-      entry = state;
-    } else {
-      for (std::size_t index = 0; index < state.size(); ++index)
-        if (state[index] && !(*entry)[index]) {
-          (*entry)[index] = true;
-          changed = true;
-        }
-    }
-    if (changed)
-      pending.push_back(target);
-  };
-  while (!pending.empty()) {
-    const MirBlockId id = pending.back();
-    pending.pop_back();
-    const MirBlock &block = body.blocks[id - 1];
-    State state = *entries[id - 1];
-    State beforeInvoke = state;
-    for (const MirInstruction &instruction : block.instructions) {
-      if (instruction.tombstone)
-        continue;
-      if (instruction.id == block.terminator.invokeInstruction)
-        beforeInvoke = state;
-      step(state, instruction);
-    }
-    const MirTerminator &terminator = block.terminator;
-    if (terminator.kind == MirTerminatorKind::Invoke) {
-      State success = state;
-      for (const MirLifecycleEvent &event : terminator.successLifecycle)
-        advance(success, event);
-      join(terminator.target, success);
-      for (std::size_t index = 0; index < state.size(); ++index)
-        beforeInvoke[index] = beforeInvoke[index] || state[index];
-      join(terminator.elseTarget, beforeInvoke);
-    } else {
-      join(terminator.target, state);
-      join(terminator.elseTarget, state);
-    }
-    for (const MirSwitchTarget &target : terminator.switchTargets)
-      join(target.target, state);
   }
 
+  void solve() {
+    entries.assign(body.blocks.size(), std::nullopt);
+    State initial(partBit(parts.size()), false);
+    for (const MirDropObligation &obligation : body.dropObligations)
+      if (obligation.initiallyActive && obligation.id != 0 &&
+          obligation.id <= count)
+        set(initial, obligation.id, true);
+    for (std::size_t unit = 0; unit < units.size(); ++unit)
+      initial[receiverUnit(unit)] = true;
+    entries[body.entry - 1] = initial;
+    std::vector<MirBlockId> pending{body.entry};
+    const auto join = [&](MirBlockId target, const State &state) {
+      if (target == 0 || target > body.blocks.size())
+        return;
+      auto &entry = entries[target - 1];
+      bool changed = !entry.has_value();
+      if (!entry) {
+        entry = state;
+      } else {
+        for (std::size_t index = 0; index < state.size(); ++index)
+          if (state[index] && !(*entry)[index]) {
+            (*entry)[index] = true;
+            changed = true;
+          }
+      }
+      if (changed)
+        pending.push_back(target);
+    };
+    while (!pending.empty()) {
+      const MirBlockId id = pending.back();
+      pending.pop_back();
+      const MirBlock &block = body.blocks[id - 1];
+      State state = *entries[id - 1];
+      State beforeInvoke = state;
+      for (const MirInstruction &instruction : block.instructions) {
+        if (instruction.tombstone)
+          continue;
+        if (instruction.id == block.terminator.invokeInstruction)
+          beforeInvoke = state;
+        step(state, instruction);
+      }
+      const MirTerminator &terminator = block.terminator;
+      if (terminator.kind == MirTerminatorKind::Invoke) {
+        State success = state;
+        for (const MirLifecycleEvent &event : terminator.successLifecycle)
+          advance(success, event);
+        join(terminator.target, success);
+        for (std::size_t index = 0; index < state.size(); ++index)
+          beforeInvoke[index] = beforeInvoke[index] || state[index];
+        join(terminator.elseTarget, beforeInvoke);
+      } else {
+        join(terminator.target, state);
+        join(terminator.elseTarget, state);
+      }
+      for (const MirSwitchTarget &target : terminator.switchTargets)
+        join(target.target, state);
+    }
+  }
+};
+
+// Every normal-path Drop that may end an active task obligation, every
+// non-consuming call that destroys a moved receiver owning a task, and every
+// normal return of a consuming member whose receiver may still own a task.
+void auditBody(const MirProgram &program, const MirBody &body,
+               MirBodyAddress address,
+               std::vector<MirBorrowAuditFinding> &findings, bool firstOnly) {
+  OwnershipFlow flow(program, body, [&](const SemanticType &type) {
+    std::vector<SemanticType> visiting;
+    return ownsTask(program, type, visiting);
+  });
+  const MirClassInstance *receiverClass = nullptr;
+  flow.units = receiverTaskUnits(program, address, receiverClass);
+  if ((!flow.any && flow.units.empty()) || body.entry == 0 ||
+      body.entry > body.blocks.size())
+    return;
+  flow.solve();
+  using State = OwnershipFlow::State;
+  const auto &entries = flow.entries;
+  const auto &units = flow.units;
+  const auto &tasks = flow.tracked;
+  const std::size_t count = flow.count;
   for (const MirBlock &block : body.blocks) {
     // Failure cleanup may end a task: the failure already abandons the
     // computation that owns it.
@@ -474,7 +604,7 @@ void auditBody(const MirProgram &program, const MirBody &body,
         if (const MirDropObligationId receiver =
                 movedReceiverObligation(body, instruction);
             receiver != 0 && receiver <= count && tasks[receiver] &&
-            state[receiver] && state[holds(receiver)])
+            flow.owned(state, receiver))
           for (const MirLifecycleEvent &event : instruction.lifecycle)
             if (event.kind == MirLifecycleEventKind::TransferOut &&
                 event.source == receiver) {
@@ -497,7 +627,7 @@ void auditBody(const MirProgram &program, const MirBody &body,
           if (event.kind == MirLifecycleEventKind::Drop &&
               !event.failureCleanup && event.source != 0 &&
               event.source <= count && tasks[event.source] &&
-              state[event.source] && state[holds(event.source)]) {
+              flow.owned(state, event.source)) {
             MirBorrowAuditFinding finding{
                 .body = address,
                 .block = block.id,
@@ -527,13 +657,13 @@ void auditBody(const MirProgram &program, const MirBody &body,
             if (firstOnly)
               return;
           }
-      step(state, instruction);
+      flow.step(state, instruction);
     }
     // A consuming member returns while a part of its receiver may still own
     // a task; the caller gave up that obligation at the call.
     if (block.terminator.kind == MirTerminatorKind::Return)
       for (std::size_t unit = 0; unit < units.size(); ++unit)
-        if (state[receiverBase + unit]) {
+        if (state[flow.receiverUnit(unit)]) {
           MirBorrowAuditFinding finding{
               .body = address,
               .block = block.id,
@@ -550,6 +680,318 @@ void auditBody(const MirProgram &program, const MirBody &body,
             return;
           break;
         }
+  }
+}
+
+// The first class `marked` selects that a value of `type` is or owns, or 0:
+// the class itself, or one owned through a field, a base, a payload, a
+// capture, an array element or a type argument of a class or enum instance.
+// References, raw pointers and function types own nothing.
+ClassId heldClass(const MirProgram &program,
+                  const std::function<bool(ClassId)> &marked,
+                  const SemanticType &type,
+                  std::vector<SemanticType> &visited) {
+  switch (type.kind) {
+  case SemanticType::Reference:
+  case SemanticType::RawPointer:
+  case SemanticType::Function:
+  case SemanticType::FunctionItem:
+  case SemanticType::NativeFunction:
+  case SemanticType::FunctionSignature:
+    return 0;
+  default:
+    break;
+  }
+  // Each type is searched once, so a recursive type ends the walk.
+  if ((type.arguments.empty() && type.kind != SemanticType::Class &&
+       type.kind != SemanticType::Enum) ||
+      std::find(visited.begin(), visited.end(), type) != visited.end())
+    return 0;
+  visited.push_back(type);
+  const auto first = [&](const auto &types) -> ClassId {
+    for (const SemanticType &component : types)
+      if (const ClassId found = heldClass(program, marked, component, visited))
+        return found;
+    return 0;
+  };
+  if (type.kind == SemanticType::Lambda)
+    return first(type.lambdaCaptureTypes());
+  if (type.kind == SemanticType::Class) {
+    const MirClassInstance *instance =
+        findMirClassByType(program, type, MirClassTypeMatch::First);
+    const ClassId declaration =
+        instance == nullptr ? type.classId : instance->declaration;
+    if (marked(declaration))
+      return declaration;
+    if (instance != nullptr) {
+      for (const auto &base : instance->structuralBases)
+        if (!base.interface)
+          if (const ClassId found =
+                  heldClass(program, marked, base.type, visited))
+            return found;
+      for (const auto &field : instance->declaredFields)
+        if (const ClassId found =
+                heldClass(program, marked, field.type, visited))
+          return found;
+    }
+  } else if (type.kind == SemanticType::Enum) {
+    if (const MirPayloadEnum *enumeration = program.findPayloadEnum(type))
+      for (const auto &variant : enumeration->variants)
+        if (const ClassId found = first(variant.payloadTypes))
+          return found;
+  }
+  return first(type.arguments);
+}
+
+// Storage of a marked type that has no drop obligation: an SSA value of a
+// type without cleanup, or a binding or temporary of an enum without one.
+// Nothing ends its lifetime, so it counts as held from its definition to its
+// last use.
+struct UntrackedStorage {
+  MirPlaceRootKind root = MirPlaceRootKind::Value;
+  std::size_t id = 0;
+  ClassId heldClass = 0;
+  HirBindingId binding = 0;
+  HirValueId origin = 0;
+  SemanticType type = SemanticType::Unknown;
+};
+
+std::size_t placeRootId(const MirPlace &place) {
+  switch (place.root) {
+  case MirPlaceRootKind::Binding:
+    return place.binding;
+  case MirPlaceRootKind::Temporary:
+    return place.temporary;
+  case MirPlaceRootKind::Value:
+    return place.value;
+  default:
+    return 0;
+  }
+}
+
+// Per block and storage: whether the storage may be initialized, or is still
+// needed, at the block's exit.
+struct UntrackedLiveness {
+  std::vector<std::vector<bool>> initialized;
+  std::vector<std::vector<bool>> needed;
+};
+
+UntrackedLiveness
+untrackedLiveness(const MirBody &body,
+                  const std::vector<UntrackedStorage> &storages) {
+  const std::size_t width = storages.size();
+  const std::size_t blocks = body.blocks.size();
+  const auto find = [&](MirPlaceRootKind root, std::size_t id) {
+    std::size_t index = 0;
+    while (index < width &&
+           (storages[index].root != root || storages[index].id != id))
+      ++index;
+    return index;
+  };
+  const auto placeStorage = [&](MirPlaceId id) {
+    const MirPlace *place = body.findPlace(id);
+    return place == nullptr ? width : find(place->root, placeRootId(*place));
+  };
+  const auto operandStorage = [&](const MirOperand &operand) {
+    return operand.place != 0 ? placeStorage(operand.place)
+           : operand.kind == MirOperandKind::Value
+               ? find(MirPlaceRootKind::Value, operand.value)
+               : width;
+  };
+  const auto whole = [&](MirPlaceId id) {
+    const MirPlace *place = body.findPlace(id);
+    return place != nullptr && place->projections.empty();
+  };
+  const auto successors = [](const MirTerminator &terminator) {
+    std::vector<MirBlockId> result{terminator.target, terminator.elseTarget};
+    for (const MirSwitchTarget &target : terminator.switchTargets)
+      result.push_back(target.target);
+    std::erase(result, MirBlockId{0});
+    return result;
+  };
+  UntrackedLiveness result{
+      std::vector(blocks, std::vector<bool>(width, false)),
+      std::vector(blocks, std::vector<bool>(width, false))};
+  std::vector<std::vector<bool>> entry(blocks, std::vector<bool>(width, false));
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (const MirBlock &block : body.blocks) {
+      std::vector<bool> state = entry[block.id - 1];
+      for (const MirInstruction &instruction : block.instructions) {
+        if (instruction.tombstone)
+          continue;
+        const auto moved = [&](const MirOperand &operand) {
+          if (operand.kind == MirOperandKind::Move && whole(operand.place))
+            if (const auto index = placeStorage(operand.place); index < width)
+              state[index] = false;
+        };
+        for (const MirOperand &operand : instruction.operands)
+          moved(operand);
+        if (instruction.receiver)
+          moved(*instruction.receiver);
+        if (instruction.destination &&
+            instruction.kind != MirInstructionKind::Drop)
+          if (const auto index = placeStorage(*instruction.destination);
+              index < width)
+            state[index] = true;
+        if (instruction.result)
+          if (const auto index =
+                  find(MirPlaceRootKind::Value, *instruction.result);
+              index < width)
+            state[index] = true;
+      }
+      result.initialized[block.id - 1] = state;
+      for (const MirBlockId target : successors(block.terminator))
+        if (target <= blocks)
+          for (std::size_t index = 0; index < width; ++index)
+            if (state[index] && !entry[target - 1][index]) {
+              entry[target - 1][index] = true;
+              changed = true;
+            }
+    }
+  }
+  std::vector<std::vector<bool>> start(blocks, std::vector<bool>(width, false));
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (auto block = body.blocks.rbegin(); block != body.blocks.rend();
+         ++block) {
+      std::vector<bool> &exit = result.needed[block->id - 1];
+      for (const MirBlockId target : successors(block->terminator))
+        if (target <= blocks)
+          for (std::size_t index = 0; index < width; ++index)
+            if (start[target - 1][index])
+              exit[index] = true;
+      std::vector<bool> state = exit;
+      const auto use = [&](const MirOperand &operand) {
+        if (const auto index = operandStorage(operand); index < width)
+          state[index] = true;
+      };
+      if (block->terminator.value)
+        use(*block->terminator.value);
+      for (auto instruction = block->instructions.rbegin();
+           instruction != block->instructions.rend(); ++instruction) {
+        if (instruction->tombstone)
+          continue;
+        if (instruction->result)
+          if (const auto index =
+                  find(MirPlaceRootKind::Value, *instruction->result);
+              index < width)
+            state[index] = false;
+        if (instruction->destination &&
+            instruction->kind != MirInstructionKind::Drop)
+          if (const auto index = placeStorage(*instruction->destination);
+              index < width)
+            state[index] = !whole(*instruction->destination);
+        if (instruction->kind == MirInstructionKind::Drop)
+          continue;
+        for (const MirOperand &operand : instruction->operands)
+          use(operand);
+        if (instruction->receiver)
+          use(*instruction->receiver);
+      }
+      if (state != start[block->id - 1]) {
+        start[block->id - 1] = std::move(state);
+        changed = true;
+      }
+    }
+  }
+  return result;
+}
+
+void auditAwaitHolds(const MirProgram &program, const MirBody &body,
+                     MirBodyAddress address,
+                     const std::function<bool(ClassId)> &marked,
+                     std::vector<MirBorrowAuditFinding> &findings) {
+  if (body.entry == 0 || body.entry > body.blocks.size() ||
+      std::none_of(body.blocks.begin(), body.blocks.end(),
+                   [](const MirBlock &block) {
+                     return block.terminator.kind == MirTerminatorKind::Suspend;
+                   }))
+    return;
+  const auto held = [&](const SemanticType &type) {
+    std::vector<SemanticType> visited;
+    return heldClass(program, marked, type, visited);
+  };
+  OwnershipFlow flow(program, body,
+                     [&](const SemanticType &type) { return held(type) != 0; });
+  flow.divideAggregates();
+  // A consuming call may leave its receiver's guard in the temporary.
+  flow.consumingCallEmptiesReceiver = false;
+
+  // Storage an obligation covers is judged by its lifecycle alone.
+  std::set<std::pair<MirPlaceRootKind, std::size_t>> covered;
+  for (const MirDropObligation &obligation : body.dropObligations) {
+    if (const MirPlace *place = body.findPlace(obligation.place))
+      covered.emplace(place->root, placeRootId(*place));
+    if (obligation.binding != 0)
+      covered.emplace(MirPlaceRootKind::Binding, obligation.binding);
+    if (obligation.generatedValue != 0)
+      covered.emplace(MirPlaceRootKind::Value, obligation.generatedValue);
+  }
+  std::vector<UntrackedStorage> storages;
+  for (const MirValue &value : body.values)
+    if (value.id != 0 && value.info.category != ValueCategory::Place &&
+        !covered.contains({MirPlaceRootKind::Value, value.id}))
+      if (const ClassId found = held(value.info.type))
+        storages.push_back({.id = value.id,
+                            .heldClass = found,
+                            .origin = value.sourceValue,
+                            .type = value.info.type});
+  for (const MirPlace &place : body.places)
+    if ((place.root == MirPlaceRootKind::Binding ||
+         place.root == MirPlaceRootKind::Temporary) &&
+        place.projections.empty() &&
+        covered.emplace(place.root, placeRootId(place)).second)
+      if (const ClassId found = held(place.type))
+        storages.push_back({.root = place.root,
+                            .id = placeRootId(place),
+                            .heldClass = found,
+                            .binding = place.binding,
+                            .origin = place.sourceValue,
+                            .type = place.type});
+  if (!flow.any && storages.empty())
+    return;
+  flow.solve();
+  const UntrackedLiveness live = untrackedLiveness(body, storages);
+
+  for (const MirBlock &block : body.blocks) {
+    if (block.terminator.kind != MirTerminatorKind::Suspend ||
+        !flow.entries[block.id - 1])
+      continue;
+    const auto report = [&](const SemanticType &type, ClassId found,
+                            HirBindingId binding, HirValueId origin) {
+      const MirClassInstance *instance =
+          findMirClassByType(program, type, MirClassTypeMatch::First);
+      findings.push_back({.body = address,
+                          .block = block.id,
+                          .hirValue = block.terminator.hirValue,
+                          .taskOrigin = origin,
+                          .taskBinding = binding,
+                          .heldClass = found,
+                          .heldTask = instance != nullptr &&
+                                      instance->compilerCapability ==
+                                          CompilerCapabilityTypeKind::AsyncTask,
+                          .detail = "a value that must not be held across a "
+                                    "suspension may be live there"});
+    };
+    OwnershipFlow::State state = *flow.entries[block.id - 1];
+    for (const MirInstruction &instruction : block.instructions)
+      if (!instruction.tombstone)
+        flow.step(state, instruction);
+    for (const MirDropObligation &obligation : body.dropObligations)
+      if (obligation.id != 0 && obligation.id <= flow.count &&
+          flow.tracked[obligation.id] && flow.owned(state, obligation.id)) {
+        const MirPlace *place = body.findPlace(obligation.place);
+        report(obligation.dropType.type, held(obligation.dropType.type),
+               obligation.binding,
+               obligation.value != 0 || place == nullptr ? obligation.value
+                                                         : place->sourceValue);
+      }
+    for (std::size_t index = 0; index < storages.size(); ++index)
+      if (live.initialized[block.id - 1][index] &&
+          live.needed[block.id - 1][index])
+        report(storages[index].type, storages[index].heldClass,
+               storages[index].binding, storages[index].origin);
   }
 }
 
@@ -768,6 +1210,16 @@ auditMirTaskConsumption(const MirProgram &program) {
   for (const MirBodyAddress address : enumerateMirBodyAddresses(program))
     if (const MirBody *body = findMirBody(program, address))
       auditBody(program, *body, address, findings, false);
+  return findings;
+}
+
+std::vector<MirBorrowAuditFinding>
+auditMirAwaitHolds(const MirProgram &program,
+                   const std::function<bool(ClassId)> &marked) {
+  std::vector<MirBorrowAuditFinding> findings;
+  for (const MirBodyAddress address : enumerateMirBodyAddresses(program))
+    if (const MirBody *body = findMirBody(program, address))
+      auditAwaitHolds(program, *body, address, marked, findings);
   return findings;
 }
 

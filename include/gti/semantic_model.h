@@ -1220,6 +1220,9 @@ struct ClassTypeInfo {
   std::optional<CapabilityCondition> transferCondition;
   std::optional<CapabilityCondition> shareCondition;
   bool unsafeOwned = false;
+  // `[[not_across_await]]`: no value of this class, or of a type that owns
+  // one, may be live where an async function suspends.
+  bool notAcrossAwait = false;
   bool compilerPrivate = false;
   // `[[reflect_private]]`: reflected access reaches private instance fields
   // from anywhere, so the representation must not hide them either.
@@ -2949,6 +2952,14 @@ public:
   findClassType(const ClassDecl &declaration) const;
 
   [[nodiscard]] const ClassTypeInfo *findClassType(ClassId id) const;
+
+  // Whether any class is declared `[[not_across_await]]`.
+  [[nodiscard]] bool hasNotAcrossAwaitClass() const {
+    for (const auto &[declaration, type] : classTypes)
+      if (type.notAcrossAwait)
+        return true;
+    return base != nullptr && base->hasNotAcrossAwaitClass();
+  }
 
   // Selects a registered full class specialization after recursively
   // resolving concrete nested class arguments. Symbolic generic types retain

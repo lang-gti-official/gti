@@ -1,6 +1,6 @@
 # Async Functions and Await
 
-Status: Working draft of slices 1 to 5 of the draft
+Status: Working draft of slices 1 to 5 and part of slice 6 of the draft
 [RFC 0015](https://github.com/lang-gti-official/rfcs/pull/16). The RFC is not
 an accepted design; this chapter records what the reference compiler
 implements today and marks the RFC's other parts as future work.
@@ -219,7 +219,7 @@ hook, which wakes its awaiter.
 
 `std::async::run` panics when no task is runnable and no timer or socket wait
 is pending before `task` finishes, when it is called from inside a task that `run` is
-already driving, and when it is called during failure cleanup (section 12).
+already driving, and when it is called during failure cleanup (section 13).
 
 ## 5. Timers
 
@@ -851,7 +851,83 @@ async int32_t bump_through() {
 }
 ```
 
-## 12. Failure
+## 12. Values not held across `await`
+
+Some values must not outlive the code that runs without a suspension. A lock
+guard is the usual one: tasks share one thread, so a task that suspends while
+it holds a lock lets another task try the same lock and block the thread that
+would have released it. The author of such a class declares it
+`[[not_across_await]]`:
+
+```gti
+import std.async;
+
+[[not_across_await]] class Section {
+  mut int32_t depth = 1;
+public:
+  Section() = default;
+  Section(Section& other) = delete;
+  Section(Section&& other) = default;
+  ~Section() { this.depth = 0; }
+};
+
+async int32_t step() {
+  {
+    Section section{};
+    // await std::async::yield_now();  // GTI-S2141: section is still live
+  }
+  await std::async::yield_now();       // accepted: section has ended
+  return 1;
+}
+
+int main() { return std::async::run(step()) - 1; }
+```
+
+The attribute takes no argument and applies to a class or struct, not to an
+interface, union, enum or native record. An exact specialization of a generic
+class states it for itself. Standard `std::mutex` guards declare it
+([concurrency](concurrency.md#mutexes-and-scoped-guards)).
+
+A type **holds** such a value when it is the marked class, or owns one through
+a field, a base, an enum payload, an array element or a lambda capture, or
+when a type argument of a generic class or enum holds one, as in
+`std::vector<Section>` or `std::optional<Section>`. References, raw pointers
+and function types hold nothing.
+
+A value of a type that holds one must not be owned where its async function
+suspends. An `await` at which it may still be owned, on any path that reaches
+the `await`, is `GTI-S2141`. This covers:
+
+- a local or by-value parameter that has not been moved away, even when it is
+  not used again and whether or not its type has a destructor;
+- a temporary of the same full expression, as in `use(lock(), await next())`;
+- an object whose field is marked, at `await object.member()`: the object's
+  owner is rejected, not the member, which only borrows it.
+
+Every `await` counts as suspending, whether or not the awaited task has
+already finished. The wait of a `?` exit (section 6) suspends as well, and is
+reported at the `?`. A task whose result type holds such a value holds it too,
+because a finished task keeps its result until it is awaited; awaiting it is
+therefore `GTI-S2141` at that `await`, and only synchronous code can take the
+result, with `std::async::run`.
+
+The rule follows ownership within one async function, and a generic function
+is checked in each instance. It does not see:
+
+- a value owned elsewhere and reached through a reference, a raw pointer or a
+  view, or kept in static storage: if its owner is an async function, that
+  function's own `await` is checked;
+- a value behind a type-erased owner, such as a derived object owned through
+  its interface or a closure inside `std::function`;
+- synchronous code: calling `std::async::run` while a guard is held runs other
+  tasks under the lock.
+
+A view of such values, such as `std::span<Section>` or an iterator, counts
+because its type argument does. An enum all of whose payloads need no cleanup
+counts from its initialization to its last use, because nothing ends its
+lifetime at the close of its scope.
+
+## 13. Failure
 
 A failure inside a task is contained there: the task's live locals are
 cleaned up and the process terminates with the failure report, as for any
@@ -871,7 +947,7 @@ failing process ends: heap memory outlives a managed worker thread, so a
 worker's failure, which re-raises when the worker is joined, does not reclaim
 it.
 
-## 13. Not yet supported
+## 14. Not yet supported
 
 These parts of RFC 0015 are future work:
 

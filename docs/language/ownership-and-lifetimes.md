@@ -262,6 +262,12 @@ structural facts or an explicit unsafe assertion. A declaration may select at
 most one policy for each capability; conflicting, misplaced, or unknown
 capability attributes produce `GTI-S2059`.
 
+`[[not_across_await]]` is an independent class/struct attribute: a value of
+the class, or of a type that owns one, must not be held where an async
+function suspends
+([async](async.md#12-values-not-held-across-await)). It says nothing about
+threads and combines with the capability attributes.
+
 An unsafe assertion can instead be conditional on one non-pack type parameter
 of the same declaration:
 

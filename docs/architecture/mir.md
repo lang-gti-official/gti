@@ -5654,6 +5654,22 @@ destroying an aggregate that may still own a running task is `GTI-S2137`.
 Without that rule the aggregate's destruction would end the loan while the
 frame could still run from the queue and write through it. Moving out the one
 field that owns the aggregate's task empties it as moving the aggregate does.
+The await-hold audit (slice 6, question 17; `auditMirAwaitHolds`, beside the
+task audit and sharing its lifecycle dataflow) reports each value of a
+`[[not_across_await]]` type, or of a type that owns one, that may be owned at
+a `Suspend`. The attribute is a declaration fact of the semantic class; the
+audit finds the owning types structurally from MIR's concrete class, enum and
+lambda types, so MIR carries no extra field and the program verifier has no
+rule: nothing generated depends on it. The frontend runs the audit on the
+application program's valid MIR and turns a finding into `GTI-S2141`. An
+obligation counts while its lifecycle may be active and its place may still
+hold the value, per owning field of an aggregate, so a guard moved out of a
+field is gone. Storage without an obligation (an SSA value of a type without
+cleanup, an enum without cleanup) counts from its definition to its last use.
+The RFC states the check on the liveness that builds the frame; the audit does
+not use that analysis (`analyzeStorage` below), because it is conservative
+about moves, joins unrelated storage and runs only when a backend is reached.
+
 A consuming (`&&`) member owns its receiver as a by-value parameter owns its
 argument, but its body has no drop obligation for `this`: the audit gives the
 body one must-finish unit per task-owning field of the receiver's class and

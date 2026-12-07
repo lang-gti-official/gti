@@ -1842,6 +1842,8 @@ private:
     std::optional<CapabilityCondition> transferCondition;
     std::optional<CapabilityCondition> shareCondition;
     bool unsafeOwned = false;
+    // `[[not_across_await]]`: values may not be live across a suspension.
+    bool notAcrossAwait = false;
     bool compilerPrivate = false;
     CompilerCapabilityTypeKind compilerCapability =
         CompilerCapabilityTypeKind::None;
@@ -1864,6 +1866,7 @@ private:
 
   struct CapabilityPolicyRegistration {
     std::optional<Token> unsafeOwnedSource;
+    std::optional<Token> notAcrossAwaitSource;
     ConcurrencyCapabilityPolicy transfer =
         ConcurrencyCapabilityPolicy::Structural;
     ConcurrencyCapabilityPolicy share = ConcurrencyCapabilityPolicy::Structural;

@@ -3,6 +3,7 @@
 #include "gti/diagnostic.h"
 #include "gti/hir.h"
 #include "gti/mir.h"
+#include "gti/semantic_model.h"
 
 #include <string>
 #include <vector>
@@ -30,5 +31,13 @@ mirPersistentStorageDiagnostics(const MirProgram &program,
 [[nodiscard]] std::vector<Diagnostic>
 mirTaskConsumptionDiagnostics(const MirProgram &program, const HirProgram &hir,
                               const std::string &fallbackSource);
+
+// Values of [[not_across_await]] types held across a suspension (GTI-S2141),
+// anchored at the `await`, or at the `?` whose exit waits for tasks.
+// `semantics` says which classes are declared so.
+[[nodiscard]] std::vector<Diagnostic>
+mirAwaitHoldDiagnostics(const MirProgram &program, const HirProgram &hir,
+                        const SemanticModel &semantics,
+                        const std::string &fallbackSource);
 
 } // namespace lang

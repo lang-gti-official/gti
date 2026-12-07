@@ -1,0 +1,10 @@
+main.gti:24:19: error[GTI-S2141]: This '?' exit waits for unfinished tasks and may suspend while 'guard' is still live; it is or owns a value of 'Guard', which must not be held across a suspension.
+ 24 |   int32_t value = ?check(input);  //~ ERROR GTI-S2141 This '?' exit waits for unfinished tasks and may suspend while 'guard' is still live
+    |                   ^
+main.gti:23:9: note: The value is declared here.
+ 23 |   Guard guard{1};
+    |         ^~~~~
+main.gti:6:28: note: This type is declared [[not_across_await]].
+ 6 | [[not_across_await]] class Guard {
+   |                            ^~~~~
+help: End the value's scope, or move it away, before this '?', or await the unfinished tasks first.
