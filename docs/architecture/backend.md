@@ -6679,7 +6679,10 @@ registry slot: `async_group_make` is an `inttoptr` of the slot,
 `async_task_release`/`async_task_adopt` pass the frame address through
 unchanged. The result follows at
 the header size rounded up to the result's alignment, then one slot per
-frame-resident storage location (`Layouts::asyncFrame`).
+frame-resident storage location (`Layouts::asyncFrame`). An async member
+(slice 4) also keeps its receiver address in a frame slot: the ramp stores
+its `Receiver` ABI argument there, and the resume function's entry block
+reloads it on every resumption as the body's `this`.
 
 The ramp is the function's ordinary ABI entry. It allocates the frame with the
 aligned allocation helper (`gti_rt_malloc_v1`; exhaustion terminates as a

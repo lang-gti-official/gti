@@ -1,0 +1,110 @@
+// An echo server and its clients on one thread (draft RFC 0015, slice 4).
+// The listener accepts connections and hands each one to a task group
+// member, which owns its stream; three clients connect concurrently. Every
+// accept, fill and flush suspends its task on the std.async reactor until
+// the socket is ready, so the thread never blocks on one connection while
+// another has work.
+import std.async;
+import std.async.tcp;
+import std.optional;
+import std.span;
+import std.string;
+import std.tcp;
+import std.vector;
+
+// Echoes each line back until the client finishes sending.
+async expected<int32_t, std::tcp::errc> echo(std::async::tcp::stream connection) {
+  mut std::async::tcp::stream client = std::move(connection);
+  mut int32_t lines = 0;
+  while (true) {
+    std::size_t length = ?await client.fill_until(uint8_t(10));
+    if (length == std::size_t(0)) {
+      break;
+    }
+    // A stream's input view borrows it, so the line is copied before it is
+    // queued on the same stream.
+    mut std::vector<uint8_t> line = std::vector<uint8_t>();
+    {
+      auto received = client.buffered();
+      for (mut std::size_t i = 0; i < length; i++) {
+        line.push_back(received[i]);
+      }
+    }
+    client.consume(length);
+    auto bytes = line.as_span();
+    client.write(bytes);
+    ?await client.flush_output();
+    lines += 1;
+  }
+  ?await client.finish_output();
+  return lines;
+}
+
+async expected<int32_t, std::tcp::errc> serve(mut std::async::tcp::listener& server,
+                                              int32_t connections) {
+  mut std::async::task_group<expected<int32_t, std::tcp::errc>> handlers{};
+  for (mut int32_t i = 0; i < connections; i++) {
+    std::async::tcp::stream connection = ?await server.accept();
+    handlers.spawn(echo(std::move(connection)));
+  }
+  mut int32_t lines = 0;
+  while (true) {
+    std::optional<expected<int32_t, std::tcp::errc>> handled = await handlers.next();
+    if (!handled.has_value()) {
+      break;
+    }
+    if (handled.value()) {
+      lines += handled.value().value();
+    }
+  }
+  await handlers;
+  return lines;
+}
+
+// Sends `count` lines and checks that each comes back.
+async expected<bool, std::tcp::errc> client(std::tcp::socket_address server, int32_t count) {
+  mut std::async::tcp::stream connection = ?await std::async::tcp::connect(server);
+  for (mut int32_t i = 0; i < count; i++) {
+    connection.write_text("ping\n");
+    ?await connection.flush_output();
+    std::size_t length = ?await connection.fill_until(uint8_t(10));
+    if (length != std::size_t(5)) {
+      return false;
+    }
+    connection.consume(length);
+  }
+  ?await connection.finish_output();
+  return ?await connection.fill() == std::size_t(0);
+}
+
+async int32_t run_demo() {
+  auto any = std::tcp::socket_address(std::tcp::ipv4_address::loopback(), uint16_t(0));
+  mut auto server = std::async::tcp::listener::bind(any).expect("bind");
+  auto address = server.local_address().expect("address");
+  mut std::async::task_group<expected<bool, std::tcp::errc>> clients{};
+  for (mut int32_t id = 1; id <= 3; id++) {
+    clients.spawn(client(address, id));
+  }
+  auto lines = await serve(server, 3);
+  mut int32_t correct = 0;
+  while (true) {
+    std::optional<expected<bool, std::tcp::errc>> finished = await clients.next();
+    if (!finished.has_value()) {
+      break;
+    }
+    if (finished.value() && finished.value().value()) {
+      correct += 1;
+    }
+  }
+  await clients;
+  std::print("echoed ");
+  std::print(lines ? lines.value() : -1);
+  std::print(" lines for ");
+  std::print(correct);
+  std::println(" clients");
+  return lines && lines.value() == 6 && correct == 3 ? 0 : 1;
+}
+
+int main() {
+  return std::async::run(run_demo());
+}

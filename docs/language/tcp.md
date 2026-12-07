@@ -27,6 +27,9 @@ is a complete low-level loopback exchange, and
 [`examples/193-tcp-line-server.gti`](../../examples/193-tcp-line-server.gti) a
 line service built on `listen`, `serve` and `buffered_stream`.
 
+`std.async.tcp` provides the async twins of `stream` and `listener`, whose
+waits suspend a task instead of the thread ([async sockets](async.md#9-sockets-stdasynctcp)).
+
 ## Addresses
 
 `std::tcp::ipv4_address` and `std::tcp::ipv6_address` are plain copyable
@@ -274,8 +277,9 @@ runtime: `would_block`, `timed_out`, `connection_refused`, `connection_reset`,
 `address_unavailable`, `network_unreachable`, `host_unreachable`,
 `permission_denied`, `invalid_argument`, `invalid_address`, `name_not_found`,
 `name_resolution_failed`, `resource_exhausted`, `unsupported`, `not_open`,
-`close_failed` and `failed` (an unclassified host error). No native error
-number crosses the boundary.
+`close_failed`, `failed` (an unclassified host error) and `cancelled`, which
+only the async twins in `std.async.tcp` report, when a task waiting on a
+socket is asked to cancel. No native error number crosses the boundary.
 
 ## Cleanup
 
@@ -297,7 +301,10 @@ call-bounded pointer and length pairs inside lexical `unsafe` blocks; the
 runtime retains nothing. A blocking socket whose `SO_RCVTIMEO`/`SO_SNDTIMEO`
 expires reports `timed_out`, while a nonblocking socket reports
 `would_block`. Connection timeouts use a nonblocking `connect` and `poll`,
-then restore blocking mode. A poller passes its registrations to
+then restore blocking mode. The async twins start a connection with
+`gti_rt_tcp_connect_start_v1`, which leaves the descriptor nonblocking, and
+read its outcome with `gti_rt_tcp_connect_finish_v1` once it is writable. A
+poller passes its registrations to
 `gti_rt_tcp_poll_v1`, one `poll(2)` call on both macOS and Linux. That call
 checks each registration's identity, which `gti_rt_tcp_identity_v1`
 reports, before and after the wait.
@@ -308,6 +315,6 @@ the runtime's Windows entries return `unsupported` only so the archive links.
 ## Not Yet Provided
 
 UDP, Unix-domain sockets, TLS, edge-triggered or one-shot readiness, a
-cross-thread waker for a poller, kqueue or epoll backends, a concurrent or
-asynchronous `serve`, socket options beyond those listed,
+cross-thread waker for a poller, kqueue or epoll backends, an asynchronous
+`serve`, socket options beyond those listed,
 scatter/gather I/O and Windows support.

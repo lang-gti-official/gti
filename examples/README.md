@@ -237,6 +237,7 @@ You do not need to read the entire sequence to find an API pattern:
 | Interleave several computations on one thread with `async` functions, `await` and `std::async::run` | [200: async yield](200-async-yield.gti) |
 | Wait for deadlines in async functions while other tasks keep running | [201: async sleep](201-async-sleep.gti) |
 | Race tasks, give a task a deadline, cancel it, or run a group of tasks | [202: async timeouts](202-async-timeouts.gti) |
+| Serve and open TCP connections from tasks on one thread | [203: async echo](203-async-echo.gti) |
 | Keep views of a local string in a value's text fields without copying the text | [170: view fields](170-view-fields.gti) |
 | Return a caller's text through recursive functions and methods without copying it | [171: recursive text relays](171-recursive-text-relays.gti) |
 | Share an object's lifetime without deep-copying it | [98: shared ownership](098-shared-ownership.gti) |
@@ -461,6 +462,7 @@ the modules other examples import.
 | `200-async-yield.gti` | Async functions (draft RFC 0015, slice 1): eager start, first-in-first-out interleaving through `std::async::yield_now`, tasks borrowing their caller's storage until awaited, awaiting a finished task, and `std::async::run` (LLVM). |
 | `201-async-sleep.gti` | Async timers (draft RFC 0015, slice 2): `std::async::sleep` on the steady clock, ready work running while tasks sleep, sleepers waking in deadline order whatever their start order, and the fallible sleep result propagated with `?await` (LLVM). |
 | `202-async-timeouts.gti` | Async cancellation, combinators and groups (draft RFC 0015, slice 3): `std::async::race` cancelling and awaiting the slower request, `std::async::timeout` expiring with the task's own `cancelled` result, a `task_group` taking results in completion order and then cancelling the rest, all on `std::async::run_with_virtual_clock` (LLVM). |
+| `203-async-echo.gti` | Async TCP (draft RFC 0015, slice 4): an `std::async::tcp::listener` handing each accepted stream to a task group member, three clients connecting concurrently, line framing with `fill_until`/`buffered`/`consume`, queued writes with `flush_output` and `finish_output`, all suspending on the `std.async` reactor (LLVM). |
 | `197-borrowed-yield-cursors.gti` | Cursors whose read-only `operator*` yields a borrow carrier in the cursor's own lifetime parameter: `std::span` frames and an application view type, kept across `++`, bound by value and `auto&` in range-for, `std::input_iterator`/`std::forward_iterator` and a generic algorithm (LLVM). |
 | `143-checked-container-iteration.gti` | shared forward-list cursor copies, exclusive reverse vector writes, predecessor-based linked traversal, and ordered map/set reverse access |
 | `144-checked-view-iteration.gti` | shared and exclusive text/subspan cursors, resource-backed reverse access, and no-copy paired proxies retaining two owning buffers |

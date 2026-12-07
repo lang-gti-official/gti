@@ -1,6 +1,6 @@
 # Async Functions and Await
 
-Status: Working draft of slices 1, 2 and 3 of the draft
+Status: Working draft of slices 1 to 4 of the draft
 [RFC 0015](https://github.com/lang-gti-official/rfcs/pull/16). The RFC is not
 an accepted design; this chapter records what the reference compiler
 implements today and marks the RFC's other parts as future work.
@@ -10,8 +10,8 @@ continue later, without a thread of its own. Calling one starts a **task**;
 awaiting the task waits for its body to finish and takes its result. Tasks
 run on one thread with a deterministic scheduler, which can also suspend a
 task until a deadline (section 5), ask a task to stop early (section 6), run
-a set of tasks as a group (section 7) and wait for two tasks at once
-(section 8). There is no I/O yet.
+a set of tasks as a group (section 7), wait for two tasks at once
+(section 8) and suspend a task until a TCP socket is ready (section 10).
 
 ## 1. Declaring an async function
 
@@ -32,9 +32,12 @@ The declared result type is what the body returns. A call has the type
 `std::task<void>`. Generic async functions are supported and instantiate like
 other generic functions.
 
-Slice 1 accepts namespace-scope functions only. These forms are rejected with
-`GTI-S2131` ("not supported yet"): member functions, `main`, parameter packs,
-macros and test functions, native linkage, and native callbacks. Constructors,
+An async function may be a namespace-scope function, a static member or a
+member function (section 10 describes what a member's task borrows). These
+forms are rejected with `GTI-S2131` ("not supported yet"): a virtual or
+consuming (`&&`) member, a member that takes a reference or borrowing
+parameter, `main`, parameter packs, macros and test functions, native linkage,
+and native callbacks. Constructors,
 destructors, operators, conversions, async lambdas and repeated or
 `constexpr`-combined `async` are syntax errors. The result type cannot be a
 reference or hold borrowed state, a task included (`GTI-S2133`): the result
@@ -192,9 +195,9 @@ whose program keeps an async function's body but does not import `std.async`
 stops with `GTI-S2131`: every finishing task calls that module's completion
 hook, which wakes its awaiter.
 
-`std::async::run` panics when no task is runnable and no timer is pending
-before `task` finishes, when it is called from inside a task that `run` is
-already driving, and when it is called during failure cleanup (section 10).
+`std::async::run` panics when no task is runnable and no timer or socket wait
+is pending before `task` finishes, when it is called from inside a task that `run` is
+already driving, and when it is called during failure cleanup (section 11).
 
 ## 5. Timers
 
@@ -306,7 +309,7 @@ handles.
   after handling the error, or the value of a task that had already finished.
   A request never removes a result. `cancel` is an ordinary synchronous
   function, so synchronous code can request and then `run` the task. The
-  returned task keeps the loans of the original (section 9).
+  returned task keeps the loans of the original (section 10).
 - The request is **sticky**: it stays set for the rest of the task. A task
   asleep wakes at once with `wait_error::cancelled`; a sleep started later
   fails at once, without suspending. A task awaiting another task passes the
@@ -530,11 +533,93 @@ int main() {
 ```
 
 Unlike group members, the tasks passed to a combinator may borrow: they are
-ordinary by-value task parameters (section 9), so the combinator's task holds
+ordinary by-value task parameters (section 10), so the combinator's task holds
 both tasks' loans until it is consumed, and two tasks that borrow one owner in
 conflicting ways are rejected at the call (`GTI-S2017`).
 
-## 9. Borrowing
+## 9. Sockets: `std.async.tcp`
+
+The standard module `std.async.tcp` holds the async twins of
+[`std.tcp`](tcp.md)'s stream and listener: `std::async::tcp::stream`,
+`std::async::tcp::listener` and `std::async::tcp::incoming`. They share
+`std::tcp::errc`, `std::tcp::socket_address` and `std::tcp::shutdown_mode`
+with the blocking module, and are their own owner types: a blocking socket
+and one whose waits suspend a task are different states, so a value converts
+between the two by move, with `from_blocking` and `into_blocking`.
+
+Every operation that would wait is an async member: its task suspends the
+calling task, not the thread, until the socket is ready, and borrows only the
+socket. A stream owns its buffers, as `std::tcp::buffered_stream` does:
+
+- `fill()` receives once into the input buffer when it is empty and returns
+  the available count; zero means the peer finished sending.
+  `fill_until(delimiter)` receives until the available bytes contain
+  `delimiter` and returns the frame's length; a frame longer than the input
+  buffer fails with `resource_exhausted`.
+- `buffered()` views the available bytes and `consume(n)` discards them. The
+  view borrows the stream, so it must end before the next waiting operation.
+- `write(bytes)` and `write_text(text)` queue bytes without waiting;
+  `flush_output()` sends them all, keeping an unsent suffix queued on
+  failure, and `finish_output()` also ends the write direction.
+- `listener::accept()` and `accept_from()` wait for a connection;
+  `std::async::tcp::connect(address)` and `connect(host, port)` are async
+  functions. `listener::bind`, `std::async::tcp::listen`, `shutdown`, `close`
+  and the address and option queries never wait.
+
+```gti
+import std.async;
+import std.async.tcp;
+import std.tcp;
+
+// Answers one line with "ok", then ends the connection.
+async expected<void, std::tcp::errc> answer(mut std::async::tcp::listener& server) {
+  mut std::async::tcp::stream client = ?await server.accept();
+  std::size_t line = ?await client.fill_until(uint8_t(10));
+  client.consume(line);
+  client.write_text("ok\n");
+  ?await client.finish_output();
+  return;
+}
+
+async expected<std::size_t, std::tcp::errc> ask(std::tcp::socket_address server) {
+  mut std::async::tcp::stream connection = ?await std::async::tcp::connect(server);
+  connection.write_text("status\n");
+  ?await connection.flush_output();
+  return await connection.fill_until(uint8_t(10));
+}
+
+async int32_t both() {
+  auto any = std::tcp::socket_address(std::tcp::ipv4_address::loopback(), uint16_t(0));
+  mut auto server = std::async::tcp::listener::bind(any).expect("bind");
+  auto address = server.local_address().expect("address");
+  auto results = await std::async::all(answer(server), ask(address));
+  return results.first && results.second && results.second.value() == 3 ? 0 : 1;
+}
+
+int main() { return std::async::run(both()); }
+```
+
+An operation first tries the host call; when the socket would block, the
+task parks on the scheduler's reactor until the descriptor is ready, then
+tries again. Readiness is a hint, so a woken operation may park more than
+once. A request to cancel ends a socket wait with `errc::cancelled` (a new
+`std::tcp::errc` value), sticky as for every cancellable wait: bytes already
+received stay buffered and bytes already sent stay sent, and the stream stays
+usable. `std::async::timeout` bounds any of these operations; a socket's
+read and write timeouts from `std::tcp` do not apply to its async twin.
+Name resolution in `connect(host, port)` still blocks the thread.
+
+The reactor belongs to the thread, like the run and timer queues. When no
+task is runnable, `run` waits in one host readiness call for the parked
+sockets and the earliest timer together, rounding the timer up to whole
+milliseconds; while tasks are runnable it polls the parked sockets once per
+round without waiting, so a busy run queue cannot starve them. Under
+`run_with_virtual_clock` a pending socket wait does not hold the virtual
+clock back: with a timer pending, the sockets are polled once and, if none is
+ready, the clock jumps to the deadline. A socket closed or reused while a
+task waits on it wakes that task, which then reports the socket's state.
+
+## 10. Borrowing
 
 Each local of an async function lives in the task's frame, which does not
 move while the task is suspended. References between locals therefore stay
@@ -610,7 +695,44 @@ access: a caller may read what `b` reads, but not what `a` reads, until the
 combined task is consumed. Two arguments that borrow one owner in conflicting
 ways are rejected at the call (`GTI-S2017`).
 
-## 10. Failure
+An async member function's task borrows its receiver, at the receiver's
+access, until the task is consumed: a `mut` member's task holds the object
+exclusively, so the caller can neither read, mutate nor move it meanwhile,
+and a read-only member's task lets other readers in. Such a member takes no
+reference or borrowing parameter yet (`GTI-S2131`), because a task's contract
+cannot yet name both a receiver and an argument; a static member borrows its
+arguments as a namespace-scope function does:
+
+```gti
+import std.async;
+
+class Counter {
+  mut int32_t value = 0;
+public:
+  Counter() {}
+  async int32_t bump(int32_t by) mut {
+    await std::async::yield_now();
+    this.value += by;
+    return this.value;
+  }
+  async int32_t read() {
+    await std::async::yield_now();
+    return this.value;
+  }
+};
+
+async int32_t count() {
+  mut Counter counter{};
+  auto pending = counter.bump(2);
+  // int32_t now = await counter.read();  // GTI-S2017: bump holds counter
+  int32_t bumped = await pending;
+  auto first = counter.read();
+  auto second = counter.read();          // accepted: both only read
+  return bumped + await first + await second;
+}
+```
+
+## 11. Failure
 
 A failure inside a task is contained there: the task's live locals are
 cleaned up and the process terminates with the failure report, as for any
@@ -630,12 +752,13 @@ failing process ends: heap memory outlives a managed worker thread, so a
 worker's failure, which re-raises when the worker is joined, does not reclaim
 it.
 
-## 11. Not yet supported
+## 12. Not yet supported
 
 These parts of RFC 0015 are future work:
 
-- async member functions, async `main`, async lambdas, and async functions
-  with parameter packs;
+- virtual and consuming async members, async members that take reference or
+  borrowing parameters, async `main`, async lambdas, and async functions with
+  parameter packs;
 - combinators over more than two tasks or over `void` tasks (use a task
   group), which wait for tuple and pack-alternative facilities;
 - group members that borrow: a group cannot yet carry its members' loans
@@ -644,7 +767,9 @@ These parts of RFC 0015 are future work:
 - a `?` exit cannot wait for a task that another waited-for task borrows
   mutably: the exit's cancellation request reads the borrowed task, which is
   `GTI-S2017` at the `?`;
-- async sockets, HTTP and processes (slices 4 and 5);
+- async HTTP and processes (slice 5); UDP and other socket kinds; name
+  resolution that does not block the thread; a kqueue or epoll reactor (the
+  reactor makes one `poll(2)` call over every parked socket);
 - multi-threaded scheduling, and sending tasks between threads;
 - user-defined awaitable types;
 - the C++ backend, which rejects async functions; they require the LLVM

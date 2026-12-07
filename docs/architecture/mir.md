@@ -5601,7 +5601,11 @@ parameter is written in (`genericReturnBorrowContract`). The task is supplied
 by exactly the reference parameters and the by-value parameters that hold
 borrowed state, each at its own access, with a mutable supplier first; with no
 such parameter it is implicitly `static` (origin `Global`), like any carrier
-result no input can supply. A call is then an ordinary borrow-carrier call:
+result no input can supply. An async member's task (slice 4) is supplied by its
+receiver alone (origin `Receiver`, at the receiver's access); semantics
+rejects a non-static async member with a borrowing parameter (`GTI-S2131`),
+since a contract cannot yet union a receiver with argument suppliers, and the
+program verifier checks that a member instance's contract is exactly that. A call is then an ordinary borrow-carrier call:
 the caller's MIR gets a `Stored` loan on the first supplier with the others as
 `additionalDependencies` (slice 3a: the primary at the call's declared access,
 so a shared task relayed through a task parameter is held exclusively; every

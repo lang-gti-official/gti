@@ -5252,3 +5252,133 @@ GTI_UNIT_TEST(async_task_groups) {
   async_task_groups::groupTokenMustFinish();
   return async_task_groups::failures == 0 ? 0 : 1;
 }
+
+// Async slice 4: an async member's task holds its receiver, at the
+// receiver's access, and nothing else; a static async member's contract is
+// a free function's.
+namespace async_member_loans {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+constexpr std::string_view source = R"(
+import std.async;
+class Counter {
+  mut int32_t value = 0;
+public:
+  Counter() {}
+  async int32_t bump(int32_t by) mut {
+    this.value += by;
+    return this.value;
+  }
+  async int32_t read() { return this.value; }
+  static async int32_t twice(int32_t x) { return x * 2; }
+};
+async int32_t caller() {
+  mut Counter counter{};
+  int32_t a = await counter.bump(1);
+  int32_t b = await counter.read();
+  return a + b + await Counter::twice(b);
+}
+int main() { return 0; }
+)";
+
+lang::FrontendResult analyze() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-member-loans/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+// The async member of the fixture with `arity` parameters and the given
+// receiver kind.
+lang::MirFunctionInstance *member(lang::MirProgram &program, std::size_t arity,
+                                  bool staticMember,
+                                  lang::ReceiverMutability receiver) {
+  for (auto &function : lang::MirProgramTestAccess::functions(program))
+    if (function.body.async && function.owner &&
+        function.staticMember == staticMember &&
+        function.parameterTypes.size() == arity &&
+        (staticMember || function.receiverMutability == receiver))
+      return &function;
+  return nullptr;
+}
+
+void receiverContracts() {
+  const lang::FrontendResult frontend = analyze();
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(), "the async member fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
+         "the unmodified async member program verifies");
+  {
+    lang::MirProgram program = frontend.mir;
+    const auto *bump =
+        member(program, 1, false, lang::ReceiverMutability::Mutable);
+    const auto *read =
+        member(program, 0, false, lang::ReceiverMutability::ReadOnly);
+    const auto *twice =
+        member(program, 1, true, lang::ReceiverMutability::ReadOnly);
+    expect(bump != nullptr && bump->explicitReturnBorrowOrigin &&
+               bump->returnBorrowOrigin == lang::BorrowOriginKind::Receiver &&
+               bump->returnBorrowAccess == lang::AccessMode::Mutable,
+           "a mutable member's task holds its receiver mutably");
+    expect(read != nullptr &&
+               read->returnBorrowOrigin == lang::BorrowOriginKind::Receiver &&
+               read->returnBorrowAccess == lang::AccessMode::ReadOnly,
+           "a read-only member's task reads its receiver");
+    expect(twice != nullptr &&
+               twice->returnBorrowOrigin == lang::BorrowOriginKind::Global,
+           "a static member's task without borrowing parameters is static");
+  }
+  const auto forged = [&](const char *message, auto &&mutate) {
+    lang::MirProgram program = frontend.mir;
+    mutate(program);
+    expect(!lang::verifyMirProgram(program).valid(), message);
+  };
+  forged("MIR rejects a member task that does not hold its receiver",
+         [](lang::MirProgram &program) {
+           if (auto *bump =
+                   member(program, 1, false, lang::ReceiverMutability::Mutable))
+             bump->returnBorrowOrigin = lang::BorrowOriginKind::Global;
+         });
+  forged("MIR rejects a mutable member task that only reads its receiver",
+         [](lang::MirProgram &program) {
+           if (auto *bump =
+                   member(program, 1, false, lang::ReceiverMutability::Mutable))
+             bump->returnBorrowAccess = lang::AccessMode::ReadOnly;
+         });
+  forged("MIR rejects a member task that also names a parameter",
+         [](lang::MirProgram &program) {
+           if (auto *bump =
+                   member(program, 1, false, lang::ReceiverMutability::Mutable))
+             bump->returnBorrowParameters = {0};
+         });
+  forged("MIR rejects a member task contract inferred rather than declared",
+         [](lang::MirProgram &program) {
+           if (auto *read = member(program, 0, false,
+                                   lang::ReceiverMutability::ReadOnly))
+             read->explicitReturnBorrowOrigin = false;
+         });
+}
+
+} // namespace
+} // namespace async_member_loans
+
+GTI_UNIT_TEST(async_member_task_loans) {
+  async_member_loans::receiverContracts();
+  return async_member_loans::failures == 0 ? 0 : 1;
+}

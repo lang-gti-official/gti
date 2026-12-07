@@ -3980,6 +3980,35 @@
       ]
     },
     {
+      "id": "async.reactor",
+      "source": "stdlib/std/async.gti",
+      "status": "executable",
+      "operations": [
+        "gti_internal::async_idle",
+        "gti_internal::async_io_park",
+        "gti_internal::async_io_remove",
+        "gti_internal::async_io_waiter",
+        "gti_internal::async_park_io",
+        "gti_internal::async_poll_io",
+        "gti_internal::async_readiness"
+      ],
+      "test_paths": [
+        "tests/ui/async/tcp/cancel_fill.gti",
+        "tests/ui/async/tcp/many_connections.gti"
+      ],
+      "required_instantiations": [
+        "frames parked on many sockets woken by one host wait",
+        "a cancelled socket wait leaving the reactor",
+        "a pending socket wait under the virtual clock"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "stdlib/std/async.gti",
+        "tests/slow/async/tcp_many_connections_o3.gti",
+        "tests/slow/async/tcp_cancel_fill_o3.gti"
+      ]
+    },
+    {
       "id": "async.run_queue",
       "source": "stdlib/std/async.gti",
       "status": "executable",
@@ -4079,6 +4108,63 @@
         "tests/ui/async/groups/next_borrows_group.gti",
         "tests/ui/async/groups/token_private.gti",
         "tests/ui/async/groups/unborrowed_reserved.gti"
+      ]
+    },
+    {
+      "id": "async.tcp",
+      "source": "stdlib/std/async/tcp.gti",
+      "status": "executable",
+      "operations": [
+        "std::async::tcp::connect",
+        "std::async::tcp::incoming",
+        "std::async::tcp::listen",
+        "std::async::tcp::listener::accept",
+        "std::async::tcp::listener::accept_from",
+        "std::async::tcp::listener::bind",
+        "std::async::tcp::listener::close",
+        "std::async::tcp::listener::from_blocking",
+        "std::async::tcp::listener::is_open",
+        "std::async::tcp::listener::local_address",
+        "std::async::tcp::stream::available",
+        "std::async::tcp::stream::buffered",
+        "std::async::tcp::stream::close",
+        "std::async::tcp::stream::consume",
+        "std::async::tcp::stream::fill",
+        "std::async::tcp::stream::fill_until",
+        "std::async::tcp::stream::finish_output",
+        "std::async::tcp::stream::flush_output",
+        "std::async::tcp::stream::from_blocking",
+        "std::async::tcp::stream::into_blocking",
+        "std::async::tcp::stream::is_open",
+        "std::async::tcp::stream::local_address",
+        "std::async::tcp::stream::peer_address",
+        "std::async::tcp::stream::set_keepalive",
+        "std::async::tcp::stream::set_nodelay",
+        "std::async::tcp::stream::shutdown",
+        "std::async::tcp::stream::unflushed",
+        "std::async::tcp::stream::write",
+        "std::async::tcp::stream::write_text"
+      ],
+      "test_paths": [
+        "tests/ui/async/tcp/blocking_conversion.gti",
+        "tests/ui/async/tcp/cancel_fill.gti",
+        "tests/ui/async/tcp/connect_refused.gti",
+        "tests/ui/async/tcp/echo_round_trip.gti",
+        "tests/ui/async/tcp/many_connections.gti"
+      ],
+      "required_instantiations": [
+        "loopback echo between two tasks on one thread",
+        "eight concurrent connections served by task group members",
+        "a fill cancelled by a timeout, the stream still usable",
+        "a refused connection",
+        "conversion from and to blocking std.tcp owners"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "examples/203-async-echo.gti",
+        "stdlib/std/async/tcp.gti",
+        "tests/slow/async/tcp_echo_round_trip_o3.gti",
+        "tests/ui/async/tcp/stream_busy.gti"
       ]
     },
     {
@@ -9114,6 +9200,25 @@
         "tests/slow/stdlib/tcp/poller_drop_safety.gti",
         "tests/ui/stdlib/tcp/poller/readiness.gti",
         "tests/ui/stdlib/tcp/poller/rejections.gti"
+      ]
+    },
+    {
+      "id": "tcp.readiness-runtime",
+      "source": "stdlib/std/detail/tcp_readiness.gti",
+      "status": "executable",
+      "operations": [
+        "gti_internal::runtime::gti_rt_tcp_poll_v1"
+      ],
+      "test_paths": [
+        "tests/ui/async/tcp/many_connections.gti",
+        "tests/ui/stdlib/tcp/poller/readiness.gti"
+      ],
+      "required_instantiations": [
+        "the poller's and the reactor's host readiness wait"
+      ],
+      "evidence": [
+        "runtime/include/gti/tcp.h",
+        "runtime/src/tcp.cpp"
       ]
     },
     {

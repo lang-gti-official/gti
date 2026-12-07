@@ -41,14 +41,16 @@ containment, file-kind, and resource-limit errors. Compilation and the editor
 use the same loaded snapshot for these diagnostics.
 
 `GTI-S2131` through `GTI-S2140` belong to draft RFC 0015 (async slices 1
-to 3).
+to 4).
 Misplaced `async` and `await` used as a name are parser diagnostics
 (`GTI-P0001`, `GTI-P0002`). See
 [lexical syntax](../language/lexical-and-syntax.md#23-tokens-and-identifiers).
 
-- `GTI-S2131` marks an async form that slice 1 does not support, at its
-  `async` keyword: a member, `main`, a parameter pack, a macro or test, native
-  linkage or a native callback. Reference and borrowed-state parameters are
+- `GTI-S2131` marks an async form that is not supported yet, at its `async`
+  keyword: a virtual or consuming member, a member with a reference or
+  borrowing parameter (its task would borrow both the receiver and the
+  argument), `main`, a parameter pack, a macro or test, native linkage or a
+  native callback. Reference and borrowed-state parameters are
   accepted: the task holds their loans, and a conflicting use of a borrowed
   owner is the ordinary `GTI-S2017`. An
   artifact whose program would carry an async body but does not import
