@@ -96,6 +96,15 @@ Failures::Failures(Session &session) : session(session) {
   }
   artifact_ = artifact;
   containment_ = !session.program().mir().threadTaskAdapters().empty();
+  // An edit shares the base's functions, so their rules for a failed cleanup.
+  if (const auto *edit = session.options().replacement) {
+    if (containment_ && !edit->baseRunsTasks)
+      throw BackendUnsupportedError(
+          "edited body is the first to run a task on a thread");
+    containment_ = edit->baseRunsTasks;
+  }
+  if (session.options().baseDefinitions)
+    session.options().baseDefinitions->runsTasks = containment_;
   if (containment_) {
     auto *pointer = session.layouts().pointer();
     incomingRecord_ = threadState("__gti_native_cleanup_record_v1", pointer);

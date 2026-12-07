@@ -306,17 +306,21 @@ single-file mode, or an edit of a library's own source.
 examples and several projects, and after each compared the rebuilt program's
 diagnostics, output and exit code with a clean build's. In more than 10,000
 edits it found three wrong programs that the reasoning behind the design had
-missed, and none after they were fixed:
+missed, and a reading of the backend for more of their kind found two others:
 
 - virtual table slots were ordered by instance number, which depends on which
   bodies a build compiles, so an edited function could call another method;
 - a dispatch table was emitted without the cleanup that unedited code relied
   on, because only unedited code allocated the class;
 - library code compiled for a named function kept calling it by its old
-  convention after an edit let it fail.
+  convention after an edit let it fail;
+- dispatch tables likewise called an edited method by its old convention;
+- in a program that runs tasks on threads, edited code followed the
+  rules for a failed cleanup of one that does not.
 
-All three are whole-program facts that a partial build sees only part of.
-`tests/project/edited_dispatch` covers them. A new decision of that kind in HIR,
+All are whole-program facts that a partial build sees only part of.
+`tests/project/edited_dispatch` and `edited_task` cover them. The test had first
+missed concurrent programs, which need their own execution profile. A new decision of that kind in HIR,
 MIR or the LLVM backend needs a row in the record or a reason it cannot vary.
 
 Remaining work: debug information, constructors whose initializers change, and

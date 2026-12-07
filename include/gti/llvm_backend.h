@@ -107,6 +107,8 @@ struct LlvmBaseDefinitions {
   // The polymorphic classes whose objects the program allocates. Only their
   // dispatch tables have a cleanup.
   std::set<HirClassInstanceId> owned;
+  // Whether the program runs tasks on threads of its own.
+  bool runsTasks = false;
 };
 
 // Emit only the replaced bodies, and the bodies `base` does not define.
@@ -121,6 +123,7 @@ struct LlvmReplacement {
   // The polymorphic classes in `base` whose tables have a cleanup, or do not.
   std::set<HirClassInstanceId> owned;
   std::set<HirClassInstanceId> unowned;
+  bool baseRunsTasks = false;
 
   [[nodiscard]] bool emits(MirBodyAddress address) const {
     const std::pair key(address.kind, address.owner);

@@ -33,3 +33,8 @@ $ gti run --verbose
 ? 4
 stdout: counter closed
 stderr: compiled only 1 edited function;
+// A table's caller expects a method that cannot fail.
+$ python3 edit.py "return 9;" "return 9 / (sides() - 4);"
+$ gti run --verbose
+? 70
+stderr: division_by_zero

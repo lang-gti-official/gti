@@ -1144,8 +1144,10 @@ that code, so it is always compiled again. A class's dispatch table holds the
 cleanup of its objects only if the program allocates any, so the record says
 which classes have one; an edit that is the first to allocate a class is
 compiled in full. Table slots follow declaration order, which no edit of a
-body changes. As a final check, an unaffected function that now fails where it
-could not before, or the reverse, makes the build compile everything.
+body changes. A program that runs tasks on threads has its own rules for a
+failed cleanup, so the record says whether it does, and an edit follows it. As a
+final check, an unaffected or virtual function that now fails where it could not
+before, or the reverse, makes the build compile everything.
 
 **Linking.** The new object defines the affected functions strongly, so they
 override the recorded ones. It refers to the recorded program's storage by

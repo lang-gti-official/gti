@@ -383,6 +383,7 @@ void ApplicationRecords::save(const FrontendResult &built,
     out.number(owned);
   }
   out.number(built.mir.requiresCThreadRuntime());
+  out.number(definitions.runsTasks);
   const auto &failures = built.failureMetadata;
   const auto raw = [](const auto &bytes) {
     return std::string_view(reinterpret_cast<const char *>(bytes.data()),
@@ -497,6 +498,7 @@ bool ApplicationRecords::read() {
     polymorphic_.emplace(identity, in.number() != 0);
   }
   startsThreads_ = in.number() != 0;
+  runsTasks_ = in.number() != 0;
   const auto identity = in.text();
   if (identity.size() != failures_.identity.bytes.size())
     return false;
@@ -829,6 +831,7 @@ ApplicationRecords::replacement(const FrontendResult &built) {
     if (const auto found = polymorphic_.find(ids.classes[row.id - 1]);
         row.polymorphic && found != polymorphic_.end())
       (found->second ? result.owned : result.unowned).insert(row.id);
+  result.baseRunsTasks = runsTasks_;
   if (built.mir.requiresCThreadRuntime() && !startsThreads_)
     return miss("the program's entry changed"), std::nullopt;
 
@@ -908,6 +911,12 @@ ApplicationRecords::replacement(const FrontendResult &built) {
       same = same && after && checked != checked_.end() &&
              info->callableParameters.empty() && *after == checked->second;
     }
+    // Dispatch tables call a method as it was.
+    const std::pair key(MirBodyKind::Function, std::size_t{id});
+    if (const auto found = raised.find(key);
+        row.virtualMethod && found != raised.end() &&
+        raises(built.mir, key.first, key.second) != found->second)
+      return miss("what a virtual function can do changed"), std::nullopt;
     if (!same && !affectUsers(*row.source))
       return std::nullopt;
   }

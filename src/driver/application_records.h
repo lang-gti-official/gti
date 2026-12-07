@@ -102,6 +102,7 @@ private:
   // Polymorphic classes, and whether the program allocates objects of each.
   std::map<std::string, bool> polymorphic_;
   bool startsThreads_ = false;
+  bool runsTasks_ = false;
   LlvmBaseDefinitions base_;
   FailureTable failures_;
   std::vector<std::string> objects_;
