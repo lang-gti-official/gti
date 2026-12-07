@@ -1,0 +1,16 @@
+// A subscript store whose right side copies a class out of the same element into a by-value argument is accepted.
+import std.vector;
+
+struct Pixel {
+  mut float alpha = 0.0;
+  Pixel() = default;
+};
+
+Pixel keep(Pixel value) { return value; }
+
+int main() {
+  mut std::vector<Pixel> values{};
+  values.push_back(Pixel());
+  values[0] = keep(values[0]);
+  return 0;
+}

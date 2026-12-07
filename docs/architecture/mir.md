@@ -2757,7 +2757,13 @@ Read-only right-operand loans may coexist with that reservation; writes, raw-
 memory effects, synchronization, and use through the reserved loan are
 rejected. One explicit `ActivateBorrow` instruction requires all overlapping
 loans to have ended, suspends the mutable parent, and must be followed
-immediately by the one `Assign` through that loan. Failure cleanup may end the
+immediately by the one `Assign` through that loan. When the right operand
+completes to an owned value without borrowed state, lowering ends its
+remaining transient `CallResult` loans, child first, immediately before that
+activation, except a loan the committed operand still reads through. A class
+copied out of the target container into an argument, receiver or constructor
+(`values[i] = keep(values[i])`) therefore no longer keeps its read loan live
+to the full-expression endpoint. Failure cleanup may end the
 reservation without activation. Symbol-rooted targets retain the ordinary
 exclusive loan because body-local MIR cannot prove that an intervening call
 does not mutate the same global. The C++ representation consumes the verified
