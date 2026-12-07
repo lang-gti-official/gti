@@ -26,8 +26,8 @@ std::string sharedConstantSymbol(const LoweredSymbol &,
                                  const llvm::GlobalVariable &);
 // The producer owns the returned module. Consumer calls already target
 // checked declarations by the time LLVM emission starts.
-std::unique_ptr<llvm::Module> preparePackageCode(
-    llvm::Module &, const LoweredProgram &,
-    std::span<const std::pair<HirFunctionInstanceId, llvm::Function *>>,
-    LlvmPackageCode &, Abi &);
+std::unique_ptr<llvm::Module>
+preparePackageCode(llvm::Module &, const LoweredProgram &,
+                   std::span<const std::pair<MirBodyAddress, llvm::Function *>>,
+                   LlvmPackageCode &, Abi &);
 } // namespace lang::native_llvm

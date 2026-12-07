@@ -942,6 +942,12 @@ struct HirPackageEntry {
 class HirProgram {
 public:
   [[nodiscard]] const auto &packageEntries() const { return packageEntries_; }
+  [[nodiscard]] const auto &packageConstructors() const {
+    return packageConstructors_;
+  }
+  [[nodiscard]] const auto &packageDestructors() const {
+    return packageDestructors_;
+  }
   [[nodiscard]] bool requiresNativeObjectLayout() const {
     return nativeObjectLayout_;
   }
@@ -1100,6 +1106,10 @@ private:
   // Installed only during executable discovery. These object receipts are
   // never serialized as staged HIR or inherited by editor omissions.
   std::unordered_map<HirFunctionInstanceId, HirPackageEntry> packageEntries_;
+  std::unordered_map<HirConstructorInstanceId, HirPackageEntry>
+      packageConstructors_;
+  std::unordered_map<HirDestructorInstanceId, HirPackageEntry>
+      packageDestructors_;
   std::vector<HirFunctionInstance> functions;
   std::vector<HirNativeCallbackAdapter> nativeCallbacks;
   std::vector<HirThreadTaskAdapter> threadTasks;
@@ -1195,6 +1205,9 @@ struct HirLoweringScope {
   std::vector<std::string> trustedSources;
   HirExpressionCache *expressionCache = nullptr;
   const class SourceGraph *packageGraph = nullptr;
+  // Lower every constructor that a package could export, as every function
+  // is. Other lowering waits for a construction.
+  bool packageConstructors = false;
 };
 
 class HirLowerer {

@@ -2880,7 +2880,8 @@ private:
         else if (const auto *base =
                      program.findConstructorInstance(*stage.constructorTarget);
                  !base || base->owner != owner.id ||
-                 base->definitionKind != MirDefinitionKind::Source ||
+                 (base->definitionKind != MirDefinitionKind::Source &&
+                  !program.packageConstructor(base->id)) ||
                  (contains(owner.type) &&
                   (!this->body({MirBodyKind::Constructor, base->id}) ||
                    !this->body({MirBodyKind::Constructor, base->id})->shape)))

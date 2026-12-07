@@ -2049,6 +2049,17 @@ public:
     const auto row = packageRetentions_.find(id);
     return row == packageRetentions_.end() ? none : row->second;
   }
+  // Constructors and destructors that a package defines, with what
+  // `packageRetention` recorded for each. A producer exports one only if it
+  // writes nothing but the object and its own storage.
+  [[nodiscard]] const std::string *
+  packageConstructor(HirConstructorInstanceId id) const {
+    const auto row = packageConstructors_.find(id);
+    return row == packageConstructors_.end() ? nullptr : &row->second;
+  }
+  [[nodiscard]] bool packageDestructor(HirDestructorInstanceId id) const {
+    return packageDestructors_.contains(id);
+  }
   [[nodiscard]] bool requiresNativeObjectLayout() const {
     return nativeObjectLayout_;
   }
@@ -2276,6 +2287,8 @@ private:
   std::map<HirFunctionInstanceId, std::map<SymbolId, AccessMode>>
       checkedPackageDefinitions_;
   std::map<HirFunctionInstanceId, std::string> packageRetentions_;
+  std::map<HirConstructorInstanceId, std::string> packageConstructors_;
+  std::map<HirDestructorInstanceId, std::string> packageDestructors_;
   std::vector<MirFunctionInstance> functions;
   std::vector<MirNativeCallbackAdapter> nativeCallbacks;
   std::vector<MirThreadTaskAdapter> threadTasks;

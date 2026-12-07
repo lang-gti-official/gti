@@ -24,6 +24,7 @@ public:
         borrowCheckedDeclarations(std::move(scope.borrowCheckedDeclarations)),
         expressionCache(scope.expressionCache),
         packageGraph(scope.packageGraph),
+        packageConstructors(scope.packageConstructors),
         omitLibraryOnlyBodies(scope.omitLibraryOnlyBodies),
         trustedUnits(scope.trustedUnits.begin(), scope.trustedUnits.end()),
         trustedSources(scope.trustedSources.begin(),
@@ -1213,6 +1214,12 @@ private:
     std::erase_if(prefix.packageEntries_, [&](const auto &entry) {
       return entry.first > counts.functions;
     });
+    std::erase_if(prefix.packageConstructors_, [&](const auto &entry) {
+      return entry.first > counts.constructors;
+    });
+    std::erase_if(prefix.packageDestructors_, [&](const auto &entry) {
+      return entry.first > counts.destructors;
+    });
     prefix.nativeCallbacks.resize(counts.nativeCallbacks);
     prefix.threadTasks.resize(counts.threadTasks);
     prefix.constructors.resize(counts.constructors);
@@ -1438,12 +1445,34 @@ private:
         for (const SemanticType &parameter : info->parameterTypes) {
           seedConcreteDeclarationType(parameter);
         }
+        if (packageConstructors)
+          seedPackageConstructor(*constructor, *info);
       }
       return;
     }
     // Program-wide storage is lowered once from the semantic initialization
     // plan after declaration seeding. Its order is not the combined AST
     // visitation order, and class statics share the module body with globals.
+  }
+
+  // An application may construct what its package never does.
+  void seedPackageConstructor(const ConstructorDecl &declaration,
+                              const ConstructorInfo &info) {
+    const ClassTypeInfo *owner = baseModel->findClassType(info.owner);
+    if (!owner || !owner->genericParameters.empty() || !declaration.body() ||
+        info.kind != ConstructorKind::Ordinary || info.compilerPrivate ||
+        info.parameterPack || !info.genericParameters.empty() ||
+        info.borrowParameter || !info.borrowParameters.empty() ||
+        info.completeBorrow)
+      return;
+    const SemanticType type = SemanticType::classType(info.owner);
+    const auto instance = enqueueClass(type);
+    if (!instance || output.program.classes[*instance - 1].polymorphic)
+      return;
+    (void)enqueueConstructor({.constructor = info.id,
+                              .declaration = &declaration,
+                              .constructedType = type,
+                              .parameterTypes = info.parameterTypes});
   }
 
   void lowerEmbeddingPlan() {
@@ -2576,12 +2605,17 @@ private:
     const FunctionDecl *source = declaration.bodyDeclaration() != nullptr
                                      ? declaration.bodyDeclaration()
                                      : declaration.declaration;
-    const std::vector<SemanticType> concrete =
-        output.program.functions[index].parameterTypes;
+    lowerSignatureOnly(output.program.functions[index], source->parameters());
+  }
+
+  template <class Instance>
+  bool lowerSignatureOnly(Instance &instance,
+                          const std::vector<Parameter> &parameters) {
+    const std::vector<SemanticType> &concrete = instance.parameterTypes;
     HirBody body;
     std::vector<HirBindingId> parameterBindings;
     std::size_t next = 0;
-    for (const Parameter &parameter : source->parameters()) {
+    for (const Parameter &parameter : parameters) {
       const BindingInfo *info = baseModel->findBinding(parameter);
       BindingInfo binding =
           info == nullptr ? makeBindingInfo(SemanticType::Unknown) : *info;
@@ -2594,7 +2628,7 @@ private:
         binding.type = concrete[next++];
       } else {
         lifecycleValid = false;
-        return;
+        return false;
       }
       const HirBindingId id = nextBindingId++;
       body.bindings.push_back(
@@ -2603,11 +2637,63 @@ private:
     }
     if (next != concrete.size()) {
       lifecycleValid = false;
-      return;
+      return false;
     }
-    output.program.functions[index].body = std::move(body);
-    output.program.functions[index].parameterBindings =
-        std::move(parameterBindings);
+    instance.body = std::move(body);
+    instance.parameterBindings = std::move(parameterBindings);
+    return true;
+  }
+
+  // The package entry that defines a constructor or destructor instance of
+  // `unit`. `symbol` names the instance within one package's scope.
+  template <class Symbol>
+  std::optional<HirPackageEntry> packageLifecycle(SourceUnitId unit,
+                                                  Symbol symbol) {
+    const auto *source = packageGraph ? packageGraph->findUnit(unit) : nullptr;
+    if (!source)
+      return std::nullopt;
+    for (const auto &entries : source->packageEntries) {
+      if (!packageKeys)
+        packageKeys =
+            std::make_unique<PackageInstanceKeys>(*baseModel, output.program);
+      const auto name = symbol(*packageKeys, entries->scope);
+      if (name.empty() || !entries->symbols.contains(name))
+        continue;
+      HirPackageEntry entry{entries, {}, {}};
+      if (const auto retention = entries->retentions.find(name);
+          retention != entries->retentions.end())
+        entry.retention = retention->second;
+      return entry;
+    }
+    return std::nullopt;
+  }
+
+  // Leave a constructor or destructor instance as a declaration if a package
+  // defines it, as processFunction does for a function.
+  bool bindPackageConstructor(std::size_t index) {
+    auto &instance = output.program.constructors[index];
+    auto entry = packageLifecycle(instance.sourceUnit,
+                                  [&](auto &keys, const std::string &scope) {
+                                    return keys.constructor(scope, instance.id);
+                                  });
+    if (!entry || !lowerSignatureOnly(instance, instance.source->parameters()))
+      return false;
+    instance.bodyOmitted = true;
+    output.program.packageConstructors_.emplace(instance.id, *std::move(entry));
+    return true;
+  }
+
+  bool bindPackageDestructor(std::size_t index) {
+    auto &instance = output.program.destructors[index];
+    auto entry = packageLifecycle(instance.sourceUnit,
+                                  [&](auto &keys, const std::string &scope) {
+                                    return keys.destructor(scope, instance.id);
+                                  });
+    if (!entry)
+      return false;
+    instance.bodyOmitted = true;
+    output.program.packageDestructors_.emplace(instance.id, *std::move(entry));
+    return true;
   }
 
   void processFunction(std::size_t index) {
@@ -2994,6 +3080,8 @@ private:
   }
 
   void processConstructor(std::size_t index) {
+    if (bindPackageConstructor(index))
+      return;
     const HirConstructorInstance snapshot = output.program.constructors[index];
     const HirClassInstance owner = output.program.classes[snapshot.owner - 1];
     const std::vector<SemanticType> &classArguments = owner.typeArguments;
@@ -3348,6 +3436,8 @@ private:
   }
 
   void processDestructor(std::size_t index) {
+    if (bindPackageDestructor(index))
+      return;
     const HirDestructorInstance snapshot = output.program.destructors[index];
     const HirClassInstance &owner = output.program.classes[snapshot.owner - 1];
     const SemanticType enclosingReceiverType = currentReceiverType;
@@ -8279,6 +8369,7 @@ private:
   // `HirLoweringScope::omitLibraryOnlyBodies`.
   HirExpressionCache *expressionCache = nullptr;
   const SourceGraph *packageGraph;
+  bool packageConstructors = false;
   std::unique_ptr<PackageInstanceKeys> packageKeys;
   std::map<const CheckedPackageEntries *, std::map<std::string, SymbolId>>
       packageRoots;

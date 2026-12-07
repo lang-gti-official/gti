@@ -2642,8 +2642,9 @@ mirFieldTypeThroughBases(const MirProgram &program,
         const bool exactTarget =
             temporaryConstruction
                 ? constructorTarget &&
-                      constructorTarget->definitionKind ==
-                          MirDefinitionKind::Source &&
+                      (constructorTarget->definitionKind ==
+                           MirDefinitionKind::Source ||
+                       program.packageConstructor(constructorTarget->id)) &&
                       instruction.constructorKind ==
                           ConstructorKind::Ordinary &&
                       index < constructorTarget->parameterTypes.size() &&
@@ -14102,7 +14103,8 @@ verifyMirHostedStartup(const MirProgram &program) {
         vectorConstructor->borrowOrigin == BorrowOriginKind::None &&
         vectorConstructor->borrowParameter == 0 &&
         vectorConstructor->borrowAccess == AccessMode::ReadOnly &&
-        vectorConstructor->definitionKind == MirDefinitionKind::Source &&
+        (vectorConstructor->definitionKind == MirDefinitionKind::Source ||
+         program.packageConstructor(vectorConstructor->id)) &&
         exactConstructorFailureSummary(vectorConstructor) &&
         stringConstructor->owner == stringClass->id &&
         stringConstructor->typeArguments.empty() &&
@@ -14112,7 +14114,8 @@ verifyMirHostedStartup(const MirProgram &program) {
         stringConstructor->borrowOrigin == BorrowOriginKind::None &&
         stringConstructor->borrowParameter == 0 &&
         stringConstructor->borrowAccess == AccessMode::ReadOnly &&
-        stringConstructor->definitionKind == MirDefinitionKind::Source &&
+        (stringConstructor->definitionKind == MirDefinitionKind::Source ||
+         program.packageConstructor(stringConstructor->id)) &&
         exactConstructorFailureSummary(stringConstructor) &&
         vectorClass->requiresActiveCleanup &&
         stringClass->requiresActiveCleanup;

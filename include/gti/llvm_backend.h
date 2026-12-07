@@ -77,6 +77,8 @@ struct LlvmPackageCode {
   // Producer candidates before native closure checking, or the concrete
   // entries actually imported by a consumer.
   std::map<std::size_t, std::string> checkedEntries;
+  std::map<std::size_t, std::string> checkedConstructors;
+  std::map<std::size_t, std::string> checkedDestructors;
   PackageStorageEffects storageEffects;
   PackageRetentions retentions;
   std::map<std::size_t, std::string> storageSymbols;

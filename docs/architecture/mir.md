@@ -42,6 +42,14 @@ programs against the receipt and seals the function and storage mappings.
 LLVM must find each binding in the admitted object set. The storage proof
 is independent of the result's parameter and receiver loan dependencies.
 
+Constructors and destructors enter the same way, keyed by their concrete owner
+and checked source. A producer exports one only when the whole body stays local:
+no storage other than constants, no dispatch state, no function pointers, no
+returned or stored text and no owner whose lifetime carries a borrow. A bound
+constructor's retention row says which arguments the object keeps, as a
+function's does; a bound destructor has none. Generated and defaulted bodies,
+and bodies proven unable to fail, are always built from source.
+
 ## Projected references and existing-value allocation
 
 A local reference initialized from a projected address retains that exact

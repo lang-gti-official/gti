@@ -35,5 +35,11 @@ public:
   PackageInstanceKeys(const SemanticModel &, const HirProgram &);
   ~PackageInstanceKeys();
   [[nodiscard]] std::string symbol(std::string_view package, std::size_t id);
+  // A constructor with no borrowed result, or a destructor. A type the
+  // compiler itself must see constructed or destroyed has no symbol.
+  [[nodiscard]] std::string constructor(std::string_view package,
+                                        std::size_t id);
+  [[nodiscard]] std::string destructor(std::string_view package,
+                                       std::size_t id);
 };
 } // namespace lang

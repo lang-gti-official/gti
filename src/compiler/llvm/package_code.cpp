@@ -226,13 +226,14 @@ std::unique_ptr<llvm::Module> moduleLike(llvm::Module &source) {
 // whole reverse call graph. Private callees need no separately exportable
 // contract.
 using Definitions =
-    std::span<const std::pair<HirFunctionInstanceId, llvm::Function *>>;
+    std::span<const std::pair<MirBodyAddress, llvm::Function *>>;
 void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
                         const LoweredProgram &program, Definitions definitions,
                         LlvmPackageCode &package, Abi &abi) {
   auto promised = std::move(package.storageEffects);
   package.storageEffects.clear();
-  if (package.checkedEntries.empty())
+  if (package.checkedEntries.empty() && package.checkedConstructors.empty() &&
+      package.checkedDestructors.empty())
     return;
   Roots storage;
   std::map<std::string, llvm::GlobalVariable *> byName;
@@ -326,7 +327,14 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
     }
   }
   std::set<std::string> used;
-  std::vector<std::pair<HirFunctionInstanceId, Fn>> roots;
+  struct Entry {
+    std::string name;
+    Fn definition;
+    SemanticType result;
+    std::vector<SemanticType> parameters;
+    bool mayFail, receiver, tracksCaller;
+  };
+  std::vector<Entry> roots;
   const auto &mir = program.mir();
   // Dispatch admission proves hierarchy-storage operations at each call site
   // from the callee's lowered body (a borrowed result, a published argument).
@@ -342,18 +350,54 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
                                       type.arguments.size() == 1 &&
                                       hierarchyStorage(type.arguments.front()));
   };
-  const auto hierarchySignature = [&](const MirFunctionInstance &f) {
-    if (carries(f.returnType) || std::ranges::any_of(f.parameterTypes, carries))
+  const auto hierarchySignature = [&](const Entry &entry,
+                                      std::optional<HirClassInstanceId> owner) {
+    if (carries(entry.result) || std::ranges::any_of(entry.parameters, carries))
       return true;
-    const auto *owner = f.owner ? mir.findClassInstance(*f.owner) : nullptr;
-    return owner && hierarchyStorage(owner->type);
+    const auto *type = owner ? mir.findClassInstance(*owner) : nullptr;
+    return type && hierarchyStorage(type->type);
   };
-  for (auto [id, fn] : definitions) {
-    if (!package.checkedEntries.contains(id) || excluded.contains(fn) ||
-        program.instanceIdentities().functions.at(id - 1).empty() ||
-        hierarchySignature(mir.functionInstances().at(id - 1)))
+  const auto &identities = program.instanceIdentities();
+  // The entry that this definition may become, with its owner.
+  const auto candidate = [&](MirBodyAddress address, Fn fn) {
+    std::pair<Entry, std::optional<HirClassInstanceId>> row;
+    auto &[entry, owner] = row;
+    const auto id = address.owner;
+    const auto name = [&](const auto &names, const auto &keys) {
+      const auto found = names.find(id);
+      if (found != names.end() && !keys.at(id - 1).empty())
+        entry = {found->second, fn, SemanticType::Void, {}, true, true, false};
+      return !entry.name.empty();
+    };
+    if (address.kind == MirBodyKind::Function &&
+        name(package.checkedEntries, identities.functions)) {
+      const auto &f = mir.functionInstances().at(id - 1);
+      entry.result = f.returnType;
+      entry.parameters = f.parameterTypes;
+      entry.mayFail = f.mayRaiseDefinedFailure;
+      entry.receiver = f.owner && !f.staticMember;
+      entry.tracksCaller = f.tracksCaller;
+      owner = f.owner;
+    } else if (address.kind == MirBodyKind::Constructor &&
+               name(package.checkedConstructors, identities.constructors)) {
+      const auto &c = mir.constructorInstances().at(id - 1);
+      entry.parameters = c.parameterTypes;
+      entry.mayFail = c.mayRaiseDefinedFailure;
+      owner = c.owner;
+    } else if (address.kind == MirBodyKind::Destructor &&
+               name(package.checkedDestructors, identities.destructors)) {
+      const auto &d = mir.destructorInstances().at(id - 1);
+      entry.mayFail = d.mayRaiseDefinedFailure;
+      owner = d.owner;
+    }
+    return row;
+  };
+  for (auto [address, fn] : definitions) {
+    auto [entry, owner] = candidate(address, fn);
+    if (entry.name.empty() || excluded.contains(fn) ||
+        hierarchySignature(entry, owner))
       continue;
-    const auto &name = package.checkedEntries.at(id);
+    const auto &name = entry.name;
     const auto &actual = accessed.at(fn);
     auto expected = promised.find(name);
     if (expected == promised.end() ? !actual.empty()
@@ -366,7 +410,7 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
       for (const auto &effect : actual)
         used.insert(effect.first);
     }
-    roots.emplace_back(id, fn);
+    roots.push_back(std::move(entry));
     pending.push_back(fn);
   }
   llvm::ValueToValueMapTy values;
@@ -472,23 +516,21 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
       for (auto &inst : block)
         inst.setMetadata(pointerCall, nullptr);
   }
-  for (auto [id, fn] : roots) {
-    auto *copy = llvm::cast<llvm::Function>(values.lookup(fn));
-    auto &name = package.checkedEntries.at(id);
-    const auto &f = program.mir().functionInstances().at(id - 1);
+  for (const auto &f : roots) {
+    auto *copy = llvm::cast<llvm::Function>(values.lookup(f.definition));
+    const auto &name = f.name;
     // MIR reasons about an opaque declaration conservatively. Give it the
     // usual fallible ABI even if the producer proved this definition total.
-    const bool receiver = f.owner && !f.staticMember;
     auto entry =
-        abi.gti(f.returnType, f.parameterTypes, true, receiver, f.tracksCaller);
-    if (f.mayRaiseDefinedFailure) {
+        abi.gti(f.result, f.parameters, true, f.receiver, f.tracksCaller);
+    if (f.mayFail) {
       if (copy->getFunctionType() != entry.type)
         throw std::logic_error("invalid checked package ABI");
       copy->setLinkage(llvm::GlobalValue::ExternalLinkage);
       copy->setName(name);
     } else {
-      auto direct = abi.gti(f.returnType, f.parameterTypes, false, receiver,
-                            f.tracksCaller);
+      auto direct =
+          abi.gti(f.result, f.parameters, false, f.receiver, f.tracksCaller);
       auto *wrapper = llvm::Function::Create(
           entry.type, llvm::GlobalValue::ExternalLinkage, name, &product);
       entry.applyTo(*wrapper);
@@ -550,27 +592,33 @@ std::string sharedConstantSymbol(const LoweredSymbol &symbol,
 
 std::unique_ptr<llvm::Module> preparePackageCode(
     llvm::Module &module, const LoweredProgram &program,
-    std::span<const std::pair<HirFunctionInstanceId, llvm::Function *>>
-        definitions,
+    std::span<const std::pair<MirBodyAddress, llvm::Function *>> definitions,
     LlvmPackageCode &package, Abi &abi) {
   auto product = package.producer ? moduleLike(module) : nullptr;
   if (product)
     emitCheckedEntries(*product, module, program, definitions, package, abi);
   else {
-    for (const auto &[id, name] : program.packageEntries()) {
+    const auto bound = [&](std::size_t id, const std::string &name,
+                           auto &entries) {
       if (!package.symbols.contains(name))
         throw std::logic_error("missing checked package object");
       if (package.toolchainSymbols.contains(name)) {
         ++package.toolchainFunctions;
-        continue;
+        return;
       }
-      package.checkedEntries.emplace(id, name);
+      entries.emplace(id, name);
       if (auto *fn = module.getFunction(name))
         for (auto *use : fn->users())
           if (auto *call = llvm::dyn_cast<llvm::CallBase>(use);
               call && call->getCalledFunction() == fn)
             ++package.reusedCalls;
-    }
+    };
+    for (const auto &[id, name] : program.packageEntries())
+      bound(id, name, package.checkedEntries);
+    for (const auto &[id, name] : program.packageConstructors())
+      bound(id, name, package.checkedConstructors);
+    for (const auto &[id, name] : program.packageDestructors())
+      bound(id, name, package.checkedDestructors);
   }
   return product;
 }

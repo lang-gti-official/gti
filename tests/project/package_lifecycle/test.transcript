@@ -1,0 +1,55 @@
+// An application binds a package's constructors and destructors. A fact about one that its callers see gives the same result as the package's source.
+$ cp lib/src/lib.gti library.gti
+$ gti run --verbose
+stderr: imported 6 checked package instances before body lowering
+
+// Neither touches storage, keeps a borrow or keeps text.
+$ cp uses/storage.gti src/main.gti
+$ gti run --verbose
+stderr: imported 2 checked package instances before body lowering
+$ cp uses/text.gti src/main.gti
+$ gti run --verbose
+stderr: checked package instances before body lowering
+$ cp uses/kept.gti src/main.gti
+$ gti run --verbose
+stderr: checked package instances before body lowering
+$ cp uses/reference.gti src/main.gti
+$ gti run --verbose
+stderr: imported 1 checked package instances before body lowering
+$ cp uses/failed.gti src/main.gti
+$ gti run
+? 70
+stderr: division_by_zero
+$ cp uses/failed_cleanup.gti src/main.gti
+$ gti run
+? 70
+stderr: division_by_zero
+
+$ python3 edit.py constructor_storage
+$ cp uses/storage.gti src/main.gti
+$ gti build
+? 65
+stderr: GTI-S2045
+$ python3 edit.py destructor_storage
+$ gti build
+? 65
+stderr: GTI-S2045
+$ python3 edit.py unsafe
+$ gti build
+? 65
+stderr: GTI-S2055
+$ python3 edit.py text
+$ cp uses/text.gti src/main.gti
+$ gti build
+? 65
+stderr: GTI-S2045
+$ python3 edit.py kept
+$ cp uses/kept.gti src/main.gti
+$ gti build
+? 65
+stderr: GTI-S2017
+$ python3 edit.py reference
+$ cp uses/reference.gti src/main.gti
+$ gti build
+? 65
+stderr: GTI-S2017

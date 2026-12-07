@@ -1156,7 +1156,7 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
                                                code);
       if (code.allowBindings && !nativeClosure.digest.empty()) {
         archive.nativeClosure = nativeClosure.digest;
-        code.checkedEntries = projectPackageEntries(
+        auto entries = projectPackageEntries(
             frontend.semantics, frontend.hir, frontend.mir,
             id.library + nativeClosure.digest, code.storageEffects,
             code.retentions, code.storageSymbols);
@@ -1165,13 +1165,21 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
           return !s || !code.sourceScopes.contains(s->sourceUnit) ||
                  !nativeClosure.closure.contains(s->sourceUnit);
         });
-        std::erase_if(code.checkedEntries, [&](const auto &row) {
-          const auto unit =
-              frontend.hir.functionInstances().at(row.first - 1).sourceUnit;
-          return !nativeClosure.closure.contains(unit) ||
-                 (!code.sourceScopes.contains(unit) &&
-                  !frontend.sourceGraph.isCompilerTrusted(unit));
-        });
+        const auto owned = [&](const auto &instances, auto rows) {
+          std::erase_if(rows, [&](const auto &row) {
+            const auto unit = instances.at(row.first - 1).sourceUnit;
+            return !nativeClosure.closure.contains(unit) ||
+                   (!code.sourceScopes.contains(unit) &&
+                    !frontend.sourceGraph.isCompilerTrusted(unit));
+          });
+          return rows;
+        };
+        code.checkedEntries = owned(frontend.hir.functionInstances(),
+                                    std::move(entries.functions));
+        code.checkedConstructors = owned(frontend.hir.constructorInstances(),
+                                         std::move(entries.constructors));
+        code.checkedDestructors = owned(frontend.hir.destructorInstances(),
+                                        std::move(entries.destructors));
         nativeRows = compiled_module::nativeEntryCandidates(archive, frontend,
                                                             *target, code);
       }

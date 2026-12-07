@@ -130,11 +130,12 @@ Reachability reachableProgram(const LoweredProgram &program,
   Reachability result;
   const auto &mir = program.mir();
   auto body = [&](MirBodyAddress address) {
+    if (!program.packageSymbol(address).empty())
+      return;
     if (address.kind == MirBodyKind::Function) {
       const auto *binding = program.compiledScalarBinding(address.owner);
       const auto *module = program.compiledModuleBinding(address.owner);
-      if (program.packageEntries().contains(address.owner) ||
-          (binding && binding->imported) || (module && module->imported))
+      if ((binding && binding->imported) || (module && module->imported))
         return;
     }
     if (program.findBody(address) && !result.contains(address))
@@ -216,6 +217,17 @@ Reachability reachableProgram(const LoweredProgram &program,
             function.definitionKind == MirDefinitionKind::Source)
           body({MirBodyKind::Function, function.id});
       }
+      const auto own = [&](MirBodyKind kind, const auto &instances,
+                           const auto &entries) {
+        for (const auto &instance : instances)
+          if (entries.contains(instance.id) &&
+              packageCode->sourceScopes.contains(instance.sourceUnit))
+            body({kind, instance.id});
+      };
+      own(MirBodyKind::Constructor, program.constructorInstances(),
+          packageCode->checkedConstructors);
+      own(MirBodyKind::Destructor, program.destructorInstances(),
+          packageCode->checkedDestructors);
     } else if (packageCode->roots == LlvmPackageRoots::StaticCalls) {
       for (auto root : packageRoots(program, *packageCode))
         body(root);

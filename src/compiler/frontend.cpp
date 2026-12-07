@@ -2382,6 +2382,7 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
     if (options.lowerReachableOnly && includeLibraryBodies &&
         !options.lowerEntryUnitOnly)
       scope.packageGraph = &result.sourceGraph;
+    scope.packageConstructors = options.retainApplicationBodies;
     return HirLowerer(options.target, scope)
         .lower(result.program, semantic.model(), semantic);
   }();

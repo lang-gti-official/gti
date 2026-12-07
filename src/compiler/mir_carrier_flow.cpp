@@ -814,6 +814,79 @@ bool privateDynamicCleanup(HirClassInstanceId view, AnalysisContext &context) {
   reads.remember(context.privateDynamicCleanups, view, admitted);
   return admitted;
 }
+// Whether a destructor writes only the object and its own storage.
+bool privateDestructor(HirDestructorInstanceId target,
+                       AnalysisContext &context) {
+  if (context.program->packageDestructor(target))
+    return true; // The producer exports no other destructor.
+  if (const bool *cached = context.lookup(context.privateCleanups, target))
+    return *cached;
+  const auto *destructor = context.program->findDestructorInstance(target);
+  if (!destructor || destructor->definitionKind != MirDefinitionKind::Source ||
+      destructor->body.kind != MirBodyKind::Destructor ||
+      !context.enter(context.activeDestructors, target))
+    return false;
+  SummaryReads reads(context);
+  const auto cleanup = deriveFlow(destructor->body, context);
+  context.activeDestructors.erase(target);
+  const auto remember = [&](bool admitted) {
+    reads.remember(context.privateCleanups, target, admitted);
+    return admitted;
+  };
+  if (!cleanup.effectsComplete)
+    return remember(false);
+  for (const auto &[site, targets] : cleanup.storeTargets) {
+    (void)site;
+    for (const auto &destination : targets) {
+      if (destination.kind == MirPlaceRootKind::This)
+        continue;
+      if (destination.kind != MirPlaceRootKind::Binding ||
+          std::any_of(destructor->body.places.begin(),
+                      destructor->body.places.end(), [&](const auto &place) {
+                        return place.root == MirPlaceRootKind::Binding &&
+                               place.binding == destination.identity &&
+                               place.initiallyAvailable;
+                      }))
+        return remember(false);
+    }
+  }
+  return remember(true);
+}
+// Whether a constructor writes only the new object and its own storage.
+bool localConstructor(const MirConstructorInstance &constructor,
+                      AnalysisContext &context) {
+  if (context.program->packageConstructor(constructor.id))
+    return true; // The producer exports no other constructor.
+  if (const bool *cached =
+          context.lookup(context.localConstructions, constructor.id))
+    return *cached;
+  if (constructor.definitionKind != MirDefinitionKind::Source ||
+      constructor.body.kind != MirBodyKind::Constructor ||
+      !context.enter(context.activeConstructors, constructor.id))
+    return false;
+  SummaryReads reads(context);
+  const auto construction = deriveFlow(constructor.body, context);
+  context.activeConstructors.erase(constructor.id);
+  const auto remember = [&](bool admitted) {
+    reads.remember(context.localConstructions, constructor.id, admitted);
+    return admitted;
+  };
+  if (!construction.effectsComplete)
+    return remember(false);
+  for (const auto &[site, targets] : construction.storeTargets) {
+    (void)site;
+    for (const auto &target : targets) {
+      if (target.kind == MirPlaceRootKind::This)
+        continue;
+      if (target.kind != MirPlaceRootKind::Binding ||
+          std::find(constructor.parameterBindings.begin(),
+                    constructor.parameterBindings.end(),
+                    target.identity) != constructor.parameterBindings.end())
+        return remember(false);
+    }
+  }
+  return remember(true);
+}
 bool privateCleanupEffects(const MirDropType &recipe,
                            AnalysisContext &context) {
   const auto *program = context.program;
@@ -832,42 +905,8 @@ bool privateCleanupEffects(const MirDropType &recipe,
   if (!dynamicPrivate(dynamicPrivate, recipe))
     return false;
   for (const auto target : mirDropDestructorTargets(recipe)) {
-    if (const bool *cached = context.lookup(context.privateCleanups, target)) {
-      if (!*cached)
-        return false;
-      continue;
-    }
-    const auto *destructor = program->findDestructorInstance(target);
-    if (!destructor ||
-        destructor->definitionKind != MirDefinitionKind::Source ||
-        destructor->body.kind != MirBodyKind::Destructor ||
-        !context.enter(context.activeDestructors, target))
+    if (!privateDestructor(target, context))
       return false;
-    SummaryReads reads(context);
-    const auto cleanup = deriveFlow(destructor->body, context);
-    context.activeDestructors.erase(target);
-    const auto remember = [&](bool admitted) {
-      reads.remember(context.privateCleanups, target, admitted);
-      return admitted;
-    };
-    if (!cleanup.effectsComplete)
-      return remember(false);
-    for (const auto &[site, targets] : cleanup.storeTargets) {
-      (void)site;
-      for (const auto &destination : targets) {
-        if (destination.kind == MirPlaceRootKind::This)
-          continue;
-        if (destination.kind != MirPlaceRootKind::Binding ||
-            std::any_of(destructor->body.places.begin(),
-                        destructor->body.places.end(), [&](const auto &place) {
-                          return place.root == MirPlaceRootKind::Binding &&
-                                 place.binding == destination.identity &&
-                                 place.initiallyAvailable;
-                        }))
-          return remember(false);
-      }
-    }
-    remember(true);
   }
   return true;
 }
@@ -1822,36 +1861,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             program->findConstructorInstance(*instruction.constructorTarget);
         if (!constructor)
           return false;
-        if (const bool *cached =
-                context.lookup(context.localConstructions, constructor->id))
-          return *cached;
-        if (constructor->definitionKind != MirDefinitionKind::Source ||
-            constructor->body.kind != MirBodyKind::Constructor ||
-            !context.enter(context.activeConstructors, constructor->id))
-          return false;
-        SummaryReads reads(context);
-        const auto construction = deriveFlow(constructor->body, context);
-        context.activeConstructors.erase(constructor->id);
-        const auto remember = [&](bool admitted) {
-          reads.remember(context.localConstructions, constructor->id, admitted);
-          return admitted;
-        };
-        if (!construction.effectsComplete)
-          return remember(false);
-        for (const auto &[site, targets] : construction.storeTargets) {
-          (void)site;
-          for (const auto &target : targets) {
-            if (target.kind == MirPlaceRootKind::This)
-              continue;
-            if (target.kind != MirPlaceRootKind::Binding ||
-                std::find(constructor->parameterBindings.begin(),
-                          constructor->parameterBindings.end(),
-                          target.identity) !=
-                    constructor->parameterBindings.end())
-              return remember(false);
-          }
-        }
-        return remember(true);
+        return localConstructor(*constructor, context);
       }();
       // Reading a constructor input does not make the fresh object's fields
       // retain it. Reconstruct the actual receiver publications, just as a
@@ -2758,9 +2768,11 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
 
 } // namespace
 
+namespace {
+template <class Callable>
 std::optional<std::string>
-packageRetention(const MirFunctionInstance &function,
-                 const MirRetainingStoreEffects &effects) {
+retentionRecord(const Callable &function,
+                const MirRetainingStoreEffects &effects) {
   bool named = true;
   const auto name = [&](Root root) {
     if (root.kind == MirPlaceRootKind::This && !root.packElement)
@@ -2785,6 +2797,13 @@ packageRetention(const MirFunctionInstance &function,
   if (!named)
     return std::nullopt;
   return record == "complete" ? std::string() : record;
+}
+} // namespace
+
+std::optional<std::string>
+packageRetention(const MirFunctionInstance &function,
+                 const MirRetainingStoreEffects &effects) {
+  return retentionRecord(function, effects);
 }
 
 std::map<MirLoanId, MirConservativeRetention>
@@ -3034,7 +3053,12 @@ MirRetainingStoreEffects deriveSourceEffects(
   return result;
 }
 
-MirRetainingStoreEffects importedEffects(const MirFunctionInstance &function,
+bool hasReceiver(const MirFunctionInstance &function) {
+  return function.owner.has_value();
+}
+bool hasReceiver(const MirConstructorInstance &) { return true; }
+template <class Callable>
+MirRetainingStoreEffects importedEffects(const Callable &function,
                                          const std::string &record) {
   MirRetainingStoreEffects result{.returnedOrigins = std::vector<Root>{},
                                   .complete = true};
@@ -3042,7 +3066,7 @@ MirRetainingStoreEffects importedEffects(const MirFunctionInstance &function,
   const auto root = [&](std::istream &input) -> Root {
     std::size_t index = 0;
     if (!(input >> index) || index > function.parameterBindings.size() ||
-        (index == 0 && !function.owner)) {
+        (index == 0 && !hasReceiver(function))) {
       valid = false;
       return {};
     }
@@ -3117,6 +3141,10 @@ deriveConstructorEffects(const MirConstructorInstance &constructor,
 MirRetainingStoreEffects
 deriveConstructorEffectsUncached(const MirConstructorInstance &constructor,
                                  AnalysisContext &context) {
+  if (const auto *record =
+          context.program ? context.program->packageConstructor(constructor.id)
+                          : nullptr)
+    return importedEffects(constructor, *record);
   if (constructor.definitionKind != MirDefinitionKind::Source ||
       constructor.body.kind != MirBodyKind::Constructor ||
       !context.enter(context.activeConstructors, constructor.id))
@@ -3298,7 +3326,8 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
         for (const auto target : cleanupDestructorReach(
                  *context.program, context.selections(), recipe))
           if (const auto *destructor =
-                  context.program->findDestructorInstance(target))
+                  context.program->findDestructorInstance(target);
+              destructor && !context.program->packageDestructor(target))
             self(self, destructor->body);
       };
       for (const auto &drop : nested.dropObligations)
@@ -3316,7 +3345,9 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
           if (instruction.constructorTarget)
             if (const auto *constructor =
                     context.program->findConstructorInstance(
-                        *instruction.constructorTarget))
+                        *instruction.constructorTarget);
+                constructor &&
+                !context.program->packageConstructor(constructor->id))
               self(self, constructor->body);
           if (instruction.elementCleanup)
             cleanup(*instruction.elementCleanup);
@@ -3587,6 +3618,28 @@ MirCarrierAnalysis::retainingStores(HirFunctionInstanceId id) {
     return {};
   solveCallEffects(function->body, context, function);
   return context.callEffects.at(id);
+}
+
+std::optional<std::string>
+MirCarrierAnalysis::packageConstructor(HirConstructorInstanceId id) {
+  auto &context = implementation->context;
+  const auto *constructor = context.program->findConstructorInstance(id);
+  if (!constructor)
+    return std::nullopt;
+  solveCallEffects(constructor->body, context);
+  if (!localConstructor(*constructor, context))
+    return std::nullopt;
+  return retentionRecord(*constructor,
+                         deriveConstructorEffects(*constructor, context));
+}
+
+bool MirCarrierAnalysis::packageDestructor(HirDestructorInstanceId id) {
+  auto &context = implementation->context;
+  const auto *destructor = context.program->findDestructorInstance(id);
+  if (!destructor)
+    return false;
+  solveCallEffects(destructor->body, context);
+  return privateDestructor(id, context);
 }
 
 MirCarrierFlow deriveMirCarrierFlow(const MirBody &body,

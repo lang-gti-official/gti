@@ -1606,8 +1606,19 @@ BackendArtifact Session::emitObject() {
     throw BackendUnsupportedError("missing checked body definition");
   }
   if (auto *package = options_.packageCode) {
-    auto compiled = preparePackageCode(module_, program(), sourceDefinitions_,
-                                       *package, abi());
+    std::vector<std::pair<MirBodyAddress, llvm::Function *>> definitions;
+    for (const auto &[id, function] : sourceDefinitions_)
+      definitions.emplace_back(MirBodyAddress{MirBodyKind::Function, id},
+                               function);
+    const auto lifecycle = [&](MirBodyKind kind, const auto &rows) {
+      for (const auto &[id, name] : rows)
+        if (auto *function = module_.getFunction(privateSymbol({kind, id})))
+          definitions.emplace_back(MirBodyAddress{kind, id}, function);
+    };
+    lifecycle(MirBodyKind::Constructor, package->checkedConstructors);
+    lifecycle(MirBodyKind::Destructor, package->checkedDestructors);
+    auto compiled =
+        preparePackageCode(module_, program(), definitions, *package, abi());
     if (compiled) {
       std::string error;
       llvm::raw_string_ostream output(error);

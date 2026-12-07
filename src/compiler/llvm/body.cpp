@@ -3217,6 +3217,15 @@ llvm::Function *Bodies::function(MirBodyAddress address) {
              address.kind == MirBodyKind::StaticFieldInitializers ||
              address.kind == MirBodyKind::ThreadLocalInitializer) {
     const auto plan = signature(address);
+    if (const auto name = session.program().packageSymbol(address);
+        !name.empty()) {
+      output =
+          llvm::Function::Create(plan.type, llvm::GlobalValue::ExternalLinkage,
+                                 name, session.module());
+      plan.applyTo(*output);
+      functions.emplace(key, output);
+      return output;
+    }
     output = llvm::Function::Create(
         plan.type, llvm::GlobalValue::InternalLinkage,
         session.privateSymbol(address), session.module());

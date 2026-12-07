@@ -875,6 +875,15 @@ class CompiledScalarUnitBuilder;
 class LoweredProgram final {
 public:
   [[nodiscard]] const auto &packageEntries() const { return packageEntries_; }
+  // The symbols of the constructors and destructors that a package defines.
+  [[nodiscard]] const auto &packageConstructors() const {
+    return packageConstructors_;
+  }
+  [[nodiscard]] const auto &packageDestructors() const {
+    return packageDestructors_;
+  }
+  // Empty unless a package defines this body.
+  [[nodiscard]] std::string packageSymbol(MirBodyAddress address) const;
   [[nodiscard]] const PersistentInstanceIdentities &instanceIdentities() const {
     return identities_;
   }
@@ -1006,6 +1015,8 @@ private:
   PersistentInstanceIdentities identities_;
   std::map<SymbolId, std::string> compiledModuleStorage_;
   std::unordered_map<LoweredFunctionInstanceId, std::string> packageEntries_;
+  std::map<HirConstructorInstanceId, std::string> packageConstructors_;
+  std::map<HirDestructorInstanceId, std::string> packageDestructors_;
   std::vector<CompiledModuleBinding> compiledModuleBindings_;
   bool compiledScalarProducer_ = false;
   std::vector<CompiledScalarBinding> compiledScalarBindings_;

@@ -179,6 +179,12 @@ public:
                                     bool includeBlockEntries = false);
   [[nodiscard]] MirRetainingStoreEffects
   retainingStores(HirFunctionInstanceId function);
+  // The same record for a constructor. Nullopt unless it writes only the new
+  // object and its own storage, so no caller needs to see its body.
+  [[nodiscard]] std::optional<std::string>
+  packageConstructor(HirConstructorInstanceId constructor);
+  // Whether a destructor writes only the object and its own storage.
+  [[nodiscard]] bool packageDestructor(HirDestructorInstanceId destructor);
 
 private:
   friend class MirLowerer;
