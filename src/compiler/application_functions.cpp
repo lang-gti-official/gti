@@ -1,0 +1,250 @@
+#include "gti/application_functions.h"
+
+#include "gti/instance_identities.h"
+#include "gti/mir.h"
+#include "gti/semantic_model.h"
+#include "mir_carrier_flow.h"
+#include "mir_storage_effects.h"
+#include "mir_verification_queries.h"
+
+#include <algorithm>
+#include <set>
+
+namespace lang {
+
+namespace {
+
+// Places that only the body knows are equal to its callers.
+std::set<std::string>
+storageFacts(const MirStorageSummary *storage,
+             const std::map<SymbolId, std::string> &names) {
+  std::set<std::string> rows;
+  const bool anyStorage = !storage || storage->unknown;
+  if (anyStorage)
+    rows.insert("may change any storage");
+  if (storage)
+    for (const auto &access : storage->accesses)
+      if (access.destructiveTransfer || !anyStorage)
+        rows.insert(std::string(access.destructiveTransfer ? "empties "
+                                : access.access == AccessMode::Mutable
+                                    ? "changes "
+                                    : "reads ") +
+                    names.at(access.symbol));
+  return rows;
+}
+
+std::string joined(const std::set<std::string> &rows) {
+  std::string result;
+  for (const auto &row : rows)
+    result += row + "\n";
+  return result;
+}
+
+std::string facts(const MirProgram &mir, const MirFunctionInstance &function,
+                  const MirRetainingStoreEffects &effects,
+                  std::set<std::string> rows) {
+  const auto input = [&](MirCarrierRoot root) {
+    if (root.kind == MirPlaceRootKind::This && !root.packElement)
+      return std::string("this");
+    const auto index =
+        root.packElement || function.parameterBindings.size() !=
+                                function.parameterTypes.size()
+            ? std::nullopt
+            : mirRetainingParameterIndex(function.body, function.parameterTypes,
+                                         function.parameterBindings, root);
+    return index ? std::to_string(*index) : std::string("local");
+  };
+  if (function.mayRaiseDefinedFailure)
+    rows.insert("raises");
+  if (!effects.complete)
+    rows.insert("may retain more");
+  if (!effects.returnedOrigins)
+    rows.insert("may return anything");
+  else
+    for (const auto root : *effects.returnedOrigins)
+      rows.insert("returns " + input(root));
+  for (const auto &effect : effects.effects)
+    rows.insert(input(effect.destination) + " retains " + input(effect.source));
+  if (const auto copied = mir_detail::copiedReferenceParameter(function))
+    rows.insert("copies " + std::to_string(*copied));
+  for (const auto &loan : function.body.loans)
+    if (loan.entry &&
+        mir_detail::ownedContentEntry(function.body, loan, &mir)) {
+      const auto *place = function.body.findPlace(loan.source);
+      const auto binding =
+          place ? std::ranges::find(function.parameterBindings, place->binding)
+                : function.parameterBindings.end();
+      rows.insert(
+          "reads values in " +
+          (binding != function.parameterBindings.end()
+               ? std::to_string(binding - function.parameterBindings.begin())
+           : place && place->root == MirPlaceRootKind::This
+               ? std::string("this")
+               : std::string("local")));
+    }
+  return joined(rows);
+}
+
+} // namespace
+
+bool namesCode(const SemanticType &type) {
+  return type.kind == SemanticType::Lambda ||
+         type.kind == SemanticType::FunctionItem || namesCode(type.arguments);
+}
+
+bool namesCode(const std::vector<SemanticType> &types) {
+  return std::ranges::any_of(
+      types, [](const SemanticType &type) { return namesCode(type); });
+}
+
+std::string applicationContract(PackageInstanceKeys &keys,
+                                const HirProgram &hir,
+                                const HirFunctionInstance &function) {
+  if (function.entryKind != ProgramEntryKind::None)
+    return "entry";
+  if (namesCode(function.typeArguments) || namesCode(function.parameterTypes) ||
+      (function.owner &&
+       namesCode(hir.classInstances()[*function.owner - 1].typeArguments)))
+    return {};
+  return keys.symbol(applicationScope, function.id);
+}
+
+std::string applicationStorage(const SemanticModel &model,
+                               const SourceGraph &graph, SymbolId id) {
+  const auto *symbol = model.database().findSymbol(id);
+  const auto *unit = symbol ? graph.findUnit(symbol->sourceUnit) : nullptr;
+  if (!unit || symbol->generated || symbol->expansion)
+    return {};
+  return unit->path.string() + ' ' +
+         (symbol->qualifiedName.empty() ? symbol->name : symbol->qualifiedName);
+}
+
+std::map<std::string, SymbolId> applicationStorage(const SemanticModel &model,
+                                                   const SourceGraph &graph) {
+  std::map<std::string, SymbolId> result;
+  for (const auto &symbol : model.database().symbols()) {
+    if (symbol.kind != SymbolKind::GlobalVariable && !symbol.staticMember)
+      continue;
+    const auto [row, unique] =
+        result.emplace(applicationStorage(model, graph, symbol.id), symbol.id);
+    if (!unique)
+      row->second = 0;
+  }
+  std::erase_if(result, [](const auto &row) {
+    return row.first.empty() || row.second == 0;
+  });
+  return result;
+}
+
+ApplicationBodies applicationBodies(const SemanticModel &model,
+                                    const SourceGraph &graph,
+                                    const HirProgram &hir,
+                                    const MirProgram &mir,
+                                    const ApplicationBodyIds *only) {
+  PackageInstanceKeys keys(model, hir);
+  auto summaries = packageStorageSummaries(mir);
+  // Nothing changes what a file held when it was embedded.
+  std::set<SymbolId> embedded;
+  for (const auto &symbol : model.database().symbols())
+    if (symbol.generated && symbol.name.starts_with("$embed_bytes:"))
+      embedded.insert(symbol.id);
+  for (auto *rows :
+       {&summaries.functions, &summaries.constructors, &summaries.destructors})
+    for (auto &row : *rows)
+      std::erase_if(row.accesses, [&](const auto &access) {
+        return embedded.contains(access.symbol);
+      });
+  MirCarrierAnalysis carriers(mir);
+  ApplicationBodies result;
+  std::map<SymbolId, std::string> names;
+  for (const auto &[name, id] : applicationStorage(model, graph))
+    names.emplace(id, name);
+  // Nothing if it uses storage that has no name.
+  const auto summary =
+      [&](const std::vector<MirStorageSummary> &rows,
+          std::size_t id) -> std::pair<const MirStorageSummary *, bool> {
+    const auto *row = id <= rows.size() ? &rows[id - 1] : nullptr;
+    return {row, !row || std::ranges::all_of(row->accesses, [&](auto &access) {
+              return names.contains(access.symbol);
+            })};
+  };
+  std::map<std::string, HirFunctionInstanceId> named;
+  for (const auto &f : hir.functionInstances()) {
+    const auto *function = mir.findFunctionInstance(f.id);
+    if (!function || function->definitionKind != MirDefinitionKind::Source ||
+        (only && !only->functions.contains(f.id)))
+      continue;
+    const auto [storage, known] = summary(summaries.functions, f.id);
+    auto contract = applicationContract(keys, hir, f);
+    // Nothing calls the entry.
+    if (f.entryKind != ProgramEntryKind::None) {
+      auto &row = result.functions[f.id];
+      row.mayRaiseDefinedFailure = function->mayRaiseDefinedFailure;
+      row.contract = std::move(contract);
+      continue;
+    }
+    if (!known)
+      continue;
+    auto &row = result.functions[f.id];
+    row.mayRaiseDefinedFailure = function->mayRaiseDefinedFailure;
+    const auto effects = carriers.retainingStores(f.id);
+    row.facts = facts(mir, *function, effects, storageFacts(storage, names));
+    if (contract.empty() || !storage || storage->unknown ||
+        std::ranges::any_of(storage->accesses, [](const auto &access) {
+          return access.destructiveTransfer;
+        }))
+      continue;
+    const auto retention = packageRetention(*function, effects);
+    // A caller inspects the body of a function that copies what an argument
+    // holds or reads values that an owner holds.
+    if (!retention || mir_detail::copiedReferenceParameter(*function) ||
+        std::ranges::any_of(function->body.loans, [&](const auto &loan) {
+          return loan.entry &&
+                 mir_detail::ownedContentEntry(function->body, loan, &mir);
+        }))
+      continue;
+    for (const auto &access : storage->accesses)
+      row.storage[names.at(access.symbol)] |=
+          access.access == AccessMode::Mutable;
+    row.retention = *retention;
+    if (const auto [other, unique] = named.emplace(contract, f.id); !unique) {
+      result.functions[other->second].contract.clear();
+      continue;
+    }
+    row.contract = std::move(contract);
+  }
+  for (const auto &c : hir.constructorInstances()) {
+    const auto *constructor = mir.findConstructorInstance(c.id);
+    if (!constructor ||
+        constructor->definitionKind != MirDefinitionKind::Source ||
+        (only && !only->constructors.contains(c.id)))
+      continue;
+    const auto [storage, known] = summary(summaries.constructors, c.id);
+    auto key = keys.constructor(applicationScope, c.id);
+    const auto retention = carriers.packageConstructor(c.id);
+    if (!known || key.empty() || !retention)
+      continue;
+    result.constructors.emplace(
+        c.id, key + "\n" + *retention + "\n" +
+                  (constructor->mayRaiseDefinedFailure ? "raises\n" : "") +
+                  joined(storageFacts(storage, names)));
+  }
+  for (const auto &d : hir.destructorInstances()) {
+    const auto *destructor = mir.findDestructorInstance(d.id);
+    if (!destructor ||
+        destructor->definitionKind != MirDefinitionKind::Source ||
+        (only && !only->destructors.contains(d.id)))
+      continue;
+    const auto [storage, known] = summary(summaries.destructors, d.id);
+    auto key = keys.destructor(applicationScope, d.id);
+    if (!known || key.empty() || !carriers.packageDestructor(d.id))
+      continue;
+    result.destructors.emplace(
+        d.id, key + "\n" +
+                  (destructor->mayRaiseDefinedFailure ? "raises\n" : "") +
+                  joined(storageFacts(storage, names)));
+  }
+  return result;
+}
+
+} // namespace lang

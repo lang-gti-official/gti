@@ -1,7 +1,0 @@
-// A # in a comment or text literal does not introduce a source directive.
-bool choose(bool enabled, bool active) { return enabled && active; }
-
-int main() {
-    std::println("color #285548");
-    return choose(false, true) ? 9 : 3;
-}

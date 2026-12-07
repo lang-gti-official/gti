@@ -353,12 +353,17 @@ compileToCpp(const CompilationRequest &request, CompilationInputs inputs,
 compileToSelectedBackend(const CompilationRequest &request,
                          ProgressObserver *progress = nullptr);
 
+namespace detail {
+class ApplicationRecords;
+}
+
+// With `records`, it compiles only what they lack, or else replaces them.
 [[nodiscard]] CompilationResult
 compileToSelectedBackend(const CompilationRequest &request,
                          CompilationInputs inputs,
                          ProgressObserver *progress = nullptr,
                          LlvmCodegenUnitCache *unitCache = nullptr,
-                         LlvmRuntimeTextPlan *runtimeText = nullptr);
+                         detail::ApplicationRecords *records = nullptr);
 
 [[nodiscard]] CompilationResult
 compileToNativeHeader(const CompilationRequest &request,

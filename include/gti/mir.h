@@ -2042,6 +2042,13 @@ public:
   [[nodiscard]] bool checkedPackageDefinition(HirFunctionInstanceId id) const {
     return checkedPackageDefinitions_.contains(id);
   }
+  // Whether a GTI body exists, in this program or in a checked package.
+  [[nodiscard]] bool
+  definedFunction(const MirFunctionInstance &function) const {
+    return function.definitionKind == MirDefinitionKind::Source ||
+           (function.definitionKind == MirDefinitionKind::Declaration &&
+            checkedPackageDefinition(function.id));
+  }
   // What the producer recorded with `packageRetention`.
   [[nodiscard]] const std::string &
   checkedPackageRetention(HirFunctionInstanceId id) const {

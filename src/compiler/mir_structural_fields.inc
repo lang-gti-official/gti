@@ -67,8 +67,11 @@ MIR_RECEIPT_FIELDS(ExpressionInfo, type, category, access, traits,
                    updateArithmeticType)
 MIR_RECEIPT_FIELDS(GenericValueExpression, kind, token, value, parameterId,
                    left, right)
-MIR_RECEIPT_FIELDS(HirSourceLocal, id, scope, binding, symbol, type, name,
-                   declaration, parameter, receiver)
+#define HIR_SOURCE_LOCAL_MEMBERS(idOf) \
+  id, scope, binding, idOf(Symbol, symbol), type, name, declaration, \
+      parameter, receiver
+MIR_LABELED_RECORD(HirSourceLocal, HIR_SOURCE_LOCAL_MEMBERS)
+#undef HIR_SOURCE_LOCAL_MEMBERS
 MIR_RECEIPT_FIELDS(LambdaEnclosingArguments, classTypes, functionTypes,
                    classValues, functionValues)
 MIR_RECEIPT_FIELDS(MirBlock, id, programInitializationStep, failureParameter,
@@ -352,31 +355,44 @@ MIR_RECEIPT_FIELDS(MirHostedStartupPlan, kind, entry, appendFunction,
 MIR_RECEIPT_FIELDS(MirHostedStartupSourceAnchor, sourceUnit, start, end, line)
 MIR_RECEIPT_FIELDS(MirIntegralEnum, declaration, type, sourceUnit,
                    underlyingType)
-MIR_RECEIPT_FIELDS(MirLambdaInstance, id, declaration, type, returnType,
-                   parameterTypes, parameterBindings, captureTypes,
-                   captureModes, capability, captureSymbols,
-                   captureRequiresActiveCleanup, lifecycleBoundBorrowCarrier,
-                   returnBorrowOrigin, returnBorrowParameter,
-                   returnBorrowAccess, effectSummary, body)
+#define MIR_LAMBDA_INSTANCE_MEMBERS(idOf) \
+  id, declaration, type, returnType, parameterTypes, parameterBindings, \
+      captureTypes, captureModes, capability, idOf(Symbol, captureSymbols), \
+      captureRequiresActiveCleanup, lifecycleBoundBorrowCarrier, \
+      returnBorrowOrigin, returnBorrowParameter, returnBorrowAccess, \
+      effectSummary, body
+MIR_LABELED_RECORD(MirLambdaInstance, MIR_LAMBDA_INSTANCE_MEMBERS)
+#undef MIR_LAMBDA_INSTANCE_MEMBERS
 MIR_RECEIPT_FIELDS(MirNativeCallbackAdapter, id, target, type, cThreadCallback,
                    targetMayRaiseDefinedFailure, failurePolicy,
                    catchesNativeExceptions)
 MIR_RECEIPT_FIELDS(MirPayloadEnum, declaration, sourceUnit, type, traits,
                    variants, requiresActiveCleanup)
-MIR_RECEIPT_FIELDS(MirPayloadEnumVariant, variantIndex, payloadTypes,
-                   payloadSymbols, payloadRequiresActiveCleanup)
-MIR_RECEIPT_FIELDS(MirProgramInitializationLocal, binding, symbol, place)
+#define MIR_PAYLOAD_ENUM_VARIANT_MEMBERS(idOf) \
+  variantIndex, payloadTypes, idOf(Symbol, payloadSymbols), \
+      payloadRequiresActiveCleanup
+MIR_LABELED_RECORD(MirPayloadEnumVariant, MIR_PAYLOAD_ENUM_VARIANT_MEMBERS)
+#undef MIR_PAYLOAD_ENUM_VARIANT_MEMBERS
+#define MIR_PROGRAM_INITIALIZATION_LOCAL_MEMBERS(idOf) \
+  binding, idOf(Symbol, symbol), place
+MIR_LABELED_RECORD(MirProgramInitializationLocal, MIR_PROGRAM_INITIALIZATION_LOCAL_MEMBERS)
+#undef MIR_PROGRAM_INITIALIZATION_LOCAL_MEMBERS
 MIR_RECEIPT_FIELDS(MirProgramInitializationPlan, units, steps, terminalStep)
-MIR_RECEIPT_FIELDS(MirProgramInitializationStep, id, sourceUnit, storageKind,
-                   role, symbol, ownerClass, requiresActiveCleanup,
-                   nativeRetirement, sourceCleanup, binding, storagePlace,
-                   entryBlock, storageInitialization, dataInitialization,
-                   dataConstant, statement, initializer, fullExpression, locals,
-                   nestedFullExpressions)
+#define MIR_PROGRAM_INITIALIZATION_STEP_MEMBERS(idOf) \
+  id, sourceUnit, storageKind, role, idOf(Symbol, symbol), ownerClass, \
+      requiresActiveCleanup, nativeRetirement, sourceCleanup, binding, \
+      storagePlace, entryBlock, storageInitialization, dataInitialization, \
+      dataConstant, statement, initializer, fullExpression, locals, \
+      nestedFullExpressions
+MIR_LABELED_RECORD(MirProgramInitializationStep, MIR_PROGRAM_INITIALIZATION_STEP_MEMBERS)
+#undef MIR_PROGRAM_INITIALIZATION_STEP_MEMBERS
 MIR_RECEIPT_FIELDS(MirProgramInitializationUnit, sourceUnit, steps)
-MIR_RECEIPT_FIELDS(MirThreadLocalStorage, symbol, sourceUnit, type, traits,
-                   access, requiresActiveCleanup, dataInitializer, cleanup,
-                   effectSummary, initializer)
+#define MIR_THREAD_LOCAL_STORAGE_MEMBERS(idOf) \
+  idOf(Symbol, symbol), sourceUnit, type, traits, access, \
+      requiresActiveCleanup, dataInitializer, cleanup, effectSummary, \
+      initializer
+MIR_LABELED_RECORD(MirThreadLocalStorage, MIR_THREAD_LOCAL_STORAGE_MEMBERS)
+#undef MIR_THREAD_LOCAL_STORAGE_MEMBERS
 MIR_RECEIPT_FIELDS(MirThreadTaskAdapter, id, taskType, resultType, spawnValue,
                    sourceBody, spawnInstruction, functionTarget, lambdaTarget,
                    targetInvocation, invocation, catchesWorkerFailure,

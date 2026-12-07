@@ -2,7 +2,6 @@
 
 #include "gti/compiled_interface_names.h"
 #include "gti/llvm_admission.h"
-#include "gti/llvm_runtime_text.h"
 #include "gti/lowered_program.h"
 #include "gti/native_header.h"
 #include "gti/support.h"
@@ -299,9 +298,6 @@ BackendArtifact LlvmBackend::generate(LoweredProgram program) {
     native_llvm::lowerScalarProgram(session, admission);
   }
   auto artifact = session.emitObject();
-  if (options.runtimeText && !options.runtimeText->sites.empty())
-    artifact.objects.push_back(emitLlvmRuntimeTextObject(
-        verified->program().target(), options, *options.runtimeText));
   if (const auto &plan = verified->program().embeddingPlan()) {
     EmbeddingCompanion companion;
     companion.header =

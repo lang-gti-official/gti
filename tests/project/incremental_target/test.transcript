@@ -19,7 +19,7 @@ stderr: left branch four
 $ python3 edit.py header
 $ gti run --verbose
 ? 26
-stderr: reused 8/8 LLVM code generation units; reused 1/2 native source objects
+stderr: reused 1/2 native source objects
 stderr: left branch one
 !stderr: left branch four
 $ gti run --no-cache

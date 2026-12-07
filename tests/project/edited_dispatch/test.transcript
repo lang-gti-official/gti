@@ -1,0 +1,35 @@
+// Edits of functions that use dispatch tables which the last complete build laid out.
+$ gti run --verbose
+stdout: 4 of 20
+stdout: 8
+!stderr: compiled only
+// Which methods the edited function calls does not move the others.
+$ python3 edit.py "return shape.sides();" "return shape.area();"
+$ gti run --verbose
+stdout: 9 of 20
+stderr: compiled only 1 edited function;
+$ python3 edit.py "return shape.area();" "return shape.color() * 10 + shape.area();"
+$ gti run --verbose
+stdout: 79 of 20
+stderr: compiled only 1 edited function;
+// The table in a callable that an edit compiles still destroys it.
+$ python3 edit.py "value + amount" "value * amount"
+$ gti run --verbose
+stdout: 9
+stderr: compiled only 2 edited functions;
+// Code compiled for a function must call it as it is now.
+$ python3 edit.py "same(int value) { return value; }" "same(int value) { std::println(value); return value; }"
+$ gti run --verbose
+stdout: same 42
+stderr: compiled only
+// The first object of its class to be owned through an interface.
+$ python3 edit.py "return 0; }~~class B" "auto worker = std::upcast_unique<Worker, Counter>(std::make_unique<Counter>()); return worker->work(); }~~class B"
+$ gti run --verbose
+? 3
+stdout: counter closed
+stderr: compiled every function, because
+$ python3 edit.py "return worker->work();" "return worker->work() + 1;"
+$ gti run --verbose
+? 4
+stdout: counter closed
+stderr: compiled only 1 edited function;

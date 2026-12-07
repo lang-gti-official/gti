@@ -459,9 +459,6 @@ risk = "shared"
 paths = [
   "src/compiler/lowered_program*",
   "include/gti/lowered_program*",
-  "src/compiler/runtime_text_literals.cpp",
-  "include/gti/runtime_text_literals.h",
-  "include/gti/runtime_text_sites.h",
 ]
 owners = [
   "lowered_program_contract",

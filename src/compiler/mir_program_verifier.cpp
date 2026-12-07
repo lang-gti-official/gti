@@ -13416,11 +13416,10 @@ verifyMirHostedStartup(const MirProgram &program) {
       entry.owner || entry.staticMember ||
       entry.linkage != LanguageLinkage::Gti ||
       entry.returnType != SemanticType::Int32 ||
-      entry.definitionKind != MirDefinitionKind::Source ||
-      !entry.externalSymbol.empty() || entry.constexprFunction ||
-      entry.virtualMethod || entry.pureVirtual || entry.overrideMethod ||
-      !entry.virtualRoots.empty() || entry.overloadedOperator ||
-      !entry.callableParameters.empty() ||
+      !program.definedFunction(entry) || !entry.externalSymbol.empty() ||
+      entry.constexprFunction || entry.virtualMethod || entry.pureVirtual ||
+      entry.overrideMethod || !entry.virtualRoots.empty() ||
+      entry.overloadedOperator || !entry.callableParameters.empty() ||
       entry.receiverMutability != ReceiverMutability::ReadOnly ||
       entry.returnBorrowOrigin != BorrowOriginKind::None ||
       entry.returnBorrowParameter != 0 ||
@@ -21698,7 +21697,7 @@ verifyMirProgramContracts(const MirProgram &program,
           const std::span<const SemanticType> parameters =
               instruction.info.type.functionItemParameterTypes();
           if (target == nullptr || target->owner || target->requiresUnsafe ||
-              target->definitionKind != MirDefinitionKind::Source ||
+              !program.definedFunction(*target) ||
               target->linkage != LanguageLinkage::Gti ||
               instruction.info.type.functionId != target->declaration ||
               returnType == nullptr || *returnType != target->returnType ||
@@ -25958,12 +25957,14 @@ MirVerificationResult verifyMirProgram(const MirProgram &program,
   if (reuse) {
     auto result =
         mir_detail::verifyMirProgramWithVerifiedBodies(program, nullptr, reuse);
-    // The optimizer checks this same executable immediately after lowering.
+    // The optimizer checks this same program immediately after lowering.
     // Hand it the normal exact-program proof, including all caller contracts.
     // Diagnostic-only lowering and editor sessions do not retain this copy.
-    if (reuse->functionReceiptsEnabled() && result.valid() && program.valid() &&
-        program.programKind() == ProgramKind::Executable &&
-        program.hostedStartupPlan()) {
+    if (result.valid() && program.valid() &&
+        (reuse->producesPackage ||
+         (reuse->functionReceiptsEnabled() &&
+          program.programKind() == ProgramKind::Executable &&
+          program.hostedStartupPlan()))) {
       auto &recent = recentMirVerifications();
       recent.clear();
       recent.push_front({program, result});

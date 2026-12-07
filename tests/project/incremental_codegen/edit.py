@@ -5,8 +5,8 @@ import sys
 source = Path("main.gti")
 if sys.argv[1] == "edit":
     text = source.read_text()
-    assert text.count("value + 1") == 1
-    source.write_text(text.replace("value + 1", "value + 3"))
+    assert text.count("step = 1") == 1
+    source.write_text(text.replace("step = 1", "step = 3"))
 elif sys.argv[1] == "corrupt":
     cache = Path("build/gti/cache")
     entries = sorted((cache / "codegen-unit-v1").iterdir())
@@ -16,6 +16,7 @@ elif sys.argv[1] == "corrupt":
     for path, other in zip(entries, records[1:] + records[:1]):
         path.write_bytes(other)
     shutil.rmtree(cache / "v6")
+    shutil.rmtree(cache / "records-v1")
 elif sys.argv[1] == "save":
     executable, = Path("build/gti").glob("dev/*/incremental_codegen")
     shutil.copyfile(executable, "warm-executable")

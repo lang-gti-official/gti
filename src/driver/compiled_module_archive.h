@@ -102,6 +102,10 @@ private:
   mutable std::size_t size = 0;
   std::shared_ptr<StagedMacroStore> project;
 };
+// What a caller reads from a function's body, if it is portable.
+std::optional<CheckedPackageFunction> checkedFunction(const FunctionInfo &);
+// Whether that is everything callers of this instance read.
+bool checkedFunctionSuffices(const FunctionInfo &, const HirFunctionInstance &);
 void collectCheckedFunctions(PackageArchive &, const FrontendResult &,
                              const CompiledLibraryTarget &,
                              const LlvmPackageCode &);

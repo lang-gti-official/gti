@@ -1,4 +1,5 @@
 #include "gti/driver/dependencies.h"
+#include "gti/build_inputs.h"
 
 #include "gti/driver/artifact.h"
 #include "gti/driver/process.h"
@@ -319,6 +320,7 @@ loadDependencyLock(const std::filesystem::path &workspaceRoot) {
     return result;
   }
 
+  BuildInputs::note(path);
   std::ifstream input(path, std::ios::binary);
   if (!input) {
     result.status = DependencyLockLoadStatus::IoFailure;
@@ -699,6 +701,7 @@ checkoutChecksum(const std::filesystem::path &checkout,
   for (const Entry &entry : entries) {
     framed(entry.path);
     framed(entry.executable ? "x" : "-");
+    BuildInputs::note(entry.file);
     std::ifstream input(entry.file, std::ios::binary | std::ios::ate);
     const std::streamoff size = input.tellg();
     if (size < 0 || !input.seekg(0)) {

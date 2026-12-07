@@ -8,17 +8,15 @@
 
 namespace lang::native_llvm {
 namespace {
-llvm::Constant *global(Session &session, llvm::Constant *value,
-                       llvm::StringRef name) {
+llvm::GlobalVariable *global(Session &session, llvm::Constant *value,
+                             llvm::StringRef name) {
   return new llvm::GlobalVariable(session.module(), value->getType(), true,
                                   llvm::GlobalValue::PrivateLinkage, value,
                                   name);
 }
-} // namespace
-
-Failures::Failures(Session &session) : session(session) {
+llvm::GlobalVariable *artifactTable(Session &session, const FailureTable &table,
+                                    std::span<const MovedSource> moved) {
   auto &c = session.context();
-  auto *i8 = llvm::Type::getInt8Ty(c);
   auto *i16 = llvm::Type::getInt16Ty(c);
   auto *i32 = llvm::Type::getInt32Ty(c);
   auto *i64 = llvm::Type::getInt64Ty(c);
@@ -28,9 +26,16 @@ Failures::Failures(Session &session) : session(session) {
     return global(session, llvm::ConstantDataArray::getString(c, text, false),
                   "gti.failure.bytes");
   };
-  const auto &metadata = session.program().mir().failureMetadata();
   std::vector<llvm::Constant *> sites;
-  for (const auto &site : metadata.sites()) {
+  for (auto site : table.sites) {
+    for (const auto &source : moved)
+      if (source.logicalSource == site.logicalSource &&
+          site.start >= source.start && site.end <= source.end) {
+        site.line += static_cast<int>(source.lines);
+        site.start += static_cast<std::size_t>(source.bytes);
+        site.end += static_cast<std::size_t>(source.bytes);
+        break;
+      }
     std::vector<llvm::Constant *> outcomes;
     for (auto outcome : site.outcomes)
       outcomes.push_back(llvm::ConstantStruct::get(
@@ -52,20 +57,44 @@ Failures::Failures(Session &session) : session(session) {
   }
   auto *siteArray = llvm::ConstantArray::get(
       llvm::ArrayType::get(session.abi().failureSite(), sites.size()), sites);
-  const auto &identity = metadata.artifactIdentity().bytes;
-  const auto &canonical = metadata.descriptorBytes();
-  artifact_ =
-      global(session,
-             llvm::ConstantStruct::get(
-                 session.abi().failureArtifact(),
-                 {u32(1), u32(0), llvm::ConstantDataArray::get(c, identity),
-                  global(session, siteArray, "gti.failure.sites"),
-                  u32(sites.size()), u32(0),
-                  global(session, llvm::ConstantDataArray::get(c, canonical),
-                         "gti.failure.canonical"),
-                  u64(canonical.size())}),
-             "gti.failure.artifact");
-  static_cast<void>(i8);
+  const auto &identity = table.identity.bytes;
+  const auto &canonical = table.canonical;
+  return global(session,
+                llvm::ConstantStruct::get(
+                    session.abi().failureArtifact(),
+                    {u32(1), u32(0), llvm::ConstantDataArray::get(c, identity),
+                     global(session, siteArray, "gti.failure.sites"),
+                     u32(sites.size()), u32(0),
+                     global(session, llvm::ConstantDataArray::get(c, canonical),
+                            "gti.failure.canonical"),
+                     u64(canonical.size())}),
+                "gti.failure.artifact");
+}
+} // namespace
+
+Failures::Failures(Session &session) : session(session) {
+  auto *i8 = llvm::Type::getInt8Ty(session.context());
+  if (const auto *edit = session.options().replacement;
+      edit && !edit->moved.empty()) {
+    auto *base = artifactTable(session, *edit->failures, edit->moved);
+    base->setName(baseFailureArtifact);
+    base->setLinkage(llvm::GlobalValue::ExternalLinkage);
+    base->setVisibility(llvm::GlobalValue::HiddenVisibility);
+    base->setDSOLocal(true);
+  }
+  const auto &metadata = session.program().mir().failureMetadata();
+  auto *artifact = artifactTable(session,
+                                 {.identity = metadata.artifactIdentity(),
+                                  .canonical = metadata.descriptorBytes(),
+                                  .sites = metadata.sites()},
+                                 {});
+  if (session.options().baseDefinitions) {
+    artifact->setName(baseFailureArtifact);
+    artifact->setLinkage(llvm::GlobalValue::WeakAnyLinkage);
+    artifact->setVisibility(llvm::GlobalValue::HiddenVisibility);
+    artifact->setDSOLocal(true);
+  }
+  artifact_ = artifact;
   containment_ = !session.program().mir().threadTaskAdapters().empty();
   if (containment_) {
     auto *pointer = session.layouts().pointer();

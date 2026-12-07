@@ -33,6 +33,8 @@ public:
   void recordEndpointBodyReuse();
   bool enabled() const { return cache != nullptr; }
   bool functionReceiptsEnabled() const;
+  // The verified program goes on to a package's backend.
+  bool producesPackage = false;
   void prepareFunctionIdentities(const HirProgram &, const SourceGraph &,
                                  const SemanticModel &,
                                  const FailureMetadata &);

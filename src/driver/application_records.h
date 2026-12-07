@@ -1,0 +1,126 @@
+#pragma once
+
+#include "gti/application_functions.h"
+#include "gti/driver/compilation.h"
+#include "gti/failure_metadata.h"
+#include "gti/frontend.h"
+#include "gti/llvm_backend.h"
+#include "source_changes.h"
+
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace lang::driver::detail {
+
+// What a complete build leaves for later builds of the same executable: its
+// objects, and what the callers of each function rely on. While only function
+// bodies differ, a later build compiles the edited functions and links them
+// over those objects.
+class ApplicationRecords {
+public:
+  // Without a file, the build is the same but leaves nothing.
+  ApplicationRecords() = default;
+  // `producer` identifies everything that the objects depend on except the
+  // application's source.
+  ApplicationRecords(std::filesystem::path file, std::string producer)
+      : file_(std::move(file)), producer_(std::move(producer)) {}
+
+  void save(const FrontendResult &, const LlvmBaseDefinitions &,
+            const std::vector<Diagnostic> &warnings,
+            const std::vector<std::string> &objects) const;
+
+  // Whether a build of these inputs can extend the recorded one.
+  [[nodiscard]] bool load(const CompilationInputs &);
+  // The recorded functions that the build need not compile.
+  [[nodiscard]] std::shared_ptr<const CheckedPackageEntries> entries() const;
+  // What to compile. Nothing if the edits change what other functions rely on.
+  [[nodiscard]] std::optional<LlvmReplacement>
+  replacement(const FrontendResult &);
+  // Whether those functions have since been added to `entries`.
+  [[nodiscard]] bool widened() { return std::exchange(widened_, false); }
+  // The objects to link, with the new one last.
+  [[nodiscard]] std::vector<std::string> link(std::string object);
+
+  // Every warning of the program, given those of what was checked again.
+  [[nodiscard]] std::vector<Diagnostic>
+  warnings(std::vector<Diagnostic> found) const;
+  [[nodiscard]] static bool recordable(const std::vector<Diagnostic> &);
+
+  // Notes why the build compiles everything. False.
+  bool miss(std::string_view reason);
+  [[nodiscard]] const std::string &outcome() const { return outcome_; }
+
+private:
+  // A source file and a position in it.
+  using SourceName = std::pair<std::string, std::size_t>;
+  struct Body {
+    std::size_t name = 0;
+    CheckedPackageFunction checked;
+  };
+  struct Unit {
+    std::string path;
+    std::uint64_t digest = 0;
+    std::string embedded;
+    std::string logicalName;
+    std::size_t lastSourceLine = 0;
+    // Only for the application's own files.
+    std::string text;
+    std::vector<Body> bodies;
+    // Not the compiler's own.
+    bool ordinary = false;
+  };
+  struct Function : ApplicationFunction {
+    std::string symbol;
+  };
+  using BodyName = std::pair<unsigned, std::string>;
+  struct Defined {
+    std::string symbol;
+    bool raises = true;
+    SourceName source;
+    std::string facts;
+  };
+
+  [[nodiscard]] bool read();
+  [[nodiscard]] const SourceText *read(const std::string &path);
+  [[nodiscard]] bool findEdits(const Unit &, const std::string &text);
+  [[nodiscard]] bool edit(const std::string &path, const SourceFunction &);
+  [[nodiscard]] bool affect(const SourceFunction &);
+  [[nodiscard]] bool redeclare(const SourceFunction &);
+
+  std::filesystem::path file_;
+  std::string producer_;
+  std::vector<Unit> units_;
+  std::map<std::string, Function> functions_;
+  std::map<BodyName, Defined> bodies_;
+  std::map<std::string, SymbolId> storage_;
+  // Polymorphic classes, and whether the program allocates objects of each.
+  std::map<std::string, bool> polymorphic_;
+  bool startsThreads_ = false;
+  LlvmBaseDefinitions base_;
+  FailureTable failures_;
+  std::vector<std::string> objects_;
+  const SourceManager *sources_ = nullptr;
+  std::map<std::string, std::optional<SourceText>> read_;
+  // The functions to compile, and the names whose users are among them.
+  std::set<SourceName> edited_;
+  std::set<std::string> affected_;
+  // Functions that are gone, by their old positions.
+  std::set<SourceName> removed_;
+  bool widened_ = false;
+  // Where each recorded function is now.
+  std::map<SourceName, CheckedPackageFunction> checked_;
+  std::map<std::string, std::map<std::size_t, std::size_t>> kept_;
+  // Where the rest of each changed file is now.
+  std::map<std::string, std::vector<MovedSource>> remains_;
+  std::vector<MovedSource> moved_;
+  std::vector<Diagnostic> warnings_;
+  std::string outcome_;
+};
+
+} // namespace lang::driver::detail

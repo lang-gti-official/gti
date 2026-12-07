@@ -126,7 +126,8 @@ std::vector<MirBodyAddress> packageRoots(const LoweredProgram &program,
 } // namespace
 
 Reachability reachableProgram(const LoweredProgram &program,
-                              const LlvmPackageCode *packageCode) {
+                              const LlvmPackageCode *packageCode,
+                              const LlvmReplacement *replacement) {
   Reachability result;
   const auto &mir = program.mir();
   auto body = [&](MirBodyAddress address) {
@@ -145,9 +146,13 @@ Reachability reachableProgram(const LoweredProgram &program,
     if (!result.contains(identity))
       result.generated.push_back(identity);
   };
+  // The classes whose dispatch tables are required.
+  std::vector<HirClassInstanceId> tables;
   const auto active = [&](HirClassInstanceId owner) {
     for (const auto target : dispatchSourceBodies(program, owner))
       body(target);
+    if (std::find(tables.begin(), tables.end(), owner) == tables.end())
+      tables.push_back(owner);
   };
   const auto virtualCall = [&](const MirInstruction &instruction) {
     const auto *selected =
@@ -207,6 +212,11 @@ Reachability reachableProgram(const LoweredProgram &program,
     }
   };
   body({MirBodyKind::Module, 0});
+  // Callers bound to the previous build do not lead here.
+  if (replacement)
+    for (const auto &[kind, owner] : replacement->bodies)
+      if (replacement->base->bodies.contains({kind, owner}))
+        body({kind, owner});
   if (packageCode && packageCode->producer) {
     if (packageCode->roots == LlvmPackageRoots::Concrete) {
       for (const auto &function : mir.functionInstances()) {
@@ -256,9 +266,17 @@ Reachability reachableProgram(const LoweredProgram &program,
     cleanup(storage.cleanup);
   }
 
-  std::size_t nextBody = 0, nextGenerated = 0;
+  std::size_t nextBody = 0, nextGenerated = 0, nextTable = 0;
   while (nextBody < result.bodies.size() ||
-         nextGenerated < result.generated.size()) {
+         nextGenerated < result.generated.size() || nextTable < tables.size()) {
+    while (nextTable < tables.size()) {
+      const auto owner = tables[nextTable++];
+      if (!replacement || !replacement->owned.contains(owner))
+        continue;
+      if (const auto complete =
+              mirUniqueCleanupType(mir, mir.findClassInstance(owner)->type))
+        cleanup(*complete);
+    }
     while (nextBody < result.bodies.size()) {
       const auto address = result.bodies[nextBody++];
       const auto *row = program.findBody(address);
@@ -284,6 +302,9 @@ Reachability reachableProgram(const LoweredProgram &program,
           if (instruction.functionTarget)
             body({MirBodyKind::Function, *instruction.functionTarget});
           if (const auto owned = dynamicOwnerAllocation(mir, instruction)) {
+            if (replacement && replacement->unowned.contains(*owned))
+              throw BackendUnsupportedError(
+                  "edited body is the first to allocate its class");
             // The allocated class's descriptors carry its complete cleanup.
             active(*owned);
             const auto &object = *mir.findClassInstance(*owned);

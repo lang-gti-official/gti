@@ -126,6 +126,9 @@ struct CheckedPackageFunction {
   // with no persistent storage effect, and a caller reads no body fact that
   // the row does not carry. A consumer that binds it need not analyse it.
   bool nativeEntry = false;
+
+  friend bool operator==(const CheckedPackageFunction &,
+                         const CheckedPackageFunction &) = default;
 };
 using CheckedPackageFunctions = std::map<std::size_t, CheckedPackageFunction>;
 
@@ -139,6 +142,13 @@ struct CheckedPackageEntries {
   // The compiler's own installation supplied this object, so any target may
   // bind it, including one that checks every package body from source.
   bool toolchain = false;
+  // The application's own previous build supplied this object. Its functions
+  // keep their private native names, and the functions edited since (source
+  // and name position) are compiled again.
+  bool application = false;
+  std::map<std::string, std::string> definitions;
+  std::set<std::pair<std::string, std::size_t>> edited;
+  std::map<std::string, std::shared_ptr<const CheckedPackageFunctions>> checked;
 };
 struct SourceUnit {
   SourceUnitId id = 0;
@@ -192,6 +202,9 @@ struct SourceUnit {
   // The driver matched this unit's full closure to a local, warning-free
   // package verification. This only affects scheduling unreachable bodies.
   bool verifiedPackageBodies = false;
+  // A previous build of this application verified every body in this unit,
+  // except the functions edited since.
+  bool recordedBodies = false;
   std::vector<std::shared_ptr<const CheckedPackageEntries>> packageEntries;
   // A previous build verified all bodies in this exact dependency closure.
   // This is scheduling evidence only, never compiler or package authority.
@@ -253,6 +266,8 @@ public:
   void markVerifiedProjectBodies(SourceUnitId id);
   void attachPackageEntries(SourceUnitId,
                             std::shared_ptr<const CheckedPackageEntries>);
+  // Binds every unit's unedited functions to the previous build's.
+  void attachApplicationEntries(std::shared_ptr<const CheckedPackageEntries>);
   void clearVerifiedPackageBodies(bool keepToolchainEntries = false);
   void attachCompiledTemplate(SourceUnitId,
                               std::shared_ptr<const CompiledTemplateModule>);

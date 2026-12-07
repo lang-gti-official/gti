@@ -1,0 +1,1001 @@
+#include "application_records.h"
+
+#include "compiled_module_archive.h"
+#include "sha256.h"
+
+#include "gti/ast.h"
+#include "gti/driver/artifact.h"
+#include "gti/instance_identities.h"
+#include "gti/lexer.h"
+#include "gti/mir.h"
+
+#include <algorithm>
+#include <cctype>
+#include <fstream>
+#include <iterator>
+#include <stdexcept>
+#include <system_error>
+#include <tuple>
+#include <type_traits>
+
+namespace lang::driver::detail {
+namespace {
+
+constexpr std::string_view schema = "gti-application-records-1";
+
+class Writer {
+public:
+  void text(std::string_view value) {
+    number(value.size());
+    bytes.append(value);
+  }
+  void number(std::uint64_t value) {
+    for (int i = 0; i < 8; ++i)
+      bytes.push_back(static_cast<char>(value >> (8 * i)));
+  }
+  std::string bytes;
+};
+
+class Reader {
+public:
+  explicit Reader(std::string_view bytes) : bytes(bytes) {}
+  std::string text() {
+    const auto size = number();
+    if (size > bytes.size())
+      throw std::invalid_argument("truncated application record");
+    std::string value(bytes.substr(0, size));
+    bytes.remove_prefix(size);
+    return value;
+  }
+  std::uint64_t number() {
+    if (bytes.size() < 8)
+      throw std::invalid_argument("truncated application record");
+    std::uint64_t value = 0;
+    for (int i = 0; i < 8; ++i)
+      value |= static_cast<std::uint64_t>(static_cast<unsigned char>(bytes[i]))
+               << (8 * i);
+    bytes.remove_prefix(8);
+    return value;
+  }
+  [[nodiscard]] bool done() const { return bytes.empty(); }
+
+private:
+  std::string_view bytes;
+};
+
+template <typename Visit>
+void functionsIn(const StmtList &items, bool generic, Visit visit) {
+  for (const auto &item : items) {
+    if (!item)
+      continue;
+    if (const auto *function = stmtAs<FunctionDecl>(item.get())) {
+      if (function->body() && function->body()->extent())
+        visit(*function, generic || !function->genericParameters().empty());
+    } else if (const auto *space = stmtAs<NamespaceDecl>(item.get())) {
+      functionsIn(space->declarations(), generic, visit);
+    } else if (const auto *owner = stmtAs<ClassDecl>(item.get())) {
+      functionsIn(owner->members(),
+                  generic || !owner->genericParameters().empty() ||
+                      !owner->genericArgumentPatterns().empty(),
+                  visit);
+    }
+  }
+}
+
+// Callers know whether a function can fail.
+bool raises(const MirProgram &mir, MirBodyKind kind, std::size_t id) {
+  const auto check = [](const auto *instance) {
+    return instance && instance->mayRaiseDefinedFailure;
+  };
+  switch (kind) {
+  case MirBodyKind::Function:
+    return check(mir.findFunctionInstance(id));
+  case MirBodyKind::Constructor:
+    return check(mir.findConstructorInstance(id));
+  case MirBodyKind::Destructor:
+    return check(mir.findDestructorInstance(id));
+  default:
+    return false;
+  }
+}
+
+std::string digest(std::string_view bytes) {
+  Sha256 hash;
+  hash.update(bytes);
+  return hash.finishHex();
+}
+
+std::string embeddedIn(const SourceUnit &unit) {
+  std::string result;
+  for (const auto &file : unit.embeddedFiles)
+    result += std::to_string(file.keyword.position) + ' ' +
+              std::to_string(file.digest) + '\n';
+  return result;
+}
+
+// Program storage, by name.
+std::map<std::string, SymbolId>
+storageIn(const FrontendResult &built,
+          const PersistentInstanceIdentities &ids) {
+  std::map<std::string, SymbolId> result;
+  const auto add = [&](SymbolId symbol, HirClassInstanceId owner) {
+    auto name = applicationStorage(built.semantics, built.sourceGraph, symbol);
+    if (owner)
+      name = name.empty() || ids.classes[owner - 1].empty()
+                 ? std::string()
+                 : name + ' ' + ids.classes[owner - 1];
+    const auto [row, unique] = result.emplace(std::move(name), symbol);
+    if (!unique && row->second != symbol)
+      row->second = 0;
+  };
+  for (const auto &step : built.mir.programInitializationPlan().steps)
+    add(step.symbol, step.ownerClass);
+  for (const auto &row : built.mir.threadLocalStorage())
+    add(row.symbol, 0);
+  std::map<SymbolId, unsigned> uses;
+  for (const auto &[name, symbol] : result)
+    ++uses[symbol];
+  std::erase_if(result, [&](const auto &row) {
+    return row.first.empty() || row.second == 0 || uses[row.second] > 1;
+  });
+  return result;
+}
+
+// Names that code can use without writing them.
+bool implicitlyNamed(std::string_view name) {
+  static const std::set<std::string_view> names{
+      "main",          "begin",   "end",    "begin_mut", "end_mut", "cbegin",
+      "cend",          "size",    "empty",  "get",       "get_mut", "visit",
+      "visit_fields",  "as_span", "invoke", "make",      "share",   "transfer",
+      "default_value", "next",    "test"};
+  return names.contains(name);
+}
+
+bool inIdentifier(char c) {
+  return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+}
+
+// As a member, if asked.
+bool contains(std::string_view text, std::string_view word,
+              bool member = false) {
+  for (auto at = text.find(word); at != std::string_view::npos;
+       at = text.find(word, at + 1)) {
+    if ((at != 0 && inIdentifier(text[at - 1])) ||
+        (at + word.size() != text.size() &&
+         inIdentifier(text[at + word.size()])))
+      continue;
+    const auto before = text.substr(0, at).find_last_not_of(" \t\r\n");
+    if (!member ||
+        (before != std::string_view::npos &&
+         (text[before] == '.' || text[before] == '>' || text[before] == ':')))
+      return true;
+  }
+  return false;
+}
+
+// Warnings about a body that only its own code decides.
+bool isRecordable(const Diagnostic &diagnostic) {
+  return diagnostic.severity == DiagnosticSeverity::Warning &&
+         (diagnostic.group == "unreachable-code" ||
+          diagnostic.group == "unused-mut" ||
+          diagnostic.group == "unused-unsafe");
+}
+
+// `write` and `read` agree because both follow this.
+template <typename Span, typename Text, typename Number, typename Count,
+          typename Row>
+void eachPart(Row &row, Span span, Text text, Number number, Count count) {
+  text(row.code);
+  number(row.phase);
+  text(row.group);
+  span(row.primary);
+  text(row.message);
+  count(row.related);
+  for (auto &related : row.related) {
+    span(related.span);
+    text(related.message);
+  }
+  count(row.fixes);
+  for (auto &fix : row.fixes) {
+    span(fix.span);
+    text(fix.replacement);
+    text(fix.message);
+    number(fix.preferred);
+    number(fix.applicability);
+    text(fix.repairId);
+  }
+  count(row.hints);
+  for (auto &hint : row.hints)
+    text(hint);
+  count(row.tags);
+  for (auto &tag : row.tags)
+    number(tag);
+}
+
+std::size_t linesBefore(std::string_view text, std::size_t end) {
+  return static_cast<std::size_t>(
+      std::ranges::count(text.substr(0, end), '\n'));
+}
+
+} // namespace
+
+void ApplicationRecords::save(const FrontendResult &built,
+                              const LlvmBaseDefinitions &definitions,
+                              const std::vector<Diagnostic> &warnings,
+                              const std::vector<std::string> &objects) const {
+  if (file_.empty())
+    return;
+  const auto &graph = built.sourceGraph;
+  const auto *entry = graph.findUnit(graph.entryUnit());
+  if (!entry || !std::ranges::all_of(warnings, isRecordable))
+    return;
+  std::map<std::string, std::size_t> lastLines;
+  for (const auto address : enumerateMirBodyAddresses(built.mir))
+    if (const auto *body = findMirBody(built.mir, address))
+      for (const auto &block : body->blocks)
+        for (const auto &instruction : block.instructions)
+          if (const auto &at = instruction.sourceLocation) {
+            auto &last = lastLines[at->file];
+            last = std::max<std::size_t>(last, at->line);
+          }
+  const auto ids = persistentInstanceIdentities(built.semantics, built.hir);
+  const auto recorded = applicationBodies(built.semantics, built.sourceGraph,
+                                          built.hir, built.mir);
+  const auto &functions = recorded.functions;
+  std::map<const FunctionDecl *, const HirFunctionInstance *> bound;
+  for (const auto &row : built.hir.functionInstances())
+    if (const auto found = functions.find(row.id);
+        row.source && found != functions.end() &&
+        !found->second.contract.empty() && found->second.mayRaiseDefinedFailure)
+      bound.emplace(row.source, &row);
+  std::map<std::string, std::vector<Body>> bodies;
+  functionsIn(
+      built.program.declarations(), false,
+      [&](const FunctionDecl &function, bool generic) {
+        const auto *info = built.semantics.findFunction(function);
+        if (!info || generic || function.isConstexpr() || function.isMacro() ||
+            function.isProceduralMacro() || function.name().generated ||
+            info->definition || info->bodyDeclaration() != &function ||
+            !built.semantics.hasAnalyzedFunctionBody(function))
+          return;
+        auto checked = compiled_module::checkedFunction(*info);
+        if (!checked)
+          return;
+        if (const auto row = bound.find(&function); row != bound.end())
+          checked->nativeEntry =
+              compiled_module::checkedFunctionSuffices(*info, *row->second);
+        bodies[function.body()->extent()->source].push_back(
+            {.name = function.name().position, .checked = std::move(*checked)});
+      });
+  Writer out;
+  out.text(schema);
+  out.text(producer_);
+  out.number(graph.sourceUnits().size());
+  for (const auto &unit : graph.sourceUnits()) {
+    const auto path = unit.path.string();
+    const auto *source = built.failureMetadata.findSource(unit.id);
+    out.text(path);
+    out.number(unit.sourceDigest);
+    out.text(embeddedIn(unit));
+    out.text(source ? source->logicalName : "");
+    out.number(lastLines[path]);
+    const auto *text = built.sources.find(path);
+    const bool own = text && unit.role == SourceUnitRole::Application &&
+                     unit.packageIdentity == entry->packageIdentity;
+    out.text(own ? *text : "");
+    auto &found = bodies[path];
+    if (!own)
+      found.clear();
+    out.number(found.size());
+    for (const auto &body : found) {
+      out.number(body.name);
+      out.number(body.checked.requiresCThreadRuntime);
+      out.number(body.checked.ownerlessTextParameters.size());
+      for (const auto parameter : body.checked.ownerlessTextParameters)
+        out.number(parameter);
+      out.text(body.checked.borrowContract);
+      out.number(body.checked.nativeEntry);
+    }
+  }
+  const auto name = [&](MirBodyKind kind, std::size_t owner) -> std::string {
+    const auto *rows = kind == MirBodyKind::Function      ? &ids.functions
+                       : kind == MirBodyKind::Constructor ? &ids.constructors
+                       : kind == MirBodyKind::Destructor  ? &ids.destructors
+                       : kind == MirBodyKind::Lambda      ? &ids.lambdas
+                       : kind == MirBodyKind::FieldInitializers ||
+                               kind == MirBodyKind::StaticFieldInitializers
+                           ? &ids.classes
+                           : nullptr;
+    return rows && owner && owner <= rows->size() ? (*rows)[owner - 1]
+                                                  : std::string();
+  };
+  std::vector<std::pair<std::string, const ApplicationFunction *>> rows;
+  std::map<BodyName, Defined> named;
+  for (const auto &[address, symbol] : definitions.bodies) {
+    auto identity = name(address.first, address.second);
+    if (identity.empty())
+      continue;
+    Defined row{.symbol = symbol,
+                .raises = raises(built.mir, address.first, address.second)};
+    const auto from = [&](const auto &instances) {
+      if (const auto *source = instances[address.second - 1].source)
+        row.source = {source->name().source.text(), source->name().position};
+    };
+    const auto established = [&](const auto &facts) {
+      if (const auto found = facts.find(address.second); found != facts.end())
+        row.facts = found->second;
+    };
+    if (address.first == MirBodyKind::Function) {
+      from(built.hir.functionInstances());
+      if (const auto found = functions.find(address.second);
+          found != functions.end())
+        rows.emplace_back(identity, &found->second);
+    } else if (address.first == MirBodyKind::Constructor) {
+      from(built.hir.constructorInstances());
+      established(recorded.constructors);
+    } else if (address.first == MirBodyKind::Destructor) {
+      from(built.hir.destructorInstances());
+      established(recorded.destructors);
+    }
+    named.emplace(BodyName(unsigned(address.first), std::move(identity)),
+                  std::move(row));
+  }
+  out.number(named.size());
+  for (const auto &[body, row] : named) {
+    out.number(body.first);
+    out.text(body.second);
+    out.text(row.symbol);
+    out.number(row.raises);
+    out.text(row.source.first);
+    out.number(row.source.second);
+    out.text(row.facts);
+  }
+  out.number(rows.size());
+  for (const auto &[identity, row] : rows) {
+    out.text(identity);
+    out.text(row->facts);
+    out.text(row->contract);
+    out.number(row->mayRaiseDefinedFailure);
+    out.number(row->storage.size());
+    for (const auto &[symbol, write] : row->storage) {
+      out.text(symbol);
+      out.number(write);
+    }
+    out.text(row->retention);
+  }
+  const auto storage = storageIn(built, ids);
+  out.number(storage.size());
+  for (const auto &[identity, symbol] : storage) {
+    out.text(identity);
+    out.number(symbol);
+  }
+  out.number(definitions.state.size());
+  for (const auto &symbol : definitions.state)
+    out.text(symbol);
+  std::map<std::string, bool> polymorphic;
+  for (const auto &row : built.mir.classInstances())
+    if (row.polymorphic && !ids.classes[row.id - 1].empty())
+      polymorphic.emplace(ids.classes[row.id - 1],
+                          definitions.owned.contains(row.id));
+  out.number(polymorphic.size());
+  for (const auto &[identity, owned] : polymorphic) {
+    out.text(identity);
+    out.number(owned);
+  }
+  out.number(built.mir.requiresCThreadRuntime());
+  const auto &failures = built.failureMetadata;
+  const auto raw = [](const auto &bytes) {
+    return std::string_view(reinterpret_cast<const char *>(bytes.data()),
+                            bytes.size());
+  };
+  out.text(raw(failures.artifactIdentity().bytes));
+  out.text(raw(failures.descriptorBytes()));
+  out.number(failures.sites().size());
+  for (const auto &site : failures.sites()) {
+    out.number(site.id);
+    out.text(site.logicalSource);
+    out.number(static_cast<std::uint64_t>(site.line));
+    out.number(site.start);
+    out.number(site.end);
+    out.number(site.outcomes.size());
+    for (const auto outcome : site.outcomes) {
+      out.number(static_cast<std::uint64_t>(outcome.code));
+      out.number(static_cast<std::uint64_t>(outcome.detail));
+    }
+  }
+  out.number(warnings.size());
+  for (const auto &row : warnings) {
+    const auto text = [&](const std::string &value) { out.text(value); };
+    const auto number = [&](auto value) {
+      out.number(static_cast<std::uint64_t>(value));
+    };
+    eachPart(
+        row,
+        [&](const SourceSpan &span) {
+          text(span.source);
+          number(span.start);
+          number(span.end);
+          number(span.line);
+        },
+        text, number, [&](const auto &rows) { number(rows.size()); });
+  }
+  out.number(objects.size());
+  for (const auto &object : objects)
+    out.text(object);
+  std::error_code error;
+  std::filesystem::create_directories(file_.parent_path(), error);
+  const auto staged = stagedArtifactPath(file_);
+  if (writeArtifact(staged, out.bytes + digest(out.bytes)) ==
+      ArtifactWriteStatus::Success)
+    std::filesystem::rename(staged, file_, error);
+}
+
+bool ApplicationRecords::read() {
+  std::ifstream input(file_, std::ios::binary);
+  if (!input)
+    return false;
+  const std::string contents{std::istreambuf_iterator<char>(input), {}};
+  const auto size =
+      contents.size() - std::min(contents.size(), digest({}).size());
+  const auto body = std::string_view(contents).substr(0, size);
+  if (contents.substr(size) != digest(body))
+    throw std::invalid_argument("damaged application record");
+  Reader in(body);
+  if (in.text() != schema || in.text() != producer_)
+    return miss("a dependency or the configuration changed");
+  units_.resize(in.number());
+  for (auto &unit : units_) {
+    unit.path = in.text();
+    unit.digest = in.number();
+    unit.embedded = in.text();
+    unit.logicalName = in.text();
+    unit.lastSourceLine = in.number();
+    unit.text = in.text();
+    unit.bodies.resize(in.number());
+    for (auto &body : unit.bodies) {
+      body.name = in.number();
+      auto &checked = body.checked;
+      checked.requiresCThreadRuntime = in.number() != 0;
+      checked.ownerlessTextParameters.resize(in.number());
+      for (auto &parameter : checked.ownerlessTextParameters)
+        parameter = in.number();
+      checked.borrowContract = in.text();
+      checked.nativeEntry = in.number() != 0;
+    }
+  }
+  for (auto count = in.number(); count != 0; --count) {
+    const auto kind = static_cast<unsigned>(in.number());
+    auto &row = bodies_[BodyName(kind, in.text())];
+    row.symbol = in.text();
+    row.raises = in.number() != 0;
+    row.source.first = in.text();
+    row.source.second = in.number();
+    row.facts = in.text();
+  }
+  for (auto count = in.number(); count != 0; --count) {
+    const auto identity = in.text();
+    Function row;
+    row.facts = in.text();
+    row.contract = in.text();
+    row.mayRaiseDefinedFailure = in.number() != 0;
+    for (auto uses = in.number(); uses != 0; --uses) {
+      const auto symbol = in.text();
+      row.storage.emplace(symbol, in.number() != 0);
+    }
+    row.retention = in.text();
+    row.symbol = bodies_.at({unsigned(MirBodyKind::Function), identity}).symbol;
+    functions_.emplace(identity, std::move(row));
+  }
+  for (auto count = in.number(); count != 0; --count) {
+    const auto identity = in.text();
+    storage_.emplace(identity, in.number());
+  }
+  for (auto count = in.number(); count != 0; --count)
+    base_.state.insert(in.text());
+  for (auto count = in.number(); count != 0; --count) {
+    const auto identity = in.text();
+    polymorphic_.emplace(identity, in.number() != 0);
+  }
+  startsThreads_ = in.number() != 0;
+  const auto identity = in.text();
+  if (identity.size() != failures_.identity.bytes.size())
+    return false;
+  std::ranges::copy(identity, failures_.identity.bytes.begin());
+  const auto canonical = in.text();
+  failures_.canonical.assign(canonical.begin(), canonical.end());
+  failures_.sites.resize(in.number());
+  for (auto &site : failures_.sites) {
+    site.id = static_cast<FailureSiteId>(in.number());
+    site.logicalSource = in.text();
+    site.line = static_cast<int>(in.number());
+    site.start = in.number();
+    site.end = in.number();
+    site.outcomes.resize(in.number());
+    for (auto &outcome : site.outcomes) {
+      outcome.code = static_cast<DefinedFailureCode>(in.number());
+      outcome.detail = static_cast<DefinedFailureDetail>(in.number());
+    }
+  }
+  warnings_.resize(in.number());
+  for (auto &row : warnings_) {
+    row.severity = DiagnosticSeverity::Warning;
+    const auto text = [&](std::string &value) { value = in.text(); };
+    const auto number = [&](auto &value) {
+      value =
+          static_cast<std::remove_reference_t<decltype(value)>>(in.number());
+    };
+    eachPart(
+        row,
+        [&](SourceSpan &span) {
+          text(span.source);
+          number(span.start);
+          number(span.end);
+          number(span.line);
+        },
+        text, number, [&](auto &rows) { rows.resize(in.number()); });
+  }
+  objects_.resize(in.number());
+  for (auto &object : objects_)
+    object = in.text();
+  return in.done();
+}
+
+const SourceText *ApplicationRecords::read(const std::string &path) {
+  const auto [row, inserted] = read_.try_emplace(path);
+  if (inserted)
+    if (const auto *text = sources_->find(path))
+      row->second = readSource(*text, path);
+  return row->second ? &*row->second : nullptr;
+}
+
+// A function must be compiled again.
+bool ApplicationRecords::edit(const std::string &path,
+                              const SourceFunction &function) {
+  if (function.macro || ((function.constructor || function.destructor) &&
+                         (function.generic || function.constant)))
+    return miss("a macro or a generic constructor changed");
+  if (!edited_.emplace(path, function.position).second)
+    return true;
+  // What an object's constructor stores can depend on what a getter returns.
+  if (function.method)
+    for (const auto &unit : units_)
+      if (!unit.text.empty() &&
+          contains(*sources_->find(unit.path), function.name))
+        if (const auto *source = read(unit.path);
+            !source || std::ranges::any_of(
+                           source->functions, [&](const auto &constructor) {
+                             return contains(constructor.initializers,
+                                             function.name);
+                           }))
+          return miss("a constructor's initializer uses an edited function");
+  return (!function.generic && !function.constant) || affect(function);
+}
+
+// Whatever uses a function must be compiled again.
+bool ApplicationRecords::affect(const SourceFunction &function) {
+  const auto &name = function.name;
+  if (affected_.contains(name))
+    return true;
+  if (function.constructor || function.destructor || function.macro ||
+      function.unnamed || implicitlyNamed(name))
+    return miss("functions that use an edited function cannot be found");
+  affected_.insert(name);
+  for (const auto &unit : units_) {
+    const auto *text = sources_->find(unit.path);
+    if (!text)
+      continue;
+    if (unit.text.empty()) {
+      // Only code that takes any type can use an application's method.
+      if (function.method && contains(*text, name, true))
+        return miss("a dependency may use '" + name + "'");
+      continue;
+    }
+    if (!contains(*text, name))
+      continue;
+    const auto *source = read(unit.path);
+    if (!source)
+      return miss("a file has errors");
+    for (const auto &token : source->tokens) {
+      if (token.kind != TokenKind::IDENTIFIER || token.lexeme != name)
+        continue;
+      const auto next = std::ranges::upper_bound(
+          source->functions, token.position, {}, &SourceFunction::start);
+      const auto *user =
+          next == source->functions.begin() ? nullptr : &*std::prev(next);
+      if (user && token.position == user->position)
+        continue;
+      if (!user || token.position < user->body || token.position >= user->end)
+        return miss("a declaration uses an edited function");
+      if (token.position < user->block)
+        return miss("a constructor's initializer uses an edited function");
+      if (!edit(unit.path, *user))
+        return false;
+    }
+  }
+  return true;
+}
+
+// A function is new, or gone.
+bool ApplicationRecords::redeclare(const SourceFunction &function) {
+  if (function.constructor || function.destructor || function.dispatched ||
+      function.foreign)
+    return miss("a constructor, destructor, virtual function or C function was "
+                "added, removed or redeclared");
+  if (function.method)
+    for (const auto &unit : units_)
+      if (const auto *text = sources_->find(unit.path);
+          text && unit.ordinary &&
+          (text->find("method_list") != std::string::npos ||
+           text->find("operator_list") != std::string::npos))
+        return miss("a class that the program may inspect changed");
+  return affect(function);
+}
+
+bool ApplicationRecords::findEdits(const Unit &unit, const std::string &after) {
+  const auto before = readSource(unit.text, unit.path);
+  const auto *now = read(unit.path);
+  if (!before || !now)
+    return miss("a file has errors");
+  auto change = compareSources(*before, unit.text, *now, after);
+  if (!change)
+    return miss("code outside functions changed");
+  if (change->initializers)
+    return miss("what a constructor initializes changed");
+  for (const auto &body : unit.bodies)
+    if (const auto found = change->kept.find(body.name);
+        found != change->kept.end())
+      checked_.emplace(SourceName(unit.path, found->second), body.checked);
+  for (auto &row : change->moved) {
+    row.logicalSource = unit.logicalName;
+    // Code that asks for its line has it built in.
+    if (row.lines != 0 &&
+        unit.lastSourceLine > linesBefore(unit.text, row.start))
+      return miss("code that reads its own line number moved");
+    if (row.lines != 0)
+      moved_.push_back(row);
+  }
+  kept_[unit.path] = std::move(change->kept);
+  remains_[unit.path] = std::move(change->moved);
+  for (const auto position : change->edited)
+    if (!edit(unit.path, *now->find(position)))
+      return false;
+  for (const auto &function : change->added)
+    if (!redeclare(function) || !edit(unit.path, function))
+      return false;
+  for (const auto &function : change->removed) {
+    removed_.emplace(unit.path, function.position);
+    if (!redeclare(function))
+      return false;
+  }
+  return true;
+}
+
+bool ApplicationRecords::load(const CompilationInputs &inputs) {
+  if (file_.empty())
+    return false;
+  try {
+    if (!inputs.diagnostics.empty() || !read())
+      return false;
+  } catch (const std::exception &) {
+    return miss("the last build is damaged");
+  }
+  const auto &units = inputs.sourceGraph.sourceUnits();
+  if (units.size() != units_.size())
+    return miss("the imported files changed");
+  sources_ = &inputs.sources;
+  for (std::size_t i = 0; i < units.size(); ++i) {
+    auto &unit = units_[i];
+    if (units[i].path.string() != unit.path || unit.digest == 0)
+      return miss("the imported files changed");
+    unit.ordinary = !inputs.sourceGraph.isCompilerTrusted(units[i].id);
+    if (embeddedIn(units[i]) != unit.embedded)
+      return miss("an embedded file changed or moved");
+    if (units[i].sourceDigest == unit.digest) {
+      for (const auto &body : unit.bodies)
+        checked_.emplace(SourceName(unit.path, body.name), body.checked);
+    } else if (const auto *text = inputs.sources.find(unit.path);
+               unit.text.empty() || !text) {
+      return miss("a dependency changed");
+    }
+  }
+  for (std::size_t i = 0; i < units.size(); ++i)
+    if (units[i].sourceDigest != units_[i].digest &&
+        !findEdits(units_[i], *inputs.sources.find(units_[i].path)))
+      return false;
+  if (!edited_.empty())
+    return true;
+  // Something must be compiled, if only to say where the source has moved.
+  for (const auto &unit : units)
+    if (const auto *source = unit.entry ? read(unit.path.string()) : nullptr)
+      for (const auto &function : source->functions)
+        if (function.name == "main" && !function.method &&
+            edited_.emplace(unit.path.string(), function.position).second)
+          return true;
+  return miss("the program's entry cannot be found");
+}
+
+std::shared_ptr<const CheckedPackageEntries>
+ApplicationRecords::entries() const {
+  auto result = std::make_shared<CheckedPackageEntries>();
+  result->scope = applicationScope;
+  result->application = true;
+  result->edited = edited_;
+  std::map<std::string, CheckedPackageFunctions> checked;
+  for (const auto &unit : units_)
+    if (!unit.text.empty())
+      checked[unit.path];
+  for (const auto &[name, row] : checked_)
+    if (!edited_.contains(name))
+      checked[name.first].emplace(name.second, row);
+  for (auto &[path, rows] : checked)
+    result->checked.emplace(
+        path, std::make_shared<const CheckedPackageFunctions>(std::move(rows)));
+  for (const auto &[identity, row] : functions_) {
+    if (row.contract.empty() || !row.mayRaiseDefinedFailure)
+      continue;
+    result->symbols.insert(row.contract);
+    result->definitions.emplace(row.contract, row.symbol);
+    if (!row.storage.empty())
+      result->storage.emplace(row.contract, row.storage);
+    if (!row.retention.empty())
+      result->retentions.emplace(row.contract, row.retention);
+  }
+  return result;
+}
+
+std::optional<LlvmReplacement>
+ApplicationRecords::replacement(const FrontendResult &built) {
+  const auto &hir = built.hir;
+  const auto ids = persistentInstanceIdentities(built.semantics, hir);
+  base_.bodies.clear();
+  LlvmReplacement result{
+      .base = &base_, .failures = &failures_, .moved = moved_};
+  std::set<BodyName> compiled;
+  std::map<std::pair<MirBodyKind, std::size_t>, bool> raised;
+  const auto match = [&](MirBodyKind kind, std::size_t owner,
+                         const std::vector<std::string> &names, bool changed) {
+    if (changed)
+      result.bodies.emplace(kind, owner);
+    if (owner > names.size() || names[owner - 1].empty())
+      return;
+    BodyName name(unsigned(kind), names[owner - 1]);
+    if (const auto found = bodies_.find(name); found != bodies_.end()) {
+      base_.bodies.emplace(std::pair(kind, owner), found->second.symbol);
+      raised.emplace(std::pair(kind, owner), found->second.raises);
+    }
+    if (changed)
+      compiled.insert(std::move(name));
+  };
+  // Within an edited function, if not one.
+  const auto wasEdited = [&](const auto *declaration) {
+    if (!declaration)
+      return false;
+    const std::string path = declaration->name().source.text();
+    const auto at = declaration->name().position;
+    if (edited_.contains({path, at}))
+      return true;
+    const auto first = edited_.lower_bound({path, 0});
+    if (first == edited_.end() || first->first != path)
+      return false;
+    const auto *source = read(path);
+    return source &&
+           std::ranges::any_of(
+               source->functions, [&](const SourceFunction &function) {
+                 return function.body <= at && at < function.end &&
+                        edited_.contains({path, function.position});
+               });
+  };
+  // A lambda is named by its position in its function, and so are the
+  // instances that name it. Those that name a function call it as it was.
+  std::vector<bool> codeClass(hir.classInstances().size() + 1);
+  for (const auto &row : hir.classInstances()) {
+    codeClass[row.id] = namesCode(row.typeArguments);
+    for (const auto kind :
+         {MirBodyKind::FieldInitializers, MirBodyKind::StaticFieldInitializers})
+      match(kind, row.id, ids.classes, codeClass[row.id]);
+  }
+  ApplicationBodyIds edited;
+  for (const auto &row : hir.functionInstances()) {
+    if (row.bodyOmitted)
+      continue;
+    bool changed = (row.owner && codeClass[*row.owner]) ||
+                   namesCode(row.typeArguments) ||
+                   namesCode(row.parameterTypes);
+    if (wasEdited(row.source)) {
+      changed = true;
+      edited.functions.insert(row.id);
+    }
+    match(MirBodyKind::Function, row.id, ids.functions, changed);
+  }
+  for (const auto &row : hir.constructorInstances()) {
+    const bool changed = wasEdited(row.source);
+    if (changed)
+      edited.constructors.insert(row.id);
+    match(MirBodyKind::Constructor, row.id, ids.constructors,
+          changed || codeClass[row.owner] || namesCode(row.typeArguments) ||
+              namesCode(row.parameterTypes));
+  }
+  for (const auto &row : hir.destructorInstances()) {
+    const bool changed = wasEdited(row.source);
+    if (changed)
+      edited.destructors.insert(row.id);
+    match(MirBodyKind::Destructor, row.id, ids.destructors,
+          changed || codeClass[row.owner]);
+  }
+  for (const auto &row : hir.lambdaInstances())
+    match(MirBodyKind::Lambda, row.id, ids.lambdas, true);
+
+  for (const auto &row : built.mir.classInstances())
+    if (const auto found = polymorphic_.find(ids.classes[row.id - 1]);
+        row.polymorphic && found != polymorphic_.end())
+      (found->second ? result.owned : result.unowned).insert(row.id);
+  if (built.mir.requiresCThreadRuntime() && !startsThreads_)
+    return miss("the program's entry changed"), std::nullopt;
+
+  // Everything that an edited function was compiled to must be replaced.
+  for (const auto &[name, row] : bodies_) {
+    if (row.source.first.empty() || compiled.contains(name))
+      continue;
+    const auto &path = row.source.first;
+    auto position = row.source.second;
+    if (const auto file = kept_.find(path); file != kept_.end()) {
+      if (const auto found = file->second.find(position);
+          found != file->second.end()) {
+        position = found->second;
+      } else if (removed_.contains(row.source)) {
+        continue; // So is all that used it.
+      } else {
+        const auto &parts = remains_.at(path);
+        const auto part = std::ranges::find_if(parts, [&](const auto &part) {
+          return part.start <= position && position < part.end;
+        });
+        if (part == parts.end())
+          return miss("code that uses an edited function cannot be found"),
+                 std::nullopt;
+        position += static_cast<std::size_t>(part->bytes);
+      }
+    }
+    if (edited_.contains({path, position}))
+      return miss("code that uses an edited function cannot be found"),
+             std::nullopt;
+  }
+
+  // What other functions' checks have read of each must still hold.
+  const auto before = edited_.size();
+  bool holds = true;
+  const auto affectUsers = [&](const FunctionDecl &declaration) {
+    const std::string path = declaration.name().source.text();
+    const auto *source = read(path);
+    const auto *function =
+        source ? source->find(declaration.name().position) : nullptr;
+    if (!function)
+      return miss("an edited function cannot be found");
+    if (affected_.contains(function->name))
+      return true;
+    holds = false;
+    return affect(*function);
+  };
+  const auto now = applicationBodies(built.semantics, built.sourceGraph, hir,
+                                     built.mir, &edited);
+  for (const auto id : edited.functions) {
+    const auto &row = hir.functionInstances()[id - 1];
+    if (ids.functions[id - 1].empty())
+      return miss("an edited function cannot be named"), std::nullopt;
+    const SourceName name(row.source->name().source.text(),
+                          row.source->name().position);
+    // A function that the program does not reach is not recorded, but those
+    // that use it are checked.
+    const bool recorded = bodies_.contains(
+        {unsigned(MirBodyKind::Function), ids.functions[id - 1]});
+    const bool entry = row.entryKind != ProgramEntryKind::None;
+    const auto was = functions_.find(ids.functions[id - 1]);
+    const auto is = now.functions.find(id);
+    // Nothing calls the entry.
+    bool same = recorded && was != functions_.end() &&
+                is != now.functions.end() &&
+                (entry ? is->second.mayRaiseDefinedFailure ==
+                             was->second.mayRaiseDefinedFailure
+                       : is->second.facts == was->second.facts);
+    if (entry && !same)
+      return miss("the program's entry changed"), std::nullopt;
+    const auto *info = built.semantics.findFunction(*row.source);
+    if (!entry && recorded && row.typeArguments.empty()) {
+      const auto checked = checked_.find(name);
+      auto after =
+          info ? compiled_module::checkedFunction(*info) : std::nullopt;
+      if (after && checked != checked_.end())
+        after->nativeEntry = checked->second.nativeEntry;
+      same = same && after && checked != checked_.end() &&
+             info->callableParameters.empty() && *after == checked->second;
+    }
+    if (!same && !affectUsers(*row.source))
+      return std::nullopt;
+  }
+  const auto held = [&](const auto &editedIds, MirBodyKind kind,
+                        const std::vector<std::string> &names,
+                        const auto &facts) {
+    return std::ranges::all_of(editedIds, [&](const auto id) {
+      const auto was = bodies_.find({unsigned(kind), names[id - 1]});
+      const auto is = facts.find(id);
+      return was != bodies_.end() && is != facts.end() &&
+             is->second == was->second.facts;
+    });
+  };
+  if (!held(edited.constructors, MirBodyKind::Constructor, ids.constructors,
+            now.constructors) ||
+      !held(edited.destructors, MirBodyKind::Destructor, ids.destructors,
+            now.destructors))
+    return miss("what a constructor or destructor does changed"), std::nullopt;
+  if (!holds) {
+    widened_ = edited_.size() != before;
+    if (widened_)
+      return std::nullopt;
+  }
+  // A body that is not compiled again must be called as it was.
+  for (const auto &[key, before] : raised)
+    if (!result.bodies.contains(key) &&
+        raises(built.mir, key.first, key.second) != before)
+      return miss("code that uses an edited function cannot be found"),
+             std::nullopt;
+  for (const auto &[name, symbol] : storageIn(built, ids))
+    if (const auto found = storage_.find(name); found != storage_.end())
+      result.storage.emplace(symbol, found->second);
+  return result;
+}
+
+std::vector<Diagnostic>
+ApplicationRecords::warnings(std::vector<Diagnostic> found) const {
+  std::vector<Diagnostic> result;
+  for (auto row : warnings_) {
+    // False if it was about an edited body.
+    const auto place = [&](SourceSpan &span) {
+      const auto file = remains_.find(span.source);
+      if (file == remains_.end())
+        return true;
+      const auto found =
+          std::ranges::find_if(file->second, [&](const MovedSource &part) {
+            return part.start <= span.start && span.end <= part.end;
+          });
+      if (found == file->second.end())
+        return false;
+      span.start += static_cast<std::size_t>(found->bytes);
+      span.end += static_cast<std::size_t>(found->bytes);
+      span.line += static_cast<int>(found->lines);
+      return true;
+    };
+    bool kept = place(row.primary);
+    for (auto &related : row.related)
+      kept = kept && place(related.span);
+    for (auto &fix : row.fixes)
+      kept = kept && place(fix.span);
+    if (kept)
+      result.push_back(std::move(row));
+  }
+  // Some functions that were not edited are checked again.
+  for (auto &row : found)
+    if (std::ranges::find(result, row) == result.end())
+      result.push_back(std::move(row));
+  std::ranges::stable_sort(result, {}, [](const Diagnostic &row) {
+    return std::tie(row.primary.source, row.primary.start);
+  });
+  return result;
+}
+
+bool ApplicationRecords::recordable(const std::vector<Diagnostic> &rows) {
+  return std::ranges::all_of(rows, isRecordable);
+}
+
+bool ApplicationRecords::miss(std::string_view reason) {
+  outcome_ = "compiled every function, because ";
+  outcome_ += reason;
+  return false;
+}
+
+std::vector<std::string> ApplicationRecords::link(std::string object) {
+  outcome_ = "compiled only " + std::to_string(edited_.size()) +
+             (edited_.size() == 1 ? " edited function" : " edited functions");
+  objects_.push_back(std::move(object));
+  return std::move(objects_);
+}
+
+} // namespace lang::driver::detail

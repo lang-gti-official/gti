@@ -6674,21 +6674,12 @@ names and hidden external linkage. Local-only definitions keep their original
 linkage and name. The partition keeps a single definition for text literals,
 TLS, and startup and shutdown data.
 
-A managed, uninstrumented O0 executable without debug information can place
-runtime text in a separate native data object. The frontend identifies a
-written literal and its concrete body and HIR value uses. The driver passes
-those sites to LLVM through a frontend-independent header. It also declares
-`checkedBodyInputValue`, which checks scalar tokens against a recorded type.
-Only the frontend identifies eligible sites and proves the caller contract.
-Each matching source literal in MIR loads its counted view from a
-site-specific hidden symbol. LLVM
-reports a site as replaceable only after it emitted all identified uses. The
-data object defines the view with the target's ordinary pointer and length
-layout and owns NUL-terminated storage shared by equal byte strings. This
-preserves native pointer identity when two sites diverge or an edited literal
-becomes equal to a fixed C string. For an admitted edit the driver regenerates
-the data object with LLVM and passes it and the original code objects to the
-native linker.
+A build that may later be
+[extended with edited functions](build-and-driver.md#rebuilding-edited-functions)
+defines its functions weakly and gives its program storage hidden external
+linkage (`Session::publishBaseDefinitions`). An edit's object defines the
+replaced functions strongly, declares that storage, and keeps everything else
+internal (`Session::linkReplacement`).
 
 LLVM reachability looks up lowered bodies by kind and owner. The completed
 inventory supplies row numbers. Each lookup checks the row’s current address

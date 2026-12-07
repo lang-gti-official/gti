@@ -22,6 +22,7 @@
 #include "placement.h"
 #include "places.h"
 #include "polymorphic_storage.h"
+#include "reachability.h"
 #include "runtime_abi.h"
 #include "scalar.h"
 #include "simd.h"
@@ -1815,15 +1816,6 @@ private:
             : nullptr;
     switch (instruction.kind) {
     case MirInstructionKind::Compute: {
-      if (instruction.operation == MirOperation::Literal &&
-          instruction.info.type.kind == SemanticType::StringView &&
-          session.options().runtimeText) {
-        if (auto *descriptor =
-                session.runtimeTextDescriptor(address, instruction)) {
-          result = ir.CreateLoad(session.abi().textView(), descriptor);
-          break;
-        }
-      }
       if (instruction.programConstantSubstitution &&
           instruction.operation == MirOperation::Literal &&
           !instruction.literal) {
@@ -2073,15 +2065,6 @@ private:
       for (const auto &value : instruction.operands)
         inputs.push_back(operand(value));
       result = scalars.compute(instruction, inputs);
-      if (instruction.operation == MirOperation::Literal &&
-          session.options().runtimeText) {
-        if (auto index = session.bodyQueryInput(address, instruction)) {
-          // Keep identities distinct even when several source values lower
-          // to the same uniqued ConstantInt. Removed before machine codegen.
-          result = ir.CreateFreeze(result);
-          session.markBodyInput(*llvm::cast<llvm::Instruction>(result), *index);
-        }
-      }
       break;
     }
     case MirInstructionKind::Load:
@@ -3244,6 +3227,7 @@ llvm::Function *Bodies::function(MirBodyAddress address) {
                                         .findDestructorInstance(address.owner)
                                         ->codegenAttributes);
   functions.emplace(key, output);
+  session.recordBody(address, *output);
   if (auto *debug = session.debugInfo();
       debug && address.kind == MirBodyKind::Lambda)
     debug->registerLambdaBody(address, *output);
@@ -3371,10 +3355,23 @@ void Bodies::lower(const LlvmAdmissionPlan &admission) {
     }
   declareNativeCStorage(session, globals);
   lifetimes.prepareProgramStorage(globals);
+  if (auto *base = session.options().baseDefinitions)
+    for (auto address : admission.requiredBodies())
+      for (const auto &block :
+           findMirBody(session.program().mir(), address)->blocks)
+        for (const auto &stage : block.instructions)
+          if (const auto owned =
+                  dynamicOwnerAllocation(session.program().mir(), stage))
+            base->owned.insert(*owned);
+  std::vector<MirBodyAddress> emitted;
   for (auto address : admission.requiredBodies())
+    if (!session.options().replacement ||
+        session.options().replacement->emits(address))
+      emitted.push_back(address);
+  for (auto address : emitted)
     static_cast<void>(function(address));
   std::vector<MirNativeCallbackAdapterId> callbacks;
-  for (auto address : admission.requiredBodies())
+  for (auto address : emitted)
     for (const auto &block :
          findMirBody(session.program().mir(), address)->blocks)
       for (const auto &stage : block.instructions)
@@ -3393,8 +3390,10 @@ void Bodies::lower(const LlvmAdmissionPlan &admission) {
             callbacks.push_back(*stage.nativeCallbackAdapter);
         }
   emitNativeCCallbacks(session, failures, callbacks);
-  for (auto address : admission.requiredBodies())
+  for (auto address : emitted)
     body(address);
+  if (session.options().replacement)
+    return;
   for (const auto &binding : session.program().compiledScalarBindings()) {
     if (binding.imported)
       continue;

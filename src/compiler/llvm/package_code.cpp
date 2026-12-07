@@ -597,15 +597,18 @@ std::string sharedConstantSymbol(const LoweredSymbol &symbol,
 std::unique_ptr<llvm::Module> preparePackageCode(
     llvm::Module &module, const LoweredProgram &program,
     std::span<const std::pair<MirBodyAddress, llvm::Function *>> definitions,
-    LlvmPackageCode &package, Abi &abi) {
+    LlvmPackageCode &package, Abi &abi, bool application) {
   auto product = package.producer ? moduleLike(module) : nullptr;
   if (product)
     emitCheckedEntries(*product, module, program, definitions, package, abi);
   else {
     const auto bound = [&](std::size_t id, const std::string &name,
                            auto &entries) {
-      if (!package.symbols.contains(name))
+      if (!package.symbols.contains(name)) {
+        if (application)
+          return;
         throw std::logic_error("missing checked package object");
+      }
       if (package.toolchainSymbols.contains(name)) {
         ++package.toolchainFunctions;
         return;

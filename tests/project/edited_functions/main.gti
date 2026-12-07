@@ -1,0 +1,20 @@
+import "pricing.gti";
+import std.format;
+
+class Receipt {
+  mut int total = 0;
+
+public:
+  Receipt(int shipping) { this.total = shipping; }
+  ~Receipt() { std::println("closed"); }
+  void add(int price) mut { this.total += price; }
+  int amount() { return this.total; }
+};
+
+int main() {
+  mut Receipt receipt = Receipt(4);
+  receipt.add(pricing::sum(3));
+  std::println("receipt {}", receipt.amount());
+  std::println("{}", pricing::largest(3, 8));
+  return pricing::split(receipt.amount(), 2);
+}

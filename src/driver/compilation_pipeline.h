@@ -3,6 +3,8 @@
 #include "gti/driver/compilation.h"
 #include "gti/frontend.h"
 
+#include <optional>
+
 namespace lang::driver::detail {
 void restoreInstalledDiagnosticSources(FrontendResult &result);
 
@@ -10,6 +12,16 @@ void restoreInstalledDiagnosticSources(FrontendResult &result);
 // generation.
 FrontendResult analyzeForArtifact(const CompilationRequest &, CompilationInputs,
                                   ProgressObserver *);
+// With `retain`, a successful generation moves the analysis there.
 CompilationResult generateArtifact(const CompilationRequest &, FrontendResult,
-                                   Backend &, ProgressObserver *);
+                                   Backend &, ProgressObserver *,
+                                   FrontendResult *retain = nullptr);
+
+class ApplicationRecords;
+// Compiles only what was edited since a recorded build. Nothing if that does
+// not suffice.
+std::optional<CompilationResult> compileEdited(const CompilationRequest &,
+                                               CompilationInputs,
+                                               ProgressObserver *,
+                                               ApplicationRecords &);
 } // namespace lang::driver::detail

@@ -4697,7 +4697,8 @@ auto SemanticVisitor::Impl::boundPackageBody(
                                ? nullptr
                                : sourceGraph->findUnit(function->sourceUnit);
   if (unit == nullptr || sourceGraph->isCompilerTrusted(unit->id) ||
-      !unit->verifiedPackageBodies || !unit->checkedFunctions ||
+      (!unit->verifiedPackageBodies && !unit->recordedBodies) ||
+      !unit->checkedFunctions ||
       declaration.name().source.text() != unit->path.native())
     return false;
   const auto row = unit->checkedFunctions->find(declaration.name().position);
@@ -4708,18 +4709,20 @@ auto SemanticVisitor::Impl::boundPackageBody(
 
 auto SemanticVisitor::Impl::reachableDeferrable(const FunctionDecl &stmt) const
     -> bool {
-  if (sourceGraph == nullptr || currentSourceUnit == 0 ||
-      currentSourceUnit == sourceGraph->entryUnit()) {
+  const auto *unit = sourceGraph == nullptr
+                         ? nullptr
+                         : sourceGraph->findUnit(currentSourceUnit);
+  if (unit == nullptr || (unit->entry && !unit->recordedBodies)) {
     return false;
   }
   if (!sourceGraph->isCompilerTrusted(currentSourceUnit)) {
     // Match the exact source declaration whose call requirements were
     // imported. Transitive coverage without a contract only permits HIR
     // pruning. Package source never acquires compiler privileges.
-    const auto *unit = sourceGraph->findUnit(currentSourceUnit);
     if (trustedBodies != TrustedBodyAnalysis::Reachable || buildingPreamble ||
-        !unit || !unit->verifiedPackageBodies || !unit->checkedFunctions ||
-        stmt.isConstexpr() || stmt.isMacro() || stmt.name().generated ||
+        (!unit->verifiedPackageBodies && !unit->recordedBodies) ||
+        !unit->checkedFunctions || stmt.isConstexpr() || stmt.isMacro() ||
+        stmt.name().generated ||
         stmt.name().source.text() != unit->path.native() ||
         !unit->checkedFunctions->contains(stmt.name().position))
       return false;

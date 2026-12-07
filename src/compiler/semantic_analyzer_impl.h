@@ -8239,10 +8239,26 @@ private:
   struct FunctionDemandScope {
     const SemanticModel &model;
     std::unordered_set<FunctionId> *previous;
+    // A lookup falls through to the models an instance delta extends. Pausing
+    // must reach their sinks too.
+    std::vector<
+        std::pair<const SemanticModel *, std::unordered_set<FunctionId> *>>
+        pausedBases;
     FunctionDemandScope(const SemanticModel &model,
                         std::unordered_set<FunctionId> *sink)
-        : model(model), previous(model.setFunctionDemandSink(sink)) {}
-    ~FunctionDemandScope() { model.setFunctionDemandSink(previous); }
+        : model(model), previous(model.setFunctionDemandSink(sink)) {
+      if (sink == nullptr)
+        for (const auto *base = model.base; base != nullptr; base = base->base)
+          pausedBases.emplace_back(base, base->setFunctionDemandSink(nullptr));
+    }
+    FunctionDemandScope(const FunctionDemandScope &) = delete;
+    FunctionDemandScope &operator=(const FunctionDemandScope &) = delete;
+    ~FunctionDemandScope() {
+      for (auto paused = pausedBases.rbegin(); paused != pausedBases.rend();
+           ++paused)
+        paused->first->setFunctionDemandSink(paused->second);
+      model.setFunctionDemandSink(previous);
+    }
   };
   std::unordered_set<const FunctionDecl *> &visitedFunctionDeclarations =
       requestSession.visitedFunctionDeclarations;
