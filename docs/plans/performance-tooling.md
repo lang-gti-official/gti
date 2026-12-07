@@ -1,5 +1,121 @@
 # GTI Performance Measurement And Optimization Tooling Plan
 
+## C-TIME-06: Rust build-time parity on the Glazier examples (2026-12-07)
+
+The target is to match Rust's build times for the seven Glazier examples
+that have Rust GPUI ports. Parity means both a cold build and a rebuild
+after a one-token edit. The edits pair one change in each language:
+
+| Example | GTI edit | Rust edit |
+| --- | --- | --- |
+| notes | title check also rejects `" "` | same |
+| html-basics | breakpoint 600 to 640 | same |
+| blank-window | square 50 px to 72 px | same |
+| hello-text | greeting text | same |
+| counter | increment by 2 | same |
+| focus-buttons | decrement by 2 | same |
+| multiple-windows | settings window opens the document page | same |
+
+Each build is a separate `gti build <example> --locked --offline` or
+`cargo build --frozen --bin <example>-gpui` in a fresh copy, with
+`CARGO_PROFILE_DEV_DEBUG=0` and the dev profile for both. Times are
+single runs on an M4 Pro Mac mini running macOS arm64. GTI is `990fd5eed`
+with gti#845. A cold build starts with empty build directories and warm
+package caches. A no-change rebuild took 0.80–0.93 s for GTI and
+0.26–1.07 s for Rust.
+
+| Example | GTI cold (s) | Rust cold (s) | GTI edit (s) | Rust edit (s) |
+| --- | ---: | ---: | ---: | ---: |
+| notes | 45.0 | 30.4 | 10.4 | 1.05 |
+| html-basics | 39.3 | 23.4 | 10.1 | 0.73 |
+| blank-window | 33.7 | 23.7 | 10.3 | 0.74 |
+| hello-text | 33.6 | 26.4 | 8.4 | 1.37 |
+| counter | 34.0 | 37.2 | 8.9 | 1.08 |
+| focus-buttons | 34.9 | 47.1 | 9.9 | 1.66 |
+| multiple-windows | 34.0 | 38.3 | 9.9 | 1.21 |
+| **Median** | **34.0** | **30.4** | **9.9** | **1.08** |
+
+GTI's cold builds use about 1.6 CPU seconds per second of wall time and
+Rust's about 6.
+
+### Where the edit time goes
+
+The Notes application is 277 lines over about 12,600 lines of Glazier plus
+its dependencies and the standard library. A temporary trace of the Notes
+edit, on `990fd5eed` with gti#843 and gti#845 merged in, attributed each body
+analysis to its source unit:
+
+| Source | Bodies analysed | Generic instance analyses |
+| --- | ---: | ---: |
+| Notes | 5 | 0 |
+| Glazier | 870 | 102 |
+| Glazier's registry dependencies | 447 | 17 |
+| Standard library | 4,460 | 3,158 |
+
+The program-effect sweep (`closeConcreteProgramEffects`) performed 3,209 of
+these analyses, almost all of them standard-library instances reached
+through Glazier code. Since gti#845, HIR reuses those analyses. Limiting the
+sweep would move them to HIR rather than remove them.
+
+Building Notes against Glazier as a separate path dependency, so that
+Glazier is a compiled package and Notes is the whole application, gave the
+same 9.9 s edit and the same counts. In both layouts Glazier is consumed as a
+`.gtilib`, and in both the consumer re-checks and re-lowers it:
+
+- **Reachable package bodies are analysed.** 534 Glazier bodies with
+  imported checked contracts were eligible for deferral and were analysed
+  because the application reaches them, and each one demands its callees.
+  Package records only let the consumer skip unreachable bodies.
+- **Few definitions are exported.** `src/compiler/llvm/package_code.cpp`
+  exports a package definition only when its LLVM IR and its whole call graph
+  reference no global other than certified scalar storage: no string
+  constant, vtable, callback, indirect call or exception pad. Of the Glazier
+  functions HIR tried to bind, 104 were in `glazier.gtilib` and 500 were not.
+- **The standard library is not a package.** Its bodies are compiler-trusted
+  source in every program, so a standard-library instance that Glazier
+  created is created again in each application.
+- **Cold builds do the library twice.** The Notes cold build spent 16.2 s on
+  the Glazier library and 28.3 s on the application, which re-checks the
+  same code.
+
+Skipping the analysis of demanded package bodies without binding them,
+tried as an experiment, made the edit slower (13.5 s): HIR demanded the same
+bodies again because their definitions were not in the package object.
+
+The remaining edit cost on the same profile, as shares of main-thread
+samples, was LLVM 21%, MIR verification 18%, the sweep 13%, MIR lowering 12%
+and semantic body analysis 9%. Program-level MIR verification re-derives
+every callee summary. In about 61% of the verifier workers' samples they wait
+on the shared call-effect solver's mutex. The LLVM stage spends about
+0.4 s on self-checks (`verifyModule`, the optimization coherence comparison
+and lowered-program re-verification).
+
+### Order of work
+
+The library is most of every example, so the boundary between application
+and library comes first. It reduces both measures: an edit and the second
+half of a cold build stop re-checking library code.
+
+1. **Bind package definitions by recorded summary.** The producer exports
+   every definition it compiled, including the instances it created, under
+   its identity symbol, with its checked contract and MIR summary in the
+   archive. The consumer installs the summary when it reaches a bound
+   function and neither analyses its body nor demands its callees. A
+   function whose summary cannot be represented keeps the source path.
+   This is RFC 0016 slice 5. It replaces the LLVM IR portability test,
+   which makes a function's exportability depend on its whole call graph.
+2. **Build the standard library as a package with the toolchain.** Only
+   instances with application types are then created in the application.
+3. **Application records**, RFC 0016 slice 6, for edits inside a larger
+   application.
+4. **Program-wide steps**, RFC 0016 slice 7: the program MIR re-verification
+   and LLVM self-checks move to validation mode or read records.
+5. **Cold builds**: parallel checking and lowering, then the link.
+
+Each step is measured with the same harness on all seven examples and with
+the work census. The goal is met when every example's cold and edit times
+are at or below Rust's.
+
 ## C-TIME-05: work done by a one-body edit (2026-12-06)
 
 A rebuild after an edit is judged by per-body work counts, reported by
