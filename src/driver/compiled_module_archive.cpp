@@ -59,10 +59,23 @@ std::string moduleSourceIdentity(std::string_view source,
 // is the same. Incoming imports from the new app are intentionally irrelevant.
 PackageBodyContext packageBodyContext(const CompilationRequest &request,
                                       const CompilationInputs &inputs,
-                                      std::vector<SourceUnitId> pending) {
+                                      std::vector<SourceUnitId> pending,
+                                      bool relocateOwner) {
   if (pending.empty())
     return {};
   const auto &graph = inputs.sourceGraph;
+  const auto *root = graph.findUnit(pending.front());
+  if (!root)
+    return {};
+  // Only the archive's own source tree can move. Keep all other dependency
+  // identities, compiler inputs, active tokens and directed edges exact.
+  const auto local = [&](const SourceUnit &u) {
+    return relocateOwner && root->packageIdentity && u.packageRelativePath &&
+           u.packageIdentity == root->packageIdentity;
+  };
+  const auto pathKey = [&](const SourceUnit &u) {
+    return local(u) ? "@self/" + *u.packageRelativePath : u.path.string();
+  };
   std::map<std::string, std::string> rows;
   std::set<SourceUnitId> seen;
   std::set<std::string> preludes;
@@ -85,11 +98,11 @@ PackageBodyContext packageBodyContext(const CompilationRequest &request,
       return {};
     std::string row;
     field(row, moduleSourceIdentity(*source, *unit));
-    field(row, unit->packageIdentity.value_or(""));
+    field(row, local(*unit) ? "@self" : unit->packageIdentity.value_or(""));
     field(row, unit->standardLibraryName.value_or(""));
     field(row, std::to_string(static_cast<unsigned>(unit->role)));
     if (const auto *module = graph.findModule(graph.moduleForUnit(id))) {
-      field(row, module->ownerIdentity);
+      field(row, local(*unit) ? "@self" : module->ownerIdentity);
       field(row, module->name);
     }
     // The loader applies cfg before parsing. Preserve positions and kinds as
@@ -103,7 +116,7 @@ PackageBodyContext packageBodyContext(const CompilationRequest &request,
     for (const auto &edge : graph.dependencyEdges())
       if (edge.source == id) {
         field(row, std::to_string(static_cast<unsigned>(edge.kind)));
-        field(row, graph.findUnit(edge.target)->path.string());
+        field(row, pathKey(*graph.findUnit(edge.target)));
         pending.push_back(edge.target);
       }
     for (const auto &link : graph.moduleImplementations()) {
@@ -114,10 +127,11 @@ PackageBodyContext packageBodyContext(const CompilationRequest &request,
         other = link.interfaceUnit;
       if (!other)
         continue;
-      field(row, graph.findUnit(other)->path.string());
+      field(row, pathKey(*graph.findUnit(other)));
       pending.push_back(other);
     }
-    rows.emplace(name, hash(row));
+    if (!rows.emplace(pathKey(*unit), hash(row)).second)
+      return {};
   }
   // Direct imports can omit the umbrella module. Bind each row to the
   // configuration and implicit roots as well as its explicit outgoing edges.
@@ -175,6 +189,7 @@ std::string encodePackage(const PackageArchive &archive) {
   }
   field(bytes, "");
   const auto checkedBegin = bytes.size();
+  field(bytes, archive.nativeClosure);
   for (const auto &unit : archive.checkedUnits)
     field(bytes, unit);
   field(bytes, "");
@@ -227,7 +242,8 @@ std::string encodePackage(const PackageArchive &archive) {
 PackageArchive readPackage(const LibraryBundle &bundle) {
   auto bytes = std::string_view(bundle.interfaceMetadata);
   constexpr std::string_view legacyMagic = "gti.package-code.2\n";
-  const bool indexed = bytes.starts_with(packageMagic);
+  const bool records = bytes.starts_with(packageMagic);
+  const bool indexed = records || bytes.starts_with(indexedPackageMagic);
   const bool typed = indexed || bytes.starts_with(typedPackageMagic);
   const bool checked = typed || bytes.starts_with("gti.package-code.4\n");
   const bool detached = checked || bytes.starts_with("gti.package-code.3\n");
@@ -325,6 +341,14 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
       throw std::invalid_argument("invalid checked package function index");
     return value;
   };
+  if (records) {
+    result.nativeClosure = takeField(bytes, 64);
+    if (!result.nativeClosure.empty() &&
+        (result.checkedClosure.empty() || result.nativeClosure.size() != 64 ||
+         result.nativeClosure.find_first_not_of("0123456789abcdef") !=
+             std::string::npos))
+      throw std::invalid_argument("invalid native package closure");
+  }
   if (indexed) {
     for (;;) {
       auto digest = takeField(bytes, 64);

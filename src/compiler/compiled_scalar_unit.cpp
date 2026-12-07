@@ -1,6 +1,7 @@
 #include "gti/compiled_scalar_unit.h"
 #include "gti/compiled_interface_names.h"
 #include "gti/compiled_interface_types.h"
+#include "gti/hir.h"
 #include "gti/persistent_declaration.h"
 #include "gti/source_graph.h"
 #include "lowered_program_closure.h"
@@ -13,6 +14,26 @@
 #include <set>
 #include <stdexcept>
 namespace lang {
+std::map<HirFunctionInstanceId, std::string>
+projectPackageEntries(const SemanticModel &model, const HirProgram &hir,
+                      const MirProgram &mir, std::string_view scope) {
+  PackageInstanceKeys keys(model, hir);
+  const auto closed = functionsWithoutAmbientStorage(mir);
+  std::map<HirFunctionInstanceId, std::string> entries;
+  std::set<std::string> seen, ambiguous;
+  for (const auto &f : hir.functionInstances()) {
+    auto name = keys.symbol(scope, f.id);
+    if (name.empty())
+      continue;
+    if (!seen.insert(name).second)
+      ambiguous.insert(name);
+    if (closed.contains(f.id))
+      entries.emplace(f.id, std::move(name));
+  }
+  std::erase_if(
+      entries, [&](const auto &row) { return ambiguous.contains(row.second); });
+  return entries;
+}
 namespace {
 constexpr std::array scalarTypes{std::pair{SemanticType::Void, "void"},
                                  std::pair{SemanticType::Int8, "int8_t"},
@@ -749,7 +770,8 @@ verifyCompiledScalarUnit(const LoweredProgram &program) {
       errors.push_back("duplicate compiled scalar binding");
   }
   for (const auto &f : program.mir().functionInstances())
-    if (requiresScalarImportBinding(f) && !ids.contains(f.id))
+    if (requiresScalarImportBinding(f) && !ids.contains(f.id) &&
+        !program.packageEntries().contains(f.id))
       errors.push_back("unbound GTI declaration in compiled scalar unit");
   return errors;
 }
@@ -819,6 +841,7 @@ LoweredProgram CompiledScalarUnitBuilder::bindScoped(
     bindOne(input, true);
   for (const auto &function : program.mir().functionInstances())
     if (requiresScalarImportBinding(function) &&
+        !program.packageEntries().contains(function.id) &&
         !program.compiledScalarBinding(function.id))
       throw std::invalid_argument(
           "unbound GTI declaration in compiled scalar unit");

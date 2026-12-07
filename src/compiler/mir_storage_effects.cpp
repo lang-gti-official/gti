@@ -338,7 +338,7 @@ void record(std::vector<MirBorrowAuditFinding> &findings, const MirBody &body,
 // without, the first rejection is the verification result.
 MirVerificationResult analyzePersistentStorageEffects(
     const MirProgram &program, std::vector<MirBorrowAuditFinding> *findings,
-    std::unordered_set<HirFunctionInstanceId> *exports = nullptr) {
+    std::vector<MirStorageSummary> *exports = nullptr) {
   std::vector<SymbolId> persistent;
   for (const auto &step : program.programInitializationPlan().steps)
     persistent.push_back(step.symbol);
@@ -373,8 +373,7 @@ MirVerificationResult analyzePersistentStorageEffects(
   for (auto &node : nodes) {
     // Without a persistent symbol place there can be no canonical direct
     // access to that storage. Calls are still closed below for every body.
-    if (!exports &&
-        std::any_of(node.body->places.begin(), node.body->places.end(),
+    if (std::any_of(node.body->places.begin(), node.body->places.end(),
                     [&](const auto &place) {
                       return place.root == MirPlaceRootKind::Symbol &&
                              isPersistent(place.symbol);
@@ -498,10 +497,12 @@ MirVerificationResult analyzePersistentStorageEffects(
   }
 
   if (exports) {
-    for (const auto &node : nodes)
-      if (node.address.kind == MirBodyKind::Function && !node.unknown &&
-          node.summary.empty())
-        exports->insert(node.address.owner);
+    exports->resize(program.functionInstances().size());
+    for (auto &node : nodes)
+      if (node.address.kind == MirBodyKind::Function && node.address.owner &&
+          node.address.owner <= exports->size())
+        (*exports)[node.address.owner - 1] = {std::move(node.summary),
+                                              node.unknown};
     return {};
   }
 
@@ -713,11 +714,21 @@ verifyMirPersistentStorageEffects(const MirProgram &program) {
   return analyzePersistentStorageEffects(program, nullptr);
 }
 
+std::vector<MirStorageSummary>
+functionStorageSummaries(const MirProgram &program) {
+  std::vector<MirStorageSummary> result;
+  if (!analyzePersistentStorageEffects(program, nullptr, &result).valid())
+    result.clear();
+  return result;
+}
+
 std::unordered_set<HirFunctionInstanceId>
 functionsWithoutAmbientStorage(const MirProgram &program) {
   std::unordered_set<HirFunctionInstanceId> result;
-  if (!analyzePersistentStorageEffects(program, nullptr, &result).valid())
-    result.clear();
+  const auto summaries = functionStorageSummaries(program);
+  for (std::size_t i = 0; i < summaries.size(); ++i)
+    if (!summaries[i].unknown && summaries[i].accesses.empty())
+      result.insert(i + 1);
   return result;
 }
 

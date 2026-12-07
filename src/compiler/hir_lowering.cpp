@@ -1,5 +1,7 @@
 #include "gti/hir.h"
 #include "gti/hir_expression_cache.h"
+#include "gti/instance_identities.h"
+#include "gti/source_graph.h"
 #include <cstdlib>
 
 #include "diagnostic_registry.h"
@@ -21,6 +23,7 @@ public:
         completeDeclarations(std::move(scope.completeDeclarations)),
         borrowCheckedDeclarations(std::move(scope.borrowCheckedDeclarations)),
         expressionCache(scope.expressionCache),
+        packageGraph(scope.packageGraph),
         omitLibraryOnlyBodies(scope.omitLibraryOnlyBodies),
         trustedUnits(scope.trustedUnits.begin(), scope.trustedUnits.end()),
         trustedSources(scope.trustedSources.begin(),
@@ -307,6 +310,7 @@ private:
   void initialize(const SemanticModel &semantics,
                   SemanticInstanceProvider &provider) {
     instanceProvider = &provider;
+    packageKeys.reset();
     baseModel = &semantics;
     editedDeclaration = nullptr;
     replacementBody = nullptr;
@@ -1205,6 +1209,9 @@ private:
     prefix.concreteSymbols.resize(counts.symbols);
     prefix.classes.resize(counts.classes);
     prefix.functions.resize(counts.functions);
+    std::erase_if(prefix.packageEntries_, [&](const auto &entry) {
+      return entry.first > counts.functions;
+    });
     prefix.nativeCallbacks.resize(counts.nativeCallbacks);
     prefix.threadTasks.resize(counts.threadTasks);
     prefix.constructors.resize(counts.constructors);
@@ -2606,6 +2613,28 @@ private:
         baseModel->findFunction(snapshot.declaration);
     if (declaration == nullptr || declaration->declaration == nullptr) {
       return;
+    }
+    if (packageGraph) {
+      const auto *unit = packageGraph->findUnit(snapshot.sourceUnit);
+      if (unit && (packageGraph->isCompilerTrusted(unit->id) ||
+                   !unit->verifiedPackageBodies ||
+                   (unit->checkedFunctions && snapshot.source &&
+                    unit->checkedFunctions->contains(
+                        snapshot.source->name().position)))) {
+        for (const auto &entries : unit->packageEntries) {
+          if (!packageKeys)
+            packageKeys = std::make_unique<PackageInstanceKeys>(*baseModel,
+                                                                output.program);
+          const auto symbol = packageKeys->symbol(entries->scope, snapshot.id);
+          if (symbol.empty() || !entries->symbols.contains(symbol))
+            continue;
+          lowerSignatureOnlyFunction(index, *declaration);
+          auto &f = output.program.functions[index];
+          f.bodyOmitted = true;
+          output.program.packageEntries_.emplace(f.id, entries);
+          return;
+        }
+      }
     }
     std::vector<SemanticType> classArguments;
     std::vector<CompileTimeValue> classValueArguments;
@@ -8167,6 +8196,8 @@ private:
   // Library-only instance bodies are analysed but not lowered; see
   // `HirLoweringScope::omitLibraryOnlyBodies`.
   HirExpressionCache *expressionCache = nullptr;
+  const SourceGraph *packageGraph;
+  std::unique_ptr<PackageInstanceKeys> packageKeys;
   bool omitLibraryOnlyBodies = false;
   std::unordered_set<SourceUnitId> trustedUnits;
   std::unordered_set<std::string> trustedSources;

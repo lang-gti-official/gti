@@ -5,6 +5,7 @@
 #include "gti/work_census.h"
 #include "mir_carrier_flow.h"
 #include "mir_lowering_rounds.h"
+#include "mir_lowering_schedule.h"
 #include "mir_source_debug.h"
 #include "mir_verification_session.h"
 #include "mir_verification_support.h"
@@ -240,6 +241,8 @@ MirLowerer::takeReachablePrefix(MirProgram &&program,
       !trim(program.destructors, reachable.destructorInstances().size()) ||
       !trim(program.lambdas, reachable.lambdaInstances().size()))
     return std::nullopt;
+  std::erase_if(program.checkedPackageDefinitions_,
+                [&](auto id) { return id > program.functions.size(); });
   std::erase_if(program.noAmbientStorageImports_,
                 [&](auto id) { return id > program.functions.size(); });
 
@@ -321,166 +324,46 @@ MirLoweringResult MirLowerer::lower(const HirProgram &source,
   return lowerVerified(source, failureMetadata, retention);
 }
 
-MirVerificationResult mir_detail::LoweringRounds::verifyProvisional(
-    const MirProgram &program, VerificationSession *session) const {
-  // Workers checked each completed body against the immutable seed. Only
-  // whole-program equality permits borrowing those proofs for this snapshot.
-  const VerificationSession::LoweringProofs proofs{program, checkedFunctions};
-  const VerificationSession::ProofScope proofScope(previous ? session : nullptr,
-                                                   proofs);
-  // This construction snapshot never reaches the optimizer. Run all program
-  // checks without retaining another copy in the whole-program cache.
-  return verifyMirProgramWithVerifiedBodies(program, nullptr, session);
-}
-
 MirLoweringResult
 MirLowerer::lowerVerified(const HirProgram &source,
                           const FailureMetadata &failureMetadata,
                           ProofRetention retention) const {
-  mir_detail::LoweringRounds rounds;
-  auto *reuse = verification ? &rounds : nullptr;
-  if (reuse)
-    for (const auto &instance : source.functionInstances())
-      rounds.dependencies.try_emplace(mir_detail::LoweringRounds::Address{
-          MirBodyKind::Function, instance.id});
-  MirLoweringResult seed = lowerProgram(
-      source, failureMetadata, MirDefinedFailureEffects{}, false, nullptr);
-  // Borrow publication in the seed may be incomplete: callees have not yet
-  // supplied retaining effects, so a copied container element can still name
-  // its physical accessor instead of its external contents. Such a seed is
-  // never executable. Let the rebuild consume its conservative transfer
-  // shapes, then require both body and whole-program verification below.
-  // Source and failure metadata errors cannot be repaired by this rebuild.
-  if (!source.valid() || !verifyFailureMetadata(failureMetadata).valid())
-    return seed;
-  // The initial bodies supply storage-transfer shapes, not executable borrow
-  // authority. Rebuild their caller scopes before checking the whole program:
-  // the initial pass cannot retain a call's inputs before its callee exists.
-  // Verification below reconstructs effects from the rebuilt program and
-  // checks every lifetime; an unchecked seed never becomes executable MIR.
-  MirLoweringResult provisional;
-  std::unique_ptr<MirCarrierAnalysis> provisionalAnalysis;
-  {
-    // Hosted entry metadata is published with the startup plan in the final
-    // rounds. The provisional snapshot can therefore be verified in place.
-    MirCarrierAnalysis seedAnalysis(seed.program);
-    if (reuse)
-      rounds.checkedFunctions.resize(source.functionInstances().size());
-    provisional =
-        lowerProgram(source, failureMetadata, MirDefinedFailureEffects{}, false,
-                     reuse, &seed.program, &seedAnalysis);
-    if (!provisional.valid())
-      return provisional;
-    provisionalAnalysis =
-        MirCarrierAnalysis::reusingUnchanged(provisional.program, seedAnalysis);
-  }
-  if (reuse && seed.program == provisional.program)
-    rounds.previous = &seed.program;
-  else
-    seed = {};
-
-  const auto provisionalProof = [&] {
-    const MirCarrierAnalysisScope scope(*provisionalAnalysis);
-    return rounds.verifyProvisional(provisional.program, verification);
-  }();
-  rounds.checkedFunctions.clear();
-  if (!provisionalProof.valid()) {
-    for (const auto &error : provisionalProof.errors)
-      provisional.errors.push_back({.body = {error.bodyKind, error.owner},
-                                    .block = error.block,
-                                    .instruction = error.instruction,
-                                    .message = error.message,
-                                    .borrow = error.borrow});
-    provisional.program.valid_ = false;
-    return provisional;
-  }
-  // A function-level proof reads the lowered shape, and lowering with a
-  // proved-false callee or destructor removes the failure edges that hid the
-  // next proof. Re-lower until the derived result is its own fixed point.
-  // Effects only ever move from conservative true toward proved false, so this
-  // terminates; the bound keeps a non-converging program fail-closed below.
-  constexpr int maximumEffectRounds = 8;
-  // Retaining transfers come from independently verified source MIR, never
-  // from unchecked declaration hints. Reuse that conservative shape while
-  // failure cleanup is refined; source function identities remain fixed.
-  MirDefinedFailureEffects effects = [&] {
-    const MirCarrierAnalysisScope scope(*provisionalAnalysis);
-    return deriveMirDefinedFailureEffects(provisional.program);
-  }();
-  MirLoweringResult result =
-      lowerProgram(source, failureMetadata, effects, true, reuse,
-                   &provisional.program, provisionalAnalysis.get());
-  if (rounds.previous) {
-    rounds.previous = nullptr;
-    seed = {};
-  }
-  // The final program's effects and its verification share one analysis
-  // session. A session never outlives the program contents it read.
-  // Functions whose bodies and reached bodies the rounds left unchanged keep
-  // the provisional program's converged call summaries.
-  struct ScopedAnalysis {
-    std::unique_ptr<MirCarrierAnalysis> analysis;
-    MirCarrierAnalysisScope scope;
-    ScopedAnalysis(const MirProgram &program, const MirCarrierAnalysis &donor)
-        : analysis(MirCarrierAnalysis::reusingUnchanged(program, donor)),
-          scope(*analysis) {}
-  };
-  auto resultAnalysis =
-      std::make_unique<ScopedAnalysis>(result.program, *provisionalAnalysis);
-  MirDefinedFailureEffects finalEffects =
-      deriveMirDefinedFailureEffects(result.program);
-  for (int round = 0; round < maximumEffectRounds && effects != finalEffects;
-       ++round) {
-    effects = finalEffects;
-    resultAnalysis.reset();
-    if (reuse)
-      rounds.previous = &result.program;
-    else
-      result = {};
-    result = lowerProgram(source, failureMetadata, effects, true, reuse,
-                          &provisional.program, provisionalAnalysis.get());
-    resultAnalysis =
-        std::make_unique<ScopedAnalysis>(result.program, *provisionalAnalysis);
-    finalEffects = deriveMirDefinedFailureEffects(result.program);
-  }
-  provisionalAnalysis.reset();
-  provisional = {};
-  const bool exactSummaries =
-      effects == finalEffects &&
-      exactDefinedFailureSummaries(effects, result.program);
-  const auto verifyResult = [&] {
-    if (retention == ProofRetention::Discard)
-      return mir_detail::verifyMirProgramWithVerifiedBodies(
-          result.program, nullptr, verification);
-    return verifyMirProgram(result.program, requiredMirVerificationComponents,
-                            verification);
-  };
+  auto result = lowerProgram(source, failureMetadata);
+  if (!result.valid())
+    return result;
+  // No provisional proof crosses a component boundary. Reconstruct the
+  // contracts and verify every body against the completed immutable program.
+  MirCarrierAnalysis analysis(result.program);
+  const MirCarrierAnalysisScope scope(analysis);
+  const auto effects = deriveMirDefinedFailureEffects(result.program);
+  const auto proof =
+      retention == ProofRetention::Discard
+          ? mir_detail::verifyMirProgramWithVerifiedBodies(
+                result.program, nullptr, verification)
+          : verifyMirProgram(result.program, requiredMirVerificationComponents,
+                             verification);
+  for (const auto &error : proof.errors)
+    result.errors.push_back({.body = {error.bodyKind, error.owner},
+                             .block = error.block,
+                             .instruction = error.instruction,
+                             .message = error.message,
+                             .borrow = error.borrow});
   result.program.valid_ =
-      result.program.valid_ && exactSummaries && verifyResult().valid();
-  resultAnalysis.reset();
+      proof.valid() && exactDefinedFailureSummaries(effects, result.program);
   return result;
 }
 
-MirLoweringResult MirLowerer::lowerProgram(
-    const HirProgram &source, const FailureMetadata &failureMetadata,
-    const MirDefinedFailureEffects &definedFailureEffects,
-    bool includeHostedStartup, mir_detail::LoweringRounds *rounds,
-    const MirProgram *retainingProgram,
-    MirCarrierAnalysis *sharedRetainingAnalysis) const {
+MirLoweringResult
+MirLowerer::lowerProgram(const HirProgram &source,
+                         const FailureMetadata &failureMetadata) const {
   countWork(WorkKind::MirProgramRound);
-  // Calls are interpreted against the previous, immutable MIR snapshot, never
-  // the output program being assembled by this lowering pass. Rounds over
-  // one snapshot share its analysis and call summaries.
-  std::unique_ptr<MirCarrierAnalysis> ownRetainingAnalysis;
-  if (retainingProgram &&
-      (!sharedRetainingAnalysis ||
-       &sharedRetainingAnalysis->program() != retainingProgram))
-    ownRetainingAnalysis =
-        std::make_unique<MirCarrierAnalysis>(*retainingProgram);
-  MirCarrierAnalysis *const retainingAnalysis =
-      ownRetainingAnalysis ? ownRetainingAnalysis.get()
-      : retainingProgram   ? sharedRetainingAnalysis
-                           : nullptr;
+  MirDefinedFailureEffects definedFailureEffects;
+  definedFailureEffects.functions.assign(source.functionInstances().size(),
+                                         true);
+  definedFailureEffects.constructors.assign(
+      source.constructorInstances().size(), true);
+  definedFailureEffects.destructors.assign(source.destructorInstances().size(),
+                                           true);
   MirLoweringResult result;
   if (!source.valid()) {
     result.program.valid_ = false;
@@ -521,18 +404,6 @@ MirLoweringResult MirLowerer::lowerProgram(
     }
     result.program.payloadEnums_.push_back(std::move(lowered));
   }
-  // Failure-effect bootstrapping still verifies exact storage identities and
-  // initializer effects. Retain the real module in every round: an empty
-  // provisional module would turn owning global receivers into unproved
-  // dynamic calls, even when their declaration fixes the complete type.
-  // Only the hosted entry wrapper waits for the derived failure contracts.
-  result.program.moduleBody = lowerBody(
-      rounds, source, failureMetadata, source.module(), MirBodyKind::Module,
-      SemanticType::Void, {}, definedFailureEffects, retainingProgram,
-      retainingAnalysis, valid, result.errors, 0, false, nullptr, nullptr,
-      nullptr, nullptr, &source.programInitializationPlan(),
-      &result.program.programInitialization);
-
   result.program.classes.reserve(source.classInstances().size());
   for (const HirClassInstance &instance : source.classInstances()) {
     MirClassInstance lowered{
@@ -593,20 +464,6 @@ MirLoweringResult MirLowerer::lowerProgram(
            .dropKind = field.info.traits.drop,
            .requiresActiveCleanup = field.requiresActiveCleanup});
     }
-    lowered.fieldInitializers =
-        lowerBody(rounds, source, failureMetadata, instance.fieldInitializers,
-                  MirBodyKind::FieldInitializers, SemanticType::Void, {},
-                  definedFailureEffects, retainingProgram, retainingAnalysis,
-                  valid, result.errors, instance.id, false, nullptr, nullptr,
-                  nullptr, nullptr, nullptr, nullptr,
-                  compilerTrustedSourceUnit(source, instance.sourceUnit));
-    lowered.staticFieldInitializers = lowerBody(
-        rounds, source, failureMetadata, instance.staticFieldInitializers,
-        MirBodyKind::StaticFieldInitializers, SemanticType::Void, {},
-        definedFailureEffects, retainingProgram, retainingAnalysis, valid,
-        result.errors, instance.id, false, nullptr, nullptr, nullptr, nullptr,
-        nullptr, nullptr,
-        compilerTrustedSourceUnit(source, instance.sourceUnit));
     for (auto field = instance.fields.rbegin(); field != instance.fields.rend();
          ++field) {
       if (field->info.traits.drop == DropKind::Lexical) {
@@ -621,41 +478,15 @@ MirLoweringResult MirLowerer::lowerProgram(
   }
 
   const auto &functions = source.functionInstances();
-  const auto lowerFunction = [&](std::size_t index,
-                                 MirCarrierAnalysis *analysis, bool &bodyValid,
-                                 std::vector<MirLoweringError> &errors) {
-    const auto &instance = functions[index];
-    // An instance whose body HIR omitted (see `HirFunctionInstance::
-    // bodyOmitted`) lowers as a signature-only declaration: its MIR body is
-    // the canonical bodyless skeleton over its parameter bindings, and its
-    // callers are checked against the signature contract recorded on the
-    // instance. The body lowerer recognises a bodyless definition by its
-    // missing source, so it lowers a copy without one. Body-derived program
-    // summaries (defined-failure effects, persistent-storage access) treat
-    // such a declaration conservatively, as every declaration.
-    std::optional<HirFunctionInstance> signatureOnly;
-    if (instance.bodyOmitted) {
-      signatureOnly = instance;
-      signatureOnly->source = nullptr;
-    }
-    const bool implicitZeroReturn = !instance.owner &&
-                                    instance.source != nullptr &&
-                                    instance.source->name().lexeme == "main";
-    result.program.functions[index].body = lowerBody(
-        rounds, source, failureMetadata, instance.body, MirBodyKind::Function,
-        instance.returnType, {}, definedFailureEffects, retainingProgram,
-        analysis, bodyValid, errors, instance.id, implicitZeroReturn, nullptr,
-        signatureOnly ? &*signatureOnly : &instance, nullptr, nullptr, nullptr,
-        nullptr, compilerTrustedSourceUnit(source, instance.sourceUnit));
-  };
-  // Class metadata, signatures and imports are published in HIR order. Only
-  // dense owner IDs give each worker exclusive access to a previous-round
-  // body and to its own callee-effect dependency list.
-  unsigned workers = MirBodyWorkers::count(functions.size(), functionJobs);
   result.program.functions.reserve(functions.size());
   for (const HirFunctionInstance &instance : functions) {
-    if (instance.id != result.program.functions.size() + 1)
-      workers = 1;
+
+    // Membership requires the exact checked producer closure, including
+    // MIR's no-ambient-storage proof. An editor omission has no such proof.
+    if (instance.bodyOmitted && source.packageEntries().contains(instance.id)) {
+      result.program.checkedPackageDefinitions_.insert(instance.id);
+      result.program.noAmbientStorageImports_.insert(instance.id);
+    }
     if (instance.source && !instance.source->body() && !instance.bodyOmitted &&
         instance.linkage == LanguageLinkage::Gti) {
       const auto &units = source.analysisSeal().sourceGraph.units;
@@ -693,114 +524,68 @@ MirLoweringResult MirLowerer::lowerProgram(
       }
       callableParameters.emplace_back(std::move(lowered));
     }
-    // Publish the entry and its argument adapter together with hosted startup.
-    // Preserve an orphan adapter on a non-entry for the verifier to reject.
-    const bool deferEntry =
-        !includeHostedStartup && instance.entryKind != ProgramEntryKind::None;
     result.program.functions.push_back(
-        {.id = instance.id,
-         .declaration = instance.declaration,
-         .typeArguments = instance.typeArguments,
-         .valueArguments = instance.valueArguments,
-         .owner = instance.owner,
-         .returnType = instance.returnType,
-         .parameterTypes = instance.parameterTypes,
-         .ownerlessTextParameters = instance.ownerlessTextParameters,
-         .ownerlessTextFields = instance.ownerlessTextFields,
-         .publishedTextFields = instance.publishedTextFields,
-         .dependentTextReturn = instance.dependentTextReturn,
-         .parameterBindings = instance.parameterBindings,
-         .entryKind = deferEntry ? ProgramEntryKind::None : instance.entryKind,
-         .entryArgumentAppendTarget =
-             deferEntry ? std::nullopt : instance.entryArgumentAppendTarget,
-         .staticMember = instance.staticMember,
-         .receiverMutability = instance.source == nullptr
-                                   ? ReceiverMutability::ReadOnly
-                                   : instance.source->receiverMutability(),
-         .overloadedOperator =
-             instance.source == nullptr || !instance.source->operatorName()
-                 ? std::nullopt
-                 : std::optional{instance.source->operatorName()->kind},
-         .constexprFunction = instance.constexprFunction,
-         .proceduralFunction = instance.proceduralFunction,
-         .requiresUnsafe = instance.requiresUnsafe,
-         .neverReturns = instance.neverReturns,
-         .tracksCaller = instance.tracksCaller,
-         .codegenAttributes = instance.codegenAttributes,
-         .cThreadOperation = instance.cThreadOperation,
-         .threadConfinedCallback = instance.threadConfinedCallback,
-         .processMemoryOperation = instance.processMemoryOperation,
-         .returnBorrowOrigin = instance.returnBorrowOrigin,
-         .explicitReturnBorrowOrigin = instance.explicitReturnBorrowOrigin,
-         .returnBorrowParameter = instance.returnBorrowParameter,
-         .returnBorrowAccess = instance.returnBorrowAccess,
-         .returnBorrowParameters = instance.returnBorrowParameters,
-         .returnBorrowFields = instance.returnBorrowFields,
-         .completeReturnBorrow = instance.completeReturnBorrow,
-         .returnBorrowPlace = instance.returnBorrowPlace,
-         .restoresReferenceResult = instance.restoresReferenceResult,
-         .restoredBorrowFields = instance.restoredBorrowFields,
-         .ownedPointeeProjection = instance.ownedPointeeProjection,
-         .linkage = instance.linkage,
-         .externalSymbol = instance.externalSymbol,
-         .cArrayCountParameter = instance.cArrayCountParameter,
-         .virtualMethod = instance.virtualMethod,
-         .pureVirtual = instance.pureVirtual,
-         .overrideMethod = instance.overrideMethod,
-         .virtualRoots = instance.virtualRoots,
-         .callableParameters = std::move(callableParameters),
-         .definitionKind =
-             instance.source == nullptr || instance.bodyOmitted
-                 ? MirFunctionInstance::DefinitionKind::Declaration
-             : instance.source->runtimeBinding()
-                 ? MirFunctionInstance::DefinitionKind::RuntimeBinding
-             : instance.source->body() != nullptr
-                 ? MirFunctionInstance::DefinitionKind::Source
-                 : MirFunctionInstance::DefinitionKind::Declaration,
-         .mayRaiseDefinedFailure =
-             definedFailureEffects.functions.empty() || instance.id == 0 ||
-             instance.id > definedFailureEffects.functions.size() ||
-             definedFailureEffects.functions[instance.id - 1]});
+        {MirFunctionContract{
+             .id = instance.id,
+             .declaration = instance.declaration,
+             .typeArguments = instance.typeArguments,
+             .valueArguments = instance.valueArguments,
+             .owner = instance.owner,
+             .returnType = instance.returnType,
+             .parameterTypes = instance.parameterTypes,
+             .ownerlessTextParameters = instance.ownerlessTextParameters,
+             .ownerlessTextFields = instance.ownerlessTextFields,
+             .publishedTextFields = instance.publishedTextFields,
+             .dependentTextReturn = instance.dependentTextReturn,
+             .parameterBindings = instance.parameterBindings,
+             .entryKind = instance.entryKind,
+             .entryArgumentAppendTarget = instance.entryArgumentAppendTarget,
+             .staticMember = instance.staticMember,
+             .receiverMutability = instance.source == nullptr
+                                       ? ReceiverMutability::ReadOnly
+                                       : instance.source->receiverMutability(),
+             .overloadedOperator =
+                 instance.source == nullptr || !instance.source->operatorName()
+                     ? std::nullopt
+                     : std::optional{instance.source->operatorName()->kind},
+             .constexprFunction = instance.constexprFunction,
+             .proceduralFunction = instance.proceduralFunction,
+             .requiresUnsafe = instance.requiresUnsafe,
+             .neverReturns = instance.neverReturns,
+             .tracksCaller = instance.tracksCaller,
+             .codegenAttributes = instance.codegenAttributes,
+             .cThreadOperation = instance.cThreadOperation,
+             .threadConfinedCallback = instance.threadConfinedCallback,
+             .processMemoryOperation = instance.processMemoryOperation,
+             .returnBorrowOrigin = instance.returnBorrowOrigin,
+             .explicitReturnBorrowOrigin = instance.explicitReturnBorrowOrigin,
+             .returnBorrowParameter = instance.returnBorrowParameter,
+             .returnBorrowAccess = instance.returnBorrowAccess,
+             .returnBorrowParameters = instance.returnBorrowParameters,
+             .returnBorrowFields = instance.returnBorrowFields,
+             .completeReturnBorrow = instance.completeReturnBorrow,
+             .returnBorrowPlace = instance.returnBorrowPlace,
+             .restoresReferenceResult = instance.restoresReferenceResult,
+             .restoredBorrowFields = instance.restoredBorrowFields,
+             .ownedPointeeProjection = instance.ownedPointeeProjection,
+             .linkage = instance.linkage,
+             .externalSymbol = instance.externalSymbol,
+             .cArrayCountParameter = instance.cArrayCountParameter,
+             .virtualMethod = instance.virtualMethod,
+             .pureVirtual = instance.pureVirtual,
+             .overrideMethod = instance.overrideMethod,
+             .virtualRoots = instance.virtualRoots,
+             .callableParameters = std::move(callableParameters),
+             .definitionKind =
+                 instance.source == nullptr || instance.bodyOmitted
+                     ? MirFunctionInstance::DefinitionKind::Declaration
+                 : instance.source->runtimeBinding()
+                     ? MirFunctionInstance::DefinitionKind::RuntimeBinding
+                 : instance.source->body() != nullptr
+                     ? MirFunctionInstance::DefinitionKind::Source
+                     : MirFunctionInstance::DefinitionKind::Declaration},
+         {}});
   }
-  if (peakFunctionWorkers)
-    *peakFunctionWorkers = std::max<std::size_t>(*peakFunctionWorkers, workers);
-  if (workers == 1) {
-    for (std::size_t index = 0; index < functions.size(); ++index)
-      lowerFunction(index, retainingAnalysis, valid, result.errors);
-  } else {
-    struct Completion {
-      bool valid = true;
-      std::vector<MirLoweringError> errors;
-      MirCleanupSharingStatistics sharing;
-    };
-    std::vector<Completion> completed(functions.size());
-    const bool shareExits = shareExitCleanup_;
-    const bool shareFailures = shareFailureCleanup_;
-    MirBodyWorkers::run(
-        workers, functions.size(), retainingAnalysis,
-        MirBodyWorkers::Input::Detached,
-        [&](std::size_t index, MirCarrierAnalysis *analysis) {
-          shareExitCleanup_ = shareExits;
-          shareFailureCleanup_ = shareFailures;
-          auto &slot = completed[index];
-          lowerFunction(index, analysis, slot.valid, slot.errors);
-          slot.sharing = std::exchange(cleanupSharingStatistics_, {});
-        });
-    // Lowering failures, diagnostics and fallback statistics follow the
-    // exact serial order even when other workers finished first.
-    for (auto &slot : completed) {
-      valid = valid && slot.valid;
-      for (auto &error : slot.errors)
-        result.errors.push_back(std::move(error));
-      auto &stats = cleanupSharingStatistics_;
-      stats.exitSharingBodies += slot.sharing.exitSharingBodies;
-      stats.exitSharingBodyFallbacks += slot.sharing.exitSharingBodyFallbacks;
-      if (slot.sharing.exitSharingBodyFallbacks)
-        stats.lastExitSharingBodyFallback =
-            std::move(slot.sharing.lastExitSharingBodyFallback);
-    }
-  }
-
   if (const std::optional<HirEmbeddingPlan> &sourcePlan =
           source.embeddingPlan()) {
     MirEmbeddingPlan plan{.abiVersion = sourcePlan->abiVersion};
@@ -829,36 +614,8 @@ MirLoweringResult MirLowerer::lowerProgram(
     result.program.embeddingPlan_ = std::move(plan);
   }
 
-  result.program.nativeCallbacks.reserve(
-      source.nativeCallbackAdapters().size());
-  for (const HirNativeCallbackAdapter &adapter :
-       source.nativeCallbackAdapters()) {
-    const MirFunctionInstance *target =
-        result.program.findFunctionInstance(adapter.target);
-    if (target == nullptr) {
-      valid = false;
-      continue;
-    }
-    result.program.nativeCallbacks.push_back(
-        {.id = adapter.id,
-         .target = adapter.target,
-         .type = adapter.type,
-         .cThreadCallback = adapter.cThreadCallback,
-         .targetMayRaiseDefinedFailure = target->mayRaiseDefinedFailure,
-         .failurePolicy = MirNativeCallbackFailurePolicy::TerminateInvocation,
-         .catchesNativeExceptions = true});
-  }
-
   result.program.constructors.reserve(source.constructorInstances().size());
   for (const HirConstructorInstance &instance : source.constructorInstances()) {
-    const MirClassInstance *constructorOwner =
-        result.program.findClassInstance(instance.owner);
-    // An omitted constructor body lowers as a declaration, as above.
-    std::optional<HirConstructorInstance> signatureOnly;
-    if (instance.bodyOmitted) {
-      signatureOnly = instance;
-      signatureOnly->source = nullptr;
-    }
     std::vector<MirConstructorInitializer> initializers;
     initializers.reserve(instance.initializers.size());
     for (const HirConstructorInitializer &initializer : instance.initializers) {
@@ -897,74 +654,21 @@ MirLoweringResult MirLowerer::lowerProgram(
                                         instance.source->body() != nullptr))
                  ? MirDefinitionKind::Source
                  : MirDefinitionKind::Declaration,
-         .mayRaiseDefinedFailure =
-             definedFailureEffects.constructors.empty() || instance.id == 0 ||
-             instance.id > definedFailureEffects.constructors.size() ||
-             definedFailureEffects.constructors[instance.id - 1],
-         .initializers = std::move(initializers),
-         .body = lowerBody(
-             rounds, source, failureMetadata, instance.body,
-             MirBodyKind::Constructor, SemanticType::Void,
-             instance.initializerValues, definedFailureEffects,
-             retainingProgram, retainingAnalysis, valid, result.errors,
-             instance.id, false, &instance.initializers, nullptr,
-             signatureOnly ? &*signatureOnly : &instance, nullptr, nullptr,
-             nullptr, compilerTrustedSourceUnit(source, instance.sourceUnit),
-             constructorOwner)});
-    auto &lowered = result.program.constructors.back();
-    if (constructorOwner && constructorOwner->polymorphic &&
-        lowered.definitionKind == MirDefinitionKind::Source) {
-      const auto stateBase = std::find_if(
-          constructorOwner->bases.begin(), constructorOwner->bases.end(),
-          [](const auto &base) { return !base.interface; });
-      if (stateBase == constructorOwner->bases.end()) {
-        lowered.dispatchState =
-            MirConstructorDispatchState{.activeClass = constructorOwner->id};
-      } else {
-        for (const auto &block : lowered.body.blocks)
-          for (const auto &instruction : block.instructions) {
-            const auto *place =
-                instruction.destination
-                    ? lowered.body.findPlace(*instruction.destination)
-                    : nullptr;
-            if (instruction.kind == MirInstructionKind::InitializeBase &&
-                place && place->root == MirPlaceRootKind::This &&
-                place->projections.size() == 1 &&
-                place->projections.front().kind == MirProjectionKind::Base &&
-                place->projections.front().selection == stateBase->instance)
-              lowered.dispatchState = MirConstructorDispatchState{
-                  .activeClass = constructorOwner->id,
-                  .afterBaseInitialization = instruction.id};
-          }
-      }
-    }
+         .initializers = std::move(initializers)});
   }
-
   result.program.destructors.reserve(source.destructorInstances().size());
   for (const HirDestructorInstance &instance : source.destructorInstances()) {
     // An omitted destructor body is empty, which already lowers to the
     // bodyless skeleton; only its definition kind changes.
-    result.program.destructors.push_back(
-        {.codegenAttributes = instance.codegenAttributes,
-         .id = instance.id,
-         .owner = instance.owner,
-         .definitionKind = !instance.bodyOmitted &&
-                                   instance.source != nullptr &&
-                                   instance.source->body() != nullptr
-                               ? MirDefinitionKind::Source
-                               : MirDefinitionKind::Declaration,
-         .mayRaiseDefinedFailure =
-             definedFailureEffects.destructors.empty() || instance.id == 0 ||
-             instance.id > definedFailureEffects.destructors.size() ||
-             definedFailureEffects.destructors[instance.id - 1],
-         .body = lowerBody(
-             rounds, source, failureMetadata, instance.body,
-             MirBodyKind::Destructor, SemanticType::Void, {},
-             definedFailureEffects, retainingProgram, retainingAnalysis, valid,
-             result.errors, instance.id, false, nullptr, nullptr, nullptr,
-             nullptr, nullptr, nullptr,
-             compilerTrustedSourceUnit(source, instance.sourceUnit), nullptr,
-             &instance)});
+    result.program.destructors.push_back({
+        .codegenAttributes = instance.codegenAttributes,
+        .id = instance.id,
+        .owner = instance.owner,
+        .definitionKind = !instance.bodyOmitted && instance.source != nullptr &&
+                                  instance.source->body() != nullptr
+                              ? MirDefinitionKind::Source
+                              : MirDefinitionKind::Declaration,
+    });
     // A polymorphic class's source destructor runs under its own class:
     // the lifecycle-dispatch contract every backend lowers.
     auto &lowered = result.program.destructors.back();
@@ -1005,16 +709,50 @@ MirLoweringResult MirLowerer::lowerProgram(
               ? instance.captureRequiresActiveCleanup[capture]
               : false);
     }
-    lowered.body = lowerBody(
-        rounds, source, failureMetadata, instance.body, MirBodyKind::Lambda,
-        instance.returnType, {}, definedFailureEffects, retainingProgram,
-        retainingAnalysis, valid, result.errors, instance.id, false, nullptr,
-        nullptr, nullptr, &instance, nullptr, nullptr,
-        instance.source != nullptr &&
-            compilerTrustedSourcePath(
-                source, instance.source->bracket().source.text()));
     result.program.lambdas.push_back(std::move(lowered));
   }
+
+  // Allocate the complete set of immutable signatures before scheduling any
+  // calls. The public IDs and diagnostics retain their source order.
+  auto dense = [](const auto &instances) {
+    std::size_t next = 0;
+    for (const auto &row : instances)
+      if (row.id != ++next)
+        return false;
+    return true;
+  };
+  if (!dense(result.program.functions) || !dense(result.program.classes) ||
+      !dense(result.program.constructors) ||
+      !dense(result.program.destructors) || !dense(result.program.lambdas)) {
+    result.program.valid_ = false;
+    return result;
+  }
+  // Forming a callback needs the adapter identity and type, even in a
+  // component unrelated to the target. Fill the target effect once solved.
+  result.program.nativeCallbacks.reserve(
+      source.nativeCallbackAdapters().size());
+  for (const HirNativeCallbackAdapter &adapter :
+       source.nativeCallbackAdapters()) {
+    const MirFunctionInstance *target =
+        result.program.findFunctionInstance(adapter.target);
+    if (target == nullptr) {
+      valid = false;
+      continue;
+    }
+    result.program.nativeCallbacks.push_back(
+        {.id = adapter.id,
+         .target = adapter.target,
+         .type = adapter.type,
+         .cThreadCallback = adapter.cThreadCallback,
+         .failurePolicy = MirNativeCallbackFailurePolicy::TerminateInvocation,
+         .catchesNativeExceptions = true});
+  }
+
+  // EnsureThreadLocal can be proved failure-free for data initializers.
+  // Publish these storage contracts before solving the first component.
+  // Executable initializer bodies are roots and still follow their callees.
+  result.program.threadLocalStorage_.reserve(
+      source.threadLocalStorage().size());
   for (const HirThreadLocalStorage &storage : source.threadLocalStorage()) {
     MirThreadLocalStorage lowered{.symbol = storage.symbol,
                                   .sourceUnit = storage.sourceUnit,
@@ -1024,11 +762,6 @@ MirLoweringResult MirLowerer::lowerProgram(
                                   .requiresActiveCleanup =
                                       storage.requiresActiveCleanup,
                                   .dataInitializer = storage.dataInitializer};
-    lowered.initializer =
-        lowerBody(rounds, source, failureMetadata, storage.initializer,
-                  MirBodyKind::ThreadLocalInitializer, storage.type, {},
-                  definedFailureEffects, retainingProgram, retainingAnalysis,
-                  valid, result.errors, storage.symbol);
     const auto cleanup = mirUniqueCleanupType(result.program, storage.type);
     if (!cleanup && storage.requiresActiveCleanup) {
       valid = false;
@@ -1039,10 +772,297 @@ MirLoweringResult MirLowerer::lowerProgram(
     }
     result.program.threadLocalStorage_.push_back(std::move(lowered));
   }
-  if (includeHostedStartup) {
-    valid =
-        lowerHostedStartup(source, failureMetadata, result.program) && valid;
+
+  const auto lowerOne = [&](MirBodyAddress address,
+                            mir_detail::LoweringInputs &inputs,
+                            MirCarrierAnalysis *analysis, bool &bodyValid,
+                            std::vector<MirLoweringError> &errors) -> MirBody {
+    const MirProgram *retainingProgram =
+        analysis ? &analysis->program() : nullptr;
+    switch (address.kind) {
+    case MirBodyKind::Function: {
+      const auto &instance = source.functionInstances()[address.owner - 1];
+      // An instance whose body HIR omitted (see `HirFunctionInstance::
+      // bodyOmitted`) lowers as a signature-only declaration: its MIR body is
+      // the canonical bodyless skeleton over its parameter bindings, and its
+      // callers are checked against the signature contract recorded on the
+      // instance. The body lowerer recognises a bodyless definition by its
+      // missing source, so it lowers a copy without one. Body-derived program
+      // summaries (defined-failure effects, persistent-storage access) treat
+      // such a declaration conservatively, as every declaration.
+      std::optional<HirFunctionInstance> signatureOnly;
+      if (instance.bodyOmitted) {
+        signatureOnly = instance;
+        signatureOnly->source = nullptr;
+      }
+      const bool implicitZeroReturn = !instance.owner &&
+                                      instance.source != nullptr &&
+                                      instance.source->name().lexeme == "main";
+      return lowerBody(&inputs, source, failureMetadata, instance.body,
+                       MirBodyKind::Function, instance.returnType, {},
+                       definedFailureEffects, retainingProgram, analysis,
+                       bodyValid, errors, instance.id, implicitZeroReturn,
+                       nullptr, signatureOnly ? &*signatureOnly : &instance,
+                       nullptr, nullptr, nullptr, nullptr,
+                       compilerTrustedSourceUnit(source, instance.sourceUnit));
+    }
+    case MirBodyKind::Constructor: {
+      const auto &instance = source.constructorInstances()[address.owner - 1];
+      const MirClassInstance *constructorOwner =
+          result.program.findClassInstance(instance.owner);
+      // An omitted constructor body lowers as a declaration, as above.
+      std::optional<HirConstructorInstance> signatureOnly;
+      if (instance.bodyOmitted) {
+        signatureOnly = instance;
+        signatureOnly->source = nullptr;
+      }
+      return lowerBody(&inputs, source, failureMetadata, instance.body,
+                       MirBodyKind::Constructor, SemanticType::Void,
+                       instance.initializerValues, definedFailureEffects,
+                       retainingProgram, analysis, bodyValid, errors,
+                       instance.id, false, &instance.initializers, nullptr,
+                       signatureOnly ? &*signatureOnly : &instance, nullptr,
+                       nullptr, nullptr,
+                       compilerTrustedSourceUnit(source, instance.sourceUnit),
+                       constructorOwner);
+    }
+    case MirBodyKind::Destructor: {
+      const auto &instance = source.destructorInstances()[address.owner - 1];
+      return lowerBody(&inputs, source, failureMetadata, instance.body,
+                       MirBodyKind::Destructor, SemanticType::Void, {},
+                       definedFailureEffects, retainingProgram, analysis,
+                       bodyValid, errors, instance.id, false, nullptr, nullptr,
+                       nullptr, nullptr, nullptr, nullptr,
+                       compilerTrustedSourceUnit(source, instance.sourceUnit),
+                       nullptr, &instance);
+    }
+    case MirBodyKind::Lambda: {
+      const auto &instance = source.lambdaInstances()[address.owner - 1];
+      return lowerBody(
+          &inputs, source, failureMetadata, instance.body, MirBodyKind::Lambda,
+          instance.returnType, {}, definedFailureEffects, retainingProgram,
+          analysis, bodyValid, errors, instance.id, false, nullptr, nullptr,
+          nullptr, &instance, nullptr, nullptr,
+          instance.source != nullptr &&
+              compilerTrustedSourcePath(
+                  source, instance.source->bracket().source.text()));
+    }
+    case MirBodyKind::FieldInitializers: {
+      const auto &instance = source.classInstances()[address.owner - 1];
+      return lowerBody(
+          &inputs, source, failureMetadata, instance.fieldInitializers,
+          MirBodyKind::FieldInitializers, SemanticType::Void, {},
+          definedFailureEffects, retainingProgram, analysis, bodyValid, errors,
+          instance.id, false, nullptr, nullptr, nullptr, nullptr, nullptr,
+          nullptr, compilerTrustedSourceUnit(source, instance.sourceUnit));
+    }
+    case MirBodyKind::StaticFieldInitializers: {
+      const auto &instance = source.classInstances()[address.owner - 1];
+      return lowerBody(
+          &inputs, source, failureMetadata, instance.staticFieldInitializers,
+          MirBodyKind::StaticFieldInitializers, SemanticType::Void, {},
+          definedFailureEffects, retainingProgram, analysis, bodyValid, errors,
+          instance.id, false, nullptr, nullptr, nullptr, nullptr, nullptr,
+          nullptr, compilerTrustedSourceUnit(source, instance.sourceUnit));
+    }
+
+    default:
+      bodyValid = false;
+      return {};
+    }
+  };
+  // Bodies are detached while their cohort runs. Only the publishing
+  // thread mutates this table, after all readers have joined.
+  std::vector<mir_detail::MirFunctionSummary> summaries;
+  summaries.reserve(result.program.functions.size());
+  for (const auto &function : result.program.functions)
+    summaries.push_back({.contract = function});
+  struct Completion {
+    MirBody body;
+    bool valid = true;
+    std::vector<MirLoweringError> errors;
+    MirCleanupSharingStatistics sharing;
+    mir_detail::LoweringInputs inputs;
+  };
+  auto lowerGroup = [&](std::span<const MirBodyAddress> group, bool recursive) {
+    if (group.empty())
+      return;
+    // Only the members of a recursive component need a provisional shape.
+    // Their first attempt has no retaining authority. Subsequent attempts
+    // read the entire previous component while writing detached output.
+    const auto workers = MirBodyWorkers::count(group.size(), functionJobs);
+    if (peakFunctionWorkers)
+      *peakFunctionWorkers =
+          std::max<std::size_t>(*peakFunctionWorkers, workers);
+    const auto shareExits = shareExitCleanup_,
+               shareFailures = shareFailureCleanup_;
+    // Allow a dependency to travel around the entire cycle, plus the
+    // original refinement budget for interactions with cleanup and loans.
+    constexpr std::size_t refinementBudget = 10;
+    for (std::size_t round = 0; round < group.size() + refinementBudget;
+         ++round) {
+      const bool seed = recursive && round == 0;
+      std::vector<Completion> next(group.size());
+      {
+        std::optional<MirCarrierAnalysis> snapshot;
+        if (!seed)
+          snapshot.emplace(result.program).readPredecessors(summaries);
+        auto run = [&](std::size_t i, MirCarrierAnalysis *analysis) {
+          auto &slot = next[i];
+          if (workers != 1) {
+            shareExitCleanup_ = shareExits;
+            shareFailureCleanup_ = shareFailures;
+          }
+          slot.inputs.functions = summaries;
+          slot.body = lowerOne(group[i], slot.inputs, analysis, slot.valid,
+                               slot.errors);
+          if (workers != 1)
+            slot.sharing = std::exchange(cleanupSharingStatistics_, {});
+        };
+        auto *parent = snapshot ? &*snapshot : nullptr;
+        if (workers == 1) {
+          for (std::size_t i = 0; i < group.size(); ++i)
+            run(i, parent);
+        } else {
+          MirBodyWorkers::run(workers, group.size(), parent,
+                              MirBodyWorkers::Input::Detached, run);
+        }
+        // Recursive attempts can see a provisional peer. Discard those
+        // relations and let a downstream reader solve the closed component.
+        if (!recursive)
+          snapshot->publishPredecessors(summaries);
+      }
+      bool stable = !seed;
+      for (std::size_t i = 0; i < group.size(); ++i) {
+        auto &slot = next[i];
+        auto *dest = findMirBody(result.program, group[i]);
+        if (!dest) {
+          valid = false;
+          return;
+        }
+        if (recursive && *dest != slot.body)
+          stable = false;
+        *dest = std::move(slot.body);
+        if (group[i].kind == MirBodyKind::Function) {
+          const auto index = group[i].owner - 1;
+          auto &summary = summaries[index];
+          if (recursive && summary.ownedContents != slot.inputs.owned)
+            stable = false;
+          summary.ownedContents = std::move(slot.inputs.owned);
+          summary.copiedReferenceParameter =
+              mir_detail::MirFunctionSummary::copiedParameter(
+                  result.program.functions[index]);
+        }
+        auto &stats = cleanupSharingStatistics_;
+        stats.exitSharingBodies += slot.sharing.exitSharingBodies;
+        stats.exitSharingBodyFallbacks += slot.sharing.exitSharingBodyFallbacks;
+        if (slot.sharing.exitSharingBodyFallbacks)
+          stats.lastExitSharingBodyFallback =
+              std::move(slot.sharing.lastExitSharingBodyFallback);
+      }
+      mir_detail::deriveComponentFailures(result.program, group,
+                                          definedFailureEffects);
+      const mir_detail::BodyFailureInputs current(definedFailureEffects,
+                                                  nullptr);
+      for (std::size_t i = 0; i < group.size(); ++i) {
+        const auto [kind, id] = group[i];
+        if (kind == MirBodyKind::Function)
+          result.program.functions[id - 1].mayRaiseDefinedFailure =
+              definedFailureEffects.functions[id - 1];
+        if (kind == MirBodyKind::Constructor)
+          result.program.constructors[id - 1].mayRaiseDefinedFailure =
+              definedFailureEffects.constructors[id - 1];
+        if (kind == MirBodyKind::Destructor)
+          result.program.destructors[id - 1].mayRaiseDefinedFailure =
+              definedFailureEffects.destructors[id - 1];
+        for (const auto &read : next[i].inputs.reads)
+          if (current.mayRaise(read.kind, read.id) != read.mayRaise)
+            stable = false;
+      }
+      if (!stable && recursive)
+        continue;
+      valid = valid && stable;
+      for (auto &slot : next) {
+        valid = valid && slot.valid;
+        for (auto &error : slot.errors)
+          result.errors.push_back(std::move(error));
+      }
+      return;
+    }
+    valid = false;
+    result.errors.push_back(
+        {.body = group.front(),
+         .message = "recursive MIR lowering did not converge"});
+  };
+  for (const auto &level :
+       mir_detail::loweringSchedule(source, result.program)) {
+    lowerGroup(level.singletons, false);
+    for (const auto &cycle : level.cycles)
+      lowerGroup(cycle, true);
   }
+  std::stable_sort(result.errors.begin(), result.errors.end(),
+                   [](const auto &a, const auto &b) {
+                     return std::tie(a.body.kind, a.body.owner) <
+                            std::tie(b.body.kind, b.body.owner);
+                   });
+  for (auto &lowered : result.program.constructors) {
+    const auto *constructorOwner =
+        result.program.findClassInstance(lowered.owner);
+    if (constructorOwner && constructorOwner->polymorphic &&
+        lowered.definitionKind == MirDefinitionKind::Source) {
+      const auto stateBase = std::find_if(
+          constructorOwner->bases.begin(), constructorOwner->bases.end(),
+          [](const auto &base) { return !base.interface; });
+      if (stateBase == constructorOwner->bases.end()) {
+        lowered.dispatchState =
+            MirConstructorDispatchState{.activeClass = constructorOwner->id};
+      } else {
+        for (const auto &block : lowered.body.blocks)
+          for (const auto &instruction : block.instructions) {
+            const auto *place =
+                instruction.destination
+                    ? lowered.body.findPlace(*instruction.destination)
+                    : nullptr;
+            if (instruction.kind == MirInstructionKind::InitializeBase &&
+                place && place->root == MirPlaceRootKind::This &&
+                place->projections.size() == 1 &&
+                place->projections.front().kind == MirProjectionKind::Base &&
+                place->projections.front().selection == stateBase->instance)
+              lowered.dispatchState = MirConstructorDispatchState{
+                  .activeClass = constructorOwner->id,
+                  .afterBaseInitialization = instruction.id};
+          }
+      }
+    }
+  }
+
+  for (auto &adapter : result.program.nativeCallbacks)
+    adapter.targetMayRaiseDefinedFailure =
+        summaries[adapter.target - 1].contract.mayRaiseDefinedFailure;
+
+  // Module initialization and TLS are roots. Lower them after their callees.
+  mir_detail::LoweringInputs roots{.functions = summaries};
+  MirCarrierAnalysis rootAnalysis(result.program);
+  rootAnalysis.readPredecessors(summaries);
+  auto *retainingAnalysis = &rootAnalysis;
+  const auto *retainingProgram = &result.program;
+  result.program.moduleBody = lowerBody(
+      &roots, source, failureMetadata, source.module(), MirBodyKind::Module,
+      SemanticType::Void, {}, definedFailureEffects, retainingProgram,
+      retainingAnalysis, valid, result.errors, 0, false, nullptr, nullptr,
+      nullptr, nullptr, &source.programInitializationPlan(),
+      &result.program.programInitialization);
+
+  for (std::size_t i = 0; i < source.threadLocalStorage().size(); ++i) {
+    const auto &storage = source.threadLocalStorage()[i];
+    auto &lowered = result.program.threadLocalStorage_[i];
+    lowered.initializer =
+        lowerBody(&roots, source, failureMetadata, storage.initializer,
+                  MirBodyKind::ThreadLocalInitializer, storage.type, {},
+                  definedFailureEffects, retainingProgram, retainingAnalysis,
+                  valid, result.errors, storage.symbol);
+  }
+  valid = lowerHostedStartup(source, failureMetadata, result.program) && valid;
   result.program.threadTasks.reserve(source.threadTaskAdapters().size());
   for (const HirThreadTaskAdapter &adapter : source.threadTaskAdapters()) {
     const HirFunctionInstance *functionTarget =

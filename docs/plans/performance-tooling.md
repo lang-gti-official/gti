@@ -47,22 +47,33 @@ generic library costs:
 | MIR bodies checked | 1,322 | 904 |
 | LLVM functions emitted | 173 | 173 |
 
-The test bounds each count about a quarter above the edit column. The bounds
-may only be lowered. The design that is meant to lower them, and the slices
-with their count targets, are in
-[RFC 0016](https://github.com/lang-gti-official/rfcs/pull/17), accepted on
-2026-12-06. This
-section records measurements and the gate; it does not claim any part of that
-design is implemented.
+With callee-first scheduling the same edit records 287 MIR lowering calls,
+4 program passes and 642 verifier entries. One build can lower multiple
+programs. The other four counts are unchanged. The test bounds each count
+about a quarter above its measurement. Bounds may only be lowered.
+[RFC 0016](https://github.com/lang-gti-official/rfcs/pull/17) describes the
+remaining steps towards avoiding unchanged dependency work.
 
 ### RFC 0016 slice 4
 
 The compiler now derives private native names from concrete instance
 identities. The cross-process test relocates the entry, adds an unrelated
 reachable function and changes a lambda body. The work bounds stay unchanged.
-The next slice must validate dependency records by identity, install checked
-summaries and link package code without regenerating LLVM IR to identify it.
-The current package matching rules and all borrow checks still apply.
+
+### RFC 0016 slice 5
+
+Development package objects now bind by concrete input identity before body
+lowering. The same fixture imports three checked definitions at five call
+sites. The logic edit records 514 body analyses (280 generic), 149 HIR
+functions, 285 MIR bodies over four passes, 642 MIR checks and 168 emitted
+LLVM functions. The rebuilt executable matches a cache-disabled build byte
+for byte on macOS arm64.
+
+The producer currently exports closed native definitions with a verified
+absence of ambient storage access and no body-dependent return loans.
+Reaching zero upstream analyses still requires portable effect and loan
+summaries for the remaining definitions, including storage-dependent calls,
+and reuse of standard-library instances outside the package's coverage.
 
 ## RFC 0007: LLVM admission cost (2026-11-18)
 

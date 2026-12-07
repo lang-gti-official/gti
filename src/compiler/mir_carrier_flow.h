@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/mir.h"
+#include "gti/mir_lowering.h"
 
 #include <compare>
 #include <cstdint>
@@ -157,21 +158,12 @@ enum class MirClassTypeMatch { First, Unique };
 findMirClassByType(const MirProgram &program, const SemanticType &type,
                    MirClassTypeMatch match);
 
+namespace mir_detail {
+struct MirFunctionSummary;
+}
 class MirCarrierAnalysis {
 public:
   explicit MirCarrierAnalysis(const MirProgram &program);
-  // Starts from `donor`'s converged call summaries. Only for a program whose
-  // function bodies equal the donor program's (a copy differing in entry
-  // metadata, for example).
-  MirCarrierAnalysis(const MirProgram &program,
-                     const MirCarrierAnalysis &donor);
-  // Starts from `donor`'s converged summaries of every function whose whole
-  // summary input is unchanged in `program`: its body, and recursively every
-  // function, constructor and cleanup body it reaches. Everything else is
-  // recomputed. Function and class tables must otherwise agree (successive
-  // lowerings of one HIR program).
-  [[nodiscard]] static std::unique_ptr<MirCarrierAnalysis>
-  reusingUnchanged(const MirProgram &program, const MirCarrierAnalysis &donor);
   ~MirCarrierAnalysis();
   [[nodiscard]] const MirProgram &program() const;
   [[nodiscard]] MirCarrierFlow flow(const MirBody &body,
@@ -180,6 +172,12 @@ public:
   retainingStores(HirFunctionInstanceId function);
 
 private:
+  friend class MirLowerer;
+  // Only detached lowering uses these projections. The completed program's
+  // verifier starts with a fresh analysis and reconstructs all write sites.
+  void
+  readPredecessors(std::span<const mir_detail::MirFunctionSummary> summaries);
+  void publishPredecessors(std::span<mir_detail::MirFunctionSummary> summaries);
   friend class MirBodyWorkers;
   friend class MirCarrierAnalysisScope;
   friend const MirClassInstance *findMirClassByType(const MirProgram &,

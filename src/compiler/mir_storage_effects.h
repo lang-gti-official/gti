@@ -25,6 +25,15 @@ struct MirPersistentStorageAccess {
                          const MirPersistentStorageAccess &) = default;
 };
 
+// Summary rows have no body-local sites or dynamic index identities.
+struct MirStorageSummary {
+  std::vector<MirPersistentStorageAccess> accesses;
+  bool unknown = true;
+};
+
+[[nodiscard]] std::vector<MirStorageSummary>
+functionStorageSummaries(const MirProgram &program);
+
 using MirPersistentStorageEffectQuery =
     std::function<std::vector<MirPersistentStorageAccess>(
         MirBlockId, MirInstructionId, std::span<const SymbolId> ready)>;

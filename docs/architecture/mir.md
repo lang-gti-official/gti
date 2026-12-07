@@ -17,6 +17,23 @@ switch breaks retain their own targets; partial switches keep their unmatched
 continuation. Full-expression root/cleanup ordering remains independently
 verified, including when a generic compile-time branch contains the switch.
 
+## Checked package declarations
+
+A locally checked package function can enter MIR as a declaration with
+concrete parameter bindings. The package receipt belongs to the executable
+HIR inventory and follows the same reachable prefix as its instance. Staged
+evaluation cannot consume that receipt. MIR still constructs and verifies
+the caller, including loans, cleanup and defined-failure edges. Temporary
+arguments require provenance from a checked GTI definition. This fact is
+distinct from the proof of no ambient storage access and is excluded from
+staged archives. The ordinary producer, loan and result checks still apply.
+
+MIR records absence of ambient storage access only for an entry whose
+producer proved it for the complete call graph. Unknown or nonempty storage
+effects prevent export. Other effects stay conservative. The lowered program
+checks the final instance identity and seals the symbol mapping. LLVM must find that symbol
+in the admitted object set.
+
 ## Projected references and existing-value allocation
 
 A local reference initialized from a projected address retains that exact
@@ -372,7 +389,7 @@ selects the right-hand value. Deterministic printing remains in `mir_printer.cpp
 
 Lowering has three lifetimes. `mir_body_lowering.cpp` owns body-local IDs,
 scopes, loans, drops, CFG, and ordered source lowering;
-`mir_lowering.cpp` owns program inventory and the bounded effect fixed point;
+`mir_lowering.cpp` owns program inventory and publication in dependency order;
 and `mir_hosted_startup_builder.cpp` owns the generated entry schedule. No
 backend reconstructs hosted-startup policy.
 
@@ -593,10 +610,8 @@ dependency group rather than selecting one representative origin.
 A complete mapping may name static storage: its origin is `Global`, with the
 storage symbol in `globalRoot`, and its source path is built from that
 storage's own type. A capture-free `Symbol` place identifies that storage. The
-provisional failure-effect proof retains the real module and initialization
-inventory, so persistent-storage effects and exact receiver proofs have the same
-declaration authority as the final program; only hosted startup is omitted until
-the final lowering rounds.
+completed module, initialization plan and hosted startup adapter participate
+in independent whole-program verification after body lowering.
 A carrier whose contract names a global borrows the global's storage-typed
 place, not a place typed as the carrier. The per-input returned-field checks
 skip `Global` mappings, which have no call input; the global-origin check and
@@ -2891,10 +2906,9 @@ version 20's vector. Bodyless declarations, runtime bindings,
 recursive cycles, unsupported signatures or operations, and open call targets
 therefore remain `true` in the applicable vector. Program verification
 independently recomputes the proof and rejects an unproved `false` claim while
-permitting a conservative `true` claim. Lowering itself is stricter: it first
-builds and verifies a provisional all-conservative program, derives the
-three-kind summary, lowers a second time with those facts, then requires the
-final re-derived result and stored bits to agree before accepting the program.
+permitting a conservative `true` claim. Lowering requires exact agreement. It derives the
+three-kind summary in callee-first order and compares the stored bits with
+an independent derivation over the finished program.
 An exact static GTI call to a proved-failure-free target carries
 `FailurePropagationKind::None`; a static GTI call to a target that remains
 failure-capable carries `DirectCall`.
@@ -3268,56 +3282,47 @@ IDs are body-local and start at one.
 
 ## Lowering And Verification
 
-Editor verification derives failure effects from conservative inputs on every
-revision. Within that fixed point, body lowering records the function,
-constructor and destructor effects it reads, including targets still lacking a
-summary. A later round can move a previously lowered body into the new program
-when all those answers agree. A changed answer rebuilds its caller, and further
-changes propagate through following rounds. A reused body also needs the same
-source program for retaining calls. When the seed and the independently
-verified program differ, the first final round rebuilds under the verified
-retaining context. Later rounds share that immutable context. The module
-rebuilds its initialization plan on each round. Reuse ends with the current HIR
-and cleanup-sharing attempt. The assembled program goes through ordinary
-interprocedural verification.
+The compiler builds one signature table before lowering any implementation.
+It registers the native callback types and thread-local data initializers
+at this point so the failure analysis can distinguish creating a callback
+from invoking it, and a data read from running an initializer. Each callback
+receives its target's failure effect once the target is solved.
+`MirFunctionContract` holds the resolved return type, calling convention,
+reference and text dependencies, effect traits, escapes and failure policy.
+`MirFunctionSummary` combines this contract with whole-value copying through
+a shared formal, retained and returned inputs, opaque owner reads and ambient
+storage accesses. The carrier solver resolves concrete pack lanes before
+publishing a transfer. Instruction-local write sites stay with the verifier.
+An unknown return set differs from a proven empty set. Expensive projections
+are computed on demand. The structural encoder orders set-valued projections
+and preserves ordered argument and projection sequences. Its identity is
+local to the current instance numbering. It grants no verification authority.
 
-Project builds can lower independent functions concurrently within a round.
-The driver assigns up to four jobs. Small programs (fewer than 64 functions)
-and inputs without dense owner IDs keep the serial loop. The caller builds
-the signature table and allocates a callee-effect list for each function
-before dispatch. Each worker reads the same sealed HIR, failure effects and
-retaining program, and exclusively owns the current and previous body for
-its assigned ID. The caller joins all workers and collects diagnostics and
-cleanup fallback statistics in function order before it lowers constructors
-or advances the failure fixed point.
+`mir_lowering_schedule.cpp` derives dependencies from concrete HIR calls,
+initializers and cleanup obligations. A cleanup depends on every destructor
+in its recipe, including destructors of enum payloads and closure captures.
+An iterative strongly connected component
+walk orders callees before callers, including constructors, destructors, field
+initializers and lambdas. Independent bodies at one depth can run concurrently.
+Workers read an immutable inventory and produce detached bodies. The coordinator
+joins them before publishing summaries, then orders diagnostics by body address.
+Calls outside the known graph retain conservative effects.
 
-The same job budget applies to body checks on the provisional and final
-programs. Workers keep flow caches and recursion stacks private. A shared
-solver finishes the whole reachable call graph before handing a worker a
-callee summary. This sharing stays within one immutable
-program. Only verification of the program’s own bodies transfers flows
-back to the caller after the join. Detached bodies under construction do
-not contribute cached flows. The caller consumes results in inventory
-order alongside the remaining structural checks, then runs the normal
-whole-program storage, cleanup and lifetime checks. Optimizer comparisons
-against a verified input keep their separate loan recheck path.
+Each acyclic body is scheduled once. Only a recursive group starts with
+provisional bodies and iterates against its previous results. Publication
+requires stable bodies, opaque owner reads and all observed failure answers.
+Failure to converge rejects the program. Once workers join, an acyclic
+batch can publish the closed retaining relations it computed for earlier
+bodies. An unfinished dependency prevents publication. Recursive attempts
+discard their local relations. Downstream reads solve the finished cycle.
+Module and thread-local initializer bodies follow their callees. A rejected
+shared cleanup schedule can still trigger the existing unshared fallback.
 
-Seed and provisional MIR describe application bodies before the hosted entry
-adapter exists. The final rounds publish the entry declaration and its adapter
-together. Lowering verifies the provisional program in place. It retains the
-seed only while the next round can move bodies out of it, and releases
-provisional MIR after failure effects converge. The whole-program verifier
-caches final snapshots for later consumers. Its two-entry cache evicts the
-oldest snapshot before making a replacement copy.
-
-During the provisional pass each worker records which function bodies passed
-the body verifier against the seed. If the entire provisional program equals
-that seed, its program verifier can reuse these checks for the exact bodies
-at their original addresses. The equality includes every callee and cleanup
-body. Any difference requires fresh verification against the rebuilt program.
-This proof is available only during the synchronous provisional check. Checks
-of storage across calls, whole-program contracts and the final program still
-run. Observation queries always execute their own verifier.
+The verifier independently derives failure and escape information on the
+complete program and checks call contracts, carrier flow, storage, cleanup and
+lifetimes. No provisional body check substitutes for this verification.
+The whole-program verifier caches final snapshots for later consumers. Its
+two-entry cache evicts the oldest snapshot before making a replacement copy.
 
 Across revisions the editor's bounded MIR cache retains two structural facts.
 Dominance depends on the entry and successor lists of a validated CFG.
@@ -3929,12 +3934,10 @@ summaries at static calls and widen the actual caller storage; it
 evaluates all source inputs before updating any aliased destination. Each
 destination retains its own input set: independent writes in one invocation do
 not acquire each other's owners, while aliased destinations union both sets. Copies
-continue to carry independent dependency sets. An initial conservative lowering
-supplies transfer shapes for a second lowering that constructs caller retention
-and cleanup. The initial shape is not executable proof authority. Whole-program
-verification then reconstructs the callee effects and checks the rebuilt callers;
-subsequent failure-effect refinement uses that verified provisional program when
-deriving loan ends.
+continue to carry independent dependency sets. A caller uses its already lowered callees to
+construct retention and cleanup. Recursive peers start from a conservative
+shape and see only the preceding iteration. Whole-program verification
+then reconstructs callee effects and checks the assembled callers.
 Static helper summaries compose through the same analysis and are cached within
 one immutable-program analysis session. A nested constructor or destructor
 summary is reusable when its computation encountered no recursive cutoff and

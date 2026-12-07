@@ -5356,6 +5356,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       result.cache.packageCalls = packageCode->reusedCalls;
       result.cache.verifiedPackageUnits = packageCode->verifiedUnits;
       result.cache.checkedPackageFunctions = packageCode->checkedFunctions;
+      result.cache.importedPackageInstances =
+          packageCode->checkedEntries.size();
       result.cache.packageObjectUnits = packageCode->objectUnits;
       result.cache.reusedPackageObjectUnits = packageCode->reusedObjectUnits;
     }

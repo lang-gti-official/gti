@@ -1,0 +1,22 @@
+// An automatic generic package supplies its own concrete instance and caller. A consumer-only type, changed dependency and escaping borrow still need checking.
+$ gti run --verbose
+stderr: imported 3 checked package instances before body lowering
+$ sh -c "sed 's/pass(7) == 7/pass(9) == 9/' src/main.gti > edit && mv edit src/main.gti"
+$ gti run --verbose
+stderr: compiled library source/configuration/dependency fingerprints match
+stderr: imported 3 checked package instances before body lowering
+$ sh -c "sed 's/pass(42)/pass(41)/' lib/src/lib.gti > edit && mv edit lib/src/lib.gti"
+$ gti run
+? 1
+$ sh -c "cp lib/src/lib.gti clean.gti && sed 's/return pass(41);/state = 1; return pass(41);/' clean.gti > lib/src/lib.gti"
+$ gti build
+? 65
+stderr: GTI-S2045
+$ gti build --no-cache
+? 65
+stderr: GTI-S2045
+$ cp clean.gti lib/src/lib.gti
+$ cp dangling.gti src/main.gti
+$ gti build
+? 65
+stderr: GTI-S2017

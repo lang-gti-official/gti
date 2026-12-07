@@ -1000,7 +1000,8 @@ An interface and its implementations invalidate each other. The entry unit,
 changed units and their transitive importers still contribute all their
 declarations to HIR and MIR checking, including unreachable callers. Other
 units can reuse the previous check of their unused declarations. The current
-executable roots still demand and check every reachable instance. A private
+executable roots still demand every reachable instance. A matching checked
+package entry can satisfy a demand without reconstructing its body. A private
 compiler stamp authenticates the entire record. Tests, raw-pointer audits
 and cache-disabled builds take the complete path.
 
@@ -1011,8 +1012,8 @@ invalidate an otherwise identical assignment. Root selection and
 cleanup obligations still use the current semantic model. Both the application
 borrow check and executable MIR lowering can restore identical expression-boundary
 queries from the previous build. This includes checks in imported application
-bodies unreachable from `main`. Within each pass, later lowering rounds can
-reuse a body when its queried callee effects are unchanged. The complete
+bodies unreachable from `main`. Each pass schedules callees first and
+limits effect refinement to recursive groups. The complete
 application check still verifies the current program and its call contracts.
 Across invocations, an incremental executable or test build on macOS or Linux
 can also reuse the structural verification of a function body. The verifier
@@ -1028,8 +1029,7 @@ only after a successful compilation. A bounded set of per-user stamps in the
 system temporary directory ties each project record and its expression-boundary
 facts to the compiler configuration that produced them. A missing, replaced
 or damaged stamp sends the function through normal verification.
-Verbose output counts restored function proofs, expression boundaries and
-reuse between lowering rounds separately.
+Verbose output counts restored function proofs and expression boundaries separately.
 Project builds on macOS and Linux can also restore a verified procedural macro
 program from an earlier compiler process. The frontend checks the current
 macro and its reachable helpers and constructs their HIR. The cache key covers
@@ -3867,6 +3867,12 @@ and borrow checks as application source. The installed toolchain can instead
 restore its independently authenticated recipes directly. Neither route
 requires the library’s implementation files or a list of future element types.
 
+When a development build selects a generic project dependency automatically,
+the compiler can put its already checked instances in a package object alongside
+the source interface. The original exported generic declaration remains
+available for new consumer instantiations. Explicit recipe targets and the
+installed standard library retain their distribution formats.
+
 A registered interface at `<source-root>/lib.gti` supplies the default GTI
 library. The target takes the package name, or the package name with a
 `-lib` suffix when the executable already uses it. With no target table, a
@@ -3940,11 +3946,37 @@ Without that receipt, the consumer generates code from the checked interface.
 
 The compiler verifies the producer before recording its output. Reuse checks
 the compiler, target, profile, sources, embedded inputs, dependencies and exact
-artifact bytes. Reachable app calls and concrete specializations are checked
-in the consumer. A warning-free verification of the same complete source
-closure also covers unused concrete package bodies. The LLVM backend reuses a
-native function when the consumer's checked implementation matches its archived
-implementation. Address-sensitive uses keep their original identity. In
+artifact bytes. A warning-free verification of the same complete source closure also covers
+unused concrete package bodies.
+
+At development optimization level, the producer indexes native entries by
+the package identity, the active transitive source graph, the concrete
+declaration and arguments, and the portable call contract. The archive's
+verified symbol inventory is the index. An archive mounted at a new location
+can use its own package-relative paths. Its other dependencies, configuration,
+embedded bytes and compiler inputs must still match. The local receipt covers
+the exact archive, including both the object and the index. Version 7 keeps
+the package-relative native identity separate from the local verification
+fingerprint. A direct submodule import can use that index when the current
+transitive unit fingerprints are a subset of the verified producer graph.
+A detached import recomputes its package-relative identity from its full
+archived root. Older archives without the native identity take the ordinary
+body path.
+
+Before demanding a body, HIR discovery looks up the resolved instance. A hit
+installs a signature, including its parameter bindings, and leaves MIR to
+check the caller against conservative declaration effects. Lowering confirms
+the final concrete identity again. A checked package definition carries
+separate provenance in MIR so a temporary argument still requires a verified
+GTI target, an exact parameter, a call-scoped loan and a non-escaping result.
+A scalar facade's storage proof cannot stand in for that provenance. The producer adapts a proven infallible
+definition to the ordinary fallible declaration ABI. Direct calls within the
+object share private definitions. Exclusions propagate backwards through the
+call graph, including cycles. References to consumer storage, callbacks,
+indirect calls and nonportable operations keep their callers on the ordinary
+path. A missing or ambiguous identity, a new specialization, or a return
+borrow contract that needs body-local places also requires ordinary checking.
+A consumer never generates LLVM text to decide whether an entry matches. In
 incremental development builds, package specializations are partitioned by
 source independently of app functions, so a change confined to the app can
 reuse their object files. With at least six code generation units, the

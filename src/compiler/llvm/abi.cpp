@@ -291,7 +291,9 @@ llvm::Function *Abi::declareFunction(HirFunctionInstanceId id) {
   const auto *compiled = session.program().compiledScalarBinding(id);
   const auto *module = session.program().compiledModuleBinding(id);
   const bool importedBody = module && module->imported;
-  const auto name = module                           ? module->symbol
+  const auto &entries = session.program().packageEntries();
+  const auto name = entries.contains(id)             ? entries.at(id)
+                    : module                         ? module->symbol
                     : compiled && compiled->imported ? compiled->symbol
                     : native
                         ? function->externalSymbol

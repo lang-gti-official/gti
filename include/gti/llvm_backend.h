@@ -58,7 +58,7 @@ public:
 };
 
 // A package may precompile source functions independently of an application.
-// Reuse requires an exact match against the consumer's checked LLVM body.
+// Only locally verified closed definitions have native entry records.
 enum class LlvmPackageRoots { Concrete, StaticCalls, None };
 struct LlvmPackageCode {
   LlvmPackageRoots roots = LlvmPackageRoots::Concrete;
@@ -67,6 +67,9 @@ struct LlvmPackageCode {
   std::set<std::string> runtimeSymbols;
   std::map<unsigned, std::string> sourceScopes;
   std::set<std::string> symbols;
+  // Producer candidates before native closure checking, or the concrete
+  // entries actually imported by a consumer.
+  std::map<std::size_t, std::string> checkedEntries;
   // Stable source paths let a consumer isolate its concrete instantiations of
   // library code from app code in the incremental LLVM object cache.
   std::map<unsigned, std::string> partitionSources;

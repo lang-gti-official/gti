@@ -289,6 +289,15 @@ public:
 #define MIR_LABELED_RECORD(Type, Members)                                      \
   MIR_RECEIPT_FIELDS(Type, Members(MIR_PLAIN))
 #include "mir_structural_fields.inc"
+  template <class V>
+    requires std::same_as<std::remove_cv_t<V>, MirFunctionInstance>
+  void record(V &v) {
+    using Base =
+        std::conditional_t<std::is_const_v<V>, const MirFunctionContract,
+                           MirFunctionContract>;
+    record(static_cast<Base &>(v));
+    fields(v.body);
+  }
   MIR_RECEIPT_FIELDS(SyntaxCapture, tokens, text, start, origins, textRanges)
   MIR_RECEIPT_FIELDS(SyntaxBudget, nodes, bytes, tokens)
   MIR_RECEIPT_FIELDS(StagedExpansion, syntax, caller, definition, fresh,
@@ -315,8 +324,11 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
          failureMetadata, embeddingPlan, programInitialization,
          hostedStartupPlan, hostedStartupBody, moduleBody, threadLocalStorage,
          payloadEnums, integralEnums, classes, noAmbientStorageImports,
-         functions, nativeCallbacks, threadTasks, constructors, destructors,
-         lambdas] = program;
+         checkedPackageDefinitions, functions, nativeCallbacks, threadTasks,
+         constructors, destructors, lambdas] = program;
+  // A staged payload must never confer checked package provenance.
+  if (!checkedPackageDefinitions.empty())
+    throw BadArchive{};
   archive.fields(foreignStorage, nativeObjectLayout, valid, sourceDebugProfile,
                  executionProfile, programKind, embeddingPlan,
                  programInitialization, hostedStartupPlan, hostedStartupBody,

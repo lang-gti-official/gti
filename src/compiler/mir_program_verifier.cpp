@@ -7,6 +7,7 @@
 #include "gti/optimization/safety.h"
 #include "gti/optimization/sccp.h"
 #include "mir_carrier_flow.h"
+#include "mir_function_summary.h"
 #include "mir_storage_effects.h"
 #include "mir_text_contracts.h"
 #include "mir_thread_local.h"
@@ -2649,8 +2650,12 @@ mirFieldTypeThroughBases(const MirProgram &program,
                       constructorTarget->parameterTypes[index] ==
                           argumentInput->info.type
                 : functionTarget &&
-                      functionTarget->definitionKind ==
-                          MirDefinitionKind::Source &&
+                      (functionTarget->definitionKind ==
+                           MirDefinitionKind::Source ||
+                       (functionTarget->definitionKind ==
+                            MirDefinitionKind::Declaration &&
+                        program.checkedPackageDefinition(
+                            functionTarget->id))) &&
                       functionTarget->linkage == LanguageLinkage::Gti &&
                       index < functionTarget->parameterTypes.size() &&
                       functionTarget->parameterTypes[index] ==
@@ -4753,7 +4758,7 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
             instruction.info.category == ValueCategory::Value &&
             instruction.info.type == target->returnType &&
             instruction.borrowAccess == AccessMode::ReadOnly &&
-            mir_detail::copiedReferenceParameter(*target)) {
+            mir_detail::MirFunctionSummary::copiedParameter(*target)) {
           if (!carriedValues)
             carriedValues = carrierAnalysis.flow(body);
           const auto contents =
@@ -25029,15 +25034,16 @@ verifyMirProgramContracts(const MirProgram &program,
     if (instance.returnBorrowOrigin != BorrowOriginKind::None ||
         instance.returnType.kind == SemanticType::Reference) {
       MirFunctionInstance shell{
-          .id = instance.id,
-          .returnType = instance.returnType,
-          .parameterTypes = instance.parameterTypes,
-          .parameterBindings = instance.parameterBindings,
-          .staticMember = true,
-          .returnBorrowOrigin = instance.returnBorrowOrigin,
-          .returnBorrowParameter = instance.returnBorrowParameter,
-          .returnBorrowAccess = instance.returnBorrowAccess,
-          .body = instance.body};
+          MirFunctionContract{
+              .id = instance.id,
+              .returnType = instance.returnType,
+              .parameterTypes = instance.parameterTypes,
+              .parameterBindings = instance.parameterBindings,
+              .staticMember = true,
+              .returnBorrowOrigin = instance.returnBorrowOrigin,
+              .returnBorrowParameter = instance.returnBorrowParameter,
+              .returnBorrowAccess = instance.returnBorrowAccess},
+          instance.body};
       appendVerification(result,
                          verifyMirFunctionBorrowSummary(program, shell));
     }
