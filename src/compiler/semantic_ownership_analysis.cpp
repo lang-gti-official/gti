@@ -7298,16 +7298,17 @@ auto SemanticVisitor::Impl::genericReturnBorrowContract(
         if (borrowAccess(expanded[position]) == AccessMode::Mutable)
           contract.access = AccessMode::Mutable;
       }
-    // An async member's task borrows its receiver at the receiver's access.
-    // A member that also takes borrowing parameters, and a consuming member,
-    // are rejected where they are declared (GTI-S2131): a contract cannot yet
-    // union a receiver with argument suppliers.
+    // An async member's task borrows its receiver at the receiver's access,
+    // the primary supplier, and every borrowing parameter at its own access:
+    // the union a class region names (`Receiver` with parameter suppliers).
+    // A consuming member is rejected where it is declared (GTI-S2131).
     if (ownerClass != 0 && !staticMember &&
         syntax.receiverMutability() != ReceiverMutability::Consuming) {
       contract.origin = BorrowOriginKind::Receiver;
       contract.access = receiverAllowsMutation(syntax.receiverMutability())
                             ? AccessMode::Mutable
                             : AccessMode::ReadOnly;
+      contract.parameters = std::move(suppliers);
       return contract;
     }
     // A task with no borrowing input borrows nothing: like a carrier result

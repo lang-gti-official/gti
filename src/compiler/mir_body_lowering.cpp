@@ -12764,11 +12764,15 @@ private:
       // that referent stores. A reference to a borrow carrier therefore also
       // lends the carrier's own storage at the reference's access, beside the
       // carrier's external referents relayed above.
+      // An async member's task does so for each argument supplier beside
+      // its receiver.
       if (kind == MirLoanKind::Stored &&
-          value.borrowOrigin == BorrowOriginKind::Argument &&
+          (value.borrowOrigin == BorrowOriginKind::Argument ||
+           value.borrowOrigin == BorrowOriginKind::Receiver) &&
           asyncTaskType(value.info.type)) {
         std::vector<std::size_t> suppliers = value.borrowArguments;
-        if (suppliers.empty())
+        if (suppliers.empty() &&
+            value.borrowOrigin == BorrowOriginKind::Argument)
           suppliers.push_back(value.borrowArgument);
         for (const std::size_t parameter : suppliers) {
           if (parameter >= arguments.size() ||

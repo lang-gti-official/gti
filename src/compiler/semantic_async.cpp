@@ -157,11 +157,12 @@ auto SemanticVisitor::Impl::awaitableConcept() const
   return std::nullopt;
 }
 
-// The slice-1 boundary of async declarations. Every rejected form is a
-// structural shape, not a type: members (no frame-owning receiver contract
-// yet), the program entry (RFC 0015 Q11), packs and linkage-bound forms.
-// Reference and borrowed-state parameters are admitted: the call's task
-// holds their loans until it is consumed (genericReturnBorrowContract).
+// The boundary of async declarations. Every rejected form is a structural
+// shape, not a type: virtual, consuming and operator members, the program
+// entry (RFC 0015 Q11), packs and linkage-bound forms. Reference and
+// borrowed-state parameters are admitted, of members too: the call's task
+// holds their loans, and a member's task its receiver's, until it is consumed
+// (genericReturnBorrowContract).
 auto SemanticVisitor::Impl::checkAsyncDeclaration(
     const FunctionDecl &stmt, const FunctionInfo *functionInfo) -> void {
   if (!stmt.asyncKeyword() || instanceAnalysisActive)
@@ -187,24 +188,6 @@ auto SemanticVisitor::Impl::checkAsyncDeclaration(
       unsupported("An operator cannot be async yet.");
       return;
     }
-    if (!functionInfo->staticMember)
-      for (std::size_t index = 0; index < functionInfo->parameterTypes.size();
-           ++index) {
-        const SemanticType &type = functionInfo->parameterTypes[index];
-        if (type.kind != SemanticType::Reference &&
-            !containsBorrowedState(type))
-          continue;
-        const std::string name = index < stmt.parameters().size()
-                                     ? stmt.parameters()[index].name.lexeme
-                                     : std::string("a parameter");
-        unsupported("An async member function cannot take reference or "
-                    "borrowing parameters yet, as '" +
-                    name +
-                    "' does: its task would borrow both the receiver and the "
-                    "argument. Pass owned values, or declare a static or "
-                    "namespace-scope async function.");
-        return;
-      }
   }
   if (functionInfo->entryPoint) {
     unsupported("'main' cannot be async yet; an async entry point is an open "

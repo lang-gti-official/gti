@@ -6165,6 +6165,20 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
         if (instruction.borrowOrigin == BorrowOriginKind::Receiver &&
             instruction.receiver) {
           appendSources(*instruction.receiver);
+          // Parameter suppliers beside the receiver (a class region's lanes,
+          // an async member's borrowing arguments) each lend their own
+          // access; the receiver is the primary supplier.
+          for (const auto parameter : instruction.borrowArguments) {
+            if (parameter >= instruction.operands.size())
+              return verificationFailure(
+                  body, owner,
+                  "composed borrow origin exceeds the call arguments", block.id,
+                  instruction.id);
+            appendSources(instruction.operands[parameter],
+                          parameter < instruction.parameterTypes.size()
+                              ? &instruction.parameterTypes[parameter]
+                              : nullptr);
+          }
         } else {
           const auto parameters =
               instruction.borrowArguments.empty()
@@ -8370,21 +8384,24 @@ staticStorageLoan(const MirProgram &program, const MirBody &body,
                    : instance.returnBorrowParameters)
             : std::vector<std::size_t>{};
     std::sort(declared.begin(), declared.end());
-    // An async member's task holds its receiver instead, at the receiver's
-    // access; such a member takes no borrowing parameter.
+    // An async member's task holds its receiver as the primary supplier, at
+    // the receiver's access, and every borrowing parameter as a further
+    // supplier at its own access.
     if (instance.owner && !instance.staticMember) {
-      if (!instance.explicitReturnBorrowOrigin || !suppliers.empty() ||
+      std::vector<std::size_t> parameters = instance.returnBorrowParameters;
+      std::sort(parameters.begin(), parameters.end());
+      if (!instance.explicitReturnBorrowOrigin ||
           instance.returnBorrowOrigin != BorrowOriginKind::Receiver ||
           instance.returnBorrowAccess !=
               (receiverAllowsMutation(instance.receiverMutability)
                    ? AccessMode::Mutable
                    : AccessMode::ReadOnly) ||
-          !instance.returnBorrowParameters.empty() ||
+          parameters != suppliers || instance.returnBorrowParameter != 0 ||
           instance.completeReturnBorrow ||
           !instance.returnBorrowFields.empty() || instance.returnBorrowPlace)
         return invalidSummary(
             "async member task contract does not hold exactly its "
-            "receiver");
+            "receiver and borrowing parameters");
       return {};
     }
     if (!instance.explicitReturnBorrowOrigin ||

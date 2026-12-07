@@ -47,11 +47,10 @@ Misplaced `async` and `await` used as a name are parser diagnostics
 [lexical syntax](../language/lexical-and-syntax.md#23-tokens-and-identifiers).
 
 - `GTI-S2131` marks an async form that is not supported yet, at its `async`
-  keyword: a virtual or consuming member, a member with a reference or
-  borrowing parameter (its task would borrow both the receiver and the
-  argument), `main`, a parameter pack, a macro or test, native linkage or a
-  native callback. Reference and borrowed-state parameters are
-  accepted: the task holds their loans, and a conflicting use of a borrowed
+  keyword: a virtual or consuming member, `main`, a parameter pack, a macro
+  or test, native linkage or a native callback. Reference and borrowed-state
+  parameters are accepted, of members too: the task holds their loans (and a
+  member's task its receiver's), and a conflicting use of a borrowed
   owner is the ordinary `GTI-S2017`. An
   artifact whose program would carry an async body but does not import
   `std.async` stops with `GTI-S2131` after optimization has lowered and

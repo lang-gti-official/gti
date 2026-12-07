@@ -5254,8 +5254,8 @@ GTI_UNIT_TEST(async_task_groups) {
 }
 
 // Async slice 4: an async member's task holds its receiver, at the
-// receiver's access, and nothing else; a static async member's contract is
-// a free function's.
+// receiver's access, and every borrowing parameter, each at its own access;
+// a static async member's contract is a free function's.
 namespace async_member_loans {
 namespace {
 
@@ -5270,6 +5270,9 @@ void expect(bool condition, const std::string &message) {
 
 constexpr std::string_view source = R"(
 import std.async;
+struct Buffer {
+  mut int32_t size;
+};
 class Counter {
   mut int32_t value = 0;
 public:
@@ -5280,12 +5283,27 @@ public:
   }
   async int32_t read() { return this.value; }
   static async int32_t twice(int32_t x) { return x * 2; }
+  async int32_t fill(mut Buffer& target, Buffer& source) mut {
+    target.size += source.size + this.value;
+    this.value += 1;
+    return target.size;
+  }
+  async int32_t look(int32_t bias, Buffer& source) {
+    return source.size + this.value + bias;
+  }
 };
 async int32_t caller() {
   mut Counter counter{};
   int32_t a = await counter.bump(1);
   int32_t b = await counter.read();
   return a + b + await Counter::twice(b);
+}
+async int32_t borrowing() {
+  mut Counter counter{};
+  mut Buffer target{.size = 1};
+  Buffer source{.size = 2};
+  int32_t a = await counter.fill(target, source);
+  return a + await counter.look(3, source);
 }
 int main() { return 0; }
 )";
@@ -5361,7 +5379,8 @@ void receiverContracts() {
                    member(program, 1, false, lang::ReceiverMutability::Mutable))
              bump->returnBorrowAccess = lang::AccessMode::ReadOnly;
          });
-  forged("MIR rejects a member task that also names a parameter",
+  forged("MIR rejects a member task that also names a non-borrowing "
+         "parameter",
          [](lang::MirProgram &program) {
            if (auto *bump =
                    member(program, 1, false, lang::ReceiverMutability::Mutable))
@@ -5375,10 +5394,131 @@ void receiverContracts() {
          });
 }
 
+// The call of `fill` in `borrowing`: its task loan holds the receiver and
+// both buffers.
+struct FillCall {
+  lang::MirInstruction *call = nullptr;
+  lang::MirLoan *loan = nullptr;
+};
+
+FillCall findFillCall(lang::MirProgram &program) {
+  for (auto &function : lang::MirProgramTestAccess::functions(program)) {
+    if (!function.body.async)
+      continue;
+    for (auto &block : function.body.blocks)
+      for (auto &instruction : block.instructions) {
+        if (instruction.kind != lang::MirInstructionKind::Call ||
+            instruction.borrowOrigin != lang::BorrowOriginKind::Receiver ||
+            instruction.borrowArguments.size() != 2 || !instruction.loan)
+          continue;
+        for (auto &candidate : function.body.loans)
+          if (candidate.id == *instruction.loan)
+            return {&instruction, &candidate};
+      }
+  }
+  return {};
+}
+
+void receiverAndArgumentContracts() {
+  const lang::FrontendResult frontend = analyze();
+  if (!frontend.canGenerateCode())
+    return;
+  {
+    lang::MirProgram program = frontend.mir;
+    const auto *fill =
+        member(program, 2, false, lang::ReceiverMutability::Mutable);
+    const auto *look =
+        member(program, 2, false, lang::ReceiverMutability::ReadOnly);
+    expect(fill != nullptr &&
+               fill->returnBorrowOrigin == lang::BorrowOriginKind::Receiver &&
+               fill->returnBorrowAccess == lang::AccessMode::Mutable &&
+               fill->returnBorrowParameters == std::vector<std::size_t>{0, 1},
+           "a mutable member's task holds its receiver and both borrowing "
+           "parameters");
+    expect(look != nullptr &&
+               look->returnBorrowOrigin == lang::BorrowOriginKind::Receiver &&
+               look->returnBorrowAccess == lang::AccessMode::ReadOnly &&
+               look->returnBorrowParameters == std::vector<std::size_t>{1},
+           "a read-only member's task holds its receiver and only its "
+           "borrowing parameter");
+    const auto found = findFillCall(program);
+    expect(found.loan != nullptr &&
+               found.loan->access == lang::AccessMode::Mutable &&
+               found.loan->additionalDependencies.size() == 2,
+           "the member task call holds its receiver exclusively and each "
+           "argument as a further supplier");
+  }
+  const auto forged = [&](const char *message, auto &&mutate) {
+    lang::MirProgram program = frontend.mir;
+    mutate(program);
+    expect(!lang::verifyMirProgram(program).valid(), message);
+  };
+  forged("MIR rejects a member task that drops its receiver for its "
+         "arguments",
+         [](lang::MirProgram &program) {
+           if (auto *fill =
+                   member(program, 2, false, lang::ReceiverMutability::Mutable))
+             fill->returnBorrowOrigin = lang::BorrowOriginKind::Argument;
+         });
+  forged("MIR rejects a member task that drops a borrowing argument",
+         [](lang::MirProgram &program) {
+           if (auto *fill =
+                   member(program, 2, false, lang::ReceiverMutability::Mutable))
+             fill->returnBorrowParameters = {0};
+         });
+  forged("MIR rejects a member task that drops every borrowing argument",
+         [](lang::MirProgram &program) {
+           if (auto *look = member(program, 2, false,
+                                   lang::ReceiverMutability::ReadOnly))
+             look->returnBorrowParameters.clear();
+         });
+  forged("MIR rejects a member task that names a non-borrowing argument",
+         [](lang::MirProgram &program) {
+           if (auto *look = member(program, 2, false,
+                                   lang::ReceiverMutability::ReadOnly))
+             look->returnBorrowParameters = {0, 1};
+         });
+  forged("MIR rejects a mutable member task with borrowing arguments that "
+         "only reads its receiver",
+         [](lang::MirProgram &program) {
+           if (auto *fill =
+                   member(program, 2, false, lang::ReceiverMutability::Mutable))
+             fill->returnBorrowAccess = lang::AccessMode::ReadOnly;
+         });
+  forged("MIR rejects a member task call loan that drops an argument",
+         [](lang::MirProgram &program) {
+           const auto found = findFillCall(program);
+           if (found.loan != nullptr)
+             found.loan->additionalDependencies.pop_back();
+         });
+  forged("MIR rejects a member task call loan that weakens a mutable "
+         "argument",
+         [](lang::MirProgram &program) {
+           const auto found = findFillCall(program);
+           if (found.loan != nullptr)
+             for (auto &dependency : found.loan->additionalDependencies)
+               dependency.access = lang::AccessMode::ReadOnly;
+         });
+  forged("MIR rejects a member task call loan that drops its receiver",
+         [](lang::MirProgram &program) {
+           const auto found = findFillCall(program);
+           if (found.loan == nullptr ||
+               found.loan->additionalDependencies.empty())
+             return;
+           const auto next = found.loan->additionalDependencies.front();
+           found.loan->additionalDependencies.erase(
+               found.loan->additionalDependencies.begin());
+           found.loan->source = next.source;
+           found.loan->parent = next.parent;
+           found.loan->designatedFields = next.designatedFields;
+         });
+}
+
 } // namespace
 } // namespace async_member_loans
 
 GTI_UNIT_TEST(async_member_task_loans) {
   async_member_loans::receiverContracts();
+  async_member_loans::receiverAndArgumentContracts();
   return async_member_loans::failures == 0 ? 0 : 1;
 }

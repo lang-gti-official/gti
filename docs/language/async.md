@@ -37,9 +37,8 @@ other generic functions.
 An async function may be a namespace-scope function, a static member or a
 member function (section 11 describes what a member's task borrows). These
 forms are rejected with `GTI-S2131` ("not supported yet"): a virtual or
-consuming (`&&`) member, a member that takes a reference or borrowing
-parameter, `main`, parameter packs, macros and test functions, native linkage,
-and native callbacks. Constructors,
+consuming (`&&`) member, `main`, parameter packs, macros and test functions,
+native linkage, and native callbacks. Constructors,
 destructors, operators, conversions, async lambdas and repeated or
 `constexpr`-combined `async` are syntax errors. The result type cannot be a
 reference or hold borrowed state, a task included (`GTI-S2133`): the result
@@ -781,10 +780,11 @@ ways are rejected at the call (`GTI-S2017`).
 An async member function's task borrows its receiver, at the receiver's
 access, until the task is consumed: a `mut` member's task holds the object
 exclusively, so the caller can neither read, mutate nor move it meanwhile,
-and a read-only member's task lets other readers in. Such a member takes no
-reference or borrowing parameter yet (`GTI-S2131`), because a task's contract
-cannot yet name both a receiver and an argument; a static member borrows its
-arguments as a namespace-scope function does:
+and a read-only member's task lets other readers in. A member's reference and
+borrowing arguments are borrowed beside the receiver, each at its own access,
+exactly as a namespace-scope function's are; the receiver keeps the
+receiver's access even when an argument is borrowed exclusively. A static
+member borrows its arguments as a namespace-scope function does:
 
 ```gti
 import std.async;
@@ -813,6 +813,25 @@ async int32_t count() {
   auto second = counter.read();          // accepted: both only read
   return bumped + await first + await second;
 }
+
+class Meter {
+  mut int32_t seen = 0;
+public:
+  Meter() {}
+  async int32_t bump_other(mut Counter& target, int32_t by) mut {
+    this.seen += 1;
+    return await target.bump(by);
+  }
+};
+
+async int32_t bump_through() {
+  mut Meter meter{};
+  mut Counter counter{};
+  auto pending = meter.bump_other(counter, 2);
+  // int32_t now = await counter.read();  // GTI-S2017: bump_other holds counter
+  int32_t bumped = await pending;
+  return bumped + await counter.read();  // accepted: both are free again
+}
 ```
 
 ## 12. Failure
@@ -839,9 +858,8 @@ it.
 
 These parts of RFC 0015 are future work:
 
-- virtual and consuming async members, async members that take reference or
-  borrowing parameters, async `main`, async lambdas, and async functions with
-  parameter packs;
+- virtual and consuming async members, async `main`, async lambdas, and async
+  functions with parameter packs;
 - combinators over more than two tasks or over `void` tasks (use a task
   group), which wait for tuple and pack-alternative facilities;
 - group members that borrow: a group cannot yet carry its members' loans

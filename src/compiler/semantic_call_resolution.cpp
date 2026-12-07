@@ -4257,10 +4257,13 @@ auto SemanticVisitor::Impl::ownedTransportMatchesConcrete(
     // A task or result that still names an open type parameter, such as a
     // generic callable class wrapping a generic task, is decided by each
     // concrete instance's reanalysis; the generic definition cannot know its
-    // transfer capability.
+    // transfer capability. A denial that holds whatever the parameters are,
+    // such as a reference capture, is still reported here.
     if (containsOpenTypeParameter(callableType) ||
         containsOpenTypeParameter(destination)) {
-      return contract.ownedTransport->field == 0;
+      return contract.ownedTransport->field == 0 &&
+             !typeTraits(callableType).containsBorrowedState &&
+             !containsDisallowedCallableCaptureState(callableType);
     }
     const SemanticTypeTraits traits = typeTraits(callableType);
     return contract.ownedTransport->field == 0 &&

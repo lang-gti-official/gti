@@ -5602,10 +5602,15 @@ by exactly the reference parameters and the by-value parameters that hold
 borrowed state, each at its own access, with a mutable supplier first; with no
 such parameter it is implicitly `static` (origin `Global`), like any carrier
 result no input can supply. An async member's task (slice 4) is supplied by its
-receiver alone (origin `Receiver`, at the receiver's access); semantics
-rejects a non-static async member with a borrowing parameter (`GTI-S2131`),
-since a contract cannot yet union a receiver with argument suppliers, and the
-program verifier checks that a member instance's contract is exactly that. A call is then an ordinary borrow-carrier call:
+receiver, the primary supplier at the receiver's access (origin `Receiver`),
+and by every reference or borrowed-state parameter at its own access
+(`returnBorrowParameters`): the receiver-plus-lanes shape a class region
+already names for synchronous results. The program verifier checks that a
+member instance's contract is exactly that union (origin, receiver access,
+sorted supplier list, no complete contract, field map or place), and at each
+call that the task loan holds the receiver and every argument supplier at its
+own access, with the carrier shell of a reference-to-carrier argument, as it
+does for a free function's. A call is then an ordinary borrow-carrier call:
 the caller's MIR gets a `Stored` loan on the first supplier with the others as
 `additionalDependencies` (slice 3a: the primary at the call's declared access,
 so a shared task relayed through a task parameter is held exclusively; every

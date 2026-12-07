@@ -1,0 +1,154 @@
+// An async member may take reference and borrowing parameters: its task
+// holds the receiver and every borrowing argument until it is consumed, so
+// the frame reads and writes both across its suspensions. A read-only member
+// reads a span and a borrow carrier; a mutable member writes through a
+// mutable reference to another object; two read-only tasks share a receiver
+// and an argument. Every object is destroyed exactly once, after the tasks.
+//@ run-pass
+//@ stdout: sum 60
+//@ stdout: weighted 63
+//@ stdout: drop buffer
+//@ stdout: drop meter
+//@ stdout: copied 7
+//@ stdout: drained 7
+//@ stdout: buffer 7 seen 9
+//@ stdout: drop buffer
+//@ stdout: drop meter
+//@ stdout: shared 23
+//@ stdout: drop buffer
+//@ stdout: drop meter
+//@ stdout: drops 4
+import std.async;
+import std.chrono;
+import std.span;
+import std.vector;
+
+struct Counts {
+  mut int32_t dropped;
+};
+
+thread_local mut Counts counts{.dropped = 0};
+
+class Buffer {
+  mut int32_t total = 0;
+  mut int32_t writes = 0;
+
+public:
+  Buffer() {}
+  ~Buffer() {
+    std::println("drop buffer");
+    counts.dropped += 1;
+  }
+  void put(int32_t value) mut {
+    this.total += value;
+    this.writes += 1;
+  }
+  int32_t total_value() { return this.total; }
+};
+
+class Window {
+public:
+  Buffer& buffer;
+  Window(Buffer& buffer) : buffer(buffer) {}
+};
+
+class Meter {
+  mut int32_t scale = 1;
+  mut int32_t seen = 0;
+
+public:
+  Meter(int32_t scale) : scale(scale) {}
+  ~Meter() {
+    std::println("drop meter");
+    counts.dropped += 1;
+  }
+
+  async int32_t sum(std::span<int32_t> values) {
+    mut int32_t total = 0;
+    for (int32_t value : values) {
+      await std::async::yield_now();
+      total += value * this.scale;
+    }
+    return total;
+  }
+
+  async int32_t weighted(Buffer& buffer, int32_t bias) {
+    int32_t before = buffer.total_value();
+    await std::async::yield_now();
+    return before * this.scale + bias;
+  }
+
+  async int32_t copy_into(mut Buffer& target, std::span<int32_t> values) mut {
+    for (int32_t value : values) {
+      target.put(value);
+      [[discard]] await std::async::sleep(std::chrono::milliseconds(0));
+      this.seen += 1;
+    }
+    return target.total_value();
+  }
+
+  async int32_t drain(Window window) mut {
+    await std::async::yield_now();
+    this.seen += window.buffer.total_value();
+    return window.buffer.total_value();
+  }
+
+  int32_t seen_count() { return this.seen; }
+};
+
+async int32_t driver() {
+  Meter meter{2};
+  mut std::vector<int32_t> values{};
+  values.push_back(10);
+  values.push_back(20);
+  std::print("sum ");
+  std::println(await meter.sum(values.as_span()));
+
+  mut Buffer buffer{};
+  buffer.put(30);
+  std::print("weighted ");
+  std::println(await meter.weighted(buffer, 3));
+  return 0;
+}
+
+async int32_t writer() {
+  mut Meter meter{1};
+  mut Buffer buffer{};
+  mut std::vector<int32_t> values{};
+  values.push_back(3);
+  values.push_back(4);
+  int32_t copied = await meter.copy_into(buffer, values.as_span());
+  std::print("copied ");
+  std::println(copied);
+  Window window{buffer};
+  std::print("drained ");
+  std::println(await meter.drain(window));
+  std::print("buffer ");
+  std::print(buffer.total_value());
+  std::print(" seen ");
+  std::println(meter.seen_count());
+  return 0;
+}
+
+async int32_t sharing() {
+  Meter meter{2};
+  mut Buffer buffer{};
+  buffer.put(5);
+  // Two read-only tasks may borrow the same receiver and argument at once.
+  auto first = meter.weighted(buffer, 1);
+  auto second = meter.weighted(buffer, 2);
+  int32_t both = await first + await second;
+  std::print("shared ");
+  std::println(both);
+  return 0;
+}
+
+int main() {
+  if (std::async::run(driver()) != 0) { return 1; }
+  counts.dropped = 0;
+  if (std::async::run(writer()) != 0) { return 2; }
+  if (std::async::run(sharing()) != 0) { return 3; }
+  std::print("drops ");
+  std::println(counts.dropped);
+  return 0;
+}
