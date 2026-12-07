@@ -1343,8 +1343,8 @@ def workflow_contract(root):
 def change_review_contract(root):
     """The release-version job judges the candidate's own range once, from where
     it forked, and runs both diff-based reviews over it: the version decision
-    and the stdlib surface review. Pull requests and merge-queue candidates
-    reach it through the same base expression."""
+    and the stdlib surface review. A pull request is judged by its merge into
+    main, as the merge queue will judge it."""
     ci = (root / ".github/workflows/ci.yml").read_text()
     job = jobs(ci)["release-version"]
     assert "fetch-depth: 0" in job, "diff-based reviews need the full history"
@@ -1355,8 +1355,7 @@ def change_review_contract(root):
             "every review follows the one fork computation")
     assert job.count("GTI_FORK_SHA: ${{ steps.range.outputs.base }}") == 3
     assert job.count("GTI_HEAD_SHA: ${{ github.sha }}") == 4
-    assert ("GTI_BASE_SHA: ${{ github.event.pull_request.base.sha || "
-            "github.event.merge_group.base_sha }}") in job
+    assert "GTI_BASE_SHA: ${{ github.event.merge_group.base_sha }}\n" in job
     assert "merge_group:" in ci.split("\njobs:\n", 1)[0]
     # The review script's own regression harness runs in the gate as a
     # tree-consistency entry, from a tree that is configured but not built.
@@ -1387,12 +1386,15 @@ def change_review_contract(root):
         head = commit("candidate-2")
         run(["git", "checkout", "--quiet", "main"], work)
         advanced = commit("main-advanced")
-        run(["git", "checkout", "--quiet", "candidate"], work)
-        for base, expected in ((advanced, fork), (fork, fork), ("", parent), ("0" * 40, parent)):
+        run(["git", "merge", "--quiet", "--no-ff", "-m", "pull request", "candidate"], work)
+        pull = run(["git", "rev-parse", "HEAD"], work)
+        for at, base, expected in ((head, advanced, fork), (head, fork, fork), (head, "", parent),
+                                   (head, "0" * 40, parent), (pull, "", advanced)):
+            run(["git", "checkout", "--quiet", at], work)
             output = work / "github-output"
             output.write_text("")
             result = subprocess.run(["bash", "-e", "-u", "-o", "pipefail"], input=script, cwd=work,
-                                    env=dict(os.environ, GTI_BASE_SHA=base, GTI_HEAD_SHA=head,
+                                    env=dict(os.environ, GTI_BASE_SHA=base, GTI_HEAD_SHA=at,
                                              GITHUB_OUTPUT=str(output)),
                                     text=True, capture_output=True, timeout=10)
             assert result.returncode == 0, result.stderr

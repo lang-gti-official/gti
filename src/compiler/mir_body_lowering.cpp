@@ -8309,6 +8309,36 @@ private:
     return resolved == nullptr ? 0 : resolved->source;
   }
 
+  // A text view joined from several assignments (`if (b) view = other;`)
+  // holds several groups. When each is a root borrow of the same owner, text
+  // derived from the view borrows that owner, not the local holding the view:
+  // it survives a later assignment to that local and the end of its scope.
+  // Groups of several owners, or with other dependencies, stay rooted at the
+  // local, which alone names them all.
+  [[nodiscard]] MirPlaceId borrowedTextSourcePlace(HirValueId id) const {
+    if (const MirPlaceId source = borrowedSourcePlace(id))
+      return source;
+    const HirValue *value = findValue(id);
+    if (value == nullptr ||
+        (value->info.type.kind != SemanticType::StringView &&
+         value->info.type.kind != SemanticType::CString))
+      return 0;
+    const BindingLoanSet held = loansForValue(id);
+    MirPlaceId source = 0;
+    for (const MirLoanId group : held.groups) {
+      const MirLoan *loan = output.findLoan(group);
+      if (loan == nullptr || loan->kind != MirLoanKind::Stored ||
+          loan->access != AccessMode::ReadOnly || loan->parent != 0 ||
+          loan->storedDependency != 0 ||
+          !loan->additionalDependencies.empty() ||
+          !loan->designatedFields.empty() || !loan->conditions.empty() ||
+          loan->lifecycleBound || (source != 0 && source != loan->source))
+        return 0;
+      source = loan->source;
+    }
+    return source;
+  }
+
   // Whether class `derived` has `base` among its class and interface bases.
   [[nodiscard]] bool hasBase(const SemanticType &derived,
                              const SemanticType &base,
@@ -10369,9 +10399,15 @@ private:
         if (const MirPlaceId field =
                 formalTextFieldPlace(value, arguments[value.borrowArgument]))
           return canonicalBorrowSource(field);
-        if (const MirPlaceId source =
-                borrowedSourcePlace(arguments[value.borrowArgument]);
-            source != 0) {
+        // A reference parameter takes the view's own address instead.
+        const MirPlaceId source =
+            value.info.category == ValueCategory::Value &&
+                    value.borrowArgument < value.parameterTypes.size() &&
+                    value.parameterTypes[value.borrowArgument].kind !=
+                        SemanticType::Reference
+                ? borrowedTextSourcePlace(arguments[value.borrowArgument])
+                : borrowedSourcePlace(arguments[value.borrowArgument]);
+        if (source != 0) {
           return canonicalBorrowSource(source);
         }
       }
@@ -13847,6 +13883,56 @@ private:
     }
   }
 
+  // A plain two-phase store evaluates its right operand between the target's
+  // reservation and its activation. Activation requires every overlapping
+  // loan that operand created to have ended, but a by-value right operand
+  // retires its transient accessor loans only where some consumer happens to
+  // load from them (a scalar read does; a class copied into a by-value or
+  // reference parameter, a receiver or a constructor argument does not), and
+  // otherwise only at the full-expression endpoint, after the commit. Once
+  // the operand has completed to an owned value that carries no borrowed
+  // state, nothing it borrowed is still needed: retire those transient
+  // call-result loans before activation, child first, keeping any that the
+  // committed operand itself still reads through.
+  void retireCompletedRightOperandLoans(MirLoanId reservation,
+                                        const HirValue &source,
+                                        const MirOperand &operand) {
+    if (source.info.type.kind == SemanticType::Reference ||
+        source.info.traits.containsBorrowedState)
+      return;
+    std::unordered_set<MirLoanId> needed;
+    const auto keepChain = [&](MirLoanId loan) {
+      while (loan != 0 && needed.insert(loan).second) {
+        const MirLoan *record = output.findLoan(loan);
+        loan = record == nullptr ? 0 : record->parent;
+      }
+    };
+    if (const MirPlace *place = output.findPlace(operand.place);
+        place != nullptr && place->root == MirPlaceRootKind::Loan)
+      keepChain(place->loan);
+    keepChain(operand.loan);
+    std::vector<MirLoanId> completed;
+    for (const MirLoan &loan : output.loans)
+      if (loan.id > reservation && loanIsActive(scopes, loan.id) &&
+          !needed.contains(loan.id) && loan.kind == MirLoanKind::CallResult &&
+          loan.carriers.empty() && !loan.escapes && !loan.lifecycleBound &&
+          !loan.twoPhase)
+        completed.push_back(loan.id);
+    for (const MirLoanId loan : childFirstLoans(completed)) {
+      const bool hasActiveChild = std::any_of(
+          output.loans.begin(), output.loans.end(), [&](const MirLoan &other) {
+            return (other.parent == loan || other.storedDependency == loan) &&
+                   loanIsActive(scopes, other.id);
+          });
+      if (hasActiveChild)
+        continue;
+      (void)appendInstruction({.kind = MirInstructionKind::EndBorrow,
+                               .hirValue = source.id,
+                               .loan = loan});
+      removeLoanFromState(loan, scopes, bindingLoans);
+    }
+  }
+
   [[nodiscard]] std::vector<MirLoanId>
   childFirstLoans(const std::vector<MirLoanId> &loans,
                   const std::vector<Scope> *scopeState = nullptr) {
@@ -15719,6 +15805,10 @@ private:
           valid = false;
           return;
         }
+        if (operands.size() == 1)
+          if (const HirValue *source = findValue(value->operands.back()))
+            retireCompletedRightOperandLoans(reserved->second, *source,
+                                             operands.front());
         (void)appendInstruction({.kind = MirInstructionKind::ActivateBorrow,
                                  .hirValue = value->id,
                                  .loan = reserved->second});

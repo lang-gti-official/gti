@@ -1,0 +1,18 @@
+// A nested subscript store whose right side copies a sibling element of the same row into a by-value argument is accepted.
+import std.vector;
+
+struct Pixel {
+  mut float alpha = 0.0;
+  Pixel() = default;
+};
+
+Pixel keep(Pixel value) { return value; }
+
+int main() {
+  mut std::vector<std::vector<Pixel>> grid{};
+  grid.push_back(std::vector<Pixel>());
+  grid[0].push_back(Pixel());
+  grid[0].push_back(Pixel());
+  grid[0][0] = keep(grid[0][1]);
+  return 0;
+}

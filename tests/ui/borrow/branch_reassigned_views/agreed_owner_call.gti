@@ -1,0 +1,64 @@
+// A slice of a view rebound in an `if` to another view of the same owner borrows that owner.
+//@ run-pass
+import std.string;
+import std.string_view;
+
+uint64_t in_branch(std::string_view part, bool trim) {
+  mut auto section = part;
+  if (trim) section = part.substr(1u64, 2u64);
+  return section.substr(0u64, 3u64).size();
+}
+
+uint64_t in_loop(std::string_view part) {
+  mut uint64_t total = 0u64;
+  mut uint64_t index = 0u64;
+  while (index < 3u64) {
+    mut auto section = part;
+    if (index == 1u64) section = part.substr(1u64, 2u64);
+    total += section.substr(0u64, 3u64).size();
+    ++index;
+  }
+  return total;
+}
+
+uint64_t across_iterations(std::string_view part) {
+  mut auto section = part;
+  mut uint64_t total = 0u64;
+  mut uint64_t index = 0u64;
+  while (index < 2u64) {
+    if (index == 1u64) section = part.substr(2u64);
+    total += section.substr(1u64).size();
+    ++index;
+  }
+  return total;
+}
+
+uint64_t through_inner_local(std::string_view part, bool trim) {
+  mut auto section = part;
+  if (trim) {
+    auto inner = part.substr(1u64, 3u64);
+    section = inner.substr(1u64, 2u64);
+  }
+  return section.substr(1u64).size();
+}
+
+// The owner may change once the last view is done.
+uint64_t local_owner(bool trim) {
+  mut std::string owner{"abcd"};
+  mut auto section = owner.view();
+  if (trim) section = owner.view().substr(1u64, 2u64);
+  uint64_t size = section.substr(1u64).size();
+  owner.clear();
+  return size + owner.size();
+}
+
+int main() {
+  if (in_branch("abcd", true) != 2u64) return 1;
+  if (in_branch("abcd", false) != 3u64) return 2;
+  if (in_loop("abcd") != 8u64) return 3;
+  if (across_iterations("abcd") != 4u64) return 4;
+  if (through_inner_local("abcd", true) != 1u64) return 5;
+  if (through_inner_local("abcd", false) != 3u64) return 6;
+  if (local_owner(true) != 1u64) return 7;
+  return 0;
+}

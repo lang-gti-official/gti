@@ -143,8 +143,11 @@ jobs:
           fetch-depth: 0
       - name: Find where the candidate forked
         id: range
+        # A pull request's checkout is its merge into current main, so it forks
+        # at HEAD^. Its event's base SHA can be a much older main, which would
+        # credit it with every changelog fragment merged since.
         env:
-          GTI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          GTI_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           GTI_HEAD_SHA: ${{ github.sha }}
         run: |
           base="${GTI_BASE_SHA}"

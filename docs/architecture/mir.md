@@ -2766,7 +2766,13 @@ Read-only right-operand loans may coexist with that reservation; writes, raw-
 memory effects, synchronization, and use through the reserved loan are
 rejected. One explicit `ActivateBorrow` instruction requires all overlapping
 loans to have ended, suspends the mutable parent, and must be followed
-immediately by the one `Assign` through that loan. Failure cleanup may end the
+immediately by the one `Assign` through that loan. When the right operand
+completes to an owned value without borrowed state, lowering ends its
+remaining transient `CallResult` loans, child first, immediately before that
+activation, except a loan the committed operand still reads through. A class
+copied out of the target container into an argument, receiver or constructor
+(`values[i] = keep(values[i])`) therefore no longer keeps its read loan live
+to the full-expression endpoint. Failure cleanup may end the
 reservation without activation. Symbol-rooted targets retain the ordinary
 exclusive loan because body-local MIR cannot prove that an intervening call
 does not mutate the same global. The C++ representation consumes the verified
@@ -3744,7 +3750,10 @@ that hold none, such as a slice of a literal. The program verifier checks a
 call that borrows a whole local view
 or carrier against the groups that local holds when the call copies it, not
 against every value it ever held: one shared source is that source, and
-several after a join root the result at the local itself, as lowering does.
+several after a join root the result at the local itself. Lowering publishes
+the same source: a text result borrowed from a joined view whose groups are all
+root loans of one owner borrows that owner, so it survives rebinding the local
+or the end of its scope, while any other joined set stays rooted at the local.
 Cleanup removes
 only the ended group from a local's set, and canonical place queries receive all
 remaining candidates. At a completed loop exit, lowering can request the

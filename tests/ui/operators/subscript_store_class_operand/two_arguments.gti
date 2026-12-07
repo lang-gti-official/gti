@@ -1,0 +1,21 @@
+// A subscript store whose right side copies the target element into one of two by-value arguments is accepted.
+import std.vector;
+
+struct Pixel {
+  mut float alpha = 0.0;
+  Pixel() = default;
+};
+
+Pixel over(Pixel source, Pixel target) {
+  mut Pixel result{};
+  result.alpha = source.alpha + target.alpha;
+  return result;
+}
+
+int main() {
+  mut std::vector<Pixel> stack{};
+  stack.push_back(Pixel());
+  uint64_t top = stack.size() - 1;
+  stack[top] = over(Pixel(), stack[top]);
+  return 0;
+}

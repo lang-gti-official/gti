@@ -1,0 +1,68 @@
+// A slice of a rebound view keeps every owner the view may hold borrowed.
+import std.string;
+import std.string_view;
+
+uint64_t shared_owner(bool trim) {
+  mut std::string owner{"abcd"};
+  mut auto section = owner.view();
+  if (trim) section = owner.view().substr(1u64);
+  auto slice = section.substr(0u64, 1u64);
+  owner.clear();  //~ ERROR GTI-S2017
+  return slice.size();
+}
+
+uint64_t view_after_shared_owner(bool trim) {
+  mut std::string owner{"abcd"};
+  mut auto section = owner.view();
+  if (trim) section = owner.view().substr(1u64);
+  owner.clear();  //~ ERROR GTI-S2017
+  return section.substr(0u64, 1u64).size();
+}
+
+// The rebound local is replaced, but the slice still views the owner.
+uint64_t local_replaced(bool trim) {
+  mut std::string owner{"abcd"};
+  mut auto section = owner.view();
+  if (trim) section = owner.view().substr(1u64);
+  auto slice = section.substr(0u64, 1u64);
+  section = "other";
+  owner.clear();  //~ ERROR GTI-S2017
+  return slice.size() + section.size();
+}
+
+uint64_t through_inner_local(bool trim) {
+  mut std::string owner{"abcd"};
+  mut auto section = owner.view();
+  if (trim) {
+    auto inner = owner.view().substr(1u64);
+    section = inner.substr(1u64);
+  }
+  auto slice = section.substr(0u64);
+  owner.clear();  //~ ERROR GTI-S2017
+  return slice.size();
+}
+
+uint64_t second_owner(std::string_view part, int32_t choice) {
+  mut std::string owner{"abcd"};
+  mut auto section = part;
+  if (choice == 1) section = part.substr(1u64);
+  if (choice == 2) section = owner.view();
+  auto slice = section.substr(0u64, 1u64);
+  owner.clear();  //~ ERROR GTI-S2017
+  return slice.size();
+}
+
+uint64_t second_owner_in_loop(std::string_view part) {
+  mut std::string owner{"abcd"};
+  mut auto section = part;
+  mut uint64_t total = 0u64;
+  while (total < 3u64) {
+    if (total == 1u64) section = owner.view();
+    auto slice = section.substr(0u64, 1u64);
+    owner.clear();  //~ ERROR GTI-S2017
+    total += slice.size();
+  }
+  return total;
+}
+
+int main() { return 0; }
