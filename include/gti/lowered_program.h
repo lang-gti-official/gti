@@ -1015,8 +1015,8 @@ private:
   PersistentInstanceIdentities identities_;
   std::map<SymbolId, std::string> compiledModuleStorage_;
   std::unordered_map<LoweredFunctionInstanceId, std::string> packageEntries_;
-  std::map<HirConstructorInstanceId, std::string> packageConstructors_;
-  std::map<HirDestructorInstanceId, std::string> packageDestructors_;
+  std::map<LoweredConstructorInstanceId, std::string> packageConstructors_;
+  std::map<LoweredDestructorInstanceId, std::string> packageDestructors_;
   std::vector<CompiledModuleBinding> compiledModuleBindings_;
   bool compiledScalarProducer_ = false;
   std::vector<CompiledScalarBinding> compiledScalarBindings_;
