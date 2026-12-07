@@ -4843,7 +4843,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                     request.toolchain().runtimeLibrary, progress)
               : loadStandardLibraryInputs(
                     request.compilation(), request.toolchain().runtimeLibrary,
-                    progress, request.cache() && request.managedOutput());
+                    progress, request.managedOutput().has_value());
       compilationInputs = std::move(prepared.compilation);
       standardImports = std::move(prepared.imports);
       moduleImports = std::move(prepared.moduleImports);
@@ -5364,6 +5364,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       result.cache.checkedPackageFunctions = packageCode->checkedFunctions;
       result.cache.importedPackageInstances =
           packageCode->checkedEntries.size();
+      result.cache.toolchainFunctions = packageCode->toolchainFunctions;
       result.cache.packageObjectUnits = packageCode->objectUnits;
       result.cache.reusedPackageObjectUnits = packageCode->reusedObjectUnits;
     }

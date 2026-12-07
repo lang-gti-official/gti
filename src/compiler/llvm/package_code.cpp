@@ -560,6 +560,10 @@ std::unique_ptr<llvm::Module> preparePackageCode(
     for (const auto &[id, name] : program.packageEntries()) {
       if (!package.symbols.contains(name))
         throw std::logic_error("missing checked package object");
+      if (package.toolchainSymbols.contains(name)) {
+        ++package.toolchainFunctions;
+        continue;
+      }
       package.checkedEntries.emplace(id, name);
       if (auto *fn = module.getFunction(name))
         for (auto *use : fn->users())

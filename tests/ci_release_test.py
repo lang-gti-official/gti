@@ -1921,6 +1921,9 @@ def archive_contract(root, cmake):
                     if not modules[module].get("functions"):
                         (directory / f"{module}.gtilib.sha256").write_text(
                             hashlib.sha256(payload).hexdigest() + "\n")
+                if profile == "dev":
+                    (directory / "std.gtilib").write_bytes(payload)
+                    (directory / "std.gtilib.sha256").write_text(hashlib.sha256(payload).hexdigest() + "\n")
         for relative in required_files:
             target = stage / relative
             target.parent.mkdir(parents=True, exist_ok=True)

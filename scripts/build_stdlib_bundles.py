@@ -11,6 +11,8 @@ import subprocess
 import tempfile
 import tomllib
 
+import build_stdlib_package
+
 
 @dataclass(frozen=True)
 class InstalledModule:
@@ -70,7 +72,11 @@ def build(stage, source):
         # schedule them, then collect artifacts only after the whole profile succeeds.
         cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
         jobs = min(4, cpus)
-        outputs = []
+        # Before any bundle below exists, so that it is compiled from source.
+        archive = build_stdlib_package.build(stage / "bin/gti", source, package / "toolchain-package", env)
+        installed = data / "precompiled-stdlib" / archive.relative_to(package / "toolchain-package")
+        outputs = [(archive, installed), (archive.with_suffix(".gtilib.sha256"),
+                                          installed.with_suffix(".gtilib.sha256"))]
         for profile in ("dev", "release"):
             subprocess.run([str(stage / "bin/gti"), "build", "--all", "--offline",
                             "--profile", profile, "--jobs", str(jobs)],

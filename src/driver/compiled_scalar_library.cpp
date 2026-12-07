@@ -1074,14 +1074,6 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
   const auto profile = producerProfile(inputs.sourceGraph, target);
   auto id = environment(request, runtime, profile);
   auto allowedImports = runtimeImports(runtime, request.target(), id.runtime);
-  const auto toolchain = target && target->packageCode &&
-                                 profile == LibraryProfile::Project
-                             ? toolchainPackage(request, runtime)
-                             : nullptr;
-  if (toolchain && attachToolchainPackage(request, *toolchain, inputs))
-    allowedImports.insert(allowedImports.end(),
-                          toolchain->entries->symbols.begin(),
-                          toolchain->entries->symbols.end());
   id.sources = producerSources(request, inputs, target);
   const auto producerRequest = request.withApplicationBodies();
   // A conventional single-module generic dependency used to stop after
@@ -1089,10 +1081,23 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
   // targets, but use the same verified object producer for automatic builds.
   std::optional<FrontendResult> analysed;
   std::optional<CompiledLibraryTarget> upgraded;
-  if (target && target->automatic && !target->packageCode &&
+  const bool mayUpgrade =
+      target && target->automatic && !target->packageCode &&
       target->functions.empty() && profile == LibraryProfile::Project &&
       inputs.succeeded() && imports.empty() &&
-      request.optimization() == OptimizationLevel::O0) {
+      request.optimization() == OptimizationLevel::O0;
+  // Only a package object may call into the toolchain's.
+  const auto toolchain = target && profile == LibraryProfile::Project &&
+                                 (target->packageCode || mayUpgrade)
+                             ? toolchainPackage(request, runtime)
+                             : nullptr;
+  const bool bound =
+      toolchain && attachToolchainPackage(request, *toolchain, inputs);
+  if (bound)
+    allowedImports.insert(allowedImports.end(),
+                          toolchain->entries->symbols.begin(),
+                          toolchain->entries->symbols.end());
+  if (mayUpgrade) {
     analysed.emplace(
         detail::analyzeForArtifact(producerRequest, inputs, nullptr));
     if (projectModuleMetadata(*analysed, target, profile, false)) {
@@ -1100,6 +1105,9 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
       upgraded->packageCode = true;
       target = &*upgraded;
       id.sources = producerSources(request, inputs, target);
+    } else if (bound) {
+      analysed.reset();
+      inputs.sourceGraph.clearVerifiedPackageBodies();
     }
   }
   if (target && target->packageCode && inputs.succeeded()) {
@@ -1981,9 +1989,11 @@ CompiledLibraryInputs prepareScalarConsumer(
                           effective, sourceLoader, progress, overlays)};
   CompiledLibraryInputs inputs{std::move(loaded.compilation)};
   if (!packageScopes.empty()) {
-    if (const auto &toolchain = inputs.compilation.packageCode)
+    if (const auto &toolchain = inputs.compilation.packageCode) {
       code->symbols.insert(toolchain->symbols.begin(),
                            toolchain->symbols.end());
+      code->toolchainSymbols = toolchain->toolchainSymbols;
+    }
     code->allowBindings = request.optimization() == OptimizationLevel::O0;
     code->runtimeSymbols.insert(system.runtimeSymbols.begin(),
                                 system.runtimeSymbols.end());
@@ -2212,6 +2222,7 @@ CompiledLibraryInputs loadExecutableInputs(
         auto code = std::make_shared<LlvmPackageCode>();
         code->allowBindings = bound;
         code->symbols = package->entries->symbols;
+        code->toolchainSymbols = package->entries->symbols;
         inputs.compilation.packageCode = std::move(code);
         inputs.compilation.standardLibraryBundleDigest = package->digest;
         inputs.objects.push_back(package->object);
@@ -2241,7 +2252,11 @@ CompiledLibraryInputs loadExecutableInputs(
       std::filesystem::weakly_canonical(request.standardLibrary().root);
   const auto directory = root.parent_path() / "precompiled-stdlib" /
                          targetTriple(target) / profile;
-  if (!std::filesystem::is_directory(directory))
+  // The toolchain's package may be the only archive here.
+  if (std::ranges::none_of(installedModules, [&](const auto &module) {
+        return std::filesystem::exists(
+            directory / (std::string(module.target) + ".gtilib"));
+      }))
     return source();
 
   std::optional<AdmissionEnvironment> system;

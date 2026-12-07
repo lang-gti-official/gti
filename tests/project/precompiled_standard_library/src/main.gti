@@ -1,0 +1,7 @@
+import std.vector;
+import sums;
+int main() {
+    mut std::vector<int> items{};
+    items.push_back(sums::three(5));
+    return items[0] == 15 ? items[items.size()] : 1;
+}

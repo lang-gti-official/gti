@@ -16,6 +16,7 @@ option(GTI_BUILD_LSP "Build the GTI language server" ON)
 # (docs/plans/test-suite-redesign.md) and no workflow builds it.
 option(GTI_ENABLE_CPP_BACKEND "Build the frozen C++ backend library" OFF)
 option(GTI_BUNDLE_LLVM "Download and build pinned LLVM support libraries" OFF)
+option(GTI_PRECOMPILED_STDLIB "Build precompiled standard-library code beside the compiler" ON)
 option(GTI_RELEASE_BUILD "Require a self-contained, release-ready toolchain" OFF)
 option(GTI_BUILD_FUZZERS
        "Build opt-in libFuzzer harnesses (Clang only; never installed)" OFF)
@@ -1319,6 +1320,27 @@ if(NOT CMAKE_CROSSCOMPILING AND
               --stage \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}\"
       COMMAND_ERROR_IS_FATAL ANY)
   " COMPONENT gti_toolchain)
+endif()
+
+# The build-tree compiler finds this package beside its executable. It is keyed
+# on the exact compiler, so an omitted or outdated one is only a slower build.
+if(GTI_PRECOMPILED_STDLIB AND NOT GTI_RELEASE_BUILD AND NOT CMAKE_CROSSCOMPILING AND
+   NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize" AND
+   ((APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$") OR
+    (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")))
+  file(GLOB_RECURSE GTI_STDLIB_PACKAGE_INPUTS CONFIGURE_DEPENDS
+       "${CMAKE_CURRENT_SOURCE_DIR}/stdlib/std/*.gti" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/precompiled-stdlib/*")
+  set(GTI_STDLIB_PACKAGE_STAMP "${CMAKE_CURRENT_BINARY_DIR}/precompiled-stdlib.stamp")
+  add_custom_command(
+    OUTPUT "${GTI_STDLIB_PACKAGE_STAMP}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_stdlib_package.py"
+            --compiler "$<TARGET_FILE:gti>" --output "$<TARGET_FILE_DIR:gti>/precompiled-stdlib"
+    COMMAND "${CMAKE_COMMAND}" -E touch "${GTI_STDLIB_PACKAGE_STAMP}"
+    DEPENDS gti gti_runtime scripts/build_stdlib_package.py stdlib/prelude.gti stdlib/std.gti
+            stdlib/module-map.json ${GTI_STDLIB_PACKAGE_INPUTS}
+    COMMENT "Precompiling the standard library"
+    VERBATIM)
+  add_custom_target(gti_precompiled_stdlib ALL DEPENDS "${GTI_STDLIB_PACKAGE_STAMP}")
 endif()
 
 # BUILD_TESTING and the optimized compiler policy are established above.

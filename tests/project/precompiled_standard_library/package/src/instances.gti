@@ -1,0 +1,7 @@
+export module instances;
+import std.vector;
+export int vectors() {
+    mut std::vector<int> items{};
+    items.push_back(1);
+    return items[0] + int(items.size());
+}

@@ -87,6 +87,10 @@ struct LlvmPackageCode {
   unsigned objectUnits = 0;
   unsigned reusedObjectUnits = 0;
   std::size_t reusedCalls = 0;
+  // Symbols the toolchain's own package defines, and the functions this
+  // program binds to one.
+  std::set<std::string> toolchainSymbols;
+  std::size_t toolchainFunctions = 0;
   std::size_t verifiedUnits = 0;
   std::size_t checkedFunctions = 0;
 };
