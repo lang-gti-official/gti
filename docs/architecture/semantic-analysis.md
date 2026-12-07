@@ -4547,8 +4547,8 @@ the remaining step and depth budgets suffice, and propagates any requirement
 for native layout. Rejected queries use the ordinary evaluation and diagnostic
 path. A result enters the table only when the enclosing attempt commits.
 
-Staged MIR lowering reuses a body between failure-effect refinement rounds when
-its queried callee effects match. The closure owns the immutable program after
+Staged MIR lowering uses the same callee-first order as runtime code.
+Only recursive groups iterate to refine failure effects. The closure owns the immutable program after
 full borrow, cleanup and whole-program verification. Each subsequent constant
 or procedural invocation runs against that same program with its own arguments
 and remaining resource budget. Passing raw MIR to the evaluator still requires

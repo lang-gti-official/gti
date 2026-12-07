@@ -2132,8 +2132,12 @@ int main() { return read(0, 0) - 42; }
   expect(result.canGenerateCode() && metrics.proceduralExecutions == 3 &&
              metrics.proceduralClosureReuses == 2,
          "a late macro prepares once and executes all three distinct inputs");
-  expect(metrics.stagedMirBodyReuses > 0 && metrics.stagedMirBodyLowerings > 0,
-         "verified staged closures reuse unchanged effect-round bodies");
+  // Each slot specialization has a module and a function. Leave room for
+  // the shared macro closure, but no second pass over the 256 specializations.
+  expect(metrics.stagedMirBodyReuses == 0 &&
+             metrics.stagedMirBodyLowerings >= 2 * 256 &&
+             metrics.stagedMirBodyLowerings <= 2 * 256 + 8,
+         "staged closures must lower the specialization bodies once");
   return failures == 0 ? 0 : 1;
 }
 

@@ -47,13 +47,12 @@ generic library costs:
 | MIR bodies checked | 1,322 | 904 |
 | LLVM functions emitted | 173 | 173 |
 
-The test bounds each count about a quarter above the edit column. The bounds
-may only be lowered. The design that is meant to lower them, and the slices
-with their count targets, are in
-[RFC 0016](https://github.com/lang-gti-official/rfcs/pull/17), accepted on
-2026-12-06. This
-section records measurements and the gate; it does not claim any part of that
-design is implemented.
+With callee-first scheduling the same edit records 287 MIR lowering calls,
+4 program passes and 642 verifier entries. One build can lower multiple
+programs. The other four counts are unchanged. The test bounds each count
+about a quarter above its measurement. Bounds may only be lowered.
+[RFC 0016](https://github.com/lang-gti-official/rfcs/pull/17) describes the
+remaining steps towards avoiding unchanged dependency work.
 
 ### RFC 0016 slice 4
 

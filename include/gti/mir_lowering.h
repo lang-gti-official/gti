@@ -7,7 +7,7 @@
 
 namespace lang {
 namespace mir_detail {
-struct LoweringRounds;
+struct LoweringInputs;
 }
 
 // Transient construction diagnostics, not part of serialized executable MIR.
@@ -48,7 +48,7 @@ struct MirLoweringResult {
 // Counters for shared normal-exit cleanup, thread-local like the switches:
 // bodies in which an exit joined another exit's cleanup, and how often the
 // body or program fallback lowered again with each exit destroying its own
-// owners. Lowering a program runs several rounds, so bodies count per round.
+// owners. Recursive groups count each lowering attempt.
 struct MirCleanupSharingStatistics {
   std::size_t exitSharingBodies = 0;
   std::size_t exitSharingBodyFallbacks = 0;
@@ -108,14 +108,11 @@ private:
                 ProofRetention retention) const;
 
   [[nodiscard]] MirLoweringResult
-  lowerProgram(const HirProgram &source, const FailureMetadata &failureMetadata,
-               const MirDefinedFailureEffects &definedFailureEffects,
-               bool includeHostedStartup, mir_detail::LoweringRounds *rounds,
-               const MirProgram *retainingProgram = nullptr,
-               MirCarrierAnalysis *sharedRetainingAnalysis = nullptr) const;
+  lowerProgram(const HirProgram &source,
+               const FailureMetadata &failureMetadata) const;
 
   [[nodiscard]] MirBody lowerBody(
-      mir_detail::LoweringRounds *rounds, const HirProgram &program,
+      mir_detail::LoweringInputs *inputs, const HirProgram &program,
       const FailureMetadata &failureMetadata, const HirBody &body,
       MirBodyKind kind, SemanticType returnType,
       const std::vector<HirValueId> &prologueValues,

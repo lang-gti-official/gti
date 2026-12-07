@@ -12379,8 +12379,6 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                   const MirProgram *program = nullptr,
                   MirCarrierAnalysis *analysis = nullptr,
                   mir_detail::VerificationSession *reuse = nullptr) {
-  if (!observations && reuse && reuse->hasLoweringProof(program, body, owner))
-    return {};
   countWork(WorkKind::MirBodyVerification);
   const mir_detail::MirBodyReadScope readScope(body);
   std::string functionKey;

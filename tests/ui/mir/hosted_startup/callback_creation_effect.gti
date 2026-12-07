@@ -1,0 +1,7 @@
+// Forming a native callback only reads the adapter signature, even when invoking it can fail.
+using Callback = (int32_t) -> int32_t;
+int32_t transform(int32_t value) { return 10 / value; }
+int main() {
+  Callback callback = transform;
+  return 0;
+}

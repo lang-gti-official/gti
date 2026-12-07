@@ -1011,8 +1011,8 @@ invalidate an otherwise identical assignment. Root selection and
 cleanup obligations still use the current semantic model. Both the application
 borrow check and executable MIR lowering can restore identical expression-boundary
 queries from the previous build. This includes checks in imported application
-bodies unreachable from `main`. Within each pass, later lowering rounds can
-reuse a body when its queried callee effects are unchanged. The complete
+bodies unreachable from `main`. Each pass schedules callees first and
+limits effect refinement to recursive groups. The complete
 application check still verifies the current program and its call contracts.
 Across invocations, an incremental executable or test build on macOS or Linux
 can also reuse the structural verification of a function body. The verifier
@@ -1028,8 +1028,7 @@ only after a successful compilation. A bounded set of per-user stamps in the
 system temporary directory ties each project record and its expression-boundary
 facts to the compiler configuration that produced them. A missing, replaced
 or damaged stamp sends the function through normal verification.
-Verbose output counts restored function proofs, expression boundaries and
-reuse between lowering rounds separately.
+Verbose output counts restored function proofs and expression boundaries separately.
 Project builds on macOS and Linux can also restore a verified procedural macro
 program from an earlier compiler process. The frontend checks the current
 macro and its reachable helpers and constructs their HIR. The cache key covers
