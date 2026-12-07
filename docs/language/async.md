@@ -107,7 +107,11 @@ A destructor cannot move a field out (`GTI-S2018`), so a type with a
 destructor never finishes its tasks itself: whoever destroys a value that may
 still own a task is rejected as above. A lambda that captures a task owns it
 through its captures; destroying the lambda while it may still own the task
-is `GTI-S2137`.
+is `GTI-S2137`. A lambda body cannot move its captures out, so calling a
+moved lambda (`std::move(f)()`) only uses it, like any other call on a moved
+receiver: the lambda is destroyed when the call ends, and a task it still owns
+is `GTI-S2137` at the call. Unlike Rust, which drops an unpolled future
+silently, GTI never discards a running task.
 
 ## 3. Await
 
