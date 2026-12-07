@@ -529,9 +529,8 @@ public:
     if (!f || !f->source || !f->source->body() || f->source->name().generated ||
         // MIR verification needs the source body of an annotated definition.
         f->codegenAttributes != FunctionCodegenAttributes{} ||
-        f->linkage != LanguageLinkage::Gti ||
-        f->virtualMethod || f->overrideMethod || f->pureVirtual ||
-        f->proceduralFunction ||
+        f->linkage != LanguageLinkage::Gti || f->virtualMethod ||
+        f->overrideMethod || f->pureVirtual || f->proceduralFunction ||
         f->entryKind != ProgramEntryKind::None || f->threadConfinedCallback ||
         f->cThreadOperation != CThreadRuntimeOperation::None ||
         f->processMemoryOperation != ProcessMemoryRuntimeOperation::None ||

@@ -3812,8 +3812,9 @@ module. The CLI selects bundles stamped for its executable. Applications that
 embed the driver use the installed sources by default. An embedding host can
 set `StandardLibraryLayout::useInstalledBundles` for bundles it produced;
 the same identity and receipt checks apply. An executable can link installed native objects alongside inferred or
-explicit project libraries. Each project library producer still compiles its
-own standard-library implementation dependencies from source. A producer can
+explicit project libraries. A project library producer never links these
+bundles. It binds the toolchain package described below, or compiles its
+standard-library dependencies from source. A producer can
 use the installed-module configuration identity only
 when every unit belongs to the toolchain and its configuration directives
 neither read nor modify named flags. Application and dependency defines then
@@ -3847,6 +3848,60 @@ declare the root in the same catalog, omit the selected native functions, and
 let the producer generate the declaration interface from that root. Add a consumer that imports the
 public module with the implementation source removed. For a hot function,
 also check optimized code generation or compare source and packaged execution.
+
+### Toolchain package of standard-library code
+
+The bundles above save parsing. A development build spends its time checking,
+lowering and generating code for the standard-library functions a program
+calls, so the toolchain also ships those as a compiled package,
+`share/gti/precompiled-stdlib/<target>/dev/std.gtilib`. It is an ordinary
+package-profile library. Its project is `cmake/precompiled-stdlib`, and
+`src/instances.gti` there is the list of what it contains: the functions it
+calls and everything they reach. There is no rule about particular
+standard-library types. A producer exports any instance whose source and type
+arguments it owns or takes from the toolchain, and a consumer looks it up by the
+same identity as any other package entry. An instance with a type argument
+from an application or another package belongs to that program instead.
+
+A build uses the package when it is an LLVM project build at `-O0`, single-threaded,
+with the capability to start threads and without debug information or
+instrumentation, and it produces an executable or a package-profile library. `--no-cache`
+makes no difference. The rest compile from source: optimized, test, debug and
+instrumented builds, `gti check`, direct compilation of one file, the C++
+backend and the language server. A host that embeds the driver opts in with
+`StandardLibraryLayout::useInstalledBundles`.
+
+Use requires all of the following. A failure of any of them selects source,
+without a diagnostic.
+
+- The archive matches its `.sha256` receipt and was built by this exact
+  compiler and runtime, for this target and configuration.
+- Every standard-library source unit of the program, including its imports,
+  is a unit the producer checked, with the same contents. A changed standard
+  library, or one chosen with `GTI_STDLIB_PATH`, has no such match. Nor does a
+  program that imports `std.package`, whose constants differ per program.
+
+A function is therefore skipped only because this compiler already checked its
+source. Its callers are checked against its declaration as for any
+package entry. Development builds read the standard library's source when
+this package is usable, rather than the bundles.
+
+The digest of the package is part of the identity of every library built
+with it, so replacing it rebuilds them. A library producer binds the
+package's functions and leaves them out of its own archive. `gti build --verbose`
+reports how many functions the toolchain supplied.
+
+A build tree contains the package beside its compiler, at
+`precompiled-stdlib/`, after the `gti_precompiled_stdlib` target (part of the
+default build) has run. `cmake --build build-release --target gti` alone leaves
+the old one, which no longer matches and is ignored.
+`GTI_PRECOMPILED_STDLIB=OFF` omits it.
+
+Some functions still compile in each program: constructors and destructors,
+functions that return text with a lifetime contract, functions
+with mutable or thread-local state, and those that call through virtual
+dispatch. Semantic analysis of the standard library's own declarations and the
+bodies it needs for constant evaluation also runs in each build.
 
 ### Compiled-library project requests
 
@@ -4006,9 +4061,11 @@ GTI target, an exact parameter, a call-scoped loan and a non-escaping result.
 A scalar facade's storage proof cannot stand in for that provenance. The producer adapts a proven infallible
 definition to the ordinary fallible declaration ABI. Direct calls within the
 object share private definitions. Exclusions propagate backwards through the
-call graph, including cycles. References to unbound storage, callbacks,
-indirect calls and nonportable operations keep their callers on the ordinary
-path. Immutable data the closure reads, such as string literals and failure
+call graph, including cycles. References to unbound storage, virtual dispatch
+and nonportable operations keep their callers on the ordinary path. A call
+through a function pointer and the adapters that turn a function into one are
+portable, as are the bodies of unsafe functions, whose obligations stay with
+their callers. Immutable data the closure reads, such as string literals and failure
 locations, is copied privately into the object, and branch weights and
 intrinsics that lower without a library call are kept. A text contract is
 bound with the same proof the ordinary lowering attaches, and only when the

@@ -26,11 +26,9 @@ struct CompiledLibraryInputs {
     const std::filesystem::path &runtime, ProgressObserver *progress);
 // Select installed, compatible standard modules reached by this compilation.
 // A project build instead binds the toolchain's package when it has one.
-[[nodiscard]] CompiledLibraryInputs
-loadStandardLibraryInputs(const CompilationRequest &,
-                          const std::filesystem::path &runtime,
-                          ProgressObserver *progress = nullptr,
-                          bool projectBuild = false);
+[[nodiscard]] CompiledLibraryInputs loadStandardLibraryInputs(
+    const CompilationRequest &, const std::filesystem::path &runtime,
+    ProgressObserver *progress = nullptr, bool projectBuild = false);
 [[nodiscard]] CompilationResult
 compileWithLibraryImports(const CompilationRequest &, CompilationInputs,
                           std::vector<CompiledScalarImport>,

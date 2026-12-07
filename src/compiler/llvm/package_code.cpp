@@ -222,8 +222,9 @@ std::unique_ptr<llvm::Module> moduleLike(llvm::Module &source) {
 }
 
 // A reusable native closure can reference only verified package storage and
-// immutable data. Callbacks, mutable unbound data and virtual calls exclude the whole reverse call graph. Private callees
-// need no separately exportable contract.
+// immutable data. Callbacks, mutable unbound data and virtual calls exclude the
+// whole reverse call graph. Private callees need no separately exportable
+// contract.
 using Definitions =
     std::span<const std::pair<HirFunctionInstanceId, llvm::Function *>>;
 void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
@@ -248,8 +249,7 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
     }
   }
   Constants constants;
-  for (const auto &step :
-       program.mir().programInitializationPlan().steps) {
+  for (const auto &step : program.mir().programInitializationPlan().steps) {
     const auto *symbol = program.findSymbol(step.symbol);
     const auto *g = module.getGlobalVariable(
         "__gti_native_v1_g" + std::to_string(step.symbol), true);
@@ -429,10 +429,10 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
       continue;
     if (auto *global = llvm::dyn_cast<llvm::GlobalVariable>(value)) {
       if (const auto named = constants.find(global); named != constants.end()) {
-        auto *copy = new llvm::GlobalVariable(
-            product, global->getValueType(), false,
-            llvm::GlobalValue::WeakODRLinkage, global->getInitializer(),
-            named->second);
+        auto *copy =
+            new llvm::GlobalVariable(product, global->getValueType(), false,
+                                     llvm::GlobalValue::WeakODRLinkage,
+                                     global->getInitializer(), named->second);
         copy->setAlignment(global->getAlign());
         values[global] = copy;
         package.symbols.insert(named->second);
@@ -537,8 +537,8 @@ std::string sharedConstantSymbol(const LoweredSymbol &symbol,
   std::string identity;
   llvm::raw_string_ostream out(identity);
   out << "gti-shared-constant-1|" << symbol.qualifiedName << '|'
-      << symbol.nameSource.start << '|' << global.getAlign().valueOrOne().value()
-      << '|';
+      << symbol.nameSource.start << '|'
+      << global.getAlign().valueOrOne().value() << '|';
   global.getValueType()->print(out);
   out << '|';
   global.getInitializer()->print(out);

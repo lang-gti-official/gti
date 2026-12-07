@@ -60,8 +60,8 @@ projectPackageEntries(const SemanticModel &model, const HirProgram &hir,
     std::map<std::string, bool> effects;
     std::size_t reads = 0;
     for (const auto &access : summary.accesses) {
-      if (access.access == AccessMode::ReadOnly && !access.destructiveTransfer &&
-          constants.contains(access.symbol)) {
+      if (access.access == AccessMode::ReadOnly &&
+          !access.destructiveTransfer && constants.contains(access.symbol)) {
         ++reads;
         continue;
       }
@@ -71,7 +71,8 @@ projectPackageEntries(const SemanticModel &model, const HirProgram &hir,
         break;
       effects.emplace(it->second, access.access == AccessMode::Mutable);
     }
-    if (effects.size() + reads != summary.accesses.size() || effects.size() > 256)
+    if (effects.size() + reads != summary.accesses.size() ||
+        effects.size() > 256)
       continue;
     if (!effects.empty())
       storage.emplace(name, std::move(effects));

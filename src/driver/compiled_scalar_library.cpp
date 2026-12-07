@@ -446,8 +446,9 @@ toolchainPackage(const CompilationRequest &request,
         unavailable);
     if (!backend)
       return {};
-    artifact = std::filesystem::path(backend->compilerExecutable).parent_path() /
-               relative;
+    artifact =
+        std::filesystem::path(backend->compilerExecutable).parent_path() /
+        relative;
     if (!std::filesystem::is_regular_file(artifact, error))
       return {};
   }
@@ -971,8 +972,7 @@ enum class ToolchainPackageUse { None, Binding, Dependencies };
 CompiledLibraryInputs loadExecutableInputs(
     const CompilationRequest &, const std::filesystem::path &,
     ProgressObserver *, std::unordered_map<std::string, std::string> overlays,
-    ToolchainPackageUse,
-    std::span<const std::string> archivedInputs = {},
+    ToolchainPackageUse, std::span<const std::string> archivedInputs = {},
     std::shared_ptr<const ArchivedPackageInputs> detachedInputs = {});
 CompiledLibraryInputs prepareScalarConsumer(
     const CompilationRequest &, std::span<const CompiledLibraryImport>,
@@ -1081,11 +1081,11 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
   // targets, but use the same verified object producer for automatic builds.
   std::optional<FrontendResult> analysed;
   std::optional<CompiledLibraryTarget> upgraded;
-  const bool mayUpgrade =
-      target && target->automatic && !target->packageCode &&
-      target->functions.empty() && profile == LibraryProfile::Project &&
-      inputs.succeeded() && imports.empty() &&
-      request.optimization() == OptimizationLevel::O0;
+  const bool mayUpgrade = target && target->automatic && !target->packageCode &&
+                          target->functions.empty() &&
+                          profile == LibraryProfile::Project &&
+                          inputs.succeeded() && imports.empty() &&
+                          request.optimization() == OptimizationLevel::O0;
   // Only a package object may call into the toolchain's.
   const auto toolchain = target && profile == LibraryProfile::Project &&
                                  (target->packageCode || mayUpgrade)
@@ -1983,8 +1983,7 @@ CompiledLibraryInputs prepareScalarConsumer(
                     ? loadExecutableInputs(effective, runtime, progress,
                                            std::move(overlays),
                                            ToolchainPackageUse::Dependencies,
-                                           archivedInputs,
-                                           detachedInputs)
+                                           archivedInputs, detachedInputs)
                     : CompiledLibraryInputs{loadCompilationInputs(
                           effective, sourceLoader, progress, overlays)};
   CompiledLibraryInputs inputs{std::move(loaded.compilation)};

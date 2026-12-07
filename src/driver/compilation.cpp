@@ -68,9 +68,8 @@ FrontendResult analyze(const CompilationRequest &request,
   options.lowerReachableOnly = true;
   options.lowerLibraryReachableOnly = artifact;
   options.retainApplicationBodies = artifact && request.applicationBodies();
-  const bool sourceBodies =
-      !artifact || request.program().testSuite ||
-      options.rawPointerAudit != RawPointerAuditMode::Off;
+  const bool sourceBodies = !artifact || request.program().testSuite ||
+                            options.rawPointerAudit != RawPointerAuditMode::Off;
   if (sourceBodies || request.applicationBodies())
     inputs.sourceGraph.clearVerifiedPackageBodies(!sourceBodies);
   else if (!inputs.packageFunctionReceipts.empty() ||

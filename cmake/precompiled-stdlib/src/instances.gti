@@ -1,14 +1,17 @@
 // The standard-library instances a toolchain ships as native code.
 //
 // Importing a module makes its declarations part of the package's checked
-// closure. Calling a function here compiles it, and everything it reaches,
+// closure. A program that imports any other standard module binds none of it.
+// std.package is different in each program. Calling a function here compiles it, and everything it reaches,
 // into the package. Add a call when many programs use an instance.
 export module instances;
 
 import std;
 import std.environment;
+import std.experimental.optional;
 import std.process;
 import std.tcp;
+import std.testing.resources;
 
 namespace instances {
 
