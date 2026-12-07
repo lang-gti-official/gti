@@ -2,5 +2,6 @@ import shapes;
 int main() {
     if (shapes::label() != 13) return 2;
     if (shapes::total() != 10) return 3;
+    if (shapes::distance(10, 3) != 7) return 4;
     return shapes::pass(shapes::add(40, 2)) == 42 ? 0 : 1;
 }

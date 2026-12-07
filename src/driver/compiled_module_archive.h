@@ -42,6 +42,8 @@ struct PackageArchive {
   std::map<std::string, std::string> stagedPrograms;
   std::map<std::string, std::string> sources;
   std::set<std::string> symbols;
+  // Extern C symbols the object imports (LlvmPackageCode::foreignImports).
+  std::set<std::string> foreignImports;
   std::string sourceRoot;
   std::string version;
   std::map<std::string, std::string> modules;

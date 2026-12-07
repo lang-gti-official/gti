@@ -203,13 +203,27 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
       byName.emplace(name, g);
     }
   }
+  // Extern C functions declared in GTI source. A call to one keeps its
+  // caller portable: the object imports the symbol by name.
+  std::set<std::string, std::less<>> foreign;
+  for (const auto &f : program.mir().functionInstances())
+    if (f.linkage != LanguageLinkage::Gti &&
+        f.definitionKind == MirDefinitionKind::Declaration &&
+        !f.externalSymbol.empty())
+      foreign.insert(f.externalSymbol);
+  const auto service = [&](const llvm::Function &fn) {
+    return directService(fn, package) ||
+           (fn.isDeclaration() && !fn.isIntrinsic() &&
+            fn.getCallingConv() == llvm::CallingConv::C &&
+            foreign.contains(fn.getName().str()));
+  };
   using Fn = llvm::Function *;
   std::unordered_map<Fn, Effects> accessed;
   std::unordered_map<Fn, std::vector<Fn>> callers, callees;
   std::unordered_set<Fn> excluded;
   std::vector<Fn> pending;
   for (auto &fn : module) {
-    if (directService(fn, package))
+    if (service(fn))
       continue;
     if (!portableDefinition(fn, storage, accessed[&fn])) {
       pending.push_back(&fn);
@@ -314,13 +328,15 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
     pending.pop_back();
     if (values.count(fn))
       continue;
-    if (directService(*fn, package)) {
-      auto *service = llvm::Function::Create(
+    if (service(*fn)) {
+      auto *declaration = llvm::Function::Create(
           fn->getFunctionType(), llvm::GlobalValue::ExternalLinkage,
           fn->getAddressSpace(), fn->getName(), &product);
-      service->setCallingConv(fn->getCallingConv());
-      service->setAttributes(fn->getAttributes());
-      values[fn] = service;
+      declaration->setCallingConv(fn->getCallingConv());
+      declaration->setAttributes(fn->getAttributes());
+      values[fn] = declaration;
+      if (!directService(*fn, package))
+        package.foreignImports.insert(fn->getName().str());
       continue;
     }
     auto *copy = llvm::Function::Create(

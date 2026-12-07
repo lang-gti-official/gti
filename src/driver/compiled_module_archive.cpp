@@ -243,6 +243,10 @@ std::string encodePackage(const PackageArchive &archive) {
   const auto checkedEnd = bytes.size();
   for (const auto &symbol : archive.symbols)
     field(bytes, symbol);
+  // The object's foreign imports follow the inventory, marked so that they
+  // survive the reduced format below.
+  for (const auto &symbol : archive.foreignImports)
+    field(bytes, "!" + symbol);
   // Optional acceleration must not make a formerly admissible interface too
   // large.
   if (bytes.size() > libraryBundleTemplateInterfaceLimit) {
@@ -496,6 +500,22 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
   }
   while (!bytes.empty()) {
     auto symbol = takeField(bytes);
+    if (symbol.starts_with('!')) {
+      // An extern C symbol: a C identifier that names no GTI definition.
+      symbol.remove_prefix(1);
+      if (symbol.empty() || symbol.size() > 256 ||
+          symbol.find_first_not_of("abcdefghijklmnopqrstuvwxyz"
+                                   "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") !=
+              std::string_view::npos ||
+          (symbol.front() >= '0' && symbol.front() <= '9') ||
+          symbol.starts_with("__gti") || result.foreignImports.size() >= 4096 ||
+          !result.foreignImports.emplace(symbol).second)
+        throw std::invalid_argument("invalid compiled package foreign import");
+      continue;
+    }
+    if (!result.foreignImports.empty())
+      throw std::invalid_argument(
+          "invalid compiled package function inventory");
     auto prefix =
         symbol.starts_with(compiledModuleDataPrefix) && (effects || !checked)
             ? compiledModuleDataPrefix

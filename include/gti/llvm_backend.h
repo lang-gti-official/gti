@@ -68,6 +68,11 @@ struct LlvmPackageCode {
   std::set<std::string> runtimeSymbols;
   std::map<unsigned, std::string> sourceScopes;
   std::set<std::string> symbols;
+  // Foreign C functions the package object calls. Each is an extern
+  // declaration in the package's source closure; the application's native
+  // link supplies it exactly as it does for the same calls compiled from
+  // source.
+  std::set<std::string> foreignImports;
   // Producer candidates before native closure checking, or the concrete
   // entries actually imported by a consumer.
   std::map<std::size_t, std::string> checkedEntries;
