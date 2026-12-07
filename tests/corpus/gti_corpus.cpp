@@ -12,9 +12,10 @@
 //            prefix preamble built once and reused within each policy changes
 //            neither. (Was trusted_body_analysis_[0-3].)
 //   reuse    In the editor and artifact configurations, an analysis through
-//            an instance cache, first cold then warm, equals a fresh
-//            analysis: diagnostics, HIR instance records and printed MIR.
-//            (Was instance_reuse_[0-3].)
+//            an instance cache, first cold then warm, and an analysis that
+//            reuses instances only within itself, equal a fresh analysis
+//            without reuse: diagnostics, HIR instance records and printed
+//            MIR. (Was instance_reuse_[0-3].)
 // Each invariant covers the entry set its old walk covered. A violation
 // fails the run; the per-entry census (instance and body counts) is a report
 // in the JSON output, never a failure.
@@ -240,10 +241,12 @@ enum class Mode { Editor, Artifact };
 
 lang::FrontendResult analyzeMode(const fs::path &root, const fs::path &entry,
                                  Mode mode, Caches *caches,
-                                 lang::FrontendWorkMetrics *metrics) {
+                                 lang::FrontendWorkMetrics *metrics,
+                                 bool withinAnalysis = false) {
   lang::FrontendOptions options;
   options.analyzeRecoveredProgram = true;
   options.trustedBodies = lang::TrustedBodyAnalysis::Reachable;
+  options.reuseInstancesWithinAnalysis = withinAnalysis;
   options.workMetrics = metrics;
   if (mode == Mode::Editor) {
     options.stopAfter = lang::FrontendPhase::Hir;
@@ -448,6 +451,11 @@ Check checkReuse(const fs::path &root, const fs::path &entry,
               : 0;
       census.recorded = true;
     }
+    lang::FrontendWorkMetrics within;
+    compareOutcome(
+        check, label + " (reuse within one analysis)", fresh,
+        outcome(analyzeMode(root, entry, mode, nullptr, &within, true), check));
+    reuseHits += within.semanticInstanceReuseHits;
     Caches caches;
     compareOutcome(
         check, label + " (first analysis through the cache)", fresh,

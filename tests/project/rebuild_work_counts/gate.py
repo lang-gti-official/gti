@@ -10,8 +10,8 @@ import sys
 # changed facts reach. Lower a bound when a change reduces the work. Raising
 # one needs its reason in the pull request.
 BOUNDS = {
-    "function bodies analysed": 643,  # measured 514
-    "generic instance analyses": 350,  # measured 280
+    "function bodies analysed": 501,  # measured 401
+    "generic instance analyses": 209,  # measured 167
     "functions lowered to HIR": 187,  # measured 149
     "MIR bodies lowered": 357,  # measured 285
     "MIR program passes": 5,  # measured 4

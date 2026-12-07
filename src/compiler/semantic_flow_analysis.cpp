@@ -639,6 +639,18 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
               worker->requestSession.bodyContext =
                   requestSession.bodyContext->fork(worker.get());
             worker->countsPreambleReach = false;
+            // A build-local cache lets HIR reuse this sweep's concrete
+            // analyses. The worker allocates above every identity range
+            // this analyzer has handed out, so its deltas never collide
+            // with them.
+            if (buildLocalInstanceReuse) {
+              worker->instanceCache = instanceCache;
+              worker->instanceCacheContext = instanceCacheContext;
+              worker->buildLocalInstanceReuse = true;
+              worker->analyzedProgram = analyzedProgram;
+              worker->registrationSymbolCeiling = registrationSymbolCeiling;
+              worker->instanceSymbolCeiling = instanceSymbolCeiling;
+            }
             worker->requestSession.preambleBodies =
                 requestSession.preambleBodies;
             worker->requestSession.preambleBodyOrder =
@@ -664,8 +676,23 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
               worker.programEffects = std::move(savedEffects);
             }
           };
-          auto analysis =
-              worker->withLateDemand([&]() -> SemanticInstanceAnalysis {
+          // A clean function instance is offered to the HIR request that
+          // follows (build-local cache only). The sweep itself never reuses
+          // an entry: it needs the effects the analysis records.
+          const bool retainForHir =
+              worker->buildLocalInstanceReuse &&
+              query.target.kind == ProgramEffectOwnerKind::Function &&
+              worker->prepareInstanceReuse();
+          std::unordered_set<FunctionId> retainedConsulted;
+          // Expanded and synthesized syntax stays in this worker's arenas,
+          // which die with it, so an analysis that made any is not retained.
+          const std::uint32_t expansionsBefore = worker->nextExpansion;
+          const std::size_t arenaBefore = worker->expansionArena.size();
+          const std::size_t synthesizedBefore =
+              worker->synthesizedExpressions.size();
+          worker->journalNextInstance = retainForHir;
+          auto analysis = worker->withLateDemand(
+              [&]() -> SemanticInstanceAnalysis {
                 const InstanceEffectsScope attempt(*worker, instanceEffects);
                 switch (query.target.kind) {
                 case ProgramEffectOwnerKind::Function:
@@ -688,7 +715,29 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
                   return {}; // Unsupported owners were classified before
                              // analysis.
                 }
-              });
+              },
+              retainForHir ? &retainedConsulted : nullptr);
+          worker->journalNextInstance = false;
+          instanceSymbolCeiling =
+              std::max(instanceSymbolCeiling, worker->instanceSymbolCeiling);
+          if (retainForHir) {
+            if (analysis.valid() && worker->lateDemandResultClean &&
+                !worker->lateDemandFailed && !worker->hadError() &&
+                worker->nextExpansion == expansionsBefore &&
+                worker->expansionArena.size() == arenaBefore &&
+                worker->synthesizedExpressions.size() == synthesizedBefore) {
+              worker->retainInstance({.kind = InstanceAnalysisKind::Function,
+                                      .declaration = query.target.id,
+                                      .classTypes = query.owner.arguments,
+                                      .classValues = query.owner.valueArguments,
+                                      .types = query.types,
+                                      .values = query.values},
+                                     analysis, retainedConsulted);
+              worker->publishInstanceAnalyses();
+            } else {
+              analysis.model.endInstanceReuseJournal();
+            }
+          }
           // Needs the worker could not meet in its own context are handed
           // to this one, and the query's result is not shared.
           bool unmetDemand = false;

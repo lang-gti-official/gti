@@ -1,0 +1,6 @@
+// A direct build, which reuses concrete instance analyses within itself, builds and runs a program whose generic instances expand reflection loops.
+// The program-effect sweep's worker owns that expanded syntax and is gone
+// before HIR, so its analysis of such an instance is never offered to HIR.
+$ gti main.gti -o program
+stdout: Built "program"
+$ ./program

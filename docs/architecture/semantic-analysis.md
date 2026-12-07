@@ -2464,8 +2464,10 @@ inputs whenever the standard library is unchanged. A frontend caller may pass
 an `InstanceAnalysisCache` (`include/gti/instance_analysis_cache.h`) through
 `FrontendOptions::instanceCache`; bounded (`Reachable`) analysis then reuses
 its own earlier instance deltas instead of repeating them. Complete analysis
-(`gti check`) and artifact builds do not set it, so their behaviour is
-unchanged. The semantic analyzer gains no second analysis path: a reused
+(`gti check`) never reuses instances; artifact builds reuse them only within
+one analysis (see [Instance Reuse Within One
+Analysis](#instance-reuse-within-one-analysis)). The semantic analyzer gains no
+second analysis path: a reused
 delta is exactly what `InstanceAnalysisScope` produced in an earlier
 snapshot, and every request still flows through the same provider calls.
 
@@ -2537,6 +2539,49 @@ identities and every instruction/loan/cleanup fact remain exact; swapped,
 aliased or cross-body references are not equivalent. Its fixtures cover edited
 bodies, changed declarations, an
 edited library unit and complete analysis.
+
+### Instance Reuse Within One Analysis
+
+The program-effect sweep (`closeConcreteProgramEffects`; see "Shared
+initializer-effect results" above) analyses every concrete instance the
+program's bodies reach, and HIR then requests most of the same instances again.
+In a measured body edit of a 7,900-body application, about 2,000 of 2,800
+distinct function instances were analysed by both. A bounded analysis with no
+`instanceCache` and no adopted preamble (every artifact build) therefore gives
+itself an `InstanceAnalysisCache` that lives only as long as that analysis.
+`FrontendOptions::reuseInstancesWithinAnalysis` turns this off; only tests do,
+to obtain a baseline. The entry, journal, identity and consulted-function rules
+above apply unchanged, except:
+
+- **Every source unit.** No declaration or type changes during one analysis,
+  so instances of application declarations and of application types qualify
+  too (`reusableInstanceUnit`).
+- **The sweep stores, HIR reuses.** The sweep's worker journals each function
+  instance it analyses and stores the delta when the analysis is valid, its
+  late demand is clean and it reported no error. The sweep never consumes an
+  entry, since it needs the effects its own analysis records. Entries are
+  published as soon as they are stored, because nothing outlives the cache.
+  A worker analysis that created expanded or synthesized syntax (constexpr-for
+  and reflection expansions, generated expressions) is not stored: that syntax
+  lives in the worker's arenas and is freed with the worker. The worker
+  allocates identities above every range handed out so far, and the analyzer's
+  `instanceSymbolCeiling` follows the worker's.
+- **Identity gaps.** A sweep delta's range can lie below the analyzer's current
+  symbol ceiling, inside a gap reserved for instance deltas that no symbol
+  record occupies (`SemanticDatabase::identityUnassigned`). Reuse accepts such
+  a range only when every identity in it is unassigned and it overlaps no
+  other delta's range. Each instance analysis that finishes in this mode
+  reserves its own range, so a later reuse cannot overlap it.
+- **Pending consulted bodies.** When bodies the entry consulted are still
+  pending, the analyzer demands them first and then reuses the entry instead
+  of analysing the instance again. Those bodies belong to the program either
+  way.
+
+In the measured edit this removes about 40% of generic instance analyses and
+about 9% of retired instructions; a cold build of the same application retires
+about 10% fewer. The `reuse` invariant of `gti-corpus` and
+`instance_reuse_fixtures` compare this mode with an analysis without reuse,
+under the same comparison as above.
 
 A complete-range requirement is checked symbolically before its concrete
 iterator and sentinel types exist. The primary analysis therefore uses private

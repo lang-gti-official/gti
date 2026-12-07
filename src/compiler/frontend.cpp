@@ -2051,6 +2051,17 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
                    ? std::string{}
                    : "\npreamble:" +
                          std::to_string(semanticPreambleIdentity(*preamble))));
+    else if (result.sourceValid && options.reuseInstancesWithinAnalysis &&
+             options.instanceCache == nullptr && preamble == nullptr &&
+             trustedBodies == TrustedBodyAnalysis::Reachable)
+      // Its entries live only as long as this analysis, so nothing bounds
+      // them below the analysis itself.
+      semantic.useInstanceAnalysisCache(
+          std::make_shared<InstanceAnalysisCache>(InstanceAnalysisCacheLimits{
+              .maximumEntries = std::numeric_limits<std::size_t>::max(),
+              .maximumEstimatedBytes = std::numeric_limits<std::size_t>::max(),
+              .maximumGenerations = 1}),
+          frontendCacheContext, true);
     if (options.workMetrics != nullptr && attempt == 0) {
       for (const SourceUnitId unitId : result.sourceGraph.compilationOrder()) {
         if (const SourceUnit *unit = result.sourceGraph.findUnit(unitId)) {
