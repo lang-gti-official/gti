@@ -1454,9 +1454,14 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
     }
     // CMake requires a static LLVM closure. The containing executable's bytes
     // identify the actual GTI + LLVM implementation, including dirty builds.
-    if (!addFileIdentity(identity, "llvm.compiler-image",
-                         backend->compilerExecutable, false, errorMessage))
+    const auto image =
+        digestCompilerImage(backend->compilerExecutable, errorMessage);
+    if (!image)
       return std::nullopt;
+    identity.add("llvm.compiler-image.begin", "file");
+    identity.add("llvm.compiler-image.size",
+                 static_cast<std::uint64_t>(image->size));
+    identity.add("llvm.compiler-image.sha256", image->hash);
     identity.add("llvm.schema", backend->schema);
     identity.add("llvm.version", backend->llvmVersion);
     identity.add("llvm.private-abi", backend->privateAbi);

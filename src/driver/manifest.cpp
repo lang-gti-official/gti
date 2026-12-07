@@ -3217,9 +3217,9 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
     const bool sourcePackage = module == package.modules.end();
     auto root = module;
     if (sourcePackage && libraries == 0)
-      root = std::find_if(
-          package.modules.begin(), package.modules.end(),
-          [](const auto &entry) { return entry.first == "main"; });
+      root =
+          std::find_if(package.modules.begin(), package.modules.end(),
+                       [](const auto &entry) { return entry.first == "main"; });
     if (!package.defaultLibrary && root != package.modules.end()) {
       std::string name = package.name;
       const auto occupied = [&](const std::string &candidate) {

@@ -360,7 +360,10 @@ environment(const CompilationRequest &request,
     throw std::invalid_argument(error);
   LibraryBundleIdentity id;
   id.target = backend->triple;
-  id.toolchain = hashFile(backend->compilerExecutable);
+  if (auto image = digestCompilerImage(backend->compilerExecutable, error))
+    id.toolchain = std::move(image->hash);
+  else
+    throw std::invalid_argument("cannot hash compatibility input: " + error);
   id.runtime = hashFile(runtime);
   std::string config;
   for (const auto &s : {backend->schema, backend->llvmVersion, backend->triple,

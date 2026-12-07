@@ -3877,7 +3877,7 @@ A registered interface at `<source-root>/lib.gti` supplies the default GTI
 library. The target takes the package name, or the package name with a
 `-lib` suffix when the executable already uses it. With no target table, a
 plain `<source-root>/main.gti` supplies an executable. A named module at
-that path retains its existing source-package meaning.
+that path is a source package root instead (see below).
 
 The root's exports and re-exports select the public interface. Private
 implementation imports contribute to the library object and its freshness
@@ -3915,6 +3915,20 @@ conventional `src/lib.gti` gets a package-profile library by default. The
 archive carries the mapping from each interface to its implementation units.
 This also applies to packages fetched from the registry. An explicit library
 target chooses its own profile, and `default-library = false` disables inference.
+
+A source package has no `lib.gti` and no library target; `import alias;`
+resolves to its registered `main` module. That module is its default library
+root, a package-profile target named like a `lib.gti` library. Consumers
+already import the complete source interface, which the package profile
+archives verbatim, and it admits the package's native inputs and build
+scripts. Its other registered modules are archived as submodules when the
+root reaches them. A name collision with a declared target keeps the package
+source-only instead of failing. As with other automatic libraries, a
+package the producer cannot represent, such as one with bindgen imports or
+a private file the consumer imports directly, falls back to source for that
+package alone. Like Rust
+crates, each package in an application's closure is then compiled once into
+its own archive.
 
 A framework can also select the package profile explicitly:
 
@@ -4036,7 +4050,11 @@ outgoing edges, implicit roots and compile limits. Missing evidence or a
 path back to the application entry keeps ordinary source checking. The
 producer checks unreachable bodies in transitive source dependencies too.
 Matching these units covers only that scheduling decision. Their symbols
-and contracts still belong to their respective packages. Each query checks
+and contracts still belong to their respective packages. A dependency with a
+default library, including a source package, is compiled to its own archive
+first, so its units carry its own checked contracts and native entries rather
+than only this schedule. Only a package that opted out with
+`default-library = false`, or fell back to source, stays in this state. Each query checks
 its own inputs. The consumer registers the portable call requirements up
 front and checks eligible ordinary function bodies when demanded by a
 caller, an initializer or concrete instantiation. Functions whose borrow

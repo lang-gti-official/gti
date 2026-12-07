@@ -1,0 +1,6 @@
+export module leaf;
+extern "C" { [[link_name("abs")]] c_int magnitude(c_int value); }
+export namespace leaf {
+    c_int distance(c_int from, c_int to) { return magnitude(to - from); }
+    int twice(int value) { return value * 2; }
+}
