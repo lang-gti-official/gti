@@ -141,6 +141,25 @@ void checkFixtures(const std::filesystem::path &root) {
          "concrete discovery analyses the demanded body in the same "
          "analysis (late demand) instead of repeating it");
 
+  // A body demanded late is checked for every type, not for the arguments of
+  // the concrete instance before it: a map's iterators are not comparable, so
+  // `pair<iterator, bool>` has no `==`.
+  metrics = {};
+  const auto inserted = lang::Frontend(options).analyze(
+      entry,
+      "import std.unordered_map;\n"
+      "class Plain { public: Plain() = default; };\n"
+      "int main() {\n"
+      "  mut std::unordered_map<uint64_t, Plain> map{};\n"
+      "  map.insert(1, Plain());\n"
+      "  return 0;\n"
+      "}\n",
+      {root / "stdlib/prelude.gti"}, {}, {root / "stdlib"});
+  expect(inserted.canGenerateCode(), "a map insertion reaches valid MIR");
+  expect(metrics.semanticDemandRounds == 0 &&
+             metrics.semanticLateDemandBodies != 0,
+         "a late body does not see another instance's type arguments");
+
   // The editor configuration: entry-unit HIR over a reachable model. Late
   // demand must leave exactly the diagnostics a complete check reports, and
   // must fall back to a repeated analysis whenever completing the body late

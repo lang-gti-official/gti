@@ -5611,6 +5611,9 @@ auto SemanticVisitor::Impl::analyzeLateDemand(
   auto *const enclosingJournal = semanticModel.setCallJournal(&calls);
   lateAnalyzedBodies = &analyzed;
   bodyPhaseActive = true;
+  // The last concrete instance's arguments must not reach an open body.
+  instanceTypeSubstitution.clear();
+  instanceValueSubstitution.clear();
   rebuildLexicalEnvironment();
   {
     const FunctionDemandScope demandScope(semanticModel, &demandedFunctions);
