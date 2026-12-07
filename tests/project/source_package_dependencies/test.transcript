@@ -1,0 +1,19 @@
+// A source package without lib.gti, used by a compiled package, becomes package code of its own: its registered main module is the library root, its C import links, and an application edit loads its checked contracts instead of analysing its bodies.
+$ cd app
+$ gti run --verbose
+stderr: Building  leaf (dev
+stderr: Building  frame (dev
+$ sh -c "test -f build/gti/packages/leaf/dev/*/leaf.gtilib"
+$ sh -c "echo '// edit' >> src/main.gti"
+$ gti run --verbose
+stderr: gti: cache hit (compiled library source/configuration/dependency fingerprints match)
+stderr: loaded checked body contracts for 3 package functions
+stderr: gti: work: analysed 2 function bodies
+// default-library = false keeps the dependency source-only inside frame's archive.
+$ cp ../source-only.toml ../leaf/gti.toml
+$ gti run
+$ sh -c "echo '// again' >> src/main.gti"
+$ gti run --verbose
+!stderr: Building  leaf (dev
+stderr: loaded checked body contracts for 1 package functions
+stderr: gti: work: analysed 4 function bodies

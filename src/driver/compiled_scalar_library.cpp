@@ -360,7 +360,10 @@ environment(const CompilationRequest &request,
     throw std::invalid_argument(error);
   LibraryBundleIdentity id;
   id.target = backend->triple;
-  id.toolchain = hashFile(backend->compilerExecutable);
+  if (auto image = digestCompilerImage(backend->compilerExecutable, error))
+    id.toolchain = std::move(image->hash);
+  else
+    throw std::invalid_argument("cannot hash compatibility input: " + error);
   id.runtime = hashFile(runtime);
   std::string config;
   for (const auto &s : {backend->schema, backend->llvmVersion, backend->triple,
@@ -975,6 +978,7 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     reuse.mir = std::make_shared<MirVerificationCache>();
     reuse.mir->restoreVerifiedFunctionSnapshot({});
     reuse.mir->setStagedMacroStore(programs);
+    compiled_module::NativeEntryRows nativeRows;
     auto frontend = analysed ? std::move(*analysed)
                              : detail::analyzeForArtifact(
                                    producerRequest.withFrontendReuse(reuse),
@@ -1008,6 +1012,8 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
                  (!code.sourceScopes.contains(unit) &&
                   !frontend.sourceGraph.isCompilerTrusted(unit));
         });
+        nativeRows = compiled_module::nativeEntryCandidates(archive, frontend,
+                                                            *target, code);
       }
     }
     LlvmBackend native(options);
@@ -1017,10 +1023,15 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
       return result;
     archive.symbols = std::move(code.symbols);
     archive.storage = std::move(code.storageEffects);
+    archive.foreignImports = std::move(code.foreignImports);
+    compiled_module::markNativeEntries(archive, nativeRows);
     const auto &object = result.compilation.artifact->singleObject();
+    auto packageImports = allowedImports;
+    packageImports.insert(packageImports.end(), archive.foreignImports.begin(),
+                          archive.foreignImports.end());
     verifyCompiledScalarObject(object, request.target(),
                                {archive.symbols.begin(), archive.symbols.end()},
-                               allowedImports);
+                               packageImports);
     auto current = imports.empty()
                        ? CompiledLibraryInputs{loadCompilationInputs(request)}
                        : prepareScalarConsumer(request, imports, runtime);
@@ -1761,9 +1772,12 @@ CompiledLibraryInputs prepareScalarConsumer(
                : std::make_shared<CheckedPackageEntries>(CheckedPackageEntries{
                      expected.library + package.nativeClosure, package.symbols,
                      std::move(package.storage)})});
+    auto packageImports = system.runtimeSymbols;
+    packageImports.insert(packageImports.end(), package.foreignImports.begin(),
+                          package.foreignImports.end());
     verifyCompiledScalarObject(bundle.objects.front().bytes, request.target(),
                                {package.symbols.begin(), package.symbols.end()},
-                               system.runtimeSymbols);
+                               packageImports);
     // A foreign archive supplies ordinary source. Only a native object with
     // an exact producer receipt is eligible to replace checked consumer code.
     if (mayLink) {
@@ -2349,10 +2363,14 @@ CompiledLibrarySnapshot reusableCompiledScalarLibrarySnapshot(
       if (archive.module != current.module ||
           archive.sources != current.sources)
         return {};
+      auto packageImports =
+          runtimeImports(runtime, request.target(), expected.runtime);
+      packageImports.insert(packageImports.end(),
+                            archive.foreignImports.begin(),
+                            archive.foreignImports.end());
       verifyCompiledScalarObject(
           bundle.objects.front().bytes, request.target(),
-          {archive.symbols.begin(), archive.symbols.end()},
-          runtimeImports(runtime, request.target(), expected.runtime));
+          {archive.symbols.begin(), archive.symbols.end()}, packageImports);
       if (archive.checkedClosure.empty())
         return {};
       if (sourceFiles)

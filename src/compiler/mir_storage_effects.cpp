@@ -431,19 +431,23 @@ MirVerificationResult analyzePersistentStorageEffects(
         }
       node.direct = node.summary;
     }
-    // The separate-compilation proof is deliberately stronger than a local
-    // loan check. Taking a persistent address, an unchecked raw dereference,
-    // or a call outside the closed graph prevents us from exporting it.
-    if (exports)
+    // A checked package entry (allowNamedStorage) exports exactly the summary
+    // a consumer derives when it checks the same source body: the persistent
+    // roots its places access, transitively, or unknown where that derivation
+    // is itself unknown. Binding the entry therefore admits the same programs
+    // as compiling it from source. Raw dereferences and native callees keep
+    // their explicit unsafe obligations in both forms.
+    //
+    // The older ambient-storage import proof (functionsWithoutAmbientStorage)
+    // stays stronger than a local loan check: taking a persistent address, an
+    // unchecked raw dereference, or a call outside the closed graph prevents
+    // it from certifying a function as free of ambient storage.
+    const bool closedExport = exports && !allowNamedStorage;
+    if (closedExport)
       node.unknown =
           std::ranges::any_of(node.body->places, [&](const auto &place) {
             return (place.root == MirPlaceRootKind::Symbol &&
-                    ((isPersistent(place.symbol) &&
-                      (!allowNamedStorage || !place.projections.empty() ||
-                       std::ranges::none_of(node.direct,
-                                            [&](const auto &a) {
-                                              return a.symbol == place.symbol;
-                                            }))) ||
+                    (isPersistent(place.symbol) ||
                      program.findForeignStorage(place.symbol))) ||
                    std::ranges::any_of(
                        place.projections, [](const auto &projection) {
@@ -486,7 +490,7 @@ MirVerificationResult analyzePersistentStorageEffects(
                 instruction.id);
           invocation.targets.push_back(found->second);
         }
-        if (exports && !certified &&
+        if (closedExport && !certified &&
             (targets.boundary || !representedForStorageExport(instruction)))
           invocation.unknown = true;
         for (const auto address : targets.addresses) {
@@ -495,7 +499,7 @@ MirVerificationResult analyzePersistentStorageEffects(
             if (invocation.targets.empty() ||
                 invocation.targets.front() != found->second)
               invocation.targets.push_back(found->second);
-          } else if (exports && !certified)
+          } else if (closedExport && !certified)
             invocation.unknown = true;
         }
         if (invocation.unknown || !invocation.targets.empty()) {

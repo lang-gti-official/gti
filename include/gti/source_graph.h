@@ -122,6 +122,10 @@ struct CheckedPackageFunction {
   // Only defer a borrowed result when the signature recreates its proven
   // suppliers.
   std::string borrowContract;
+  // The producer exported this definition's only instance as a native entry
+  // with no persistent storage effect, and a caller reads no body fact that
+  // the row does not carry. A consumer that binds it need not analyse it.
+  bool nativeEntry = false;
 };
 using CheckedPackageFunctions = std::map<std::size_t, CheckedPackageFunction>;
 

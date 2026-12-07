@@ -1,0 +1,7 @@
+// Literal text, checked failure locations, a standard container and a C call stay inside a checked package definition. The application binds whole definitions and a failure still names the package source.
+$ gti run --verbose
+stderr: imported 5 checked package instances before body lowering
+$ cp overflow.gti src/main.gti
+$ gti run
+? 70
+stderr: src/lib.gti:7: runtime error[GTI-R0001]: integer_overflow in addition
