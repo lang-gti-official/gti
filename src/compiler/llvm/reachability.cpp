@@ -133,7 +133,8 @@ Reachability reachableProgram(const LoweredProgram &program,
     if (address.kind == MirBodyKind::Function) {
       const auto *binding = program.compiledScalarBinding(address.owner);
       const auto *module = program.compiledModuleBinding(address.owner);
-      if ((binding && binding->imported) || (module && module->imported))
+      if (program.packageEntries().contains(address.owner) ||
+          (binding && binding->imported) || (module && module->imported))
         return;
     }
     if (program.findBody(address) && !result.contains(address))

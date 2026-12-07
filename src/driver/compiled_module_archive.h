@@ -67,7 +67,8 @@ struct PackageBodyContext {
 };
 PackageBodyContext packageBodyContext(const CompilationRequest &,
                                       const CompilationInputs &,
-                                      std::vector<SourceUnitId> roots);
+                                      std::vector<SourceUnitId> roots,
+                                      bool relocateOwner = false);
 // Only verified bytecode is retained. Unfinished staging attempts never
 // become part of a reusable package.
 class PackageStagedPrograms final : public StagedMacroStore {

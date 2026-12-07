@@ -59,10 +59,23 @@ std::string moduleSourceIdentity(std::string_view source,
 // is the same. Incoming imports from the new app are intentionally irrelevant.
 PackageBodyContext packageBodyContext(const CompilationRequest &request,
                                       const CompilationInputs &inputs,
-                                      std::vector<SourceUnitId> pending) {
+                                      std::vector<SourceUnitId> pending,
+                                      bool relocateOwner) {
   if (pending.empty())
     return {};
   const auto &graph = inputs.sourceGraph;
+  const auto *root = graph.findUnit(pending.front());
+  if (!root)
+    return {};
+  // Only the archive's own source tree can move. Keep all other dependency
+  // identities, compiler inputs, active tokens and directed edges exact.
+  const auto local = [&](const SourceUnit &u) {
+    return relocateOwner && root->packageIdentity && u.packageRelativePath &&
+           u.packageIdentity == root->packageIdentity;
+  };
+  const auto pathKey = [&](const SourceUnit &u) {
+    return local(u) ? "@self/" + *u.packageRelativePath : u.path.string();
+  };
   std::map<std::string, std::string> rows;
   std::set<SourceUnitId> seen;
   std::set<std::string> preludes;
@@ -85,11 +98,11 @@ PackageBodyContext packageBodyContext(const CompilationRequest &request,
       return {};
     std::string row;
     field(row, moduleSourceIdentity(*source, *unit));
-    field(row, unit->packageIdentity.value_or(""));
+    field(row, local(*unit) ? "@self" : unit->packageIdentity.value_or(""));
     field(row, unit->standardLibraryName.value_or(""));
     field(row, std::to_string(static_cast<unsigned>(unit->role)));
     if (const auto *module = graph.findModule(graph.moduleForUnit(id))) {
-      field(row, module->ownerIdentity);
+      field(row, local(*unit) ? "@self" : module->ownerIdentity);
       field(row, module->name);
     }
     // The loader applies cfg before parsing. Preserve positions and kinds as
@@ -103,7 +116,7 @@ PackageBodyContext packageBodyContext(const CompilationRequest &request,
     for (const auto &edge : graph.dependencyEdges())
       if (edge.source == id) {
         field(row, std::to_string(static_cast<unsigned>(edge.kind)));
-        field(row, graph.findUnit(edge.target)->path.string());
+        field(row, pathKey(*graph.findUnit(edge.target)));
         pending.push_back(edge.target);
       }
     for (const auto &link : graph.moduleImplementations()) {
@@ -114,10 +127,11 @@ PackageBodyContext packageBodyContext(const CompilationRequest &request,
         other = link.interfaceUnit;
       if (!other)
         continue;
-      field(row, graph.findUnit(other)->path.string());
+      field(row, pathKey(*graph.findUnit(other)));
       pending.push_back(other);
     }
-    rows.emplace(name, hash(row));
+    if (!rows.emplace(pathKey(*unit), hash(row)).second)
+      return {};
   }
   // Direct imports can omit the umbrella module. Bind each row to the
   // configuration and implicit roots as well as its explicit outgoing edges.

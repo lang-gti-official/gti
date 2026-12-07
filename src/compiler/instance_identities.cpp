@@ -1,4 +1,5 @@
 #include "gti/instance_identities.h"
+#include "gti/compiled_interface_names.h"
 #include "gti/hir.h"
 #include "gti/persistent_declaration.h"
 #include <algorithm>
@@ -57,6 +58,7 @@ class Identities {
   const SemanticModel &model;
   const HirProgram &hir;
   std::map<SourceUnitId, PersistentDeclarationOwner> owners;
+  std::string localOwner;
   std::map<HirLambdaId, Creator> creators;
   std::map<LambdaId, std::vector<const HirLambda *>> lambdaTypes;
   std::map<std::pair<Kind, std::size_t>, Slot> slots;
@@ -98,7 +100,7 @@ class Identities {
     if (o.package.empty() || o.target.empty() || o.module.empty() ||
         (local && o.unit.empty()))
       throw Unavailable{};
-    r.add(o.package);
+    r.add(o.package == localOwner ? "@self" : o.package);
     r.add(o.target);
     r.add(o.module);
     r.add(local ? o.unit : std::string_view{});
@@ -434,7 +436,9 @@ class Identities {
   }
 
 public:
-  Identities(const SemanticModel &m, const HirProgram &h) : model(m), hir(h) {
+  Identities(const SemanticModel &m, const HirProgram &h,
+             bool discoverLambdas = true)
+      : model(m), hir(h) {
     const auto &graph = model.analysisSeal().sourceGraph;
     std::filesystem::path entry;
     for (auto &u : graph.units)
@@ -464,6 +468,8 @@ public:
       if (o.module.empty())
         o.module = o.unit;
     }
+    if (!discoverLambdas)
+      return;
     for (auto &f : h.functionInstances())
       record(f.body, {Kind::Function, f.id});
     for (auto &c : h.constructorInstances())
@@ -480,6 +486,56 @@ public:
     }
     record(h.module(), {Kind::Module, graph.entry});
   }
+  std::string packageKey(std::string_view package, std::size_t id) {
+    const auto *f = hir.findFunctionInstance(id);
+    // Body-derived origins and places must be rebound, never dropped. A
+    // declaration is sufficient only when its ordinary conservative effects
+    // and the existing checked text contract describe the call.
+    if (!f || !f->source || !f->source->body() || f->source->name().generated ||
+        f->linkage != LanguageLinkage::Gti || f->requiresUnsafe ||
+        f->virtualMethod || f->overrideMethod || f->pureVirtual ||
+        f->proceduralFunction || f->tracksCaller ||
+        f->entryKind != ProgramEntryKind::None || f->threadConfinedCallback ||
+        f->cThreadOperation != CThreadRuntimeOperation::None ||
+        f->processMemoryOperation != ProcessMemoryRuntimeOperation::None ||
+        !f->callableParameters.empty() || !f->ownerlessTextFields.empty() ||
+        !f->publishedTextFields.empty() || f->dependentTextReturn ||
+        f->returnBorrowOrigin != BorrowOriginKind::None ||
+        f->explicitReturnBorrowOrigin || !f->returnBorrowParameters.empty() ||
+        !f->returnBorrowFields.empty() || f->completeReturnBorrow ||
+        f->returnBorrowPlace || f->restoresReferenceResult ||
+        !f->restoredBorrowFields.empty() || f->ownedPointeeProjection)
+      return {};
+    auto *info = model.findFunction(f->declaration);
+    if (!info || !info->rawBorrowContracts.empty() ||
+        info->returnedTextReference || info->requiresCThreadRuntime)
+      return {};
+    try {
+      auto it = owners.find(f->sourceUnit);
+      if (it == owners.end())
+        return {};
+      // The archive may be mounted at a private virtual path in a consumer.
+      // Its own owner is supplied by the authenticated enclosing key.
+      if (localOwner != it->second.package) {
+        slots.clear();
+        localOwner = it->second.package;
+      }
+      Recipe r;
+      r.add("gti-checked-entry-no-ambient-1");
+      r.add(package);
+      r.add(key({Kind::Function, id}));
+      type(r, f->returnType);
+      r.number(f->staticMember);
+      r.number(f->requiresUnsafe);
+      r.number(f->neverReturns);
+      r.number(f->ownerlessTextParameters.size());
+      for (auto i : f->ownerlessTextParameters)
+        r.number(i);
+      return std::string(compiledModuleFunctionPrefix) + r.finish();
+    } catch (const Unavailable &) {
+      return {};
+    }
+  }
   PersistentInstanceIdentities build() {
     return {collect(Kind::Class, hir.classInstances().size()),
             collect(Kind::Function, hir.functionInstances().size()),
@@ -492,5 +548,16 @@ public:
 PersistentInstanceIdentities
 persistentInstanceIdentities(const SemanticModel &m, const HirProgram &h) {
   return Identities(m, h).build();
+}
+struct PackageInstanceKeys::Impl : Identities {
+  Impl(const SemanticModel &m, const HirProgram &h) : Identities(m, h, false) {}
+};
+PackageInstanceKeys::PackageInstanceKeys(const SemanticModel &m,
+                                         const HirProgram &h)
+    : impl(std::make_unique<Impl>(m, h)) {}
+PackageInstanceKeys::~PackageInstanceKeys() = default;
+std::string PackageInstanceKeys::symbol(std::string_view package,
+                                        std::size_t id) {
+  return impl->packageKey(package, id);
 }
 } // namespace lang

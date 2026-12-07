@@ -8,6 +8,7 @@
 #include "gti/hir.h"
 #include "gti/lowered_program_printer.h"
 #include "gti/semantic_model.h"
+#include "gti/source_graph.h"
 #include "lowered_program_closure.h"
 #include "lowered_program_source_debug.h"
 #include "mir_source_debug.h"
@@ -1309,7 +1310,9 @@ private:
                                    ? nullptr
                                    : semantics.findFunction(*source.source);
     const MirDefinitionKind expectedDefinition =
-        source.source == nullptr           ? MirDefinitionKind::Declaration
+        source.source == nullptr ||
+                (source.bodyOmitted && hir.packageEntries().contains(source.id))
+            ? MirDefinitionKind::Declaration
         : source.source->runtimeBinding()  ? MirDefinitionKind::RuntimeBinding
         : source.source->body() != nullptr ? MirDefinitionKind::Source
                                            : MirDefinitionKind::Declaration;
@@ -2102,6 +2105,32 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
   LoweredProgram lowered;
   lowered.target_ = target;
   lowered.identities_ = persistentInstanceIdentities(semantics, hir);
+  // Recompute after discovery. Editor-only omissions have no record, and
+  // ambiguous concrete identities may never select a native definition.
+  std::optional<PackageInstanceKeys> packageKeys;
+  for (const auto &[id, record] : hir.packageEntries()) {
+    if (!record || !hir.findFunctionInstance(id) ||
+        !sourceMir.findFunctionInstance(id)) {
+      addIssue(build.issues, LoweredProgramIssueKind::FrontendMismatch,
+               "checked package entry outside the reachable program");
+      return build;
+    }
+    const auto &f = hir.functionInstances()[id - 1];
+    if (!packageKeys)
+      packageKeys.emplace(semantics, hir);
+    auto symbol = packageKeys->symbol(record->scope, f.id);
+    if (!f.bodyOmitted || !f.body.roots.empty() ||
+        !sourceMir.importedWithoutAmbientStorage(id) ||
+        !optimizedMir.importedWithoutAmbientStorage(id) ||
+        lowered.identities_.functions.at(f.id - 1).empty() || symbol.empty() ||
+        !record->symbols.contains(symbol) ||
+        !sourceMir.functionInstances().at(f.id - 1).mayRaiseDefinedFailure) {
+      addIssue(build.issues, LoweredProgramIssueKind::FrontendMismatch,
+               "inconsistent checked package instance");
+      return build;
+    }
+    lowered.packageEntries_.emplace(f.id, std::move(symbol));
+  }
   lowered.programKind_ = optimizedMir.programKind();
   if (const std::optional<MirEmbeddingPlan> &embedding =
           optimizedMir.embeddingPlan()) {

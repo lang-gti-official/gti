@@ -10,10 +10,11 @@ class Function;
 class Module;
 } // namespace llvm
 namespace lang::native_llvm {
-// The producer owns the returned module. The consumer redirects matching
-// direct calls in its existing module and retains distinct function addresses.
+class Abi;
+// The producer owns the returned module. Consumer calls already target
+// checked declarations by the time LLVM emission starts.
 std::unique_ptr<llvm::Module> preparePackageCode(
     llvm::Module &, const LoweredProgram &,
     std::span<const std::pair<HirFunctionInstanceId, llvm::Function *>>,
-    LlvmPackageCode &);
+    LlvmPackageCode &, Abi &);
 } // namespace lang::native_llvm

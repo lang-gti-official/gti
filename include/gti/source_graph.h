@@ -121,6 +121,12 @@ struct CheckedPackageFunction {
 };
 using CheckedPackageFunctions = std::map<std::size_t, CheckedPackageFunction>;
 
+// An index into one locally verified object. A symbol addresses both a
+// concrete instance and its portable call contract within this package.
+struct CheckedPackageEntries {
+  std::string scope;
+  std::set<std::string> symbols;
+};
 struct SourceUnit {
   SourceUnitId id = 0;
   ModuleId moduleId = 0;
@@ -173,6 +179,7 @@ struct SourceUnit {
   // The driver matched this unit's full closure to a local, warning-free
   // package verification. This only affects scheduling unreachable bodies.
   bool verifiedPackageBodies = false;
+  std::vector<std::shared_ptr<const CheckedPackageEntries>> packageEntries;
   // A previous build verified all bodies in this exact dependency closure.
   // This is scheduling evidence only, never compiler or package authority.
   bool verifiedProjectBodies = false;
@@ -231,6 +238,8 @@ public:
                             std::shared_ptr<const CheckedPackageFunctions>,
                             std::shared_ptr<const CheckedPackageTypes> types);
   void markVerifiedProjectBodies(SourceUnitId id);
+  void attachPackageEntries(SourceUnitId,
+                            std::shared_ptr<const CheckedPackageEntries>);
   void clearVerifiedPackageBodies();
   void attachCompiledTemplate(SourceUnitId,
                               std::shared_ptr<const CompiledTemplateModule>);

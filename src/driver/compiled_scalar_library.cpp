@@ -934,6 +934,24 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
   auto allowedImports = runtimeImports(runtime, request.target(), id.runtime);
   id.sources = producerSources(request, inputs, target);
   const auto producerRequest = request.withApplicationBodies();
+  // A conventional single-module generic dependency used to stop after
+  // producing its template recipe. Keep that distribution format for explicit
+  // targets, but use the same verified object producer for automatic builds.
+  std::optional<FrontendResult> analysed;
+  std::optional<CompiledLibraryTarget> upgraded;
+  if (target && target->automatic && !target->packageCode &&
+      target->functions.empty() && profile == LibraryProfile::Project &&
+      inputs.succeeded() && imports.empty() &&
+      request.optimization() == OptimizationLevel::O0) {
+    analysed.emplace(
+        detail::analyzeForArtifact(producerRequest, inputs, nullptr));
+    if (projectModuleMetadata(*analysed, target, profile, false)) {
+      upgraded = *target;
+      upgraded->packageCode = true;
+      target = &*upgraded;
+      id.sources = producerSources(request, inputs, target);
+    }
+  }
   if (target && target->packageCode && inputs.succeeded()) {
     CompiledScalarLibraryResult result;
     id.library = templateLibraryIdentity(*target);
@@ -947,6 +965,8 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     options.packageCode = &code;
     auto closure =
         packageBodyContext(request, inputs, {inputs.sourceGraph.entryUnit()});
+    auto nativeClosure = packageBodyContext(
+        request, inputs, {inputs.sourceGraph.entryUnit()}, true);
     auto programs = std::make_shared<compiled_module::PackageStagedPrograms>();
     for (const auto &path : result.sourceFiles)
       programs->includeConstantSource(path.string());
@@ -955,8 +975,10 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     reuse.mir = std::make_shared<MirVerificationCache>();
     reuse.mir->restoreVerifiedFunctionSnapshot({});
     reuse.mir->setStagedMacroStore(programs);
-    auto frontend = detail::analyzeForArtifact(
-        producerRequest.withFrontendReuse(reuse), std::move(inputs), nullptr);
+    auto frontend = analysed ? std::move(*analysed)
+                             : detail::analyzeForArtifact(
+                                   producerRequest.withFrontendReuse(reuse),
+                                   std::move(inputs), nullptr);
     if (request.rawPointerAudit() == RawPointerAuditMode::Off &&
         frontend.canGenerateCode() && !closure.digest.empty() &&
         frontend.diagnostics.empty() && !frontend.hadSuppressedDiagnostics) {
@@ -968,6 +990,18 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
       archive.stagedPrograms = programs->take();
       compiled_module::collectCheckedFunctions(archive, frontend, *target,
                                                code);
+      if (code.allowBindings && !nativeClosure.digest.empty()) {
+        code.checkedEntries = projectPackageEntries(
+            frontend.semantics, frontend.hir, frontend.mir,
+            id.library + nativeClosure.digest);
+        std::erase_if(code.checkedEntries, [&](const auto &row) {
+          const auto unit =
+              frontend.hir.functionInstances().at(row.first - 1).sourceUnit;
+          return !nativeClosure.closure.contains(unit) ||
+                 (!code.sourceScopes.contains(unit) &&
+                  !frontend.sourceGraph.isCompilerTrusted(unit));
+        });
+      }
     }
     LlvmBackend native(options);
     result.compilation = detail::generateArtifact(
@@ -996,8 +1030,9 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     result.packageProof = recordLocalCompiledPackage(hash(result.bundle));
     return result;
   }
-  auto frontend =
-      detail::analyzeForArtifact(producerRequest, std::move(inputs), nullptr);
+  auto frontend = analysed ? std::move(*analysed)
+                           : detail::analyzeForArtifact(
+                                 producerRequest, std::move(inputs), nullptr);
   const bool nativeModule = requestsNativeModule(frontend, target);
   auto deps = nativeModule
                   ? moduleDependencies(frontend, request.standardLibrary().root)
@@ -1630,6 +1665,12 @@ CompiledLibraryInputs prepareScalarConsumer(
     std::map<std::string, std::string> stagedPrograms;
   };
   std::vector<BodyCoverage> coverage;
+  struct LocalObject {
+    std::filesystem::path root;
+    std::string library;
+    std::set<std::string> symbols;
+  };
+  std::vector<LocalObject> localObjects;
   std::vector<LibraryBundleMember> packageObjects;
   std::vector<LibraryBundleDependency> packageDependencies;
   auto code = std::make_shared<LlvmPackageCode>();
@@ -1650,8 +1691,8 @@ CompiledLibraryInputs prepareScalarConsumer(
     const bool mayLink =
         compiledPackageMatches(selected.packageProof, input.digest) ||
         findLocalCompiledPackage(input.digest);
-    if (!detached &&
-        (!selected.packageCode || selected.sourceFiles.empty() || !mayLink))
+    if (!detached && ((!selected.packageCode && !selected.automatic) ||
+                      selected.sourceFiles.empty() || !mayLink))
       throw std::invalid_argument(
           "package code requires a locally verified package target");
     auto package = readPackage(bundle);
@@ -1711,6 +1752,9 @@ CompiledLibraryInputs prepareScalarConsumer(
     // an exact producer receipt is eligible to replace checked consumer code.
     if (mayLink) {
       code->symbols.insert(package.symbols.begin(), package.symbols.end());
+      if (!package.symbols.empty() && package.modules.contains(package.module))
+        localObjects.push_back({root / package.modules.at(package.module),
+                                expected.library, std::move(package.symbols)});
       packageObjects.push_back(std::move(bundle.objects.front()));
     }
     if (selected.directDependency)
@@ -1827,6 +1871,30 @@ CompiledLibraryInputs prepareScalarConsumer(
           ++code->verifiedUnits;
         }
       }
+      // Native receipts are independent of the unreachable-body schedule.
+      // Even a locally produced detached object must match the complete
+      // active input graph under its relocated owner before a symbol can hit.
+      if (code->allowBindings)
+        for (auto &object : localObjects) {
+          const auto root = graph.sourceUnitForPath(object.root.string());
+          if (!root)
+            continue;
+          auto native =
+              packageBodyContext(request, inputs.compilation, {root}, true);
+          if (native.digest.empty() ||
+              native.closure.contains(graph.entryUnit()))
+            continue;
+          auto entries =
+              std::make_shared<CheckedPackageEntries>(CheckedPackageEntries{
+                  object.library + native.digest, std::move(object.symbols)});
+          for (auto id : native.closure) {
+            auto owner = code->sourceScopes.find(id);
+            if (graph.isCompilerTrusted(id) ||
+                (owner != code->sourceScopes.end() &&
+                 owner->second == object.library))
+              graph.attachPackageEntries(id, entries);
+          }
+        }
     }
     if (!code->partitionSources.empty()) {
       const auto &graph = inputs.compilation.sourceGraph;
@@ -2212,7 +2280,11 @@ CompiledLibrarySnapshot reusableCompiledScalarLibrarySnapshot(
     auto bytes =
         std::make_shared<const std::string>(readCompiledLibraryFile(artifact));
     auto bundle = decodeLibraryBundle(*bytes);
-    if (target.packageCode) {
+    const bool upgraded = target.automatic && !target.packageCode &&
+                          target.functions.empty() && imports.empty() &&
+                          request.optimization() == OptimizationLevel::O0 &&
+                          bundle.packageCode;
+    if (target.packageCode || upgraded) {
       if (!bundle.packageCode ||
           (!bundle.interfaceMetadata.starts_with(packageMagic) &&
            !bundle.interfaceMetadata.starts_with(
@@ -2222,7 +2294,8 @@ CompiledLibrarySnapshot reusableCompiledScalarLibrarySnapshot(
       auto proof = findLocalCompiledPackage(hash(*bytes));
       if (!proof)
         return {};
-      const auto packageRequest = request.withPackageInterfaces();
+      const auto packageRequest =
+          upgraded ? request : request.withPackageInterfaces();
       auto prepared =
           imports.empty()
               ? CompiledLibraryInputs{loadCompilationInputs(packageRequest)}
@@ -2231,8 +2304,10 @@ CompiledLibrarySnapshot reusableCompiledScalarLibrarySnapshot(
         return {};
       auto expected = environment(request, runtime);
       expected.library = templateLibraryIdentity(target);
+      auto packageTarget = target;
+      packageTarget.packageCode = true;
       expected.sources =
-          producerSources(request, prepared.compilation, &target);
+          producerSources(request, prepared.compilation, &packageTarget);
       requireLibraryBundleCompatibility(bundle, expected,
                                         prepared.dependencies);
       auto archive = readPackage(bundle);

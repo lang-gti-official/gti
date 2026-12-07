@@ -479,6 +479,10 @@ MirLowerer::lowerProgram(const HirProgram &source,
   result.program.functions.reserve(functions.size());
   for (const HirFunctionInstance &instance : functions) {
 
+    // Membership requires the exact checked producer closure, including
+    // MIR's no-ambient-storage proof. An editor omission has no such proof.
+    if (instance.bodyOmitted && source.packageEntries().contains(instance.id))
+      result.program.noAmbientStorageImports_.insert(instance.id);
     if (instance.source && !instance.source->body() && !instance.bodyOmitted &&
         instance.linkage == LanguageLinkage::Gti) {
       const auto &units = source.analysisSeal().sourceGraph.units;

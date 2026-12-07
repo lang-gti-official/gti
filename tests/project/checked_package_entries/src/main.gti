@@ -1,0 +1,5 @@
+import numbers;
+int main() {
+    int& live = numbers::state;
+    return numbers::pass(true) && numbers::pass(7) == 7 && numbers::answer() == 42 && live == 0 ? 0 : 1;
+}
