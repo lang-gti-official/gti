@@ -4681,20 +4681,29 @@ auto SemanticVisitor::Impl::deferTrustedBody(const FunctionDecl &stmt) const
 // for the body through late demand, which analyses it like any other.
 auto SemanticVisitor::Impl::boundPackageBody(
     const FunctionDecl &declaration) const -> bool {
+  // The same conditions as reachableDeferrable, from the declaration's own
+  // unit, so a worker without the deferral index answers identically.
   if (trustedBodies != TrustedBodyAnalysis::Reachable || buildingPreamble ||
       sourceGraph == nullptr || requiredFunctionBodies.contains(&declaration) ||
-      lateDemandRoots.contains(&declaration) ||
-      !deferredBodyIndex.contains(&declaration))
+      lateDemandRoots.contains(&declaration) || declaration.isConstexpr() ||
+      declaration.isMacro() || declaration.isProceduralMacro() ||
+      declaration.name().generated || declaration.isVirtual() ||
+      declaration.isOverride() || declaration.isPure())
     return false;
   const FunctionInfo *function = semanticModel.findFunction(declaration);
+  if (function == nullptr && instanceBaseModel != nullptr)
+    function = instanceBaseModel->findFunction(declaration);
   const SourceUnit *unit = function == nullptr
                                ? nullptr
                                : sourceGraph->findUnit(function->sourceUnit);
-  if (unit == nullptr || !unit->verifiedPackageBodies ||
-      !unit->checkedFunctions)
+  if (unit == nullptr || sourceGraph->isCompilerTrusted(unit->id) ||
+      !unit->verifiedPackageBodies || !unit->checkedFunctions ||
+      declaration.name().source.text() != unit->path.native())
     return false;
   const auto row = unit->checkedFunctions->find(declaration.name().position);
-  return row != unit->checkedFunctions->end() && row->second.nativeEntry;
+  return row != unit->checkedFunctions->end() && row->second.nativeEntry &&
+         (row->second.borrowContract.empty() ||
+          packageBorrowContract(*function) == row->second.borrowContract);
 }
 
 auto SemanticVisitor::Impl::reachableDeferrable(const FunctionDecl &stmt) const
@@ -4961,6 +4970,8 @@ auto SemanticVisitor::Impl::restoreBodyLocalState(BodyLocalState state)
 auto SemanticVisitor::Impl::ensureBodyAnalyzed(const FunctionInfo &function)
     -> void {
   const FunctionDecl *declaration = function.bodyDeclaration();
+  if (declaration != nullptr && boundPackageBody(*declaration))
+    return;
   // While an attempt that can resolve needs is open, a worker sharing the
   // context never completes a pending body privately: it records the need,
   // and the attempt's owner completes the body and repeats the attempt.
@@ -4977,8 +4988,6 @@ auto SemanticVisitor::Impl::ensureBodyAnalyzed(const FunctionInfo &function)
   }
   const auto deferred = deferredBodyIndex.find(declaration);
   if (deferred != deferredBodyIndex.end()) {
-    if (boundPackageBody(*declaration))
-      return;
     const auto body = deferredBodies.at(deferred->second);
     BodyLocalState enclosing = captureBodyLocalState();
     const std::size_t enclosingOrder = currentDeclarationOrder;
