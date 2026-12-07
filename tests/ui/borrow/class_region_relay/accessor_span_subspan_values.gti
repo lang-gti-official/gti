@@ -1,0 +1,31 @@
+// A subspan of an accessor's temporary span reads the selected elements.
+//@ run-pass
+//@ stdout: 2
+//@ stdout: 3
+//@ stdout: 5
+import std.span;
+import std.vector;
+
+struct Holder {
+  mut std::vector<int> values{};
+  Holder() = default;
+  std::vector<int>& items() { return this.values; }
+};
+
+int sum(std::span<int> view) {
+  mut int total = 0;
+  for (int value : view) { total += value; }
+  return total;
+}
+
+int main() {
+  mut Holder holder{};
+  holder.values.push_back(1);
+  holder.values.push_back(2);
+  holder.values.push_back(3);
+  std::span<int> view = holder.items().as_span().subspan(1, 2);
+  std::println(view[0]);
+  std::println(view[1]);
+  std::println(sum(holder.items().as_span().subspan(1, 2)));
+  return 0;
+}

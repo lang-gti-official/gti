@@ -1,0 +1,30 @@
+// A subview of a temporary view built from an accessor's reference compiles.
+class View<lifetime source> {
+  int64_t&<source> slot;
+  int64_t offset;
+public:
+  View(int64_t&<source> slot, int64_t offset) : slot(slot), offset(offset) {}
+  View<source> narrow(int64_t by) { return View<source>(this.slot, this.offset + by); }
+  int64_t read() { return this.slot + this.offset; }
+};
+class Store {
+public:
+  mut int64_t value;
+  Store(int64_t value) : value(value) {}
+  View view() { return View(this.value, int64_t(0)); }
+};
+class Holder {
+public:
+  mut Store store;
+  Holder(int64_t value) : store(Store(value)) {}
+  Store& items() { return this.store; }
+};
+int64_t tail(Holder& holder) { return holder.items().view().narrow(int64_t(2)).read(); }
+int64_t kept(Holder& holder) {
+  auto view = holder.items().view().narrow(int64_t(1));
+  return view.read();
+}
+int main() {
+  Holder holder = Holder(int64_t(40));
+  return tail(holder) == int64_t(42) && kept(holder) == int64_t(41) ? 0 : 1;
+}

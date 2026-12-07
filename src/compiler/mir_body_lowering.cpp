@@ -11942,17 +11942,28 @@ private:
       // the temporary stores, not the temporary: it forwards the ancestry of
       // the stored dependency its field designates (the primary one or an
       // additional one), so it can outlive the full expression that destroys
-      // the shell while that external owner stays borrowed.
-      if (kind == MirLoanKind::CallResult && originLoan != 0 &&
-          originLoan <= output.loans.size() && parent == originLoan &&
+      // the shell while that external owner stays borrowed. A further
+      // carrier the method builds from those stored references (a subview
+      // of a temporary view) is the same relay: its mapped fields hold what
+      // the temporary stores, so its group forwards the same ancestry.
+      const bool relayedCarrierResult =
+          kind == MirLoanKind::Stored &&
+          value.info.category == ValueCategory::Value &&
+          value.info.traits.containsBorrowedState &&
+          value.borrowFields.size() == 1 &&
+          !value.borrowFields.front().resultFields.empty();
+      if ((kind == MirLoanKind::CallResult || relayedCarrierResult) &&
+          originLoan != 0 && originLoan <= output.loans.size() &&
+          parent == originLoan &&
           output.loans[originLoan - 1].kind == MirLoanKind::Stored &&
           !output.loans[originLoan - 1].entry &&
           value.borrowOrigin == BorrowOriginKind::Receiver &&
           value.borrowFields.size() == 1 &&
           value.borrowFields.front().origin == BorrowOriginKind::Receiver &&
           !value.borrowFields.front().sourceFields.empty() &&
-          value.borrowFields.front().resultFields.empty() && call.receiver &&
-          call.receiver->kind == MirOperandKind::Value) {
+          (relayedCarrierResult ||
+           value.borrowFields.front().resultFields.empty()) &&
+          call.receiver && call.receiver->kind == MirOperandKind::Value) {
         const auto *stage =
             mir_detail::definitionFor(output, call.receiver->value);
         const MirLoan &stored = output.loans[originLoan - 1];

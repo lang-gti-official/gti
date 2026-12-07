@@ -6229,6 +6229,20 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                         : MirTemporaryCarrierDependency{};
               const auto &result = body.loans[loan - 1];
               const auto &mapping = *receiverMapping;
+              // The relayed result is either a reference into the stored
+              // referent or a further carrier whose mapped fields hold that
+              // same referent (a subview); its group names exactly those
+              // fields.
+              const bool relayedResult =
+                  (result.kind == MirLoanKind::CallResult &&
+                   mapping.resultFields.empty()) ||
+                  (result.kind == MirLoanKind::Stored &&
+                   instruction.info.category == ValueCategory::Value &&
+                   instruction.info.traits.containsBorrowedState &&
+                   !mapping.resultFields.empty() &&
+                   result.designatedFields == mapping.resultFields &&
+                   result.conditions.empty() && !result.entry &&
+                   !result.escapes && !result.twoPhase);
               // A fresh carrier's physical shell and external stored group
               // are distinct authorities. Follow their exact staged identity
               // to the original parameter, not an overlapping owner. Shared
@@ -6254,8 +6268,7 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                                }) &&
                   (carrier.loan->access == AccessMode::ReadOnly ||
                    exclusiveGroupRetired(carrier.loan->id)) &&
-                  result.kind == MirLoanKind::CallResult &&
-                  result.access == AccessMode::ReadOnly &&
+                  relayedResult && result.access == AccessMode::ReadOnly &&
                   result.additionalDependencies.size() == laneMappings &&
                   std::all_of(result.additionalDependencies.begin(),
                               result.additionalDependencies.end(),
@@ -6266,7 +6279,6 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                   carrier.loan->source == result.source &&
                   mapping.origin == BorrowOriginKind::Receiver &&
                   mapping.access == AccessMode::ReadOnly &&
-                  mapping.resultFields.empty() &&
                   mapping.resultConditions.empty() &&
                   mapping.sourceFields == carrier.loan->designatedFields &&
                   mapping.sourceConditions == carrier.loan->conditions &&
