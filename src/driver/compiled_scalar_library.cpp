@@ -975,6 +975,7 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     reuse.mir = std::make_shared<MirVerificationCache>();
     reuse.mir->restoreVerifiedFunctionSnapshot({});
     reuse.mir->setStagedMacroStore(programs);
+    compiled_module::NativeEntryRows nativeRows;
     auto frontend = analysed ? std::move(*analysed)
                              : detail::analyzeForArtifact(
                                    producerRequest.withFrontendReuse(reuse),
@@ -1008,6 +1009,8 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
                  (!code.sourceScopes.contains(unit) &&
                   !frontend.sourceGraph.isCompilerTrusted(unit));
         });
+        nativeRows = compiled_module::nativeEntryCandidates(archive, frontend,
+                                                            *target, code);
       }
     }
     LlvmBackend native(options);
@@ -1017,6 +1020,7 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
       return result;
     archive.symbols = std::move(code.symbols);
     archive.storage = std::move(code.storageEffects);
+    compiled_module::markNativeEntries(archive, nativeRows);
     const auto &object = result.compilation.artifact->singleObject();
     verifyCompiledScalarObject(object, request.target(),
                                {archive.symbols.begin(), archive.symbols.end()},

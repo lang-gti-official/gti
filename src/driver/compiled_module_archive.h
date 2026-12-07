@@ -101,6 +101,17 @@ private:
 void collectCheckedFunctions(PackageArchive &, const FrontendResult &,
                              const CompiledLibraryTarget &,
                              const LlvmPackageCode &);
+// Checked rows whose definition has one candidate native entry, by symbol:
+// a non-generic instance whose callers read no body fact the row omits.
+using NativeEntryRows =
+    std::map<std::string, std::pair<std::string, std::size_t>>;
+NativeEntryRows nativeEntryCandidates(const PackageArchive &,
+                                      const FrontendResult &,
+                                      const CompiledLibraryTarget &,
+                                      const LlvmPackageCode &);
+// Marks the candidates the backend exported without persistent storage
+// effects; call it after archive.symbols and archive.storage are final.
+void markNativeEntries(PackageArchive &, const NativeEntryRows &);
 PackageArchive snapshotPackage(const CompilationInputs &,
                                const CompiledLibraryTarget &,
                                const std::string &identity, LlvmPackageCode &,

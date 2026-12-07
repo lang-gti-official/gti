@@ -4040,7 +4040,14 @@ and contracts still belong to their respective packages. Each query checks
 its own inputs. The consumer registers the portable call requirements up
 front and checks eligible ordinary function bodies when demanded by a
 caller, an initializer or concrete instantiation. Functions whose borrow
-facts refer to producer-local symbols use ordinary analysis. Detached
+facts refer to producer-local symbols use ordinary analysis. A row also
+records whether the producer exported the definition's only instance as a
+native entry with no persistent storage effect. Such a row carries every
+fact a caller reads: it has no callable contract, text contract, or result
+that can return a moved borrow-carrying parameter. Bounded analysis then
+neither analyses a reached definition of that kind nor demands its callees,
+and HIR binds the entry. If HIR cannot bind it after all, late demand
+analyses the body like any other. Detached
 packages, audits, and complete checks use the
 ordinary source path. The final program goes through interprocedural borrow
 and lifetime verification.

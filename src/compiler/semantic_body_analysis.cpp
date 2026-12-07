@@ -4674,6 +4674,29 @@ auto SemanticVisitor::Impl::deferTrustedBody(const FunctionDecl &stmt) const
   return reachableDeferrable(stmt);
 }
 
+// A checked package row marked nativeEntry carries every fact a caller reads
+// from the body, and the application binds the producer's native entry for
+// it (C-TIME-06). Reaching such a definition therefore neither analyses it
+// nor demands its callees. If HIR cannot bind the entry after all, it asks
+// for the body through late demand, which analyses it like any other.
+auto SemanticVisitor::Impl::boundPackageBody(
+    const FunctionDecl &declaration) const -> bool {
+  if (trustedBodies != TrustedBodyAnalysis::Reachable || buildingPreamble ||
+      sourceGraph == nullptr || requiredFunctionBodies.contains(&declaration) ||
+      lateDemandRoots.contains(&declaration) ||
+      !deferredBodyIndex.contains(&declaration))
+    return false;
+  const FunctionInfo *function = semanticModel.findFunction(declaration);
+  const SourceUnit *unit = function == nullptr
+                               ? nullptr
+                               : sourceGraph->findUnit(function->sourceUnit);
+  if (unit == nullptr || !unit->verifiedPackageBodies ||
+      !unit->checkedFunctions)
+    return false;
+  const auto row = unit->checkedFunctions->find(declaration.name().position);
+  return row != unit->checkedFunctions->end() && row->second.nativeEntry;
+}
+
 auto SemanticVisitor::Impl::reachableDeferrable(const FunctionDecl &stmt) const
     -> bool {
   if (sourceGraph == nullptr || currentSourceUnit == 0 ||
@@ -4954,6 +4977,8 @@ auto SemanticVisitor::Impl::ensureBodyAnalyzed(const FunctionInfo &function)
   }
   const auto deferred = deferredBodyIndex.find(declaration);
   if (deferred != deferredBodyIndex.end()) {
+    if (boundPackageBody(*declaration))
+      return;
     const auto body = deferredBodies.at(deferred->second);
     BodyLocalState enclosing = captureBodyLocalState();
     const std::size_t enclosingOrder = currentDeclarationOrder;
@@ -5280,8 +5305,9 @@ auto SemanticVisitor::Impl::analyzeDeferredBodies() -> void {
 
 auto SemanticVisitor::Impl::analyzeDeferredBody(
     const RequestSessionState::DeferredBody body) -> void {
-  if (analyzedBodies.contains(body.declaration)) {
-    return; // Analysed on demand by a caller meanwhile.
+  if (analyzedBodies.contains(body.declaration) ||
+      boundPackageBody(*body.declaration)) {
+    return; // Analysed on demand by a caller meanwhile, or bound natively.
   }
   const std::vector<std::string> enclosingNamespace = currentNamespace;
   const SourceUnitId enclosingUnit = currentSourceUnit;
@@ -5347,6 +5373,9 @@ auto SemanticVisitor::Impl::requireBody(const FunctionDecl *declaration)
   }
   // The reader asked first, whatever the answer (checkBodyFactRead).
   context->noteRequested(*declaration);
+  // The row carries the facts of a natively bound package definition.
+  if (boundPackageBody(*declaration))
+    return BodyReadiness::Ready;
   // A worker that analysed the body privately (outside any resolving
   // attempt; see ensureBodyAnalyzed) has its facts for its own use.
   if (!context->ownedBy(this) && analyzedBodies.contains(declaration) &&
@@ -5378,7 +5407,7 @@ auto SemanticVisitor::Impl::checkBodyFactRead(const FunctionDecl *body,
   if (context == nullptr || body == nullptr ||
       context->state(body) != BodyState::Deferred)
     return;
-  if (context->requested(body))
+  if (context->requested(body) || boundPackageBody(*body))
     return;
   // An instance analysis that consulted the function is repeated by late
   // demand once the body is complete (withLateDemand).
@@ -5584,8 +5613,10 @@ auto SemanticVisitor::Impl::analyzeLateDemand(
   }
   std::vector<const FunctionDecl *> pending;
   for (const FunctionDecl *root : roots)
-    if (pendingDeferredBody(root))
+    if (pendingDeferredBody(root)) {
       pending.push_back(root);
+      lateDemandRoots.insert(root);
+    }
   if (pending.empty())
     return std::all_of(
         roots.begin(), roots.end(), [&](const FunctionDecl *root) {
