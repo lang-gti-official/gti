@@ -16,6 +16,9 @@ class Abi;
 // Marks a call through a function value the source spells out. Its callee is
 // an ordinary argument of the function, so the call is portable.
 void markPointerCall(llvm::CallBase &);
+// Marks the function a function value names. Function values have no
+// comparable address, so a package object may hold its own copy.
+void markPointerAdapter(llvm::Function &);
 // The name a package object and its consumers give one immutable global, so
 // that both read the same object. Empty when the global cannot be shared.
 std::string sharedConstantSymbol(const LoweredSymbol &,

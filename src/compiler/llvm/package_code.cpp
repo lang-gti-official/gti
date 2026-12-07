@@ -84,6 +84,13 @@ std::string mathLibrarySymbol(const llvm::Function &fn) {
 }
 
 constexpr llvm::StringLiteral pointerCall = "gti.pointer_call";
+constexpr llvm::StringLiteral pointerAdapter = "gti.pointer_adapter";
+const llvm::Function *pointerAdapterUse(const llvm::Value &value) {
+  const auto *fn = llvm::dyn_cast<llvm::Function>(&value);
+  return fn && !fn->isDeclaration() && fn->hasFnAttribute(pointerAdapter)
+             ? fn
+             : nullptr;
+}
 
 bool localConstant(const llvm::Value &v) {
   if (llvm::isa<llvm::GlobalValue, llvm::BlockAddress, llvm::InlineAsm>(v))
@@ -183,7 +190,8 @@ bool portableDefinition(llvm::Function &fn, const Roots &roots,
            llvm::isa<llvm::Constant>(call->getCalledOperand())))
         return false;
       for (auto &use : inst.operands()) {
-        if ((call && call->isCallee(&use)) || portableConstant(*use, shared))
+        if ((call && call->isCallee(&use)) || pointerAdapterUse(*use) ||
+            portableConstant(*use, shared))
           continue;
         // Accept direct scalar loads/stores only. An escaping address or
         // pointer arithmetic cannot be justified by a root read/write row.
@@ -281,13 +289,12 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
     }
     for (auto &block : fn)
       for (auto &inst : block) {
-        if (auto *call = llvm::dyn_cast<llvm::CallBase>(&inst)) {
-          auto *callee = call->getCalledFunction();
-          if (!callee)
-            continue;
-          callers[callee].push_back(&fn);
-          callees[&fn].push_back(callee);
-        }
+        // A named function value runs later with this function's effects.
+        for (auto &use : inst.operands())
+          if (auto *callee = llvm::dyn_cast<llvm::Function>(use.get())) {
+            callers[callee].push_back(&fn);
+            callees[&fn].push_back(callee);
+          }
       }
   }
   while (!pending.empty()) {
@@ -460,6 +467,7 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
                             returns);
     copy->setDSOLocal(true);
     copy->setMetadata("gti.source", nullptr);
+    copy->removeFnAttr(pointerAdapter);
     for (auto &block : *copy)
       for (auto &inst : block)
         inst.setMetadata(pointerCall, nullptr);
@@ -509,6 +517,8 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
 void markPointerCall(llvm::CallBase &call) {
   call.setMetadata(pointerCall, llvm::MDNode::get(call.getContext(), {}));
 }
+
+void markPointerAdapter(llvm::Function &fn) { fn.addFnAttr(pointerAdapter); }
 
 std::string sharedConstantSymbol(const LoweredSymbol &symbol,
                                  const MirProgramInitializationStep &step,

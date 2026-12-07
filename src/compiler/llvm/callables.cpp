@@ -1,4 +1,5 @@
 #include "callables.h"
+#include "package_code.h"
 #include "parameter_packs.h"
 
 #include "../mir_verification_queries.h"
@@ -64,6 +65,9 @@ llvm::Function *Callables::pointerAdapter(const MirInstruction &formation) {
           session.instanceSuffix(target),
       session.module());
   outward.applyTo(*adapter);
+  if (const auto *package = session.options().packageCode;
+      package && package->producer)
+    markPointerAdapter(*adapter);
   pointerAdapters.emplace(key, adapter);
 
   llvm::IRBuilder<> ir(
