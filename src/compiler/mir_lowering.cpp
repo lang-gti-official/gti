@@ -244,6 +244,9 @@ MirLowerer::takeReachablePrefix(MirProgram &&program,
   std::erase_if(program.checkedPackageDefinitions_, [&](const auto &row) {
     return row.first > program.functions.size();
   });
+  std::erase_if(program.packageRetentions_, [&](const auto &row) {
+    return row.first > program.functions.size();
+  });
   std::erase_if(program.noAmbientStorageImports_,
                 [&](auto id) { return id > program.functions.size(); });
 
@@ -485,8 +488,11 @@ MirLowerer::lowerProgram(const HirProgram &source,
     // Only the verified producer can supply these effects. An editor
     // omission has neither a checked definition nor a storage proof.
     if (instance.bodyOmitted && source.packageEntries().contains(instance.id)) {
-      const auto &effects = source.packageEntries().at(instance.id).storage;
+      const auto &entry = source.packageEntries().at(instance.id);
+      const auto &effects = entry.storage;
       result.program.checkedPackageDefinitions_.emplace(instance.id, effects);
+      if (!entry.retention.empty())
+        result.program.packageRetentions_.emplace(instance.id, entry.retention);
       if (effects.empty())
         result.program.noAmbientStorageImports_.insert(instance.id);
     }

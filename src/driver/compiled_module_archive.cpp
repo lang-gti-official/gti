@@ -191,6 +191,11 @@ std::string encodePackage(const PackageArchive &archive) {
   field(bytes, "");
   const auto checkedBegin = bytes.size();
   field(bytes, archive.nativeClosure);
+  for (const auto &[function, retention] : archive.retentions) {
+    field(bytes, function);
+    field(bytes, retention);
+  }
+  field(bytes, "");
   for (const auto &[function, effects] : archive.storage) {
     field(bytes, function);
     for (const auto &[root, write] : effects) {
@@ -253,7 +258,8 @@ std::string encodePackage(const PackageArchive &archive) {
 PackageArchive readPackage(const LibraryBundle &bundle) {
   auto bytes = std::string_view(bundle.interfaceMetadata);
   constexpr std::string_view legacyMagic = "gti.package-code.2\n";
-  const bool effects = bytes.starts_with(packageMagic);
+  const bool retentions = bytes.starts_with(packageMagic);
+  const bool effects = retentions || bytes.starts_with(effectPackageMagic);
   const bool records = effects || bytes.starts_with(entryPackageMagic);
   const bool indexed = records || bytes.starts_with(indexedPackageMagic);
   const bool typed = indexed || bytes.starts_with(typedPackageMagic);
@@ -360,6 +366,19 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
          result.nativeClosure.find_first_not_of("0123456789abcdef") !=
              std::string::npos))
       throw std::invalid_argument("invalid native package closure");
+  }
+  if (retentions) {
+    for (;;) {
+      std::string name(takeField(bytes, 128));
+      if (name.empty())
+        break;
+      std::string retention(takeField(bytes, 64U * 1024U));
+      if (result.nativeClosure.empty() || retention.empty() ||
+          result.retentions.size() >= 4096 ||
+          !result.retentions.emplace(std::move(name), std::move(retention))
+               .second)
+        throw std::invalid_argument("invalid checked package retention");
+    }
   }
   if (effects) {
     for (;;) {
@@ -510,6 +529,14 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
           return !result.symbols.contains(effect.first);
         }))
       throw std::invalid_argument("unbound checked storage inventory");
+  for (const auto &[name, retention] : result.retentions)
+    if (!result.symbols.contains(name))
+      throw std::invalid_argument("unbound checked package retention");
+  // An older archive does not say what its functions keep.
+  if (!retentions) {
+    result.nativeClosure.clear();
+    result.storage.clear();
+  }
   if (result.sources.empty())
     throw std::invalid_argument("empty compiled package source inventory");
   return result;

@@ -131,6 +131,7 @@ struct CheckedPackageEntries {
   std::string scope;
   std::set<std::string> symbols;
   PackageStorageEffects storage;
+  PackageRetentions retentions;
 };
 struct SourceUnit {
   SourceUnitId id = 0;

@@ -937,6 +937,7 @@ struct HirEmbeddingPlan {
 struct HirPackageEntry {
   std::shared_ptr<const struct CheckedPackageEntries> record;
   std::map<SymbolId, AccessMode> storage;
+  std::string retention;
 };
 class HirProgram {
 public:

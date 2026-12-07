@@ -2631,7 +2631,10 @@ private:
           const auto symbol = packageKeys->symbol(entries->scope, snapshot.id);
           if (symbol.empty() || !entries->symbols.contains(symbol))
             continue;
-          HirPackageEntry entry{entries, {}};
+          HirPackageEntry entry{entries, {}, {}};
+          if (const auto retention = entries->retentions.find(symbol);
+              retention != entries->retentions.end())
+            entry.retention = retention->second;
           if (auto effects = entries->storage.find(symbol);
               effects != entries->storage.end()) {
             // Rebind only within this authenticated source closure. A missing

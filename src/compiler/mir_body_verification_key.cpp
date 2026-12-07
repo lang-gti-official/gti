@@ -750,9 +750,9 @@ struct StagedProgramIdentity {
                  failureMetadata, embeddingPlan, programInitialization,
                  hostedStartupPlan, hostedStartupBody, moduleBody,
                  threadLocalStorage, payloadEnums, integralEnums, classes,
-                 noAmbientStorageImports, checkedPackageDefinitions, functions,
-                 nativeCallbacks, threadTasks, constructors, destructors,
-                 lambdas] = program;
+                 noAmbientStorageImports, checkedPackageDefinitions,
+                 packageRetentions, functions, nativeCallbacks, threadTasks,
+                 constructors, destructors, lambdas] = program;
     writer.fields(
         'P', foreignStorage, nativeObjectLayout, semanticSnapshot != 0,
         semanticSnapshot == moduleBody.placeDomain.snapshot, valid,
@@ -760,8 +760,8 @@ struct StagedProgramIdentity {
         failureMetadata, embeddingPlan, programInitialization,
         hostedStartupPlan, hostedStartupBody, moduleBody, threadLocalStorage,
         payloadEnums, integralEnums, classes, noAmbientStorageImports,
-        checkedPackageDefinitions, functions, nativeCallbacks, threadTasks,
-        constructors, destructors, lambdas);
+        checkedPackageDefinitions, packageRetentions, functions,
+        nativeCallbacks, threadTasks, constructors, destructors, lambdas);
     return writer.finish('P');
   }
 };

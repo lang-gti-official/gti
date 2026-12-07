@@ -125,6 +125,15 @@ struct MirRetainingStoreEffects {
   bool complete = false;
 };
 
+// What a caller needs to know of a callee that a package supplies without its
+// body: whether the effects are complete, which inputs the result may hold
+// ("?" if unknown) and which inputs hold another afterwards ("0<1"). Input 0 is
+// the receiver; others are one more than a parameter's index. Empty if the
+// effects are complete and there are none. Nullopt if an input has no index.
+[[nodiscard]] std::optional<std::string>
+packageRetention(const MirFunctionInstance &function,
+                 const MirRetainingStoreEffects &effects);
+
 struct MirConservativeRetention {
   std::vector<HirBindingId> carriers;
   bool unmappedStorage = false;
