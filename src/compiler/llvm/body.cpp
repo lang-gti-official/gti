@@ -16,6 +16,7 @@
 #include "mutexes.h"
 #include "native_c_abi.h"
 #include "native_c_contract.h"
+#include "package_code.h"
 #include "parameter_packs.h"
 #include "payloads.h"
 #include "placement.h"
@@ -1030,6 +1031,9 @@ private:
 #else
     auto *status = ir.CreateCall(signature.type, callee, arguments);
     signature.applyTo(*status);
+    if (const auto *package = session.options().packageCode;
+        package && package->producer)
+      markPointerCall(*status);
     auto *normal =
         llvm::BasicBlock::Create(session.context(), "call.success", &function);
     auto *failed =
@@ -3341,6 +3345,21 @@ void Bodies::lower(const LlvmAdmissionPlan &admission) {
     global->eraseFromParent();
     global = replacement;
   }
+  // A package object that reads a named constant defines it as well. Give
+  // both definitions one name so the linker keeps a single object.
+  if (const auto *package = session.options().packageCode;
+      package && !package->producer && !package->symbols.empty())
+    for (const auto &step : steps) {
+      const auto *symbol = session.program().findSymbol(step.symbol);
+      auto *global = globals.at(step.symbol);
+      if (!symbol || !global->hasInternalLinkage())
+        continue;
+      if (const auto name = sharedConstantSymbol(*symbol, step, *global);
+          package->symbols.contains(name)) {
+        global->setName(name);
+        global->setLinkage(llvm::GlobalValue::WeakODRLinkage);
+      }
+    }
   declareNativeCStorage(session, globals);
   lifetimes.prepareProgramStorage(globals);
   for (auto address : admission.requiredBodies())

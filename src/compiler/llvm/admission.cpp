@@ -4736,6 +4736,15 @@ public:
                : nullptr;
   }
 
+  // An unsafe callee is admitted because its exact body is admitted too: a
+  // source body in this program's closure, or a checked package definition
+  // whose producer admitted and compiled that body.
+  bool implementedUnsafeCallee(const MirFunctionInstance &callee) const {
+    return callee.definitionKind == MirDefinitionKind::Source ||
+           (callee.definitionKind == MirDefinitionKind::Declaration &&
+            program.checkedPackageDefinition(callee.id));
+  }
+
   bool unsafeCallResultProducer(const MirBody &body, const MirBlock &block,
                                 const MirInstruction &stage,
                                 const MirLoan &loan,
@@ -4767,7 +4776,7 @@ public:
            !producer->rawMemoryAccess && !producer->nativeCalleeType &&
            !producer->lambdaTarget &&
            producer->dispatch == CallDispatch::Static &&
-           target->definitionKind == MirDefinitionKind::Source &&
+           implementedUnsafeCallee(*target) &&
            target->linkage == LanguageLinkage::Gti && target->requiresUnsafe;
   }
 
@@ -4954,7 +4963,7 @@ public:
            !producer->lambdaTarget &&
            producer->dispatch == CallDispatch::Static &&
            producer->info.category == ValueCategory::Value &&
-           target->definitionKind == MirDefinitionKind::Source &&
+           implementedUnsafeCallee(*target) &&
            target->linkage == LanguageLinkage::Gti && target->requiresUnsafe;
   }
 
@@ -5011,7 +5020,7 @@ public:
            !producer->rawMemoryAccess && !producer->nativeCalleeType &&
            !producer->lambdaTarget &&
            producer->dispatch == CallDispatch::Static && target &&
-           target->definitionKind == MirDefinitionKind::Source &&
+           implementedUnsafeCallee(*target) &&
            target->linkage == LanguageLinkage::Gti && target->requiresUnsafe &&
            target->returnType == place->type;
   }
@@ -6227,7 +6236,7 @@ public:
           const bool ordinaryUnsafe =
               stage.kind == MirInstructionKind::Call &&
               stage.intrinsic == IntrinsicKind::None && callee &&
-              callee->definitionKind == MirDefinitionKind::Source &&
+              implementedUnsafeCallee(*callee) &&
               callee->linkage == LanguageLinkage::Gti &&
               callee->requiresUnsafe &&
               stage.unsafeOperation == UnsafeOperationKind::DeclaredUnsafeCall;

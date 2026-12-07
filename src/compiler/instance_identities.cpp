@@ -527,12 +527,11 @@ public:
     // Hash the checked producer contract and require an exact reconstruction
     // before body demand. Unknown owner witnesses stay on the source path.
     if (!f || !f->source || !f->source->body() || f->source->name().generated ||
-        // Unsafe calls and annotated definitions require a source body in
-        // native admission and MIR verification respectively.
+        // MIR verification needs the source body of an annotated definition.
         f->codegenAttributes != FunctionCodegenAttributes{} ||
-        f->linkage != LanguageLinkage::Gti || f->requiresUnsafe ||
+        f->linkage != LanguageLinkage::Gti ||
         f->virtualMethod || f->overrideMethod || f->pureVirtual ||
-        f->proceduralFunction || f->tracksCaller ||
+        f->proceduralFunction ||
         f->entryKind != ProgramEntryKind::None || f->threadConfinedCallback ||
         f->cThreadOperation != CThreadRuntimeOperation::None ||
         f->processMemoryOperation != ProcessMemoryRuntimeOperation::None ||
@@ -557,12 +556,13 @@ public:
         localOwner = it->second.package;
       }
       Recipe r;
-      r.add("gti-checked-entry-effects-2");
+      r.add("gti-checked-entry-effects-3");
       r.add(package);
       r.add(key({Kind::Function, id}));
       type(r, f->returnType);
       r.number(f->staticMember);
       r.number(f->requiresUnsafe);
+      r.number(f->tracksCaller);
       r.number(f->neverReturns);
       r.number(f->ownerlessTextParameters.size());
       for (auto i : f->ownerlessTextParameters)

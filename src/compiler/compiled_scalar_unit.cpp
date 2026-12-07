@@ -22,6 +22,7 @@ projectPackageEntries(const SemanticModel &model, const HirProgram &hir,
   PackageInstanceKeys keys(model, hir);
   const auto closed = functionStorageSummaries(mir, true);
   std::set<std::string> names, duplicates;
+  std::set<SymbolId> constants;
   for (const auto &step : mir.programInitializationPlan().steps) {
     const auto *s = model.database().findSymbol(step.symbol);
     // Only storage is shared. The consumer retains the source initializer.
@@ -29,6 +30,11 @@ projectPackageEntries(const SemanticModel &model, const HirProgram &hir,
         step.requiresActiveCleanup || step.nativeRetirement ||
         step.sourceCleanup)
       continue;
+    // Load-time data that never changes has no order to preserve.
+    if (!s->mutableBinding && step.dataConstant) {
+      constants.insert(step.symbol);
+      continue;
+    }
     auto name = packageStorageKey(scope, *s);
     if (name.empty())
       continue;
@@ -50,14 +56,20 @@ projectPackageEntries(const SemanticModel &model, const HirProgram &hir,
       continue;
     const auto &summary = closed[f.id - 1];
     std::map<std::string, bool> effects;
+    std::size_t reads = 0;
     for (const auto &access : summary.accesses) {
+      if (access.access == AccessMode::ReadOnly && !access.destructiveTransfer &&
+          constants.contains(access.symbol)) {
+        ++reads;
+        continue;
+      }
       auto it = roots.find(access.symbol);
       if (it == roots.end() || !access.projections.empty() ||
           access.destructiveTransfer)
         break;
       effects.emplace(it->second, access.access == AccessMode::Mutable);
     }
-    if (effects.size() != summary.accesses.size() || effects.size() > 256)
+    if (effects.size() + reads != summary.accesses.size() || effects.size() > 256)
       continue;
     if (!effects.empty())
       storage.emplace(name, std::move(effects));

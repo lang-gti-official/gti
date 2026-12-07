@@ -1,11 +1,15 @@
 #include "package_code.h"
 #include "abi.h"
+#include "gti/compiled_interface_names.h"
 #include "placement.h"
+#include <llvm/ADT/StringExtras.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
+#include <llvm/Support/SHA256.h>
+#include <llvm/Support/raw_ostream.h>
 #include <llvm/Transforms/Utils/Cloning.h>
 #include <unordered_map>
 #include <unordered_set>
@@ -50,11 +54,36 @@ bool portableIntrinsic(const llvm::Function &fn) {
   case llvm::Intrinsic::fabs:
   case llvm::Intrinsic::copysign:
   case llvm::Intrinsic::sqrt:
+  // Operations some targets lower to the C math library.
+  case llvm::Intrinsic::trunc:
+  case llvm::Intrinsic::floor:
+  case llvm::Intrinsic::ceil:
     return true;
   default:
     return false;
   }
 }
+
+// The C math function a target without the instruction calls instead.
+std::string mathLibrarySymbol(const llvm::Function &fn) {
+  std::string name;
+  switch (fn.getIntrinsicID()) {
+  case llvm::Intrinsic::trunc:
+    name = "trunc";
+    break;
+  case llvm::Intrinsic::floor:
+    name = "floor";
+    break;
+  case llvm::Intrinsic::ceil:
+    name = "ceil";
+    break;
+  default:
+    return name;
+  }
+  return fn.getReturnType()->isFloatTy() ? name + "f" : name;
+}
+
+constexpr llvm::StringLiteral pointerCall = "gti.pointer_call";
 
 bool localConstant(const llvm::Value &v) {
   if (llvm::isa<llvm::GlobalValue, llvm::BlockAddress, llvm::InlineAsm>(v))
@@ -66,31 +95,36 @@ bool localConstant(const llvm::Value &v) {
          });
 }
 
+// Named immutable globals and their shared symbols.
+using Constants = std::unordered_map<const llvm::GlobalVariable *, std::string>;
+
 // Immutable data without an identity of its own (string literals, failure
 // locations): a private copy in the package object means the same as the
-// consumer's copy.
-bool portableConstant(const llvm::Value &v,
+// consumer's copy. Data with an identity must be a shared constant.
+bool portableConstant(const llvm::Value &v, const Constants &shared,
                       std::unordered_set<const llvm::Value *> &visiting) {
   if (const auto *global = llvm::dyn_cast<llvm::GlobalVariable>(&v)) {
+    if (shared.contains(global))
+      return true;
     if (!global->isConstant() || !global->hasInitializer() ||
         !global->hasLocalLinkage() || global->isThreadLocal() ||
         global->hasSection() || global->hasComdat())
       return false;
     return !visiting.insert(global).second ||
-           portableConstant(*global->getInitializer(), visiting);
+           portableConstant(*global->getInitializer(), shared, visiting);
   }
   if (llvm::isa<llvm::GlobalValue, llvm::BlockAddress, llvm::InlineAsm>(v))
     return false;
   const auto *constant = llvm::dyn_cast<llvm::Constant>(&v);
   return !constant ||
          std::ranges::all_of(constant->operands(), [&](const llvm::Use &u) {
-           return portableConstant(*u, visiting);
+           return portableConstant(*u, shared, visiting);
          });
 }
 
-bool portableConstant(const llvm::Value &v) {
+bool portableConstant(const llvm::Value &v, const Constants &shared) {
   std::unordered_set<const llvm::Value *> visiting;
-  return portableConstant(v, visiting);
+  return portableConstant(v, shared, visiting);
 }
 
 bool directService(const llvm::Function &callee,
@@ -103,7 +137,7 @@ bool directService(const llvm::Function &callee,
 using Roots = std::unordered_map<llvm::GlobalVariable *, std::string>;
 using Effects = std::map<std::string, bool>;
 bool portableDefinition(llvm::Function &fn, const Roots &roots,
-                        Effects &observed) {
+                        const Constants &shared, Effects &observed) {
   if (fn.isDeclaration() || fn.isVarArg() || fn.hasGC() ||
       fn.hasPersonalityFn() || fn.hasPrefixData() || fn.hasPrologueData() ||
       fn.hasComdat() || fn.hasSection() ||
@@ -133,8 +167,9 @@ bool portableDefinition(llvm::Function &fn, const Roots &roots,
       llvm::SmallVector<std::pair<unsigned, llvm::MDNode *>> attached;
       inst.getAllMetadata(attached);
       if (inst.isEHPad() ||
-          std::ranges::any_of(attached, [](const auto &entry) {
-            return entry.first != llvm::LLVMContext::MD_prof;
+          std::ranges::any_of(attached, [&](const auto &entry) {
+            return entry.first != llvm::LLVMContext::MD_prof &&
+                   entry.first != fn.getContext().getMDKindID(pointerCall);
           }))
         return false;
       const auto *call = llvm::dyn_cast<llvm::CallBase>(&inst);
@@ -143,10 +178,12 @@ bool portableDefinition(llvm::Function &fn, const Roots &roots,
                    call->isConvergent() ||
                    call->hasFnAttr(llvm::Attribute::ReturnsTwice)))
         return false;
-      if (call && !call->getCalledFunction())
+      if (call && !call->getCalledFunction() &&
+          (!call->getMetadata(pointerCall) ||
+           llvm::isa<llvm::Constant>(call->getCalledOperand())))
         return false;
       for (auto &use : inst.operands()) {
-        if ((call && call->isCallee(&use)) || portableConstant(*use))
+        if ((call && call->isCallee(&use)) || portableConstant(*use, shared))
           continue;
         // Accept direct scalar loads/stores only. An escaping address or
         // pointer arithmetic cannot be justified by a root read/write row.
@@ -177,8 +214,7 @@ std::unique_ptr<llvm::Module> moduleLike(llvm::Module &source) {
 }
 
 // A reusable native closure can reference only verified package storage and
-// immutable data, which it copies privately. Callbacks, mutable unbound data
-// and indirect calls exclude the whole reverse call graph. Private callees
+// immutable data. Callbacks, mutable unbound data and virtual calls exclude the whole reverse call graph. Private callees
 // need no separately exportable contract.
 using Definitions =
     std::span<const std::pair<HirFunctionInstanceId, llvm::Function *>>;
@@ -203,6 +239,20 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
       byName.emplace(name, g);
     }
   }
+  Constants constants;
+  for (const auto &step :
+       program.mir().programInitializationPlan().steps) {
+    const auto *symbol = program.findSymbol(step.symbol);
+    const auto *g = module.getGlobalVariable(
+        "__gti_native_v1_g" + std::to_string(step.symbol), true);
+    if (!symbol || !g)
+      continue;
+    if (auto name = sharedConstantSymbol(*symbol, step, *g); !name.empty()) {
+      // Reading an immutable value is no effect on storage.
+      storage.erase(const_cast<llvm::GlobalVariable *>(g));
+      constants.emplace(g, std::move(name));
+    }
+  }
   // Extern C functions declared in GTI source. A call to one keeps its
   // caller portable: the object imports the symbol by name.
   std::set<std::string, std::less<>> foreign;
@@ -225,7 +275,7 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
   for (auto &fn : module) {
     if (service(fn))
       continue;
-    if (!portableDefinition(fn, storage, accessed[&fn])) {
+    if (!portableDefinition(fn, storage, constants, accessed[&fn])) {
       pending.push_back(&fn);
       continue;
     }
@@ -233,6 +283,8 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
       for (auto &inst : block) {
         if (auto *call = llvm::dyn_cast<llvm::CallBase>(&inst)) {
           auto *callee = call->getCalledFunction();
+          if (!callee)
+            continue;
           callers[callee].push_back(&fn);
           callees[&fn].push_back(callee);
         }
@@ -335,6 +387,8 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
       declaration->setCallingConv(fn->getCallingConv());
       declaration->setAttributes(fn->getAttributes());
       values[fn] = declaration;
+      if (auto math = mathLibrarySymbol(*fn); !math.empty())
+        package.foreignImports.insert(math);
       if (!directService(*fn, package))
         package.foreignImports.insert(fn->getName().str());
       continue;
@@ -349,8 +403,9 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
     for (auto *child : callees[fn])
       pending.push_back(child);
   }
-  // Each copied closure gets private copies of the immutable data it reads.
-  std::vector<llvm::GlobalVariable *> constants;
+  // Each copied closure gets private copies of the anonymous data it reads
+  // and the consumer's own name for each named constant.
+  std::vector<llvm::GlobalVariable *> privateData;
   std::unordered_set<const llvm::Value *> visited;
   std::vector<llvm::Value *> worklist;
   for (auto *fn : copied)
@@ -366,7 +421,17 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
     if (values.count(value) || !visited.insert(value).second)
       continue;
     if (auto *global = llvm::dyn_cast<llvm::GlobalVariable>(value)) {
-      constants.push_back(global);
+      if (const auto named = constants.find(global); named != constants.end()) {
+        auto *copy = new llvm::GlobalVariable(
+            product, global->getValueType(), false,
+            llvm::GlobalValue::WeakODRLinkage, global->getInitializer(),
+            named->second);
+        copy->setAlignment(global->getAlign());
+        values[global] = copy;
+        package.symbols.insert(named->second);
+        continue;
+      }
+      privateData.push_back(global);
       worklist.push_back(global->getInitializer());
     } else if (auto *constant = llvm::dyn_cast<llvm::Constant>(value);
                constant && !llvm::isa<llvm::GlobalValue>(constant)) {
@@ -374,7 +439,7 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
         worklist.push_back(use.get());
     }
   }
-  for (auto *global : constants) {
+  for (auto *global : privateData) {
     auto *copy = new llvm::GlobalVariable(product, global->getValueType(), true,
                                           llvm::GlobalValue::PrivateLinkage,
                                           nullptr, global->getName());
@@ -382,7 +447,7 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
     copy->setUnnamedAddr(global->getUnnamedAddr());
     values[global] = copy;
   }
-  for (auto *global : constants)
+  for (auto *global : privateData)
     llvm::cast<llvm::GlobalVariable>(values[global])
         ->setInitializer(llvm::MapValue(global->getInitializer(), values));
   for (auto *fn : copied) {
@@ -395,6 +460,9 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
                             returns);
     copy->setDSOLocal(true);
     copy->setMetadata("gti.source", nullptr);
+    for (auto &block : *copy)
+      for (auto &inst : block)
+        inst.setMetadata(pointerCall, nullptr);
   }
   for (auto [id, fn] : roots) {
     auto *copy = llvm::cast<llvm::Function>(values.lookup(fn));
@@ -437,6 +505,38 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
 }
 
 } // namespace
+
+void markPointerCall(llvm::CallBase &call) {
+  call.setMetadata(pointerCall, llvm::MDNode::get(call.getContext(), {}));
+}
+
+std::string sharedConstantSymbol(const LoweredSymbol &symbol,
+                                 const MirProgramInitializationStep &step,
+                                 const llvm::GlobalVariable &global) {
+  if (symbol.kind != SymbolKind::GlobalVariable || symbol.mutableBinding ||
+      symbol.generated || symbol.internalLinkage || symbol.staticMember ||
+      symbol.qualifiedName.empty() || !step.dataConstant ||
+      step.storageKind != ProgramStorageKind::NamespaceGlobal ||
+      step.requiresActiveCleanup || step.nativeRetirement ||
+      step.sourceCleanup || global.isThreadLocal() ||
+      !global.hasInitializer() || !localConstant(*global.getInitializer()) ||
+      global.getDataLayout().getTypeAllocSize(global.getValueType()) > 65536)
+    return {};
+  // The name covers the declaration and its whole value. Every object that
+  // defines it therefore holds the same bytes.
+  std::string identity;
+  llvm::raw_string_ostream out(identity);
+  out << "gti-shared-constant-1|" << symbol.qualifiedName << '|'
+      << symbol.nameSource.start << '|' << global.getAlign().valueOrOne().value()
+      << '|';
+  global.getValueType()->print(out);
+  out << '|';
+  global.getInitializer()->print(out);
+  const auto digest = llvm::SHA256::hash(
+      llvm::arrayRefFromStringRef(llvm::StringRef(identity)));
+  return std::string(compiledModuleDataPrefix) +
+         llvm::toHex(digest, /*LowerCase=*/true);
+}
 
 std::unique_ptr<llvm::Module> preparePackageCode(
     llvm::Module &module, const LoweredProgram &program,
