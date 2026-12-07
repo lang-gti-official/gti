@@ -1,0 +1,22 @@
+// A callee that fails before it first suspends runs inside its caller, so
+// the report names the frame the scheduler resumed and what awaits that one.
+//@ run-fail
+//@ exit-code: 70
+//@ stderr: main.gti:12: runtime error[GTI-R0017]: panic: "eager"
+//@ stderr:   while running async function 'step'
+//@ stderr:   awaited in 'start' at main.gti:20
+import std.async;
+import std.panic;
+
+async int32_t check(int32_t value) {
+  std::panic("eager");
+}
+
+async int32_t step(int32_t value) {
+  await std::async::yield_now();
+  return await check(value);
+}
+
+async int32_t start() { return await step(1); }
+
+int main() { return std::async::run(start()); }

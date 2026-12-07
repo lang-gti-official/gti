@@ -378,6 +378,9 @@ struct StorageLifetimes {
   std::vector<bool> resident;
   std::vector<bool> escaped;
   std::set<std::pair<std::size_t, std::size_t>> interfering;
+  // On request: by block, the first and last position of each class's
+  // lifetime there.
+  std::vector<std::map<std::size_t, std::pair<std::size_t, std::size_t>>> live;
 
   [[nodiscard]] std::optional<std::size_t> root(const MirPlace &place) const {
     if (place.foreignStorage)
@@ -415,7 +418,8 @@ struct Suspension {
 
 [[nodiscard]] StorageLifetimes
 analyzeStorage(const std::vector<HirBindingId> &parameters, const MirBody &body,
-               MirBlockId initial, const std::vector<Suspension> &suspensions) {
+               MirBlockId initial, const std::vector<Suspension> &suspensions,
+               bool recordLifetimes = false) {
   StorageLifetimes result;
   for (const MirPlace &place : body.places)
     if (!place.foreignStorage && (place.root == MirPlaceRootKind::Binding ||
@@ -854,20 +858,32 @@ analyzeStorage(const std::vector<HirBindingId> &parameters, const MirBody &body,
   }
 
   // Interference among resident classes, from their intervals in each block.
+  const auto lifetime = [&](std::size_t block,
+                            std::size_t index) -> std::optional<Interval> {
+    const bool in = reachesIn[block].test(index);
+    const bool out = neededOut[block].test(index);
+    if (const auto found = named[block].find(index);
+        found != named[block].end())
+      return Interval{in ? blockEntry : found->second.first,
+                      out ? blockExit : found->second.second};
+    if (in && out)
+      return Interval{blockEntry, blockExit};
+    return std::nullopt;
+  };
+  if (recordLifetimes) {
+    result.live.resize(blocks + 1);
+    for (std::size_t block = 1; block <= blocks; ++block)
+      for (std::size_t index = 0; index < classes; ++index)
+        if (const auto interval = lifetime(block, index))
+          result.live[block].emplace(index, *interval);
+  }
   for (std::size_t block = 1; block <= blocks; ++block) {
     std::vector<std::pair<std::size_t, Interval>> live;
     for (std::size_t index = 0; index < classes; ++index) {
       if (!result.resident[index] || result.escaped[index])
         continue;
-      const bool in = reachesIn[block].test(index);
-      const bool out = neededOut[block].test(index);
-      if (const auto found = named[block].find(index);
-          found != named[block].end())
-        live.push_back({index,
-                        {in ? blockEntry : found->second.first,
-                         out ? blockExit : found->second.second}});
-      else if (in && out)
-        live.push_back({index, {blockEntry, blockExit}});
+      if (const auto interval = lifetime(block, index))
+        live.push_back({index, *interval});
     }
     for (std::size_t left = 0; left < live.size(); ++left)
       for (std::size_t right = left + 1; right < live.size(); ++right)
@@ -1538,6 +1554,102 @@ std::vector<MirTransformRecord> lowerMirAsyncFrames(MirProgram &program) {
   return records;
 }
 
+std::map<std::pair<MirPlaceId, MirBlockId>, std::vector<bool>>
+mirAsyncLostStorage(const MirProgram &program, MirBodyAddress address,
+                    const std::set<MirPlaceId> &places) {
+  std::map<std::pair<MirPlaceId, MirBlockId>, std::vector<bool>> result;
+  const auto collect = [&](const auto &function) {
+    if (!function.async || function.async->frame.states.empty())
+      return;
+    const MirBody &body = function.body;
+    const MirAsyncFrame &frame = function.async->frame;
+    std::vector<Suspension> suspensions;
+    for (const MirAsyncState &state : frame.states)
+      suspensions.push_back({state.suspendBlock, state.resumeBlock});
+    const StorageLifetimes lifetimes =
+        analyzeStorage(function.parameterBindings, body, frame.initialBlock,
+                       suspensions, true);
+    const std::size_t blocks = body.blocks.size();
+    for (const MirPlaceId id : places) {
+      const MirPlace *place = body.findPlace(id);
+      const auto entity =
+          place == nullptr ? std::nullopt : lifetimes.root(*place);
+      if (!entity)
+        continue;
+      // The classes whose use of the frame storage overwrites this root.
+      std::set<std::size_t> tenants;
+      const bool inFrame =
+          place->frameSlot && *place->frameSlot < frame.slots.size();
+      const std::size_t own = lifetimes.classOf[*entity];
+      if (inFrame) {
+        const MirAsyncSlot &slot = frame.slots[*place->frameSlot];
+        for (const MirAsyncSlot &other : frame.slots)
+          if (&other != &slot && other.storage == slot.storage)
+            if (const auto tenant = slotClass(body, lifetimes, other))
+              tenants.insert(*tenant);
+        if (tenants.empty())
+          continue;
+      }
+      // Between two uses of the root's own class nothing else uses its
+      // storage, so the value is lost only outside that lifetime.
+      const auto occupied = [&](MirBlockId block, std::size_t index,
+                                std::size_t position) {
+        const auto found = lifetimes.live[block].find(index);
+        return found != lifetimes.live[block].end() &&
+               found->second.first <= position &&
+               position <= found->second.second;
+      };
+      const auto after = [&](MirBlockId block, std::size_t position,
+                             bool lost) {
+        if (occupied(block, own, position))
+          return false;
+        return lost || std::any_of(tenants.begin(), tenants.end(),
+                                   [&](std::size_t tenant) {
+                                     return occupied(block, tenant, position);
+                                   });
+      };
+      std::vector<char> lostIn(blocks + 1, 0);
+      const auto flow = [&](const MirBlock &block) {
+        std::vector<bool> lost;
+        bool state = after(block.id, blockEntry, lostIn[block.id] != 0);
+        lost.push_back(state);
+        for (std::size_t index = 1; index <= block.instructions.size(); ++index)
+          lost.push_back(state = after(block.id, index, state));
+        state = after(block.id, terminatorPosition, state);
+        if (!inFrame &&
+            block.terminator.kind == MirTerminatorKind::SuspendReturn)
+          state = true;
+        return std::pair{std::move(lost), state};
+      };
+      for (bool changed = true; changed;) {
+        changed = false;
+        for (const MirBlock &block : body.blocks) {
+          if (!flow(block).second)
+            continue;
+          for (const MirBlockId successor : virtualSuccessors(block))
+            if (successor != 0 && successor <= blocks && !lostIn[successor]) {
+              lostIn[successor] = 1;
+              changed = true;
+            }
+        }
+      }
+      for (const MirBlock &block : body.blocks) {
+        auto lost = flow(block).first;
+        if (std::find(lost.begin(), lost.end(), true) != lost.end())
+          result.emplace(std::pair{id, block.id}, std::move(lost));
+      }
+    }
+  };
+  if (address.kind == MirBodyKind::Function) {
+    if (const auto *function = program.findFunctionInstance(address.owner))
+      collect(*function);
+  } else if (address.kind == MirBodyKind::Lambda) {
+    if (const auto *lambda = program.findLambda(address.owner))
+      collect(*lambda);
+  }
+  return result;
+}
+
 // Final-form checks of every lowered async callable, against the frame table
 // and an independent re-derivation of its residency. Body-local shapes are
 // verifyMirBody's; the ownership and loan proofs of the resume body are the
@@ -1614,6 +1726,23 @@ mir_detail::verifyMirAsyncFrames(const MirProgram &program) {
           !suspensions.insert(row.suspendBlock).second) {
         reject("async frame state " + std::to_string(index + 1) +
                    " does not match its suspension",
+               row.suspendBlock);
+        statesValid = false;
+        break;
+      }
+      // A failure report names the wait by its one source location.
+      const auto located = [&](const MirAwaitLocation &location) {
+        return location.await == row.await;
+      };
+      const auto location = std::find_if(body.awaitLocations.begin(),
+                                         body.awaitLocations.end(), located);
+      if (location == body.awaitLocations.end() || location->line < 1 ||
+          program.failureMetadata().findSource(location->sourceUnit) ==
+              nullptr ||
+          std::any_of(std::next(location), body.awaitLocations.end(),
+                      located)) {
+        reject("async frame state " + std::to_string(index + 1) +
+                   " has no source location of its await",
                row.suspendBlock);
         statesValid = false;
         break;

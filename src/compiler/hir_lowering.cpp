@@ -6101,7 +6101,7 @@ private:
                          .category = ValueCategory::Value,
                          .access = AccessMode::ReadOnly,
                          .traits = instanceProvider->traitsFor(resultType)},
-          wait.suspend, wait.resume, site, nullptr, body);
+          wait.suspend, wait.resume, site, plan.location, nullptr, body);
       if (!await)
         return std::nullopt;
       awaits.push_back(*await);
@@ -6160,7 +6160,7 @@ private:
     }
     const std::optional<HirValueId> id =
         buildAwait(*operand, movedPlace, *resultInfo, plan.suspend, plan.resume,
-                   site, &expression, body);
+                   site, plan.location, &expression, body);
     if (id)
       output.program.sourceValueIds[&expression].push_back(*id);
     return id;
@@ -6169,12 +6169,11 @@ private:
   // The await steps over an owned operand: `operand` is the moved local's
   // Move of `movedPlace`, or a temporary when `movedPlace` is zero. A
   // source-less await is a `?` exit's generated wait.
-  [[nodiscard]] std::optional<HirValueId>
-  buildAwait(HirValueId operandId, HirValueId movedPlace,
-             const ExpressionInfo &resultInfo,
-             const ResolvedCallInfo &suspendStep,
-             const ResolvedCallInfo &resumeStep, const SourceSpan &site,
-             const Expr *source, HirBody &body) {
+  [[nodiscard]] std::optional<HirValueId> buildAwait(
+      HirValueId operandId, HirValueId movedPlace,
+      const ExpressionInfo &resultInfo, const ResolvedCallInfo &suspendStep,
+      const ResolvedCallInfo &resumeStep, const SourceSpan &site,
+      const CallerLocationOrigin &location, const Expr *source, HirBody &body) {
     const std::optional<HirValueId> operand = operandId;
     const HirValue *operandValue = body.findValue(operandId);
     if (operandValue == nullptr) {
@@ -6317,7 +6316,8 @@ private:
                                .waker = waker,
                                .suspend = suspendId,
                                .resumeWaker = resumeWaker,
-                               .resume = resumeId}});
+                               .resume = resumeId,
+                               .location = location}});
     return id;
   }
 

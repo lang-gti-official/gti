@@ -8381,6 +8381,8 @@ auto SemanticVisitor::Impl::trustedIntrinsicKind(
         {"async_waker_group", IntrinsicKind::AsyncWakerGroup},
         {"async_waker_set_group", IntrinsicKind::AsyncWakerSetGroup},
         {"async_waker_resume", IntrinsicKind::AsyncWakerResume},
+        {"async_report_begin", IntrinsicKind::AsyncReportBegin},
+        {"async_waker_report", IntrinsicKind::AsyncWakerReport},
         {"async_failure_cleanup_active",
          IntrinsicKind::AsyncFailureCleanupActive},
     };

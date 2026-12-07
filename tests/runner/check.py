@@ -474,6 +474,16 @@ def retained_assertion_test(runner):
             code, out = run(runner, case, *isolated, fixtures=False)
             expect(code == 1 and "expected: empty stderr" in out,
                    "nonempty stderr fails" + str(isolated), out)
+        # `stderr` compares the whole of standard error, unlike
+        # `stderr-contains`.
+        exact = (FIXTURES / "pass/basic/run_exit.gti").read_text()
+        source = exact.replace("//@ stderr-contains: index_out_of_bounds",
+                               "//@ stderr: index_out_of_bounds")
+        expect(source != exact, "the fixture expects standard error", exact)
+        case.write_text(source)
+        code, out = run(runner, case, fixtures=False)
+        expect(code == 1 and "expected: stderr exactly" in out,
+               "a part of standard error is not all of it", out)
         case.write_text("// Revision expectations retain the silent-stderr check.\n"
                         "//@ run-pass\n//@ revisions: first second\n"
                         "//@[first] stderr-empty\n//@[second] stderr-empty\n"

@@ -409,6 +409,18 @@ auto SemanticVisitor::Impl::borrowingCall(const Call &call) const
   return lambda == nullptr ? nullptr : lambda->taskCall.get();
 }
 
+// Where a failure report says a task waits (RFC 0015 question 16).
+auto SemanticVisitor::Impl::suspensionLocation(const Token &site)
+    -> CallerLocationOrigin {
+  if (const auto *context = macroContext(site); context && context->caller)
+    return *context->caller;
+  const SourceSpan span = tokenSpan(site);
+  return {.sourceUnit = sourceUnitFor(site),
+          .start = span.start,
+          .end = span.end,
+          .line = span.line};
+}
+
 auto SemanticVisitor::Impl::analyzeAwait(const Unary &expr,
                                          const SemanticType &operandType)
     -> SemanticType {
@@ -562,7 +574,8 @@ auto SemanticVisitor::Impl::analyzeAwait(const Unary &expr,
                                    .resultType = resultType,
                                    .movesLocal = movesLocal,
                                    .suspend = std::move(*suspendCall),
-                                   .resume = std::move(*resumeCall)});
+                                   .resume = std::move(*resumeCall),
+                                   .location = suspensionLocation(site)});
   return resultType;
 }
 

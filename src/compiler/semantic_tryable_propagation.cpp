@@ -474,7 +474,8 @@ auto SemanticVisitor::Impl::analyzeTryablePropagation(
              .residual = std::move(*residual),
              .returnConstruction = std::move(construction),
              .returnConversion = std::move(conversion),
-             .exitWaits = propagationExitWaits(site)});
+             .exitWaits = propagationExitWaits(site),
+             .location = suspensionLocation(site)});
   return resultType;
 }
 

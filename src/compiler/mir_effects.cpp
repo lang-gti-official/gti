@@ -555,6 +555,12 @@ constexpr auto intrinsicEffects = std::to_array<MirEffectTraits>({
                     .invokesRuntime = true,
                     .mayTrap = true,
                     .invokesUserCode = true}, // AsyncWakerResume
+    // Failure reporting: runtime state no modeled place aliases.
+    MirEffectTraits{.writesUnknownMemory = true,
+                    .invokesRuntime = true}, // AsyncReportBegin
+    MirEffectTraits{.readsUnknownMemory = true,
+                    .writesUnknownMemory = true,
+                    .invokesRuntime = true}, // AsyncWakerReport
     // Reads the thread's failure-cleanup context.
     MirEffectTraits{.readsUnknownMemory = true,
                     .invokesRuntime = true}, // AsyncFailureCleanupActive
@@ -922,6 +928,8 @@ constexpr auto intrinsicNames = std::to_array<std::string_view>({
     "async-waker-group",
     "async-waker-set-group",
     "async-waker-resume",
+    "async-report-begin",
+    "async-waker-report",
     "async-failure-cleanup-active",
 });
 

@@ -7,8 +7,10 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -1250,6 +1252,16 @@ struct MirSourceDebugTables {
                          const MirSourceDebugTables &) = default;
 };
 
+// Where an async body's await stands in the source, for failure reports
+// (draft RFC 0015 question 16): the `await`, or the `?` whose exit waits.
+struct MirAwaitLocation {
+  HirValueId await = 0;
+  SourceUnitId sourceUnit = 0;
+  int line = 0;
+  friend bool operator==(const MirAwaitLocation &,
+                         const MirAwaitLocation &) = default;
+};
+
 struct MirBody {
   MirBodyKind kind = MirBodyKind::Function;
   // Only a tracked source function owns an incoming caller-location parameter.
@@ -1268,6 +1280,9 @@ struct MirBody {
   // Frame lowering made this async body its frame's resume body: it may
   // contain the frame instructions and terminators, and no `Suspend`.
   bool asyncResume = false;
+  // One row per await that can suspend, in lowering order; every Suspend or
+  // frame state names its row through the await.
+  std::vector<MirAwaitLocation> awaitLocations;
   PlaceDomain placeDomain;
   MirBlockId entry = 0;
   SemanticType returnType = SemanticType::Void;
@@ -2479,6 +2494,17 @@ resolveMirConstantAddress(const MirProgram &program,
 // record per lowered function, in body order.
 [[nodiscard]] std::vector<MirTransformRecord>
 lowerMirAsyncFrames(MirProgram &program);
+
+// Where the storage of each of `places`, root places of one async resume
+// body, may no longer hold the value last written there: after a suspension,
+// for storage outside the frame, and once another slot has used the frame
+// storage they share. Entry k of a (place, block) row tells so after the
+// block's first k instructions; a row without any is absent. Debug information
+// reads this. Ownership does not: nothing names such a place again before
+// writing it.
+[[nodiscard]] std::map<std::pair<MirPlaceId, MirBlockId>, std::vector<bool>>
+mirAsyncLostStorage(const MirProgram &program, MirBodyAddress address,
+                    const std::set<MirPlaceId> &places);
 
 [[nodiscard]] const MirBody *findMirBody(const MirProgram &program,
                                          MirBodyAddress address);

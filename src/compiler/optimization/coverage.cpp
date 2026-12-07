@@ -357,6 +357,8 @@ MirOptimizationCoverage optimizationCoverage(IntrinsicKind intrinsic) {
   case IntrinsicKind::AsyncWakerGroup:
   case IntrinsicKind::AsyncWakerSetGroup:
   case IntrinsicKind::AsyncWakerResume:
+  case IntrinsicKind::AsyncReportBegin:
+  case IntrinsicKind::AsyncWakerReport:
   case IntrinsicKind::AsyncFailureCleanupActive:
     return barrier("async frame operation; frame state is not a modeled "
                    "place");

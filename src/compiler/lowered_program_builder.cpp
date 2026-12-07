@@ -1976,6 +1976,44 @@ lowered_detail::deriveSourceRanges(const MirProgram &program,
       covered[key] = position(end);
     }
   }
+  if (body->asyncResume) {
+    // MIR tells whether a local is initialized, not whether an async frame
+    // still keeps it. Keep the parts of each range where it does.
+    std::set<MirPlaceId> places;
+    for (const auto &range : ranges)
+      places.insert(range.place);
+    const auto lost = mirAsyncLostStorage(program, address, places);
+    std::vector<LoweredSourceRange> kept;
+    for (const auto &range : ranges) {
+      const auto row = lost.find({range.place, range.begin.block});
+      if (row == lost.end()) {
+        kept.push_back(range);
+        continue;
+      }
+      const auto &block = *body->findBlock(range.begin.block);
+      const auto count = block.instructions.size();
+      const auto boundary = [&](std::size_t index) -> MirDebugPoint {
+        return {block.id, index < count ? block.instructions[index].id : 0};
+      };
+      std::optional<MirDebugPoint> begin;
+      const auto close = [&](MirDebugPoint end) {
+        if (begin && position(*begin) < position(end))
+          kept.push_back({range.local, range.place, *begin, end});
+        begin.reset();
+      };
+      // Positions are 2i + 1 before instruction i and 2i + 2 after it.
+      for (std::size_t index = position(range.begin) / 2;
+           index <= count && 2 * index + 1 < position(range.end); ++index) {
+        if (row->second[index])
+          close(boundary(index == 0 ? 0 : index - 1));
+        else if (!begin)
+          begin = index == position(range.begin) / 2 ? range.begin
+                                                     : boundary(index);
+      }
+      close(range.end);
+    }
+    ranges = std::move(kept);
+  }
   return ranges;
 }
 

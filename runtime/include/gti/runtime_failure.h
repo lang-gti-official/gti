@@ -279,6 +279,40 @@ GTI_FAILURE_NORETURN void gti_rt_failure_abort_allocation_v2(
     const gti_failure_record_v2 *record,
     const gti_failure_artifact_descriptor_v1 *artifact);
 
+/* The pending awaits of a failing async task (draft RFC 0015). A program that
+ * runs tasks describes each async function once: its resume entry, its name,
+ * and the source location of the await that each suspend state k >= 1 waits
+ * at (`awaits[k - 1]`). `report` asks the program's scheduler, which alone
+ * knows how frames wait for each other, to name the frames to list. */
+typedef struct gti_async_await_v1 {
+  gti_c_string_view source;
+  uint64_t line;
+} gti_async_await_v1;
+
+typedef struct gti_async_function_v1 {
+  void (*resume)(void *frame);
+  gti_c_string_view name;
+  const gti_async_await_v1 *awaits;
+  uint64_t await_count;
+} gti_async_function_v1;
+
+typedef struct gti_async_report_v1 {
+  uint32_t abi_version;
+  uint32_t reserved;
+  void (*report)(void);
+  const gti_async_function_v1 *functions;
+  uint64_t function_count;
+} gti_async_report_v1;
+
+/* Lists pending awaits after each terminal failure report of this thread. The
+ * descriptor has static lifetime; null stops listing. */
+void gti_rt_async_report_begin_v1(const gti_async_report_v1 *description);
+
+/* Names one frame by its resume entry and state. Only `report` calls it: first
+ * for the running frame, whose state is ignored, then for each frame with a
+ * pending await, innermost first. */
+void gti_rt_async_report_frame_v1(const void *resume, uint32_t state);
+
 /* A broken native or private runtime contract that is not a GTI failure: a
  * foreign exception reaching a GTI callback boundary, a thread-confined
  * callback bound on a second thread, or a malformed private runtime handle.

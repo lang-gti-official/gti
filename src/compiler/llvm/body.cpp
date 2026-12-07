@@ -129,6 +129,9 @@ struct AsyncFrameEmission {
   std::optional<std::uint64_t> receiverOffset;
 };
 
+// Stands for the program's await descriptions until every body is emitted.
+constexpr const char *asyncReportPlaceholder = "__gti_async_report_pending";
+
 // The entry of an async function that builds its frame in storage its
 // caller supplies (MIR inline placement): the ramp's ABI with that storage as
 // one more, last, argument. Internal, and defined only for a function some
@@ -200,6 +203,7 @@ private:
   [[nodiscard]] llvm::Function *function(MirBodyAddress address);
   void body(MirBodyAddress address);
   void asyncBody(MirBodyAddress address);
+  void emitAsyncReport();
   void emitAsyncRamp(llvm::Function &ramp, const FunctionAbi &plan,
                      std::span<const ParameterLane> lanes,
                      const AsyncFrameEmission &frame, llvm::Function &resume,
@@ -1184,6 +1188,26 @@ private:
           ir.CreateLoad(pointer, field(woken, AsyncFrameLayout::resumeIndex));
       ir.CreateCall(llvm::FunctionType::get(ir.getVoidTy(), {pointer}, false),
                     resume, {woken});
+      return nullptr;
+    }
+    case IntrinsicKind::AsyncReportBegin:
+      // Bodies::emitAsyncReport defines the description once every async
+      // body is known.
+      expect(0);
+      ir.CreateCall(
+          declareRuntimeService(session, RuntimeService::AsyncReportBegin),
+          {session.module().getOrInsertGlobal(asyncReportPlaceholder,
+                                              ir.getInt8Ty())});
+      return nullptr;
+    case IntrinsicKind::AsyncWakerReport: {
+      expect(1);
+      auto *reported = frame(0);
+      ir.CreateCall(
+          declareRuntimeService(session, RuntimeService::AsyncReportFrame),
+          {ir.CreateLoad(pointer,
+                         field(reported, AsyncFrameLayout::resumeIndex)),
+           ir.CreateLoad(ir.getInt32Ty(),
+                         field(reported, AsyncFrameLayout::stateIndex))});
       return nullptr;
     }
     case IntrinsicKind::AsyncFailureCleanupActive:
@@ -2960,6 +2984,9 @@ private:
       if (!storage)
         throw std::logic_error("LLVM async parameter lost its local storage");
       asyncParameters.push_back(storage);
+      if (auto *debug = session.debugInfo())
+        debug->local(ir, *root, storage,
+                     static_cast<unsigned>(asyncParameters.size()));
       for (const auto &loan : input.loans) {
         if (!loan.entry || loan.kind == MirLoanKind::Stored ||
             std::find(loan.carriers.begin(), loan.carriers.end(),
@@ -3253,6 +3280,8 @@ private:
     if (asyncReceiver)
       asyncResult.receiverOffset =
           asyncResult.layout.slotOffsets[asyncParameters.size()];
+    if (auto *debug = session.debugInfo())
+      debug->finishAsyncResume(function);
   }
 
   void terminator(const MirBlock &block) {
@@ -3648,8 +3677,14 @@ private:
         break;
       }
     }
-    if (asyncFrame)
+    if (asyncFrame) {
       bindAsyncParameters(parameters);
+      if (auto *debug = session.debugInfo(); debug && receiverType)
+        for (const auto &place : input.places)
+          if (place.root == MirPlaceRootKind::This &&
+              place.projections.empty() && place.type == *receiverType)
+            debug->local(ir, place, thisAddress);
+    }
     if (input.kind == MirBodyKind::Constructor && owner &&
         owner->compilerCapability ==
             CompilerCapabilityTypeKind::AtomicStorage) {
@@ -4406,7 +4441,135 @@ void Bodies::lower(const LlvmAdmissionPlan &admission) {
   }
   if (session.program().embeddingPlan())
     emitEmbedding(session, failures, *function({MirBodyKind::Module, 0}));
+  emitAsyncReport();
   emitCompiledMir(session, globals);
+}
+
+// What a failure report needs to list pending awaits (RFC 0015 question 16):
+// `gti_async_report_v1`, one row per emitted async body with the location of
+// each suspend state's await, and an entry that calls the scheduler's
+// completion hook with a report request. Nothing reads it until a failure, so
+// frames carry no pointer to it; the report finds a frame's row by resume
+// function.
+void Bodies::emitAsyncReport() {
+  auto *pending = session.module().getNamedGlobal(asyncReportPlaceholder);
+  if (!pending)
+    return;
+  auto &context = session.context();
+  auto *pointer = session.layouts().pointer();
+  const auto &program = session.program().mir();
+  auto *i32 = llvm::Type::getInt32Ty(context);
+  auto *i64 = llvm::Type::getInt64Ty(context);
+  const auto constant = [&](llvm::Constant *value, const char *name) {
+    return new llvm::GlobalVariable(session.module(), value->getType(), true,
+                                    llvm::GlobalValue::PrivateLinkage, value,
+                                    name);
+  };
+  std::map<std::string, llvm::Constant *> texts;
+  const auto text = [&](const std::string &value) -> llvm::Constant * {
+    auto &bytes = texts[value];
+    if (!bytes)
+      bytes =
+          constant(llvm::ConstantDataArray::getString(context, value, false),
+                   "gti.async.text");
+    return llvm::ConstantStruct::get(
+        session.abi().textView(),
+        {bytes, llvm::ConstantInt::get(i64, value.size())});
+  };
+  auto *awaitType =
+      llvm::StructType::get(context, {session.abi().textView(), i64});
+  auto *rowType = llvm::StructType::get(
+      context, {pointer, session.abi().textView(), pointer, i64});
+  std::vector<llvm::Constant *> rows;
+  std::optional<HirFunctionInstanceId> hook;
+  for (const auto &[key, layout] : asyncLayouts) {
+    const MirBodyAddress address{key.first, (key.second)};
+    const auto *instance = key.first == MirBodyKind::Function
+                               ? program.findFunctionInstance(address.owner)
+                               : nullptr;
+    const auto *lambda = instance ? nullptr : program.findLambda(address.owner);
+    const auto &async = instance ? *instance->async : *lambda->async;
+    const auto &body = instance ? instance->body : lambda->body;
+    hook = async.completionTarget;
+    std::string name = "<lambda>";
+    if (instance)
+      name = session.program()
+                 .findFunctionDeclaration(instance->declaration)
+                 ->qualifiedName;
+    std::vector<llvm::Constant *> awaits;
+    for (const auto &state : async.frame.states) {
+      const auto location =
+          std::find_if(body.awaitLocations.begin(), body.awaitLocations.end(),
+                       [&](const MirAwaitLocation &row) {
+                         return row.await == state.await;
+                       });
+      if (location == body.awaitLocations.end())
+        throw std::logic_error("LLVM async state lost its await location");
+      awaits.push_back(llvm::ConstantStruct::get(
+          awaitType, {text(program.failureMetadata()
+                               .findSource(location->sourceUnit)
+                               ->logicalName),
+                      llvm::ConstantInt::get(
+                          i64, static_cast<std::uint64_t>(location->line))}));
+    }
+    auto *table = llvm::ArrayType::get(awaitType, awaits.size());
+    rows.push_back(llvm::ConstantStruct::get(
+        rowType,
+        {session.module().getFunction("__gti_native_v1_resume_" +
+                                      asyncSymbolSuffix(address)),
+         text(name),
+         awaits.empty() ? static_cast<llvm::Constant *>(
+                              llvm::ConstantPointerNull::get(pointer))
+                        : constant(llvm::ConstantArray::get(table, awaits),
+                                   "gti.async.awaits"),
+         llvm::ConstantInt::get(i64, awaits.size())}));
+  }
+  llvm::Constant *description = llvm::ConstantPointerNull::get(pointer);
+  if (hook) {
+    const auto &target = *program.findFunctionInstance(*hook);
+    const auto signature = session.abi().gti(
+        target.returnType, target.parameterTypes, target.mayRaiseDefinedFailure,
+        false, target.tracksCaller);
+    auto *report = llvm::Function::Create(
+        llvm::FunctionType::get(llvm::Type::getVoidTy(context), false),
+        llvm::GlobalValue::InternalLinkage, "__gti_native_v1_async_report",
+        session.module());
+    report->addFnAttr(llvm::Attribute::Cold);
+    report->addFnAttr(llvm::Attribute::NoInline);
+    session.requireDefinition(*report);
+    llvm::IRBuilder<> ir(llvm::BasicBlock::Create(context, "entry", report));
+    // No frame's header: all zero but `group`, which no member has.
+    auto *header = session.layouts().asyncFrame(SemanticType::Void).header;
+    auto *request = ir.CreateAlloca(header);
+    ir.CreateStore(llvm::Constant::getNullValue(header), request);
+    ir.CreateStore(
+        ir.getInt64(std::numeric_limits<std::uint64_t>::max()),
+        ir.CreateStructGEP(header, request, AsyncFrameLayout::groupIndex));
+    auto *waker = ir.CreateAlloca(
+        session.layouts().get(target.parameterTypes.front()).storage);
+    ir.CreateStore(request, waker);
+    std::vector<llvm::Value *> arguments;
+    for (const auto &parameter : signature.parameters)
+      arguments.push_back(
+          parameter.channel == AbiChannel::Argument
+              ? waker
+              : ir.CreateAlloca(session.abi().failureChannel()));
+    // A failure here ends the listing: the original report still prints.
+    auto *call = ir.CreateCall(
+        signature.type, session.abi().declareFunction(target.id), arguments);
+    signature.applyTo(*call);
+    ir.CreateRetVoid();
+    auto *table = llvm::ArrayType::get(rowType, rows.size());
+    description = constant(llvm::ConstantStruct::getAnon(
+                               {llvm::ConstantInt::get(i32, 1),
+                                llvm::ConstantInt::get(i32, 0), report,
+                                constant(llvm::ConstantArray::get(table, rows),
+                                         "gti.async.functions"),
+                                llvm::ConstantInt::get(i64, rows.size())}),
+                           "gti.async.report");
+  }
+  pending->replaceAllUsesWith(description);
+  pending->eraseFromParent();
 }
 #if defined(GTI_LLVM_C04_MIR_EVALUATION)
 void Bodies::lowerEvaluation(std::span<const MirBodyAddress> bodies,

@@ -3915,6 +3915,28 @@ void rejected(const lang::MirProgram &program, std::string_view expected,
   expect(!result.valid() && named, message);
 }
 
+// Every state's await has one source location, for a failure report.
+void forgedAwaitLocations(const lang::FrontendResult &frontend) {
+  const auto forge = [&](std::string_view what, auto change) {
+    Forgery forgery = forgeable(frontend, lang::MirAsyncSlotKind::Parameter);
+    if (forgery.function == nullptr)
+      return;
+    auto &locations = forgery.function->body.awaitLocations;
+    expect(!locations.empty(), "the forged frame locates its awaits");
+    change(locations);
+    rejected(forgery.optimized.mir, "no source location of its await",
+             "MIR rejects " + std::string(what));
+  };
+  using Locations = std::vector<lang::MirAwaitLocation>;
+  forge("a state without a location", [](Locations &rows) { rows.clear(); });
+  forge("a location without a line",
+        [](Locations &rows) { rows.front().line = 0; });
+  forge("a location in an unknown source",
+        [](Locations &rows) { rows.front().sourceUnit = 1u << 20; });
+  forge("two locations of one await",
+        [](Locations &rows) { rows.push_back(rows.front()); });
+}
+
 // Residency (RFC 0015 question 6): forged slot tables that leave a root
 // live across a suspension out of the frame, or that put two slots live at
 // once into one storage.
@@ -5246,6 +5268,7 @@ GTI_UNIT_TEST(async_frame_lowering) {
     return 1;
   async_frames::loweredAtEveryLevel(frontend);
   async_frames::forgedFrames(frontend);
+  async_frames::forgedAwaitLocations(frontend);
   async_frames::forgedResidency(frontend);
   async_frames::forgedPlacement(frontend);
   async_frames::forgedReplay(frontend);

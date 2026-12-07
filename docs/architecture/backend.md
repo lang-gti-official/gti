@@ -6756,6 +6756,29 @@ slots are removed. A deep `await` chain's frame (`chain` in the async
 benchmarks) fell from 1336 to 144 bytes, chiefly the two 576-byte failure
 channels that no suspension crosses.
 
+Failure reports (slice 6d, RFC 0015 question 16). `async_report_begin` passes
+the runtime the constant `gti_async_report_v1`, emitted once, after every async
+body, and only in a program that calls `std::async::run`: one row per async
+body with its resume function, source name and the location of each state's
+await, and the cold function `__gti_native_v1_async_report`, which calls the
+completion hook with the report header
+([runtime](standard-library-and-runtime.md)). `async_waker_report` passes a
+frame's resume function and state to the runtime.
+
+Debug information (slice 6d). An unoptimized resume function describes its
+source locals as a synchronous function does, from the lowered program's
+readable ranges. A frame-resident local is an address record: the frame
+argument plus the slot's offset, with one more dereference for `this`, whose
+address the frame holds. `DebugInfo::finishAsyncResume` writes these once
+`finishAsyncFrame` has placed the storage. They replace records on the entry
+block's address computations, which instruction selection folds away; and they
+are address records, not offset value records, because LLVM places the
+dereference of a value record wrongly once the argument is spilled. An address
+record on an argument takes effect at its position, so ranges still begin and
+end where MIR says. The branches of an await have no line of their own, so a
+breakpoint on an `await` stops where locals are readable. Optimized resume
+functions describe no locals. None of this changes generated code.
+
 The intrinsics operate on the header: `async_task_ready` reads `done`;
 `async_task_frame` returns the task's frame address as a waker;
 `async_task_take` moves the result out of the frame and releases it when its
@@ -6767,8 +6790,6 @@ frame, reused once the take returns;
 `async_waker_resume` calls the stored resume function. `async_failure_cleanup_active` reads the thread's
 failure-cleanup context: the generated thread-local record under managed-worker
 containment, otherwise the runtime's `gti_rt_failure_cleanup_active_v1`.
-With debug information the resume function carries the async
-function's line table but no local variables (`DebugInfo::beginAsyncResume`).
 
 ### LLVM code generation units
 

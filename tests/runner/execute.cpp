@@ -1588,6 +1588,14 @@ Outcome Engine::run(const TestFile &given) {
           }
           if (run.stderrEmpty && !program.err.empty())
             problems.push_back("expected: empty stderr");
+          if (!run.stderrLines.empty()) {
+            std::string expectedErr;
+            for (const std::string &line : run.stderrLines)
+              expectedErr += line + "\n";
+            if (program.err != expectedErr)
+              problems.push_back("expected: stderr exactly\n" +
+                                 indent(expectedErr, "    "));
+          }
           for (const std::string &needle : run.stderrContains)
             if (program.err.find(needle) == std::string::npos)
               problems.push_back("expected: stderr containing \"" + needle +

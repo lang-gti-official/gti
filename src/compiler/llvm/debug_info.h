@@ -27,6 +27,8 @@ public:
   // carries the source scope and line table; frame locals have no variable
   // locations yet.
   void beginAsyncResume(MirBodyAddress address, llvm::Function &function);
+  // Once the resume body's storage has its place in the frame.
+  void finishAsyncResume(llvm::Function &function);
   void location(llvm::IRBuilder<> &ir, MirBodyAddress address, MirBlockId block,
                 MirInstructionId instruction);
   void location(llvm::IRBuilder<> &ir, MirBlockId block,

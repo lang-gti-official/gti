@@ -571,6 +571,11 @@ enum class IntrinsicKind {
   AsyncWakerGroup,
   AsyncWakerSetGroup,
   AsyncWakerResume,
+  // Failure reports (RFC 0015 question 16). Begin lets this thread's failure
+  // report ask std.async, through its completion hook, which awaits are
+  // pending; WakerReport names one frame to that report.
+  AsyncReportBegin,
+  AsyncWakerReport,
   // Whether this thread is running failure cleanup. A failure chain never
   // rejoins normal execution, so std.async refuses to resume frames there.
   AsyncFailureCleanupActive,
@@ -1690,6 +1695,8 @@ struct ResolvedTryablePropagationInfo {
     ResolvedCallInfo resume;
   };
   std::vector<ExitWait> exitWaits;
+  // The `?` itself, where an exit wait suspends.
+  CallerLocationOrigin location;
 };
 
 // Prefix `await` through the prelude's `std::awaitable` protocol (draft RFC
@@ -1705,6 +1712,8 @@ struct ResolvedAwaitInfo {
   bool movesLocal = false;
   ResolvedCallInfo suspend;
   ResolvedCallInfo resume;
+  // The `await` itself, or the outermost macro call that wrote it.
+  CallerLocationOrigin location;
 };
 
 // A concept with a body, as an associated type projection of it prints:

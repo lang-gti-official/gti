@@ -603,6 +603,9 @@ TestFile parseTestFile(const std::filesystem::path &path, std::string display) {
       // Exactly one separating space is dropped; the rest is literal.
       target.stdoutLines.push_back(
           !value.empty() && value.front() == ' ' ? value.substr(1) : value);
+    } else if (name == "stderr") {
+      target.stderrLines.push_back(
+          !value.empty() && value.front() == ' ' ? value.substr(1) : value);
     } else if (name == "stderr-contains") {
       if (trimmed.empty())
         error(lineNumber, "stderr-contains needs text");
@@ -746,9 +749,10 @@ TestFile parseTestFile(const std::filesystem::path &path, std::string display) {
       } else if (runDirective(entry.spec, name, value, trimmed, lineNumber)) {
         entry.given.insert(name);
       } else {
-        error(lineNumber, "only run-pass, run-fail, stdout, stdout-closed, "
-                          "stderr-contains, exit-code, exit-signal, args, "
-                          "stdin and env vary by revision");
+        error(lineNumber,
+              "only run-pass, run-fail, stdout, stdout-closed, "
+              "stderr, stderr-contains, exit-code, exit-signal, args, "
+              "stdin and env vary by revision");
       }
       continue;
     }
@@ -945,6 +949,7 @@ TestFile parseTestFile(const std::filesystem::path &path, std::string display) {
   test.hasInlineStdout = shared.hasInlineStdout;
   test.stderrContains = shared.stderrContains;
   test.stderrEmpty = shared.stderrEmpty;
+  test.stderrLines = shared.stderrLines;
   test.exitCode = shared.exitCode;
   test.exitSignal = shared.exitSignal;
   test.args = shared.args;
@@ -1113,12 +1118,13 @@ TestFile parseTestFile(const std::filesystem::path &path, std::string display) {
     if (!test.snapshots.empty() || !test.checks.empty() || test.optimize ||
         test.concurrent || test.requireFunctionDefinitions ||
         test.hasInlineStdout || !test.stderrContains.empty() ||
-        test.stderrEmpty || test.exitCode || test.exitSignal ||
-        !test.args.empty() || test.stdinText || !test.env.empty() ||
-        !test.defines.empty() || test.rawPointerAudit != "off" ||
-        test.rawPointerAuditLibraryFindings || !test.nativeArgs.empty() ||
-        !test.stdlibOverlay.empty() || !test.compileLimits.empty() ||
-        !test.target.empty() || test.noPrelude || test.stdoutClosed)
+        !test.stderrLines.empty() || test.stderrEmpty || test.exitCode ||
+        test.exitSignal || !test.args.empty() || test.stdinText ||
+        !test.env.empty() || !test.defines.empty() ||
+        test.rawPointerAudit != "off" || test.rawPointerAuditLibraryFindings ||
+        !test.nativeArgs.empty() || !test.stdlibOverlay.empty() ||
+        !test.compileLimits.empty() || !test.target.empty() || test.noPrelude ||
+        test.stdoutClosed)
       error(0, "LSP tests take only LSP expectations, annotations, "
                "disk-only and the server's options (execution-profile, "
                "raw-pointer-audit)");
@@ -1233,11 +1239,12 @@ TestFile parseTestFile(const std::filesystem::path &path, std::string display) {
              "not both");
   if (!modeRuns(test.mode) &&
       (test.hasInlineStdout || !test.stderrContains.empty() ||
-       test.stderrEmpty || test.exitCode || test.exitSignal ||
-       !test.args.empty() || test.stdinText || !test.env.empty() ||
-       test.stdoutClosed))
-    error(0, "stdout/stdout-closed/stderr-contains/stderr-empty/exit-code/"
-             "exit-signal/args/stdin/env need run-pass or run-fail");
+       !test.stderrLines.empty() || test.stderrEmpty || test.exitCode ||
+       test.exitSignal || !test.args.empty() || test.stdinText ||
+       !test.env.empty() || test.stdoutClosed))
+    error(0,
+          "stdout/stdout-closed/stderr/stderr-contains/stderr-empty/exit-code/"
+          "exit-signal/args/stdin/env need run-pass or run-fail");
   // Native companions and stdlib overlays.
   std::set<std::string> overlay(test.stdlibOverlay.begin(),
                                 test.stdlibOverlay.end());
@@ -1313,6 +1320,8 @@ TestFile parseTestFile(const std::filesystem::path &path, std::string display) {
         }
         if (entry.given.contains("stderr-contains"))
           run.stderrContains = entry.spec.stderrContains;
+        if (entry.given.contains("stderr"))
+          run.stderrLines = entry.spec.stderrLines;
         if (entry.given.contains("stderr-empty"))
           run.stderrEmpty = entry.spec.stderrEmpty;
         if (entry.given.contains("exit-code"))
@@ -1330,6 +1339,9 @@ TestFile parseTestFile(const std::filesystem::path &path, std::string display) {
       }
       if (run.stderrEmpty && !run.stderrContains.empty())
         error(0, "stderr-empty conflicts with stderr-contains");
+      if (!run.stderrLines.empty() &&
+          (run.stderrEmpty || !run.stderrContains.empty()))
+        error(0, "stderr conflicts with stderr-contains and stderr-empty");
       const std::string where =
           revision.empty() ? "" : "revision '" + revision + "': ";
       if (!revision.empty()) {

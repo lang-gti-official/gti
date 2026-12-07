@@ -1,0 +1,31 @@
+// A `?` exit waits for the tasks of the scopes it leaves; the report gives
+// the `?` as the location of that wait.
+//@ run-fail
+//@ exit-code: 70
+//@ stderr: main.gti:14: runtime error[GTI-R0017]: panic: "child"
+//@ stderr:   while running async function 'child'
+//@ stderr:   awaited in 'parent' at main.gti:22
+//@ stderr:   awaited in 'start' at main.gti:27
+import std.async;
+import std.panic;
+
+async int32_t child() {
+  await std::async::yield_now();
+  std::panic("child");
+}
+
+expected<int32_t, int32_t> refuse() { return unexpected(5); }
+
+async expected<int32_t, int32_t> parent() {
+  std::task<int32_t> pending = child();
+  int32_t value =
+      ?refuse();
+  return value + await pending;
+}
+
+async int32_t start() {
+  auto result = await parent();
+  return result.has_value() ? 0 : 1;
+}
+
+int main() { return std::async::run(start()); }

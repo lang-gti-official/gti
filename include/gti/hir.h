@@ -233,6 +233,9 @@ struct HirAwaitPlan {
   HirValueId suspend = 0;
   HirValueId resumeWaker = 0;
   HirValueId resume = 0;
+  // Where a failure report says the frame waits: the `await`, or the `?`
+  // whose exit generated this wait.
+  CallerLocationOrigin location;
 };
 
 struct HirValue {

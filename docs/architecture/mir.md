@@ -6003,6 +6003,22 @@ ends first (a managed worker's failure re-raises when it is joined).
 Cancellation does not change this: a cancelled frame must run to observe its
 error, and failure cleanup cannot suspend.
 
+Await locations (slice 6d, question 16). `MirBody::awaitLocations` gives the
+source unit and line of each await of an async body: the `await` token's, the
+`?` token's for an exit wait, or the macro call's inside an expansion. They
+come from the semantic await record through HIR's await plan, because an exit
+wait has no source of its own. The verifier requires exactly one row, with a
+known source and a line, for every frame state, and none in a body that is not
+async. Only a failure report reads them.
+
+Debug ranges (slice 6d). MIR proves where a source local is initialized, which
+in a resume body does not mean its storage still holds it: a local outside the
+frame is gone after a suspension, and one in the frame may have given its
+storage to another slot. `mirAsyncLostStorage` derives those points from the
+same lifetimes that assign frame storage, and the lowered program cuts its
+readable ranges there. A debugger therefore shows no value rather than a wrong
+one.
+
 The LLVM backend's frame representation is described in
 [the backend document](backend.md#llvm-async-frames).
 

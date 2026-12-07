@@ -201,7 +201,7 @@ MIR_RECEIPT_FIELDS(HirPackExpansionElement, type, traits, kind)
 MIR_RECEIPT_FIELDS(HirPackFoldElement, elementType, functionTarget,
                    parameterTypes, call)
 MIR_RECEIPT_FIELDS(HirAwaitPlan, operand, movedPlace, waker, suspend,
-                   resumeWaker, resume)
+                   resumeWaker, resume, location)
 MIR_RECEIPT_FIELDS(HirPropagationPlan, operand, movedPlace, test, output,
                    residual, residualReturn, consumesOperand, exitWaits)
 MIR_RECEIPT_FIELDS(HirCallPlan, receiver, arguments)

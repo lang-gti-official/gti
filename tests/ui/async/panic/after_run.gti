@@ -1,0 +1,18 @@
+// A failure after `run` returned has no awaits to report.
+//@ run-fail
+//@ exit-code: 70
+//@ stderr: main.gti:17: runtime error[GTI-R0017]: panic: "later"
+import std.async;
+import std.panic;
+
+async int32_t leaf() {
+  await std::async::yield_now();
+  return 3;
+}
+
+async int32_t outer() { return await leaf(); }
+
+int main() {
+  [[discard]] std::async::run(outer());
+  std::panic("later");
+}

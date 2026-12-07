@@ -1023,6 +1023,29 @@ cleaned up and the process terminates with the failure report, as for any
 other failure ([execution](execution.md)). A failure in synchronous code runs
 its ordinary cleanup and terminates.
 
+When `std::async::run` was driving the task, the report ends with the chain of
+awaits that were pending on it, innermost first:
+
+```text
+main.gti:11: runtime error[GTI-R0002]: division_by_zero in integer_division
+  while running async function 'ratio'
+  awaited in 'scaled' at main.gti:15
+  awaited in 'main' at main.gti:24
+```
+
+The first added line names the async function that `run` had resumed. A task
+it starts runs inside it until that task first suspends, so a failure there
+names the resumed function. Each following line is one async function
+suspended in an `await`, and the location of that `await`, or of the `?` whose
+exit waits for the task. A lambda is named `<lambda>`. A member of a task
+group is awaited by the task waiting for the group, and the standard library's
+combinators appear as async functions of their own. A task that was already
+woken no longer waits and is not listed. The report lists at most 32 awaits
+and then `  ... N more`. Nothing is added when no task was running on the
+failing thread, as for a failure before `run` starts or after it returns. A
+managed worker's failure is raised again where the worker is joined, so it
+lists the awaits of the joining task, if any, and not the worker's.
+
 Failure cleanup is the only code that destroys a task without consuming it.
 The destroyed task's frame may still be scheduled, or be awaiting a task that
 is, and it may borrow storage that the same cleanup destroys. Such a frame

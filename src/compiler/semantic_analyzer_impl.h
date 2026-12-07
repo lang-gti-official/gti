@@ -5443,6 +5443,7 @@ private:
   [[nodiscard]] std::optional<ConceptId> awaitableConcept() const;
   [[nodiscard]] SemanticType analyzeAwait(const Unary &expr,
                                           const SemanticType &operandType);
+  [[nodiscard]] CallerLocationOrigin suspensionLocation(const Token &site);
   [[nodiscard]] std::vector<ResolvedTryablePropagationInfo::ExitWait>
   propagationExitWaits(const Token &site);
   // Whether the current unit imports the standard scheduler, `std.async`.

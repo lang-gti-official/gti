@@ -846,7 +846,8 @@ void DebugInfo::beginBody(MirBodyAddress address, llvm::Function &function,
                                                impl->file(scope.source),
                                                scope.source.line, 0));
   }
-  if (asyncResume)
+  // Optimization may reuse frame storage in ways these ranges do not see.
+  if (asyncResume && impl->optimized())
     return;
   const std::vector<HirBindingId> *parameterBindings = nullptr;
   if (address.kind == MirBodyKind::Function)
@@ -954,6 +955,17 @@ void DebugInfo::location(llvm::IRBuilder<> &ir, MirBodyAddress address,
   // Line zero denotes compiler-generated routing, not a fabricated user line.
   ir.SetCurrentDebugLocation(
       llvm::DILocation::get(impl->session.context(), 0, 0, scope));
+  // An await's own branches (is it ready, suspend) are routing too: their
+  // blocks evaluate nothing, so no local is readable there.
+  if (const auto *mir = findMirBody(impl->session.program().mir(), address);
+      mir && mir->asyncResume && instruction == 0)
+    if (const auto *routed = mir->findBlock(block);
+        routed && routed->terminator.hirValue != 0 &&
+        std::any_of(mir->awaitLocations.begin(), mir->awaitLocations.end(),
+                    [&](const MirAwaitLocation &row) {
+                      return row.await == routed->terminator.hirValue;
+                    }))
+      return;
   for (const auto &row : body->sourceLocations()) {
     if (row.block != block || row.instruction != instruction)
       continue;
@@ -1258,6 +1270,49 @@ void DebugInfo::point(llvm::IRBuilder<> &ir, MirDebugPoint point,
     if (auto *record = llvm::dyn_cast_if_present<llvm::DbgRecord *>(inserted))
       salvageScalarDebugValue(*llvm::cast<llvm::DbgVariableRecord>(record));
   }
+}
+
+void DebugInfo::finishAsyncResume(llvm::Function &function) {
+  if (!function.getSubprogram())
+    return;
+  // A frame local's address is an offset from the frame argument. Its value
+  // records name an entry instruction for it, which selection folds into each
+  // access, so give the address through the argument. An address record on an
+  // argument holds from its position onward, as a value record does, and
+  // survives the argument's spill, where LLVM misplaces the dereference of an
+  // offset value record.
+  auto *frame = function.getArg(0);
+  const auto &layout = impl->session.dataLayout();
+  for (auto &block : function)
+    for (auto &instruction : block)
+      for (auto &record :
+           llvm::make_early_inc_range(instruction.getDbgRecordRange())) {
+        auto *variable = llvm::dyn_cast<llvm::DbgVariableRecord>(&record);
+        if (!variable || !variable->isDbgValue() ||
+            variable->isKillLocation() || variable->hasArgList() ||
+            variable->getExpression()->getElements() !=
+                llvm::ArrayRef<std::uint64_t>{llvm::dwarf::DW_OP_deref})
+          continue;
+        auto *value = variable->getValue();
+        llvm::SmallVector<std::uint64_t, 3> address{
+            llvm::dwarf::DW_OP_plus_uconst, 0};
+        // An async member's receiver address is itself kept in the frame.
+        if (auto *load = llvm::dyn_cast<llvm::LoadInst>(value)) {
+          value = load->getPointerOperand();
+          address.push_back(llvm::dwarf::DW_OP_deref);
+        }
+        llvm::APInt offset(layout.getIndexTypeSizeInBits(value->getType()), 0);
+        if (value->stripAndAccumulateConstantOffsets(layout, offset, true) !=
+                frame ||
+            offset.isNegative())
+          continue;
+        address[1] = offset.getZExtValue();
+        llvm::DbgVariableRecord::createDVRDeclare(
+            frame, variable->getVariable(),
+            llvm::DIExpression::get(impl->session.context(), address),
+            variable->getDebugLoc().get(), *variable);
+        variable->eraseFromParent();
+      }
 }
 
 void DebugInfo::endLocal(llvm::IRBuilder<> &ir, const MirPlace &place) {

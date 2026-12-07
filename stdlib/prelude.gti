@@ -449,6 +449,12 @@ namespace gti_internal {
   void async_waker_set_group(gti_internal::async_waker waker, uint64_t group);
   // Runs the frame until it next suspends or completes.
   void async_waker_resume(gti_internal::async_waker waker);
+  // Makes a failure report on this thread call std.async's completion hook
+  // as a report request, which names the frames to list with `async_waker_report`:
+  // first the running frame, then each frame with a pending `await`,
+  // innermost first.
+  void async_report_begin();
+  void async_waker_report(gti_internal::async_waker waker);
   // Whether this thread is running failure cleanup.
   bool async_failure_cleanup_active();
 }

@@ -15006,6 +15006,9 @@ private:
       emittedValues.insert(value.id);
       return;
     }
+    output.awaitLocations.push_back({.await = value.id,
+                                     .sourceUnit = plan.location.sourceUnit,
+                                     .line = plan.location.line});
     const MirBlockId suspendBlock = appendBlock();
     const MirBlockId resumeBlock = appendBlock();
     terminate({.kind = MirTerminatorKind::Branch,

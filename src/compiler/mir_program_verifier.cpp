@@ -12105,6 +12105,11 @@ mir_detail::debugEntryPlaces(const MirProgram &program,
   const auto *returnType = function ? &function->returnType
                            : lambda ? &lambda->returnType
                                     : nullptr;
+  // An async callable returns a task; its body returns the task's result.
+  if (const auto *async = function && function->async ? &*function->async
+                          : lambda && lambda->async   ? &*lambda->async
+                                                      : nullptr)
+    returnType = &async->resultType;
   if (body->kind != address.kind ||
       (function && function->id != address.owner) ||
       (constructor && constructor->id != address.owner) ||

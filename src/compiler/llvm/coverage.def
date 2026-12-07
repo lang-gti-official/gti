@@ -589,6 +589,8 @@ LLVM_COVERAGE_ENTRY(AsyncWakerSetWaitToken, 13, LLVM_COVERAGE_IMPLEMENTED("llvm_
 LLVM_COVERAGE_ENTRY(AsyncWakerGroup, 13, LLVM_COVERAGE_IMPLEMENTED("llvm_class_execution", "async-task-groups"), None, "frame header accessor lowered as one load or store; task groups chain running members and mark membership")
 LLVM_COVERAGE_ENTRY(AsyncWakerSetGroup, 13, LLVM_COVERAGE_IMPLEMENTED("llvm_class_execution", "async-task-groups"), None, "frame header accessor lowered as one load or store; task groups chain running members and mark membership")
 LLVM_COVERAGE_ENTRY(AsyncWakerResume, 13, LLVM_COVERAGE_IMPLEMENTED("llvm_class_execution", "async-frames"), None, "draft RFC 0015 heap frame: ramp, resume function and frame header operations")
+LLVM_COVERAGE_ENTRY(AsyncReportBegin, 13, LLVM_COVERAGE_IMPLEMENTED("llvm_class_execution", "async-frames"), None, "draft RFC 0015 failure report: installs the pending-await report of the running thread")
+LLVM_COVERAGE_ENTRY(AsyncWakerReport, 13, LLVM_COVERAGE_IMPLEMENTED("llvm_class_execution", "async-frames"), None, "draft RFC 0015 failure report: names one frame and its state to the report")
 LLVM_COVERAGE_ENTRY(AsyncFailureCleanupActive, 13, LLVM_COVERAGE_IMPLEMENTED("llvm_class_execution", "async-frames"), None, "draft RFC 0015 run queue: reads the thread's failure-cleanup context")
 LLVM_COVERAGE_SENTINEL(Count)
 LLVM_COVERAGE_END()

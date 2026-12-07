@@ -1824,7 +1824,9 @@ that itself hangs, aborts, long-jumps, or otherwise prevents control from
 returning is a host contract violation for which GTI cannot guarantee a report
 or status.
 
-The hosted runtime emits exactly one UTF-8 report line. Its unstyled form is:
+The hosted runtime emits exactly one UTF-8 report line, followed, only when the
+failure ended a running async task, by the indented lines of its pending awaits
+([async failure](async.md#13-failure)). The report line's unstyled form is:
 
 ```text
 <source>:<line>: runtime error[<code>]: <category> in <detail>\n

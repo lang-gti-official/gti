@@ -12462,6 +12462,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
   // only in a lowered one, whose frame table
   // the program verifier binds it to.
   if ((body.asyncResume && !body.async) ||
+      (!body.async && !body.awaitLocations.empty()) ||
       (body.async && body.kind != MirBodyKind::Function &&
        body.kind != MirBodyKind::Lambda) ||
       (!body.asyncResume && std::any_of(body.places.begin(), body.places.end(),

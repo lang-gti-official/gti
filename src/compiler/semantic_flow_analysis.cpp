@@ -3650,6 +3650,8 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
         case IntrinsicKind::AsyncWakerGroup:
         case IntrinsicKind::AsyncWakerSetGroup:
         case IntrinsicKind::AsyncWakerResume:
+        case IntrinsicKind::AsyncReportBegin:
+        case IntrinsicKind::AsyncWakerReport:
         case IntrinsicKind::AsyncFailureCleanupActive:
         case IntrinsicKind::AtomicLoad:
         case IntrinsicKind::AtomicWait:

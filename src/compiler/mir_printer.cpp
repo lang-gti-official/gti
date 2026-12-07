@@ -2162,6 +2162,16 @@ private:
       output << " async=1";
     if (value.asyncResume)
       output << " async-resume=1";
+    if (!value.awaitLocations.empty()) {
+      output << " await-locations=[";
+      for (std::size_t index = 0; index < value.awaitLocations.size();
+           ++index) {
+        separator(index);
+        const MirAwaitLocation &row = value.awaitLocations[index];
+        output << 'v' << row.await << ":u" << row.sourceUnit << ':' << row.line;
+      }
+      output << ']';
+    }
     output << " domain=";
     placeDomain(value.placeDomain);
     output << " entry=bb" << value.entry << " return=";

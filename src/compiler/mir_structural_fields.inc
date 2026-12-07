@@ -52,6 +52,10 @@ MIR_RECEIPT_FIELDS(MirAsyncSlot, kind, binding, place, loan, value, callee,
   index, valueId(await), suspendBlock, resumeBlock
 MIR_LABELED_RECORD(MirAsyncState, MIR_ASYNC_STATE_MEMBERS)
 #undef MIR_ASYNC_STATE_MEMBERS
+#define MIR_AWAIT_LOCATION_MEMBERS(valueId, statementId, valueIds)             \
+  valueId(await), sourceUnit, line
+MIR_LABELED_RECORD(MirAwaitLocation, MIR_AWAIT_LOCATION_MEMBERS)
+#undef MIR_AWAIT_LOCATION_MEMBERS
 MIR_RECEIPT_FIELDS(MirBlock, id, programInitializationStep, failureParameter,
                    activeFailure, parameters, instructions, terminator,
                    reachable)
@@ -61,7 +65,7 @@ MIR_LABELED_RECORD(MirBlockParameter, MIR_BLOCK_PARAMETER_MEMBERS)
 #undef MIR_BLOCK_PARAMETER_MEMBERS
 MIR_RECEIPT_FIELDS(MirBody, kind, hasCallerLocation,
                    compilerTrustedSynchronization, async, asyncResume,
-                   placeDomain, entry, returnType, blocks, places, loans,
+                   awaitLocations, placeDomain, entry, returnType, blocks, places, loans,
                    fullExpressions, cleanupBoundaries, dropObligations,
                    failureRecords, programConstantSubstitutions,
                    rangeIterations, values, valueUses, sourceDebug)

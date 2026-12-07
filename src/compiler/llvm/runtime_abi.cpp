@@ -173,6 +173,17 @@ llvm::Function *declareRuntimeService(Session &session,
     name = "gti_rt_failure_cleanup_active_v1";
     result = llvm::Type::getInt8Ty(context);
     break;
+  case RuntimeService::AsyncReportBegin:
+    noUnwind = true;
+    name = "gti_rt_async_report_begin_v1";
+    parameters = {ptr};
+    break;
+  case RuntimeService::AsyncReportFrame:
+    noUnwind = true;
+    cold = true;
+    name = "gti_rt_async_report_frame_v1";
+    parameters = {ptr, llvm::Type::getInt32Ty(context)};
+    break;
   }
   if (name.empty())
     throw std::logic_error("unknown LLVM runtime service identity");
