@@ -1865,8 +1865,11 @@ HIR. This proof does not infer safety from a backend or from `findConstant()`.
 
 Closed generic calls use request-local concrete effect queries keyed by the
 declaration, concrete owner, and type/value substitutions. A reused isolated
-semantic instance worker closes queries selected by actual source-owner effect
-edges. Merely
+semantic instance worker closes the queries that the plan's initializer and
+cleanup roots reach, because initialization and cleanup validation are their
+only readers. Calls from other bodies are not roots: MIR verifies their
+persistent-storage borrows, and HIR analyses their concrete instances when it
+reaches them. Merely
 registering a query in a speculative cache is not a root; discarded
 `if constexpr` arms do not contribute effects. Nongeneric bridge
 calls retain their graph edges, and source constructor/destructor/field effects

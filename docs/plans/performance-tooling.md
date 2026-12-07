@@ -54,8 +54,11 @@ analysis to its source unit:
 
 The program-effect sweep (`closeConcreteProgramEffects`) performed 3,209 of
 these analyses, almost all of them standard-library instances reached
-through Glazier code. Since gti#845, HIR reuses those analyses. Limiting the
-sweep would move them to HIR rather than remove them.
+through Glazier code. Since gti#845, HIR reuses those analyses, but HIR took
+only about 40% of them once package definitions were bound. The sweep's
+results are read only by initialization and cleanup validation, so it now
+starts from those roots alone; on the package-binding stack that cut the
+Notes edit from 4,892 to 2,766 analyses.
 
 Building Notes against Glazier as a separate path dependency, so that
 Glazier is a compiled package and Notes is the whole application, gave the
