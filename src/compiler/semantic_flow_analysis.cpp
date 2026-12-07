@@ -4625,6 +4625,22 @@ auto SemanticVisitor::Impl::analyzeExpectedCallableResult(
         std::vector{operatorResultUseStep(OverloadedOperator::ContextualBool)},
         ResultUseAccess::ReadOnly);
   const Call *call = directCall(expr);
+  SemanticType resultType = expectedType;
+  bool awaited = false;
+  if (call == nullptr) {
+    // The result of `await f()` is the value of the task `f` returns.
+    const Expr *operand = expr.get();
+    while (const auto *group = exprAs<Grouping>(operand))
+      operand = group->expression().get();
+    if (const auto *unary = exprAs<Unary>(operand);
+        unary != nullptr && unary->oper().kind == TokenKind::AWAIT &&
+        !inferFromInstantiation && asyncTaskClass() != 0) {
+      call = directCall(unary->right());
+      awaited = true;
+      if (resultType != SemanticType::Unknown)
+        resultType = asyncTaskType(expectedType);
+    }
+  }
   if (call == nullptr) {
     return analyze(expr);
   }
@@ -4632,8 +4648,9 @@ auto SemanticVisitor::Impl::analyzeExpectedCallableResult(
       contextualCallableResult;
   contextualCallableResult = ContextualCallableResult{
       .call = call,
-      .type = expectedType,
-      .inferResultFromInstantiation = inferFromInstantiation};
+      .type = resultType,
+      .inferResultFromInstantiation = inferFromInstantiation,
+      .awaited = awaited};
   const SemanticType result = analyze(expr);
   contextualCallableResult = enclosingResult;
   return result;
@@ -7236,6 +7253,8 @@ auto SemanticVisitor::Impl::resolveQualified(const NamePath &path) const
     -> const Symbol * {
   if (const Symbol *test = resolveGeneratedTestReference(path))
     return test;
+  if (const Symbol *run = resolveAsyncEntryReference(path))
+    return run;
   if (path.segments.size() < 2) {
     return resolve(path.last());
   }

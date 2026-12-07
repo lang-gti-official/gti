@@ -1,0 +1,58 @@
+// A task may keep a receiver or a reference argument that itself stores
+// references, beside an argument that borrows from a parameter or a local.
+//@ run-pass
+//@ exit-code: 0
+import std.async;
+import std.string;
+
+class View {
+  std::string& text;
+
+public:
+  View(std::string& text) : text(text) {}
+  int32_t size() { return int32_t(this.text.size()); }
+  async int32_t add(std::string& other) {
+    await std::async::yield_now();
+    return this.size() * 10 + int32_t(other.size());
+  }
+};
+
+async int32_t add(View& view, std::string& other) {
+  await std::async::yield_now();
+  return view.size() * 10 + int32_t(other.size());
+}
+
+async int32_t parameters(std::string& a, std::string& b) {
+  View view{a};
+  auto member = view.add(b);
+  auto free = add(view, b);
+  return await member + await free;
+}
+
+async int32_t owned_argument(std::string& a, std::string b) {
+  View view{a};
+  auto member = view.add(b);
+  return await member + await add(view, b);
+}
+
+async int32_t owned_referent(std::string a, std::string& b) {
+  View view{a};
+  auto member = view.add(b);
+  return await member;
+}
+
+async int32_t by_value(View view, std::string& b) {
+  auto member = view.add(b);
+  return await member;
+}
+
+async int main() {
+  std::string a = std::string("ab");
+  std::string b = std::string("cde");
+  if (await parameters(a, b) != 46) { return 1; }
+  if (await owned_argument(a, std::string("xyz")) != 46) { return 2; }
+  if (await owned_referent(std::string("pq"), b) != 23) { return 3; }
+  View view{a};
+  if (await by_value(view, b) != 23) { return 4; }
+  return 0;
+}

@@ -1,0 +1,31 @@
+// 'async int main' takes the owned argument form, its result is the exit
+// status, and its locals and parameters are destroyed before the process ends.
+//@ run-fail
+//@ exit-code: 8
+//@ stdout: 1
+//@ stdout: second
+//@ stdout: first
+import std.async;
+import std.string;
+import std.vector;
+
+class Noisy {
+  std::string name;
+
+public:
+  Noisy(std::string name) : name(std::move(name)) {}
+  ~Noisy() { std::println(this.name); }
+};
+
+async int32_t answer() {
+  await std::async::yield_now();
+  return 7;
+}
+
+async int main(int argc, std::vector<std::string> argv) {
+  Noisy first{std::string("first")};
+  std::println(argc);
+  int32_t value = await answer();
+  Noisy second{std::string("second")};
+  return value + argc + (argv.size() == 1 ? 0 : 100);
+}

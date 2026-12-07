@@ -180,6 +180,9 @@ private:
             open(*forwarding.functionTarget);
       }
     }
+    for (const MirLambdaInstance &lambda : program.lambdaInstances())
+      if (lambda.asyncCompletionTarget)
+        open(*lambda.asyncCompletionTarget);
     for (const MirNativeCallbackAdapter &adapter :
          program.nativeCallbackAdapters())
       open(adapter.target);

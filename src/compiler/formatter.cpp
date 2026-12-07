@@ -2897,7 +2897,10 @@ private:
   static bool isLambdaCaptureStart(const std::vector<Lexeme> &lexemes,
                                    std::size_t index) {
     const Lexeme *previous = previousSignificant(lexemes, index);
-    if (canEndExpression(previous)) {
+    const bool asyncLambda = previous != nullptr &&
+                             previous->kind == Kind::Word &&
+                             previous->text == "async";
+    if (!asyncLambda && !isUnaryContext(previous)) {
       return false;
     }
     std::size_t depth = 0;

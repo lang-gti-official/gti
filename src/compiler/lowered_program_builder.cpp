@@ -1492,6 +1492,7 @@ private:
         source.returnType != lowered.returnType ||
         source.parameterTypes != lowered.parameterTypes ||
         source.parameterBindings != lowered.parameterBindings ||
+        source.asyncCompletionTarget != lowered.asyncCompletionTarget ||
         source.body.placeDomain != lowered.body.placeDomain) {
       return reject("lambda instance " + std::to_string(index + 1) +
                     " differs");

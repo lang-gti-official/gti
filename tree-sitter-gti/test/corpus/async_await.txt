@@ -106,3 +106,56 @@ import lib.async.io;
       (identifier)
       (identifier)
       (identifier))))
+
+==================
+Async lambdas
+==================
+
+async void demo(int32_t n) {
+  auto f = async [n](int32_t b) -> int32_t { return n; };
+  await async [] () -> void {}();
+}
+
+---
+
+(source_file
+  (function_declaration
+    (type)
+    (identifier)
+    (parameter_clause
+      (parameter
+        (type
+          (primitive_type))
+        (identifier)))
+    (block
+      (variable_declaration
+        (type)
+        (identifier)
+        (initializer_expression
+          (primary_expression
+            (lambda_expression
+              (lambda_capture_list
+                (lambda_capture
+                  (identifier)))
+              (parameter_clause
+                (parameter
+                  (type
+                    (primitive_type))
+                  (identifier)))
+              (type
+                (primitive_type))
+              (block
+                (return_statement
+                  (initializer_expression
+                    (primary_expression
+                      (identifier)))))))))
+      (expression_statement
+        (unary_expression
+          (call_expression
+            (primary_expression
+              (lambda_expression
+                (lambda_capture_list)
+                (parameter_clause)
+                (type)
+                (block)))
+            (argument_list)))))))

@@ -1,6 +1,8 @@
 // Hover on the slice 3 entries of std.async shows their signatures: a task
 // group's type, a combinator call with its instantiated result, and
 // cancellation of a task.
+//@ slow
+//@ reason: instantiates task groups and combinators in the editor
 //@ hover @group: class std::async::task_group<T>
 //@ hover @race: async std::async::either<int32_t, int32_t> std::async::race<int32_t, int32_t>(std::task<int32_t> first, std::task<int32_t> second)
 //@ hover @timeout: async std::async::timed<int32_t> std::async::timeout<int32_t,

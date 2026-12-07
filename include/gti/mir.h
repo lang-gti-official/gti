@@ -1575,7 +1575,7 @@ enum class MirAsyncSlotKind {
   // resides in the frame from its definition, so every suspension path has
   // spilled it and every use after a resumption reads it there.
   Value,
-  // The whole frame of async function `callee`, created in place by the
+  // The whole frame of async callable `callee`, created in place by the
   // call `instruction` (slice 6 phase 1b, inline placement). It lives with
   // the storage class of that call's task, from the call until the task is
   // taken. Its size is the callee's frame size, which only a backend knows.
@@ -1588,8 +1588,9 @@ struct MirAsyncSlot {
   MirPlaceId place = 0;
   MirLoanId loan = 0;
   MirValueId value = 0;
-  // ChildFrame only: the callee and the call that creates its frame here.
-  HirFunctionInstanceId callee = 0;
+  // ChildFrame only: the callee, an async function or lambda, and the call
+  // that creates its frame here.
+  MirBodyAddress callee;
   MirInstructionId instruction = 0;
   SemanticType type = SemanticType::Unknown;
   // The frame storage this slot occupies. Slots whose storage lifetimes
@@ -1635,7 +1636,7 @@ enum class MirAsyncPlacement {
 struct MirAsyncCall {
   MirBlockId block = 0;
   MirInstructionId instruction = 0;
-  HirFunctionInstanceId callee = 0;
+  MirBodyAddress callee;
   MirAsyncPlacement placement = MirAsyncPlacement::Moved;
   // Inline only: the caller's ChildFrame slot.
   std::uint32_t slot = 0;
@@ -1913,6 +1914,12 @@ struct MirLambdaInstance {
   std::size_t returnBorrowParameter = 0;
   AccessMode returnBorrowAccess = AccessMode::ReadOnly;
   MirEffectSummary effectSummary;
+  // An async lambda: `returnType` is the call's std::task<T>, which borrows
+  // the closure (origin Receiver) and these parameters; as for an async
+  // function, `body` returns T and becomes the frame's resume body.
+  std::vector<std::size_t> returnBorrowParameters;
+  std::optional<HirFunctionInstanceId> asyncCompletionTarget;
+  std::optional<MirAsyncFunction> async;
   MirBody body;
 
   friend bool operator==(const MirLambdaInstance &,

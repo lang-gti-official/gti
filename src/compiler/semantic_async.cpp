@@ -157,9 +157,39 @@ auto SemanticVisitor::Impl::awaitableConcept() const
   return std::nullopt;
 }
 
+auto SemanticVisitor::Impl::asyncLibraryVisible() const -> bool {
+  const std::optional<ConceptId> awaitable = awaitableConcept();
+  return awaitable && concepts[*awaitable - 1].declaration != nullptr &&
+         declarationVisible(concepts[*awaitable - 1].sourceUnit,
+                            concepts[*awaitable - 1].declaration->name());
+}
+
+// Inside the generated entry of `async int main`, `std::async::run` names the
+// standard scheduler's declaration, whatever else the program declares or
+// this unit can see.
+auto SemanticVisitor::Impl::resolveAsyncEntryReference(
+    const NamePath &path) const -> const Symbol * {
+  if (currentFunctionDeclaration == nullptr ||
+      !currentFunctionDeclaration->asyncProgramEntry() ||
+      path.segments.size() != 3 || path.last().lexeme != "run")
+    return nullptr;
+  const auto &symbols = activeNamespaceSymbols();
+  const auto found = symbols.find("std::async::run");
+  return found != symbols.end() &&
+                 found->second.type == SemanticType::Function &&
+                 std::all_of(found->second.overloads.begin(),
+                             found->second.overloads.end(),
+                             [](const CallableCandidate &candidate) {
+                               return candidate.record().asyncRun;
+                             })
+             ? &found->second
+             : nullptr;
+}
+
 // The boundary of async declarations. Every rejected form is a structural
-// shape, not a type: virtual, consuming and operator members, the program
-// entry (RFC 0015 Q11), packs and linkage-bound forms. Reference and
+// shape, not a type: virtual, consuming and operator members, packs and
+// linkage-bound forms. `async int main` needs the scheduler its generated
+// entry runs it with (RFC 0015 question 11). Reference and
 // borrowed-state parameters are admitted, of members too: the call's task
 // holds their loans, and a member's task its receiver's, until it is consumed
 // (genericReturnBorrowContract).
@@ -189,9 +219,13 @@ auto SemanticVisitor::Impl::checkAsyncDeclaration(
       return;
     }
   }
-  if (functionInfo->entryPoint) {
-    unsupported("'main' cannot be async yet; an async entry point is an open "
-                "question of draft RFC 0015.");
+  if (functionInfo->entryPoint && !asyncLibraryVisible()) {
+    Diagnostic diagnostic = makeDiagnostic(
+        DiagnosticId::AwaitNotAwaitable, site,
+        {"'async main' needs the task scheduler of the standard module "
+         "'std.async', which this unit does not import."});
+    diagnostic.hints.emplace_back("Add 'import std.async;' to this unit.");
+    diagnostics.push_back(std::move(diagnostic));
     return;
   }
   if (functionInfo->parameterPack) {
@@ -224,6 +258,157 @@ auto SemanticVisitor::Impl::checkAsyncDeclaration(
   }
 }
 
+auto SemanticVisitor::Impl::insideAsyncBody() const -> bool {
+  if (lambdaDepth != 0)
+    return currentLambdaReturn && currentLambdaReturn->declaration != nullptr &&
+           currentLambdaReturn->declaration->isAsync();
+  return currentFunctionDeclaration != nullptr &&
+         currentFunctionDeclaration->isAsync();
+}
+
+auto SemanticVisitor::Impl::checkAsyncLambda(const Lambda &lambda,
+                                             const SemanticType &result)
+    -> void {
+  const Token &site = *lambda.asyncKeyword();
+  if (result.kind == SemanticType::Reference || containsBorrowedState(result)) {
+    Diagnostic diagnostic = makeDiagnostic(DiagnosticId::AsyncResultBorrowed,
+                                           site, {typeSpelling(result)});
+    diagnostic.hints.emplace_back("Return an owned value.");
+    diagnostics.emplace_back(std::move(diagnostic));
+  }
+  if (instanceAnalysisActive)
+    return;
+  const auto unsupported = [&](std::string message) {
+    diagnostics.push_back(
+        makeDiagnostic(DiagnosticId::AsyncFormNotSupported, site, {message}));
+  };
+  if (!lambda.parameters().empty() && lambda.parameters().back().pack)
+    unsupported("Async lambdas with parameter packs are not supported yet.");
+  else if (asyncTaskClass() == 0)
+    unsupported("Async lambdas need the prelude's 'std::task'.");
+}
+
+auto SemanticVisitor::Impl::asyncBorrowingParameters(
+    std::span<const SemanticType> parameterTypes) const
+    -> std::vector<std::size_t> {
+  std::vector<std::size_t> suppliers;
+  for (std::size_t index = 0; index < parameterTypes.size(); ++index)
+    if (parameterTypes[index].kind == SemanticType::Reference ||
+        containsBorrowedState(parameterTypes[index]))
+      suppliers.push_back(index);
+  return suppliers;
+}
+
+// A task borrows the closure it runs until it finishes. A closure that only
+// this full expression owns, a temporary or a moved-from value, must
+// therefore be awaited (or run) in it.
+auto SemanticVisitor::Impl::validateAsyncLambdaCallee(const Call &call)
+    -> bool {
+  const Expr *callee = call.callee().get();
+  while (const auto *group = exprAs<Grouping>(callee))
+    callee = group->expression().get();
+  if (const auto *move = exprAs<Call>(callee);
+      move != nullptr && resolvedIntrinsicKind(*move) == IntrinsicKind::Move) {
+    diagnostics.push_back(makeDiagnostic(
+        DiagnosticId::AsyncFormNotSupported, expressionToken(call.callee()),
+        {"An async lambda cannot be called through 'std::move': its task "
+         "borrows the closure, which the call would consume. Call the "
+         "lambda by name."}));
+    return false;
+  }
+  if (immediateTaskCalls.contains(&call))
+    return true;
+  // A generic client's contract with its callable says nothing of a result
+  // that borrows the callable, so the task must end where it starts.
+  if (callableSignatureRequirement(call)) {
+    diagnostics.push_back(makeDiagnostic(
+        DiagnosticId::AsyncFormNotSupported, expressionToken(call.callee()),
+        {"A generic callable that is an async lambda must be awaited where it "
+         "is called: its task borrows the lambda, so it cannot be kept, "
+         "returned or erased into a function wrapper."}));
+    return false;
+  }
+  const ExpressionInfo *info = semanticModel.findExpression(*call.callee());
+  if (info == nullptr || info->category == ValueCategory::Place)
+    return true;
+  report(expressionToken(call.callee()),
+         "This async lambda is destroyed at the end of its full expression, "
+         "but the task its call returns borrows it.",
+         "GTI-S2045");
+  diagnostics.back().hints.emplace_back(
+      "Await the call where it is written, or name the lambda first so that "
+      "it outlives the task.");
+  return false;
+}
+
+// The call's loan contract is an async member's: the task borrows the
+// receiver, here the closure, and every borrowing argument. Loan analysis
+// reads the equivalent call of a function whose first parameter is a
+// reference to the closure.
+auto SemanticVisitor::Impl::recordAsyncLambdaCall(
+    const Call &call, const SemanticType &closureType, AccessMode access,
+    ResolvedLambdaCallInfo &resolved) const -> void {
+  resolved.borrowOrigin = BorrowOriginKind::Receiver;
+  resolved.borrowArgument = 0;
+  resolved.borrowAccess = access;
+  resolved.borrowArguments = asyncBorrowingParameters(resolved.parameterTypes);
+
+  SemanticType closure = closureType;
+  if (closure.kind == SemanticType::Reference && closure.arguments.size() == 1)
+    closure = SemanticType(closure.arguments.front());
+  ResolvedCallInfo task{
+      .returnType = resolved.returnType,
+      .parameterTypes = {SemanticType::referenceTo(closure, access)},
+      .borrowOrigin = BorrowOriginKind::Argument,
+      .argumentReceiver = &call.callee()};
+  task.parameterTypes.insert(task.parameterTypes.end(),
+                             resolved.parameterTypes.begin(),
+                             resolved.parameterTypes.end());
+  task.borrowAccess = access;
+  std::vector<std::size_t> suppliers{0};
+  for (const std::size_t parameter : resolved.borrowArguments) {
+    suppliers.push_back(parameter + 1);
+    if (borrowAccess(resolved.parameterTypes[parameter]) == AccessMode::Mutable)
+      task.borrowAccess = AccessMode::Mutable;
+  }
+  const auto primary =
+      std::find_if(suppliers.begin(), suppliers.end(), [&](auto position) {
+        return borrowAccess(task.parameterTypes[position]) == task.borrowAccess;
+      });
+  if (primary != suppliers.end())
+    std::rotate(suppliers.begin(), primary, primary + 1);
+  task.borrowArgument = suppliers.front();
+  if (suppliers.size() > 1)
+    task.borrowArguments = std::move(suppliers);
+  resolved.taskCall = std::make_shared<const ResolvedCallInfo>(std::move(task));
+}
+
+auto SemanticVisitor::Impl::noteImmediateTaskArguments(const Call &call)
+    -> void {
+  const auto *callee = exprAs<QualifiedName>(call.callee().get());
+  if (callee == nullptr || callee->name().last().lexeme != "run" ||
+      call.arguments().size() != 1)
+    return;
+  const Call *argument = directCall(call.arguments().front());
+  if (argument == nullptr)
+    return;
+  const Symbol *symbol = resolveQualified(callee->name());
+  if (symbol != nullptr && !symbol->overloads.empty() &&
+      std::all_of(symbol->overloads.begin(), symbol->overloads.end(),
+                  [](const CallableCandidate &candidate) {
+                    return candidate.record().asyncRun;
+                  }))
+    immediateTaskCalls.insert(argument);
+}
+
+auto SemanticVisitor::Impl::borrowingCall(const Call &call) const
+    -> const ResolvedCallInfo * {
+  if (const ResolvedCallInfo *resolved = semanticModel.findCall(call))
+    return resolved;
+  const ResolvedLambdaCallInfo *lambda = semanticModel.findLambdaCall(call);
+  return lambda == nullptr ? nullptr : lambda->taskCall.get();
+}
+
 auto SemanticVisitor::Impl::analyzeAwait(const Unary &expr,
                                          const SemanticType &operandType)
     -> SemanticType {
@@ -239,9 +424,7 @@ auto SemanticVisitor::Impl::analyzeAwait(const Unary &expr,
   // The protocol belongs to the scheduler: a unit that awaits imports it,
   // whether or not another unit of the program already loaded it.
   const std::optional<ConceptId> awaitable = awaitableConcept();
-  if (!awaitable || concepts[*awaitable - 1].declaration == nullptr ||
-      !declarationVisible(concepts[*awaitable - 1].sourceUnit,
-                          concepts[*awaitable - 1].declaration->name())) {
+  if (!asyncLibraryVisible()) {
     Diagnostic diagnostic = makeDiagnostic(
         DiagnosticId::AwaitNotAwaitable, site,
         {"'await' needs the 'std::awaitable' protocol of the standard module "
@@ -393,8 +576,7 @@ auto SemanticVisitor::Impl::analyzeAwait(const Unary &expr,
 auto SemanticVisitor::Impl::propagationExitWaits(const Token &site)
     -> std::vector<ResolvedTryablePropagationInfo::ExitWait> {
   std::vector<ResolvedTryablePropagationInfo::ExitWait> waits;
-  if (lambdaDepth != 0 || currentFunctionDeclaration == nullptr ||
-      !currentFunctionDeclaration->isAsync())
+  if (!insideAsyncBody())
     return waits;
   const std::optional<ConceptId> awaitable = awaitableConcept();
   if (!awaitable)

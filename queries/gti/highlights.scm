@@ -306,7 +306,7 @@
 ] @keyword.repeat
 
 "return" @keyword.return
-; Draft RFC 0015 syntax: parsed, rejected by the compiler for now.
+; Async functions, async lambdas and await.
 [
   "async"
   "await"

@@ -5988,7 +5988,7 @@ auto SemanticVisitor::Impl::validateReferenceReturn(
         return rangeElement(member->object().get());
       }
       if (const auto *call = exprAs<Call>(source)) {
-        const auto *resolved = semanticModel.findCall(*call);
+        const auto *resolved = borrowingCall(*call);
         if (resolved && resolved->borrowFields.empty()) {
           if (resolved->borrowOrigin == BorrowOriginKind::Receiver)
             if (const auto *receiver = exprAs<Get>(call->callee().get()))
@@ -6208,7 +6208,7 @@ auto SemanticVisitor::Impl::validateCurrentReturnBorrowSource(
         return;
       }
       const auto *call = exprAs<Call>(expression);
-      const auto *resolved = call ? semanticModel.findCall(*call) : nullptr;
+      const auto *resolved = call ? borrowingCall(*call) : nullptr;
       if (resolved == nullptr ||
           (resolved->borrowOrigin != BorrowOriginKind::Argument &&
            resolved->borrowOrigin != BorrowOriginKind::Receiver))

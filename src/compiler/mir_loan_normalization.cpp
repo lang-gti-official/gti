@@ -340,6 +340,7 @@ MirProgram normalizeBorrowDependencies(MirProgram program) {
     lambda.returnBorrowOrigin = BorrowOriginKind::None;
     lambda.returnBorrowParameter = 0;
     lambda.returnBorrowAccess = AccessMode::ReadOnly;
+    lambda.returnBorrowParameters.clear();
   }
   return program;
 }

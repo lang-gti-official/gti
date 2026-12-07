@@ -2928,7 +2928,13 @@ verifyHirProgramPlans(const SemanticModel &semantics,
   }
   for (const HirLambda &instance : program.lambdaInstances()) {
     verifyCallableValues(instance.body);
-    verifyAsyncValues(instance.body, false);
+    verifyAsyncValues(instance.body, instance.async);
+    if (instance.async &&
+        (instance.returnType.kind != SemanticType::Class ||
+         instance.returnType.arguments !=
+             std::vector<SemanticType>{instance.asyncResultType}))
+      result.errors.emplace_back(
+          "async lambda instance lost its task call type");
   }
 
   std::vector<std::size_t> threadTaskRoots(program.threadTaskAdapters().size(),

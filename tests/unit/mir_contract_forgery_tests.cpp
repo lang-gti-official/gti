@@ -3732,6 +3732,9 @@ struct MirProgramTestAccess {
   static std::vector<MirClassInstance> &classes(MirProgram &program) {
     return program.classes;
   }
+  static std::vector<MirLambdaInstance> &lambdas(MirProgram &program) {
+    return program.lambdas;
+  }
 };
 } // namespace lang
 
@@ -5729,4 +5732,241 @@ GTI_UNIT_TEST(async_member_task_loans) {
   async_member_loans::receiverContracts();
   async_member_loans::receiverAndArgumentContracts();
   return async_member_loans::failures == 0 ? 0 : 1;
+}
+
+// Async slice 6c: an async lambda's task holds its closure, at the access the
+// body needs, and every borrowing parameter, as an async member's does.
+namespace async_lambda_loans {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+// One lambda per arity, which is how the forgeries find them: a read-only one,
+// a mutating one, and one that borrows and is given a reference.
+constexpr std::string_view source = R"(
+import std.async;
+struct Buffer {
+  mut int32_t size;
+};
+async int32_t read(int32_t n) {
+  auto f = async [n]() -> int32_t {
+    await std::async::yield_now();
+    return n;
+  };
+  auto pending = f();
+  return await pending;
+}
+async int32_t count() {
+  mut int32_t total = 0;
+  mut auto f = async [mut &total](int32_t by) -> int32_t {
+    await std::async::yield_now();
+    total += by;
+    return total;
+  };
+  auto pending = f(2);
+  return await pending;
+}
+async int32_t view(Buffer held, Buffer given) {
+  auto f = async [&held](Buffer& other, int32_t bias) -> int32_t {
+    await std::async::yield_now();
+    return held.size + other.size + bias;
+  };
+  auto pending = f(given, 1);
+  return await pending;
+}
+int main() { return 0; }
+)";
+
+lang::FrontendResult analyze() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-lambda-loans/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+lang::MirLambdaInstance *lambda(lang::MirProgram &program, std::size_t arity) {
+  for (auto &candidate : lang::MirProgramTestAccess::lambdas(program))
+    if (candidate.body.async && candidate.parameterTypes.size() == arity)
+      return &candidate;
+  return nullptr;
+}
+
+struct TaskCall {
+  lang::MirInstruction *call = nullptr;
+  lang::MirLoan *loan = nullptr;
+};
+
+// The call of the fixture's lambda with `arity` parameters.
+TaskCall taskCall(lang::MirProgram &program, std::size_t arity) {
+  const auto *callee = lambda(program, arity);
+  for (auto &function : lang::MirProgramTestAccess::functions(program))
+    for (auto &block : function.body.blocks)
+      for (auto &instruction : block.instructions) {
+        if (callee == nullptr ||
+            instruction.kind != lang::MirInstructionKind::Call ||
+            instruction.lambdaTarget != callee->id || !instruction.loan)
+          continue;
+        for (auto &candidate : function.body.loans)
+          if (candidate.id == *instruction.loan)
+            return {&instruction, &candidate};
+      }
+  return {};
+}
+
+void contracts() {
+  const lang::FrontendResult frontend = analyze();
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(), "the async lambda fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
+         "the unmodified async lambda program verifies");
+  {
+    lang::MirProgram program = frontend.mir;
+    const auto *read = lambda(program, 0);
+    const auto *count = lambda(program, 1);
+    const auto *view = lambda(program, 2);
+    expect(read != nullptr &&
+               read->returnBorrowOrigin == lang::BorrowOriginKind::Receiver &&
+               read->returnBorrowAccess == lang::AccessMode::ReadOnly &&
+               read->returnBorrowParameters.empty(),
+           "a read-only lambda's task reads its closure");
+    expect(count != nullptr &&
+               count->returnBorrowOrigin == lang::BorrowOriginKind::Receiver &&
+               count->returnBorrowAccess == lang::AccessMode::Mutable,
+           "a mutating lambda's task holds its closure exclusively");
+    expect(view != nullptr &&
+               view->returnBorrowParameters == std::vector<std::size_t>{0},
+           "a lambda's task holds its borrowing parameter");
+    expect(taskCall(program, 0).loan != nullptr &&
+               taskCall(program, 1).loan != nullptr &&
+               taskCall(program, 2).loan != nullptr,
+           "each lambda call publishes a task loan");
+  }
+  const auto forged = [&](const char *message, auto &&mutate) {
+    lang::MirProgram program = frontend.mir;
+    expect(mutate(program), "the fixture has what the forgery changes");
+    expect(!lang::verifyMirProgram(program).valid(), message);
+  };
+  const auto contract = [&](const char *message, std::size_t arity,
+                            auto &&mutate) {
+    forged(message, [&](lang::MirProgram &program) {
+      auto *found = lambda(program, arity);
+      if (found != nullptr)
+        mutate(*found);
+      return found != nullptr;
+    });
+  };
+  const auto call = [&](const char *message, std::size_t arity, auto &&mutate) {
+    forged(message, [&](lang::MirProgram &program) {
+      const auto found = taskCall(program, arity);
+      if (found.loan != nullptr)
+        mutate(found);
+      return found.loan != nullptr;
+    });
+  };
+  contract("MIR rejects a lambda task that does not hold its closure", 0,
+           [](auto &found) {
+             found.returnBorrowOrigin = lang::BorrowOriginKind::Global;
+           });
+  contract("MIR rejects a mutating lambda task that only reads its closure", 1,
+           [](auto &found) {
+             found.returnBorrowAccess = lang::AccessMode::ReadOnly;
+           });
+  contract("MIR rejects a lambda task that drops a borrowing parameter", 2,
+           [](auto &found) { found.returnBorrowParameters.clear(); });
+  contract("MIR rejects a lambda task that names a non-borrowing parameter", 2,
+           [](auto &found) { found.returnBorrowParameters = {0, 1}; });
+  contract("MIR rejects an async lambda with another completion hook", 0,
+           [](auto &found) { found.asyncCompletionTarget = 1; });
+  contract("MIR rejects an async lambda whose body is not async", 0,
+           [](auto &found) { found.body.async = false; });
+  contract("MIR rejects an async lambda whose call does not return a task", 0,
+           [](auto &found) { found.returnType = found.body.returnType; });
+  for (const std::size_t arity :
+       {std::size_t{0}, std::size_t{1}, std::size_t{2}})
+    call("MIR rejects a lambda task call without its loan", arity,
+         [](const TaskCall &found) { found.call->loan.reset(); });
+  call("MIR rejects a lambda task call that names no origin", 0,
+       [](const TaskCall &found) {
+         found.call->borrowOrigin = lang::BorrowOriginKind::None;
+       });
+  call("MIR rejects a mutating lambda task loan that only reads", 1,
+       [](const TaskCall &found) {
+         found.loan->access = lang::AccessMode::ReadOnly;
+         for (auto &dependency : found.loan->additionalDependencies)
+           dependency.access = lang::AccessMode::ReadOnly;
+       });
+  call("MIR rejects a lambda task loan that drops its other inputs", 2,
+       [](const TaskCall &found) {
+         found.loan->additionalDependencies.clear();
+       });
+  // Each input of the borrowing lambda's task in turn: the closure itself and
+  // the reference argument.
+  lang::MirProgram counted = frontend.mir;
+  const auto counts = taskCall(counted, 2);
+  const std::size_t inputs =
+      counts.loan == nullptr ? 0 : counts.loan->additionalDependencies.size();
+  expect(inputs >= 2, "the borrowing lambda's task has further inputs");
+  for (std::size_t index = 0; index < inputs; ++index)
+    call("MIR rejects a lambda task loan that drops one input", 2,
+         [&](const TaskCall &found) {
+           auto &dependencies = found.loan->additionalDependencies;
+           dependencies.erase(dependencies.begin() +
+                              static_cast<std::ptrdiff_t>(index));
+         });
+}
+
+// The optimizer lowers async lambdas into frames as it does functions; the
+// verifier checks their frame records too.
+void frames() {
+  const lang::FrontendResult frontend = analyze();
+  if (!frontend.canGenerateCode())
+    return;
+  const auto forged = [&](const char *message, auto &&mutate) {
+    auto optimized = lang::OptimizationPipeline().run(
+        lang::OptimizationRequest{.hir = frontend.hir,
+                                  .mir = frontend.mir,
+                                  .level = lang::OptimizationLevel::O0,
+                                  .target = lang::TargetInfo::host()});
+    expect(optimized.valid() && lang::verifyMirProgram(optimized.mir).valid(),
+           "async lambdas lower to verified frames");
+    auto *found = lambda(optimized.mir, 0);
+    if (found == nullptr)
+      for (auto &candidate : lang::MirProgramTestAccess::lambdas(optimized.mir))
+        if (candidate.async && candidate.parameterTypes.empty())
+          found = &candidate;
+    expect(found != nullptr && found->async, "an async lambda has a frame");
+    if (found == nullptr || !found->async)
+      return;
+    mutate(*found);
+    expect(!lang::verifyMirProgram(optimized.mir).valid(), message);
+  };
+  forged("MIR rejects an async lambda that lost its frame",
+         [](auto &found) { found.async.reset(); });
+  forged("MIR rejects an async lambda's frame without its slots",
+         [](auto &found) { found.async->frame.slots.clear(); });
+  forged("MIR rejects an async lambda's frame without its states",
+         [](auto &found) { found.async->frame.states.clear(); });
+}
+
+} // namespace
+} // namespace async_lambda_loans
+
+GTI_UNIT_TEST(async_lambda_task_loans) {
+  async_lambda_loans::contracts();
+  async_lambda_loans::frames();
+  return async_lambda_loans::failures == 0 ? 0 : 1;
 }

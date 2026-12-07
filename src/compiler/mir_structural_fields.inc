@@ -304,7 +304,8 @@ MIR_RECEIPT_FIELDS(MirLambdaInstance, id, declaration, type, returnType,
                    captureModes, capability, captureSymbols,
                    captureRequiresActiveCleanup, lifecycleBoundBorrowCarrier,
                    returnBorrowOrigin, returnBorrowParameter,
-                   returnBorrowAccess, effectSummary, body)
+                   returnBorrowAccess, effectSummary, returnBorrowParameters,
+                   asyncCompletionTarget, async, body)
 MIR_RECEIPT_FIELDS(MirNativeCallbackAdapter, id, target, type, cThreadCallback,
                    targetMayRaiseDefinedFailure, failurePolicy,
                    catchesNativeExceptions)

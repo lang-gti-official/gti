@@ -1092,6 +1092,11 @@ struct LambdaInfo {
   BorrowOriginKind returnBorrowOrigin = BorrowOriginKind::None;
   std::size_t returnBorrowParameter = 0;
   AccessMode returnBorrowAccess = AccessMode::ReadOnly;
+  // RFC 0015 question 12: `returnType` is the call's std::task<T>, which
+  // borrows the closure at the access `capability` needs (origin Receiver)
+  // and each listed parameter at its own access; the body returns T.
+  bool async = false;
+  std::vector<std::size_t> returnBorrowParameters;
   // Exact concrete instance proven by ordinary body analysis to perform no
   // raw memory/address-arithmetic access. Unknown remains conservative.
   SemanticType rawAccessFreeType = SemanticType::Unknown;
@@ -1585,6 +1590,10 @@ struct ResolvedCallInfo {
 validResolvedCallArguments(const Call &call, const ResolvedCallInfo *resolved) {
   if (resolved == nullptr || resolved->argumentReceiver == nullptr)
     return true;
+  // An async lambda's loan view passes the closure first.
+  if (resolved->argumentReceiver == &call.callee())
+    return resolved->function == 0 &&
+           resolved->intrinsic == IntrinsicKind::None;
   const auto *member = exprAs<Get>(call.callee().get());
   return member != nullptr && resolved->argumentReceiver == &member->object() &&
          resolved->function != 0 && resolved->declaration != nullptr &&
@@ -1763,6 +1772,11 @@ struct ResolvedLambdaCallInfo {
   BorrowOriginKind borrowOrigin = BorrowOriginKind::None;
   std::size_t borrowArgument = 0;
   AccessMode borrowAccess = AccessMode::ReadOnly;
+  // An async lambda's call: origin Receiver with these parameter suppliers.
+  std::vector<std::size_t> borrowArguments;
+  // The same call as the loan analysis reads it: a call of a function whose
+  // first argument is the closure, by reference at the call's access.
+  std::shared_ptr<const ResolvedCallInfo> taskCall;
 };
 
 struct DeferredCallableCallInfo {

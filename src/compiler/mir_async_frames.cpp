@@ -41,6 +41,9 @@ struct AsyncFrameLowering {
   static std::vector<MirFunctionInstance> &functions(MirProgram &program) {
     return program.functions;
   }
+  static std::vector<MirLambdaInstance> &lambdas(MirProgram &program) {
+    return program.lambdas;
+  }
 };
 
 } // namespace mir_detail
@@ -411,7 +414,7 @@ struct Suspension {
 };
 
 [[nodiscard]] StorageLifetimes
-analyzeStorage(const MirFunctionInstance &function, const MirBody &body,
+analyzeStorage(const std::vector<HirBindingId> &parameters, const MirBody &body,
                MirBlockId initial, const std::vector<Suspension> &suspensions) {
   StorageLifetimes result;
   for (const MirPlace &place : body.places)
@@ -629,7 +632,7 @@ analyzeStorage(const MirFunctionInstance &function, const MirBody &body,
   // body's first position; an initially available root is written there.
   if (initial != 0 && initial <= blocks) {
     Touch touch;
-    for (const HirBindingId binding : function.parameterBindings)
+    for (const HirBindingId binding : parameters)
       if (const auto found =
               result.roots.find({MirPlaceRootKind::Binding, binding});
           found != result.roots.end())
@@ -883,11 +886,62 @@ analyzeStorage(const MirFunctionInstance &function, const MirBody &body,
 // heap. The rule is fixed and reads only the body and the program's call
 // graph, never the optimization level.
 
-// A function whose frame this program lowers and lays out: an async source
-// body. Only such a callee's frame size is visible to its callers.
+// A callable whose frame this program lowers and lays out: an async source
+// body, of a function or a lambda. Only such a callee's frame size is visible
+// to its callers.
 [[nodiscard]] bool loweredAsyncFunction(const MirFunctionInstance &function) {
   return function.definitionKind == MirDefinitionKind::Source &&
          function.body.async && function.body.kind == MirBodyKind::Function;
+}
+[[nodiscard]] bool loweredAsyncFunction(const MirLambdaInstance &lambda) {
+  return lambda.body.async && lambda.body.kind == MirBodyKind::Lambda;
+}
+
+struct AsyncCallee {
+  MirBodyAddress address;
+  bool lowered = false;
+};
+
+// The async callable a call instruction starts, if any.
+[[nodiscard]] std::optional<AsyncCallee>
+asyncCallee(const MirProgram &program, const MirInstruction &instruction) {
+  if (instruction.tombstone || instruction.kind != MirInstructionKind::Call)
+    return std::nullopt;
+  if (instruction.functionTarget) {
+    const MirFunctionInstance *target =
+        program.findFunctionInstance(*instruction.functionTarget);
+    if (target == nullptr || !target->body.async)
+      return std::nullopt;
+    return AsyncCallee{
+        .address = {.kind = MirBodyKind::Function, .owner = target->id},
+        .lowered = loweredAsyncFunction(*target)};
+  }
+  const MirLambdaInstance *lambda =
+      instruction.lambdaTarget ? program.findLambda(*instruction.lambdaTarget)
+                               : nullptr;
+  if (lambda == nullptr || !lambda->body.async)
+    return std::nullopt;
+  return AsyncCallee{
+      .address = {.kind = MirBodyKind::Lambda, .owner = lambda->id},
+      .lowered = loweredAsyncFunction(*lambda)};
+}
+
+// Visits every async callable that has a lowered or lowerable body.
+template <typename Visit>
+void forEachAsyncInstance(const MirProgram &program, Visit visit) {
+  for (const MirFunctionInstance &function : program.functionInstances())
+    if (loweredAsyncFunction(function))
+      visit(function, MirBodyAddress{.kind = MirBodyKind::Function,
+                                     .owner = function.id});
+  for (const MirLambdaInstance &lambda : program.lambdaInstances())
+    if (loweredAsyncFunction(lambda))
+      visit(lambda,
+            MirBodyAddress{.kind = MirBodyKind::Lambda, .owner = lambda.id});
+}
+
+using BodyKey = std::pair<MirBodyKind, std::size_t>;
+[[nodiscard]] BodyKey bodyKey(MirBodyAddress address) {
+  return {address.kind, address.owner};
 }
 
 // The awaits of a body: the HIR value of each suspension, before or after
@@ -1115,57 +1169,49 @@ analyzeStorage(const MirFunctionInstance &function, const MirBody &body,
 // candidate on a cycle of candidates (direct or mutual recursion) is heap,
 // and every other candidate is inline, so inline placements form an acyclic
 // graph and each frame has a finite size.
-using PlacementPlan =
-    std::map<HirFunctionInstanceId, std::vector<MirAsyncCall>>;
+using PlacementPlan = std::map<BodyKey, std::vector<MirAsyncCall>>;
 
 [[nodiscard]] PlacementPlan planPlacements(const MirProgram &program) {
   PlacementPlan plan;
-  std::map<HirFunctionInstanceId, std::set<HirFunctionInstanceId>> edges;
-  for (const MirFunctionInstance &function : program.functionInstances()) {
-    if (!loweredAsyncFunction(function))
-      continue;
-    const MirBody &body = function.body;
-    const std::set<HirValueId> awaits = bodyAwaits(body);
-    std::vector<MirAsyncCall> &calls = plan[function.id];
-    for (const MirBlock &block : body.blocks)
-      for (const MirInstruction &instruction : block.instructions) {
-        if (instruction.tombstone ||
-            instruction.kind != MirInstructionKind::Call ||
-            !instruction.functionTarget)
-          continue;
-        const MirFunctionInstance *target =
-            program.findFunctionInstance(*instruction.functionTarget);
-        if (target == nullptr || !target->body.async)
-          continue;
-        MirAsyncCall call{.block = block.id,
-                          .instruction = instruction.id,
-                          .callee = target->id};
-        if (!loweredAsyncFunction(*target))
-          call.placement = MirAsyncPlacement::External;
-        else if (!taskStaysInBody(program, body, instruction, awaits))
-          call.placement = MirAsyncPlacement::Moved;
-        else {
-          call.placement = MirAsyncPlacement::Inline;
-          edges[function.id].insert(target->id);
-        }
-        calls.push_back(call);
-      }
-  }
+  std::map<BodyKey, std::set<BodyKey>> edges;
+  forEachAsyncInstance(
+      program, [&](const auto &instance, MirBodyAddress address) {
+        const MirBody &body = instance.body;
+        const std::set<HirValueId> awaits = bodyAwaits(body);
+        std::vector<MirAsyncCall> &calls = plan[bodyKey(address)];
+        for (const MirBlock &block : body.blocks)
+          for (const MirInstruction &instruction : block.instructions) {
+            const auto target = asyncCallee(program, instruction);
+            if (!target)
+              continue;
+            MirAsyncCall call{.block = block.id,
+                              .instruction = instruction.id,
+                              .callee = target->address};
+            if (!target->lowered)
+              call.placement = MirAsyncPlacement::External;
+            else if (!taskStaysInBody(program, body, instruction, awaits))
+              call.placement = MirAsyncPlacement::Moved;
+            else {
+              call.placement = MirAsyncPlacement::Inline;
+              edges[bodyKey(address)].insert(bodyKey(target->address));
+            }
+            calls.push_back(call);
+          }
+      });
   // A candidate edge lies on a cycle when its caller is reachable from its
   // callee over candidate edges.
-  std::map<HirFunctionInstanceId, std::set<HirFunctionInstanceId>> reachable;
-  const auto reach = [&](HirFunctionInstanceId start)
-      -> const std::set<HirFunctionInstanceId> & {
+  std::map<BodyKey, std::set<BodyKey>> reachable;
+  const auto reach = [&](BodyKey start) -> const std::set<BodyKey> & {
     auto [found, inserted] = reachable.try_emplace(start);
     if (!inserted)
       return found->second;
-    std::set<HirFunctionInstanceId> &seen = found->second;
-    std::vector<HirFunctionInstanceId> pending{start};
+    std::set<BodyKey> &seen = found->second;
+    std::vector<BodyKey> pending{start};
     while (!pending.empty()) {
-      const HirFunctionInstanceId current = pending.back();
+      const BodyKey current = pending.back();
       pending.pop_back();
       if (const auto next = edges.find(current); next != edges.end())
-        for (const HirFunctionInstanceId callee : next->second)
+        for (const BodyKey &callee : next->second)
           if (seen.insert(callee).second)
             pending.push_back(callee);
     }
@@ -1174,7 +1220,8 @@ using PlacementPlan =
   for (auto &[caller, calls] : plan)
     for (MirAsyncCall &call : calls)
       if (call.placement == MirAsyncPlacement::Inline &&
-          (call.callee == caller || reach(call.callee).contains(caller)))
+          (bodyKey(call.callee) == caller ||
+           reach(bodyKey(call.callee)).contains(caller)))
         call.placement = MirAsyncPlacement::Recursive;
   return plan;
 }
@@ -1232,13 +1279,15 @@ slotClass(const MirBody &body, const StorageLifetimes &lifetimes,
          lifetimes.resident[*second] && !lifetimes.interfere(*first, *second);
 }
 
+template <typename Instance>
 [[nodiscard]] FrameDerivation
-deriveFrameSlots(const MirFunctionInstance &function, const MirBody &body,
+deriveFrameSlots(const Instance &function, const MirBody &body,
                  MirBlockId initial, const std::vector<Suspension> &suspensions,
                  std::vector<MirAsyncCall> calls) {
   FrameDerivation result;
   result.calls = std::move(calls);
-  result.lifetimes = analyzeStorage(function, body, initial, suspensions);
+  result.lifetimes =
+      analyzeStorage(function.parameterBindings, body, initial, suspensions);
   const StorageLifetimes &lifetimes = result.lifetimes;
   const std::map<RootKey, MirPlaceId> roots = rootPlaces(body);
   const auto add = [&](MirAsyncSlot slot) {
@@ -1377,11 +1426,13 @@ expectedFrameSlot(const FrameDerivation &frame, const MirPlace &place) {
   return next + 1;
 }
 
+template <typename Instance>
 [[nodiscard]] std::optional<MirTransformRecord>
-lowerFunction(MirFunctionInstance &function, std::vector<MirAsyncCall> calls) {
+lowerInstance(Instance &function, MirBodyAddress address,
+              std::vector<MirAsyncCall> calls) {
   MirBody &body = function.body;
   if (!body.async || body.asyncResume || function.async ||
-      body.kind != MirBodyKind::Function || body.entry == 0 ||
+      body.kind != address.kind || body.entry == 0 ||
       body.entry > body.blocks.size())
     return std::nullopt;
 
@@ -1452,12 +1503,11 @@ lowerFunction(MirFunctionInstance &function, std::vector<MirAsyncCall> calls) {
   body.asyncResume = true;
   (void)rebuildMirValueUses(body);
 
-  MirTransformRecord record{
-      .pass = "async-frame-lowering",
-      .kind = MirTransformKind::AsyncFrame,
-      .proof = MirTransformProofKind::AsyncFrameReplay,
-      .body = {.kind = MirBodyKind::Function, .owner = function.id},
-      .block = dispatch};
+  MirTransformRecord record{.pass = "async-frame-lowering",
+                            .kind = MirTransformKind::AsyncFrame,
+                            .proof = MirTransformProofKind::AsyncFrameReplay,
+                            .body = address,
+                            .block = dispatch};
   for (const MirAsyncState &row : lowered.frame.states)
     record.relatedBlocks.push_back(row.suspendBlock);
   function.async = std::move(lowered);
@@ -1471,18 +1521,24 @@ std::vector<MirTransformRecord> lowerMirAsyncFrames(MirProgram &program) {
   // Placement reads every async body's calls before any body is lowered;
   // lowering keeps those calls, so the verifier's plan is the same.
   const PlacementPlan plan = planPlacements(program);
-  for (MirFunctionInstance &function :
-       mir_detail::AsyncFrameLowering::functions(program)) {
-    const auto found = plan.find(function.id);
-    if (auto record = lowerFunction(function, found == plan.end()
-                                                  ? std::vector<MirAsyncCall>{}
-                                                  : found->second))
+  const auto lower = [&](auto &instance, MirBodyKind kind) {
+    const MirBodyAddress address{.kind = kind, .owner = instance.id};
+    const auto found = plan.find(bodyKey(address));
+    if (auto record = lowerInstance(
+            instance, address,
+            found == plan.end() ? std::vector<MirAsyncCall>{} : found->second))
       records.push_back(std::move(*record));
-  }
+  };
+  for (MirFunctionInstance &function :
+       mir_detail::AsyncFrameLowering::functions(program))
+    lower(function, MirBodyKind::Function);
+  for (MirLambdaInstance &lambda :
+       mir_detail::AsyncFrameLowering::lambdas(program))
+    lower(lambda, MirBodyKind::Lambda);
   return records;
 }
 
-// Final-form checks of every lowered async function, against the frame table
+// Final-form checks of every lowered async callable, against the frame table
 // and an independent re-derivation of its residency. Body-local shapes are
 // verifyMirBody's; the ownership and loan proofs of the resume body are the
 // ordinary ones over its virtual CFG.
@@ -1490,11 +1546,11 @@ MirVerificationResult
 mir_detail::verifyMirAsyncFrames(const MirProgram &program) {
   MirVerificationResult result;
   const PlacementPlan plan = planPlacements(program);
-  for (const MirFunctionInstance &function : program.functionInstances()) {
+  const auto verify = [&](const auto &function, MirBodyKind kind) {
     const MirBody &body = function.body;
     const auto reject = [&](std::string message, MirBlockId block = 0,
                             MirInstructionId instruction = 0) {
-      result.errors.push_back({.bodyKind = MirBodyKind::Function,
+      result.errors.push_back({.bodyKind = kind,
                                .owner = function.id,
                                .block = block,
                                .instruction = instruction,
@@ -1503,23 +1559,22 @@ mir_detail::verifyMirAsyncFrames(const MirProgram &program) {
     if (!function.async) {
       if (body.asyncResume)
         reject("an async resume body has no frame record");
-      continue;
+      return;
     }
     const MirAsyncFunction &async = *function.async;
     const MirAsyncFrame &frame = async.frame;
-    if (!body.async || !body.asyncResume ||
-        body.kind != MirBodyKind::Function ||
+    if (!body.async || !body.asyncResume || body.kind != kind ||
         async.resultType != body.returnType ||
         function.returnType.kind != SemanticType::Class ||
         function.returnType.arguments.size() != 1 ||
         function.returnType.arguments.front() != async.resultType) {
       reject("an async frame record does not describe its resume body");
-      continue;
+      return;
     }
     if (async.completionTarget != function.asyncCompletionTarget) {
       reject("an async frame names another completion hook than its "
              "function's");
-      continue;
+      return;
     }
     if (async.completionTarget) {
       const MirFunctionInstance *completion =
@@ -1529,7 +1584,7 @@ mir_detail::verifyMirAsyncFrames(const MirProgram &program) {
           completion->parameterTypes.size() != 1 ||
           completion->parameterTypes.front().kind != SemanticType::Class) {
         reject("an async frame names an invalid completion hook");
-        continue;
+        return;
       }
     }
 
@@ -1566,7 +1621,7 @@ mir_detail::verifyMirAsyncFrames(const MirProgram &program) {
       crossings.push_back({row.suspendBlock, row.resumeBlock});
     }
     if (!statesValid)
-      continue;
+      return;
     for (const MirBlock &block : body.blocks)
       if ((block.terminator.kind == MirTerminatorKind::SuspendReturn &&
            !suspensions.contains(block.id)) ||
@@ -1581,10 +1636,10 @@ mir_detail::verifyMirAsyncFrames(const MirProgram &program) {
         dispatch->terminator.target != frame.initialBlock) {
       reject("an async resume body is not entered through its state dispatch",
              frame.dispatchBlock);
-      continue;
+      return;
     }
     if (!statesValid)
-      continue;
+      return;
 
     // Frame instructions appear only where the table puts them.
     for (const MirBlock &block : body.blocks)
@@ -1604,7 +1659,7 @@ mir_detail::verifyMirAsyncFrames(const MirProgram &program) {
     // Residency, re-derived from the resume body. The dispatch's state value
     // is read where it is defined, so the derivation over the virtual CFG
     // is the one the body had before lowering.
-    const auto planned = plan.find(function.id);
+    const auto planned = plan.find({kind, function.id});
     const FrameDerivation expected = deriveFrameSlots(
         function, body, frame.initialBlock, crossings,
         planned == plan.end() ? std::vector<MirAsyncCall>{} : planned->second);
@@ -1653,12 +1708,12 @@ mir_detail::verifyMirAsyncFrames(const MirProgram &program) {
         break;
       }
       reject(std::move(message));
-      continue;
+      return;
     }
     if (async.ramp.parameterSlots != expected.parameterSlots) {
       reject("the async ramp does not move each parameter into its frame "
              "slot");
-      continue;
+      return;
     }
     const auto describe = [](const MirAsyncSlot &slot) {
       switch (slot.kind) {
@@ -1690,7 +1745,7 @@ mir_detail::verifyMirAsyncFrames(const MirProgram &program) {
           break;
         }
     if (!slotsValid)
-      continue;
+      return;
     for (std::size_t index = 0;
          index < std::max(frame.slots.size(), expected.slots.size()); ++index) {
       if (index < frame.slots.size() && index < expected.slots.size() &&
@@ -1715,14 +1770,18 @@ mir_detail::verifyMirAsyncFrames(const MirProgram &program) {
       break;
     }
     if (!slotsValid)
-      continue;
+      return;
     for (const MirPlace &place : body.places)
       if (place.frameSlot != expectedFrameSlot(expected, place)) {
         reject("place " + std::to_string(place.id) +
                " is not stored in its root's frame slot");
         break;
       }
-  }
+  };
+  for (const MirFunctionInstance &function : program.functionInstances())
+    verify(function, MirBodyKind::Function);
+  for (const MirLambdaInstance &lambda : program.lambdaInstances())
+    verify(lambda, MirBodyKind::Lambda);
   return result;
 }
 

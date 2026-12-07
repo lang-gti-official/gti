@@ -1093,6 +1093,8 @@ private:
     bool threadConfinedCallback = false;
     bool testFunction = false;
     bool asyncCompletion = false;
+    // `std::async::run` of the standard scheduler unit.
+    bool asyncRun = false;
     CThreadRuntimeOperation cThreadOperation = CThreadRuntimeOperation::None;
     ProcessMemoryRuntimeOperation processMemoryOperation =
         ProcessMemoryRuntimeOperation::None;
@@ -1244,6 +1246,8 @@ private:
     const Call *call = nullptr;
     SemanticType type = SemanticType::Unknown;
     bool inferResultFromInstantiation = false;
+    // The call is the operand of `await`; `type` is then its task type.
+    bool awaited = false;
   };
 
   // How one expression's result is used, for choosing between otherwise exact
@@ -5441,8 +5445,29 @@ private:
                                           const SemanticType &operandType);
   [[nodiscard]] std::vector<ResolvedTryablePropagationInfo::ExitWait>
   propagationExitWaits(const Token &site);
+  // Whether the current unit imports the standard scheduler, `std.async`.
+  [[nodiscard]] bool asyncLibraryVisible() const;
   void checkAsyncDeclaration(const FunctionDecl &stmt,
                              const FunctionInfo *functionInfo);
+  // Whether the innermost callable being analyzed is an async body.
+  [[nodiscard]] bool insideAsyncBody() const;
+  // Async lambdas (RFC 0015 question 12).
+  void checkAsyncLambda(const Lambda &lambda, const SemanticType &result);
+  // The parameters whose arguments a task of this signature borrows.
+  [[nodiscard]] std::vector<std::size_t>
+  asyncBorrowingParameters(std::span<const SemanticType> parameterTypes) const;
+  // The closure of an async lambda's call must outlive the task.
+  [[nodiscard]] bool validateAsyncLambdaCallee(const Call &call);
+  void recordAsyncLambdaCall(const Call &call, const SemanticType &closureType,
+                             AccessMode access,
+                             ResolvedLambdaCallInfo &resolved) const;
+  void noteImmediateTaskArguments(const Call &call);
+  // The call whose loans the analysis reads: a resolved call, or an async
+  // lambda's call in the same shape.
+  [[nodiscard]] const ResolvedCallInfo *borrowingCall(const Call &call) const;
+  // Calls whose task the same full expression consumes: the operand of an
+  // `await` and the argument of `std::async::run`.
+  std::unordered_set<const Call *> immediateTaskCalls;
   void analyzeAsyncIntrinsicCall(const Call &expr,
                                  const CallableCandidate &declaration);
   // Prefix `?` through the prelude's `std::tryable` protocol concept.
@@ -6653,6 +6678,8 @@ private:
 
   [[nodiscard]] const Symbol *resolve(const Token &name) const;
   void suggestVisibleLocalName(const Token &name, Diagnostic &diagnostic) const;
+  [[nodiscard]] const Symbol *
+  resolveAsyncEntryReference(const NamePath &path) const;
   [[nodiscard]] const Symbol *
   resolveGeneratedTestReference(const NamePath &path) const;
 
@@ -8645,6 +8672,8 @@ private:
   TargetInfo target;
   const SourceGraph *sourceGraph = nullptr;
   const SourceManager *sources = nullptr;
+  // The written `async int main` can be the body of its generated entry.
+  bool asyncProgramEntryBound = false;
   // Mirrors FrontendOptions::toolingOccurrences; reapplied after the
   // model is cleared at the start of each check().
   bool toolingOccurrences = true;

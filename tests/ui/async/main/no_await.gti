@@ -1,0 +1,7 @@
+// A body with no 'await' is accepted, and falling off its end returns zero as
+// for a synchronous entry.
+//@ run-pass
+//@ exit-code: 0
+import std.async;
+
+async int main() {}

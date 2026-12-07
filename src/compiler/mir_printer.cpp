@@ -947,13 +947,26 @@ public:
       output << "] lifecycle-bound-borrow-carrier="
              << instance.lifecycleBoundBorrowCarrier;
       effectSummary(instance.effectSummary);
+      if (instance.body.async) {
+        output << " async-borrow=" << number(instance.returnBorrowOrigin) << ':'
+               << number(instance.returnBorrowAccess) << ":[";
+        list(instance.returnBorrowParameters);
+        output << "] async-completion=";
+        optional(instance.asyncCompletionTarget);
+      }
       output << '\n';
+      if (instance.async)
+        asyncFunction(*instance.async);
       body(instance.body, instance.id);
     }
     if (program.hostedStartupPlan() && program.hostedStartup() != nullptr) {
       output << "hosted-startup-body\n";
       body(*program.hostedStartup(), program.hostedStartupPlan()->entry);
     }
+  }
+
+  void asyncCallee(MirBodyAddress callee) {
+    output << (callee.kind == MirBodyKind::Lambda ? '@' : '#') << callee.owner;
   }
 
   void asyncFunction(const MirAsyncFunction &value) {
@@ -989,7 +1002,9 @@ public:
         output << "{value:%" << slot.value;
         break;
       case MirAsyncSlotKind::ChildFrame:
-        output << "{child-frame:#" << slot.callee << ",i" << slot.instruction;
+        output << "{child-frame:";
+        asyncCallee(slot.callee);
+        output << ",i" << slot.instruction;
         break;
       }
       output << ",storage=" << slot.storage << ",type=";
@@ -1000,8 +1015,9 @@ public:
     for (std::size_t index = 0; index < value.frame.calls.size(); ++index) {
       separator(index);
       const MirAsyncCall &call = value.frame.calls[index];
-      output << "{bb" << call.block << ":i" << call.instruction << ",#"
-             << call.callee << ',';
+      output << "{bb" << call.block << ":i" << call.instruction << ',';
+      asyncCallee(call.callee);
+      output << ',';
       switch (call.placement) {
       case MirAsyncPlacement::Inline:
         output << "inline,slot=" << call.slot;

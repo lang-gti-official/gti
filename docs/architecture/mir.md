@@ -5631,9 +5631,24 @@ the call-result loan also gets a dependency on the argument's place at the
 reference's access (the carrier shell). A relayed referent reached through a
 reference parameter is recorded at the primary's declared access when it is
 the primary supplier and at the reference's access otherwise, with the
-argument's own non-entry loan as its parent. In `deriveRetainedShape` the
-shell dependency keeps no parent, because the shell is not storage the
-carried referent's loan protects. The program verifier checks the shell with
+argument's own non-entry loan as its parent. A receiver that is a borrow carrier lends its own storage in the same way. In
+`deriveRetainedShape` the shell dependency keeps no parent, because the shell
+is not storage the carried referent's loan protects; neither does any other
+input of the task's call that the parent group does not protect.
+An async lambda (slice 6c) has an async member's contract with the closure as
+receiver: `MirLambdaInstance::returnType` is the task, the body returns `T`,
+`returnBorrowOrigin` is `Receiver`, mutable exactly when a capture borrows
+mutably, and `returnBorrowParameters` lists the borrowing parameters. Its frame
+record is `MirLambdaInstance::async`; records refer to a frame's body by
+`MirBodyAddress`, so a callee may be a function or a lambda. The frame keeps
+the closure's address, and the caller keeps a closure that is a temporary in
+its own frame: a call's inputs share the residency of the task they supply. A
+fresh closure whose captures own their state is lent as its own value; one that
+borrows lends its captured referents, and semantics admits a temporary closure
+only when its call is awaited or run in the same full expression.
+An async `main` is an ordinary async function: the parser adds the synchronous
+entry, whose body semantics binds to `std::async::run` by declaration
+identity, so no later stage knows of it. The program verifier checks the shell with
 a physical canonical origin (`canonicalBorrowOrigin(..., true)`), so a
 contract that drops it or weakens its access is rejected; a synchronous call
 needs no such rule, because its result can hold the reference only as a

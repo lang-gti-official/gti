@@ -1,7 +1,7 @@
 // Async functions and await (draft RFC 0015, slice 1). Calling an async
 // function starts a task, which runs until its first `await` that suspends;
-// `std::async::run` drives every scheduled task on this thread, first in,
-// first out, until the task it is given finishes. `yield_now` lets the other
+// the scheduler then resumes every scheduled task on this thread, first in,
+// first out, until `main`'s task finishes. `yield_now` lets the other
 // scheduled tasks run first. A task may borrow its caller's storage: the
 // caller cannot touch that storage again until the task is awaited.
 import std.async;
@@ -46,8 +46,9 @@ async int32_t both() {
   return await done + await interleave();
 }
 
-int main() {
-  int32_t result = std::async::run(both());
+// An async entry point runs as if `std::async::run` were given its task.
+async int main() {
+  int32_t result = await both();
   std::print("result ");
   std::println(result);
   return result == 7 + 102 + 203 + 301 + 3 + 6 + 1 ? 0 : 1;

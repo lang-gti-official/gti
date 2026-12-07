@@ -54,7 +54,8 @@ bool ownsTask(const MirProgram &program, const SemanticType &type,
   } else if (type.kind == SemanticType::Lambda && type.hasLambdaShape()) {
     owns = any(type.lambdaCaptureTypes());
   }
-  owns = owns || any(type.arguments);
+  // A lambda's other arguments are its signature, which it does not own.
+  owns = owns || (!type.hasLambdaShape() && any(type.arguments));
   visiting.pop_back();
   return owns;
 }

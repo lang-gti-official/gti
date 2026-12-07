@@ -1,0 +1,15 @@
+// A generic function that is given an async lambda must await each call
+// where it makes it: it can neither return nor erase the task.
+import std.async;
+import std.meta;
+
+std::meta::callable_return_type<F> forward<F>(F& fn) {  //~ ERROR GTI-S2045
+  return fn(3);  //~ ERROR GTI-S2131 must be awaited where it is called
+}
+
+async int32_t use(int32_t n) {
+  auto f = async [n](int32_t value) -> int32_t { return n + value; };
+  return await forward(f);
+}
+
+int main() { return 0; }

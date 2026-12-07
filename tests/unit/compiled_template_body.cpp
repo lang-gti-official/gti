@@ -124,6 +124,34 @@ int total<T>(T& values, int offset) {
                   "installed.gti",
           "lost macro capture");
 }
+// An async lambda stays async, and an async entry keeps its generated
+// synchronous one.
+void checkAsyncForms() {
+  const std::string source = R"gti(
+async int work(int base) {
+  auto add = async [base](int value) -> int { return base + value; };
+  return await add(1);
+}
+async int main() { return await work(2); }
+)gti";
+  auto unit = roundTrip(source);
+  require(unit.bodies.size() == 2, "a generated entry recorded a body");
+  auto program = parse(unit.declarations, "installed.gti");
+  lang::restoreTemplateBodies(program.declarations(), unit, "installed.gti");
+  const auto &declarations = program.declarations();
+  require(declarations.size() == 3, "the async entry lost its declaration");
+  auto fn = lang::stmtAs<lang::FunctionDecl>(declarations.front().get());
+  auto variable =
+      lang::stmtAs<lang::VariableDecl>(fn->body()->statements().front().get());
+  auto lambda = variable && variable->initializer()
+                    ? lang::exprAs<lang::Lambda>(variable->initializer().get())
+                    : nullptr;
+  require(lambda && lambda->isAsync(), "a restored lambda is no longer async");
+  auto entry = lang::stmtAs<lang::FunctionDecl>(declarations.back().get());
+  require(entry && entry->asyncProgramEntry() &&
+              entry->body()->statements().size() == 1,
+          "the restored entry lost its body");
+}
 void checkInterfaceLambdas() {
   const std::string source = R"gti(
 struct Box<T> {
@@ -306,6 +334,7 @@ GTI_UNIT_TEST(compiled_template_body) {
   checkDeclarationUnits();
   checkControlFlow();
   checkLifetimes();
+  checkAsyncForms();
   checkInterfaceLambdas();
   checkUnsupported("static_assert([]() -> bool { return true; }());",
                    "lambda in declaration context");

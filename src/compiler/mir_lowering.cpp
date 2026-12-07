@@ -926,7 +926,9 @@ MirLoweringResult MirLowerer::lowerProgram(
         .lifecycleBoundBorrowCarrier = instance.lifecycleBoundBorrowCarrier,
         .returnBorrowOrigin = instance.returnBorrowOrigin,
         .returnBorrowParameter = instance.returnBorrowParameter,
-        .returnBorrowAccess = instance.returnBorrowAccess};
+        .returnBorrowAccess = instance.returnBorrowAccess,
+        .returnBorrowParameters = instance.returnBorrowParameters,
+        .asyncCompletionTarget = instance.asyncCompletionTarget};
     lowered.captureTypes.reserve(instance.captures.size());
     lowered.captureModes.reserve(instance.captures.size());
     lowered.captureSymbols.reserve(instance.captures.size());
@@ -944,9 +946,10 @@ MirLoweringResult MirLowerer::lowerProgram(
     }
     lowered.body = lowerBody(
         rounds, source, failureMetadata, instance.body, MirBodyKind::Lambda,
-        instance.returnType, {}, definedFailureEffects, retainingProgram,
-        retainingAnalysis, valid, result.errors, instance.id, false, nullptr,
-        nullptr, nullptr, &instance, nullptr, nullptr,
+        instance.async ? instance.asyncResultType : instance.returnType, {},
+        definedFailureEffects, retainingProgram, retainingAnalysis, valid,
+        result.errors, instance.id, false, nullptr, nullptr, nullptr, &instance,
+        nullptr, nullptr,
         instance.source != nullptr &&
             compilerTrustedSourcePath(
                 source, instance.source->bracket().source.text()));

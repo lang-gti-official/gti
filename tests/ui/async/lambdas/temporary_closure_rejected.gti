@@ -1,0 +1,38 @@
+// A temporary closure is destroyed at the end of its full expression, so its
+// task cannot be kept, returned or spawned; nor may a call consume a closure.
+import std.async;
+import std.string;
+
+async int32_t kept(int32_t x) {
+  auto task = async [x]() -> int32_t {  //~ ERROR GTI-S2045
+    await std::async::yield_now();
+    return x;
+  }();
+  return await task;
+}
+
+async int32_t kept_owner(std::string text) {
+  auto task = async [text = std::move(text)]() -> int32_t {  //~ ERROR GTI-S2045
+    await std::async::yield_now();
+    return int32_t(text.size());
+  }();
+  return await task;
+}
+
+async int32_t kept_borrow(std::string& text) {
+  auto task = async [&text]() -> int32_t {  //~ ERROR GTI-S2045
+    await std::async::yield_now();
+    return int32_t(text.size());
+  }();
+  return await task;
+}
+
+async int32_t consumed(int32_t x) {
+  auto f = async [x]() -> int32_t {
+    await std::async::yield_now();
+    return x;
+  };
+  return await std::move(f)();  //~ ERROR GTI-S2131 through 'std::move'
+}
+
+int main() { return 0; }

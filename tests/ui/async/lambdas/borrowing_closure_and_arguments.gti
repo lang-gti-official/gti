@@ -1,0 +1,81 @@
+// A closure that itself borrows, called with arguments that borrow from the
+// caller, its parameters or its locals: the task keeps all of them.
+//@ run-pass
+//@ exit-code: 0
+import std.async;
+import std.string;
+
+async int32_t both_parameters(std::string& a, std::string& b) {
+  auto f = async [&a](std::string& other) -> int32_t {
+    await std::async::yield_now();
+    return int32_t(a.size() * 10 + other.size());
+  };
+  auto first = f(b);
+  auto second = f(a);
+  return await first + await second;
+}
+
+async int32_t owned_argument(std::string& a, std::string b) {
+  auto f = async [&a](std::string& other) -> int32_t {
+    await std::async::yield_now();
+    return int32_t(a.size() * 10 + other.size());
+  };
+  auto pending = f(b);
+  return await pending;
+}
+
+async int32_t owned_capture(std::string a, std::string& b) {
+  auto f = async [&a](std::string& other) -> int32_t {
+    await std::async::yield_now();
+    return int32_t(a.size() * 10 + other.size());
+  };
+  auto pending = f(b);
+  return await pending;
+}
+
+async int32_t copied_capture(std::string& b) {
+  int32_t n = 4;
+  auto f = async [n](std::string& other) -> int32_t {
+    await std::async::yield_now();
+    return n * 10 + int32_t(other.size());
+  };
+  auto pending = f(b);
+  return await pending;
+}
+
+async int32_t mutated_capture(std::string& b) {
+  mut int32_t count = 0;
+  mut auto f = async [mut &count](std::string& other) -> int32_t {
+    await std::async::yield_now();
+    count += int32_t(other.size());
+    return count;
+  };
+  auto pending = f(b);
+  int32_t result = await pending;
+  return result * 10 + count;
+}
+
+async int32_t apply<F>(F fn, std::string& text) {
+  int32_t result = await fn(text);
+  return result;
+}
+
+async int32_t generic(std::string& a, std::string& b) {
+  auto pending = apply(async [&a](std::string& other) -> int32_t {
+    await std::async::yield_now();
+    return int32_t(a.size() * 10 + other.size());
+  }, b);
+  return await pending;
+}
+
+async int main() {
+  std::string a = std::string("ab");
+  std::string b = std::string("cde");
+  if (await both_parameters(a, b) != 45) { return 1; }
+  if (await owned_argument(a, std::string("xyz")) != 23) { return 2; }
+  if (await owned_capture(std::string("pq"), b) != 23) { return 3; }
+  if (await copied_capture(b) != 43) { return 4; }
+  if (await mutated_capture(b) != 33) { return 5; }
+  if (await generic(a, b) != 23) { return 6; }
+  return 0;
+}

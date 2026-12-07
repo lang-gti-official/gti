@@ -1,0 +1,4 @@
+// An async entry has the parameters of a synchronous one.
+import std.async;
+
+async int main(int only) { return only; }  //~ ERROR GTI-S2032

@@ -777,14 +777,14 @@ function-declaration   = [ unsafe-function-modifier ] [ "static" ]
 constant-or-async-specifier
                        = "constexpr" | "consteval" | "async" ;
 (* `async` is proposed by draft RFC 0015
-   (https://github.com/lang-gti-official/rfcs/pull/16) and is not implemented.
-   It is parsed on free functions, methods, out-of-class method definitions
-   and `main` only so that semantic analysis can reject every async function
-   (GTI-S2131) before HIR. The parser also accepts it in either order with
+   (https://github.com/lang-gti-official/rfcs/pull/16). It declares a free
+   function, method, out-of-class method definition or `main` async; semantic
+   analysis rejects the forms not supported yet (GTI-S2131). The parser also
+   accepts it in either order with
    one `constexpr` or `consteval`, to report that combination; a repeated
    `async`, and `async` on a variable, field, native declaration,
-   constructor, destructor, operator overload, conversion operator or lambda,
-   are syntax errors. *)
+   constructor, destructor, operator overload or conversion operator, are
+   syntax errors. *)
 
 macro-declaration      = "#macro" [ type ] IDENTIFIER [ generic-parameter-clause ]
                          parameter-clause [ requires-clause ] block ;
@@ -1622,10 +1622,9 @@ unary-expression       = ( "!" | "+" | "-" | "*" | "&" | "~" | "++" | "--" | "?"
                          | "await" )
                          unary-expression
                        | postfix-expression ;
-(* `await` (draft RFC 0015, not implemented) shares the prefix operators'
-   precedence: `?await x` is `?(await x)`. Semantic analysis rejects an
-   `await` that is not directly inside an async function (GTI-S2132); one
-   inside an async function is covered by that function's GTI-S2131. *)
+(* `await` (draft RFC 0015) shares the prefix operators' precedence:
+   `?await x` is `?(await x)`. Semantic analysis rejects an `await` that is not
+   directly inside an async function or async lambda (GTI-S2132). *)
 
 postfix-expression     = primary-expression { postfix-suffix } ;
 
@@ -1933,7 +1932,7 @@ generic-qualified-enumerator
    a call as its root. The semantic restrictions above make this a bounded
    pack operation rather than the C++ fold-expression family. *)
 
-lambda-expression      = lambda-capture-list parameter-clause "->" [ "mut" ] type block ;
+lambda-expression      = [ "async" ] lambda-capture-list parameter-clause "->" [ "mut" ] type block ;
 
 lambda-capture-list    = "[" [ lambda-capture { "," lambda-capture } ] "]" ;
 
@@ -1943,7 +1942,8 @@ lambda-capture         = IDENTIFIER
                        | IDENTIFIER "=" "std" "::" "move"
                          "(" IDENTIFIER ")" ;
 
-(* Lambda parameters and returns are explicit and calls use exact type
+(* `async` makes a call return `std::task<T>`, which borrows the closure
+   (draft RFC 0015). Lambda parameters and returns are explicit and calls use exact type
    matching. The optional return `mut` requires a checked-reference type.
    A reference result must derive from its unique eligible parameter:
    mutable results require mutable input, while read-only results may

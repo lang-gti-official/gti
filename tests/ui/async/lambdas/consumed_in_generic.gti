@@ -1,0 +1,13 @@
+// A generic cannot consume an async lambda by calling it: the task borrows it.
+import std.async;
+
+async int32_t consume<F>(F fn) {
+  return await std::move(fn)();  //~ ERROR GTI-S2131 through 'std::move'
+}
+
+async int32_t pass(int32_t x) {
+  auto f = async [x]() -> int32_t { return x; };
+  return await consume(std::move(f));
+}
+
+int main() { return 0; }

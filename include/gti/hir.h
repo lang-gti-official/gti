@@ -605,6 +605,13 @@ struct HirLambda {
   BorrowOriginKind returnBorrowOrigin = BorrowOriginKind::None;
   std::size_t returnBorrowParameter = 0;
   AccessMode returnBorrowAccess = AccessMode::ReadOnly;
+  // An async lambda (RFC 0015 question 12). `returnType` is the call's
+  // std::task<T>, whose loans are the closure (origin Receiver) and
+  // `returnBorrowParameters`; the body returns asyncResultType = T.
+  bool async = false;
+  SemanticType asyncResultType = SemanticType::Unknown;
+  std::optional<HirFunctionInstanceId> asyncCompletionTarget;
+  std::vector<std::size_t> returnBorrowParameters;
   HirBody body;
 };
 

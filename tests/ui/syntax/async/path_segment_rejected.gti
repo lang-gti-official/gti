@@ -9,4 +9,4 @@ namespace outer {
 namespace async::inner {}  //~ ERROR GTI-P0002 'async' is a keyword reserved for async functions
 namespace outer::await {}  //~ ERROR GTI-P0002 'await' is a keyword reserved for async functions
 int32_t member(holder value) { return value.async; }  //~ ERROR GTI-P0002 'async' is a keyword reserved for async functions
-int32_t first() { return async::x(); }  //~ ERROR GTI-P0001 'async' is a function declaration specifier, not an expression
+int32_t first() { return async::x(); }  //~ ERROR GTI-P0001 'async' begins an async function declaration or an async lambda

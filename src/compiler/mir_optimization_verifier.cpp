@@ -68,11 +68,17 @@ MirVerificationResult mir_detail::verifyVerifiedMirOptimizationCoherence(
   // MIR pass touched. Replay it on the source first: its records must be
   // exactly the claimed ones, and every other record is then replayed on
   // the lowered program as if that were the source.
-  const bool unloweredAsync = std::any_of(
-      source.functionInstances().begin(), source.functionInstances().end(),
-      [](const MirFunctionInstance &function) {
-        return function.body.async && !function.body.asyncResume;
-      });
+  const bool unloweredAsync =
+      std::any_of(source.functionInstances().begin(),
+                  source.functionInstances().end(),
+                  [](const MirFunctionInstance &function) {
+                    return function.body.async && !function.body.asyncResume;
+                  }) ||
+      std::any_of(source.lambdaInstances().begin(),
+                  source.lambdaInstances().end(),
+                  [](const MirLambdaInstance &lambda) {
+                    return lambda.body.async && !lambda.body.asyncResume;
+                  });
   std::vector<MirTransformRecord> frameRecords;
   std::vector<MirTransformRecord> otherRecords;
   for (const MirTransformRecord &record : records)

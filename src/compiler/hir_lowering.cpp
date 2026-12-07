@@ -856,16 +856,8 @@ private:
         instance.asyncResultType = instance.returnType.arguments.front();
       else
         lifecycleValid = false;
-      // Bound by trusted declaration identity. A program without the run
-      // queue keeps the target absent; code generation then reports it.
-      if (const FunctionInfo *completion =
-              baseModel->asyncCompletionFunction()) {
-        const HirFunctionInstanceId target =
-            enqueueFunction(*completion, {}, {}, {}, {}, completion->returnType,
-                            completion->parameterTypes);
-        if (target != 0)
-          output.program.functions[id - 1].asyncCompletionTarget = target;
-      }
+      const auto completion = asyncCompletionTarget();
+      output.program.functions[id - 1].asyncCompletionTarget = completion;
     }
     if (declaration.entryKind == ProgramEntryKind::OwnedArguments) {
       const FunctionInfo *append =
@@ -4851,9 +4843,34 @@ private:
         .returnBorrowOrigin = info->returnBorrowOrigin,
         .returnBorrowParameter = info->returnBorrowParameter,
         .returnBorrowAccess = info->returnBorrowAccess,
+        .async = info->async,
+        .returnBorrowParameters = info->returnBorrowParameters,
         .body = std::move(body),
     };
+    if (info->async) {
+      HirLambda &lowered = output.program.lambdas[id - 1];
+      if (lowered.returnType.kind == SemanticType::Class &&
+          lowered.returnType.arguments.size() == 1)
+        lowered.asyncResultType = lowered.returnType.arguments.front();
+      else
+        lifecycleValid = false;
+      const auto completion = asyncCompletionTarget();
+      output.program.lambdas[id - 1].asyncCompletionTarget = completion;
+    }
     return id;
+  }
+
+  // The scheduler's completion hook, bound by trusted declaration identity.
+  // A program without the run queue keeps the target absent; code generation
+  // then reports it.
+  [[nodiscard]] std::optional<HirFunctionInstanceId> asyncCompletionTarget() {
+    const FunctionInfo *completion = baseModel->asyncCompletionFunction();
+    if (completion == nullptr)
+      return std::nullopt;
+    const HirFunctionInstanceId target =
+        enqueueFunction(*completion, {}, {}, {}, {}, completion->returnType,
+                        completion->parameterTypes);
+    return target == 0 ? std::nullopt : std::optional{target};
   }
 
   [[nodiscard]] bool orderedValueParameterType(const SemanticType &type) const {
@@ -7876,6 +7893,7 @@ private:
         value.borrowOrigin = resolved->borrowOrigin;
         value.borrowArgument = resolved->borrowArgument;
         value.borrowAccess = resolved->borrowAccess;
+        value.borrowArguments = resolved->borrowArguments;
         // The callee is an explicit receiver even when a final pack prevents
         // formation of the fixed-arity call plan. MIR stages it before the
         // expanded arguments rather than losing the closure environment.

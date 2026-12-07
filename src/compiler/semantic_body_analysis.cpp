@@ -3662,6 +3662,21 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
   const FunctionInfo *definitionInfo = semanticModel.findFunction(stmt);
   if (stmt.definitionOwner() && definitionInfo == nullptr)
     return; // The registration diagnostic owns an unmatched definition.
+  // The generated entry of an `async int main` that was rejected.
+  if (stmt.asyncProgramEntry() && !asyncProgramEntryBound)
+    return;
+  // Generated source is not an occurrence of what it names.
+  struct GeneratedEntryScope {
+    Impl &self;
+    bool active;
+    ~GeneratedEntryScope() {
+      if (active)
+        self.semanticModel.setToolingOccurrencesEnabled(
+            self.toolingOccurrences);
+    }
+  } generatedEntry{*this, stmt.asyncProgramEntry()};
+  if (generatedEntry.active)
+    semanticModel.setToolingOccurrencesEnabled(false);
   struct DefinitionContext {
     Impl &self;
     std::vector<std::string> namespaceScope;
@@ -4221,6 +4236,16 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
           "Include <std/string> and <std/vector> for the owned argument "
           "form; parameter names and ordinary 'mut' bindings may vary.");
       diagnostics.emplace_back(std::move(diagnostic));
+      entryKind = ProgramEntryKind::None;
+      appendFunction = 0;
+    }
+    // `async int main` is the body of the generated synchronous entry.
+    if (stmt.isAsync()) {
+      const auto &symbols = activeNamespaceSymbols();
+      const auto symbol = symbols.find(stmt.name().lexeme);
+      asyncProgramEntryBound =
+          entryKind != ProgramEntryKind::None && asyncLibraryVisible() &&
+          symbol != symbols.end() && symbol->second.overloads.size() == 1;
       entryKind = ProgramEntryKind::None;
       appendFunction = 0;
     }
@@ -8752,6 +8777,7 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
   if (analyzeMacroCall(expr, macroStatementCall == &expr ? macroStatementContext
                                                          : nullptr))
     return;
+  noteImmediateTaskArguments(expr);
   // How this call's result is used decides an accessor pair below; read it
   // before any child analysis supplies its own contexts.
   const std::optional<ResultUse> callUse = resultUseFor(expr);
@@ -11769,6 +11795,7 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   } else {
     validateType(expr.returnType());
   }
+  // The body's result. An async lambda's call returns its task instead.
   const SemanticType returnType = typeOf(expr.returnType());
   if (returnType.kind == SemanticType::FunctionSignature) {
     report(expr.returnType().name.last(),
@@ -11778,8 +11805,10 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   }
   validateOwningPayloadEnumByValueBoundary(
       returnType, expr.returnType().name.last(), "lambda return", true);
-  if (returnType.kind != SemanticType::Reference &&
-      containsBorrowedState(returnType)) {
+  if (expr.isAsync()) {
+    checkAsyncLambda(expr, returnType);
+  } else if (returnType.kind != SemanticType::Reference &&
+             containsBorrowedState(returnType)) {
     report(expr.returnType().name.last(),
            "Lambda return types cannot carry borrowed state until lambda "
            "owner-dependency summaries are supported.",
@@ -12204,7 +12233,7 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   for (const auto &parameterType : parameterTypes)
     SemanticType::appendExpandedArgument(lambdaReturn.parameterTypes,
                                          parameterType);
-  if (returnType.kind == SemanticType::Reference) {
+  if (returnType.kind == SemanticType::Reference && !expr.isAsync()) {
     const FunctionReturnBorrowSummary summary = functionReturnBorrowSummary(
         returnType, lambdaReturn.parameterTypes, 0, true, IntrinsicKind::None,
         std::nullopt, true);
@@ -12339,33 +12368,55 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   for (const auto &parameterType : parameterTypes)
     SemanticType::appendExpandedArgument(expandedParameterTypes, parameterType);
   parameterTypes = std::move(expandedParameterTypes);
+  // RFC 0015 question 12: a call starts the body and returns its task, which
+  // borrows the closure at the access the body needs, as an async member's
+  // task borrows its receiver, and every borrowing argument.
+  const SemanticType callType =
+      expr.isAsync() ? asyncTaskType(returnType) : returnType;
+  const AccessMode closureAccess =
+      mutableCaptures ? AccessMode::Mutable : AccessMode::ReadOnly;
   currentType = SemanticType::lambdaType(
-      id, returnType, parameterTypes, captureTypes, classTypeArguments,
+      id, callType, parameterTypes, captureTypes, classTypeArguments,
       functionTypeArguments, classValueArguments, functionValueArguments);
   semanticModel.recordCaptureBorrowDependencies(expr,
                                                 std::move(captureDependencies));
   const bool capturedTextResult =
       lambdaCapturedText && (returnType.kind == SemanticType::StringView ||
                              returnType.kind == SemanticType::CString);
+  // The closure owns that text, and an async result outlives the task's loan
+  // of the closure.
+  if (capturedTextResult && expr.isAsync()) {
+    Diagnostic diagnostic =
+        makeDiagnostic(DiagnosticId::AsyncResultBorrowed, *expr.asyncKeyword(),
+                       {typeSpelling(returnType)});
+    diagnostic.hints.emplace_back("Return an owned value.");
+    diagnostics.emplace_back(std::move(diagnostic));
+  }
   semanticModel.record(
       expr,
-      LambdaInfo{.id = id,
-                 .declaration = &expr,
-                 .returnType = returnType,
-                 .parameterTypes = std::move(parameterTypes),
-                 .captures = std::move(captures),
-                 .traits = lambdaTraitsForCaptures(captureTypes),
-                 .capability = mutableCaptures
-                                   ? CallableInvocationCapability::Mutable
-                                   : CallableInvocationCapability::Read,
-                 .returnBorrowOrigin = lambdaReturnOrigin,
-                 .returnBorrowParameter = lambdaReturnParameter,
-                 .returnBorrowAccess = lambdaReturnAccess,
-                 .rawAccessFreeType =
-                     rawAccessFree && !containsOpenTypeParameter(currentType)
-                         ? currentType
-                         : SemanticType::Unknown,
-                 .capturedTextResult = capturedTextResult});
+      LambdaInfo{
+          .id = id,
+          .declaration = &expr,
+          .returnType = callType,
+          .parameterTypes = parameterTypes,
+          .captures = std::move(captures),
+          .traits = lambdaTraitsForCaptures(captureTypes),
+          .capability = mutableCaptures ? CallableInvocationCapability::Mutable
+                                        : CallableInvocationCapability::Read,
+          .returnBorrowOrigin =
+              expr.isAsync() ? BorrowOriginKind::Receiver : lambdaReturnOrigin,
+          .returnBorrowParameter = lambdaReturnParameter,
+          .returnBorrowAccess =
+              expr.isAsync() ? closureAccess : lambdaReturnAccess,
+          .async = expr.isAsync(),
+          .returnBorrowParameters =
+              expr.isAsync() ? asyncBorrowingParameters(parameterTypes)
+                             : std::vector<std::size_t>{},
+          .rawAccessFreeType =
+              rawAccessFree && !containsOpenTypeParameter(currentType)
+                  ? currentType
+                  : SemanticType::Unknown,
+          .capturedTextResult = capturedTextResult});
 }
 
 auto SemanticVisitor::Impl::layoutScalarKind(const SemanticType &type)
@@ -13986,14 +14037,26 @@ auto SemanticVisitor::Impl::visitUnaryExpr(const Unary &expr) -> void {
     return;
   }
   if (expr.oper().kind == TokenKind::AWAIT) {
-    // Draft RFC 0015: `await` is allowed directly in an async function body;
-    // a lambda is never async. Outside one the operand is still checked and
-    // the result is Unknown, which suppresses cascades.
-    const bool insideAsyncFunction = lambdaDepth == 0 &&
-                                     currentFunctionDeclaration != nullptr &&
-                                     currentFunctionDeclaration->isAsync();
+    // `await` is allowed directly in the body of an async function or an
+    // async lambda. Outside one the operand is still checked and the result
+    // is Unknown, which suppresses cascades.
+    const bool insideAsync = insideAsyncBody();
+    const std::optional<ContextualCallableResult> enclosingResult =
+        contextualCallableResult;
+    if (const Call *operand = directCall(expr.right())) {
+      immediateTaskCalls.insert(operand);
+      // `await f();` uses no result, so a generic callable returns
+      // std::task<void> here.
+      if (asyncTaskClass() != 0 && (!contextualCallableResult ||
+                                    contextualCallableResult->call != operand))
+        contextualCallableResult =
+            ContextualCallableResult{.call = operand,
+                                     .type = asyncTaskType(SemanticType::Void),
+                                     .awaited = true};
+    }
     const SemanticType operandType = analyze(expr.right());
-    if (!insideAsyncFunction) {
+    contextualCallableResult = enclosingResult;
+    if (!insideAsync) {
       diagnostics.push_back(
           makeDiagnostic(DiagnosticId::AwaitOutsideAsyncFunction, expr.oper()));
       currentType = SemanticType::Unknown;

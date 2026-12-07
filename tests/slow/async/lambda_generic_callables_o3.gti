@@ -1,0 +1,62 @@
+// An async generic awaits an async lambda it is given by value or by
+// reference, or relays it; the lambda itself may borrow.
+//@ slow
+//@ opt: O3
+//@ reason: async lambda closures and frames under O3 inlining
+//@ run-pass
+//@ exit-code: 0
+import std.async;
+import std.string;
+
+async int32_t by_value<F>(F fn) {
+  await std::async::yield_now();
+  int32_t first = await fn(1);
+  int32_t second = await fn(2);
+  return first + second;
+}
+
+async int32_t by_reference<F>(F& fn) {
+  await std::async::yield_now();
+  return await fn(3);
+}
+
+async int32_t by_mutable_reference<F>(mut F& fn) {
+  int32_t first = await fn(4);
+  int32_t second = await fn(5);
+  return first + second;
+}
+
+async int32_t relay<F>(F& fn) { return await by_reference(fn); }
+
+async int main() {
+  int32_t n = 10;
+  auto add = async [n](int32_t value) -> int32_t {
+    await std::async::yield_now();
+    return n + value;
+  };
+  if (await by_value(add) != 23) { return 1; }
+  if (await by_reference(add) != 13) { return 2; }
+  if (await relay(add) != 13) { return 3; }
+
+  mut int32_t total = 0;
+  mut auto count = async [mut &total](int32_t value) -> int32_t {
+    total += value;
+    await std::async::yield_now();
+    return total;
+  };
+  if (await by_mutable_reference(count) != 13) { return 4; }
+  if (total != 9) { return 5; }
+
+  std::string text = std::string("a string longer than any inline buffer is");
+  auto pending = by_value(async [&text](int32_t value) -> int32_t {
+    await std::async::yield_now();
+    return int32_t(text.size()) * value;
+  });
+  if (await pending != 123) { return 6; }
+  if (await by_value(async [text = std::move(text)](int32_t value) -> int32_t {
+        await std::async::yield_now();
+        return int32_t(text.size()) * value;
+      }) != 123) { return 7; }
+
+  return 0;
+}

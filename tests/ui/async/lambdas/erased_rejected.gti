@@ -1,0 +1,10 @@
+// A type-erased callable cannot hold an async lambda.
+import std.async;
+import std.functional;
+
+int main() {
+  int32_t n = 4;
+  auto f = async [n]() -> int32_t { return n; };
+  std::function<std::task<int32_t>()> held{std::move(f)};  //~ ERROR GTI-S2131
+  return 0;
+}

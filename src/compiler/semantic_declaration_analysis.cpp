@@ -5263,7 +5263,8 @@ auto SemanticVisitor::Impl::registerFunctionGenericParameters(
           .parameterPack = !function->parameters().empty() &&
                            function->parameters().back().pack.has_value(),
           .entryPoint = !classMember && scope.empty() &&
-                        function->name().lexeme == "main" &&
+                        (function->name().lexeme == "main" ||
+                         function->asyncProgramEntry()) &&
                         (sourceGraph == nullptr ||
                          currentSourceUnit == sourceGraph->entryUnit()),
           .staticMember = classMember && function->isStatic(),
@@ -5292,6 +5293,11 @@ auto SemanticVisitor::Impl::registerFunctionGenericParameters(
                              isAsyncLibraryUnit(currentSourceUnit) &&
                              qualifiedName(scope, function->name().lexeme) ==
                                  "gti_internal::async_completed",
+          .asyncRun = !classMember &&
+                      function->genericParameters().size() == 1 &&
+                      isAsyncLibraryUnit(currentSourceUnit) &&
+                      qualifiedName(scope, function->name().lexeme) ==
+                          "std::async::run",
           .linkage = function->linkage(),
           .externalSymbol =
               function->hasCLinkage()

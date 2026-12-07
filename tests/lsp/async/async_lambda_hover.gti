@@ -1,0 +1,17 @@
+// Hover on an async lambda's task shows std::task<T>, and the entry point
+// shows as the async function that was written.
+//@ hover @main: async int32_t main()
+//@ hover @task: std::task<int32_t> pending
+//@ hover @param: int32_t extra
+//@ hover @capture: immutable copy-snapshot capture
+import std.async;
+
+async int /*@main*/main() {
+  int32_t base = 3;
+  auto add = async [base](int32_t /*@param*/extra) -> int32_t {
+    await std::async::yield_now();
+    return /*@capture*/base + extra;
+  };
+  auto /*@task*/pending = add(4);
+  return await pending - 7;
+}

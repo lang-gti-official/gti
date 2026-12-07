@@ -94,7 +94,9 @@ MIR_RECEIPT_FIELDS(HirLambda, id, declaration, source, type, returnType,
                    parameterTypes, parameterBindings, captures, capability,
                    captureRequiresActiveCleanup, traits,
                    lifecycleBoundBorrowCarrier, returnBorrowOrigin,
-                   returnBorrowParameter, returnBorrowAccess, body)
+                   returnBorrowParameter, returnBorrowAccess, async,
+                   asyncResultType, asyncCompletionTarget,
+                   returnBorrowParameters, body)
 MIR_RECEIPT_FIELDS(HirNativeCallbackAdapter, id, target, type, cThreadCallback)
 MIR_RECEIPT_FIELDS(HirProgramInitializationPlan, unitOrder, steps)
 MIR_RECEIPT_FIELDS(HirProgramInitializationStep, id, sourceUnit, kind, role,

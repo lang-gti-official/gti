@@ -915,6 +915,23 @@ findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place) {
               return root.source == id && staticCarrierRootLoan(body, root);
             }))
       return true;
+    // A closure without cleanup has no drop to pair: no operation ends its
+    // value, which an async lambda's task borrows.
+    if (owner->root == MirPlaceRootKind::Value &&
+        owner->type.kind == SemanticType::Lambda &&
+        owner->projections.empty() && producer->lambdaTarget &&
+        std::none_of(body.dropObligations.begin(), body.dropObligations.end(),
+                     [&](const MirDropObligation &candidate) {
+                       return candidate.kind == MirDropObligationKind::Value &&
+                              candidate.value == owner->sourceValue;
+                     })) {
+      const auto closure =
+          findMirTemporaryMaterialization(body, *owner, owner->sourceValue);
+      if (closure && closure.value->id == owner->value &&
+          closure.producer->kind == MirInstructionKind::Compute &&
+          closure.producer->operation == MirOperation::Closure)
+        return true;
+    }
     for (const auto &ownerDrop : body.dropObligations) {
       const auto *root = body.findPlace(ownerDrop.place);
       if (ownerDrop.kind != MirDropObligationKind::Value || root == nullptr ||
@@ -12441,9 +12458,12 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
   if (body.kind == MirBodyKind::HostedStartup) {
     return verifyMirHostedStartupBodyStructure(body, owner);
   }
-  // Frame residency exists only in a lowered async body, whose frame table
+  // Only a function or a lambda has an async body. Frame residency exists
+  // only in a lowered one, whose frame table
   // the program verifier binds it to.
   if ((body.asyncResume && !body.async) ||
+      (body.async && body.kind != MirBodyKind::Function &&
+       body.kind != MirBodyKind::Lambda) ||
       (!body.asyncResume && std::any_of(body.places.begin(), body.places.end(),
                                         [](const MirPlace &place) {
                                           return place.frameSlot.has_value();
@@ -13631,11 +13651,13 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                                   ? AccessMode::Mutable
                                   : AccessMode::ReadOnly) ||
             !producer || producer->dispatch != CallDispatch::Static ||
-            producer->lambdaTarget ||
             producer->intrinsic != IntrinsicKind::None ||
+            // An async lambda's call also publishes a borrowing task.
             (producer->kind == MirInstructionKind::Call
-                 ? !producer->functionTarget
-                 : producer->kind != MirInstructionKind::Construct ||
+                 ? producer->functionTarget.has_value() ==
+                       producer->lambdaTarget.has_value()
+                 : producer->lambdaTarget ||
+                       producer->kind != MirInstructionKind::Construct ||
                        !producer->constructorTarget ||
                        producer->constructorKind !=
                            ConstructorKind::Ordinary)) {
@@ -14284,9 +14306,11 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
     case MirInstructionKind::AsyncCurrentWaker:
       // The running frame's identity: an operand-free value of the waker
       // capability, formed only in an async body.
-      return body.async && body.kind == MirBodyKind::Function && noOperation &&
-             hasResult && !instruction.destination && !instruction.receiver &&
-             instruction.operands.empty() &&
+      return body.async &&
+             (body.kind == MirBodyKind::Function ||
+              body.kind == MirBodyKind::Lambda) &&
+             noOperation && hasResult && !instruction.destination &&
+             !instruction.receiver && instruction.operands.empty() &&
              instruction.parameterTypes.empty() && !instruction.loan &&
              !instruction.functionTarget && !instruction.constructorTarget &&
              !instruction.lambdaTarget && !instruction.bodyTarget &&
@@ -16593,8 +16617,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                   instruction.id == condition->definition &&
                   instruction.result == condition->id)
                 reported = &instruction;
-      if (!body.async || body.asyncResume ||
-          body.kind != MirBodyKind::Function || block.activeFailure != 0 ||
+      if (!body.async || body.asyncResume || block.activeFailure != 0 ||
           block.failureParameter != 0 || !block.instructions.empty() ||
           !block.parameters.empty() || suspend.hirValue == 0 || suspend.value ||
           suspend.elseTarget != 0 || !suspend.switchTargets.empty() ||
@@ -16625,8 +16648,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                                        ? &block.instructions.front()
                                        : nullptr;
       const MirBlock *initial = body.findBlock(dispatch.target);
-      if (!body.async || !body.asyncResume ||
-          body.kind != MirBodyKind::Function || block.id != body.entry ||
+      if (!body.async || !body.asyncResume || block.id != body.entry ||
           block.activeFailure != 0 || block.failureParameter != 0 ||
           !block.parameters.empty() || load == nullptr ||
           load->kind != MirInstructionKind::AsyncLoadState || !load->result ||
@@ -16648,8 +16670,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
       // edge continues at the resume block, as Suspend did before lowering.
       const MirTerminator &suspend = block.terminator;
       const MirBlock *resume = body.findBlock(suspend.target);
-      if (!body.async || !body.asyncResume ||
-          body.kind != MirBodyKind::Function || block.activeFailure != 0 ||
+      if (!body.async || !body.asyncResume || block.activeFailure != 0 ||
           block.failureParameter != 0 || !block.parameters.empty() ||
           block.instructions.size() != 1 ||
           block.instructions.front().kind !=

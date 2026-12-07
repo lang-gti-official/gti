@@ -1,0 +1,76 @@
+// The body of an async lambda is an async body: '?', '?await', the wait for
+// live tasks at a '?' exit, loops, a void result, borrowing parameters and
+// nested async lambdas.
+//@ run-pass
+//@ exit-code: 0
+//@ stdout: child done
+import std.async;
+import std.string;
+
+struct Tally {
+  mut int32_t total;
+};
+
+async expected<int32_t, int32_t> odd(int32_t value) {
+  await std::async::yield_now();
+  if (value % 2 == 1) { return value; }
+  return unexpected(value);
+}
+
+async void child() {
+  await std::async::yield_now();
+  await std::async::yield_now();
+  std::println("child done");
+}
+
+async int32_t propagates() {
+  auto add = async [](int32_t value) -> expected<int32_t, int32_t> {
+    int32_t first = ?await odd(value);
+    auto pending = child();
+    int32_t second = ?await odd(value + 1);
+    await pending;
+    return first + second;
+  };
+  auto result = await add(3);
+  return result.has_value() ? -1 : result.error();
+}
+
+async int32_t borrows_parameters() {
+  mut Tally tally{.total = 0};
+  std::string text = std::string("abc");
+  auto add = async [](mut Tally& into, std::string& from, int32_t rounds) -> void {
+    for (mut int32_t i = 0; i < rounds; i += 1) {
+      await std::async::yield_now();
+      into.total += int32_t(from.size());
+    }
+  };
+  await add(tally, text, 3);
+  auto pending = add(tally, text, 2);
+  await pending;
+  return tally.total;
+}
+
+async int32_t nested(Tally tally) {
+  auto outer = async [tally](int32_t k) -> int32_t {
+    int32_t offset = 100;
+    auto inner = async [offset, &tally](int32_t j) -> int32_t {
+      await std::async::yield_now();
+      return tally.total + offset + j;
+    };
+    auto pending = inner(k);
+    await std::async::yield_now();
+    return await pending + await inner(k);
+  };
+  auto through = async [&outer](int32_t k) -> int32_t { return await outer(k); };
+  return await through(1);
+}
+
+int main() {
+  if (std::async::run(propagates()) != 4) { return 1; }
+  if (std::async::run(borrows_parameters()) != 15) { return 2; }
+  Tally tally{.total = 5};
+  if (std::async::run(nested(tally)) != 212) { return 3; }
+  // A synchronous function may create and run one too.
+  auto here = async [tally]() -> int32_t { return tally.total; };
+  return std::async::run(here()) - 5;
+}

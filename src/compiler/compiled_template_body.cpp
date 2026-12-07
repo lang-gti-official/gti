@@ -17,7 +17,7 @@ namespace {
   throw std::invalid_argument("compiled template: " + std::string(message));
 }
 constexpr std::size_t byteLimit = compiledTemplateSyntaxLimit;
-constexpr std::string_view installedTemplateMagic = "gti.template-unit.4\n";
+constexpr std::string_view installedTemplateMagic = "gti.template-unit.6\n";
 constexpr unsigned itemLimit = 65536;
 struct Output {
   std::string bytes;
@@ -1059,6 +1059,9 @@ void walkDeclarations(std::span<const StmtPtr> declarations, Visit &visit,
       for (const auto &arm : cfg->branches())
         walkDeclarations(arm.statements, visit, lambdas);
     } else if (auto *fn = stmtAs<FunctionDecl>(decl.get())) {
+      // The parser generates an async entry's synchronous one again.
+      if (fn->asyncProgramEntry())
+        continue;
       block(fn->body());
       if (lambdas)
         lambdas->scan(fn->parameters());

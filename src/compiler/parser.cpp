@@ -1,5 +1,6 @@
 #include "gti/parser.h"
 #include "gti/ast_clone.h"
+#include "gti/lexer.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -224,7 +225,11 @@ public:
           interfaceLambdaCount = 0;
           auto topLevel = declaration();
           topLevel->setInterfaceLambdaCount(interfaceLambdaCount);
+          topLevel = withConditionalEntries(std::move(topLevel));
+          StmtPtr entry = asyncProgramEntry(*topLevel);
           declarations.emplace_back(std::move(topLevel));
+          if (entry)
+            declarations.emplace_back(std::move(entry));
         } catch (const ParseError &) {
           synchronize(false, false, true);
         }
@@ -283,6 +288,75 @@ public:
   }
 
 private:
+  // Draft RFC 0015, question 11: `async int main(...)` is the body of a
+  // generated synchronous entry that passes its task to std::async::run. The
+  // entry is ordinary checked source: every token is generated at the name of
+  // the written `main`, its own name is not one a program can write, and
+  // semantics binds `run` to the standard scheduler's declaration. A `main`
+  // whose parameters no entry takes gets none; semantics reports it.
+  [[nodiscard]] StmtPtr asyncProgramEntry(const Stmt &statement) {
+    const auto *main = stmtAs<FunctionDecl>(&statement);
+    if (main == nullptr || !main->isAsync() || !main->body() ||
+        main->name().lexeme != "main" || main->definitionOwner() ||
+        !main->genericParameters().empty() ||
+        (!main->parameters().empty() && main->parameters().size() != 2))
+      return nullptr;
+    Lexer lexer;
+    std::vector<Token> generated = lexer.scan(
+        main->parameters().empty()
+            ? "int32_t main() { return std::async::run(main()); }"
+            : "int32_t main(int32_t count, std::vector<std::string> arguments)"
+              " { return std::async::run(main(count, std::move(arguments))); }",
+        main->name().source.text());
+    generated.at(1).lexeme = "async main entry";
+    for (Token &token : generated) {
+      token.position = main->name().position;
+      token.line = main->name().line;
+      token.source = main->name().source;
+      token.sourceLength =
+          static_cast<std::uint32_t>(main->name().lexeme.size());
+      token.generated = true;
+    }
+    Parser nested(std::move(generated));
+    Program program = nested.parse();
+    if (nested.hadError() || program.declarations().size() != 1)
+      return nullptr;
+    StmtPtr entry = program.declarations().front();
+    static_cast<FunctionDecl &>(*entry).markAsyncProgramEntry();
+    return entry;
+  }
+
+  // The same for an `async main` in a branch of a top-level conditional.
+  [[nodiscard]] StmtPtr withConditionalEntries(StmtPtr statement) {
+    const auto *conditional = stmtAs<ConditionalStmt>(statement.get());
+    if (conditional == nullptr)
+      return statement;
+    std::vector<ConditionalBranch> branches;
+    bool changed = false;
+    for (const ConditionalBranch &branch : conditional->branches()) {
+      ConditionalBranch copy;
+      if (branch.condition)
+        copy.condition = cloneCompileCondition(*branch.condition);
+      for (const StmtPtr &item : branch.statements) {
+        copy.statements.push_back(withConditionalEntries(item));
+        changed |= copy.statements.back() != item;
+        if (StmtPtr entry = item ? asyncProgramEntry(*item) : nullptr) {
+          copy.statements.push_back(std::move(entry));
+          changed = true;
+        }
+      }
+      branches.push_back(std::move(copy));
+    }
+    if (!changed)
+      return statement;
+    auto result = std::make_shared<ConditionalStmt>(conditional->directive(),
+                                                    std::move(branches));
+    if (conditional->extent())
+      result->setExtent(*conditional->extent());
+    result->setInterfaceLambdaCount(conditional->interfaceLambdaCount());
+    return result;
+  }
+
   // Resolution belongs to SourceLoader. Retain the directive through parsing
   // so only this source-unit boundary can consume it: an import embedded in a
   // declaration or expression must not disappear before its syntax is checked.
@@ -5082,13 +5156,11 @@ private:
     }
     if (check(TokenKind::ASYNC)) {
       if (peekAt(1).kind != TokenKind::LEFT_BRACKET)
-        throw error(peek(), "'async' is a function declaration specifier, "
-                            "not an expression.");
-      // Draft RFC 0015 defers async lambdas (its question 12). The lambda
-      // is still parsed so recovery resumes after it.
-      (void)error(advance(), "Async lambdas are not supported; declare a "
-                             "named async function instead.");
-      return primary();
+        throw error(peek(), "'async' begins an async function declaration or "
+                            "an async lambda, 'async [captures](...) -> T', "
+                            "not another expression.");
+      Token asyncKeyword = advance();
+      return lambdaExpression(advance(), std::move(asyncKeyword));
     }
     if (match({TokenKind::LEFT_PAREN})) {
       Token leftParen = previous();
@@ -5124,7 +5196,8 @@ private:
     throw error(peek(), "Expect expression.");
   }
 
-  ExprPtr lambdaExpression(Token bracket) {
+  ExprPtr lambdaExpression(Token bracket,
+                           std::optional<Token> asyncKeyword = std::nullopt) {
     const bool interfaceLambda = !namedBodyDepth;
     if (interfaceLambda)
       ++interfaceLambdaCount;
@@ -5189,7 +5262,8 @@ private:
     NestingGuard inBody(namedBodyDepth);
     auto lambda = std::make_unique<Lambda>(
         std::move(bracket), std::move(captures), std::move(parameters),
-        std::move(arrow), std::move(returnType), blockItems());
+        std::move(arrow), std::move(returnType), blockItems(),
+        std::move(asyncKeyword));
     if (interfaceLambda)
       lambda->setInterfaceBodySpan(std::make_shared<const SourceSpan>(
           SourceSpan{open.source.text(), open.position,

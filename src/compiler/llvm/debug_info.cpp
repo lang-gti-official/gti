@@ -685,13 +685,16 @@ void DebugInfo::registerHostedStartupBody(MirBodyAddress address,
 
 void DebugInfo::beginAsyncResume(MirBodyAddress address,
                                  llvm::Function &function) {
-  const auto *instance =
-      address.kind == MirBodyKind::Function
-          ? impl->session.program().mir().findFunctionInstance(address.owner)
-          : nullptr;
-  if (!instance || !instance->async || function.arg_size() != 1 ||
-      !function.getReturnType()->isVoidTy() ||
-      impl->session.hasSourceDefinition(address.owner, function))
+  const auto &program = impl->session.program().mir();
+  const auto *instance = address.kind == MirBodyKind::Function
+                             ? program.findFunctionInstance(address.owner)
+                             : nullptr;
+  const auto *lambda = address.kind == MirBodyKind::Lambda
+                           ? program.findLambda(address.owner)
+                           : nullptr;
+  if (!(instance ? instance->async.has_value() : lambda && lambda->async) ||
+      function.arg_size() != 1 || !function.getReturnType()->isVoidTy() ||
+      (instance && impl->session.hasSourceDefinition(address.owner, function)))
     throw std::logic_error(
         "LLVM debug resume function is not an async frame's resume body");
   beginBody(address, function, true);
@@ -707,7 +710,7 @@ void DebugInfo::beginBody(MirBodyAddress address, llvm::Function &function,
     throw std::logic_error(
         "LLVM debug function belongs to another emission session");
   const auto &program = impl->session.program();
-  if (address.kind == MirBodyKind::Lambda) {
+  if (address.kind == MirBodyKind::Lambda && !asyncResume) {
     const auto found = impl->lambdaDefinitions.find(address.owner);
     if (found == impl->lambdaDefinitions.end() || found->second != &function)
       throw std::logic_error(
@@ -783,8 +786,9 @@ void DebugInfo::beginBody(MirBodyAddress address, llvm::Function &function,
           "LLVM debug lambda lost its concrete source identity");
     source = &instance->source;
     name = "<lambda>";
-    for (const auto &parameter : impl->sourceParameters(address, function))
-      parameters.push_back(impl->type(parameter));
+    if (!asyncResume)
+      for (const auto &parameter : impl->sourceParameters(address, function))
+        parameters.push_back(impl->type(parameter));
   } else if (address.kind == MirBodyKind::Constructor) {
     const auto *instance = program.findConstructorInstance(address.owner);
     if (!instance)

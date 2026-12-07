@@ -47,7 +47,7 @@ BodySource hirBody(const HirProgram &hir, MirBodyAddress address) {
           if (const Token token = expressionAnchorToken(*instance.source);
               !token.lexeme.empty())
             span = tokenSpan(token);
-        return {&instance.body, span};
+        return {&instance.body, span, instance.async};
       }
     break;
   default:

@@ -221,7 +221,7 @@
     "phase": "Semantics",
     "severity": "Error",
     "group": "async",
-    "format": "'await' is only allowed inside an async function.",
+    "format": "'await' is only allowed inside an async function or an async lambda.",
     "arguments": 0
   },
   {

@@ -47,8 +47,10 @@ Misplaced `async` and `await` used as a name are parser diagnostics
 [lexical syntax](../language/lexical-and-syntax.md#23-tokens-and-identifiers).
 
 - `GTI-S2131` marks an async form that is not supported yet, at its `async`
-  keyword: a virtual or consuming member, `main`, a parameter pack, a macro
-  or test, native linkage or a native callback. Reference and borrowed-state
+  keyword: a virtual or consuming member, a parameter pack, a macro
+  or test, native linkage or a native callback. It also marks, at the call, an
+  async lambda called through `std::move`, and one a generic function calls
+  without awaiting it there. Reference and borrowed-state
   parameters are accepted, of members too: the task holds their loans (and a
   member's task its receiver's), and a conflicting use of a borrowed
   owner is the ordinary `GTI-S2017`. An
@@ -56,13 +58,15 @@ Misplaced `async` and `await` used as a name are parser diagnostics
   `std.async` stops with `GTI-S2131` after optimization has lowered and
   verified its frame, because every completing frame calls that module's
   completion hook.
-- `GTI-S2132` marks an `await` that is not directly inside an async function.
+- `GTI-S2132` marks an `await` that is not directly inside an async function
+  or async lambda.
 - `GTI-S2133` rejects an async result that is a reference or holds borrows,
   a task among them.
 - `GTI-S2134` rejects an operand that does not satisfy `std::awaitable`, an
   `await` in a unit that does not import `std.async` (which declares the
-  concept; the hint names the import), and an `std::awaitable` block outside
-  the standard library.
+  concept; the hint names the import), an async `main` in such a unit, and an
+  `std::awaitable` block outside the standard library. An async lambda called
+  as a temporary whose task is kept is `GTI-S2045` at the lambda.
 - `GTI-S2135` rejects an `await` operand that is a place other than a whole
   local or by-value parameter; `await` consumes its operand.
 - `GTI-S2136` rejects an expression statement that discards a task or a

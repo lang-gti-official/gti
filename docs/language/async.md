@@ -37,15 +37,103 @@ other generic functions.
 An async function may be a namespace-scope function, a static member or a
 member function (section 11 describes what a member's task borrows). These
 forms are rejected with `GTI-S2131` ("not supported yet"): a virtual or
-consuming (`&&`) member, `main`, parameter packs, macros and test functions,
+consuming (`&&`) member, parameter packs, macros and test functions,
 native linkage, and native callbacks. Constructors,
-destructors, operators, conversions, async lambdas and repeated or
+destructors, operators, conversions and repeated or
 `constexpr`-combined `async` are syntax errors. The result type cannot be a
 reference or hold borrowed state, a task included (`GTI-S2133`): the result
 outlives the call.
 
 An async function is called to start a task; it cannot be used as a function
-value, function pointer or callable (`GTI-S2139`).
+value, function pointer or callable (`GTI-S2139`). An
+[async lambda](#async-lambdas) can be passed to a generic function instead.
+
+### The entry point
+
+The entry point may be async:
+
+```gti
+import std.async;
+
+async int main() {
+  await std::async::yield_now();
+  return 0;
+}
+```
+
+It takes the parameters, and has the result type, that a synchronous `main`
+may have. The program behaves as if a synchronous `main` passed the body's task
+to `std::async::run` and returned its result, so the result is the exit status,
+the body's locals and parameters are destroyed before the program ends, and a
+failure in the body ends the program as section 13 describes. The unit that
+declares it must import `std.async` (`GTI-S2134`). Use a synchronous `main` to
+start on the virtual clock (section 5). As elsewhere, a call of `main` returns
+a task, and a namespace or member function named `main` is an ordinary one.
+
+### Async lambdas
+
+`async` before the capture list makes a lambda async:
+
+```gti
+import std.async;
+
+async int32_t both(int32_t base) {
+  auto add = async [base](int32_t more) -> int32_t {
+    await std::async::yield_now();
+    return base + more;
+  };
+  auto first = add(1);
+  auto second = add(2);
+  return await first + await second;
+}
+
+async int main() { return await both(10) - 23; }
+```
+
+Its captures, parameters and required `-> T` are those of any lambda. A call
+starts a task, `std::task<T>`, as a call of an async function does, and
+everything this chapter says of an async function's body holds for the
+lambda's. A plain lambda inside an async function is still synchronous.
+
+The captures stay in the closure, so the task borrows the closure, what the
+closure borrows, and every argument that borrows, as an async member's task
+borrows its receiver (section 11). Any number of tasks may share a closure that
+only reads; a closure with a `[mut &x]` capture is held exclusively. While a
+task lives, the closure cannot be moved, nor can what it borrows. It follows
+that:
+
+- a lambda called where it is written must also be awaited there
+  (`await async [x]() -> int32_t { ... }()`) or passed to `std::async::run`.
+  Keeping its task is `GTI-S2045`, because the closure is destroyed at the end
+  of the full expression: name the lambda first;
+- `std::move(f)()` is `GTI-S2131`: the call would consume the closure its task
+  needs;
+- the task cannot be returned from the function that owns the closure
+  (`GTI-S2045`), or join a task group (`GTI-S2140`).
+
+A generic async function awaits an async lambda it is given by value or by
+reference, where it calls it:
+
+```gti
+import std.async;
+
+async int32_t twice<F>(F& fn) {
+  int32_t first = await fn(1);
+  int32_t second = await fn(2);
+  return first + second;
+}
+
+async int main() {
+  int32_t base = 3;
+  auto add = async [base](int32_t more) -> int32_t { return base + more; };
+  return await twice(add) - 9;
+}
+```
+
+As for a plain lambda, the result type comes from the context of the call, so
+bind each result to a typed local. Keeping, returning or erasing such a call's
+task is `GTI-S2131`. Type-erased callables, `std::thread` and
+`std::async::blocking` do not accept an async lambda.
 
 ## 2. Tasks
 
@@ -154,8 +242,8 @@ query hold no state of their own, so theirs does nothing.
 `await` owns its operand. A temporary is consumed in place, and a named local
 or by-value parameter is moved, so it is unavailable afterwards. Awaiting any
 other place, such as a field or the referent of a reference, is `GTI-S2135`.
-An `await` outside an async function, including in a lambda inside one, is
-`GTI-S2132`.
+An `await` outside an async function or async lambda, including in a plain
+lambda inside one, is `GTI-S2132`.
 
 Awaiting a finished task takes its result without suspending. Awaiting an
 unfinished one suspends the awaiting body; when the awaited body returns, the
@@ -207,7 +295,8 @@ so the module and its namespace `std::async` keep the RFC's spelling.
 
 - `T std::async::run<T>(std::task<T> task)` drives tasks on the current
   thread until `task` finishes and returns its result. It is the bridge from
-  synchronous code: start the outermost task and pass it to `run`.
+  synchronous code: start the outermost task and pass it to `run`. An
+  [async `main`](#the-entry-point) needs no call of it.
 - `std::async::yield_now()` returns a `yield_awaitable`; awaiting it
   suspends the caller and schedules it behind every task already scheduled.
 
@@ -951,8 +1040,10 @@ it.
 
 These parts of RFC 0015 are future work:
 
-- virtual and consuming async members, async `main`, async lambdas, and async
-  functions with parameter packs;
+- virtual and consuming async members, and async functions with parameter
+  packs;
+- an async lambda whose task outlives the statement in a generic function, or
+  that is stored in a type-erased callable;
 - combinators over more than two tasks or over `void` tasks (use a task
   group), which wait for tuple and pack-alternative facilities;
 - group members that borrow: a group cannot yet carry its members' loans

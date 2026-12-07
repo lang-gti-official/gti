@@ -233,16 +233,35 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
   // without the target (an async body kept for a program that lacks the run
   // queue) stops here with a source diagnostic instead of reaching a backend.
   std::vector<Diagnostic> asyncStops;
+  const auto asyncStop = [&](std::optional<SourceSpan> span) {
+    if (!span) {
+      const SourceUnit *entryUnit =
+          std::as_const(frontend.sourceGraph)
+              .findUnit(frontend.sourceGraph.entryUnit());
+      span = SourceSpan{entryUnit ? entryUnit->path.string()
+                                  : request.entry().string(),
+                        0, 0, 1};
+    }
+    asyncStops.push_back(makeDiagnostic(
+        "GTI-S2131", DiagnosticPhase::Semantics, *span,
+        "An async function in a program needs the task run queue: import "
+        "std.async and start the outermost task with std::async::run."));
+  };
+  for (const MirLambdaInstance &instance :
+       optimizedProgram.mir.lambdaInstances()) {
+    if (!instance.async || instance.async->completionTarget)
+      continue;
+    const HirLambda *source = frontend.hir.findLambda(instance.id);
+    asyncStop(source != nullptr && source->source != nullptr &&
+                      source->source->asyncKeyword()
+                  ? std::optional{tokenSpan(*source->source->asyncKeyword())}
+                  : std::nullopt);
+  }
   for (const MirFunctionInstance &instance :
        optimizedProgram.mir.functionInstances()) {
     if (!instance.async || instance.async->completionTarget)
       continue;
-    const SourceUnit *entryUnit =
-        std::as_const(frontend.sourceGraph)
-            .findUnit(frontend.sourceGraph.entryUnit());
-    SourceSpan span{entryUnit ? entryUnit->path.string()
-                              : request.entry().string(),
-                    0, 0, 1};
+    std::optional<SourceSpan> span;
     if (const HirFunctionInstance *source =
             instance.id <= frontend.hir.functionInstances().size()
                 ? &frontend.hir.functionInstances()[instance.id - 1]
@@ -250,10 +269,7 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
         source != nullptr && source->id == instance.id &&
         source->source != nullptr)
       span = tokenSpan(source->source->name());
-    asyncStops.push_back(makeDiagnostic(
-        "GTI-S2131", DiagnosticPhase::Semantics, span,
-        "An async function in a program needs the task run queue: import "
-        "std.async and start the outermost task with std::async::run."));
+    asyncStop(std::move(span));
   }
   if (!asyncStops.empty()) {
     result.status = CompilationStatus::FrontendFailure;

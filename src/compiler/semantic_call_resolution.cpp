@@ -550,6 +550,9 @@ auto SemanticVisitor::Impl::analyzeDeferredCallableCall(
       // result-origin contract. The enclosing body names the parameter the
       // relayed result borrows; each concrete instance verifies that the
       // selected callable's origin reaches exactly that parameter.
+    } else if (contextualCallableResult->awaited) {
+      // The task ends in this full expression. What it borrows until then,
+      // the callable and its arguments, is checked in each concrete instance.
     } else if (returnType.kind == SemanticType::Reference ||
                containsBorrowedState(returnType) ||
                containsLambdaType(returnType)) {
@@ -900,17 +903,21 @@ auto SemanticVisitor::Impl::analyzeLambdaCall(
                                    call.paren(), receiver, access);
   valid = validateCallableReturn(call, lambda->returnType) && valid;
   valid = validateCallableCapability(call, lambda->capability) && valid;
+  if (lambda->async)
+    valid = validateAsyncLambdaCallee(call) && valid;
   if (valid) {
-    semanticModel.recordLambdaCall(
-        call,
-        ResolvedLambdaCallInfo{.lambda = lambda->id,
-                               .returnType = lambda->returnType,
-                               .parameterTypes = lambda->parameterTypes,
-                               .capability = lambda->capability,
-                               .boundary = boundary,
-                               .borrowOrigin = lambda->returnBorrowOrigin,
-                               .borrowArgument = lambda->returnBorrowParameter,
-                               .borrowAccess = lambda->returnBorrowAccess});
+    ResolvedLambdaCallInfo resolved{.lambda = lambda->id,
+                                    .returnType = lambda->returnType,
+                                    .parameterTypes = lambda->parameterTypes,
+                                    .capability = lambda->capability,
+                                    .boundary = boundary,
+                                    .borrowOrigin = lambda->returnBorrowOrigin,
+                                    .borrowArgument =
+                                        lambda->returnBorrowParameter,
+                                    .borrowAccess = lambda->returnBorrowAccess};
+    if (lambda->async)
+      recordAsyncLambdaCall(call, calleeType, access, resolved);
+    semanticModel.recordLambdaCall(call, std::move(resolved));
   }
   currentType =
       valid ? callExpressionType(lambda->returnType) : SemanticType::Unknown;

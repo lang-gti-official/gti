@@ -130,15 +130,16 @@ The syntax of the two keywords is:
   out-of-class definitions) and `main`. It cannot be repeated, combined with
   `constexpr` or `consteval`, or written on a variable, field, native
   declaration, constructor, destructor, operator overload or conversion
-  operator; each of these is a syntax error. Async lambdas, written with
-  `async` before the capture list, are a syntax error too: the RFC defers them.
+  operator; each of these is a syntax error. Before a lambda's capture list it
+  makes the lambda async; elsewhere in an expression it is a syntax error.
 - `await operand` is a prefix operator with the precedence of the other
   prefix operators, so `?await x` is `?(await x)` and `await a + b` is
   `(await a) + b`. `await` with no operand is a syntax error.
 
 Semantic analysis rejects the async forms that are parsed but not supported
-yet, such as members and `main` (`GTI-S2131`), and every `await` that is not
-directly inside an async function (`GTI-S2132`), including one in a lambda,
+yet, such as virtual members (`GTI-S2131`), and every `await` that is not
+directly inside an async function or async lambda (`GTI-S2132`), including one
+in a plain lambda,
 an initializer or a default argument. The [async chapter](async.md) states
 the accepted forms and their meaning.
 

@@ -6686,7 +6686,9 @@ the header size rounded up to the result's alignment, then one slot per
 frame storage (`Layouts::asyncFrame`). An async member
 (slice 4) also keeps its receiver address in a frame slot: the ramp stores
 its `Receiver` ABI argument there, and the resume function's entry block
-reloads it on every resumption as the body's `this`.
+reloads it on every resumption as the body's `this`. An async lambda with
+captures keeps its closure's address the same way; its symbols end in
+`lambda_<lambda id>` where a function's end in its id.
 
 The ramp is the function's ordinary ABI entry. It allocates the frame with the
 aligned allocation helper (`gti_rt_malloc_v1`; exhaustion terminates as a

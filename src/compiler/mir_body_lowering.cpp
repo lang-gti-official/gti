@@ -288,7 +288,8 @@ public:
         valid = false;
     }
     output.hasCallerLocation = function != nullptr && function->tracksCaller;
-    output.async = function != nullptr && function->async;
+    output.async = (function != nullptr && function->async) ||
+                   (lambda != nullptr && lambda->async);
     output.placeDomain = source.placeDomain;
     captureSourceDebug();
     output.returnType = std::move(returnType);
@@ -6599,7 +6600,23 @@ private:
                                 owned->traits.containsBorrowedState &&
                                 owner.source != loan.source &&
                                 owner.source != parent->source;
-      if (owner.parent == 0 && storedParent && !carrierShell)
+      // So is another input a task keeps beside the carrier whose group is the
+      // parent, unless that group protects it too.
+      const bool taskInput =
+          carrier != nullptr && storedParent &&
+          asyncTaskType(carrier->info.type) && [&] {
+            auto held = parent->additionalSources();
+            held.push_back(parent->source);
+            return std::none_of(held.begin(), held.end(), [&](MirPlaceId id) {
+              const MirPlace *root = output.findPlace(id);
+              return id == owner.source ||
+                     (owned != nullptr && root != nullptr &&
+                      owned->root == MirPlaceRootKind::Binding &&
+                      root->root == MirPlaceRootKind::Binding &&
+                      root->binding == owned->binding);
+            });
+          }();
+      if (owner.parent == 0 && storedParent && !carrierShell && !taskInput)
         owner.parent = loan.parent;
       // An owner named through a reference formal reborrows its entry loan.
       if (owner.parent == 0)
@@ -10249,6 +10266,18 @@ private:
         if (const MirPlace *selected = output.findPlace(call.receiver->place);
             selected != nullptr && storedReferenceAccessFor(*selected))
           return call.receiver->place;
+        // A fresh closure whose captures own their state is what its task
+        // borrows, not the places those captures were copied from.
+        if (const HirValue *closure = findValue(*receiver);
+            closure != nullptr && value.lambdaTarget &&
+            asyncTaskType(value.info.type) &&
+            closure->info.type.kind == SemanticType::Lambda &&
+            closure->info.category == ValueCategory::Value &&
+            !closure->info.traits.containsBorrowedState) {
+          const MirPlaceId source = valueRootPlace(*closure);
+          valuePlaces.insert_or_assign(*receiver, source);
+          return source;
+        }
         // A by-value carrier receiver holds a Stored group for its external
         // dependencies. A mutable result cannot lie in the referent of a
         // read-only group (an owning container that merely retains a shared
@@ -12774,6 +12803,28 @@ private:
         if (suppliers.empty() &&
             value.borrowOrigin == BorrowOriginKind::Argument)
           suppliers.push_back(value.borrowArgument);
+        // So does its receiver, an object or a closure, when that is a borrow
+        // carrier itself: the frame keeps its address.
+        if (value.borrowOrigin == BorrowOriginKind::Receiver &&
+            originCall.receiver && originCall.receiver->place != 0) {
+          const auto receiver = receiverValue(value);
+          const HirValue *input = receiver ? findValue(*receiver) : nullptr;
+          if (input != nullptr && input->info.traits.containsBorrowedState) {
+            auto &published = output.loans[loan - 1];
+            const MirLoanDependency dependency{
+                .source = originCall.receiver->place,
+                .access = value.lambdaTarget ? value.borrowAccess
+                                             : receiverAccess(value)};
+            const bool held = published.source == dependency.source &&
+                              (published.access == AccessMode::Mutable ||
+                               dependency.access == AccessMode::ReadOnly);
+            if (!held &&
+                std::find(published.additionalDependencies.begin(),
+                          published.additionalDependencies.end(),
+                          dependency) == published.additionalDependencies.end())
+              published.additionalDependencies.push_back(dependency);
+          }
+        }
         for (const std::size_t parameter : suppliers) {
           if (parameter >= arguments.size() ||
               parameter >= value.parameterTypes.size() ||
@@ -14014,8 +14065,20 @@ private:
       }
       auto depth = std::max(self(self, record->parent),
                             self(self, record->storedDependency));
-      for (const auto &dependency : record->additionalDependencies)
-        depth = std::max(depth, self(self, dependency.parent));
+      for (const auto &dependency : record->additionalDependencies) {
+        MirLoanId authority = dependency.parent;
+        // A stored owner named through a reference formal is a child of that
+        // formal's entry loan.
+        if (authority == 0 && record->kind == MirLoanKind::Stored &&
+            !record->entry && !record->escapes)
+          for (const MirLoan &entry : output.loans)
+            if (entry.entry && entry.kind == MirLoanKind::Parameter &&
+                entry.source == dependency.source) {
+              authority = entry.id;
+              break;
+            }
+        depth = std::max(depth, self(self, authority));
+      }
       const auto result = 1 + depth;
       visiting.erase(current);
       return result;

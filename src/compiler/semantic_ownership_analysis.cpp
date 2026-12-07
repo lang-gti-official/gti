@@ -8778,7 +8778,7 @@ auto SemanticVisitor::Impl::storedBorrowDependencies(const Expr *expression)
   // A function relaying its reference formal's referent text returns a
   // value that views the borrowed argument itself at the relayed path.
   if (const auto *call = exprAs<Call>(expression))
-    if (const auto *resolved = semanticModel.findCall(*call);
+    if (const auto *resolved = borrowingCall(*call);
         resolved != nullptr && resolved->dependentTextReturn &&
         resolved->borrowFields.size() == 1 &&
         resolved->borrowArgument < resolvedCallArgumentCount(*call, resolved)) {
@@ -8796,8 +8796,7 @@ auto SemanticVisitor::Impl::storedBorrowDependencies(const Expr *expression)
     }
   {
     const auto *call = exprAs<Call>(expression);
-    const auto *resolved =
-        call == nullptr ? nullptr : semanticModel.findCall(*call);
+    const auto *resolved = call == nullptr ? nullptr : borrowingCall(*call);
     const auto *operation = semanticModel.findOperator(*expression);
     const std::span<const BorrowedFieldOrigin> mappings =
         operation != nullptr
@@ -8895,7 +8894,7 @@ auto SemanticVisitor::Impl::storedBorrowDependencies(const Expr *expression)
     }
   }
   if (const auto *call = exprAs<Call>(expression)) {
-    if (const auto *resolved = semanticModel.findCall(*call);
+    if (const auto *resolved = borrowingCall(*call);
         resolved != nullptr && !resolved->borrowArguments.empty()) {
       std::vector<SemanticLoanDependency> dependencies;
       for (const auto parameter : resolved->borrowArguments) {
@@ -9092,7 +9091,7 @@ auto SemanticVisitor::Impl::storedBorrowSource(const Expr *expression) const
       return &call->arguments().back();
     return nullptr;
   };
-  const ResolvedCallInfo *resolved = semanticModel.findCall(*call);
+  const ResolvedCallInfo *resolved = borrowingCall(*call);
   if (resolved == nullptr) {
     // A lambda value's result borrows the argument its contract names; a
     // generic callable call has no source until its instance selects one.
@@ -9548,7 +9547,7 @@ auto SemanticVisitor::Impl::retainedDependencySource(
     }
     return source;
   }
-  const ResolvedCallInfo *resolved = semanticModel.findCall(*call);
+  const ResolvedCallInfo *resolved = borrowingCall(*call);
   if (resolved == nullptr) {
     const auto *lambda = semanticModel.findLambdaCall(*call);
     if (lambda != nullptr &&
@@ -9750,7 +9749,7 @@ auto SemanticVisitor::Impl::loanPlace(const Expr *expression)
     return loanPlace(std::move(place));
   }
   if (const auto *call = exprAs<Call>(expression)) {
-    const ResolvedCallInfo *resolved = semanticModel.findCall(*call);
+    const ResolvedCallInfo *resolved = borrowingCall(*call);
     if (resolved != nullptr &&
         isBorrowedCarrierReference(resolved->returnType)) {
       if (resolved->borrowOrigin == BorrowOriginKind::Receiver) {
@@ -9952,7 +9951,7 @@ auto SemanticVisitor::Impl::transientBorrowProduction(const Expr *expression)
     return fromSource(*source, resolved->borrowAccess, mutableProducer, true);
   }
   if (const auto *call = exprAs<Call>(expression)) {
-    if (const ResolvedCallInfo *resolved = semanticModel.findCall(*call);
+    if (const ResolvedCallInfo *resolved = borrowingCall(*call);
         resolved != nullptr &&
         resolved->borrowOrigin != BorrowOriginKind::None) {
       if (resolved->borrowOrigin == BorrowOriginKind::Argument &&
@@ -10031,8 +10030,7 @@ auto SemanticVisitor::Impl::retainedLoanPlace(const Expr *expression)
   // returned reference's owner merely because a call hides its field syntax.
   if (expression) {
     const auto *call = exprAs<Call>(expression);
-    const auto *resolved =
-        call == nullptr ? nullptr : semanticModel.findCall(*call);
+    const auto *resolved = call == nullptr ? nullptr : borrowingCall(*call);
     const auto *operation = semanticModel.findOperator(*expression);
     const auto mappedExternalResult = [&](const auto &record) {
       return record.borrowFields.size() == 1 &&
@@ -11276,7 +11274,7 @@ auto SemanticVisitor::Impl::storedArgumentShell(const Expr *expression) const
     return nullptr;
   const auto *call = exprAs<Call>(expression);
   const auto *construction = semanticModel.findConstruction(*expression);
-  const auto *resolved = call ? semanticModel.findCall(*call) : nullptr;
+  const auto *resolved = call ? borrowingCall(*call) : nullptr;
   if (!construction &&
       (!resolved || resolved->intrinsic != IntrinsicKind::None))
     return nullptr;
@@ -11609,8 +11607,7 @@ auto SemanticVisitor::Impl::recordRetainedBorrow(const VariableDecl &binding,
   const auto *construction =
       expression ? semanticModel.findConstruction(*expression) : nullptr;
   const auto *call = exprAs<Call>(expression);
-  const auto *resolved =
-      call == nullptr ? nullptr : semanticModel.findCall(*call);
+  const auto *resolved = call == nullptr ? nullptr : borrowingCall(*call);
   const auto storedPath =
       retainedStoredBorrow ? storedReferencePath(carrier->type) : std::nullopt;
   if (const auto *shell =
