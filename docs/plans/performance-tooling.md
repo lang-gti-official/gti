@@ -69,11 +69,24 @@ functions, 285 MIR bodies over four passes, 642 MIR checks and 168 emitted
 LLVM functions. The rebuilt executable matches a cache-disabled build byte
 for byte on macOS arm64.
 
-The producer currently exports closed native definitions with a verified
-absence of ambient storage access and no body-dependent return loans.
-Reaching zero upstream analyses still requires portable effect and loan
-summaries for the remaining definitions, including storage-dependent calls,
-and reuse of standard-library instances outside the package's coverage.
+This first index covered closed native definitions with a verified absence
+of ambient storage access and no body-dependent return loans.
+
+### RFC 0016 slice 6
+
+The package index now supports parameter and receiver loans and verified
+reads and writes of named scalar globals. The storage project test imports
+three definitions, checks that the application and package observe the same
+value, then changes a reader into a transitive writer. Both cached and
+cache-disabled builds must reject the caller's live loan. A second test
+imports a receiver projection and a function with two possible suppliers.
+It must reject an escaping local even when the call passes a constant flag.
+
+The original work-count fixture exercises neither new case. Its slice 5
+bounds still apply. Remaining work includes calls with body-local places,
+storage that requires cleanup, and standard-library instances outside the
+package's coverage. Reducing the count of those upstream body analyses is
+the goal for subsequent work.
 
 ## RFC 0007: LLVM admission cost (2026-11-18)
 

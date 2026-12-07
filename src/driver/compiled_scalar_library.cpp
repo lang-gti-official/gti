@@ -994,7 +994,13 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
         archive.nativeClosure = nativeClosure.digest;
         code.checkedEntries = projectPackageEntries(
             frontend.semantics, frontend.hir, frontend.mir,
-            id.library + nativeClosure.digest);
+            id.library + nativeClosure.digest, code.storageEffects,
+            code.storageSymbols);
+        std::erase_if(code.storageSymbols, [&](const auto &item) {
+          const auto *s = frontend.semantics.database().findSymbol(item.first);
+          return !s || !code.sourceScopes.contains(s->sourceUnit) ||
+                 !nativeClosure.closure.contains(s->sourceUnit);
+        });
         std::erase_if(code.checkedEntries, [&](const auto &row) {
           const auto unit =
               frontend.hir.functionInstances().at(row.first - 1).sourceUnit;
@@ -1010,6 +1016,7 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     if (!result.compilation.succeeded())
       return result;
     archive.symbols = std::move(code.symbols);
+    archive.storage = std::move(code.storageEffects);
     const auto &object = result.compilation.artifact->singleObject();
     verifyCompiledScalarObject(object, request.target(),
                                {archive.symbols.begin(), archive.symbols.end()},
@@ -1672,6 +1679,7 @@ CompiledLibraryInputs prepareScalarConsumer(
     std::filesystem::path root;
     std::string library;
     std::set<std::string> symbols;
+    PackageStorageEffects storage;
   };
   std::vector<LocalObject> localObjects;
   std::vector<LibraryBundleMember> packageObjects;
@@ -1751,8 +1759,8 @@ CompiledLibraryInputs prepareScalarConsumer(
            !mayLink || package.nativeClosure.empty() || package.symbols.empty()
                ? nullptr
                : std::make_shared<CheckedPackageEntries>(CheckedPackageEntries{
-                     expected.library + package.nativeClosure,
-                     package.symbols})});
+                     expected.library + package.nativeClosure, package.symbols,
+                     std::move(package.storage)})});
     verifyCompiledScalarObject(bundle.objects.front().bytes, request.target(),
                                {package.symbols.begin(), package.symbols.end()},
                                system.runtimeSymbols);
@@ -1763,7 +1771,8 @@ CompiledLibraryInputs prepareScalarConsumer(
       if (detached && !package.nativeClosure.empty() &&
           !package.symbols.empty() && package.modules.contains(package.module))
         localObjects.push_back({root / package.modules.at(package.module),
-                                expected.library, std::move(package.symbols)});
+                                expected.library, std::move(package.symbols),
+                                std::move(package.storage)});
       packageObjects.push_back(std::move(bundle.objects.front()));
     }
     if (selected.directDependency)
@@ -1909,7 +1918,8 @@ CompiledLibraryInputs prepareScalarConsumer(
             continue;
           auto entries =
               std::make_shared<CheckedPackageEntries>(CheckedPackageEntries{
-                  object.library + native.digest, std::move(object.symbols)});
+                  object.library + native.digest, std::move(object.symbols),
+                  std::move(object.storage)});
           attach(native.closure, object.library, entries);
         }
     }
@@ -2304,6 +2314,8 @@ CompiledLibrarySnapshot reusableCompiledScalarLibrarySnapshot(
     if (target.packageCode || upgraded) {
       if (!bundle.packageCode ||
           (!bundle.interfaceMetadata.starts_with(packageMagic) &&
+           !bundle.interfaceMetadata.starts_with(
+               compiled_module::entryPackageMagic) &&
            !bundle.interfaceMetadata.starts_with(
                compiled_module::indexedPackageMagic) &&
            !bundle.interfaceMetadata.starts_with(

@@ -29,10 +29,17 @@ distinct from the proof of no ambient storage access and is excluded from
 staged archives. The ordinary producer, loan and result checks still apply.
 
 MIR records absence of ambient storage access only for an entry whose
-producer proved it for the complete call graph. Unknown or nonempty storage
-effects prevent export. Other effects stay conservative. The lowered program
-checks the final instance identity and seals the symbol mapping. LLVM must find that symbol
-in the admitted object set.
+producer proved it for the complete call graph. A checked entry that touches
+package scalar globals carries its transitive read and write set instead.
+The consumer rebinds each named root to a current symbol. The call contributes
+those accesses at the caller's live loan state, including through wrapper
+calls. A read can overlap another read. A write conflicts with a live loan
+of the same root. Unknown effects prevent export.
+
+The lowered program checks the final instance identity, matches both MIR
+programs against the receipt and seals the function and storage mappings.
+LLVM must find each binding in the admitted object set. The storage proof
+is independent of the result's parameter and receiver loan dependencies.
 
 ## Projected references and existing-value allocation
 

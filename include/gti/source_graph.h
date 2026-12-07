@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gti/compiled_interface_names.h"
 #include "gti/source_owner.h"
 
 #include "gti/diagnostic.h"
@@ -118,6 +119,9 @@ struct CheckedPackageTypes;
 struct CheckedPackageFunction {
   bool requiresCThreadRuntime = false;
   std::vector<std::size_t> ownerlessTextParameters;
+  // Only defer a borrowed result when the signature recreates its proven
+  // suppliers.
+  std::string borrowContract;
 };
 using CheckedPackageFunctions = std::map<std::size_t, CheckedPackageFunction>;
 
@@ -126,6 +130,7 @@ using CheckedPackageFunctions = std::map<std::size_t, CheckedPackageFunction>;
 struct CheckedPackageEntries {
   std::string scope;
   std::set<std::string> symbols;
+  PackageStorageEffects storage;
 };
 struct SourceUnit {
   SourceUnitId id = 0;

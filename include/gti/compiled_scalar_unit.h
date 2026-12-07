@@ -6,11 +6,13 @@
 #include <span>
 namespace lang {
 struct PersistentDeclarationOwner;
-// Each entry certifies that the checked concrete MIR call closure has no
-// ambient storage access. Missing/unknown effects do not issue a record.
+// Only complete portable effects from checked concrete MIR may cross the
+// package boundary. Unknown or unbindable storage prevents export.
 [[nodiscard]] std::map<HirFunctionInstanceId, std::string>
 projectPackageEntries(const SemanticModel &, const HirProgram &,
-                      const MirProgram &, std::string_view scope);
+                      const MirProgram &, std::string_view scope,
+                      PackageStorageEffects &,
+                      std::map<SymbolId, std::string> &);
 // A recipe retains the exact source declaration and its verified body. Its
 // byte offset distinguishes overloads within that immutable module snapshot.
 struct CompiledModuleEntry {

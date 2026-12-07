@@ -6,6 +6,7 @@
 #include "gti/hir_instance_index.h"
 #include "gti/semantic_model.h"
 #include "gti/target.h"
+#include <map>
 
 #include <algorithm>
 #include <cstddef>
@@ -933,6 +934,10 @@ struct HirEmbeddingPlan {
                          const HirEmbeddingPlan &) = default;
 };
 
+struct HirPackageEntry {
+  std::shared_ptr<const struct CheckedPackageEntries> record;
+  std::map<SymbolId, AccessMode> storage;
+};
 class HirProgram {
 public:
   [[nodiscard]] const auto &packageEntries() const { return packageEntries_; }
@@ -1093,9 +1098,7 @@ private:
   std::vector<HirClassInstance> classes;
   // Installed only during executable discovery. These object receipts are
   // never serialized as staged HIR or inherited by editor omissions.
-  std::unordered_map<HirFunctionInstanceId,
-                     std::shared_ptr<const struct CheckedPackageEntries>>
-      packageEntries_;
+  std::unordered_map<HirFunctionInstanceId, HirPackageEntry> packageEntries_;
   std::vector<HirFunctionInstance> functions;
   std::vector<HirNativeCallbackAdapter> nativeCallbacks;
   std::vector<HirThreadTaskAdapter> threadTasks;

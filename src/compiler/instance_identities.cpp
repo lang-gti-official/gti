@@ -30,6 +30,41 @@ struct Recipe {
   }
 };
 
+template <class Function, class Fields, class Conditions>
+void addBorrowContract(Recipe &r, const Function *f, Fields fields,
+                       Conditions conditions) {
+  auto origins = [&](const auto &list) {
+    r.number(list.size());
+    for (const auto &mapping : list) {
+      if (mapping.globalRoot || (mapping.origin != BorrowOriginKind::Argument &&
+                                 mapping.origin != BorrowOriginKind::Receiver))
+        throw Unavailable{};
+      r.number(unsigned(mapping.origin));
+      r.number(mapping.parameter);
+      r.number(unsigned(mapping.access));
+      fields(mapping.resultFields);
+      fields(mapping.sourceFields);
+      conditions(mapping.resultConditions);
+      conditions(mapping.sourceConditions);
+    }
+  };
+  r.number(unsigned(f->returnBorrowOrigin));
+  r.number(f->explicitReturnBorrowOrigin);
+  r.number(f->returnBorrowParameter);
+  r.number(unsigned(f->returnBorrowAccess));
+  r.number(f->returnBorrowParameters.size());
+  for (auto formal : f->returnBorrowParameters)
+    r.number(formal);
+  origins(f->returnBorrowFields);
+  r.number(f->completeReturnBorrow.has_value());
+  if (const auto &summary = f->completeReturnBorrow) {
+    origins(summary->dependencies);
+    r.number(summary->possibleAlternatives.size());
+    for (const auto &alternative : summary->possibleAlternatives)
+      conditions(alternative.conditions);
+  }
+}
+
 enum class Kind {
   Class,
   Function,
@@ -488,9 +523,9 @@ public:
   }
   std::string packageKey(std::string_view package, std::size_t id) {
     const auto *f = hir.findFunctionInstance(id);
-    // Body-derived origins and places must be rebound, never dropped. A
-    // declaration is sufficient only when its ordinary conservative effects
-    // and the existing checked text contract describe the call.
+    // A call may retain only what the current declaration can describe.
+    // Hash the checked producer contract and require an exact reconstruction
+    // before body demand. Unknown owner witnesses stay on the source path.
     if (!f || !f->source || !f->source->body() || f->source->name().generated ||
         // Unsafe calls and annotated definitions require a source body in
         // native admission and MIR verification respectively.
@@ -503,9 +538,7 @@ public:
         f->processMemoryOperation != ProcessMemoryRuntimeOperation::None ||
         !f->callableParameters.empty() || !f->ownerlessTextFields.empty() ||
         !f->publishedTextFields.empty() || f->dependentTextReturn ||
-        f->returnBorrowOrigin != BorrowOriginKind::None ||
-        f->explicitReturnBorrowOrigin || !f->returnBorrowParameters.empty() ||
-        !f->returnBorrowFields.empty() || f->completeReturnBorrow ||
+        f->returnBorrowOrigin == BorrowOriginKind::Global ||
         f->returnBorrowPlace || f->restoresReferenceResult ||
         !f->restoredBorrowFields.empty() || f->ownedPointeeProjection)
       return {};
@@ -524,7 +557,7 @@ public:
         localOwner = it->second.package;
       }
       Recipe r;
-      r.add("gti-checked-entry-no-ambient-1");
+      r.add("gti-checked-entry-effects-2");
       r.add(package);
       r.add(key({Kind::Function, id}));
       type(r, f->returnType);
@@ -534,6 +567,30 @@ public:
       r.number(f->ownerlessTextParameters.size());
       for (auto i : f->ownerlessTextParameters)
         r.number(i);
+      // Resolve field and alternative paths by their declarations, never by
+      // the producer's snapshot-local symbol IDs. Ordered paths, alternative
+      // suppliers and access modes are all part of the promise.
+      auto fields = [&](const auto &path) {
+        r.number(path.size());
+        for (auto field : path) {
+          const auto *s = model.database().findSymbol(field);
+          if (!s || s->kind != SymbolKind::Field || s->generated ||
+              s->qualifiedName.empty() || s->expansion)
+            throw Unavailable{};
+          owner(r, s->sourceUnit, false);
+          r.add(s->qualifiedName);
+          r.number(s->nameSpan.start);
+        }
+      };
+      auto conditions = [&](const auto &list) {
+        r.number(list.size());
+        for (const auto &condition : list) {
+          fields(condition.subobject);
+          type(r, condition.enumeration);
+          r.number(condition.variant);
+        }
+      };
+      addBorrowContract(r, f, fields, conditions);
       return std::string(compiledModuleFunctionPrefix) + r.finish();
     } catch (const Unavailable &) {
       return {};
@@ -552,6 +609,68 @@ PersistentInstanceIdentities
 persistentInstanceIdentities(const SemanticModel &m, const HirProgram &h) {
   return Identities(m, h).build();
 }
+std::string packageBorrowContract(const FunctionInfo &f) {
+  // At declaration time there is no instance environment in which to
+  // identify field projections or enum alternatives. Leave those bodies
+  // to semantics and match their concrete proof at HIR demand instead.
+  if (f.returnBorrowOrigin == BorrowOriginKind::Global || f.returnBorrowPlace ||
+      f.restoresReferenceResult || !f.restoredBorrowFields.empty() ||
+      f.ownedPointeeProjection || f.returnedTextReference ||
+      f.dependentTextReturn || !f.ownerlessTextFields.empty() ||
+      !f.publishedTextFields.empty() || !f.rawBorrowContracts.empty())
+    return {};
+  try {
+    Recipe r;
+    r.add("package-borrow-contract-1");
+    auto empty = [](const auto &path) {
+      if (!path.empty())
+        throw Unavailable{};
+    };
+    addBorrowContract(r, &f, empty, empty);
+    return r.finish();
+  } catch (const Unavailable &) {
+    return {};
+  }
+}
+
+std::string packageStorageKey(std::string_view scope, const SymbolRecord &s) {
+  // Only named scalar storage can be shared here. The application owns
+  // its initialization plan and the native closure cannot own cleanup.
+  if (s.kind != SymbolKind::GlobalVariable || s.generated || s.expansion ||
+      s.internalLinkage || s.staticMember || s.threadLocal ||
+      s.qualifiedName.empty())
+    return {};
+  switch (s.type.kind) {
+  case SemanticType::Int8:
+  case SemanticType::Int16:
+  case SemanticType::Int32:
+  case SemanticType::Int64:
+  case SemanticType::UInt8:
+  case SemanticType::UInt16:
+  case SemanticType::UInt32:
+  case SemanticType::UInt64:
+  case SemanticType::Bool:
+  case SemanticType::Char:
+  case SemanticType::Float:
+  case SemanticType::Double:
+    break;
+  default:
+    return {};
+  }
+  try {
+    Recipe r;
+    r.add("checked-package-storage-1");
+    r.add(scope);
+    r.add(s.qualifiedName);
+    r.number(s.nameSpan.start);
+    r.number(unsigned(s.type.kind));
+    r.number(s.mutableBinding);
+    return std::string(compiledModuleDataPrefix) + r.finish();
+  } catch (const Unavailable &) {
+    return {};
+  }
+}
+
 struct PackageInstanceKeys::Impl : Identities {
   Impl(const SemanticModel &m, const HirProgram &h) : Identities(m, h, false) {}
 };

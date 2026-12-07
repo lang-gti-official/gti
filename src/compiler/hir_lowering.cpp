@@ -311,6 +311,7 @@ private:
                   SemanticInstanceProvider &provider) {
     instanceProvider = &provider;
     packageKeys.reset();
+    packageRoots.clear();
     baseModel = &semantics;
     editedDeclaration = nullptr;
     replacementBody = nullptr;
@@ -2618,6 +2619,8 @@ private:
       const auto *unit = packageGraph->findUnit(snapshot.sourceUnit);
       if (unit && (packageGraph->isCompilerTrusted(unit->id) ||
                    !unit->verifiedPackageBodies ||
+                   (snapshot.source &&
+                    baseModel->hasAnalyzedFunctionBody(*snapshot.source)) ||
                    (unit->checkedFunctions && snapshot.source &&
                     unit->checkedFunctions->contains(
                         snapshot.source->name().position)))) {
@@ -2628,10 +2631,45 @@ private:
           const auto symbol = packageKeys->symbol(entries->scope, snapshot.id);
           if (symbol.empty() || !entries->symbols.contains(symbol))
             continue;
+          HirPackageEntry entry{entries, {}};
+          if (auto effects = entries->storage.find(symbol);
+              effects != entries->storage.end()) {
+            // Rebind only within this authenticated source closure. A missing
+            // or ambiguous storage root requires the original source body.
+            auto &roots = packageRoots[entries.get()];
+            if (roots.empty()) {
+              for (const auto &s : baseModel->database().symbols()) {
+                if (s.kind != SymbolKind::GlobalVariable)
+                  continue;
+                auto *sourceUnit = packageGraph->findUnit(s.sourceUnit);
+                if (!sourceUnit ||
+                    packageGraph->isCompilerTrusted(s.sourceUnit) ||
+                    std::ranges::find(sourceUnit->packageEntries, entries) ==
+                        sourceUnit->packageEntries.end())
+                  continue;
+                auto name = packageStorageKey(entries->scope, s);
+                if (!name.empty()) {
+                  auto [it, inserted] = roots.emplace(name, s.id);
+                  if (!inserted)
+                    it->second = 0;
+                }
+              }
+            }
+            for (const auto &[key, write] : effects->second) {
+              auto found = roots.find(key);
+              if (found == roots.end() || !found->second)
+                break;
+              entry.storage.emplace(found->second, write
+                                                       ? AccessMode::Mutable
+                                                       : AccessMode::ReadOnly);
+            }
+            if (entry.storage.size() != effects->second.size())
+              continue;
+          }
           lowerSignatureOnlyFunction(index, *declaration);
           auto &f = output.program.functions[index];
           f.bodyOmitted = true;
-          output.program.packageEntries_.emplace(f.id, entries);
+          output.program.packageEntries_.emplace(f.id, std::move(entry));
           return;
         }
       }
@@ -8198,6 +8236,8 @@ private:
   HirExpressionCache *expressionCache = nullptr;
   const SourceGraph *packageGraph;
   std::unique_ptr<PackageInstanceKeys> packageKeys;
+  std::map<const CheckedPackageEntries *, std::map<std::string, SymbolId>>
+      packageRoots;
   bool omitLibraryOnlyBodies = false;
   std::unordered_set<SourceUnitId> trustedUnits;
   std::unordered_set<std::string> trustedSources;

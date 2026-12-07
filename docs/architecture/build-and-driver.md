@@ -3963,6 +3963,23 @@ A detached import recomputes its package-relative identity from its full
 archived root. Older archives without the native identity take the ordinary
 body path.
 
+Version 8 records a digest of a checked result's parameter or receiver
+suppliers, their access modes and the complete dependency contract. Semantic
+analysis defers a borrowing body only when the signature reconstructs that
+digest. Contracts that need concrete field or enum identities still require
+semantic analysis. HIR can match their resolved field paths and alternatives
+against the native entry. Global return places, restored references and
+unresolved proofs require the source body.
+
+A native entry can also name scalar globals owned by its package. MIR
+computes the transitive read and write set. LLVM independently follows
+direct calls and scalar loads and stores, including cycles, and requires
+exact agreement before emitting the entry. The application retains its
+initialization plan. Matching weak definitions coalesce into one storage
+location, so writes from either side are visible to the other. A missing
+or ambiguous root, address escape, thread-local storage or an unrepresented
+operation prevents reuse of the affected closure.
+
 Before demanding a body, HIR discovery looks up the resolved instance. A hit
 installs a signature, including its parameter bindings, and leaves MIR to
 check the caller against conservative declaration effects. Lowering confirms
@@ -3972,7 +3989,7 @@ GTI target, an exact parameter, a call-scoped loan and a non-escaping result.
 A scalar facade's storage proof cannot stand in for that provenance. The producer adapts a proven infallible
 definition to the ordinary fallible declaration ABI. Direct calls within the
 object share private definitions. Exclusions propagate backwards through the
-call graph, including cycles. References to consumer storage, callbacks,
+call graph, including cycles. References to unbound storage, callbacks,
 indirect calls and nonportable operations keep their callers on the ordinary
 path. A missing or ambiguous identity, a new specialization, or a return
 borrow contract that needs body-local places also requires ordinary checking.

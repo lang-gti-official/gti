@@ -16,9 +16,28 @@
 namespace lang {
 std::map<HirFunctionInstanceId, std::string>
 projectPackageEntries(const SemanticModel &model, const HirProgram &hir,
-                      const MirProgram &mir, std::string_view scope) {
+                      const MirProgram &mir, std::string_view scope,
+                      PackageStorageEffects &storage,
+                      std::map<SymbolId, std::string> &roots) {
   PackageInstanceKeys keys(model, hir);
-  const auto closed = functionsWithoutAmbientStorage(mir);
+  const auto closed = functionStorageSummaries(mir, true);
+  std::set<std::string> names, duplicates;
+  for (const auto &step : mir.programInitializationPlan().steps) {
+    const auto *s = model.database().findSymbol(step.symbol);
+    // Only storage is shared. The consumer retains the source initializer.
+    if (!s || step.storageKind != ProgramStorageKind::NamespaceGlobal ||
+        step.requiresActiveCleanup || step.nativeRetirement ||
+        step.sourceCleanup)
+      continue;
+    auto name = packageStorageKey(scope, *s);
+    if (name.empty())
+      continue;
+    if (!names.insert(name).second)
+      duplicates.insert(name);
+    roots.emplace(step.symbol, std::move(name));
+  }
+  std::erase_if(
+      roots, [&](const auto &row) { return duplicates.contains(row.second); });
   std::map<HirFunctionInstanceId, std::string> entries;
   std::set<std::string> seen, ambiguous;
   for (const auto &f : hir.functionInstances()) {
@@ -27,8 +46,22 @@ projectPackageEntries(const SemanticModel &model, const HirProgram &hir,
       continue;
     if (!seen.insert(name).second)
       ambiguous.insert(name);
-    if (closed.contains(f.id))
-      entries.emplace(f.id, std::move(name));
+    if (!f.id || f.id > closed.size() || closed[f.id - 1].unknown)
+      continue;
+    const auto &summary = closed[f.id - 1];
+    std::map<std::string, bool> effects;
+    for (const auto &access : summary.accesses) {
+      auto it = roots.find(access.symbol);
+      if (it == roots.end() || !access.projections.empty() ||
+          access.destructiveTransfer)
+        break;
+      effects.emplace(it->second, access.access == AccessMode::Mutable);
+    }
+    if (effects.size() != summary.accesses.size() || effects.size() > 256)
+      continue;
+    if (!effects.empty())
+      storage.emplace(name, std::move(effects));
+    entries.emplace(f.id, std::move(name));
   }
   std::erase_if(
       entries, [&](const auto &row) { return ambiguous.contains(row.second); });

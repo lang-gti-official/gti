@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/backend.h"
+#include "gti/compiled_interface_names.h"
 
 #include <cstdint>
 #include <map>
@@ -70,6 +71,8 @@ struct LlvmPackageCode {
   // Producer candidates before native closure checking, or the concrete
   // entries actually imported by a consumer.
   std::map<std::size_t, std::string> checkedEntries;
+  PackageStorageEffects storageEffects;
+  std::map<std::size_t, std::string> storageSymbols;
   // Stable source paths let a consumer isolate its concrete instantiations of
   // library code from app code in the incremental LLVM object cache.
   std::map<unsigned, std::string> partitionSources;

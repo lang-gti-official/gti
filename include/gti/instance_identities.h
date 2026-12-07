@@ -7,6 +7,11 @@
 
 namespace lang {
 class SemanticModel;
+struct FunctionInfo;
+[[nodiscard]] std::string packageBorrowContract(const FunctionInfo &);
+struct SymbolRecord;
+[[nodiscard]] std::string packageStorageKey(std::string_view scope,
+                                            const SymbolRecord &);
 class HirProgram;
 
 // Dense indexes are snapshot-local lookup handles only. A nonempty entry is a

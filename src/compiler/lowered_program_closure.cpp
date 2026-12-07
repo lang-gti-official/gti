@@ -241,6 +241,13 @@ std::uint64_t constructionSeal(const LoweredProgram &program) {
       output << "package:" << function.id << ':' << record->second.size() << ':'
              << record->second;
   }
+  for (const auto &[id, effects] : program.mir().checkedPackageDefinitions())
+    for (const auto &[root, mode] : effects)
+      output << "package-storage:" << id << ':' << root << ':' << unsigned(mode)
+             << ':'
+             << (program.compiledModuleStorage().contains(root)
+                     ? program.compiledModuleStorage().at(root)
+                     : "<unbound>");
   const auto &ids = program.instanceIdentities();
   for (const auto *rows : {&ids.classes, &ids.functions, &ids.constructors,
                            &ids.destructors, &ids.lambdas}) {

@@ -2108,7 +2108,8 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
   // Recompute after discovery. Editor-only omissions have no record, and
   // ambiguous concrete identities may never select a native definition.
   std::optional<PackageInstanceKeys> packageKeys;
-  for (const auto &[id, record] : hir.packageEntries()) {
+  for (const auto &[id, entry] : hir.packageEntries()) {
+    const auto &record = entry.record;
     if (!record || !hir.findFunctionInstance(id) ||
         !sourceMir.findFunctionInstance(id)) {
       addIssue(build.issues, LoweredProgramIssueKind::FrontendMismatch,
@@ -2119,11 +2120,31 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
     if (!packageKeys)
       packageKeys.emplace(semantics, hir);
     auto symbol = packageKeys->symbol(record->scope, f.id);
-    if (!f.bodyOmitted || !f.body.roots.empty() ||
+    std::map<std::string, bool> rebound;
+    for (auto [root, mode] : entry.storage) {
+      const auto *s = semantics.database().findSymbol(root);
+      auto name = s ? packageStorageKey(record->scope, *s) : std::string{};
+      if (name.empty() || !record->symbols.contains(name) ||
+          !rebound.emplace(name, mode == AccessMode::Mutable).second ||
+          (lowered.compiledModuleStorage_.contains(root) &&
+           lowered.compiledModuleStorage_.at(root) != name)) {
+        addIssue(build.issues, LoweredProgramIssueKind::FrontendMismatch,
+                 "unbound checked package storage");
+        return build;
+      }
+      lowered.compiledModuleStorage_.emplace(root, name);
+    }
+    auto effects = record->storage.find(symbol);
+    if ((effects == record->storage.end() ? !rebound.empty()
+                                          : effects->second != rebound) ||
+        !f.bodyOmitted || !f.body.roots.empty() ||
         !sourceMir.checkedPackageDefinition(id) ||
         !optimizedMir.checkedPackageDefinition(id) ||
-        !sourceMir.importedWithoutAmbientStorage(id) ||
-        !optimizedMir.importedWithoutAmbientStorage(id) ||
+        sourceMir.checkedPackageDefinitions().at(id) != entry.storage ||
+        optimizedMir.checkedPackageDefinitions().at(id) != entry.storage ||
+        sourceMir.importedWithoutAmbientStorage(id) != entry.storage.empty() ||
+        optimizedMir.importedWithoutAmbientStorage(id) !=
+            entry.storage.empty() ||
         lowered.identities_.functions.at(f.id - 1).empty() || symbol.empty() ||
         !record->symbols.contains(symbol) ||
         !sourceMir.functionInstances().at(f.id - 1).mayRaiseDefinedFailure) {

@@ -52,7 +52,10 @@ bool directService(const llvm::Function &callee,
           package.runtimeSymbols.contains(callee.getName().str()));
 }
 
-bool portableDefinition(llvm::Function &fn) {
+using Roots = std::unordered_map<llvm::GlobalVariable *, std::string>;
+using Effects = std::map<std::string, bool>;
+bool portableDefinition(llvm::Function &fn, const Roots &roots,
+                        Effects &observed) {
   if (fn.isDeclaration() || fn.isVarArg() || fn.hasGC() ||
       fn.hasPersonalityFn() || fn.hasPrefixData() || fn.hasPrologueData() ||
       fn.hasComdat() || fn.hasSection() ||
@@ -90,9 +93,24 @@ bool portableDefinition(llvm::Function &fn) {
         return false;
       if (call && !call->getCalledFunction())
         return false;
-      for (auto &use : inst.operands())
-        if (!(call && call->isCallee(&use)) && !localConstant(*use))
+      for (auto &use : inst.operands()) {
+        if ((call && call->isCallee(&use)) || localConstant(*use))
+          continue;
+        // Accept direct scalar loads/stores only. An escaping address or
+        // pointer arithmetic cannot be justified by a root read/write row.
+        auto *global = llvm::dyn_cast<llvm::GlobalVariable>(use.get());
+        if (!global || !roots.contains(global))
           return false;
+        if (auto *load = llvm::dyn_cast<llvm::LoadInst>(&inst);
+            load && load->isSimple() && load->getPointerOperand() == global)
+          observed.try_emplace(roots.at(global), false);
+        else if (auto *store = llvm::dyn_cast<llvm::StoreInst>(&inst);
+                 store && store->isSimple() &&
+                 store->getPointerOperand() == global)
+          observed[roots.at(global)] = true;
+        else
+          return false;
+      }
     }
   }
   return true;
@@ -106,24 +124,41 @@ std::unique_ptr<llvm::Module> moduleLike(llvm::Module &source) {
   return result;
 }
 
-// A reusable native closure has no relocations to consumer storage, source
-// locations or callbacks. Propagate exclusions backwards, including through
-// cycles. Private callees need not themselves have an exportable contract.
+// A reusable native closure can reference only verified package storage.
+// Source locations, callbacks and unbound data exclude the whole reverse
+// call graph. Private callees need no separately exportable contract.
 using Definitions =
     std::span<const std::pair<HirFunctionInstanceId, llvm::Function *>>;
 void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
                         const LoweredProgram &program, Definitions definitions,
                         LlvmPackageCode &package, Abi &abi) {
+  auto promised = std::move(package.storageEffects);
+  package.storageEffects.clear();
   if (package.checkedEntries.empty())
     return;
+  Roots storage;
+  std::map<std::string, llvm::GlobalVariable *> byName;
+  for (const auto &[id, name] : package.storageSymbols) {
+    auto *g = module.getGlobalVariable("__gti_native_v1_g" + std::to_string(id),
+                                       true);
+    if (g && g->hasInternalLinkage() && !g->isThreadLocal() &&
+        g->hasInitializer() &&
+        (g->getValueType()->isIntegerTy() ||
+         g->getValueType()->isFloatingPointTy()) &&
+        localConstant(*g->getInitializer())) {
+      storage.emplace(g, name);
+      byName.emplace(name, g);
+    }
+  }
   using Fn = llvm::Function *;
+  std::unordered_map<Fn, Effects> accessed;
   std::unordered_map<Fn, std::vector<Fn>> callers, callees;
   std::unordered_set<Fn> excluded;
   std::vector<Fn> pending;
   for (auto &fn : module) {
     if (directService(fn, package))
       continue;
-    if (!portableDefinition(fn)) {
+    if (!portableDefinition(fn, storage, accessed[&fn])) {
       pending.push_back(&fn);
       continue;
     }
@@ -143,17 +178,61 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
       for (auto *parent : callers[fn])
         pending.push_back(parent);
   }
+  // A native closure may touch only the roots certified by the producer.
+  // Propagate reads and writes independently of the MIR proof, including SCCs.
+  for (auto &[fn, row] : accessed)
+    if (!row.empty() && !excluded.contains(fn))
+      pending.push_back(fn);
+  while (!pending.empty()) {
+    auto *fn = pending.back();
+    pending.pop_back();
+    for (auto *parent : callers[fn]) {
+      if (excluded.contains(parent) || parent == fn)
+        continue;
+      bool changed = false;
+      for (const auto &[name, write] : accessed.at(fn)) {
+        auto [it, added] = accessed.at(parent).try_emplace(name, write);
+        changed |= added || (write && !it->second);
+        it->second |= write;
+      }
+      if (changed)
+        pending.push_back(parent);
+    }
+  }
+  std::set<std::string> used;
   std::vector<std::pair<HirFunctionInstanceId, Fn>> roots;
   for (auto [id, fn] : definitions) {
     if (!package.checkedEntries.contains(id) || excluded.contains(fn) ||
         program.instanceIdentities().functions.at(id - 1).empty())
       continue;
-    if (roots.size() == 4096)
-      break;
+    const auto &name = package.checkedEntries.at(id);
+    const auto &actual = accessed.at(fn);
+    auto expected = promised.find(name);
+    if (expected == promised.end() ? !actual.empty()
+                                   : expected->second != actual)
+      continue;
+    if (roots.size() + used.size() + actual.size() >= 4096)
+      continue;
+    if (!actual.empty()) {
+      package.storageEffects.emplace(name, actual);
+      for (const auto &effect : actual)
+        used.insert(effect.first);
+    }
     roots.emplace_back(id, fn);
     pending.push_back(fn);
   }
   llvm::ValueToValueMapTy values;
+  // The application emits the same weak definition for each rebound root.
+  // The linker coalesces them, including for direct submodule imports.
+  for (const auto &name : used) {
+    auto *global = byName.at(name);
+    auto *shared = new llvm::GlobalVariable(
+        product, global->getValueType(), false,
+        llvm::GlobalValue::WeakODRLinkage, global->getInitializer(), name);
+    shared->setAlignment(global->getAlign());
+    values[global] = shared;
+    package.symbols.insert(name);
+  }
   std::vector<Fn> copied;
   while (!pending.empty()) {
     auto *fn = pending.back();
