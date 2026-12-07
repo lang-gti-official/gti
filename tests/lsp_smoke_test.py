@@ -1124,8 +1124,12 @@ def test_preamble_concept_proofs_across_snapshots(executable, root):
         "import std.string;\nimport std.vector;\n"
         "int count(std::vector<std::string>& names) {\n"
         "  return int(names.size());\n}\n"
+        "int seed() {\n  mut std::vector<std::string> names{};\n"
+        "  names.push_back(std::string(\"b\"));\n  return count(names);\n}\n"
+        "int seeded = seed();\n"
         "int main() {\n  mut std::vector<std::string> names{};\n"
-        "  names.push_back(std::string(\"a\"));\n  return count(names) - 1;\n}\n"
+        "  names.push_back(std::string(\"a\"));\n"
+        "  return count(names) - seeded;\n}\n"
     )
     path.write_text(source, encoding="utf-8")
     uri = path.resolve().as_uri()
