@@ -75,6 +75,33 @@ Reaching zero upstream analyses still requires portable effect and loan
 summaries for the remaining definitions, including storage-dependent calls,
 and reuse of standard-library instances outside the package's coverage.
 
+### Generic instances analysed once per build (2026-12-07)
+
+In the Notes edit on `990fd5eed` plus the package-summary branches, 5,557
+generic instance analyses covered 2,829 distinct instances. About 2,060
+instances were analysed both by the program-effect sweep and again for HIR.
+Only 134 distinct instances involved the application's own types. A build
+now reuses the sweep's analyses for HIR within the same analysis (see
+[the semantic analysis architecture](../architecture/semantic-analysis.md#instance-reuse-within-one-analysis)).
+
+| Notes edit | Before | After |
+| --- | ---: | ---: |
+| Function bodies analysed | 7,960 | 5,677 |
+| Generic instance analyses | 5,557 | 3,274 |
+| Instructions retired (three alternating pairs) | 148.8 billion | 136.0 billion |
+
+HIR, MIR and LLVM counts and the executable are unchanged. A cold build of
+the same application retires 10% fewer instructions (456.8 to 411.0
+billion). `rebuild_work_counts` now records 401 bodies and 167 generic
+analyses for its edit (from 518 and 284).
+
+Generic analysis was about 27% of the edit's main-thread samples, so removing
+the repeats was worth at most about 15%. After it, the largest edit costs
+are LLVM emission (about 20% of samples), MIR verification (17%) and MIR
+lowering (12%). Each still runs for bodies whose inputs did not change, so
+the next reductions are code generation units keyed before IR is emitted and
+the per-function records of RFC 0016 slice 6.
+
 ## RFC 0007: LLVM admission cost (2026-11-18)
 
 Implementation of [RFC 0007](https://github.com/lang-gti-official/rfcs/pull/8)

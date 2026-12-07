@@ -243,6 +243,8 @@ paths = [
   "tests/fixtures/semantic_call_regressions.gti",
   "tests/scalar_temporary_borrow*_test.py",
   "tests/fixtures/call_operator_temporary_borrow.gti",
+  "tests/instance_reuse_tests.cpp",
+  "tests/corpus/gti_corpus.cpp",
   "src/compiler/semantic_*",
   "include/gti/semantic_*",
   "include/gti/generic_constraint.h",

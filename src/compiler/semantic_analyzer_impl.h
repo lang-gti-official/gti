@@ -422,6 +422,10 @@ public:
     // Takes the delta and diagnostics and restores the visitor. A detached
     // base moves back with it. A borrowed base never moved. Call exactly once.
     [[nodiscard]] SemanticInstanceAnalysis finish() {
+      // A build-local reuse places another analyzer's delta in a reserved
+      // gap only where no delta of this analyzer lies.
+      if (visitor.buildLocalInstanceReuse && !visitor.summaryBase)
+        visitor.reserveInstanceRange(visitor.semanticModel);
       visitor.instanceSymbolCeiling =
           visitor.semanticModel.database().symbolIdentityCeiling();
       visitor.instanceLambdaCeiling =
@@ -749,6 +753,9 @@ public:
   // second path: the delta is this analyzer's own earlier output.
   std::shared_ptr<InstanceAnalysisCache> instanceCache;
   std::string instanceCacheContext;
+  // The cache lives only as long as this analysis (an artifact build), so
+  // every unit is as fixed as a trusted one is across editor snapshots.
+  bool buildLocalInstanceReuse = false;
   enum class InstanceReuseState { Unprepared, Active, Unavailable };
   InstanceReuseState instanceReuseState = InstanceReuseState::Unprepared;
   InstanceAnalysisCache::Generation instanceGeneration;
@@ -767,6 +774,11 @@ public:
   [[nodiscard]] bool prepareInstanceReuse();
   [[nodiscard]] std::uint64_t trustedRegistrationFingerprint() const;
   [[nodiscard]] bool trustedUnit(SourceUnitId unit) const;
+  // A unit whose declarations an instance delta may name: a trusted unit,
+  // or any unit when the cache is local to this analysis.
+  [[nodiscard]] bool reusableInstanceUnit(SourceUnitId unit) const {
+    return buildLocalInstanceReuse ? unit != 0 : trustedUnit(unit);
+  }
   [[nodiscard]] bool reusableInstanceType(const SemanticType &type) const;
   [[nodiscard]] bool reusableInstanceKey(const InstanceAnalysisKey &key);
   [[nodiscard]] const Stmt *
@@ -816,6 +828,10 @@ public:
     reserveInstanceRange(result.model);
     if (lateDemandResultClean)
       retainInstance(std::move(key), result, consulted);
+    // Nothing outlives a build-local cache, so its entries serve this
+    // analysis's own later requests at once.
+    if (buildLocalInstanceReuse)
+      publishInstanceAnalyses();
     return result;
   }
 
