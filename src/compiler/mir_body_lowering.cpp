@@ -16486,6 +16486,20 @@ private:
           if (primary.empty())
             if (const auto path = soleStoredReferencePath(capture.type))
               primary = path->first;
+          // The environment field relays a sole compact owner at its stored
+          // reference's declared access: a carrier whose own loan is shared
+          // but whose field is exclusive (a task borrowing read-only through
+          // its mutable stored reference) is held exclusively, never weaker,
+          // as a call relays it.
+          AccessMode primaryAccess = owner.access;
+          if (owner.designatedFields.empty() &&
+              owner.additionalDependencies.empty()) {
+            const auto entries = storedReferenceEntries(capture.type);
+            if (entries.size() == 1 &&
+                entries.front().reference.referenceAccess ==
+                    AccessMode::Mutable)
+              primaryAccess = AccessMode::Mutable;
+          }
           const auto prefixed = [&](const std::vector<SymbolId> &fields) {
             std::vector<SymbolId> result{capture.bindingSymbol};
             result.insert(result.end(), fields.begin(), fields.end());
@@ -16500,7 +16514,7 @@ private:
           dependencies.push_back({.source = ownerPlace(owner.source, primary),
                                   .parent = parent,
                                   .designatedFields = prefixed(primary),
-                                  .access = owner.access});
+                                  .access = primaryAccess});
           for (const auto &nested : owner.additionalDependencies)
             dependencies.push_back(
                 {.source = owner.entry

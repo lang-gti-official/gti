@@ -235,8 +235,12 @@ HirBindingId movedReceiverBinding(const MirBody &body,
 
 // Whether a call takes ownership of its receiver: a consuming (`&&`) member
 // or a once-invoked callable. Any other member called on a moved receiver
-// only aliases it, and the receiver is destroyed when the call ends.
+// only aliases it, and the receiver is destroyed when the call ends. A
+// lambda's body cannot move its captures out, so a once-invoked lambda only
+// uses its environment, which is destroyed when the call ends.
 bool consumesReceiver(const MirProgram &program, const MirInstruction &call) {
+  if (call.lambdaTarget)
+    return false;
   if (call.callableInvocation == CallableInvocationCapability::Once)
     return true;
   if (call.functionTarget)
@@ -353,6 +357,31 @@ void auditBody(const MirProgram &program, const MirBody &body,
       moved(operand);
     if (instruction.receiver)
       moved(*instruction.receiver);
+    // `std::move(f)()` on a callable the call neither consumes nor receives
+    // as a prepared parameter only uses the moved receiver: no lifecycle
+    // event transfers it, so its place still holds it and the scope-exit
+    // drop destroys it, with every task it still owns.
+    if (instruction.kind == MirInstructionKind::Call && instruction.receiver &&
+        !consumesReceiver(program, instruction) &&
+        movedReceiverObligation(body, instruction) == 0) {
+      const MirInstruction *input = receiverInput(body, instruction);
+      for (std::size_t depth = 0; input != nullptr && depth < 4; ++depth) {
+        if (input->operands.size() != 1)
+          break;
+        const MirOperand &source = input->operands.front();
+        if (source.kind == MirOperandKind::Move && source.place != 0 &&
+            input->lifecycle.empty()) {
+          for (const MirDropObligation &obligation : body.dropObligations)
+            if (tasks[obligation.id] && obligation.place == source.place &&
+                state[obligation.id])
+              state[holds(obligation.id)] = true;
+          break;
+        }
+        if (source.kind != MirOperandKind::Value)
+          break;
+        input = valueDefinition(body, source.value);
+      }
+    }
     // A consuming member that aliases a caller-owned receiver temporary
     // finishes the receiver's tasks itself (it owns them like a by-value
     // parameter); the temporary the caller destroys afterwards holds none.

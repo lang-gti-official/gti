@@ -3958,11 +3958,18 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
               continue;
             auto inputs = dependencySources(
                 dependencySources, instruction.operands[index], 0, true);
+            // A sole compact owner is relayed at the field's declared access:
+            // a shared loan through an exclusive stored reference is held
+            // exclusively, never weaker, as a call relays it.
             if (paths.size() == 1 && inputs.size() == 1 &&
                 inputs.front().designatedFields.empty() &&
-                inputs.front().access ==
-                    paths.front().reference.referenceAccess)
+                (inputs.front().access ==
+                     paths.front().reference.referenceAccess ||
+                 paths.front().reference.referenceAccess ==
+                     AccessMode::Mutable)) {
               inputs.front().designatedFields = paths.front().fields;
+              inputs.front().access = paths.front().reference.referenceAccess;
+            }
             for (const auto &path : paths) {
               const auto input = std::find_if(
                   inputs.begin(), inputs.end(), [&](const auto &candidate) {
