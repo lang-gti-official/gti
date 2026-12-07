@@ -1,0 +1,19 @@
+// A connection to a port nobody listens on fails with `connection_refused`,
+// whether the host reports it at once or once the attempt completes.
+//@ run-pass
+//@ exit-code: 0
+import std.async;
+import std.async.tcp;
+import std.tcp;
+
+async int32_t drive() {
+  auto any = std::tcp::socket_address(std::tcp::ipv4_address::loopback(), uint16_t(0));
+  mut auto server = std::async::tcp::listener::bind(any).expect("bind");
+  auto endpoint = server.local_address().expect("address");
+  server.close().expect("close");
+  auto attempt = await std::async::tcp::connect(endpoint);
+  if (attempt) { return 1; }
+  return attempt.error() == std::tcp::errc::connection_refused ? 0 : 2;
+}
+
+int main() { return std::async::run(drive()); }

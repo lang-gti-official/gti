@@ -1,0 +1,14 @@
+export module detail_tcp_readiness_impl;
+
+// The host readiness wait shared by std.tcp's poller and the std.async
+// reactor. Each caller passes parallel arrays of descriptors, interest bits
+// and the runtime identities the descriptors carried when registered; an
+// entry whose identity no longer matches reports the stale bit (16) and no
+// readiness.
+namespace gti_internal {
+namespace runtime {
+export extern "C" {
+uint32_t gti_rt_tcp_poll_v1(const int32_t* descriptors, const uint32_t* interests, const uint64_t* identities, uint32_t* ready, uint64_t count, int64_t timeout_ms, uint64_t* output_ready_count);
+}
+}
+}

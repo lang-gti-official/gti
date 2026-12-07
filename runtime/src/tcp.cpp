@@ -11,6 +11,13 @@ extern "C" {
 gti_tcp_status_v1 gti_rt_tcp_connect_v1(const uint8_t *, int64_t, int32_t *) {
   return GTI_TCP_UNSUPPORTED_V1;
 }
+gti_tcp_status_v1 gti_rt_tcp_connect_start_v1(const uint8_t *, int32_t *,
+                                              uint32_t *) {
+  return GTI_TCP_UNSUPPORTED_V1;
+}
+gti_tcp_status_v1 gti_rt_tcp_connect_finish_v1(int32_t) {
+  return GTI_TCP_UNSUPPORTED_V1;
+}
 gti_tcp_status_v1 gti_rt_tcp_listen_v1(const uint8_t *, int32_t,
                                        gti_tcp_listen_flags_v1, int32_t *) {
   return GTI_TCP_UNSUPPORTED_V1;
@@ -367,6 +374,52 @@ gti_tcp_status_v1 gti_rt_tcp_connect_v1(const uint8_t *address,
   }
   recordIdentity(descriptor);
   *output_descriptor = descriptor;
+  return GTI_TCP_OK_V1;
+}
+
+gti_tcp_status_v1 gti_rt_tcp_connect_start_v1(const uint8_t *address,
+                                              int32_t *output_descriptor,
+                                              uint32_t *output_pending) {
+  sockaddr_storage storage{};
+  socklen_t length = 0;
+  if (output_descriptor == nullptr || output_pending == nullptr ||
+      !decodeAddress(address, storage, length)) {
+    return GTI_TCP_INVALID_ARGUMENT_V1;
+  }
+  *output_descriptor = -1;
+  *output_pending = 0;
+  const int descriptor = openStreamSocket(storage.ss_family);
+  if (descriptor < 0) {
+    return classify(errno);
+  }
+  if (!prepareDescriptor(descriptor) || !setNonblocking(descriptor, true)) {
+    const int error = errno;
+    closeQuietly(descriptor);
+    return classify(error);
+  }
+  const int result =
+      connect(descriptor, reinterpret_cast<sockaddr *>(&storage), length);
+  if (result != 0 && errno != EINPROGRESS && errno != EINTR) {
+    const int error = errno;
+    closeQuietly(descriptor);
+    return classify(error);
+  }
+  recordIdentity(descriptor);
+  *output_pending = result != 0 ? 1 : 0;
+  *output_descriptor = descriptor;
+  return GTI_TCP_OK_V1;
+}
+
+gti_tcp_status_v1 gti_rt_tcp_connect_finish_v1(int32_t descriptor) {
+  int pending = 0;
+  socklen_t pendingLength = sizeof(pending);
+  if (getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &pending, &pendingLength) !=
+      0) {
+    return classify(errno);
+  }
+  if (pending != 0) {
+    return classify(pending);
+  }
   return GTI_TCP_OK_V1;
 }
 

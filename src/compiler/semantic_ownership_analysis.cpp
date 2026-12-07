@@ -7298,6 +7298,18 @@ auto SemanticVisitor::Impl::genericReturnBorrowContract(
         if (borrowAccess(expanded[position]) == AccessMode::Mutable)
           contract.access = AccessMode::Mutable;
       }
+    // An async member's task borrows its receiver at the receiver's access.
+    // A member that also takes borrowing parameters, and a consuming member,
+    // are rejected where they are declared (GTI-S2131): a contract cannot yet
+    // union a receiver with argument suppliers.
+    if (ownerClass != 0 && !staticMember &&
+        syntax.receiverMutability() != ReceiverMutability::Consuming) {
+      contract.origin = BorrowOriginKind::Receiver;
+      contract.access = receiverAllowsMutation(syntax.receiverMutability())
+                            ? AccessMode::Mutable
+                            : AccessMode::ReadOnly;
+      return contract;
+    }
     // A task with no borrowing input borrows nothing: like a carrier result
     // no input can supply, it is implicitly `static`.
     if (suppliers.empty()) {

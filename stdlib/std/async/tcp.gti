@@ -1,0 +1,416 @@
+export module async.tcp;
+
+// <std/async/tcp> -- TCP streams and listeners whose waits suspend the
+// calling task instead of blocking the thread (draft RFC 0015, async slice
+// 4). They share std.tcp's `errc`, `socket_address` and `shutdown_mode`, and
+// have their own owner types: a blocking socket and one whose waits go to
+// the scheduler are different states, so a value converts between the two
+// by move (`from_blocking`, `into_blocking`).
+//
+// Each socket here owns a nonblocking std.tcp socket. An operation tries the
+// host call first; when the host reports `would_block`, the task parks on
+// the std.async reactor until the descriptor is ready, then tries again.
+// Readiness is a hint, so a woken operation may park more than once. A task
+// asked to cancel ends its current or next socket wait with
+// `errc::cancelled`; bytes already received stay buffered and bytes already
+// sent stay sent.
+//
+// A stream owns its buffers, as `std::tcp::buffered_stream` does: `fill`
+// receives into the input buffer, `buffered()` views what arrived and
+// `consume` discards it; `write` queues bytes and `flush_output` sends them.
+// The waiting operations are async members whose task borrows only the
+// stream, so the borrow rules keep the stream from being used, moved or
+// dropped while one of them is pending.
+
+#if target.os == "windows"
+#error "std/async/tcp currently exposes only the POSIX socket runtime."
+#endif
+
+import std.async;
+import std.tcp;
+import std.span;
+import std.string;
+import std.string_view;
+import std.vector;
+
+export namespace std::async::tcp {
+  /// A connected TCP stream with owned input and output buffers whose
+  /// waiting operations suspend the calling task. It owns its descriptor
+  /// and closes it once, like `std::tcp::stream`.
+  [[unsafe_transfer, no_share]] class stream {
+    mut std::tcp::stream inner;
+    mut std::vector<uint8_t> input;
+    mut std::size_t start = 0;
+    mut std::size_t finish = 0;
+    mut std::vector<uint8_t> output = std::vector<uint8_t>();
+
+    stream(std::tcp::stream nonblocking, std::size_t capacity)
+        : inner(std::move(nonblocking)), input(std::vector<uint8_t>()) {
+      this.input.resize(capacity == std::size_t(0) ? std::size_t(1) : capacity);
+    }
+
+    // Moves unread bytes to the front so the free tail is as large as
+    // possible.
+    void compact() mut {
+      if (this.start == std::size_t(0)) {
+        return;
+      }
+      std::size_t count = this.finish - this.start;
+      mut std::size_t index = 0;
+      while (index < count) {
+        this.input[index] = this.input[this.start + index];
+        index++;
+      }
+      this.start = 0;
+      this.finish = count;
+    }
+
+    // Suspends until the socket is ready for `interest` (1 read, 2 write),
+    // has hung up or failed.
+    async expected<void, std::tcp::errc> ready(uint32_t interest) {
+      mut gti_internal::tcp_registration record{};
+      ?this.inner.describe_readiness(record);
+      gti_internal::async_readiness wait{record.descriptor, record.identity, interest};
+      auto woke = await std::move(wait);
+      if (!woke) {
+        return unexpected(std::tcp::errc::cancelled);
+      }
+      return;
+    }
+
+    // Receives once into the free tail, waiting until something arrives;
+    // returns the count (0 at end of stream).
+    async expected<std::size_t, std::tcp::errc> receive_more() mut {
+      this.compact();
+      std::size_t capacity = this.input.size();
+      if (this.finish == capacity) {
+        return unexpected(std::tcp::errc::resource_exhausted);
+      }
+      while (true) {
+        mut bool blocked = false;
+        {
+          mut auto storage = this.input.as_mutable_span();
+          mut auto tail = storage.subspan(this.finish, capacity - this.finish);
+          auto received = this.inner.receive(tail);
+          if (received) {
+            this.finish += received.value();
+            return received.value();
+          }
+          if (received.error() != std::tcp::errc::would_block) {
+            return unexpected(received.error());
+          }
+          blocked = true;
+        }
+        if (blocked) {
+          ?await this.ready(uint32_t(1));
+        }
+      }
+    }
+
+  public:
+    stream(stream& other) = delete;
+    stream(stream&& other) = default;
+
+    /// Takes over a connected blocking stream, switches it to nonblocking
+    /// mode and gives it a `capacity`-byte input buffer (a zero capacity is
+    /// promoted to one byte). Its read and write timeouts no longer apply:
+    /// bound a wait with `std::async::timeout` instead.
+    static expected<stream, std::tcp::errc> from_blocking(
+        std::tcp::stream blocking, std::size_t capacity = std::size_t(8192)) {
+      mut std::tcp::stream socket = std::move(blocking);
+      ?socket.set_nonblocking(true);
+      return stream(std::move(socket), capacity);
+    }
+
+    /// Gives the socket back as a blocking `std::tcp::stream`. Buffered input
+    /// and queued output are discarded.
+    expected<std::tcp::stream, std::tcp::errc> into_blocking() && {
+      mut std::tcp::stream socket = std::move(this.inner);
+      ?socket.set_nonblocking(false);
+      return std::move(socket);
+    }
+
+    bool is_open() { return this.inner.is_open(); }
+
+    /// Bytes received and not yet consumed.
+    std::size_t available() { return this.finish - this.start; }
+
+    /// Bytes queued and not yet sent.
+    std::size_t unflushed() { return this.output.size(); }
+
+    /// Returns the available count, receiving once only when nothing is
+    /// available: it suspends until bytes arrive. Zero means the peer
+    /// finished sending.
+    async expected<std::size_t, std::tcp::errc> fill() mut {
+      if (this.start == this.finish) {
+        this.start = 0;
+        this.finish = 0;
+        ?await this.receive_more();
+      }
+      return this.finish - this.start;
+    }
+
+    /// Receives until the available bytes contain `delimiter` and returns
+    /// the length of the frame through it. At end of stream it returns the
+    /// remaining (unterminated) count, zero when nothing is left. A frame
+    /// longer than the input buffer fails with `resource_exhausted`.
+    async expected<std::size_t, std::tcp::errc> fill_until(uint8_t delimiter) mut {
+      mut std::size_t scanned = 0;
+      while (true) {
+        while (this.start + scanned < this.finish) {
+          if (this.input[this.start + scanned] == delimiter) {
+            return scanned + std::size_t(1);
+          }
+          scanned++;
+        }
+        std::size_t count = ?await this.receive_more();
+        if (count == std::size_t(0)) {
+          return this.finish - this.start;
+        }
+      }
+    }
+
+    /// Every available byte, borrowed from this stream's buffer.
+    std::span<uint8_t, this> buffered() {
+      auto all = this.input.as_span();
+      return all.subspan(this.start, this.finish - this.start);
+    }
+
+    /// Discards `count` available bytes; `count` must not exceed
+    /// available().
+    void consume(std::size_t count) mut {
+      gti_internal::require_container_argument(count <= this.finish - this.start);
+      this.start += count;
+    }
+
+    /// Queues every byte of `bytes`; nothing is sent until `flush_output`.
+    void write(std::span<uint8_t>& bytes) mut {
+      mut std::size_t index = 0;
+      while (index < bytes.size()) {
+        this.output.push_back(bytes[index]);
+        index++;
+      }
+    }
+
+    /// Queues the UTF-8 code units of `text`.
+    void write_text(std::string_view text) mut {
+      mut std::size_t index = 0;
+      while (index < text.size()) {
+        this.output.push_back(uint8_t(text[index]));
+        index++;
+      }
+    }
+
+    /// Sends every queued byte, suspending while the host has no send
+    /// capacity. On failure the unsent suffix stays queued.
+    async expected<void, std::tcp::errc> flush_output() mut {
+      mut std::size_t sent = 0;
+      mut std::tcp::errc failure = std::tcp::errc::failed;
+      mut bool failed = false;
+      while (sent < this.output.size()) {
+        mut bool blocked = false;
+        {
+          auto all = this.output.as_span();
+          auto rest = all.subspan(sent, this.output.size() - sent);
+          auto count = this.inner.send(rest);
+          if (count && count.value() != std::size_t(0)) {
+            sent += count.value();
+          } else if (!count && count.error() == std::tcp::errc::would_block) {
+            blocked = true;
+          } else {
+            failure = count ? std::tcp::errc::broken_pipe : count.error();
+            failed = true;
+          }
+        }
+        if (failed) {
+          break;
+        }
+        if (blocked) {
+          auto woke = await this.ready(uint32_t(2));
+          if (!woke) {
+            failure = woke.error();
+            failed = true;
+            break;
+          }
+        }
+      }
+      // Keep the unsent suffix at the front for a later retry.
+      std::size_t remaining = this.output.size() - sent;
+      mut std::size_t index = 0;
+      while (index < remaining) {
+        this.output[index] = this.output[sent + index];
+        index++;
+      }
+      this.output.resize(remaining);
+      if (failed) {
+        return unexpected(failure);
+      }
+      return;
+    }
+
+    /// Flushes, then ends the write direction so the peer observes end of
+    /// stream.
+    async expected<void, std::tcp::errc> finish_output() mut {
+      ?await this.flush_output();
+      return this.inner.shutdown(std::tcp::shutdown_mode::write);
+    }
+
+    /// Ends one or both directions; never waits.
+    expected<void, std::tcp::errc> shutdown(std::tcp::shutdown_mode how) mut {
+      return this.inner.shutdown(how);
+    }
+
+    expected<std::tcp::socket_address, std::tcp::errc> local_address() {
+      return this.inner.local_address();
+    }
+    expected<std::tcp::socket_address, std::tcp::errc> peer_address() {
+      return this.inner.peer_address();
+    }
+
+    expected<void, std::tcp::errc> set_nodelay(bool enabled) mut {
+      return this.inner.set_nodelay(enabled);
+    }
+    expected<void, std::tcp::errc> set_keepalive(bool enabled) mut {
+      return this.inner.set_keepalive(enabled);
+    }
+
+    /// Closes the descriptor once; never waits and sends nothing queued. A
+    /// second call reports `not_open`.
+    expected<void, std::tcp::errc> close() mut { return this.inner.close(); }
+  };
+
+  /// One accepted connection and the peer address the host reported.
+  struct incoming {
+    mut stream connection;
+    std::tcp::socket_address peer;
+    incoming(stream accepted, std::tcp::socket_address from)
+        : connection(std::move(accepted)), peer(from) {}
+    incoming(incoming& other) = delete;
+    incoming(incoming&& other) = default;
+  };
+
+  /// A listening TCP socket whose `accept` suspends the calling task until a
+  /// connection is pending.
+  [[unsafe_transfer, no_share]] class listener {
+    mut std::tcp::listener inner;
+
+    listener(std::tcp::listener nonblocking) : inner(std::move(nonblocking)) {}
+
+    async expected<void, std::tcp::errc> acceptable() {
+      mut gti_internal::tcp_registration record{};
+      ?this.inner.describe_readiness(record);
+      gti_internal::async_readiness wait{record.descriptor, record.identity, uint32_t(1)};
+      auto woke = await std::move(wait);
+      if (!woke) {
+        return unexpected(std::tcp::errc::cancelled);
+      }
+      return;
+    }
+
+  public:
+    listener(listener& other) = delete;
+    listener(listener&& other) = default;
+
+    /// Binds and listens on `address`, as `std::tcp::listener::bind`. Port 0
+    /// asks the host for an ephemeral port; read it back with
+    /// `local_address()`. Binding never waits.
+    static expected<listener, std::tcp::errc> bind(std::tcp::socket_address& address,
+                                                   int32_t backlog = int32_t(0)) {
+      std::tcp::listener blocking = ?std::tcp::listener::bind(address, backlog);
+      return listener::from_blocking(std::move(blocking));
+    }
+
+    /// Takes over a blocking listener and switches it to nonblocking mode.
+    static expected<listener, std::tcp::errc> from_blocking(std::tcp::listener blocking) {
+      mut std::tcp::listener socket = std::move(blocking);
+      ?socket.set_nonblocking(true);
+      return listener(std::move(socket));
+    }
+
+    bool is_open() { return this.inner.is_open(); }
+
+    /// Accepts one connection, suspending until one is pending, and gives it
+    /// an 8192-byte input buffer.
+    async expected<incoming, std::tcp::errc> accept_from() mut {
+      while (true) {
+        auto accepted = this.inner.accept_from();
+        if (accepted) {
+          mut std::tcp::incoming owned = std::move(accepted).value();
+          stream connection = ?stream::from_blocking(std::move(owned.connection));
+          return incoming(std::move(connection), owned.peer);
+        }
+        if (accepted.error() != std::tcp::errc::would_block) {
+          return unexpected(accepted.error());
+        }
+        ?await this.acceptable();
+      }
+    }
+
+    /// As `accept_from`, without the peer address.
+    async expected<stream, std::tcp::errc> accept() mut {
+      mut incoming accepted = ?await this.accept_from();
+      return std::move(accepted.connection);
+    }
+
+    expected<std::tcp::socket_address, std::tcp::errc> local_address() {
+      return this.inner.local_address();
+    }
+
+    expected<void, std::tcp::errc> close() mut { return this.inner.close(); }
+  };
+
+  /// Connects to `address`, suspending while the connection is set up.
+  async expected<stream, std::tcp::errc> connect(std::tcp::socket_address address) {
+    mut uint8_t record[24] = {};
+    address.encode(record);
+    mut int32_t descriptor = -1;
+    mut uint32_t pending = 0;
+    mut uint32_t status = 0;
+    unsafe {
+      status = gti_internal::runtime::gti_rt_tcp_connect_start_v1(&record[0], &descriptor, &pending);
+    }
+    ?std::tcp::detail::check(status);
+    // The stream owns the descriptor from here: a failed or cancelled
+    // connection closes it.
+    mut std::tcp::stream socket = std::tcp::stream(gti_internal::tcp_socket_handle(descriptor));
+    if (pending != uint32_t(0)) {
+      mut gti_internal::tcp_registration registration{};
+      ?socket.describe_readiness(registration);
+      gti_internal::async_readiness wait{registration.descriptor, registration.identity, uint32_t(2)};
+      auto woke = await std::move(wait);
+      if (!woke) {
+        return unexpected(std::tcp::errc::cancelled);
+      }
+      ?std::tcp::detail::check(gti_internal::runtime::gti_rt_tcp_connect_finish_v1(descriptor));
+    }
+    return stream::from_blocking(std::move(socket));
+  }
+
+  /// Connects to the first reachable endpoint of `host:port`, trying the
+  /// resolved addresses in order; the last attempt's error is returned when
+  /// none connect, and a cancelled attempt stops the search. Name
+  /// resolution itself blocks the thread.
+  async expected<stream, std::tcp::errc> connect(std::string_view host, uint16_t port) {
+    std::vector<std::tcp::socket_address> endpoints = ?std::tcp::resolve(host, port);
+    mut std::tcp::errc last = std::tcp::errc::name_not_found;
+    for (auto& endpoint : endpoints) {
+      auto attempt = await std::async::tcp::connect(endpoint);
+      if (attempt) {
+        return std::move(attempt).value();
+      }
+      last = attempt.error();
+      if (last == std::tcp::errc::cancelled) {
+        break;
+      }
+    }
+    return unexpected(last);
+  }
+
+  /// Binds a listener on the first resolved address of `host:port` that
+  /// binds, as `std::tcp::listen`. Binding never waits.
+  expected<listener, std::tcp::errc> listen(std::string_view host, uint16_t port,
+                                            int32_t backlog = int32_t(0)) {
+    std::tcp::listener blocking = ?std::tcp::listen(host, port, backlog);
+    return listener::from_blocking(std::move(blocking));
+  }
+}

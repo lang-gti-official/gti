@@ -78,6 +78,7 @@ import std.vector;
 // zones and formatting, which the scheduler does not use. A program names
 // the argument types by importing std.chrono, which exports this same unit.
 import "detail/chrono_core.gti";
+import "detail/tcp_readiness.gti";
 import std.cthread;
 import std.numeric;
 
@@ -96,6 +97,7 @@ namespace gti_internal {
   constexpr uint8_t async_park_timer = 2;
   constexpr uint8_t async_park_group = 3;
   constexpr uint8_t async_park_select = 4;
+  constexpr uint8_t async_park_io = 5;
 
   // Counts completed frames on this thread: each completing frame records
   // the next number in its header's `wait_token`.
@@ -478,6 +480,129 @@ namespace gti_internal {
     }
   }
 
+  // The reactor: one entry per frame parked on a socket's readiness, in
+  // parallel thread-local vectors that the host wait reads directly. A
+  // parked frame's `wait_token` holds its entry's index, kept current when
+  // a removal moves the last entry into the gap, so a cancelled wait leaves
+  // in O(1). The identity is the one the descriptor carried when the frame
+  // parked: a descriptor closed and reused meanwhile reports itself stale,
+  // and its frame wakes to find out.
+  thread_local mut std::vector<int32_t> async_io_descriptors{};
+  thread_local mut std::vector<uint32_t> async_io_interests{};
+  thread_local mut std::vector<uint64_t> async_io_identities{};
+  thread_local mut std::vector<uint32_t> async_io_ready{};
+  struct async_io_waiter {
+    mut gti_internal::async_waker waker;
+    async_io_waiter(gti_internal::async_waker waker) : waker(waker) {}
+  };
+  thread_local mut std::vector<gti_internal::async_io_waiter> async_io_wakers{};
+
+  // Parks `waker` until `descriptor` is ready for `interest` (read 1,
+  // write 2), has hung up or failed.
+  void async_io_park(int32_t descriptor, uint64_t identity, uint32_t interest,
+                     gti_internal::async_waker waker) {
+    gti_internal::async_waker_set_park(waker, async_park_io);
+    async_io_descriptors.push_back(descriptor);
+    async_io_interests.push_back(interest);
+    async_io_identities.push_back(identity);
+    async_io_ready.push_back(uint32_t(0));
+    gti_internal::async_io_waiter entry{waker};
+    async_io_wakers.push_back(entry);
+    gti_internal::async_waker_set_wait_token(waker, async_io_wakers.size() - 1);
+  }
+
+  // Removes the entry at `index` and returns its waker.
+  gti_internal::async_waker async_io_remove(uint64_t index) {
+    gti_internal::async_waker waker = async_io_wakers[index].waker;
+    uint64_t last = async_io_wakers.size() - 1;
+    if (index != last) {
+      int32_t descriptor = async_io_descriptors[last];
+      uint32_t interest = async_io_interests[last];
+      uint64_t identity = async_io_identities[last];
+      uint32_t ready = async_io_ready[last];
+      gti_internal::async_waker moved = async_io_wakers[last].waker;
+      async_io_descriptors[index] = descriptor;
+      async_io_interests[index] = interest;
+      async_io_identities[index] = identity;
+      async_io_ready[index] = ready;
+      async_io_wakers[index].waker = moved;
+      gti_internal::async_waker_set_wait_token(moved, index);
+    }
+    async_io_descriptors.pop_back();
+    async_io_interests.pop_back();
+    async_io_identities.pop_back();
+    async_io_ready.pop_back();
+    async_io_wakers.pop_back();
+    return waker;
+  }
+
+  // Waits up to `timeout_ms` (negative: until one is ready) for the parked
+  // sockets, then queues every frame whose socket reported anything:
+  // readiness, a hang-up, an error or a stale identity. Readiness is a hint,
+  // so a woken frame retries its operation and may park again. The scheduler
+  // cannot continue without the host wait, so its failure is a panic.
+  void async_poll_io(int64_t timeout_ms) {
+    uint64_t count = async_io_wakers.size();
+    mut uint64_t live = 0;
+    mut uint32_t status = 0;
+    unsafe {
+      status = gti_internal::runtime::gti_rt_tcp_poll_v1(
+          &async_io_descriptors[0], &async_io_interests[0],
+          &async_io_identities[0], &async_io_ready[0], count, timeout_ms,
+          &live);
+    }
+    if (status != uint32_t(0)) {
+      gti_internal::panic("std::async: the socket readiness wait failed");
+    }
+    mut uint64_t index = 0;
+    while (index < async_io_wakers.size()) {
+      if (async_io_ready[index] != uint32_t(0)) {
+        gti_internal::async_waker woken = async_io_remove(index);
+        gti_internal::async_waker_set_park(woken, async_park_none);
+        async_enqueue(woken);
+      } else {
+        index += 1;
+      }
+    }
+  }
+
+  // What `run` does when no frame is queued: wait for the earliest timer,
+  // a parked socket, or whichever comes first. Under the virtual clock a
+  // socket wait does not block while a timer is pending: the sockets are
+  // polled once and, if none is ready, the clock jumps to the deadline.
+  void async_idle() {
+    if (async_io_wakers.empty()) {
+      if (async_timers.empty()) {
+        gti_internal::panic("std::async::run: no runnable task");
+      }
+      async_wait_for_timer();
+      return;
+    }
+    if (async_timers.empty()) {
+      async_poll_io(int64_t(-1));
+      return;
+    }
+    if (async_virtual_clock) {
+      async_poll_io(int64_t(0));
+      if (async_queue_length == 0) {
+        async_wait_for_timer();
+      }
+      return;
+    }
+    // The host wait counts whole milliseconds: round up, so a timer is never
+    // woken early; a deadline already passed polls without blocking.
+    auto remaining = std::checked_sub(async_timers[0].deadline, async_clock_now());
+    mut int64_t timeout_ms = 0;
+    if (remaining && remaining.value() > 0) {
+      int64_t nanoseconds = remaining.value();
+      timeout_ms = nanoseconds / 1000000;
+      if (nanoseconds % 1000000 != 0) {
+        timeout_ms += 1;
+      }
+    }
+    async_poll_io(timeout_ms);
+  }
+
   // Asks the task whose frame is `frame` to cancel: sets its sticky flag and
   // ends its current wait early. A request on a frame parked on a task
   // travels down the chain of awaited tasks to the frame that waits on a
@@ -507,9 +632,14 @@ namespace gti_internal {
         async_group_cancel_members(gti_internal::async_waker_wait_token(frame));
         return;
       } else {
-        if (park == async_park_timer) {
-          [[discard]] async_timer_remove(
-              gti_internal::async_waker_wait_token(frame));
+        if (park == async_park_timer || park == async_park_io) {
+          if (park == async_park_timer) {
+            [[discard]] async_timer_remove(
+                gti_internal::async_waker_wait_token(frame));
+          } else {
+            [[discard]] async_io_remove(
+                gti_internal::async_waker_wait_token(frame));
+          }
           async_mark_interrupted(frame);
           gti_internal::async_waker_set_park(frame, async_park_none);
           async_enqueue(frame);
@@ -645,10 +775,11 @@ export namespace std::async {
     // queued at that point, so expired timers wait at most one round.
     while (!gti_internal::async_task_ready(task)) {
       if (gti_internal::async_queue_length == 0) {
-        if (gti_internal::async_timers.empty()) {
-          gti_internal::panic("std::async::run: no runnable task");
-        }
-        gti_internal::async_wait_for_timer();
+        gti_internal::async_idle();
+      } else if (!gti_internal::async_io_wakers.empty()) {
+        // Sockets are polled once per round, so a busy run queue cannot
+        // starve them.
+        gti_internal::async_poll_io(int64_t(0));
       }
       gti_internal::async_expire_timers();
       mut uint64_t round = gti_internal::async_queue_length;
@@ -1185,4 +1316,40 @@ for concept std::awaitable<gti_internal::async_select> {
     gti_internal::async_cancel(operand.first);
     gti_internal::async_cancel(operand.second);
   }
+};
+
+// A wait for a socket's readiness, for std.async.tcp. Only trusted std
+// source can name it, so no descriptor reaches application code. A request
+// on the waiting frame removes its reactor entry and ends the wait with
+// `wait_error::cancelled`; a request made earlier ends it before it parks.
+export namespace gti_internal {
+  struct async_readiness {
+    int32_t descriptor;
+    uint64_t identity;
+    uint32_t interest;
+    async_readiness(int32_t descriptor, uint64_t identity, uint32_t interest)
+        : descriptor(descriptor), identity(identity), interest(interest) {}
+  };
+}
+
+for concept std::awaitable<gti_internal::async_readiness> {
+  using result_type = expected<void, std::async::wait_error>;
+  bool await_suspend(gti_internal::async_readiness& operand,
+                     gti_internal::async_waker waker) {
+    if (gti_internal::async_cancel_requested(waker)) {
+      gti_internal::async_mark_interrupted(waker);
+      return false;
+    }
+    gti_internal::async_io_park(operand.descriptor, operand.identity,
+                                operand.interest, waker);
+    return true;
+  }
+  result_type await_resume(gti_internal::async_readiness operand,
+                           gti_internal::async_waker waker) {
+    if (gti_internal::async_take_interrupted(waker)) {
+      return unexpected(std::async::wait_error::cancelled);
+    }
+    return expected<void, std::async::wait_error>();
+  }
+  void await_cancel(gti_internal::async_readiness& operand) {}
 };

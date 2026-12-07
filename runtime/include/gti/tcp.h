@@ -86,6 +86,20 @@ gti_tcp_status_v1 gti_rt_tcp_connect_v1(const uint8_t *address,
                                         int64_t timeout_ms,
                                         int32_t *output_descriptor);
 
+// Starts a connection without waiting: creates a nonblocking stream socket
+// and begins connecting it to address. *output_pending is 1 when the attempt
+// is still in progress; wait for the descriptor to become writable, then call
+// gti_rt_tcp_connect_finish_v1. The descriptor stays nonblocking,
+// close-on-exec, never raises SIGPIPE and already has its identity.
+gti_tcp_status_v1 gti_rt_tcp_connect_start_v1(const uint8_t *address,
+                                              int32_t *output_descriptor,
+                                              uint32_t *output_pending);
+
+// Reports how a connection started by gti_rt_tcp_connect_start_v1 ended,
+// once its descriptor is writable: GTI_TCP_OK_V1 when connected, or the
+// pending error. Closes nothing.
+gti_tcp_status_v1 gti_rt_tcp_connect_finish_v1(int32_t descriptor);
+
 // Creates, binds and listens on address. backlog <= 0 selects the host
 // default.
 gti_tcp_status_v1 gti_rt_tcp_listen_v1(const uint8_t *address, int32_t backlog,

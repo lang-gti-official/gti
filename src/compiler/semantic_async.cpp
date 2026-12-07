@@ -174,9 +174,37 @@ auto SemanticVisitor::Impl::checkAsyncDeclaration(
   if (functionInfo == nullptr)
     return;
   if (functionInfo->ownerClass != 0 || stmt.definitionOwner()) {
-    unsupported("Async member functions are not supported yet; declare a "
-                "namespace-scope async function.");
-    return;
+    if (functionInfo->virtualMethod || functionInfo->overrideMethod ||
+        functionInfo->pureVirtual) {
+      unsupported("A virtual member function cannot be async yet.");
+      return;
+    }
+    if (stmt.receiverMutability() == ReceiverMutability::Consuming) {
+      unsupported("A consuming ('&&') member function cannot be async yet.");
+      return;
+    }
+    if (stmt.name().lexeme.starts_with("operator")) {
+      unsupported("An operator cannot be async yet.");
+      return;
+    }
+    if (!functionInfo->staticMember)
+      for (std::size_t index = 0; index < functionInfo->parameterTypes.size();
+           ++index) {
+        const SemanticType &type = functionInfo->parameterTypes[index];
+        if (type.kind != SemanticType::Reference &&
+            !containsBorrowedState(type))
+          continue;
+        const std::string name = index < stmt.parameters().size()
+                                     ? stmt.parameters()[index].name.lexeme
+                                     : std::string("a parameter");
+        unsupported("An async member function cannot take reference or "
+                    "borrowing parameters yet, as '" +
+                    name +
+                    "' does: its task would borrow both the receiver and the "
+                    "argument. Pass owned values, or declare a static or "
+                    "namespace-scope async function.");
+        return;
+      }
   }
   if (functionInfo->entryPoint) {
     unsupported("'main' cannot be async yet; an async entry point is an open "

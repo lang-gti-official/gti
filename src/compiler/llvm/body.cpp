@@ -249,6 +249,8 @@ public:
     AsyncFrameLayout layout;
     // The frame offset of each parameter lane's storage, by lane index.
     std::vector<std::uint64_t> parameterOffsets;
+    // The frame offset of an async member's receiver address, if any.
+    std::optional<std::uint64_t> receiverOffset;
   };
   [[nodiscard]] const AsyncFrameEmission &asyncEmission() const {
     return asyncResult;
@@ -309,6 +311,9 @@ private:
   llvm::Value *asyncState = nullptr;
   std::vector<std::pair<std::uint32_t, llvm::Instruction *>> asyncSuspensions;
   std::vector<llvm::AllocaInst *> asyncParameters;
+  // An async member's receiver address: the ramp stores it in the frame and
+  // every resumption reloads it in `entry`.
+  llvm::AllocaInst *asyncReceiver = nullptr;
   AsyncFrameEmission asyncResult;
   llvm::Value *returnDestination = nullptr, *failureDestination = nullptr;
   llvm::Value *callerSite = nullptr, *callerArtifact = nullptr;
@@ -2977,6 +2982,8 @@ private:
     const bool suspends = !frame.states.empty();
     std::vector<llvm::AllocaInst *> resident(asyncParameters.begin(),
                                              asyncParameters.end());
+    if (asyncReceiver)
+      resident.push_back(asyncReceiver);
     for (auto &block : function)
       for (auto &instruction : block) {
         auto *slot = llvm::dyn_cast<llvm::AllocaInst>(&instruction);
@@ -3022,6 +3029,9 @@ private:
         asyncResult.layout.slotOffsets.begin(),
         asyncResult.layout.slotOffsets.begin() +
             static_cast<std::ptrdiff_t>(asyncParameters.size()));
+    if (asyncReceiver)
+      asyncResult.receiverOffset =
+          asyncResult.layout.slotOffsets[asyncParameters.size()];
   }
 
   void terminator(const MirBlock &block) {
@@ -3232,6 +3242,13 @@ private:
       // Every resumption enters `entry`, so it keeps only storage; the body's
       // one-time initialization runs in state 0's `async.start`.
       frameAddress = function.getArg(0);
+      if (receiverType) {
+        // `this` is a receiver address the ramp saved; reloading it on each
+        // resumption keeps it out of the values that cross a suspension.
+        asyncReceiver = ir.CreateAlloca(ir.getPtrTy(), nullptr, "async.this");
+        thisAddress = ir.CreateLoad(ir.getPtrTy(), asyncReceiver);
+        memory.receiver(thisAddress, *receiverType);
+      }
       asyncStart =
           llvm::BasicBlock::Create(session.context(), "async.start", &function);
       ir.SetInsertPoint(asyncStart);
@@ -3823,11 +3840,14 @@ void Bodies::asyncBody(MirBodyAddress address,
   const auto &input = instance.body;
   const auto parameters =
       parameterPlan(session.program().mir(), address, input);
-  if (!parameters.concrete.packs.empty() || instance.tracksCaller ||
-      (instance.owner && !instance.staticMember))
+  if (!parameters.concrete.packs.empty() || instance.tracksCaller)
     throw BackendUnsupportedError(
-        "LLVM async frame requires a free function without packs or caller "
+        "LLVM async frame requires a function without packs or caller "
         "location");
+  const auto *classOwner = owner(address);
+  std::optional<SemanticType> receiverType;
+  if (classOwner && instance.owner && !instance.staticMember)
+    receiverType = classOwner->type;
   auto &context = session.context();
   auto *pointer = session.layouts().pointer();
   auto *resumeType =
@@ -3847,8 +3867,9 @@ void Bodies::asyncBody(MirBodyAddress address,
       input, resumeAbi, parameters.concrete.lanes, parameters.concrete.packs,
       parameters.sourceBindings, globals, callables, threads,
       [&](MirBodyAddress target) { return function(target); },
-      [&](MirBodyAddress target) { return signature(target); }, nullptr,
-      nullptr, nullptr, std::nullopt, &*instance.async);
+      [&](MirBodyAddress target) { return signature(target); },
+      receiverType ? classOwner : nullptr, nullptr, nullptr, receiverType,
+      &*instance.async);
   const auto &frame = emission.asyncEmission();
 
   auto *ramp = function(address);
@@ -3907,6 +3928,13 @@ void Bodies::asyncBody(MirBodyAddress address,
       break;
     case AbiChannel::FailureDestination:
       // Failures inside the frame are contained there; the ramp never fails.
+      break;
+    case AbiChannel::Receiver:
+      if (!frame.receiverOffset)
+        throw std::logic_error("LLVM async ramp lost its receiver slot");
+      ir.CreateStore(argument,
+                     ir.CreateConstInBoundsGEP1_64(ir.getInt8Ty(), frameAddress,
+                                                   *frame.receiverOffset));
       break;
     case AbiChannel::Argument: {
       if (parameter.sourceIndex >= parameters.concrete.lanes.size() ||

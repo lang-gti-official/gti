@@ -1,0 +1,28 @@
+// A waiting socket operation's task borrows its stream or listener until it
+// is consumed: the socket cannot be written to, moved or closed meanwhile.
+import std.async;
+import std.async.tcp;
+import std.tcp;
+
+async void writes(std::async::tcp::stream connection) {
+  mut std::async::tcp::stream conn = std::move(connection);
+  auto pending = conn.fill();
+  conn.write_text("x");  //~ ERROR GTI-S2017
+  [[discard]] await pending;
+}
+
+async void moves(std::async::tcp::listener listening) {
+  mut std::async::tcp::listener server = std::move(listening);
+  auto pending = server.accept();
+  std::async::tcp::listener other = std::move(server);  //~ ERROR GTI-S2017
+  [[discard]] await pending;
+}
+
+async void closes(std::async::tcp::stream connection) {
+  mut std::async::tcp::stream conn = std::move(connection);
+  auto pending = conn.flush_output();
+  [[discard]] conn.close();  //~ ERROR GTI-S2017
+  [[discard]] await pending;
+}
+
+int main() { return 0; }

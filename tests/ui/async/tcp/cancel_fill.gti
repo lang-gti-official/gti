@@ -1,0 +1,38 @@
+// A timeout cancels a fill that is waiting on the reactor: its socket wait
+// ends with `errc::cancelled` and the stream stays usable, so a later fill
+// receives what the peer sends afterwards. Under the virtual clock a pending
+// socket wait does not block the jump to the timeout's deadline.
+//@ run-pass
+//@ exit-code: 0
+import std.async;
+import std.async.tcp;
+import std.chrono;
+import std.tcp;
+
+using filled = expected<std::size_t, std::tcp::errc>;
+
+async int32_t drive() {
+  auto any = std::tcp::socket_address(std::tcp::ipv4_address::loopback(), uint16_t(0));
+  mut auto server = std::async::tcp::listener::bind(any).expect("bind");
+  auto endpoint = server.local_address().expect("address");
+  mut auto conn = (await std::async::tcp::connect(endpoint)).expect("connect");
+  mut auto peer = (await server.accept()).expect("accept");
+  auto started = std::async::now();
+  switch (await std::async::timeout(conn.fill(), std::chrono::seconds(30))) {
+  case std::async::timed<filled>::finished(value):
+    return 1;
+  case std::async::timed<filled>::expired(value):
+    if (value || value.error() != std::tcp::errc::cancelled) { return 2; }
+    break;
+  }
+  auto waited = std::async::now().time_since_origin().count() -
+                started.time_since_origin().count();
+  if (waited < int64_t(30) * 1000000000) { return 3; }
+  peer.write_text("x");
+  if (!(await peer.flush_output())) { return 4; }
+  auto again = await conn.fill();
+  if (!again || again.value() != std::size_t(1)) { return 5; }
+  return 0;
+}
+
+int main() { return std::async::run_with_virtual_clock(drive()); }

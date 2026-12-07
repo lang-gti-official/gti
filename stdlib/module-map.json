@@ -6,6 +6,7 @@
     "array": "std/array.gti",
     "assert": "std/assert.gti",
     "async": "std/async.gti",
+    "async.tcp": "std/async/tcp.gti",
     "atomic": "std/atomic.gti",
     "build": "std/build.gti",
     "charconv": "std/charconv.gti",

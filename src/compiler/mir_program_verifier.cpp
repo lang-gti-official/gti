@@ -8363,6 +8363,23 @@ staticStorageLoan(const MirProgram &program, const MirBody &body,
                    : instance.returnBorrowParameters)
             : std::vector<std::size_t>{};
     std::sort(declared.begin(), declared.end());
+    // An async member's task holds its receiver instead, at the receiver's
+    // access; such a member takes no borrowing parameter.
+    if (instance.owner && !instance.staticMember) {
+      if (!instance.explicitReturnBorrowOrigin || !suppliers.empty() ||
+          instance.returnBorrowOrigin != BorrowOriginKind::Receiver ||
+          instance.returnBorrowAccess !=
+              (receiverAllowsMutation(instance.receiverMutability)
+                   ? AccessMode::Mutable
+                   : AccessMode::ReadOnly) ||
+          !instance.returnBorrowParameters.empty() ||
+          instance.completeReturnBorrow ||
+          !instance.returnBorrowFields.empty() || instance.returnBorrowPlace)
+        return invalidSummary(
+            "async member task contract does not hold exactly its "
+            "receiver");
+      return {};
+    }
     if (!instance.explicitReturnBorrowOrigin ||
         instance.returnBorrowOrigin != (suppliers.empty()
                                             ? BorrowOriginKind::Global
