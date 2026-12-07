@@ -969,10 +969,35 @@ const MirBody &ownedTransferBody(const MirProgram &program,
   return body;
 }
 
+bool bitwiseGeneratedCopy(const MirProgram &program, const SemanticType &type);
+
+// A concrete record whose generated copy and move are exactly its fields'
+// bytes. Every other class, notably one with a base, dispatch state, cleanup
+// or borrowed state, keeps its own class-level generated-member contract.
+bool bitwiseGeneratedRecord(const MirProgram &program,
+                            const MirClassInstance &owner) {
+  return (owner.kind == ClassKind::Class || owner.kind == ClassKind::Struct) &&
+         owner.compilerCapability == CompilerCapabilityTypeKind::None &&
+         owner.bases.empty() && owner.structuralBases.empty() &&
+         owner.virtualDispatch.empty() && !owner.polymorphic &&
+         !owner.abstract && !owner.cAbiRecord && !owner.cAbiLayout &&
+         !owner.cOpaqueHandle && !owner.unionLayout && !owner.destructor &&
+         !owner.requiresActiveDropState && !owner.requiresActiveCleanup &&
+         !owner.lifecycleBoundBorrowCarrier && !owner.mutexGuardBorrowCarrier &&
+         !owner.traits.containsBorrowedState && owner.traits.copyable &&
+         owner.traits.movable &&
+         owner.copyConstructor == SpecialMemberStatus::Generated &&
+         owner.moveConstructor == SpecialMemberStatus::Generated &&
+         owner.destructorStatus == SpecialMemberStatus::Generated &&
+         std::all_of(owner.declaredFields.begin(), owner.declaredFields.end(),
+                     [&](const auto &field) {
+                       return bitwiseGeneratedCopy(program, field.type);
+                     });
+}
+
 // A value whose generated copy is exactly its bytes: passive scalars, integral
-// enums, raw and C-string addresses, stateless function items, and arrays or
-// closures built from them by value without cleanup. Any other field keeps
-// its own class-level generated-member contract.
+// enums, raw and C-string addresses, stateless function items, records of
+// them, and arrays or closures built from them by value without cleanup.
 bool bitwiseGeneratedCopy(const MirProgram &program, const SemanticType &type) {
   if (isPassiveScalarValueType(type) || type == SemanticType::CString)
     return true;
@@ -985,7 +1010,6 @@ bool bitwiseGeneratedCopy(const MirProgram &program, const SemanticType &type) {
   if (type.kind == SemanticType::Array)
     return type.arguments.size() == 1 && !type.arrayLengthParameterId &&
            bitwiseGeneratedCopy(program, type.arguments.front());
-  // A function-pointer handle is one code address with no state or cleanup.
   if (type.kind == SemanticType::Class) {
     const MirClassInstance *owner = nullptr;
     for (const auto &candidate : program.classInstances())
@@ -994,6 +1018,9 @@ bool bitwiseGeneratedCopy(const MirProgram &program, const SemanticType &type) {
           return false;
         owner = &candidate;
       }
+    if (owner && bitwiseGeneratedRecord(program, *owner))
+      return true;
+    // A function-pointer handle is one code address with no state or cleanup.
     return owner &&
            owner->compilerCapability ==
                CompilerCapabilityTypeKind::FunctionPointer &&

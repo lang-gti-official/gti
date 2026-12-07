@@ -6762,6 +6762,11 @@ capabilities whose storage policy itself requires allocation still compose with
 O-LLVM-08, and polymorphic callable wrappers still compose with O-LLVM-10.
 When a wrapper copies its concrete callable model into owned storage, a
 by-value integral enum capture copies its underlying integer representation.
+A by-value class capture copies its fields when the class has generated copy,
+move and destruction, no base, dispatch state, cleanup or borrowed state, and
+only fields that copy bitwise under the same rule, recursively through records
+and fixed arrays. No constructor runs for that copy. Any other class capture
+keeps its own class-level contract.
 
 Several instantiated lambda bodies may have the same fully concrete lambda type,
 for example when a default field initializer is retained both as its own body
