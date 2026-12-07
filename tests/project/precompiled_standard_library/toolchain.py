@@ -16,7 +16,7 @@ elif sys.argv[1] == "restore":
     path = toolchain / "stdlib/std/vector.gti"
     path.write_text(path.read_text().replace("// edited\n", ""))
 elif sys.argv[1] == "damage":
-    archive, = toolchain.glob("precompiled-stdlib/*/dev/std.gtilib")
+    archive, = toolchain.glob("precompiled-stdlib/packages/*/dev/std.gtilib")
     contents = bytearray(archive.read_bytes())
     contents[len(contents) // 2] ^= 1
     archive.write_bytes(contents)
@@ -28,7 +28,7 @@ else:
     env = dict(os.environ, GTI_STDLIB_PATH=str(toolchain / "stdlib"))
     subprocess.run([gti, "build"], cwd="package", env=env, check=True)
     archive, = Path("package/build/gti/dev").glob("*/std.gtilib")
-    installed = toolchain / "precompiled-stdlib" / archive.parent.name / "dev"
+    installed = toolchain / "precompiled-stdlib/packages" / archive.parent.name / "dev"
     installed.mkdir(parents=True)
     shutil.copyfile(archive, installed / archive.name)
     (installed / "std.gtilib.sha256").write_text(

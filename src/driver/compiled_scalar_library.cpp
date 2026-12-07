@@ -432,7 +432,8 @@ toolchainPackage(const CompilationRequest &request,
       !target.runtimeCapabilities.threads)
     return {};
   const auto relative = std::filesystem::path("precompiled-stdlib") /
-                        targetTriple(target) / "dev" / "std.gtilib";
+                        "packages" / targetTriple(target) / "dev" /
+                        "std.gtilib";
   // Beside the installed sources, or beside a compiler in its build tree.
   std::error_code error;
   auto artifact =
@@ -2251,11 +2252,7 @@ CompiledLibraryInputs loadExecutableInputs(
       std::filesystem::weakly_canonical(request.standardLibrary().root);
   const auto directory = root.parent_path() / "precompiled-stdlib" /
                          targetTriple(target) / profile;
-  // The toolchain's package may be the only archive here.
-  if (std::ranges::none_of(installedModules, [&](const auto &module) {
-        return std::filesystem::exists(
-            directory / (std::string(module.target) + ".gtilib"));
-      }))
+  if (!std::filesystem::is_directory(directory))
     return source();
 
   std::optional<AdmissionEnvironment> system;

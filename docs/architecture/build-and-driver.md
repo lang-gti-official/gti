@@ -3854,7 +3854,7 @@ also check optimized code generation or compare source and packaged execution.
 The bundles above save parsing. A development build spends its time checking,
 lowering and generating code for the standard-library functions a program
 calls, so the toolchain also ships those as a compiled package,
-`share/gti/precompiled-stdlib/<target>/dev/std.gtilib`. It is an ordinary
+`share/gti/precompiled-stdlib/packages/<target>/dev/std.gtilib`. It is an ordinary
 package-profile library. Its project is `cmake/precompiled-stdlib`, and
 `src/instances.gti` there is the list of what it contains: the functions it
 calls and everything they reach. There is no rule about particular

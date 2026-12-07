@@ -2,7 +2,7 @@
 """Build the toolchain's package of precompiled standard-library functions.
 
 The package is an ordinary GTI library, cmake/precompiled-stdlib, whose archive
-a compatible compiler finds in <output>/<target>/<profile>/std.gtilib.
+a compatible compiler finds in <output>/packages/<target>/dev/std.gtilib.
 """
 import argparse
 import hashlib
@@ -32,7 +32,7 @@ def build(compiler, source, output, env=None):
         subprocess.run([str(compiler), "build", "--offline"], cwd=package, env=env, check=True)
         archive, = (package / "build/gti/dev").glob("*/std.gtilib")
         contents = archive.read_bytes()
-        destination = output / archive.parent.name / "dev/std.gtilib"
+        destination = output / "packages" / archive.parent.name / "dev/std.gtilib"
         publish(contents, destination)
         publish((hashlib.sha256(contents).hexdigest() + "\n").encode(),
                 destination.with_name(destination.name + ".sha256"))
