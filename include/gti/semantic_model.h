@@ -1964,6 +1964,10 @@ public:
   }
 
   [[nodiscard]] const SymbolRecord *findSymbol(SymbolId id) const;
+  // True when this database assigns `id` to nothing of its own: the identity
+  // is above its ceiling or reserved by reserveIdentities for an instance
+  // delta.
+  [[nodiscard]] bool identityUnassigned(SymbolId id) const;
 
   [[nodiscard]] std::vector<const SemanticOccurrence *>
   occurrencesForSymbol(SymbolId id) const;

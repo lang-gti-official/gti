@@ -179,6 +179,12 @@ struct FrontendOptions {
   // across snapshots (see InstanceAnalysisCache). Consulted only by
   // `Reachable` analysis; editor snapshots set it, builds and checks do not.
   std::shared_ptr<InstanceAnalysisCache> instanceCache;
+  // Without an `instanceCache` or preamble, a `Reachable` analysis keeps its
+  // own concrete instance analyses (of every unit, not only trusted ones) and
+  // reuses each for later requests of the same instance, such as HIR's
+  // request for an instance the program-effect sweep already analysed.
+  // Test-only off switch: tests turn it off for a baseline without reuse.
+  bool reuseInstancesWithinAnalysis = true;
   // Analysed trusted prefixes shared across snapshots (see
   // SemanticPreambleCache). With it set, and no raw-pointer audit, an
   // analysis adopts the preamble of its program's leading compiler-trusted
