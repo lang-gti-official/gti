@@ -1,0 +1,23 @@
+// A subspan of an accessor's temporary span passes straight to a span formal.
+import std.span;
+import std.vector;
+
+struct Holder {
+  mut std::vector<int> values{};
+  Holder() = default;
+  std::vector<int>& items() { return this.values; }
+};
+
+uint64_t count(std::span<int> view) { return view.size(); }
+
+uint64_t tail(Holder& holder) {
+  return count(holder.items().as_span().subspan(1, 2));
+}
+
+int main() {
+  mut Holder holder{};
+  holder.values.push_back(1);
+  holder.values.push_back(2);
+  holder.values.push_back(3);
+  return tail(holder) == 2 ? 0 : 1;
+}

@@ -5828,7 +5828,11 @@ receiver. Lowering parents a fresh temporary receiver's call-result loan to
 the ancestry of the stored dependency its complete source field path designates
 (the primary path or the matching additional dependency), so the shell may
 end with its full expression while only that region's external owner stays
-borrowed. A returned call result parented to a carrier formal's stored entry
+borrowed. A carrier result that maps the same single source field to its own
+fields (a subview such as `holder.items().as_span().subspan(i, n)`) is the
+same relay: its Stored group takes that ancestry too, rather than the
+temporary's group, and the verifier admits it when the group designates
+exactly the mapped result fields. A returned call result parented to a carrier formal's stored entry
 relays that entry, as returning the designated field does; when the carrier
 is a local relayed by a reference formal, `canonicalPlace` identifies the
 dereferenced field as the formal's whole referent. The verifier admits the
