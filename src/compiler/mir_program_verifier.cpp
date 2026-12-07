@@ -14092,7 +14092,8 @@ verifyMirHostedStartup(const MirProgram &program) {
         append->returnBorrowParameter == 0 &&
         append->returnBorrowAccess == AccessMode::ReadOnly &&
         !append->returnBorrowPlace &&
-        append->definitionKind == MirDefinitionKind::Source &&
+        (append->definitionKind == MirDefinitionKind::Source ||
+         program.checkedPackageDefinition(append->id)) &&
         exactFunctionFailureSummary(append) &&
         vectorConstructor->owner == vectorClass->id &&
         vectorConstructor->typeArguments.empty() &&

@@ -4841,9 +4841,9 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
               ? loadProjectLibraryInputs(
                     request.compilation(), request.compiledImports(),
                     request.toolchain().runtimeLibrary, progress)
-              : loadStandardLibraryInputs(request.compilation(),
-                                          request.toolchain().runtimeLibrary,
-                                          progress);
+              : loadStandardLibraryInputs(
+                    request.compilation(), request.toolchain().runtimeLibrary,
+                    progress, request.cache() && request.managedOutput());
       compilationInputs = std::move(prepared.compilation);
       standardImports = std::move(prepared.imports);
       moduleImports = std::move(prepared.moduleImports);
@@ -4964,7 +4964,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   // link even when the app can reuse its checked runtime-text plan.
   const bool packageObjects =
       compilationInputs.packageCode &&
-      !compilationInputs.projectLibraryBundleDigest.empty() &&
+      (!compiledImport ||
+       !compilationInputs.projectLibraryBundleDigest.empty()) &&
       std::ranges::all_of(request.compiledImports(),
                           [](const auto &input) { return input.packageCode; });
   const bool allowsRuntimeText =

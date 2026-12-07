@@ -47,6 +47,8 @@ projectPackageEntries(const SemanticModel &model, const HirProgram &hir,
   std::map<HirFunctionInstanceId, std::string> entries;
   std::set<std::string> seen, ambiguous;
   for (const auto &f : hir.functionInstances()) {
+    if (hir.packageEntries().contains(f.id))
+      continue; // Another object already defines it.
     auto name = keys.symbol(scope, f.id);
     if (name.empty())
       continue;

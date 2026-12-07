@@ -15,10 +15,12 @@
 #include "sha256.h"
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <fstream>
 #include <functional>
 #include <iterator>
 #include <map>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <utility>
@@ -317,11 +319,14 @@ struct InstalledModule {
 constexpr InstalledModule installedModules[] = {
 #include "gti/installed_stdlib_modules.inc"
 };
-enum class LibraryProfile { Project, InstalledStdlib };
+constexpr std::string_view toolchainPackageName = "gti-std";
+enum class LibraryProfile { Project, InstalledStdlib, ToolchainPackage };
 LibraryProfile producerProfile(const SourceGraph &graph,
                                const CompiledLibraryTarget *target) {
   const auto *root = graph.findUnit(graph.entryUnit());
-  if (!target || target->package != "gti-std" || !root ||
+  if (target && target->package == toolchainPackageName && target->packageCode)
+    return LibraryProfile::ToolchainPackage;
+  if (!target || target->package != toolchainPackageName || !root ||
       root->role != SourceUnitRole::StandardLibrary)
     return LibraryProfile::Project;
   // Installed modules can be shared across unrelated application defines only
@@ -340,9 +345,21 @@ LibraryProfile producerProfile(const SourceGraph &graph,
 LlvmBackendOptions libraryBackendOptions(const CompilationRequest &request,
                                          LibraryProfile profile) {
   auto options = llvmBackendOptions(request);
-  options.distributedLibrary = profile == LibraryProfile::InstalledStdlib;
+  options.distributedLibrary = profile != LibraryProfile::Project;
   return options;
 }
+// Native code for standard-library functions, built with the toolchain from
+// cmake/precompiled-stdlib. A build that cannot use it compiles the same
+// functions from source.
+struct ToolchainPackage {
+  std::string digest;
+  std::shared_ptr<const CheckedPackageEntries> entries;
+  std::set<std::string> units;
+  LibraryBundleMember object;
+};
+std::shared_ptr<const ToolchainPackage>
+toolchainPackage(const CompilationRequest &, const std::filesystem::path &);
+std::string templateLibraryIdentity(const CompiledLibraryTarget &target);
 LibraryBundleIdentity
 environment(const CompilationRequest &request,
             const std::filesystem::path &runtime,
@@ -377,6 +394,9 @@ environment(const CompilationRequest &request,
                     static_cast<unsigned>(request.target().executionProfile)));
   if (profile == LibraryProfile::InstalledStdlib) {
     field(config, "gti.flag-independent-stdlib.1");
+  } else if (profile == LibraryProfile::ToolchainPackage) {
+    // The archive's unit digests cover whatever flags selected.
+    field(config, "gti.toolchain-package.1");
   } else {
     field(config, std::to_string(request.configurationFlags().size()));
     for (const auto &flag : request.configurationFlags())
@@ -388,8 +408,123 @@ environment(const CompilationRequest &request,
   field(config, std::to_string(static_cast<unsigned>(request.optimization())));
   field(config, request.target().runtimeCapabilities.threads ? "threads"
                                                              : "no-threads");
+  // A package object can call the toolchain's package, and so needs the same
+  // one wherever it links.
+  if (profile == LibraryProfile::Project)
+    if (const auto package = toolchainPackage(request, runtime)) {
+      field(config, "toolchain-package");
+      field(config, package->digest);
+    }
   id.configuration = hash(config);
   return id;
+}
+std::shared_ptr<const ToolchainPackage>
+toolchainPackage(const CompilationRequest &request,
+                 const std::filesystem::path &runtime) {
+  const auto &target = request.target();
+  if (!request.standardLibrary().useInstalledBundles ||
+      request.backend() != BackendKind::Llvm ||
+      request.optimization() != OptimizationLevel::O0 || request.debugInfo() ||
+      request.llvmInstrumentation() != LlvmInstrumentationMode::None ||
+      request.program().kind != ProgramKind::Executable ||
+      request.program().testSuite ||
+      target.executionProfile != ExecutionProfile::SingleThreaded ||
+      !target.runtimeCapabilities.threads)
+    return {};
+  const auto relative = std::filesystem::path("precompiled-stdlib") /
+                        targetTriple(target) / "dev" / "std.gtilib";
+  // Beside the installed sources, or beside a compiler in its build tree.
+  std::error_code error;
+  auto artifact =
+      std::filesystem::weakly_canonical(request.standardLibrary().root, error)
+          .parent_path() /
+      relative;
+  if (!std::filesystem::is_regular_file(artifact, error)) {
+    std::string unavailable;
+    const auto backend = queryLlvmBackendIdentity(
+        target, libraryBackendOptions(request, LibraryProfile::Project),
+        unavailable);
+    if (!backend)
+      return {};
+    artifact = std::filesystem::path(backend->compilerExecutable).parent_path() /
+               relative;
+    if (!std::filesystem::is_regular_file(artifact, error))
+      return {};
+  }
+  const auto stamp = std::filesystem::last_write_time(artifact, error);
+  if (error)
+    return {};
+  // One build asks for every target it makes.
+  static std::mutex mutex;
+  static std::map<std::string, std::shared_ptr<const ToolchainPackage>> loaded;
+  std::string key;
+  field(key, artifact.string());
+  field(key, std::to_string(static_cast<long long>(
+                 std::chrono::duration_cast<std::chrono::nanoseconds>(
+                     stamp.time_since_epoch())
+                     .count())));
+  field(key, runtime.string());
+  const std::lock_guard lock(mutex);
+  if (const auto found = loaded.find(key); found != loaded.end())
+    return found->second;
+  auto &result = loaded[key];
+  try {
+    const auto bytes = readCompiledLibraryFile(artifact);
+    auto digest = hash(bytes);
+    // Executable input: require the receipt its producer wrote with it.
+    if (readCompiledLibraryFileBounded(artifact.string() + ".sha256", 65) !=
+        digest + "\n")
+      return {};
+    auto bundle = decodeLibraryBundle(bytes);
+    auto expected =
+        environment(request, runtime, LibraryProfile::ToolchainPackage);
+    CompiledLibraryTarget producer;
+    producer.package = toolchainPackageName;
+    producer.target = "std";
+    expected.library = templateLibraryIdentity(producer);
+    expected.sources = bundle.identity.sources;
+    requireLibraryBundleCompatibility(bundle, expected, {});
+    auto package = readPackage(bundle);
+    if (package.nativeClosure.empty() || package.symbols.empty() ||
+        !package.storage.empty())
+      return {};
+    auto imports = runtimeImports(runtime, target, expected.runtime);
+    imports.insert(imports.end(), package.foreignImports.begin(),
+                   package.foreignImports.end());
+    verifyCompiledScalarObject(bundle.objects.front().bytes, target,
+                               {package.symbols.begin(), package.symbols.end()},
+                               imports);
+    auto entries = std::make_shared<CheckedPackageEntries>();
+    entries->scope = expected.library + package.nativeClosure;
+    entries->symbols = std::move(package.symbols);
+    entries->toolchain = true;
+    result = std::make_shared<const ToolchainPackage>(ToolchainPackage{
+        std::move(digest), std::move(entries), std::move(package.checkedUnits),
+        std::move(bundle.objects.front())});
+  } catch (const std::exception &) {
+    // Another compiler, runtime or target built it.
+  }
+  return result;
+}
+// Offers the package's definitions to the standard library this program
+// loaded, if those are the sources that built it.
+bool attachToolchainPackage(const CompilationRequest &request,
+                            const ToolchainPackage &package,
+                            CompilationInputs &inputs) {
+  auto &graph = inputs.sourceGraph;
+  if (!inputs.succeeded() || graph.isCompilerTrusted(graph.entryUnit()))
+    return false;
+  std::vector<SourceUnitId> roots;
+  for (const auto &unit : graph.sourceUnits())
+    if (graph.isCompilerTrusted(unit.id))
+      roots.push_back(unit.id);
+  const auto current = packageBodyContext(request, inputs, roots);
+  if (current.digest.empty() ||
+      !std::ranges::includes(package.units, current.units))
+    return false;
+  for (const auto id : roots)
+    graph.attachPackageEntries(id, package.entries);
+  return true;
 }
 struct ScalarSelection {
   std::vector<CompiledInterfaceUnit> units;
@@ -830,9 +965,13 @@ producerSelection(const FrontendResult &frontend,
 }
 
 enum class StandardLibraryInput { Source, Installed };
+// Whether this program links the toolchain's package: never, when it binds a
+// definition, or always because a dependency's object may call one.
+enum class ToolchainPackageUse { None, Binding, Dependencies };
 CompiledLibraryInputs loadExecutableInputs(
     const CompilationRequest &, const std::filesystem::path &,
     ProgressObserver *, std::unordered_map<std::string, std::string> overlays,
+    ToolchainPackageUse,
     std::span<const std::string> archivedInputs = {},
     std::shared_ptr<const ArchivedPackageInputs> detachedInputs = {});
 CompiledLibraryInputs prepareScalarConsumer(
@@ -935,6 +1074,14 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
   const auto profile = producerProfile(inputs.sourceGraph, target);
   auto id = environment(request, runtime, profile);
   auto allowedImports = runtimeImports(runtime, request.target(), id.runtime);
+  const auto toolchain = target && target->packageCode &&
+                                 profile == LibraryProfile::Project
+                             ? toolchainPackage(request, runtime)
+                             : nullptr;
+  if (toolchain && attachToolchainPackage(request, *toolchain, inputs))
+    allowedImports.insert(allowedImports.end(),
+                          toolchain->entries->symbols.begin(),
+                          toolchain->entries->symbols.end());
   id.sources = producerSources(request, inputs, target);
   const auto producerRequest = request.withApplicationBodies();
   // A conventional single-module generic dependency used to stop after
@@ -989,9 +1136,12 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
       archive.checkedClosure = std::move(closure.digest);
       if (closure.units.size() <= compiled_module::maxCheckedUnits)
         archive.checkedUnits = std::move(closure.units);
-      archive.verifiedBodies = reuse.mir->verifiedFunctionSnapshot();
-      archive.hirExpressions = reuse.hirExpressions->snapshot();
-      archive.stagedPrograms = programs->take();
+      // The toolchain's package serves its native code alone.
+      if (profile == LibraryProfile::Project) {
+        archive.verifiedBodies = reuse.mir->verifiedFunctionSnapshot();
+        archive.hirExpressions = reuse.hirExpressions->snapshot();
+        archive.stagedPrograms = programs->take();
+      }
       compiled_module::collectCheckedFunctions(archive, frontend, *target,
                                                code);
       if (code.allowBindings && !nativeClosure.digest.empty()) {
@@ -1327,6 +1477,10 @@ AdmissionEnvironment admissionEnvironment(const CompilationRequest &request,
                                           LibraryProfile profile) {
   auto identity = environment(request, runtime, profile);
   auto symbols = runtimeImports(runtime, request.target(), identity.runtime);
+  if (profile == LibraryProfile::Project)
+    if (const auto package = toolchainPackage(request, runtime))
+      symbols.insert(symbols.end(), package->entries->symbols.begin(),
+                     package->entries->symbols.end());
   return {std::move(identity), std::move(symbols)};
 }
 
@@ -1819,12 +1973,17 @@ CompiledLibraryInputs prepareScalarConsumer(
   // can link the installed standard library alongside its project libraries.
   auto loaded = standardLibrary == StandardLibraryInput::Installed
                     ? loadExecutableInputs(effective, runtime, progress,
-                                           std::move(overlays), archivedInputs,
+                                           std::move(overlays),
+                                           ToolchainPackageUse::Dependencies,
+                                           archivedInputs,
                                            detachedInputs)
                     : CompiledLibraryInputs{loadCompilationInputs(
                           effective, sourceLoader, progress, overlays)};
   CompiledLibraryInputs inputs{std::move(loaded.compilation)};
   if (!packageScopes.empty()) {
+    if (const auto &toolchain = inputs.compilation.packageCode)
+      code->symbols.insert(toolchain->symbols.begin(),
+                           toolchain->symbols.end());
     code->allowBindings = request.optimization() == OptimizationLevel::O0;
     code->runtimeSymbols.insert(system.runtimeSymbols.begin(),
                                 system.runtimeSymbols.end());
@@ -2034,7 +2193,7 @@ CompiledLibraryInputs loadExecutableInputs(
     const CompilationRequest &request, const std::filesystem::path &runtime,
     ProgressObserver *progress,
     std::unordered_map<std::string, std::string> overlays,
-    std::span<const std::string> archivedInputs,
+    ToolchainPackageUse toolchain, std::span<const std::string> archivedInputs,
     std::shared_ptr<const ArchivedPackageInputs> detachedInputs) {
   SourceLoader loader;
   loader.useArchivedPackageInputs(std::move(detachedInputs));
@@ -2044,6 +2203,21 @@ CompiledLibraryInputs loadExecutableInputs(
     return CompiledLibraryInputs{
         loadCompilationInputs(request, loader, progress, overlays)};
   };
+  if (toolchain != ToolchainPackageUse::None)
+    if (const auto package = toolchainPackage(request, runtime)) {
+      auto inputs = source();
+      const bool bound =
+          attachToolchainPackage(request, *package, inputs.compilation);
+      if (bound || toolchain == ToolchainPackageUse::Dependencies) {
+        auto code = std::make_shared<LlvmPackageCode>();
+        code->allowBindings = bound;
+        code->symbols = package->entries->symbols;
+        inputs.compilation.packageCode = std::move(code);
+        inputs.compilation.standardLibraryBundleDigest = package->digest;
+        inputs.objects.push_back(package->object);
+      }
+      return inputs;
+    }
   const auto &target = request.target();
   if (request.backend() != BackendKind::Llvm || request.debugInfo() ||
       request.llvmInstrumentation() != LlvmInstrumentationMode::None ||
@@ -2211,8 +2385,10 @@ loadProjectLibraryInputs(const CompilationRequest &request,
 CompiledLibraryInputs
 loadStandardLibraryInputs(const CompilationRequest &request,
                           const std::filesystem::path &runtime,
-                          ProgressObserver *progress) {
-  return loadExecutableInputs(request, runtime, progress, {});
+                          ProgressObserver *progress, bool projectBuild) {
+  return loadExecutableInputs(request, runtime, progress, {},
+                              projectBuild ? ToolchainPackageUse::Binding
+                                           : ToolchainPackageUse::None);
 }
 
 CompilationResult compileWithLibraryImports(
@@ -2347,10 +2523,12 @@ CompiledLibrarySnapshot reusableCompiledScalarLibrarySnapshot(
               : prepareScalarConsumer(packageRequest, imports, runtime);
       if (!prepared.compilation.succeeded())
         return {};
-      auto expected = environment(request, runtime);
-      expected.library = templateLibraryIdentity(target);
       auto packageTarget = target;
       packageTarget.packageCode = true;
+      const auto profile =
+          producerProfile(prepared.compilation.sourceGraph, &packageTarget);
+      auto expected = environment(request, runtime, profile);
+      expected.library = templateLibraryIdentity(target);
       expected.sources =
           producerSources(request, prepared.compilation, &packageTarget);
       requireLibraryBundleCompatibility(bundle, expected,
@@ -2365,6 +2543,11 @@ CompiledLibrarySnapshot reusableCompiledScalarLibrarySnapshot(
         return {};
       auto packageImports =
           runtimeImports(runtime, request.target(), expected.runtime);
+      if (profile == LibraryProfile::Project)
+        if (const auto package = toolchainPackage(request, runtime))
+          packageImports.insert(packageImports.end(),
+                                package->entries->symbols.begin(),
+                                package->entries->symbols.end());
       packageImports.insert(packageImports.end(),
                             archive.foreignImports.begin(),
                             archive.foreignImports.end());

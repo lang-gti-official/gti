@@ -234,11 +234,13 @@ void SourceGraph::attachPackageEntries(
     throw std::invalid_argument("invalid checked package entry provenance");
   unit->packageEntries.push_back(std::move(entries));
 }
-void SourceGraph::clearVerifiedPackageBodies() {
+void SourceGraph::clearVerifiedPackageBodies(bool keepToolchainEntries) {
   for (auto &unit : units) {
     unit.verifiedPackageBodies = false;
     unit.verifiedProjectBodies = false;
-    unit.packageEntries.clear();
+    std::erase_if(unit.packageEntries, [&](const auto &entries) {
+      return !keepToolchainEntries || !entries->toolchain;
+    });
     unit.checkedFunctions.reset();
     unit.checkedTypes.reset();
   }

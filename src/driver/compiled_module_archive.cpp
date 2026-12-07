@@ -74,7 +74,15 @@ PackageBodyContext packageBodyContext(const CompilationRequest &request,
     return relocateOwner && root->packageIdentity && u.packageRelativePath &&
            u.packageIdentity == root->packageIdentity;
   };
+  // The standard library is a toolchain input named by its module, wherever
+  // this toolchain keeps it. Its rows still hold its exact contents.
   const auto pathKey = [&](const SourceUnit &u) {
+    if (graph.isCompilerTrusted(u.id)) {
+      if (u.standardLibraryName)
+        return "@std/" + *u.standardLibraryName;
+      if (u.prelude)
+        return std::string("@std");
+    }
     return local(u) ? "@self/" + *u.packageRelativePath : u.path.string();
   };
   std::map<std::string, std::string> rows;
@@ -83,7 +91,7 @@ PackageBodyContext packageBodyContext(const CompilationRequest &request,
   for (const auto &unit : graph.sourceUnits())
     if (unit.prelude) {
       pending.push_back(unit.id);
-      preludes.insert(unit.path.string());
+      preludes.insert(pathKey(unit));
     }
   while (!pending.empty()) {
     auto id = pending.back();
@@ -374,7 +382,8 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
         break;
       if (result.nativeClosure.empty() ||
           !name.starts_with(compiledModuleFunctionPrefix) ||
-          result.storage.size() >= 4096 || result.storage.contains(name))
+          result.storage.size() >= packageSymbolLimit ||
+          result.storage.contains(name))
         throw std::invalid_argument("invalid checked storage function");
       auto &row = result.storage[name];
       for (;;) {
@@ -523,7 +532,8 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
     if (!symbol.starts_with(prefix) || symbol.size() != prefix.size() + 64 ||
         symbol.substr(prefix.size()).find_first_not_of("0123456789abcdef") !=
             std::string_view::npos ||
-        result.symbols.size() >= 4096 || !result.symbols.emplace(symbol).second)
+        result.symbols.size() >= packageSymbolLimit ||
+        !result.symbols.emplace(symbol).second)
       throw std::invalid_argument(
           "invalid compiled package function inventory");
   }

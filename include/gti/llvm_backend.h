@@ -60,6 +60,7 @@ public:
 
 // A package may precompile source functions independently of an application.
 // Only locally verified closed definitions have native entry records.
+inline constexpr std::size_t packageSymbolLimit = 16384;
 enum class LlvmPackageRoots { Concrete, StaticCalls, None };
 struct LlvmPackageCode {
   LlvmPackageRoots roots = LlvmPackageRoots::Concrete;

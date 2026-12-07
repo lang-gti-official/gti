@@ -135,6 +135,9 @@ struct CheckedPackageEntries {
   std::string scope;
   std::set<std::string> symbols;
   PackageStorageEffects storage;
+  // The compiler's own installation supplied this object, so any target may
+  // bind it, including one that checks every package body from source.
+  bool toolchain = false;
 };
 struct SourceUnit {
   SourceUnitId id = 0;
@@ -249,7 +252,7 @@ public:
   void markVerifiedProjectBodies(SourceUnitId id);
   void attachPackageEntries(SourceUnitId,
                             std::shared_ptr<const CheckedPackageEntries>);
-  void clearVerifiedPackageBodies();
+  void clearVerifiedPackageBodies(bool keepToolchainEntries = false);
   void attachCompiledTemplate(SourceUnitId,
                               std::shared_ptr<const CompiledTemplateModule>);
 

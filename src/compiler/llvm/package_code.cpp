@@ -359,7 +359,7 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
     if (expected == promised.end() ? !actual.empty()
                                    : expected->second != actual)
       continue;
-    if (roots.size() + used.size() + actual.size() >= 4096)
+    if (roots.size() + used.size() + actual.size() >= packageSymbolLimit)
       continue;
     if (!actual.empty()) {
       package.storageEffects.emplace(name, actual);
