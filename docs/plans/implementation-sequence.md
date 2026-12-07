@@ -2341,6 +2341,23 @@ to a small application. Further rebuild-latency work is accepted by lowering
 those bounds; the evidence is in
 [`performance-tooling.md`](performance-tooling.md#c-time-05-work-done-by-a-one-body-edit-2026-12-06).
 
+### C-TIME-06: Rust Build-Time Parity On The Glazier Examples
+
+**State:** target and baseline recorded; the first prerequisite, binding
+compiled package definitions by recorded summary, is not implemented.
+
+The target is to match the Rust GPUI ports of the seven Glazier examples in
+both cold builds and one-token edit rebuilds. On 2026-12-07 the median GTI
+edit rebuild took 9.9 s against Rust's 1.08 s, and the median cold build
+took 34.0 s against 30.4 s. In the Notes edit, 5 of the 5,680 analysed
+function bodies belong to the application. The rest come from the standard
+library, Glazier and its dependencies, and a cold build does that library
+work once for the library and again for the application. The measurements,
+the cause and the order of work are in
+[`performance-tooling.md`](performance-tooling.md#c-time-06-rust-build-time-parity-on-the-glazier-examples-2026-12-07).
+The design is [RFC 0016](https://github.com/lang-gti-official/rfcs/pull/17);
+this row adds no semantic rule.
+
 ### Tea Constructor-Emission Follow-Up
 
 The release fix covers nonassignable empty-field placement and qualified or
