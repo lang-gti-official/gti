@@ -54,7 +54,7 @@ AsyncFrameLayout Layouts::asyncFrame(const SemanticType &result,
   frame.header =
       llvm::StructType::get(context, {pointer(), pointer(), pointer(),
                                       llvm::Type::getInt32Ty(context), i8, i8,
-                                      i8, pointer(), i64, pointer(), i64});
+                                      i8, i8, pointer(), i64, pointer(), i64});
   const auto &data = session.dataLayout();
   const auto alignTo = [](std::uint64_t offset, std::uint64_t alignment) {
     return (offset + alignment - 1) / alignment * alignment;

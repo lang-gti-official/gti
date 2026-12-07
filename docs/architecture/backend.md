@@ -6664,11 +6664,15 @@ Draft RFC 0015, slice 1. The LLVM backend lowers each frame-lowered async
 function ([MIR async frames](mir.md#async-frames)) to two functions and uses no
 LLVM coroutine intrinsics.
 
-A task and a waker are one pointer to a heap frame. The frame begins with a
-64-byte header (on 64-bit targets) `{ptr resume, ptr next, ptr waiter, i32
-state, i8 done, i8 flags, i8 park, ptr wait, i64 wait_token, ptr sibling, i64
-group}`. The compiler owns `resume` (the resume function), `state` (what the
-resume function dispatches on) and `done` (whether the body has returned).
+A task and a waker are one pointer to a frame: a heap allocation, or a
+child-frame slot of the caller's frame when MIR places the call inline
+([MIR async frames](mir.md#async-frames)). The frame begins with a 64-byte
+header (on 64-bit targets) `{ptr resume, ptr next, ptr waiter, i32 state, i8
+done, i8 flags, i8 park, i8 storage, ptr wait, i64 wait_token, ptr sibling,
+i64 group}`. The compiler owns `resume` (the resume function), `state` (what
+the resume function dispatches on), `done` (whether the body has returned)
+and `storage` (offset 31, formerly padding: 0 for a heap frame, 1 for a frame
+in its caller's frame).
 Every other field is `std.async`'s, read and written only through the header
 accessors and never interpreted by the backend: the run-queue link, the
 waker to wake on completion, the cancellation flags, what a parked frame waits
@@ -6686,10 +6690,22 @@ reloads it on every resumption as the body's `this`.
 
 The ramp is the function's ordinary ABI entry. It allocates the frame with the
 aligned allocation helper (`gti_rt_malloc_v1`; exhaustion terminates as a
-contract failure), writes every header field (state 0, every `std.async`
-field zero or null), moves each by-value argument
+contract failure), writes every header field (state 0, storage 0, every
+`std.async` field zero or null), moves each by-value argument
 into its parameter slot, calls the resume function once, and returns the frame
-address as the task. The internal resume function
+address as the task. A function some frame places inline also gets an inline
+ramp, `__gti_native_v1_inline_<function id>`: the ramp's ABI with one more,
+last, `nonnull` pointer argument, the caller's child-frame storage, in which
+it builds the frame exactly as the ramp does but without allocating, and with
+storage 1. A call MIR places inline calls the inline ramp with that storage;
+every other call, including every call from a synchronous function, calls the
+ramp. A child-frame slot is an entry-block slot of the caller's resume
+function, `[size x i8]` aligned for the callee's frame, which
+`finishAsyncFrame` places at the offset of its MIR storage like any other
+resident slot, so child frames whose MIR storages are shared share bytes. Its
+size is the callee's frame size, so `asyncBody` lays out every callee a frame
+places inline before that frame; MIR's acyclic placement guarantees an order,
+and the backend rejects a cycle as an internal error. The internal resume function
 `__gti_native_v1_resume_<function id>` takes the frame address and returns
 nothing. Its body is the MIR resume body emitted by the ordinary body emitter
 over the CFG that `ResumeDispatch` and `SuspendReturn` present; afterwards the
@@ -6740,7 +6756,9 @@ channels that no suspension crosses.
 
 The intrinsics operate on the header: `async_task_ready` reads `done`;
 `async_task_frame` returns the task's frame address as a waker;
-`async_task_take` moves the result out of the frame and releases it;
+`async_task_take` moves the result out of the frame and releases it when its
+`storage` byte is 0 (a heap frame); an inline frame is storage of its owner's
+frame, reused once the take returns;
 `async_waker_done` reads `done`; the plain accessors
 `async_waker_{next,waiter,wait,sibling,flags,park,wait_token,group}` and their
 `async_waker_set_*` counterparts are one load or store each; and

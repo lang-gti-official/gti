@@ -3803,6 +3803,12 @@ async int32_t borrows() {
   cell[0] = await forward(answer());
   return inspect(make(), await forward(answer())) + cell.value;
 }
+async int32_t countdown(int32_t value) {
+  if (value == 0) {
+    return 0;
+  }
+  return await countdown(value - 1) + 1;
+}
 int main() { return 0; }
 )";
 
@@ -3858,7 +3864,7 @@ void loweredAtEveryLevel(const lang::FrontendResult &frontend) {
     }
     for (const auto &record : optimized.report.transformations)
       records += record.kind == lang::MirTransformKind::AsyncFrame;
-    expect(lowered == 7 && records == lowered,
+    expect(lowered == 8 && records == lowered,
            "each async function has one frame-lowering record");
     const auto verified = lang::verifyMirProgram(optimized.mir);
     printErrors(verified);
@@ -4001,6 +4007,107 @@ void forgedResidency(const lang::FrontendResult &frontend) {
     expect(forged, "the fixture shares a frame storage");
     rejected(forgery.optimized.mir, "is not in its storage",
              "MIR rejects a slot moved out of its derived storage");
+  }
+}
+
+// Child-frame placement (RFC 0015 question 6, slice 6 phase 1b): the frame
+// of a directly awaited call lives in its caller's frame. A forged table
+// that inlines a task the body moves, a call that closes a recursion cycle,
+// a frame in a synchronous caller, or that heap-allocates a frame the rule
+// places inline, is rejected.
+void forgedPlacement(const lang::FrontendResult &frontend) {
+  // The function whose calls include one placed as `placement`, and that
+  // call.
+  struct Placed {
+    lang::OptimizedProgram optimized;
+    lang::MirFunctionInstance *function = nullptr;
+    lang::MirAsyncCall *call = nullptr;
+  };
+  const auto placed = [&](lang::MirAsyncPlacement placement) {
+    Placed found{.optimized = optimize(frontend, lang::OptimizationLevel::O0)};
+    for (auto &function :
+         lang::MirProgramTestAccess::functions(found.optimized.mir)) {
+      if (!function.async || found.call != nullptr)
+        continue;
+      for (auto &call : function.async->frame.calls)
+        if (call.placement == placement && found.call == nullptr) {
+          found.function = &function;
+          found.call = &call;
+        }
+    }
+    expect(found.call != nullptr, "the fixture places a call as forged");
+    return found;
+  };
+  // Inlines `call`: a child-frame slot of its own storage, after every slot.
+  const auto inlineCall = [](lang::MirFunctionInstance &function,
+                             lang::MirAsyncCall &call) {
+    auto &slots = function.async->frame.slots;
+    std::uint32_t storages = 0;
+    for (const auto &slot : slots)
+      storages = std::max(storages, slot.storage + 1);
+    lang::MirValueId result = 0;
+    lang::SemanticType type = lang::SemanticType::Unknown;
+    for (const auto &block : function.body.blocks)
+      for (const auto &instruction : block.instructions)
+        if (instruction.id == call.instruction && instruction.result) {
+          result = *instruction.result;
+          type = instruction.info.type;
+        }
+    call.placement = lang::MirAsyncPlacement::Inline;
+    call.slot = static_cast<std::uint32_t>(slots.size());
+    slots.push_back({.kind = lang::MirAsyncSlotKind::ChildFrame,
+                     .value = result,
+                     .callee = call.callee,
+                     .instruction = call.instruction,
+                     .type = type,
+                     .storage = storages});
+  };
+  {
+    // `forward(answer())` moves answer's task into forward's frame.
+    Placed forgery = placed(lang::MirAsyncPlacement::Moved);
+    if (forgery.call != nullptr)
+      inlineCall(*forgery.function, *forgery.call);
+    rejected(forgery.optimized.mir,
+             "inline, but the rule places it on the heap: its task leaves",
+             "MIR rejects an inline frame for a moved task");
+  }
+  {
+    // `await countdown(value - 1)` inside countdown.
+    Placed forgery = placed(lang::MirAsyncPlacement::Recursive);
+    if (forgery.call != nullptr)
+      inlineCall(*forgery.function, *forgery.call);
+    rejected(forgery.optimized.mir,
+             "inline, but the rule places it on the heap: it closes a cycle",
+             "MIR rejects an inline frame on a recursion cycle");
+  }
+  {
+    // A call the rule places inline allocates its frame instead.
+    Placed forgery = placed(lang::MirAsyncPlacement::Inline);
+    if (forgery.call != nullptr) {
+      auto &slots = forgery.function->async->frame.slots;
+      slots.erase(slots.begin() + forgery.call->slot);
+      forgery.call->placement = lang::MirAsyncPlacement::Moved;
+      forgery.call->slot = 0;
+    }
+    rejected(forgery.optimized.mir, "but the rule places it inline",
+             "MIR rejects a heap frame the rule places inline");
+  }
+  {
+    // A synchronous caller cannot hold a child frame: give `main` the frame
+    // record, inline call included, of an async caller.
+    Placed forgery = placed(lang::MirAsyncPlacement::Inline);
+    bool forged = false;
+    if (forgery.call != nullptr)
+      for (auto &function :
+           lang::MirProgramTestAccess::functions(forgery.optimized.mir))
+        if (!function.body.async && !function.async &&
+            function.entryKind != lang::ProgramEntryKind::None && !forged) {
+          function.async = forgery.function->async;
+          forged = true;
+        }
+    expect(forged, "the fixture has a synchronous entry to forge");
+    rejected(forgery.optimized.mir, "does not describe its resume body",
+             "MIR rejects a child frame in a synchronous caller");
   }
 }
 
@@ -5137,6 +5244,7 @@ GTI_UNIT_TEST(async_frame_lowering) {
   async_frames::loweredAtEveryLevel(frontend);
   async_frames::forgedFrames(frontend);
   async_frames::forgedResidency(frontend);
+  async_frames::forgedPlacement(frontend);
   async_frames::forgedReplay(frontend);
   return async_frames::failures == 0 ? 0 : 1;
 }

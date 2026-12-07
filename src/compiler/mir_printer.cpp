@@ -988,9 +988,34 @@ public:
       case MirAsyncSlotKind::Value:
         output << "{value:%" << slot.value;
         break;
+      case MirAsyncSlotKind::ChildFrame:
+        output << "{child-frame:#" << slot.callee << ",i" << slot.instruction;
+        break;
       }
       output << ",storage=" << slot.storage << ",type=";
       type(slot.type);
+      output << '}';
+    }
+    output << "] calls=[";
+    for (std::size_t index = 0; index < value.frame.calls.size(); ++index) {
+      separator(index);
+      const MirAsyncCall &call = value.frame.calls[index];
+      output << "{bb" << call.block << ":i" << call.instruction << ",#"
+             << call.callee << ',';
+      switch (call.placement) {
+      case MirAsyncPlacement::Inline:
+        output << "inline,slot=" << call.slot;
+        break;
+      case MirAsyncPlacement::Moved:
+        output << "heap:moved";
+        break;
+      case MirAsyncPlacement::Recursive:
+        output << "heap:recursive";
+        break;
+      case MirAsyncPlacement::External:
+        output << "heap:external";
+        break;
+      }
       output << '}';
     }
     output << "]\n";

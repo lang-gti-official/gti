@@ -1555,9 +1555,10 @@ struct MirCallableParameter {
                          const MirCallableParameter &) = default;
 };
 
-// Draft RFC 0015 frame lowering. An async function's frame is one heap
-// allocation: a header (resume entry, intrusive queue link, waiter, state,
-// done flag), the result, then these slots' storages in order. MIR fixes
+// Draft RFC 0015 frame lowering. An async function's frame is one block of
+// storage, a heap allocation or a ChildFrame slot of its caller's frame: a
+// header (resume entry, intrusive queue link, waiter, state, done flag), the
+// result, then these slots' storages in order. MIR fixes
 // which storage is frame-resident, slot order, types and storage sharing; a
 // backend computes bytes. Storage MIR leaves out of the table is an ordinary
 // stack slot of the resume function, created afresh at each resumption.
@@ -1574,6 +1575,11 @@ enum class MirAsyncSlotKind {
   // resides in the frame from its definition, so every suspension path has
   // spilled it and every use after a resumption reads it there.
   Value,
+  // The whole frame of async function `callee`, created in place by the
+  // call `instruction` (slice 6 phase 1b, inline placement). It lives with
+  // the storage class of that call's task, from the call until the task is
+  // taken. Its size is the callee's frame size, which only a backend knows.
+  ChildFrame,
 };
 
 struct MirAsyncSlot {
@@ -1582,6 +1588,9 @@ struct MirAsyncSlot {
   MirPlaceId place = 0;
   MirLoanId loan = 0;
   MirValueId value = 0;
+  // ChildFrame only: the callee and the call that creates its frame here.
+  HirFunctionInstanceId callee = 0;
+  MirInstructionId instruction = 0;
   SemanticType type = SemanticType::Unknown;
   // The frame storage this slot occupies. Slots whose storage lifetimes
   // never overlap share one storage; a backend sizes and aligns each storage
@@ -1604,6 +1613,36 @@ struct MirAsyncState {
                          const MirAsyncState &) = default;
 };
 
+// Where the frame of one async call made by an async body lives (RFC 0015
+// question 6). Placement is a fixed rule of frame lowering, never an
+// optimization: `Inline` puts the callee's frame in a `ChildFrame` slot of
+// the caller's frame; every other placement is one heap allocation at the
+// call, for the reason it names.
+enum class MirAsyncPlacement {
+  Inline,
+  // The task may leave the body's ownership: it is moved to anything but
+  // the `await` that consumes it, copied, mutably borrowed, returned or
+  // stored.
+  Moved,
+  // The call lies on a cycle of inline placements (recursion), so its
+  // frame would contain itself.
+  Recursive,
+  // The callee's frame is not described by this program (no async source
+  // body here, such as across the ADR 032 compiled-library boundary).
+  External,
+};
+
+struct MirAsyncCall {
+  MirBlockId block = 0;
+  MirInstructionId instruction = 0;
+  HirFunctionInstanceId callee = 0;
+  MirAsyncPlacement placement = MirAsyncPlacement::Moved;
+  // Inline only: the caller's ChildFrame slot.
+  std::uint32_t slot = 0;
+
+  friend bool operator==(const MirAsyncCall &, const MirAsyncCall &) = default;
+};
+
 struct MirAsyncFrame {
   std::vector<MirAsyncSlot> slots;
   // States 1..n in order; state 0 enters `initialBlock`. The dispatch block
@@ -1611,6 +1650,9 @@ struct MirAsyncFrame {
   std::vector<MirAsyncState> states;
   MirBlockId dispatchBlock = 0;
   MirBlockId initialBlock = 0;
+  // Every call of an async function in this body, in block and instruction
+  // order, with its frame placement.
+  std::vector<MirAsyncCall> calls;
 
   friend bool operator==(const MirAsyncFrame &,
                          const MirAsyncFrame &) = default;

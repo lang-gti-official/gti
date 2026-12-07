@@ -5687,9 +5687,10 @@ identities and turns it into the frame's resume body (`asyncResume`):
 existing lifecycle, loan, dominance and failure proof applies to the resume
 body unchanged. Representation is what that CFG hides, and the instance's
 `MirAsyncFunction` record states it: the result type, the ramp (the call entry
-that allocates the frame, moves each by-value parameter into
-`ramp.parameterSlots[i]`, runs the resume body until its first suspension and
-returns the task), the state table and the slot table. `completionTarget`
+that allocates the frame, or builds it in a caller's child-frame storage,
+moves each by-value parameter into `ramp.parameterSlots[i]`, runs the resume
+body until its first suspension and returns the task), the state table, the
+slot table and the placement of each async call. `completionTarget`
 names the scheduler's completion hook, described below.
 
 Residency (RFC 0015 question 6) is decided here, once, from the body, and is
@@ -5729,19 +5730,77 @@ intervals, from first reach to last need) overlap. A body that never suspends
 keeps only its parameter slots. The LLVM backend lays out one frame field per
 storage ([backend](backend.md#llvm-async-frames)).
 
-This reshapes what inline child frames (slice 6 phase 1b) need: a callee's
-frame is one more storage, live from its call to its `await`, and the same
-interference test decides which child frames can overlap.
+Placement (RFC 0015 question 6, slice 6 phase 1b) is also decided here, by a
+fixed rule over the bodies and the call graph, never by the optimizer, so a
+program allocates the same frames at every level. `MirAsyncFrame::calls` lists
+every call of an async function the body makes (`planPlacements`), with one
+`MirAsyncPlacement`:
+
+- `Inline` when the body keeps the task until one of its own awaits takes it.
+  `taskStaysInBody` follows the task from the call's result through every
+  storage that may hold it: the places rooted at a carrier value, a binding or
+  temporary it initializes, and the value a `Move` or by-value `CallInput`
+  produces from a carrier. Every other mention of a carrier must be a
+  read-only borrow (`await_suspend`, `await_cancel`, any `T&` argument; a
+  reference can neither move a task out, `GTI-S2018`, nor replace it while it
+  is owned), a drop, an end of borrow, a lifecycle event, or the by-value
+  operand of the `await_resume` call of an await of this body (the call whose
+  HIR value is a suspension's await), which takes it: only `std.async`
+  declares awaitable conformance, and a task's `await_resume` calls
+  `async_task_take`. Roots are followed as a whole, whatever they hold at a
+  given point, which only over-approximates. So a directly awaited call, and
+  a local that is only awaited or passed by reference, are inline;
+- `Moved` (heap) when anything else may happen to the task: a move into
+  another call (`std::async::cancel`, a combinator, a group's `spawn`, a
+  wrapper), a copy, a mutable borrow, an address, a field projection, a
+  return, a store, or a block argument;
+- `Recursive` (heap) for a call that would otherwise be inline when its caller
+  is reachable from its callee over inline candidates (direct or mutual
+  recursion). Inline placements therefore form an acyclic graph and every
+  frame has a finite size;
+- `External` (heap) when the callee is not an async source body of this
+  program (`definitionKind` other than `Source`). No such call exists today:
+  the compiled-library interfaces of ADR 032 admit no task-returning function,
+  so every async callee's body is in the program.
+
+A task created by a synchronous function is not in any table and always gets
+a heap frame. Each inline call gets a `ChildFrame` slot (`callee`, the call
+`instruction`, and the call's task value), appended after the other slots in
+call order. Its storage class is the task's, so the child frame lives from the
+call until the await's `await_resume` takes the task, a span that always
+contains that await's suspension; the ordinary interference test then lets
+child frames of awaits never live at once share one storage
+(`frame_placement.gti`: the two awaits of `sequential` share storage 7, and a
+loop's one await reuses its slot every iteration). The analysis has no kills,
+so two awaits inside one loop body, or within one full expression (whose
+moved-out task temporaries are dropped at its end), keep separate storages.
+A child frame's size is the callee's frame size, which only a backend knows
+([backend](backend.md#llvm-async-frames)).
+
+A child frame stays valid in every state in which the scheduler can reach it.
+The scheduler reaches a frame only through its task (owned by the caller's
+storage until the take), its waiter link (cleared before the take), the run
+queue, timer heap, reactor and group lists, and a frame is in none of those
+once it is done; the take requires it done. The owner frame cannot complete
+first: a normal return while a task is owned is `GTI-S2137`, and a `?` exit
+waits for the tasks its locals own. A failure inside an async body terminates
+(or, on a managed worker, abandons the thread's frames, which never resume),
+and an inline frame is part of an owner chain that ends in a heap frame,
+which then also leaks, so a leaked inline frame is never overwritten while
+reachable.
 
 The final verifier checks the record against the body: states `1..n` match
 their `SuspendReturn`, stored state, await and resume block; no `Suspend` and
 no unrecorded `SuspendReturn` remain; the dispatch is the entry; the frame
-instructions appear only in their positions; `PropagateFailure` is absent; and
-the ramp and slot table equal the ones it re-derives from the body, with
-storage numbering included; no two slots that share a storage may both be
-live; and the record's `completionTarget` is the instance's own. A forged
-table that leaves a live root out of the frame, or that puts two live slots in
-one storage, is rejected (`gti_unit_tests` `async_frame_lowering`). Coherence
+instructions appear only in their positions; `PropagateFailure` is absent; the
+call placements equal the ones it re-derives from the whole program; the ramp
+and slot table equal the ones it re-derives from the body, with storage
+numbering included; no two slots that share a storage may both be live; and
+the record's `completionTarget` is the instance's own. A forged table that
+leaves a live root out of the frame, that puts two live slots in one storage,
+that inlines a moved task or a call on a recursion cycle, that heap-allocates
+a frame the rule places inline, or that gives a synchronous function a frame
+record, is rejected (`gti_unit_tests` `async_frame_lowering`). Coherence
 replays the lowering on the source program and requires exactly the recorded
 `AsyncFrame` records (`AsyncFrameReplay`) before replaying the other records.
 

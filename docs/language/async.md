@@ -57,6 +57,23 @@ or shared with another thread.
 until its first suspension or until it returns. A task that never suspends
 has finished before the call returns.
 
+**Frame placement.** A call's frame holds the body's state across its
+suspensions. Where it lives follows a fixed rule, the same in every build
+mode, so a program's allocation count does not depend on optimization:
+
+- in an async function, a call that is awaited directly
+  (`await fetch(id)`), or whose task a local holds that is only awaited or
+  passed by `T&` reference, keeps the callee's frame inside the caller's own
+  frame: no allocation. Frames of awaits that are never live at once share
+  one place, so a loop that awaits a call each iteration reuses one;
+- every other task's frame is one heap allocation, made at the call: a task
+  moved anywhere else (into `std::async::cancel`, a combinator or a task
+  group's `spawn`, returned or stored), a call that is part of a recursion
+  (direct or mutual), and every task created in a synchronous function, such
+  as the one passed to `std::async::run`.
+
+A heap frame is released when its task is consumed.
+
 **Every task must be consumed.** A task is consumed by awaiting it or by
 passing it to `std::async::run`; moving it to another owner keeps it alive.
 The compiler rejects:

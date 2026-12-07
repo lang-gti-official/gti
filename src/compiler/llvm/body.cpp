@@ -120,6 +120,38 @@ BodyParameterPlan parameterPlan(const MirProgram &program,
   return {std::move(*result), *bindings};
 }
 
+// Draft RFC 0015: what a ramp needs from a lowered resume body.
+struct AsyncFrameEmission {
+  AsyncFrameLayout layout;
+  // The frame offset of each parameter lane's storage, by lane index.
+  std::vector<std::uint64_t> parameterOffsets;
+  // The frame offset of an async member's receiver address, if any.
+  std::optional<std::uint64_t> receiverOffset;
+};
+
+// The entry of an async function that builds its frame in storage its
+// caller supplies (MIR inline placement): the ramp's ABI with that storage as
+// one more, last, argument. Internal, and defined only for a function some
+// verified frame places inline.
+[[nodiscard]] llvm::Function *asyncInlineRamp(Session &session,
+                                              HirFunctionInstanceId function,
+                                              llvm::FunctionType *ramp) {
+  const auto name = "__gti_native_v1_inline_" + std::to_string(function);
+  std::vector<llvm::Type *> parameters(ramp->param_begin(), ramp->param_end());
+  parameters.push_back(session.layouts().pointer());
+  auto *type =
+      llvm::FunctionType::get(ramp->getReturnType(), parameters, false);
+  if (auto *existing = session.module().getFunction(name)) {
+    if (existing->getFunctionType() != type)
+      throw std::logic_error("LLVM inline async ramp changed its ABI");
+    return existing;
+  }
+  if (session.module().getNamedValue(name))
+    throw std::logic_error("LLVM inline async ramp symbol collision");
+  return llvm::Function::Create(type, llvm::GlobalValue::InternalLinkage, name,
+                                session.module());
+}
+
 class Bodies final {
 public:
   Bodies(Session &session, const LlvmAdmissionPlan &admission)
@@ -160,6 +192,16 @@ private:
   [[nodiscard]] llvm::Function *function(MirBodyAddress address);
   void body(MirBodyAddress address);
   void asyncBody(MirBodyAddress address, const MirFunctionInstance &instance);
+  void emitAsyncRamp(llvm::Function &ramp, const FunctionAbi &plan,
+                     std::span<const ParameterLane> lanes,
+                     const AsyncFrameEmission &frame, llvm::Function &resume,
+                     bool inlineStorage);
+  // Async frame layouts by function, for callers that place a callee's
+  // frame inline; a callee is laid out before any such caller.
+  std::map<HirFunctionInstanceId, AsyncFrameLayout> asyncLayouts;
+  std::set<HirFunctionInstanceId> asyncInProgress;
+  // Functions some frame places inline: they also get an inline ramp.
+  std::set<HirFunctionInstanceId> inlineCallees;
   [[nodiscard]] FunctionAbi signature(MirBodyAddress address);
   [[nodiscard]] const MirClassInstance *owner(MirBodyAddress address);
 };
@@ -179,7 +221,9 @@ public:
        const MirClassInstance *owner, const MirConstructorInstance *constructor,
        const MirLambdaInstance *lambda,
        std::optional<SemanticType> receiverType,
-       const MirAsyncFunction *asyncFrame = nullptr)
+       const MirAsyncFunction *asyncFrame = nullptr,
+       const std::map<HirFunctionInstanceId, AsyncFrameLayout> *childLayouts =
+           nullptr)
       : session(session), failures(failures), dispatch(dispatch),
         function(function), address(address), input(body), abi(std::move(abi)),
         globals(globals), ir(session.context()), lifetimes(lifetimes),
@@ -218,7 +262,7 @@ public:
         blocks(body.blocks.size() + 1), live(body.dropObligations.size() + 1),
         placement(session.program().mir(), body),
         parameterBindings(sourceBindings.begin(), sourceBindings.end()),
-        asyncFrame(asyncFrame) {
+        asyncFrame(asyncFrame), childLayouts(childLayouts) {
     if (asyncFrame &&
         (!body.asyncResume || address.kind != MirBodyKind::Function ||
          function.arg_size() != 1 || !packs.empty()))
@@ -244,14 +288,6 @@ public:
       finishAsyncFrame(parameters);
   }
 
-  // Draft RFC 0015: what the ramp needs from a lowered resume body.
-  struct AsyncFrameEmission {
-    AsyncFrameLayout layout;
-    // The frame offset of each parameter lane's storage, by lane index.
-    std::vector<std::uint64_t> parameterOffsets;
-    // The frame offset of an async member's receiver address, if any.
-    std::optional<std::uint64_t> receiverOffset;
-  };
   [[nodiscard]] const AsyncFrameEmission &asyncEmission() const {
     return asyncResult;
   }
@@ -310,6 +346,12 @@ private:
   // resume block), then finishAsyncFrame installs the real control flow and
   // moves the storage that must survive a suspension into the frame.
   const MirAsyncFunction *asyncFrame = nullptr;
+  // Callee frame layouts, for this frame's child-frame slots.
+  const std::map<HirFunctionInstanceId, AsyncFrameLayout> *childLayouts =
+      nullptr;
+  // The storage of each child-frame slot this body's calls have used, by
+  // slot index; finishAsyncFrame places it in the frame.
+  std::map<std::uint32_t, llvm::AllocaInst *> childFrames;
   llvm::Value *frameAddress = nullptr;
   llvm::BasicBlock *asyncStart = nullptr;
   llvm::Instruction *asyncDispatch = nullptr;
@@ -1045,7 +1087,23 @@ private:
           result = load(source, type);
         }
       }
+      // A frame in its caller's frame (MIR inline placement) is storage of
+      // that frame, reused once the take returns; only a heap frame is
+      // released.
+      auto *heap = llvm::BasicBlock::Create(session.context(),
+                                            "async.take.release", &function);
+      auto *taken = llvm::BasicBlock::Create(session.context(),
+                                             "async.take.done", &function);
+      ir.CreateCondBr(
+          ir.CreateICmpEQ(
+              ir.CreateLoad(ir.getInt8Ty(),
+                            field(task, AsyncFrameLayout::storageIndex)),
+              ir.getInt8(0)),
+          heap, taken);
+      ir.SetInsertPoint(heap);
       objectMemory.releaseBytes(task);
+      ir.CreateBr(taken);
+      ir.SetInsertPoint(taken);
       return result;
     }
     // A released task is its frame's handle: the frame keeps running and
@@ -1883,10 +1941,20 @@ private:
         break;
       }
     }
+    llvm::FunctionType *calleeType = signature.type;
+    // A call MIR places inline builds the callee's frame in this frame's
+    // child-frame storage, through the callee's inline ramp.
+    if (target && instruction.dispatch != CallDispatch::Virtual)
+      if (auto *storage = childFrame(instruction)) {
+        callee = asyncInlineRamp(session, target->id, signature.type);
+        calleeType = llvm::cast<llvm::Function>(callee)->getFunctionType();
+        signature.type = calleeType;
+        arguments.push_back(storage);
+      }
 #if defined(GTI_LLVM_C04_NATIVE_UNWIND)
-    auto *result = evaluationCall(signature.type, callee, arguments);
+    auto *result = evaluationCall(calleeType, callee, arguments);
 #else
-    auto *result = ir.CreateCall(signature.type, callee, arguments);
+    auto *result = ir.CreateCall(calleeType, callee, arguments);
 #endif
     signature.applyTo(*result);
     if (signature.statusResult) {
@@ -2804,6 +2872,39 @@ private:
   }
 
   // Draft RFC 0015 frame lowering helpers. ---------------------------------
+  // The child-frame storage of a call MIR places inline, created on first
+  // use as an entry-block slot sized and aligned for the callee's frame;
+  // finishAsyncFrame moves it into this frame at its MIR storage.
+  [[nodiscard]] llvm::AllocaInst *childFrame(const MirInstruction &call) {
+    if (!asyncFrame)
+      return nullptr;
+    const auto &calls = asyncFrame->frame.calls;
+    const auto found =
+        std::find_if(calls.begin(), calls.end(), [&](const MirAsyncCall &row) {
+          return row.instruction == call.id;
+        });
+    if (found == calls.end() || found->placement != MirAsyncPlacement::Inline)
+      return nullptr;
+    const auto &slots = asyncFrame->frame.slots;
+    if (found->slot >= slots.size() ||
+        slots[found->slot].kind != MirAsyncSlotKind::ChildFrame ||
+        slots[found->slot].instruction != call.id || !call.functionTarget ||
+        slots[found->slot].callee != *call.functionTarget || !childLayouts)
+      throw std::logic_error("LLVM inline call lost its child-frame slot");
+    if (const auto existing = childFrames.find(found->slot);
+        existing != childFrames.end())
+      return existing->second;
+    const auto layout = childLayouts->find(found->callee);
+    if (layout == childLayouts->end())
+      throw std::logic_error("LLVM child frame was not laid out first");
+    llvm::IRBuilder<> entry(&function.getEntryBlock(),
+                            function.getEntryBlock().begin());
+    auto *storage = entry.CreateAlloca(
+        llvm::ArrayType::get(entry.getInt8Ty(), layout->second.size));
+    storage->setAlignment(llvm::Align(layout->second.alignment));
+    childFrames.emplace(found->slot, storage);
+    return storage;
+  }
   [[nodiscard]] const MirAsyncState *asyncStateRow(MirBlockId block) const {
     for (const auto &state : asyncFrame->frame.states)
       if (state.suspendBlock == block)
@@ -2996,6 +3097,8 @@ private:
     // spilled SSA values and helper storage) has frame storage of its own.
     // A body that never suspends keeps only its parameters in the frame.
     const bool suspends = !frame.states.empty();
+    if (!suspends && !childFrames.empty())
+      throw std::logic_error("LLVM child frame in a body that never suspends");
     std::map<llvm::AllocaInst *, std::set<std::uint32_t>> mirStorage;
     std::set<llvm::AllocaInst *> stack;
     if (suspends) {
@@ -3035,6 +3138,8 @@ private:
         classify(memory.loanStorage(loan.id), lookup(loanSlots, loan.id));
       for (const auto &[value, storage] : temporaries)
         classify(storage, lookup(valueSlots, value));
+      for (const auto &[slot, storage] : childFrames)
+        classify(storage, slot);
       const auto onChain = [&](MirBlockId id) {
         const auto *block = input.findBlock(id);
         return !block || block->activeFailure != 0 ||
@@ -3938,6 +4043,23 @@ void Bodies::body(MirBodyAddress address) {
 // function. No coroutine intrinsics are involved.
 void Bodies::asyncBody(MirBodyAddress address,
                        const MirFunctionInstance &instance) {
+  if (asyncLayouts.contains(instance.id))
+    return;
+  // A child frame's size is its callee's frame size: lay out every callee
+  // this frame places inline first. MIR proves inline placements acyclic.
+  if (!asyncInProgress.insert(instance.id).second)
+    throw std::logic_error("LLVM inline async frames form a cycle");
+  for (const auto &slot : instance.async->frame.slots) {
+    if (slot.kind != MirAsyncSlotKind::ChildFrame)
+      continue;
+    const auto *callee =
+        session.program().mir().findFunctionInstance(slot.callee);
+    if (!callee || !callee->async ||
+        callee->definitionKind != MirDefinitionKind::Source)
+      throw std::logic_error(
+          "LLVM child frame names no lowered async function");
+    asyncBody({MirBodyKind::Function, slot.callee}, *callee);
+  }
   const auto &input = instance.body;
   const auto parameters =
       parameterPlan(session.program().mir(), address, input);
@@ -3970,8 +4092,11 @@ void Bodies::asyncBody(MirBodyAddress address,
       [&](MirBodyAddress target) { return function(target); },
       [&](MirBodyAddress target) { return signature(target); },
       receiverType ? classOwner : nullptr, nullptr, nullptr, receiverType,
-      &*instance.async);
+      &*instance.async, &asyncLayouts);
   const auto &frame = emission.asyncEmission();
+
+  asyncLayouts.emplace(instance.id, frame.layout);
+  asyncInProgress.erase(instance.id);
 
   auto *ramp = function(address);
   const auto plan = signature(address);
@@ -3979,7 +4104,32 @@ void Bodies::asyncBody(MirBodyAddress address,
     throw std::logic_error("LLVM async ramp differs from its declared ABI");
   // The resume function runs the async function's own source body.
   resume->setMetadata("gti.source", ramp->getMetadata("gti.source"));
-  llvm::IRBuilder<> ir(llvm::BasicBlock::Create(context, "entry", ramp));
+  emitAsyncRamp(*ramp, plan, parameters.concrete.lanes, frame, *resume, false);
+  // A call MIR places inline (`MirAsyncPlacement::Inline`) enters through
+  // the inline ramp: the same entry with the caller's child-frame storage
+  // as one more, last, argument, and no allocation.
+  if (inlineCallees.contains(instance.id)) {
+    auto *inlineRamp = asyncInlineRamp(session, instance.id, plan.type);
+    if (!inlineRamp->empty())
+      throw std::logic_error("LLVM inline async ramp is already defined");
+    FunctionAbi inlinePlan = plan;
+    inlinePlan.type = inlineRamp->getFunctionType();
+    inlinePlan.applyTo(*inlineRamp);
+    inlineRamp->addParamAttr(plan.type->getNumParams(),
+                             llvm::Attribute::NonNull);
+    session.requireDefinition(*inlineRamp);
+    emitAsyncRamp(*inlineRamp, plan, parameters.concrete.lanes, frame, *resume,
+                  true);
+  }
+}
+
+void Bodies::emitAsyncRamp(llvm::Function &ramp, const FunctionAbi &plan,
+                           std::span<const ParameterLane> lanes,
+                           const AsyncFrameEmission &frame,
+                           llvm::Function &resume, bool inlineStorage) {
+  auto &context = session.context();
+  auto *pointer = session.layouts().pointer();
+  llvm::IRBuilder<> ir(llvm::BasicBlock::Create(context, "entry", &ramp));
   Memory memory(
       session, ir,
       [](const MirDropType &) -> llvm::Function * {
@@ -3991,22 +4141,29 @@ void Bodies::asyncBody(MirBodyAddress address,
       [](llvm::Value *, DefinedFailureOutcome) {
         throw std::logic_error("LLVM async ramp has no checked operation");
       });
-  auto *frameAddress =
-      memory.allocateStorage(frame.layout.size, frame.layout.alignment);
-  auto *exhausted = llvm::BasicBlock::Create(context, "async.exhausted", ramp);
-  auto *allocated = llvm::BasicBlock::Create(context, "async.frame", ramp);
-  ir.CreateCondBr(ir.CreateIsNull(frameAddress), exhausted, allocated);
-  ir.SetInsertPoint(exhausted);
-  // Frame exhaustion has no task to report to; it ends the process.
-  ir.CreateCall(
-      declareRuntimeService(session, RuntimeService::ContractTerminate));
-  ir.CreateUnreachable();
-  ir.SetInsertPoint(allocated);
+  llvm::Value *frameAddress = nullptr;
+  if (inlineStorage) {
+    // The caller's child-frame storage, sized and aligned for this frame.
+    frameAddress = ramp.getArg(static_cast<unsigned>(plan.parameters.size()));
+  } else {
+    frameAddress =
+        memory.allocateStorage(frame.layout.size, frame.layout.alignment);
+    auto *exhausted =
+        llvm::BasicBlock::Create(context, "async.exhausted", &ramp);
+    auto *allocated = llvm::BasicBlock::Create(context, "async.frame", &ramp);
+    ir.CreateCondBr(ir.CreateIsNull(frameAddress), exhausted, allocated);
+    ir.SetInsertPoint(exhausted);
+    // Frame exhaustion has no task to report to; it ends the process.
+    ir.CreateCall(
+        declareRuntimeService(session, RuntimeService::ContractTerminate));
+    ir.CreateUnreachable();
+    ir.SetInsertPoint(allocated);
+  }
   const auto header = [&](unsigned index) {
     return ir.CreateStructGEP(frame.layout.header, frameAddress, index);
   };
   auto *null = llvm::ConstantPointerNull::get(pointer);
-  ir.CreateStore(resume, header(AsyncFrameLayout::resumeIndex));
+  ir.CreateStore(&resume, header(AsyncFrameLayout::resumeIndex));
   ir.CreateStore(null, header(AsyncFrameLayout::nextIndex));
   ir.CreateStore(null, header(AsyncFrameLayout::waiterIndex));
   ir.CreateStore(ir.getInt32(0), header(AsyncFrameLayout::stateIndex));
@@ -4014,6 +4171,9 @@ void Bodies::asyncBody(MirBodyAddress address,
   // std.async's fields start empty: no request, not parked, no group.
   ir.CreateStore(ir.getInt8(0), header(AsyncFrameLayout::flagsIndex));
   ir.CreateStore(ir.getInt8(0), header(AsyncFrameLayout::parkIndex));
+  // Whether the take must leave the storage to its owner frame.
+  ir.CreateStore(ir.getInt8(inlineStorage ? 1 : 0),
+                 header(AsyncFrameLayout::storageIndex));
   ir.CreateStore(null, header(AsyncFrameLayout::waitIndex));
   ir.CreateStore(ir.getInt64(0), header(AsyncFrameLayout::waitTokenIndex));
   ir.CreateStore(null, header(AsyncFrameLayout::siblingIndex));
@@ -4022,7 +4182,7 @@ void Bodies::asyncBody(MirBodyAddress address,
   const auto &program = session.program().mir();
   for (std::size_t index = 0; index < plan.parameters.size(); ++index) {
     const auto &parameter = plan.parameters[index];
-    auto *argument = ramp->getArg(static_cast<unsigned>(index));
+    auto *argument = ramp.getArg(static_cast<unsigned>(index));
     switch (parameter.channel) {
     case AbiChannel::ResultDestination:
       resultDestination = argument;
@@ -4038,10 +4198,10 @@ void Bodies::asyncBody(MirBodyAddress address,
                                                    *frame.receiverOffset));
       break;
     case AbiChannel::Argument: {
-      if (parameter.sourceIndex >= parameters.concrete.lanes.size() ||
+      if (parameter.sourceIndex >= lanes.size() ||
           parameter.sourceIndex >= frame.parameterOffsets.size())
         throw std::logic_error("LLVM async ramp argument exceeds its lanes");
-      const auto &type = parameters.concrete.lanes[parameter.sourceIndex].type;
+      const auto &type = lanes[parameter.sourceIndex].type;
       const auto layout = session.layouts().get(type);
       auto *target = ir.CreateConstInBoundsGEP1_64(
           ir.getInt8Ty(), frameAddress,
@@ -4068,14 +4228,14 @@ void Bodies::asyncBody(MirBodyAddress address,
       throw std::logic_error("LLVM async ramp has a foreign ABI channel");
     }
   }
-  ir.CreateCall(resumeType, resume, {frameAddress});
+  ir.CreateCall(resume.getFunctionType(), &resume, {frameAddress});
   if (resultDestination) {
     ir.CreateStore(frameAddress, resultDestination);
     if (plan.statusResult)
       ir.CreateRet(ir.getTrue());
     else
       ir.CreateRetVoid();
-  } else if (plan.statusResult || !ramp->getReturnType()->isPointerTy()) {
+  } else if (plan.statusResult || !ramp.getReturnType()->isPointerTy()) {
     throw std::logic_error("LLVM async ramp lost its task result channel");
   } else {
     ir.CreateRet(frameAddress);
@@ -4163,6 +4323,11 @@ void Bodies::lower(const LlvmAdmissionPlan &admission) {
             callbacks.push_back(*stage.nativeCallbackAdapter);
         }
   emitNativeCCallbacks(session, failures, callbacks);
+  for (const auto &instance : session.program().mir().functionInstances())
+    if (instance.async)
+      for (const auto &slot : instance.async->frame.slots)
+        if (slot.kind == MirAsyncSlotKind::ChildFrame)
+          inlineCallees.insert(slot.callee);
   for (auto address : admission.requiredBodies())
     body(address);
   for (const auto &binding : session.program().compiledScalarBindings()) {

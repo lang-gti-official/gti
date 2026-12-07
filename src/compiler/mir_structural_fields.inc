@@ -41,11 +41,13 @@ MIR_RECEIPT_FIELDS(HirSourceLocal, id, scope, binding, symbol, type, name,
                    declaration, parameter, receiver)
 MIR_RECEIPT_FIELDS(LambdaEnclosingArguments, classTypes, functionTypes,
                    classValues, functionValues)
-MIR_RECEIPT_FIELDS(MirAsyncFrame, slots, states, dispatchBlock, initialBlock)
+MIR_RECEIPT_FIELDS(MirAsyncCall, block, instruction, callee, placement, slot)
+MIR_RECEIPT_FIELDS(MirAsyncFrame, slots, states, dispatchBlock, initialBlock,
+                   calls)
 MIR_RECEIPT_FIELDS(MirAsyncFunction, resultType, ramp, frame, completionTarget)
 MIR_RECEIPT_FIELDS(MirAsyncRamp, parameterSlots)
-MIR_RECEIPT_FIELDS(MirAsyncSlot, kind, binding, place, loan, value, type,
-                   storage)
+MIR_RECEIPT_FIELDS(MirAsyncSlot, kind, binding, place, loan, value, callee,
+                   instruction, type, storage)
 #define MIR_ASYNC_STATE_MEMBERS(valueId, statementId, valueIds)                \
   index, valueId(await), suspendBlock, resumeBlock
 MIR_LABELED_RECORD(MirAsyncState, MIR_ASYNC_STATE_MEMBERS)

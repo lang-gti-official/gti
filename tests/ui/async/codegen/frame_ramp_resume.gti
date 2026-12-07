@@ -6,6 +6,7 @@
 // stays a stack slot. It dispatches on the stored state and returns to its
 // resumer at each suspension.
 //@ run-pass
+//@ opt: O0
 //@ snapshot: llvm-ir
 // CHECK: define {{.*}} ; twice
 // CHECK: call noalias ptr @gti_rt_malloc_v1(
