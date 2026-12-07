@@ -238,6 +238,7 @@ You do not need to read the entire sequence to find an API pattern:
 | Wait for deadlines in async functions while other tasks keep running | [201: async sleep](201-async-sleep.gti) |
 | Race tasks, give a task a deadline, cancel it, or run a group of tasks | [202: async timeouts](202-async-timeouts.gti) |
 | Serve and open TCP connections from tasks on one thread | [203: async echo](203-async-echo.gti) |
+| Serve HTTP, fetch URLs and run child processes from tasks | [204: async HTTP and processes](204-async-http-and-processes.gti) |
 | Keep views of a local string in a value's text fields without copying the text | [170: view fields](170-view-fields.gti) |
 | Return a caller's text through recursive functions and methods without copying it | [171: recursive text relays](171-recursive-text-relays.gti) |
 | Share an object's lifetime without deep-copying it | [98: shared ownership](098-shared-ownership.gti) |
@@ -463,6 +464,7 @@ the modules other examples import.
 | `201-async-sleep.gti` | Async timers (draft RFC 0015, slice 2): `std::async::sleep` on the steady clock, ready work running while tasks sleep, sleepers waking in deadline order whatever their start order, and the fallible sleep result propagated with `?await` (LLVM). |
 | `202-async-timeouts.gti` | Async cancellation, combinators and groups (draft RFC 0015, slice 3): `std::async::race` cancelling and awaiting the slower request, `std::async::timeout` expiring with the task's own `cancelled` result, a `task_group` taking results in completion order and then cancelling the rest, all on `std::async::run_with_virtual_clock` (LLVM). |
 | `203-async-echo.gti` | Async TCP (draft RFC 0015, slice 4): an `std::async::tcp::listener` handing each accepted stream to a task group member, three clients connecting concurrently, line framing with `fill_until`/`buffered`/`consume`, queued writes with `flush_output` and `finish_output`, all suspending on the `std.async` reactor (LLVM). |
+| `204-async-http-and-processes.gti` | Async HTTP and processes (draft RFC 0015, slice 5): an `std::async::http::server_connection` per accepted stream in a task group, a route answered with a child's output from `std::async::process::output`, and two concurrent `std::async::http::get` requests on worker threads through `std::async::blocking`; concurrent execution profile (LLVM). |
 | `197-borrowed-yield-cursors.gti` | Cursors whose read-only `operator*` yields a borrow carrier in the cursor's own lifetime parameter: `std::span` frames and an application view type, kept across `++`, bound by value and `auto&` in range-for, `std::input_iterator`/`std::forward_iterator` and a generic algorithm (LLVM). |
 | `143-checked-container-iteration.gti` | shared forward-list cursor copies, exclusive reverse vector writes, predecessor-based linked traversal, and ordered map/set reverse access |
 | `144-checked-view-iteration.gti` | shared and exclusive text/subspan cursors, resource-backed reverse access, and no-copy paired proxies retaining two owning buffers |

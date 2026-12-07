@@ -1,13 +1,20 @@
 export module detail_tcp_readiness_impl;
 
 // The host readiness wait shared by std.tcp's poller and the std.async
-// reactor. Each caller passes parallel arrays of descriptors, interest bits
+// reactor, the descriptor identities it compares, and the blocking-job
+// channel std.async.blocking parks on. Each caller passes parallel arrays of descriptors, interest bits
 // and the runtime identities the descriptors carried when registered; an
 // entry whose identity no longer matches reports the stale bit (16) and no
 // readiness.
 namespace gti_internal {
 namespace runtime {
 export extern "C" {
+uint32_t gti_rt_tcp_identity_v1(int32_t descriptor, uint64_t* output_identity);
+uint32_t gti_rt_tcp_job_pair_v1(int32_t* output_scheduler, int32_t* output_worker);
+uint32_t gti_rt_tcp_job_signal_v1(int32_t descriptor);
+void gti_rt_tcp_job_stop_install_v1(int32_t descriptor);
+uint32_t gti_rt_tcp_job_stop_requested_v1();
+uint32_t gti_rt_tcp_close_v1(int32_t descriptor);
 uint32_t gti_rt_tcp_poll_v1(const int32_t* descriptors, const uint32_t* interests, const uint64_t* identities, uint32_t* ready, uint64_t count, int64_t timeout_ms, uint64_t* output_ready_count);
 }
 }

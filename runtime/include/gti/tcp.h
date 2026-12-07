@@ -100,6 +100,32 @@ gti_tcp_status_v1 gti_rt_tcp_connect_start_v1(const uint8_t *address,
 // pending error. Closes nothing.
 gti_tcp_status_v1 gti_rt_tcp_connect_finish_v1(int32_t descriptor);
 
+// Blocking-job channel for std::async::blocking. Creates a connected pair of
+// nonblocking, close-on-exec descriptors that never raise SIGPIPE, both with
+// identities: the scheduler keeps *output_scheduler and polls it for the
+// worker's completion; the worker keeps *output_worker and polls it for a
+// stop request. Each end is closed with gti_rt_tcp_close_v1.
+gti_tcp_status_v1 gti_rt_tcp_job_pair_v1(int32_t *output_scheduler,
+                                         int32_t *output_worker);
+
+// Sends one signal byte from either end of a job pair. A full buffer or a
+// peer that already closed counts as delivered.
+gti_tcp_status_v1 gti_rt_tcp_job_signal_v1(int32_t descriptor);
+
+// Makes descriptor the calling thread's stop descriptor (negative clears it).
+// Runtime operations that wait inside the thread, such as an HTTP transfer or
+// a captured child process, end early with their cancelled outcome once the
+// stop descriptor is readable or hung up.
+void gti_rt_tcp_job_stop_install_v1(int32_t descriptor);
+
+// 1 when the calling thread has a stop descriptor that is readable or hung
+// up, otherwise 0.
+uint32_t gti_rt_tcp_job_stop_requested_v1(void);
+
+// The calling thread's stop descriptor, or -1. For other runtime units that
+// add it to their own host waits.
+int32_t gti_rt_tcp_job_stop_descriptor_v1(void);
+
 // Creates, binds and listens on address. backlog <= 0 selects the host
 // default.
 gti_tcp_status_v1 gti_rt_tcp_listen_v1(const uint8_t *address, int32_t backlog,

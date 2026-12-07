@@ -491,6 +491,12 @@ namespace gti_internal {
   thread_local mut std::vector<uint32_t> async_io_interests{};
   thread_local mut std::vector<uint64_t> async_io_identities{};
   thread_local mut std::vector<uint32_t> async_io_ready{};
+  // A blocking job's entry holds the descriptor that carries a cancellation
+  // request to its worker; every other entry holds -1.
+  thread_local mut std::vector<int32_t> async_io_stops{};
+  // Blocking jobs whose workers are still running. Under the virtual clock
+  // they are work in progress, so time does not advance past them.
+  thread_local mut uint64_t async_jobs_running = 0;
   struct async_io_waiter {
     mut gti_internal::async_waker waker;
     async_io_waiter(gti_internal::async_waker waker) : waker(waker) {}
@@ -498,10 +504,13 @@ namespace gti_internal {
   thread_local mut std::vector<gti_internal::async_io_waiter> async_io_wakers{};
 
   // Parks `waker` until `descriptor` is ready for `interest` (read 1,
-  // write 2), has hung up or failed.
+  // write 2), has hung up or failed. A nonnegative `stop` makes the wait
+  // uninterruptible: a cancellation request is signalled on `stop` instead
+  // and the frame stays parked.
   void async_io_park(int32_t descriptor, uint64_t identity, uint32_t interest,
-                     gti_internal::async_waker waker) {
+                     int32_t stop, gti_internal::async_waker waker) {
     gti_internal::async_waker_set_park(waker, async_park_io);
+    async_io_stops.push_back(stop);
     async_io_descriptors.push_back(descriptor);
     async_io_interests.push_back(interest);
     async_io_identities.push_back(identity);
@@ -520,7 +529,9 @@ namespace gti_internal {
       uint32_t interest = async_io_interests[last];
       uint64_t identity = async_io_identities[last];
       uint32_t ready = async_io_ready[last];
+      int32_t stop = async_io_stops[last];
       gti_internal::async_waker moved = async_io_wakers[last].waker;
+      async_io_stops[index] = stop;
       async_io_descriptors[index] = descriptor;
       async_io_interests[index] = interest;
       async_io_identities[index] = identity;
@@ -532,6 +543,7 @@ namespace gti_internal {
     async_io_interests.pop_back();
     async_io_identities.pop_back();
     async_io_ready.pop_back();
+    async_io_stops.pop_back();
     async_io_wakers.pop_back();
     return waker;
   }
@@ -583,6 +595,11 @@ namespace gti_internal {
       return;
     }
     if (async_virtual_clock) {
+      if (async_jobs_running != 0) {
+        // A worker runs in real time: wait for it, or for any socket.
+        async_poll_io(int64_t(-1));
+        return;
+      }
       async_poll_io(int64_t(0));
       if (async_queue_length == 0) {
         async_wait_for_timer();
@@ -632,6 +649,15 @@ namespace gti_internal {
         async_group_cancel_members(gti_internal::async_waker_wait_token(frame));
         return;
       } else {
+        if (park == async_park_io) {
+          int32_t stop = async_io_stops[gti_internal::async_waker_wait_token(frame)];
+          if (stop >= 0) {
+            // A blocking job's frame waits for its worker: the request goes
+            // to the worker, which decides how soon it returns.
+            [[discard]] gti_internal::runtime::gti_rt_tcp_job_signal_v1(stop);
+            return;
+          }
+        }
         if (park == async_park_timer || park == async_park_io) {
           if (park == async_park_timer) {
             [[discard]] async_timer_remove(
@@ -1341,7 +1367,7 @@ for concept std::awaitable<gti_internal::async_readiness> {
       return false;
     }
     gti_internal::async_io_park(operand.descriptor, operand.identity,
-                                operand.interest, waker);
+                                operand.interest, int32_t(-1), waker);
     return true;
   }
   result_type await_resume(gti_internal::async_readiness operand,
@@ -1352,4 +1378,36 @@ for concept std::awaitable<gti_internal::async_readiness> {
     return expected<void, std::async::wait_error>();
   }
   void await_cancel(gti_internal::async_readiness& operand) {}
+};
+
+// What std.async.blocking awaits: the scheduler end of a blocking job's
+// channel. The wait ends when the worker signals completion or closes its
+// end, never early: a cancellation request is sent to the worker instead,
+// on this same descriptor, and the frame stays parked until it returns.
+export namespace gti_internal {
+  struct async_job_wait {
+    int32_t descriptor;
+    uint64_t identity;
+    async_job_wait(int32_t descriptor, uint64_t identity)
+        : descriptor(descriptor), identity(identity) {}
+  };
+
+  void async_job_started() { async_jobs_running += 1; }
+  void async_job_finished() { async_jobs_running -= 1; }
+}
+
+for concept std::awaitable<gti_internal::async_job_wait> {
+  using result_type = void;
+  bool await_suspend(gti_internal::async_job_wait& operand,
+                     gti_internal::async_waker waker) {
+    if (gti_internal::async_cancel_requested(waker)) {
+      [[discard]] gti_internal::runtime::gti_rt_tcp_job_signal_v1(operand.descriptor);
+    }
+    gti_internal::async_io_park(operand.descriptor, operand.identity,
+                                uint32_t(1), operand.descriptor, waker);
+    return true;
+  }
+  result_type await_resume(gti_internal::async_job_wait operand,
+                           gti_internal::async_waker waker) {}
+  void await_cancel(gti_internal::async_job_wait& operand) {}
 };

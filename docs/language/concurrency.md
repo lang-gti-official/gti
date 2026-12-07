@@ -873,8 +873,11 @@ does provide manual unlock, recursive mutexes, and manual condition variables.
 Across both surfaces, detach, C-style thread exit,
 C-style thread-specific-storage keys, read/write mutexes, and arbitrary
 foreign-created-thread entry are not implemented.
-Persistent worker pools, dependency scheduling and asynchronous suspension are
-also separate facilities; synchronous scoped invocation does not provide them.
+Persistent worker pools and dependency scheduling are also separate
+facilities; synchronous scoped invocation does not provide them. Async tasks
+are described in [async](async.md); `std::async::blocking` runs one operation
+on its own managed thread under this profile's transfer rules and lets a task
+wait for it without blocking its scheduler.
 
 The absence of these APIs is not permission to call similarly named native
 facilities and treat their behavior as GTI synchronization.

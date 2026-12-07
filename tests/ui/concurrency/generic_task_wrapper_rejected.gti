@@ -1,0 +1,36 @@
+// Deferring a generic thread task to its concrete instance keeps the check:
+// an instance whose wrapped task owns state without a transfer capability is
+// rejected at the program's call.
+//@ check-fail
+//@ execution-profile: concurrent
+import std.thread;
+
+class Held {
+  int32_t value;
+public:
+  Held(int32_t value) : value(value) {}
+  Held(Held&) = delete;
+  Held(Held&&) = default;
+  ~Held() {}
+  int32_t get() { return this.value; }
+};
+
+class Wrapped<Task> {
+  mut Task task;
+public:
+  Wrapped(Task task) : task(std::move(task)) {}
+  Wrapped(Wrapped<Task>&) = delete;
+  Wrapped(Wrapped<Task>&&) = default;
+  int32_t operator()() mut { return this.task(); }
+};
+
+int32_t start<Task>(Task task) {
+  mut std::thread_result<int32_t> worker{};
+  auto started = worker.start(Wrapped<Task>(std::move(task)));
+  return started ? worker.join().value() : 0;
+}
+
+int main() {
+  Held held{5};
+  return start([held = std::move(held)]() -> int32_t { return held.get(); });  //~ ERROR GTI-S2084
+}

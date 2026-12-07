@@ -309,6 +309,13 @@ poller passes its registrations to
 checks each registration's identity, which `gti_rt_tcp_identity_v1`
 reports, before and after the wait.
 
+`std::async::blocking` uses the same boundary for its job channel:
+`gti_rt_tcp_job_pair_v1` creates a connected, nonblocking descriptor pair with
+recorded identities, `gti_rt_tcp_job_signal_v1` writes one byte to an end,
+and `gti_rt_tcp_job_stop_install_v1` makes an end the calling thread's stop
+descriptor, which `gti_rt_tcp_job_stop_requested_v1` polls without waiting.
+The HTTP and process runtimes read that descriptor to stop a wait early.
+
 Importing `std.tcp` on Windows or an unknown target is a compile-time error;
 the runtime's Windows entries return `unsupported` only so the archive links.
 

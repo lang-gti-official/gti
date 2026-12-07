@@ -150,6 +150,14 @@ export namespace std::async::tcp {
       return this.finish - this.start;
     }
 
+    /// Receives once more even when bytes are already available, for a
+    /// parser that needs more than the buffered prefix; returns the count
+    /// received (zero when the peer finished sending). Fails with
+    /// `resource_exhausted` when the buffer is full of unconsumed bytes.
+    async expected<std::size_t, std::tcp::errc> receive() mut {
+      return await this.receive_more();
+    }
+
     /// Receives until the available bytes contain `delimiter` and returns
     /// the length of the frame through it. At end of stream it returns the
     /// remaining (unterminated) count, zero when nothing is left. A frame

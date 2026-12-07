@@ -12663,6 +12663,19 @@ auto SemanticVisitor::Impl::analyzeThreadIntrinsicCall(
     return;
   }
 
+  // A concrete instance that starts a thread needs the concurrent profile
+  // even when every function between the program and this start names no
+  // thread type, as in a library wrapper such as std::async::blocking. Such
+  // an instance is reported here, mapped to the program's call; a program
+  // that names a thread type was already diagnosed at that name.
+  if (intrinsic == IntrinsicKind::ThreadSpawn && instanceAnalysisActive &&
+      !targetSupportsConcurrency() &&
+      !validateConcurrentSurfaceAvailability(expr.paren(),
+                                             "Starting a managed thread")) {
+    currentType = SemanticType::Unknown;
+    return;
+  }
+
   const std::size_t expected = intrinsic == IntrinsicKind::ThreadSpawn ? 2 : 1;
   if (argumentTypes.size() != expected) {
     report(expr.paren(),

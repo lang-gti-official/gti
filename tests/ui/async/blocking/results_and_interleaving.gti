@@ -1,0 +1,53 @@
+// std::async::blocking runs each operation on its own managed thread: the
+// scheduler keeps resuming other tasks while two jobs run, and each job's
+// owned result, a number or a string, returns to the task that awaited it.
+//@ run-pass
+//@ execution-profile: concurrent
+//@ exit-code: 0
+import std.async;
+import std.async.blocking;
+import std.string;
+
+int64_t triangle(int64_t n) {
+  mut int64_t total = 0;
+  for (mut int64_t i = 0; i <= n; i++) {
+    total += i;
+  }
+  return total;
+}
+
+async int32_t ticker(int32_t rounds) {
+  mut int32_t ticks = 0;
+  for (mut int32_t i = 0; i < rounds; i++) {
+    await std::async::yield_now();
+    ticks += 1;
+  }
+  return ticks;
+}
+
+async int32_t main_task() {
+  auto ticks = ticker(4);
+  auto first = std::async::blocking([]() -> int64_t { return triangle(int64_t(1000)); });
+  auto second = std::async::blocking([]() -> std::string { return std::string("from a worker"); });
+  auto words = await second;
+  auto number = await first;
+  int32_t counted = await ticks;
+  if (!number || number.value() != int64_t(500500)) {
+    return 1;
+  }
+  if (!words || words.value().view() != "from a worker") {
+    return 2;
+  }
+  if (counted != 4) {
+    return 3;
+  }
+  // Outside a blocking job there is never a stop request.
+  if (std::async::blocking_stop_requested()) {
+    return 4;
+  }
+  return 0;
+}
+
+int main() {
+  return std::async::run(main_task());
+}

@@ -410,7 +410,14 @@ selection to ordinary GTI source, enables strict TLS verification, bounds
 response accumulation and streaming staging, and cleans handles deterministically.
 It does not recognize public GTI class names.
 
-Asynchronous client execution, cancellation of an in-flight blocking client call, cookie jars,
+`std.async.http` holds the awaitable twins of the buffered client and an
+async `server_connection` over `std.async.tcp`
+([async](async.md#10-blocking-work-processes-and-http)). An async request runs
+the blocking client on a worker thread; there, and only there, a cancellation
+request aborts the transfer through libcurl's progress callback with
+`errc::cancelled`.
+
+Readiness-driven client transfers, connection reuse across async requests, cookie jars,
 automatic authentication schemes, multipart builders, proxy configuration,
 and HTTP/2-specific controls are later layers. They must compose over this
 transport boundary rather than expose libcurl as the standard-library API.

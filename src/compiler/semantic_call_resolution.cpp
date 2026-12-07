@@ -4254,6 +4254,14 @@ auto SemanticVisitor::Impl::ownedTransportMatchesConcrete(
   if (contract.ownedTransport->kind == CallableOwnedTransportKind::Value)
     return contract.ownedTransport->field == 0 && destination == callableType;
   if (contract.ownedTransport->kind == CallableOwnedTransportKind::ThreadTask) {
+    // A task or result that still names an open type parameter, such as a
+    // generic callable class wrapping a generic task, is decided by each
+    // concrete instance's reanalysis; the generic definition cannot know its
+    // transfer capability.
+    if (containsOpenTypeParameter(callableType) ||
+        containsOpenTypeParameter(destination)) {
+      return contract.ownedTransport->field == 0;
+    }
     const SemanticTypeTraits traits = typeTraits(callableType);
     return contract.ownedTransport->field == 0 &&
            isTransferableThreadResult(destination) &&

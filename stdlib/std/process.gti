@@ -71,6 +71,7 @@ enum class errc {
   spawn_failed,
   execute_failed,
   wait_failed,
+  cancelled,
 };
 
 /// A failed process-image replacement. Success never returns this value.
@@ -237,6 +238,7 @@ public:
       case uint32_t(2): return unexpected(errc::unsupported);
       case uint32_t(4): return unexpected(errc::execute_failed);
       case uint32_t(5): return unexpected(errc::wait_failed);
+      case uint32_t(6): return unexpected(errc::cancelled);
       default: return unexpected(errc::spawn_failed);
       }
     }
@@ -283,6 +285,8 @@ public:
       return unexpected(errc::spawn_failed);
     case uint32_t(4):
       return unexpected(errc::execute_failed);
+    case uint32_t(6):
+      return unexpected(errc::cancelled);
     default:
       return unexpected(errc::wait_failed);
     }

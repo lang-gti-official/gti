@@ -1,6 +1,6 @@
 # Async Functions and Await
 
-Status: Working draft of slices 1 to 4 of the draft
+Status: Working draft of slices 1 to 5 of the draft
 [RFC 0015](https://github.com/lang-gti-official/rfcs/pull/16). The RFC is not
 an accepted design; this chapter records what the reference compiler
 implements today and marks the RFC's other parts as future work.
@@ -11,7 +11,9 @@ awaiting the task waits for its body to finish and takes its result. Tasks
 run on one thread with a deterministic scheduler, which can also suspend a
 task until a deadline (section 5), ask a task to stop early (section 6), run
 a set of tasks as a group (section 7), wait for two tasks at once
-(section 8) and suspend a task until a TCP socket is ready (section 10).
+(section 8), suspend a task until a TCP socket is ready (section 9), and
+wait for blocking work, child processes and HTTP requests on worker threads
+(section 10).
 
 ## 1. Declaring an async function
 
@@ -33,7 +35,7 @@ The declared result type is what the body returns. A call has the type
 other generic functions.
 
 An async function may be a namespace-scope function, a static member or a
-member function (section 10 describes what a member's task borrows). These
+member function (section 11 describes what a member's task borrows). These
 forms are rejected with `GTI-S2131` ("not supported yet"): a virtual or
 consuming (`&&`) member, a member that takes a reference or borrowing
 parameter, `main`, parameter packs, macros and test functions, native linkage,
@@ -201,7 +203,7 @@ hook, which wakes its awaiter.
 
 `std::async::run` panics when no task is runnable and no timer or socket wait
 is pending before `task` finishes, when it is called from inside a task that `run` is
-already driving, and when it is called during failure cleanup (section 11).
+already driving, and when it is called during failure cleanup (section 12).
 
 ## 5. Timers
 
@@ -313,7 +315,7 @@ handles.
   after handling the error, or the value of a task that had already finished.
   A request never removes a result. `cancel` is an ordinary synchronous
   function, so synchronous code can request and then `run` the task. The
-  returned task keeps the loans of the original (section 10).
+  returned task keeps the loans of the original (section 11).
 - The request is **sticky**: it stays set for the rest of the task. A task
   asleep wakes at once with `wait_error::cancelled`; a sleep started later
   fails at once, without suspending. A task awaiting another task passes the
@@ -537,7 +539,7 @@ int main() {
 ```
 
 Unlike group members, the tasks passed to a combinator may borrow: they are
-ordinary by-value task parameters (section 10), so the combinator's task holds
+ordinary by-value task parameters (section 11), so the combinator's task holds
 both tasks' loans until it is consumed, and two tasks that borrow one owner in
 conflicting ways are rejected at the call (`GTI-S2017`).
 
@@ -623,7 +625,84 @@ clock back: with a timer pending, the sockets are polled once and, if none is
 ready, the clock jumps to the deadline. A socket closed or reused while a
 task waits on it wakes that task, which then reports the socket's state.
 
-## 10. Borrowing
+## 10. Blocking work, processes and HTTP
+
+Some operations can only wait by blocking a thread: a computation, a host
+call without a readiness descriptor, a child process, an HTTP transfer.
+`std::async::blocking(operation)` from the module `std.async.blocking` runs
+one such operation on its own managed thread
+([concurrency](concurrency.md#managed-threads)) and returns a task the
+scheduler can wait on while it keeps running other tasks:
+
+- `operation` is a transfer-safe `R()` callable with a non-`void` result,
+  such as a lambda whose captures own their state; the task's result is
+  `expected<R, std::thread_errc>`, an error only when the thread or its
+  channel cannot be created. A failure inside the operation is re-raised
+  when the result is taken, as by `std::thread_result::join`.
+- The awaiting frame parks on the scheduler's reactor until the worker
+  finishes; the result then returns to the awaiting task by move.
+- A request to cancel never abandons the work. It reaches the operation as a
+  stop request, which `std::async::blocking_stop_requested()` reports inside
+  it, and the cancelled task still waits for the operation and gets its
+  result. Runtime waits that know the request end early: a child process is
+  killed and an HTTP transfer aborted, each with its own `cancelled` error.
+- Starting a thread requires the concurrent execution profile. A program
+  that calls `blocking`, or one of the twins below, without it is
+  `GTI-S2084` at its call.
+- Under `run_with_virtual_clock` time stands still while a blocking job
+  runs: the scheduler waits for the job, or for a socket, before it moves
+  the clock to the next deadline. A job that only ends when a virtual timer
+  asks it to stop therefore never ends.
+
+```gti
+import std.async;
+import std.async.blocking;
+
+int64_t triangle(int64_t n) {
+  mut int64_t total = 0;
+  for (mut int64_t i = 0; i <= n; i++) {
+    total += i;
+  }
+  return total;
+}
+
+async int64_t sum() {
+  auto result = await std::async::blocking([]() -> int64_t { return triangle(int64_t(1000)); });
+  return result ? result.value() : int64_t(-1);
+}
+
+int main() { return std::async::run(sum()) == int64_t(500500) ? 0 : 1; }
+```
+
+`std.async.process` holds the awaitable twins of
+[`std.process`](process.md)'s waiting operations:
+`std::async::process::run(command)` and `output(command, options)` take the
+command by value and run it through `blocking`. A cancelled run kills the
+child (its process group, for `output`), reaps it and returns
+`std::process::errc::cancelled`, a new value.
+
+`std.async.http` holds the twins of [`std.http`](http.md)'s buffered client:
+`std::async::http::send(request)` and the verbs `get`, `post`, `put`,
+`patch`, `delete_` and `head`. Each request creates its own client on its
+worker, so connections are not reused between requests, and returns an
+`std::async::http::response` that owns its status, headers and body without
+a native handle. Requests keep the blocking client's policies, limits and
+`std::http::errc`; a cancelled transfer ends with `errc::cancelled`, which
+libcurl notices within about a second even while the transfer stalls.
+
+The same module's `std::async::http::server_connection` is the async twin
+of `std::http::server_connection`: it drives the same server codec over an
+`std::async::tcp::stream` on the scheduler's own thread and needs no worker.
+`open(stream, limits)` validates the limits; `read_head()`, `read_body(limit)`
+(an owned chunk, empty at the end of the body), `send(head, body, policy)`,
+`send_continue()` and `send_error(status)` are async members that take and
+return owned values, so a response body moves in. Unread input stays with
+the connection between requests. A transport failure, including a cancelled
+wait, ends the connection with the server error's transport category.
+`examples/204-async-http-and-processes.gti` serves a route that runs a child
+process and fetches it with the async client.
+
+## 11. Borrowing
 
 Each local of an async function lives in the task's frame, which does not
 move while the task is suspended. References between locals therefore stay
@@ -736,7 +815,7 @@ async int32_t count() {
 }
 ```
 
-## 11. Failure
+## 12. Failure
 
 A failure inside a task is contained there: the task's live locals are
 cleaned up and the process terminates with the failure report, as for any
@@ -756,7 +835,7 @@ failing process ends: heap memory outlives a managed worker thread, so a
 worker's failure, which re-raises when the worker is joined, does not reclaim
 it.
 
-## 12. Not yet supported
+## 13. Not yet supported
 
 These parts of RFC 0015 are future work:
 
@@ -771,9 +850,12 @@ These parts of RFC 0015 are future work:
 - a `?` exit cannot wait for a task that another waited-for task borrows
   mutably: the exit's cancellation request reads the borrowed task, which is
   `GTI-S2017` at the `?`;
-- async HTTP and processes (slice 5); UDP and other socket kinds; name
-  resolution that does not block the thread; a kqueue or epoll reactor (the
-  reactor makes one `poll(2)` call over every parked socket);
+- UDP and other socket kinds; name resolution that does not block the
+  thread; a kqueue or epoll reactor (the reactor makes one `poll(2)` call
+  over every parked socket);
+- HTTP connection reuse, streaming responses and HTTP/2 for the async client,
+  and readiness-driven transfers that need no worker thread; child processes
+  with piped standard input or incremental output;
 - multi-threaded scheduling, and sending tasks between threads;
 - user-defined awaitable types;
 - the C++ backend, which rejects async functions; they require the LLVM

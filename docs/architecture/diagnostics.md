@@ -1443,7 +1443,9 @@ fix changes ownership intent. The LSP publishes these same frontend records.
   explicit move because it has no user-visible stored source value;
   typed result handles additionally require an owned, non-reference,
   non-pointer, transfer-capable result. Relate the first structural transfer
-  denial and the source-defined task parameter when available.
+  denial and the source-defined task parameter when available. A spawn first
+  checked in a generic instance (a library such as `std::async::blocking`)
+  reports at the program's call that requested the instance.
   Suggest a fresh task or `std::move(task)` and owned captures, but do not
   offer a fix-it because choosing ownership, capture shape, execution profile,
   or target is not mechanical. Ordinary missing-move diagnostics remain

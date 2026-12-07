@@ -18,6 +18,15 @@ gti_tcp_status_v1 gti_rt_tcp_connect_start_v1(const uint8_t *, int32_t *,
 gti_tcp_status_v1 gti_rt_tcp_connect_finish_v1(int32_t) {
   return GTI_TCP_UNSUPPORTED_V1;
 }
+gti_tcp_status_v1 gti_rt_tcp_job_pair_v1(int32_t *, int32_t *) {
+  return GTI_TCP_UNSUPPORTED_V1;
+}
+gti_tcp_status_v1 gti_rt_tcp_job_signal_v1(int32_t) {
+  return GTI_TCP_UNSUPPORTED_V1;
+}
+void gti_rt_tcp_job_stop_install_v1(int32_t) {}
+uint32_t gti_rt_tcp_job_stop_requested_v1(void) { return 0; }
+int32_t gti_rt_tcp_job_stop_descriptor_v1(void) { return -1; }
 gti_tcp_status_v1 gti_rt_tcp_listen_v1(const uint8_t *, int32_t,
                                        gti_tcp_listen_flags_v1, int32_t *) {
   return GTI_TCP_UNSUPPORTED_V1;
@@ -422,6 +431,84 @@ gti_tcp_status_v1 gti_rt_tcp_connect_finish_v1(int32_t descriptor) {
   }
   return GTI_TCP_OK_V1;
 }
+
+namespace {
+thread_local int32_t jobStopDescriptor = -1;
+}
+
+gti_tcp_status_v1 gti_rt_tcp_job_pair_v1(int32_t *output_scheduler,
+                                         int32_t *output_worker) {
+  if (output_scheduler == nullptr || output_worker == nullptr) {
+    return GTI_TCP_INVALID_ARGUMENT_V1;
+  }
+  *output_scheduler = -1;
+  *output_worker = -1;
+  int ends[2] = {-1, -1};
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, ends) != 0) {
+    return classify(errno);
+  }
+  for (const int end : ends) {
+    if (!prepareDescriptor(end) || !setNonblocking(end, true)) {
+      const int error = errno;
+      closeQuietly(ends[0]);
+      closeQuietly(ends[1]);
+      return classify(error);
+    }
+  }
+  recordIdentity(ends[0]);
+  recordIdentity(ends[1]);
+  *output_scheduler = ends[0];
+  *output_worker = ends[1];
+  return GTI_TCP_OK_V1;
+}
+
+gti_tcp_status_v1 gti_rt_tcp_job_signal_v1(int32_t descriptor) {
+  if (descriptor < 0) {
+    return GTI_TCP_INVALID_ARGUMENT_V1;
+  }
+  const char byte = 1;
+#ifdef MSG_NOSIGNAL
+  const int flags = MSG_NOSIGNAL;
+#else
+  const int flags = 0;
+#endif
+  for (;;) {
+    if (send(descriptor, &byte, 1, flags) == 1) {
+      return GTI_TCP_OK_V1;
+    }
+    if (errno == EINTR) {
+      continue;
+    }
+    // A full buffer already holds an unread signal; a closed peer no longer
+    // waits for one.
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EPIPE ||
+        errno == ECONNRESET) {
+      return GTI_TCP_OK_V1;
+    }
+    return classify(errno);
+  }
+}
+
+void gti_rt_tcp_job_stop_install_v1(int32_t descriptor) {
+  jobStopDescriptor = descriptor < 0 ? -1 : descriptor;
+}
+
+uint32_t gti_rt_tcp_job_stop_requested_v1(void) {
+  if (jobStopDescriptor < 0) {
+    return 0;
+  }
+  pollfd entry{jobStopDescriptor, POLLIN, 0};
+  for (;;) {
+    const int ready = poll(&entry, 1, 0);
+    if (ready < 0 && errno == EINTR) {
+      continue;
+    }
+    return ready > 0 && (entry.revents & (POLLIN | POLLHUP | POLLERR)) != 0 ? 1
+                                                                            : 0;
+  }
+}
+
+int32_t gti_rt_tcp_job_stop_descriptor_v1(void) { return jobStopDescriptor; }
 
 gti_tcp_status_v1 gti_rt_tcp_listen_v1(const uint8_t *address, int32_t backlog,
                                        gti_tcp_listen_flags_v1 flags,
