@@ -189,6 +189,7 @@ std::string encodePackage(const PackageArchive &archive) {
   }
   field(bytes, "");
   const auto checkedBegin = bytes.size();
+  field(bytes, archive.nativeClosure);
   for (const auto &unit : archive.checkedUnits)
     field(bytes, unit);
   field(bytes, "");
@@ -241,7 +242,8 @@ std::string encodePackage(const PackageArchive &archive) {
 PackageArchive readPackage(const LibraryBundle &bundle) {
   auto bytes = std::string_view(bundle.interfaceMetadata);
   constexpr std::string_view legacyMagic = "gti.package-code.2\n";
-  const bool indexed = bytes.starts_with(packageMagic);
+  const bool records = bytes.starts_with(packageMagic);
+  const bool indexed = records || bytes.starts_with(indexedPackageMagic);
   const bool typed = indexed || bytes.starts_with(typedPackageMagic);
   const bool checked = typed || bytes.starts_with("gti.package-code.4\n");
   const bool detached = checked || bytes.starts_with("gti.package-code.3\n");
@@ -339,6 +341,14 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
       throw std::invalid_argument("invalid checked package function index");
     return value;
   };
+  if (records) {
+    result.nativeClosure = takeField(bytes, 64);
+    if (!result.nativeClosure.empty() &&
+        (result.checkedClosure.empty() || result.nativeClosure.size() != 64 ||
+         result.nativeClosure.find_first_not_of("0123456789abcdef") !=
+             std::string::npos))
+      throw std::invalid_argument("invalid native package closure");
+  }
   if (indexed) {
     for (;;) {
       auto digest = takeField(bytes, 64);

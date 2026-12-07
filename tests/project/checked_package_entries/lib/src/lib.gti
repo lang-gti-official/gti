@@ -1,7 +1,9 @@
 export module numbers;
 export namespace numbers {
     T pass<T>(T value) { return value; }
+    int inspect(int& value) { return value; }
     mut int state = 0;
+    [[noinline]] int annotated() { return 7; }
     int answer() { return pass(42); }
     int& borrow(int& value) { return value; }
 }

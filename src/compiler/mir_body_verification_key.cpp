@@ -750,17 +750,18 @@ struct StagedProgramIdentity {
                  failureMetadata, embeddingPlan, programInitialization,
                  hostedStartupPlan, hostedStartupBody, moduleBody,
                  threadLocalStorage, payloadEnums, integralEnums, classes,
-                 noAmbientStorageImports, functions, nativeCallbacks,
-                 threadTasks, constructors, destructors, lambdas] = program;
-    writer.fields('P', foreignStorage, nativeObjectLayout,
-                  semanticSnapshot != 0,
-                  semanticSnapshot == moduleBody.placeDomain.snapshot, valid,
-                  sourceDebugProfile, target, executionProfile, programKind,
-                  failureMetadata, embeddingPlan, programInitialization,
-                  hostedStartupPlan, hostedStartupBody, moduleBody,
-                  threadLocalStorage, payloadEnums, integralEnums, classes,
-                  noAmbientStorageImports, functions, nativeCallbacks,
-                  threadTasks, constructors, destructors, lambdas);
+                 noAmbientStorageImports, checkedPackageDefinitions, functions,
+                 nativeCallbacks, threadTasks, constructors, destructors,
+                 lambdas] = program;
+    writer.fields(
+        'P', foreignStorage, nativeObjectLayout, semanticSnapshot != 0,
+        semanticSnapshot == moduleBody.placeDomain.snapshot, valid,
+        sourceDebugProfile, target, executionProfile, programKind,
+        failureMetadata, embeddingPlan, programInitialization,
+        hostedStartupPlan, hostedStartupBody, moduleBody, threadLocalStorage,
+        payloadEnums, integralEnums, classes, noAmbientStorageImports,
+        checkedPackageDefinitions, functions, nativeCallbacks, threadTasks,
+        constructors, destructors, lambdas);
     return writer.finish('P');
   }
 };

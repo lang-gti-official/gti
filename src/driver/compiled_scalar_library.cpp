@@ -991,6 +991,7 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
       compiled_module::collectCheckedFunctions(archive, frontend, *target,
                                                code);
       if (code.allowBindings && !nativeClosure.digest.empty()) {
+        archive.nativeClosure = nativeClosure.digest;
         code.checkedEntries = projectPackageEntries(
             frontend.semantics, frontend.hir, frontend.mir,
             id.library + nativeClosure.digest);
@@ -1663,6 +1664,8 @@ CompiledLibraryInputs prepareScalarConsumer(
     std::string verifiedBodies;
     std::string hirExpressions;
     std::map<std::string, std::string> stagedPrograms;
+    std::string library;
+    std::shared_ptr<const CheckedPackageEntries> entries;
   };
   std::vector<BodyCoverage> coverage;
   struct LocalObject {
@@ -1744,7 +1747,12 @@ CompiledLibraryInputs prepareScalarConsumer(
            std::move(package.checkedUnits), selected.sourceFiles, root,
            std::move(package.checkedFunctions), std::move(package.checkedTypes),
            std::move(package.verifiedBodies), std::move(package.hirExpressions),
-           std::move(package.stagedPrograms)});
+           std::move(package.stagedPrograms), expected.library,
+           !mayLink || package.nativeClosure.empty() || package.symbols.empty()
+               ? nullptr
+               : std::make_shared<CheckedPackageEntries>(CheckedPackageEntries{
+                     expected.library + package.nativeClosure,
+                     package.symbols})});
     verifyCompiledScalarObject(bundle.objects.front().bytes, request.target(),
                                {package.symbols.begin(), package.symbols.end()},
                                system.runtimeSymbols);
@@ -1752,7 +1760,8 @@ CompiledLibraryInputs prepareScalarConsumer(
     // an exact producer receipt is eligible to replace checked consumer code.
     if (mayLink) {
       code->symbols.insert(package.symbols.begin(), package.symbols.end());
-      if (!package.symbols.empty() && package.modules.contains(package.module))
+      if (detached && !package.nativeClosure.empty() &&
+          !package.symbols.empty() && package.modules.contains(package.module))
         localObjects.push_back({root / package.modules.at(package.module),
                                 expected.library, std::move(package.symbols)});
       packageObjects.push_back(std::move(bundle.objects.front()));
@@ -1811,6 +1820,15 @@ CompiledLibraryInputs prepareScalarConsumer(
         request.rawPointerAudit() == RawPointerAuditMode::Off &&
         !request.program().testSuite) {
       auto &graph = inputs.compilation.sourceGraph;
+      auto attach = [&](const auto &closure, const auto &library,
+                        const auto &entries) {
+        for (auto id : closure) {
+          auto owner = code->sourceScopes.find(id);
+          if (graph.isCompilerTrusted(id) ||
+              (owner != code->sourceScopes.end() && owner->second == library))
+            graph.attachPackageEntries(id, entries);
+        }
+      };
       for (auto &record : coverage) {
         const auto root = graph.sourceUnitForPath(record.root.string());
         std::vector<SourceUnitId> roots;
@@ -1870,6 +1888,11 @@ CompiledLibraryInputs prepareScalarConsumer(
           graph.markVerifiedPackageBodies(id, nullptr, nullptr);
           ++code->verifiedUnits;
         }
+        // A direct submodule import need not include the umbrella root.
+        // The inclusion test above covers every currently reachable unit
+        // and every outgoing edge. Only offer entries in that exact subset.
+        if (code->allowBindings && record.entries)
+          attach(current.closure, record.library, record.entries);
       }
       // Native receipts are independent of the unreachable-body schedule.
       // Even a locally produced detached object must match the complete
@@ -1887,13 +1910,7 @@ CompiledLibraryInputs prepareScalarConsumer(
           auto entries =
               std::make_shared<CheckedPackageEntries>(CheckedPackageEntries{
                   object.library + native.digest, std::move(object.symbols)});
-          for (auto id : native.closure) {
-            auto owner = code->sourceScopes.find(id);
-            if (graph.isCompilerTrusted(id) ||
-                (owner != code->sourceScopes.end() &&
-                 owner->second == object.library))
-              graph.attachPackageEntries(id, entries);
-          }
+          attach(native.closure, object.library, entries);
         }
     }
     if (!code->partitionSources.empty()) {
@@ -2287,6 +2304,8 @@ CompiledLibrarySnapshot reusableCompiledScalarLibrarySnapshot(
     if (target.packageCode || upgraded) {
       if (!bundle.packageCode ||
           (!bundle.interfaceMetadata.starts_with(packageMagic) &&
+           !bundle.interfaceMetadata.starts_with(
+               compiled_module::indexedPackageMagic) &&
            !bundle.interfaceMetadata.starts_with(
                compiled_module::typedPackageMagic) &&
            !bundle.interfaceMetadata.starts_with("gti.package-code.3\n")))

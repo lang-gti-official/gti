@@ -2120,6 +2120,8 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
       packageKeys.emplace(semantics, hir);
     auto symbol = packageKeys->symbol(record->scope, f.id);
     if (!f.bodyOmitted || !f.body.roots.empty() ||
+        !sourceMir.checkedPackageDefinition(id) ||
+        !optimizedMir.checkedPackageDefinition(id) ||
         !sourceMir.importedWithoutAmbientStorage(id) ||
         !optimizedMir.importedWithoutAmbientStorage(id) ||
         lowered.identities_.functions.at(f.id - 1).empty() || symbol.empty() ||

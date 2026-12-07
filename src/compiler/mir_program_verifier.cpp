@@ -2650,8 +2650,12 @@ mirFieldTypeThroughBases(const MirProgram &program,
                       constructorTarget->parameterTypes[index] ==
                           argumentInput->info.type
                 : functionTarget &&
-                      functionTarget->definitionKind ==
-                          MirDefinitionKind::Source &&
+                      (functionTarget->definitionKind ==
+                           MirDefinitionKind::Source ||
+                       (functionTarget->definitionKind ==
+                            MirDefinitionKind::Declaration &&
+                        program.checkedPackageDefinition(
+                            functionTarget->id))) &&
                       functionTarget->linkage == LanguageLinkage::Gti &&
                       index < functionTarget->parameterTypes.size() &&
                       functionTarget->parameterTypes[index] ==

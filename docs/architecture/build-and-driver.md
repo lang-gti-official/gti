@@ -3955,12 +3955,21 @@ declaration and arguments, and the portable call contract. The archive's
 verified symbol inventory is the index. An archive mounted at a new location
 can use its own package-relative paths. Its other dependencies, configuration,
 embedded bytes and compiler inputs must still match. The local receipt covers
-the exact archive, including both the object and the index.
+the exact archive, including both the object and the index. Version 7 keeps
+the package-relative native identity separate from the local verification
+fingerprint. A direct submodule import can use that index when the current
+transitive unit fingerprints are a subset of the verified producer graph.
+A detached import recomputes its package-relative identity from its full
+archived root. Older archives without the native identity take the ordinary
+body path.
 
 Before demanding a body, HIR discovery looks up the resolved instance. A hit
 installs a signature, including its parameter bindings, and leaves MIR to
 check the caller against conservative declaration effects. Lowering confirms
-the final concrete identity again. The producer adapts a proven infallible
+the final concrete identity again. A checked package definition carries
+separate provenance in MIR so a temporary argument still requires a verified
+GTI target, an exact parameter, a call-scoped loan and a non-escaping result.
+A scalar facade's storage proof cannot stand in for that provenance. The producer adapts a proven infallible
 definition to the ordinary fallible declaration ABI. Direct calls within the
 object share private definitions. Exclusions propagate backwards through the
 call graph, including cycles. References to consumer storage, callbacks,

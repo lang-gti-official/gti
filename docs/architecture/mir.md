@@ -23,10 +23,15 @@ A locally checked package function can enter MIR as a declaration with
 concrete parameter bindings. The package receipt belongs to the executable
 HIR inventory and follows the same reachable prefix as its instance. Staged
 evaluation cannot consume that receipt. MIR still constructs and verifies
-the caller, including loans, cleanup and defined-failure edges. MIR records absence of ambient storage access only for
-an entry whose producer proved it for the complete call graph. Unknown or
-nonempty storage effects prevent export. Other effects stay conservative. The lowered program checks the final
-instance identity and seals the symbol mapping. LLVM must find that symbol
+the caller, including loans, cleanup and defined-failure edges. Temporary
+arguments require provenance from a checked GTI definition. This fact is
+distinct from the proof of no ambient storage access and is excluded from
+staged archives. The ordinary producer, loan and result checks still apply.
+
+MIR records absence of ambient storage access only for an entry whose
+producer proved it for the complete call graph. Unknown or nonempty storage
+effects prevent export. Other effects stay conservative. The lowered program
+checks the final instance identity and seals the symbol mapping. LLVM must find that symbol
 in the admitted object set.
 
 ## Projected references and existing-value allocation

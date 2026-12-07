@@ -241,6 +241,8 @@ MirLowerer::takeReachablePrefix(MirProgram &&program,
       !trim(program.destructors, reachable.destructorInstances().size()) ||
       !trim(program.lambdas, reachable.lambdaInstances().size()))
     return std::nullopt;
+  std::erase_if(program.checkedPackageDefinitions_,
+                [&](auto id) { return id > program.functions.size(); });
   std::erase_if(program.noAmbientStorageImports_,
                 [&](auto id) { return id > program.functions.size(); });
 
@@ -481,8 +483,10 @@ MirLowerer::lowerProgram(const HirProgram &source,
 
     // Membership requires the exact checked producer closure, including
     // MIR's no-ambient-storage proof. An editor omission has no such proof.
-    if (instance.bodyOmitted && source.packageEntries().contains(instance.id))
+    if (instance.bodyOmitted && source.packageEntries().contains(instance.id)) {
+      result.program.checkedPackageDefinitions_.insert(instance.id);
       result.program.noAmbientStorageImports_.insert(instance.id);
+    }
     if (instance.source && !instance.source->body() && !instance.bodyOmitted &&
         instance.linkage == LanguageLinkage::Gti) {
       const auto &units = source.analysisSeal().sourceGraph.units;

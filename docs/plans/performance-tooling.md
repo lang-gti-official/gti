@@ -59,9 +59,21 @@ remaining steps towards avoiding unchanged dependency work.
 The compiler now derives private native names from concrete instance
 identities. The cross-process test relocates the entry, adds an unrelated
 reachable function and changes a lambda body. The work bounds stay unchanged.
-The next slice must validate dependency records by identity, install checked
-summaries and link package code without regenerating LLVM IR to identify it.
-The current package matching rules and all borrow checks still apply.
+
+### RFC 0016 slice 5
+
+Development package objects now bind by concrete input identity before body
+lowering. The same fixture imports three checked definitions at five call
+sites. The logic edit records 514 body analyses (280 generic), 149 HIR
+functions, 285 MIR bodies over four passes, 642 MIR checks and 168 emitted
+LLVM functions. The rebuilt executable matches a cache-disabled build byte
+for byte on macOS arm64.
+
+The producer currently exports closed native definitions with a verified
+absence of ambient storage access and no body-dependent return loans.
+Reaching zero upstream analyses still requires portable effect and loan
+summaries for the remaining definitions, including storage-dependent calls,
+and reuse of standard-library instances outside the package's coverage.
 
 ## RFC 0007: LLVM admission cost (2026-11-18)
 

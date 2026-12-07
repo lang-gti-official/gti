@@ -492,6 +492,9 @@ public:
     // declaration is sufficient only when its ordinary conservative effects
     // and the existing checked text contract describe the call.
     if (!f || !f->source || !f->source->body() || f->source->name().generated ||
+        // Unsafe calls and annotated definitions require a source body in
+        // native admission and MIR verification respectively.
+        f->codegenAttributes != FunctionCodegenAttributes{} ||
         f->linkage != LanguageLinkage::Gti || f->requiresUnsafe ||
         f->virtualMethod || f->overrideMethod || f->pureVirtual ||
         f->proceduralFunction || f->tracksCaller ||
