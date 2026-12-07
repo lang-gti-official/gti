@@ -125,6 +125,14 @@ struct MirRetainingStoreEffects {
   bool complete = false;
 };
 
+// What a caller needs to know of a callee that a package supplies without its
+// body: whether the effects are complete, and which inputs the result may
+// hold. Input 0 is the receiver; others are one more than a parameter's index.
+// Nullopt if the callee keeps an input, or the record cannot express it.
+[[nodiscard]] std::optional<std::string>
+packageRetention(const MirFunctionInstance &function,
+                 const MirRetainingStoreEffects &effects);
+
 struct MirConservativeRetention {
   std::vector<HirBindingId> carriers;
   bool unmappedStorage = false;

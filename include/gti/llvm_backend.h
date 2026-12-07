@@ -78,6 +78,7 @@ struct LlvmPackageCode {
   // entries actually imported by a consumer.
   std::map<std::size_t, std::string> checkedEntries;
   PackageStorageEffects storageEffects;
+  PackageRetentions retentions;
   std::map<std::size_t, std::string> storageSymbols;
   // Stable source paths let a consumer isolate its concrete instantiations of
   // library code from app code in the incremental LLVM object cache.

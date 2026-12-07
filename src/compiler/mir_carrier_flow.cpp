@@ -6,6 +6,7 @@
 #include "mir_function_summary.h"
 #include "mir_verification_queries.h"
 
+#include <charconv>
 #include <llvm/Support/thread.h>
 
 #include <algorithm>
@@ -2757,6 +2758,35 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
 
 } // namespace
 
+std::optional<std::string>
+packageRetention(const MirFunctionInstance &function,
+                 const MirRetainingStoreEffects &effects) {
+  if (!effects.effects.empty())
+    return std::nullopt;
+  bool named = true;
+  const auto name = [&](Root root) {
+    if (root.kind == MirPlaceRootKind::This && !root.packElement)
+      return std::string("0");
+    const auto index =
+        root.packElement
+            ? std::nullopt
+            : mirRetainingParameterIndex(function.body, function.parameterTypes,
+                                         function.parameterBindings, root);
+    named = named && index;
+    return std::to_string(index.value_or(0) + 1);
+  };
+  std::string returned = effects.returnedOrigins ? "" : "unknown";
+  if (effects.returnedOrigins)
+    for (const auto root : *effects.returnedOrigins)
+      returned += (returned.empty() ? "" : ",") + name(root);
+  if (effects.complete && returned.empty())
+    return std::string();
+  if (!named ||
+      function.parameterBindings.size() != function.parameterTypes.size())
+    return std::nullopt;
+  return (effects.complete ? "complete;" : "partial;") + returned;
+}
+
 std::map<MirLoanId, MirConservativeRetention>
 conservativeMirRetentions(const MirCarrierFlow &flow) {
   std::map<MirLoanId, MirConservativeRetention> result;
@@ -3004,8 +3034,39 @@ MirRetainingStoreEffects deriveSourceEffects(
   return result;
 }
 
+MirRetainingStoreEffects importedEffects(const MirFunctionInstance &function,
+                                         std::string_view record) {
+  MirRetainingStoreEffects result{.returnedOrigins = std::vector<Root>{},
+                                  .complete = !record.starts_with("partial;")};
+  record.remove_prefix(std::min(record.size(), record.find(';') + 1));
+  if (record == "unknown")
+    result.returnedOrigins.reset();
+  else
+    while (!record.empty()) {
+      const auto end = record.data() + record.size();
+      std::size_t index = 0;
+      const auto parsed = std::from_chars(record.data(), end, index);
+      if (parsed.ec != std::errc{} ||
+          index > function.parameterBindings.size() ||
+          (index == 0 && !function.owner))
+        return {};
+      result.returnedOrigins->push_back(
+          index == 0 ? Root{MirPlaceRootKind::This, 0}
+                     : Root{MirPlaceRootKind::Binding,
+                            function.parameterBindings[index - 1]});
+      record.remove_prefix(parsed.ptr == end ? record.size()
+                                             : parsed.ptr + 1 - record.data());
+    }
+  if (result.returnedOrigins)
+    std::ranges::sort(*result.returnedOrigins);
+  return result;
+}
+
 MirRetainingStoreEffects deriveEffects(const MirFunctionInstance &function,
                                        AnalysisContext &context) {
+  if (context.program && context.program->checkedPackageDefinition(function.id))
+    return importedEffects(
+        function, context.program->checkedPackageRetention(function.id));
   MirRetainingStoreEffects result;
   // The private process allocator ABI takes only scalar/raw-address inputs
   // and retains none of them. This is not a purity or memory-validity fact:
@@ -3176,6 +3237,12 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
     const auto *function = root && root->id == id
                                ? root
                                : context.program->findFunctionInstance(id);
+    // A package supplies the closed relation in place of the body.
+    if (function && context.program->checkedPackageDefinition(id)) {
+      context.callEffects.emplace(id, deriveEffects(*function, context));
+      context.changed(id);
+      return;
+    }
     if (auto *shared = context.shared; shared && function) {
       // Solve an entire reachable graph under one lock. No worker can read
       // a recursive provisional fact, even if an exceptional solve aborts.

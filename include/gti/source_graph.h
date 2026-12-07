@@ -135,6 +135,7 @@ struct CheckedPackageEntries {
   std::string scope;
   std::set<std::string> symbols;
   PackageStorageEffects storage;
+  PackageRetentions retentions;
   // The compiler's own installation supplied this object, so any target may
   // bind it, including one that checks every package body from source.
   bool toolchain = false;

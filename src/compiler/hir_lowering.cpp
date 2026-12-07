@@ -2665,7 +2665,10 @@ private:
                     output.program.functions[index].parameterTypes)
               break;
           }
-          HirPackageEntry entry{entries, {}};
+          HirPackageEntry entry{entries, {}, {}};
+          if (const auto retention = entries->retentions.find(symbol);
+              retention != entries->retentions.end())
+            entry.retention = retention->second;
           if (auto effects = entries->storage.find(symbol);
               effects != entries->storage.end()) {
             // Rebind only within this authenticated source closure. A missing

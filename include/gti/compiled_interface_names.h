@@ -11,6 +11,10 @@ namespace lang {
 // IDs, local places or instruction numbers cross the package boundary.
 using PackageStorageEffects =
     std::map<std::string, std::map<std::string, bool>>;
+// Function symbol -> which of its inputs the result may hold, as
+// `packageRetention` encodes it. The result of a function without a row holds
+// none.
+using PackageRetentions = std::map<std::string, std::string>;
 inline constexpr std::string_view compiledModuleFunctionPrefix =
     "__gtilib_module_v1_";
 inline constexpr std::string_view compiledModuleDataPrefix =

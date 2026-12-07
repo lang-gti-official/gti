@@ -1,0 +1,19 @@
+import labels;
+import std.string;
+int last(int count) {
+    labels::Label first{1};
+    labels::Label second{2};
+    mut std::string_view view = first.view();
+    for (mut int i = 0; i < count; i += 1) { view = second.view(); }
+    return view == "label" ? 0 : 1;
+}
+int kept() {
+    labels::Label owner{3};
+    mut labels::Slot slot{};
+    unsafe {
+        slot.fill(owner.view());
+        std::string_view view = slot.get();
+        return view == "label" ? 0 : 1;
+    }
+}
+int main() { return last(0) + last(3) + kept(); }
