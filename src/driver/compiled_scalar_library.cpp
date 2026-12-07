@@ -2234,14 +2234,21 @@ CompiledLibraryInputs loadExecutableInputs(
     std::unordered_map<std::string, std::string> overlays,
     ToolchainPackageUse toolchain, std::span<const std::string> archivedInputs,
     std::shared_ptr<const ArchivedPackageInputs> detachedInputs) {
-  SourceLoader loader;
-  loader.useArchivedPackageInputs(std::move(detachedInputs));
-  for (const auto &path : archivedInputs)
-    loader.useArchivedEmbeddedInputs(path);
+  const auto archives = [&](SourceLoader &loader) {
+    loader.useArchivedPackageInputs(detachedInputs);
+    for (const auto &path : archivedInputs)
+      loader.useArchivedEmbeddedInputs(path);
+  };
   std::string unused;
+  std::optional<CompiledLibraryInputs> fromSource;
   const auto source = [&] {
-    CompiledLibraryInputs inputs{
-        loadCompilationInputs(request, loader, progress, overlays)};
+    if (!fromSource) {
+      SourceLoader loader;
+      archives(loader);
+      fromSource.emplace(
+          loadCompilationInputs(request, loader, progress, overlays));
+    }
+    auto inputs = std::move(*fromSource);
     inputs.unusedToolchainPackage = unused;
     return inputs;
   };
@@ -2260,9 +2267,12 @@ CompiledLibraryInputs loadExecutableInputs(
         inputs.objects.push_back(package->object);
       }
       if (!bound && inputs.compilation.succeeded())
-        inputs.unusedToolchainPackage =
+        inputs.unusedToolchainPackage = unused =
             "it was not built from this standard library";
-      return inputs;
+      if (bound || toolchain == ToolchainPackageUse::Dependencies)
+        return inputs;
+      // The installed bundles do not depend on the sources beside them.
+      fromSource = std::move(inputs);
     }
   const auto &target = request.target();
   if (request.backend() != BackendKind::Llvm || request.debugInfo() ||
@@ -2290,6 +2300,8 @@ CompiledLibraryInputs loadExecutableInputs(
   if (!std::filesystem::is_directory(directory))
     return source();
 
+  SourceLoader loader;
+  archives(loader);
   std::optional<AdmissionEnvironment> system;
   struct LoadedModule {
     std::string digest;

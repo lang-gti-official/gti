@@ -3871,8 +3871,9 @@ instrumented builds, `gti check`, direct compilation of one file, the C++
 backend and the language server. A host that embeds the driver opts in with
 `StandardLibraryLayout::useInstalledBundles`.
 
-Use requires all of the following. A failure of any of them selects source.
-`gti build --verbose` then says why.
+Use requires all of the following. A failure of any of them selects the bundles
+above in an application without compiled project libraries, and source
+everywhere else. `gti build --verbose` then says why.
 
 - The archive matches its `.sha256` receipt and was built by this exact
   compiler and runtime, for this target and configuration.
