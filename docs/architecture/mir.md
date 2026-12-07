@@ -5689,20 +5689,59 @@ body unchanged. Representation is what that CFG hides, and the instance's
 `MirAsyncFunction` record states it: the result type, the ramp (the call entry
 that allocates the frame, moves each by-value parameter into
 `ramp.parameterSlots[i]`, runs the resume body until its first suspension and
-returns the task), the state table and the slot table. A body that suspends
-keeps every parameter, binding and temporary root, and every loan, in a frame
-slot; each place of such a root carries its root's `frameSlot`. An SSA value
-gets a slot when it is live into some resume block; a slotted value lives in
-its slot from its definition, so lowering adds no spill or reload. A body that
-never suspends keeps only its parameter slots. `completionTarget` names the
-scheduler's completion hook, described below.
+returns the task), the state table and the slot table. `completionTarget`
+names the scheduler's completion hook, described below.
+
+Residency (RFC 0015 question 6) is decided here, once, from the body, and is
+identical at every optimization level. Every by-value parameter keeps a slot.
+Other storage is in the frame only when a suspension separates two of its
+uses, so storage used only between two suspensions stays a stack slot of the
+resume function. The analysis (`analyzeStorage` in `mir_async_frames.cpp`)
+works over the virtual CFG, where each suspension's `Suspend` or
+`SuspendReturn` leads to its resume block:
+
+- storage entities are binding and temporary roots, SSA values and loans.
+  Entities that may alias form one storage class: an instruction's outputs
+  (result, destination, retained owner, allocation) join each other and its
+  non-scalar inputs, since a result may hold or point into an input; a
+  lifecycle transfer joins its source with its target only; a scalar value
+  joins nothing; a drop or end of borrow only uses its operand. A loan's
+  protected sources join its class, as does every output of an instruction
+  that starts or carries the loan, and the loan is live from its start to
+  every reachable `EndBorrow`;
+- a class whose address escapes (an `Address` operand) is resident and never
+  shares storage;
+- otherwise a class is resident exactly when it may be live across a
+  suspension: some use reaches the suspension block's exit and some use is
+  still needed from the resume block's entry. A scope-end drop of a binding
+  with no cleanup (a scalar or a class without a destructor or droppable
+  children) is not a use;
+- each place of a resident root carries its root's `frameSlot`; a resident loan
+  gets a `Loan` slot; an SSA value gets a slot when it is live into some resume
+  block or belongs to a resident class and is not scalar. A slotted value lives
+  in its slot from its definition, so lowering adds no spill or reload.
+
+Slots then share storage. Each slot's `storage` names a frame storage; each
+parameter owns one, and other slots are packed greedily, in slot order, into
+the first storage no interfering slot holds. Two slots interfere when their
+classes are joined, when either escapes, or when their lifetimes (per-block
+intervals, from first reach to last need) overlap. A body that never suspends
+keeps only its parameter slots. The LLVM backend lays out one frame field per
+storage ([backend](backend.md#llvm-async-frames)).
+
+This reshapes what inline child frames (slice 6 phase 1b) need: a callee's
+frame is one more storage, live from its call to its `await`, and the same
+interference test decides which child frames can overlap.
 
 The final verifier checks the record against the body: states `1..n` match
 their `SuspendReturn`, stored state, await and resume block; no `Suspend` and
 no unrecorded `SuspendReturn` remain; the dispatch is the entry; the frame
 instructions appear only in their positions; `PropagateFailure` is absent; and
-the ramp and slot table equal the ones it re-derives from the body; and the
-record's `completionTarget` is the instance's own. Coherence
+the ramp and slot table equal the ones it re-derives from the body, with
+storage numbering included; no two slots that share a storage may both be
+live; and the record's `completionTarget` is the instance's own. A forged
+table that leaves a live root out of the frame, or that puts two live slots in
+one storage, is rejected (`gti_unit_tests` `async_frame_lowering`). Coherence
 replays the lowering on the source program and requires exactly the recorded
 `AsyncFrame` records (`AsyncFrameReplay`) before replaying the other records.
 

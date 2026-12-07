@@ -290,9 +290,14 @@ private:
       llvm::IRBuilder<> entry(&function.getEntryBlock(),
                               function.getEntryBlock().begin());
       scratch = entry.CreateAlloca(session.abi().failureChannel());
+      failureChannelStorage.push_back(scratch);
     }
     return scratch;
   }
+  // Every failure channel this body allocates: one per channel slot of its
+  // failure records, and the write-only scratch channel. A channel holds a
+  // failure only along that failure's cleanup chain.
+  std::vector<llvm::Value *> failureChannelStorage;
   std::vector<llvm::BasicBlock *> blocks;
   std::vector<llvm::Value *> live;
   llvm::Value *thisAddress = nullptr;
@@ -2979,11 +2984,82 @@ private:
                                   entry.getFirstInsertionPt()))
         throw std::logic_error("LLVM async frame could not spill a value");
 
+    // Residency is MIR's (`MirAsyncFrame::slots`): a root, loan or value
+    // temporary MIR keeps in the frame occupies its slot's storage, shared
+    // with every other slot of that storage, and one MIR leaves out stays a
+    // stack slot of the resume function, created afresh at each resumption.
+    // Of the storage MIR does not describe the backend decides only this:
+    // a failure channel stays on the stack when no suspension lies on a
+    // failure's cleanup chain (a channel carries a failure only along its
+    // chain, which never rejoins normal execution), and every other alloca
+    // (parameters, the receiver address, drop flags, the cleanup token,
+    // spilled SSA values and helper storage) has frame storage of its own.
+    // A body that never suspends keeps only its parameters in the frame.
     const bool suspends = !frame.states.empty();
-    std::vector<llvm::AllocaInst *> resident(asyncParameters.begin(),
-                                             asyncParameters.end());
+    std::map<llvm::AllocaInst *, std::set<std::uint32_t>> mirStorage;
+    std::set<llvm::AllocaInst *> stack;
+    if (suspends) {
+      std::map<MirLoanId, std::uint32_t> loanSlots;
+      std::map<MirValueId, std::uint32_t> valueSlots;
+      for (std::uint32_t index = 0; index < frame.slots.size(); ++index) {
+        const auto &slot = frame.slots[index];
+        if (slot.kind == MirAsyncSlotKind::Loan)
+          loanSlots.emplace(slot.loan, index);
+        else if (slot.kind == MirAsyncSlotKind::Value)
+          valueSlots.emplace(slot.value, index);
+      }
+      const auto classify = [&](llvm::Value *storage,
+                                std::optional<std::uint32_t> slot) {
+        auto *alloca = llvm::dyn_cast_or_null<llvm::AllocaInst>(storage);
+        if (!alloca)
+          return;
+        if (!slot)
+          stack.insert(alloca);
+        else if (*slot < frame.slots.size())
+          mirStorage[alloca].insert(frame.slots[*slot].storage);
+        else
+          throw std::logic_error("LLVM async place names no frame slot");
+      };
+      for (const auto &place : input.places)
+        if (place.projections.empty() && !place.foreignStorage &&
+            (place.root == MirPlaceRootKind::Binding ||
+             place.root == MirPlaceRootKind::Temporary))
+          classify(memory.rootStorage(place), place.frameSlot);
+      const auto lookup = [](const auto &slots, auto id) {
+        const auto found = slots.find(id);
+        return found == slots.end()
+                   ? std::nullopt
+                   : std::optional<std::uint32_t>{found->second};
+      };
+      for (const auto &loan : input.loans)
+        classify(memory.loanStorage(loan.id), lookup(loanSlots, loan.id));
+      for (const auto &[value, storage] : temporaries)
+        classify(storage, lookup(valueSlots, value));
+      const auto onChain = [&](MirBlockId id) {
+        const auto *block = input.findBlock(id);
+        return !block || block->activeFailure != 0 ||
+               block->failureParameter != 0;
+      };
+      if (std::none_of(frame.states.begin(), frame.states.end(),
+                       [&](const MirAsyncState &state) {
+                         return onChain(state.suspendBlock) ||
+                                onChain(state.resumeBlock);
+                       }))
+        for (auto *channel : failureChannelStorage)
+          if (auto *alloca = llvm::dyn_cast<llvm::AllocaInst>(channel))
+            stack.insert(alloca);
+    }
+
+    // Frame storage units, in a fixed order: each parameter, the receiver
+    // address, then every other resident alloca in function order, one unit
+    // per MIR storage. An alloca that holds several MIR storages at once
+    // (one backend slot for two MIR roots) gets a unit of its own.
+    std::vector<std::vector<llvm::AllocaInst *>> units;
+    for (auto *parameter : asyncParameters)
+      units.push_back({parameter});
     if (asyncReceiver)
-      resident.push_back(asyncReceiver);
+      units.push_back({asyncReceiver});
+    std::map<std::uint32_t, std::size_t> storageUnits;
     for (auto &block : function)
       for (auto &instruction : block) {
         auto *slot = llvm::dyn_cast<llvm::AllocaInst>(&instruction);
@@ -2992,39 +3068,62 @@ private:
         if (&block != &entry || !slot->isStaticAlloca())
           throw BackendUnsupportedError(
               "LLVM async frame requires static local storage");
-        if (suspends &&
-            std::find(resident.begin(), resident.end(), slot) == resident.end())
-          resident.push_back(slot);
+        if (!suspends || slot == asyncReceiver ||
+            std::find(asyncParameters.begin(), asyncParameters.end(), slot) !=
+                asyncParameters.end())
+          continue;
+        if (const auto found = mirStorage.find(slot);
+            found != mirStorage.end()) {
+          if (found->second.size() == 1) {
+            const auto [unit, inserted] =
+                storageUnits.try_emplace(*found->second.begin(), units.size());
+            if (inserted)
+              units.emplace_back();
+            units[unit->second].push_back(slot);
+          } else {
+            units.push_back({slot});
+          }
+          continue;
+        }
+        if (!stack.contains(slot))
+          units.push_back({slot});
       }
     std::vector<AsyncFrameSlot> slots;
     const auto &data = session.dataLayout();
-    for (auto *slot : resident) {
-      const auto size = slot->getAllocationSize(data);
-      if (!size || size->isScalable())
-        throw BackendUnsupportedError(
-            "LLVM async frame requires fixed-size local storage");
-      slots.push_back(
-          {std::max<std::uint64_t>(size->getFixedValue(), 1),
-           std::max<std::uint64_t>(
-               slot->getAlign().value(),
-               data.getABITypeAlign(slot->getAllocatedType()).value())});
+    for (const auto &unit : units) {
+      AsyncFrameSlot storage{1, 1};
+      for (auto *slot : unit) {
+        const auto size = slot->getAllocationSize(data);
+        if (!size || size->isScalable())
+          throw BackendUnsupportedError(
+              "LLVM async frame requires fixed-size local storage");
+        storage.size = std::max<std::uint64_t>(
+            storage.size, std::max<std::uint64_t>(size->getFixedValue(), 1));
+        storage.alignment = std::max<std::uint64_t>(
+            storage.alignment,
+            std::max<std::uint64_t>(
+                slot->getAlign().value(),
+                data.getABITypeAlign(slot->getAllocatedType()).value()));
+      }
+      slots.push_back(storage);
     }
     asyncResult.layout = session.layouts().asyncFrame(input.returnType, slots);
-    for (std::size_t index = 0; index < resident.size(); ++index) {
-      auto *slot = resident[index];
-      // Built in place of the alloca, which every use already follows.
-      llvm::IRBuilder<> place(slot);
-      auto *storage = place.CreateConstInBoundsGEP1_64(
-          place.getInt8Ty(), frameAddress,
-          asyncResult.layout.slotOffsets[index]);
-      // Lifetime markers describe stack slots; frame storage outlives them.
-      for (auto *user : llvm::make_early_inc_range(slot->users()))
-        if (auto *marker = llvm::dyn_cast<llvm::IntrinsicInst>(user);
-            marker && marker->isLifetimeStartOrEnd())
-          marker->eraseFromParent();
-      slot->replaceAllUsesWith(storage);
-      slot->eraseFromParent();
-    }
+    for (std::size_t index = 0; index < units.size(); ++index)
+      for (auto *slot : units[index]) {
+        // Built in place of the alloca, which every use already follows.
+        llvm::IRBuilder<> place(slot);
+        auto *storage = place.CreateConstInBoundsGEP1_64(
+            place.getInt8Ty(), frameAddress,
+            asyncResult.layout.slotOffsets[index]);
+        // Lifetime markers describe stack slots; frame storage outlives
+        // them.
+        for (auto *user : llvm::make_early_inc_range(slot->users()))
+          if (auto *marker = llvm::dyn_cast<llvm::IntrinsicInst>(user);
+              marker && marker->isLifetimeStartOrEnd())
+            marker->eraseFromParent();
+        slot->replaceAllUsesWith(storage);
+        slot->eraseFromParent();
+      }
     asyncResult.parameterOffsets.assign(
         asyncResult.layout.slotOffsets.begin(),
         asyncResult.layout.slotOffsets.begin() +
@@ -3577,8 +3676,10 @@ private:
       }
 #endif
       auto &slot = slotChannels.at(channelSlot.at(record.id));
-      if (slot == nullptr)
+      if (slot == nullptr) {
         slot = ir.CreateAlloca(session.abi().failureChannel());
+        failureChannelStorage.push_back(slot);
+      }
       channels.at(record.id) = slot;
     }
     if (constructor && owner &&

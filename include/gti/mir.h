@@ -1557,18 +1557,22 @@ struct MirCallableParameter {
 
 // Draft RFC 0015 frame lowering. An async function's frame is one heap
 // allocation: a header (resume entry, intrusive queue link, waiter, state,
-// done flag), the result, then these slots in order. MIR fixes slot order and
-// types; a backend computes bytes.
+// done flag), the result, then these slots' storages in order. MIR fixes
+// which storage is frame-resident, slot order, types and storage sharing; a
+// backend computes bytes. Storage MIR leaves out of the table is an ordinary
+// stack slot of the resume function, created afresh at each resumption.
 enum class MirAsyncSlotKind {
   // A by-value parameter the ramp moves into the frame; `place` is its root.
   Parameter,
-  // The root storage of a binding or temporary.
+  // The root storage of a binding or temporary whose storage may be live
+  // across a suspension.
   Place,
-  // The address a loan publishes.
+  // The address a loan publishes, when the loan's storage may be live across
+  // a suspension.
   Loan,
-  // An SSA value live across a suspension: it resides in the frame from its
-  // definition, so every suspension path has spilled it and every use after a
-  // resumption reads it there.
+  // An SSA value live across a suspension, or one whose storage may be: it
+  // resides in the frame from its definition, so every suspension path has
+  // spilled it and every use after a resumption reads it there.
   Value,
 };
 
@@ -1579,6 +1583,11 @@ struct MirAsyncSlot {
   MirLoanId loan = 0;
   MirValueId value = 0;
   SemanticType type = SemanticType::Unknown;
+  // The frame storage this slot occupies. Slots whose storage lifetimes
+  // never overlap share one storage; a backend sizes and aligns each storage
+  // for the largest of its slots. Storages are numbered in order of their
+  // first slot, and each parameter slot has a storage of its own.
+  std::uint32_t storage = 0;
 
   friend bool operator==(const MirAsyncSlot &, const MirAsyncSlot &) = default;
 };

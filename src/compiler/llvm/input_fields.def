@@ -35,7 +35,7 @@ LLVM_INPUT_FIELDS(MirFunctionInstance, id, declaration, typeArguments, valueArgu
 LLVM_INPUT_FIELDS(MirAsyncFunction, resultType, ramp, frame, completionTarget)
 LLVM_INPUT_FIELDS(MirAsyncRamp, parameterSlots)
 LLVM_INPUT_FIELDS(MirAsyncFrame, slots, states, dispatchBlock, initialBlock)
-LLVM_INPUT_FIELDS(MirAsyncSlot, kind, binding, place, loan, value, type)
+LLVM_INPUT_FIELDS(MirAsyncSlot, kind, binding, place, loan, value, type, storage)
 LLVM_INPUT_FIELDS(MirAsyncState, index, await, suspendBlock, resumeBlock)
 LLVM_INPUT_FIELDS(MirConstructorInstance, codegenAttributes, id, owner, constexprConstructor, requiresUnsafe, generatedDefault, typeArguments, valueArguments, parameterTypes, parameterBindings, borrowOrigin, borrowParameter, borrowAccess, borrowParameters, completeBorrow, definitionKind, mayRaiseDefinedFailure, effectSummary, initializers, dispatchState, body)
 LLVM_INPUT_FIELDS(MirDestructorInstance, codegenAttributes, id, owner, definitionKind, mayRaiseDefinedFailure, effectSummary, dispatchState, body)

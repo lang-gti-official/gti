@@ -6679,7 +6679,7 @@ registry slot: `async_group_make` is an `inttoptr` of the slot,
 `async_task_release`/`async_task_adopt` pass the frame address through
 unchanged. The result follows at
 the header size rounded up to the result's alignment, then one slot per
-frame-resident storage location (`Layouts::asyncFrame`). An async member
+frame storage (`Layouts::asyncFrame`). An async member
 (slice 4) also keeps its receiver address in a frame slot: the ramp stores
 its `Receiver` ABI argument there, and the resume function's entry block
 reloads it on every resumption as the body's `this`.
@@ -6706,11 +6706,37 @@ backend installs the real control flow:
   nothing; a failure inside the hook terminates the process.
 
 An SSA value that no longer dominates a use across a suspension is demoted to
-a stack slot in the entry block. Residency is then coarse: in a body that
-suspends, every static stack slot of the entry block, the demoted ones and the
-body's own temporaries included, becomes a frame slot, so references between
-locals stay valid across suspension; a body that never suspends keeps only its
-parameter slots in the frame. Lifetime markers on moved slots are removed.
+a stack slot in the entry block. Residency is MIR's decision (RFC 0015
+question 6, [MIR async frames](mir.md#async-frames)), consumed in
+`finishAsyncFrame`: the storage of a binding or temporary root, a loan's
+published-address slot and a value temporary (`temporaries`) live in the
+frame exactly when MIR's slot table names them, at the offset of their slot's
+storage; slots that share a MIR storage share frame bytes, sized and aligned
+for the largest. Storage MIR leaves out stays an ordinary stack slot of the
+resume function, created afresh at each resumption, so the optimizer can
+promote it. The backend decides residency only for storage MIR does not
+describe:
+
+- failure channels (one per channel slot of the body's failure records, and
+  the write-only scratch channel) stay on the stack when no suspension block
+  or resume block lies on a failure's cleanup chain. A channel carries a
+  failure only from the failing call along that failure's chain, which never
+  rejoins normal execution, so no suspension separates a channel's write from
+  its reads. Otherwise they stay in the frame;
+- every other entry-block slot (by-value parameters, the receiver address,
+  drop flags, the cleanup token, demoted SSA values, and helper storage the
+  emitter allocates for its own operations) keeps a frame slot of its own,
+  unshared. Drop flags and the cleanup token are initialized once in
+  `async.start`, so they must survive every resumption; the demoted values
+  are by construction live across one; helper storage is kept resident
+  because nothing proves it dead at a suspension.
+
+A backend slot that would hold two MIR storages at once (one alloca for two
+MIR roots) gets frame storage of its own. A body that never suspends keeps
+only its parameter slots in the frame. Lifetime markers on frame-resident
+slots are removed. A deep `await` chain's frame (`chain` in the async
+benchmarks) fell from 1336 to 144 bytes, chiefly the two 576-byte failure
+channels that no suspension crosses.
 
 The intrinsics operate on the header: `async_task_ready` reads `done`;
 `async_task_frame` returns the task's frame address as a waker;

@@ -1,8 +1,10 @@
 // An async function lowers to a ramp and a resume function without LLVM
 // coroutines. The ramp allocates the frame, writes its header, moves the
 // parameter in, runs the body to its first suspension and returns the task.
-// The resume function keeps every local in the frame, dispatches on the
-// stored state, and returns to its resumer at each suspension.
+// The resume function keeps in the frame only storage that may be live
+// across a suspension: its failure channel, which no suspension crosses,
+// stays a stack slot. It dispatches on the stored state and returns to its
+// resumer at each suspension.
 //@ run-pass
 //@ snapshot: llvm-ir
 // CHECK: define {{.*}} ; twice
@@ -14,7 +16,7 @@
 // CHECK-NEXT: store ptr
 // CHECK-NEXT: ret i1 true
 // CHECK: define internal void @__gti_native_v1_resume_{{[0-9]+}}(ptr nonnull %0) {{.*}} ; twice
-// CHECK-NOT: alloca
+// CHECK: alloca %gti.failure_channel.v1
 // CHECK: store i32 1, ptr
 // CHECK-NEXT: ret void
 // CHECK-NOT: llvm.coro

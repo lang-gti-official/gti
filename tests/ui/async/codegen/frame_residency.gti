@@ -1,0 +1,48 @@
+// Frame residency (draft RFC 0015, question 6): a frame slot holds only
+// storage that may be live across a suspension. In `residency`, `scratch` is
+// used only before the await (its scope end retires an inert cleanup, which
+// reads no storage) and `got` is written only after it: both stay stack
+// slots of the resume function. `before` is read after the await and lives
+// in the frame. In `referent`, `target` is never named after the await, but
+// `alias` reads it there, so the loan keeps the referent resident too.
+//@ run-pass
+//@ snapshot: mir
+//@ mir-function: residency
+//@ mir-function: referent
+// CHECK: function residency
+// CHECK: slots=[{parameter:{{[^}]*}}},{place:p3,storage=1,
+// CHECK: p2 binding={{.*}}key=key(domain=#1;root=#2){{$}}
+// CHECK-NEXT: p3 binding={{.*}} frame-slot=1{{$}}
+// CHECK-NEXT: p4 binding={{.*}}key=key(domain=#1;root=#4){{$}}
+// CHECK: function referent
+// CHECK: slots=[{parameter:{{[^}]*}}},{place:p2,storage=1,{{[^}]*}}},{place:p3,storage=2,
+// CHECK: p2 binding={{.*}} frame-slot=1{{$}}
+// CHECK-NEXT: p3 binding={{.*}} frame-slot=2{{$}}
+import std.async;
+struct Pair {
+  mut int32_t left;
+  mut int32_t right;
+};
+int32_t total(Pair& pair) { return pair.left + pair.right; }
+async int32_t answer() {
+  await std::async::yield_now();
+  return 4;
+}
+async int32_t residency(int32_t base) {
+  Pair scratch{.left = base, .right = 1};
+  int32_t before = total(scratch);
+  int32_t got = await answer();
+  return got + before;
+}
+async int32_t referent(int32_t base) {
+  mut Pair target{.left = base, .right = 2};
+  mut Pair& alias = target;
+  await std::async::yield_now();
+  alias.left = alias.left + 10;
+  return total(alias);
+}
+int main() {
+  int32_t first = std::async::run(residency(2));
+  int32_t second = std::async::run(referent(1));
+  return first == 7 && second == 13 ? 0 : 1;
+}

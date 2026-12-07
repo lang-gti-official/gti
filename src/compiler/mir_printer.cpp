@@ -989,7 +989,7 @@ public:
         output << "{value:%" << slot.value;
         break;
       }
-      output << ",type=";
+      output << ",storage=" << slot.storage << ",type=";
       type(slot.type);
       output << '}';
     }
@@ -2330,6 +2330,12 @@ std::string MirPrinter::print(const MirProgram &program) const {
 std::string MirPrinter::print(const MirBody &body) const {
   std::ostringstream output;
   Printer(output).print(body);
+  return output.str();
+}
+
+std::string MirPrinter::print(const MirAsyncFunction &frame) const {
+  std::ostringstream output;
+  Printer(output).asyncFunction(frame);
   return output.str();
 }
 

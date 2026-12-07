@@ -24,7 +24,10 @@
 #include "mir_verification_support.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <tuple>
@@ -240,22 +243,696 @@ crossingValues(const MirBody &body, const std::vector<MirBlockId> &resumes) {
   return roots;
 }
 
+// Storage lifetimes (RFC 0015 question 6). A resume function returns at
+// every suspension and is entered afresh at the next resumption, so storage
+// survives a suspension only in the frame. Storage must be frame-resident
+// when its contents may be needed across a suspension; everything else stays
+// an ordinary stack slot of the resume function.
+//
+// The analysis works on storage entities: binding and temporary roots (a
+// binding's every symbol key is one entity, since a destructured name lives
+// in its binding's storage), SSA values and loans. A body names an entity at
+// a position (its block entry, an instruction, its terminator) when that
+// position reads, writes, borrows, moves, drops or transfers it; an entity's
+// storage lifetime is every position some mention reaches and from which
+// some mention is reachable. Lifetimes are deliberately coarse where storage
+// can be shared without a name:
+//
+// - an instruction joins the non-scalar entities it writes or produces with
+//   each other and with the non-scalar entities it reads into one storage
+//   class (a value constructed into a place, a temporary a value
+//   materializes, an aggregate and its elements, a callee's result and its
+//   arguments), and a class's lifetime is the union of its members';
+// - a loan's own storage (the address it publishes) lives from its start to
+//   its `EndBorrow` and wherever it is named; every place it protects,
+//   through its parents and dependencies, covers that lifetime, and also the
+//   lifetime of its carriers and of every entity an instruction that starts
+//   or passes it writes;
+// - an address formed from a root (`Address` operand) escapes the analysis:
+//   its class is resident in a suspending body and shares no storage.
+//
+// A class is resident when it escapes or when some mention reaches a
+// suspension and some mention is reachable from its resume block. Two
+// classes may share frame storage when no position lies in both lifetimes.
+constexpr std::size_t blockEntry = 0;
+constexpr std::size_t blockExit = std::numeric_limits<std::size_t>::max();
+// The terminator's position is fixed, so lowering's appended frame
+// instructions leave every interval where it was.
+constexpr std::size_t terminatorPosition = blockExit - 1;
+
+// Scalars are SSA values: no other storage aliases them, so they join no
+// storage class. Every other type may designate storage.
+[[nodiscard]] bool scalarStorage(const SemanticType &type) {
+  switch (type.kind) {
+  case SemanticType::Void:
+  case SemanticType::Int8:
+  case SemanticType::Int16:
+  case SemanticType::Int32:
+  case SemanticType::Int64:
+  case SemanticType::UInt8:
+  case SemanticType::UInt16:
+  case SemanticType::UInt32:
+  case SemanticType::UInt64:
+  case SemanticType::Float:
+  case SemanticType::Double:
+  case SemanticType::Bool:
+  case SemanticType::Char:
+  case SemanticType::NullPtr:
+    return true;
+  default:
+    return false;
+  }
+}
+
+class Bits {
+public:
+  explicit Bits(std::size_t size = 0) : words((size + 63) / 64, 0) {}
+  void set(std::size_t index) { words[index / 64] |= bit(index); }
+  [[nodiscard]] bool test(std::size_t index) const {
+    return (words[index / 64] & bit(index)) != 0;
+  }
+  // Unites `other` into this set and reports whether it grew.
+  bool unite(const Bits &other) {
+    bool grew = false;
+    for (std::size_t index = 0; index < words.size(); ++index) {
+      const std::uint64_t merged = words[index] | other.words[index];
+      grew = grew || merged != words[index];
+      words[index] = merged;
+    }
+    return grew;
+  }
+
+private:
+  static std::uint64_t bit(std::size_t index) {
+    return std::uint64_t{1} << (index % 64);
+  }
+  std::vector<std::uint64_t> words;
+};
+
+// A cleanup that touches no storage: no destructor, no children, nothing
+// to release.
+[[nodiscard]] bool inertCleanup(const MirDropType &recipe) {
+  return !recipe.requiresActiveCleanup && !recipe.destructor &&
+         !recipe.fixedArray && !recipe.uniquePointeeClass &&
+         !recipe.polymorphicCleanup && !recipe.recursiveCleanup &&
+         recipe.aggregate.empty() &&
+         (recipe.type.kind == SemanticType::Class ||
+          scalarStorage(recipe.type));
+}
+
+// A Drop that retires only binding obligations with inert cleanups, each
+// over the whole root storage the instruction names.
+[[nodiscard]] bool inertBindingDrop(const MirBody &body,
+                                    const MirInstruction &instruction) {
+  if (instruction.kind != MirInstructionKind::Drop ||
+      instruction.replacementCleanup || !instruction.operands.empty() ||
+      instruction.receiver || instruction.result || instruction.loan)
+    return false;
+  bool dropped = false;
+  for (const MirLifecycleEvent &event : instruction.lifecycle) {
+    if (event.kind != MirLifecycleEventKind::Drop || event.target != 0)
+      return false;
+    const MirDropObligation *drop = body.findDropObligation(event.source);
+    const MirPlace *place =
+        drop == nullptr ? nullptr : body.findPlace(drop->place);
+    if (drop == nullptr || place == nullptr ||
+        drop->kind != MirDropObligationKind::Binding ||
+        drop->generatedValue != 0 || !place->projections.empty() ||
+        (instruction.destination && *instruction.destination != drop->place) ||
+        !inertCleanup(drop->dropType))
+      return false;
+    dropped = true;
+  }
+  return dropped;
+}
+
+struct StorageLifetimes {
+  std::map<std::pair<MirPlaceRootKind, std::size_t>, std::size_t> roots;
+  std::size_t valueBase = 0;
+  std::size_t loanBase = 0;
+  std::size_t entities = 0;
+  std::vector<std::size_t> classOf;
+  std::vector<bool> resident;
+  std::vector<bool> escaped;
+  std::set<std::pair<std::size_t, std::size_t>> interfering;
+
+  [[nodiscard]] std::optional<std::size_t> root(const MirPlace &place) const {
+    if (place.foreignStorage)
+      return std::nullopt;
+    const auto found = roots.find(
+        {place.root, place.root == MirPlaceRootKind::Binding ? place.binding
+                     : place.root == MirPlaceRootKind::Temporary
+                         ? place.temporary
+                         : 0});
+    if (found == roots.end())
+      return std::nullopt;
+    return found->second;
+  }
+  [[nodiscard]] std::optional<std::size_t> value(MirValueId id) const {
+    if (id == 0 || valueBase + id > loanBase)
+      return std::nullopt;
+    return valueBase + id - 1;
+  }
+  [[nodiscard]] std::optional<std::size_t> loan(MirLoanId id) const {
+    if (id == 0 || loanBase + id > entities)
+      return std::nullopt;
+    return loanBase + id - 1;
+  }
+  // Whether the storage of two resident classes may be live at once.
+  [[nodiscard]] bool interfere(std::size_t left, std::size_t right) const {
+    return left == right || escaped[left] || escaped[right] ||
+           interfering.contains(std::minmax(left, right));
+  }
+};
+
+struct Suspension {
+  MirBlockId suspend = 0;
+  MirBlockId resume = 0;
+};
+
+[[nodiscard]] StorageLifetimes
+analyzeStorage(const MirFunctionInstance &function, const MirBody &body,
+               MirBlockId initial, const std::vector<Suspension> &suspensions) {
+  StorageLifetimes result;
+  for (const MirPlace &place : body.places)
+    if (!place.foreignStorage && (place.root == MirPlaceRootKind::Binding ||
+                                  place.root == MirPlaceRootKind::Temporary))
+      result.roots.try_emplace(
+          {place.root, place.root == MirPlaceRootKind::Binding
+                           ? place.binding
+                           : place.temporary},
+          result.roots.size());
+  result.valueBase = result.roots.size();
+  result.loanBase = result.valueBase + body.values.size();
+  result.entities = result.loanBase + body.loans.size();
+  const std::size_t entities = result.entities;
+  const std::size_t blocks = body.blocks.size();
+
+  std::vector<std::size_t> parent(entities);
+  for (std::size_t index = 0; index < entities; ++index)
+    parent[index] = index;
+  const auto find = [&](std::size_t entity) {
+    while (parent[entity] != entity) {
+      parent[entity] = parent[parent[entity]];
+      entity = parent[entity];
+    }
+    return entity;
+  };
+  const auto join = [&](std::size_t left, std::size_t right) {
+    left = find(left);
+    right = find(right);
+    if (left != right)
+      parent[std::max(left, right)] = std::min(left, right);
+  };
+
+  // What one position names: every entity it mentions, the non-scalar ones
+  // it reads from (inputs) and writes or produces (outputs), and the loans it
+  // starts or passes on. Outputs join each other and their inputs: an output
+  // may be built in, or be, an input's storage. Inputs of one position are
+  // not related to each other through it.
+  enum class Role { Mention, Input, Output };
+  struct Touch {
+    std::vector<std::size_t> mentioned;
+    std::vector<std::size_t> inputs;
+    std::vector<std::size_t> outputs;
+    std::vector<MirLoanId> loans;
+  };
+  std::vector<std::vector<std::pair<std::size_t, std::size_t>>> mentions(
+      blocks + 1);
+  std::set<std::size_t> escapedEntities;
+  std::vector<std::pair<std::size_t, MirLoanId>> carriers;
+  const auto relate = [](Touch &touch, std::size_t entity, Role role) {
+    touch.mentioned.push_back(entity);
+    if (role == Role::Input)
+      touch.inputs.push_back(entity);
+    else if (role == Role::Output)
+      touch.outputs.push_back(entity);
+  };
+  const auto touchValue = [&](Touch &touch, MirValueId id, Role role) {
+    const auto entity = result.value(id);
+    if (!entity)
+      return;
+    const MirValue *value = body.findValue(id);
+    relate(touch, *entity,
+           value != nullptr && scalarStorage(value->info.type) ? Role::Mention
+                                                               : role);
+  };
+  const auto touchLoan = [&](Touch &touch, MirLoanId id, bool passes) {
+    if (const auto entity = result.loan(id)) {
+      touch.mentioned.push_back(*entity);
+      if (passes)
+        touch.loans.push_back(id);
+    }
+  };
+  const auto touchPlace = [&](Touch &touch, MirPlaceId id, Role role,
+                              bool address) {
+    const MirPlace *place = body.findPlace(id);
+    if (place == nullptr)
+      return;
+    std::optional<std::size_t> entity;
+    if (place->root == MirPlaceRootKind::Value)
+      entity = result.value(place->value);
+    else if (place->root == MirPlaceRootKind::Loan)
+      touchLoan(touch, place->loan, role != Role::Mention);
+    else
+      entity = result.root(*place);
+    if (entity) {
+      relate(touch, *entity, role);
+      if (address)
+        escapedEntities.insert(*entity);
+    }
+    for (const MirPlaceProjection &projection : place->projections)
+      if (projection.index != 0)
+        touchValue(touch, projection.index, Role::Mention);
+  };
+  const auto touchOperand = [&](Touch &touch, const MirOperand &operand,
+                                Role role) {
+    if (operand.place != 0)
+      touchPlace(touch, operand.place, role,
+                 operand.kind == MirOperandKind::Address);
+    if (operand.value != 0)
+      touchValue(touch, operand.value, role);
+    if (operand.loan != 0)
+      touchLoan(touch, operand.loan, role != Role::Mention);
+  };
+  const auto touchObligation = [&](Touch &touch, MirDropObligationId id,
+                                   Role role) {
+    const MirDropObligation *drop = body.findDropObligation(id);
+    if (drop == nullptr)
+      return;
+    if (drop->place != 0)
+      touchPlace(touch, drop->place, role, false);
+    if (drop->generatedValue != 0)
+      touchValue(touch, drop->generatedValue, role);
+  };
+  // A transfer moves an obligation's storage to another's: the two join,
+  // and nothing else at that position joins them.
+  const auto touchLifecycle = [&](Touch &touch,
+                                  const std::vector<MirLifecycleEvent> &events,
+                                  bool transfers) {
+    for (const MirLifecycleEvent &event : events) {
+      Touch pair;
+      touchObligation(pair, event.source, Role::Output);
+      touchObligation(pair, event.target, Role::Output);
+      touch.mentioned.insert(touch.mentioned.end(), pair.mentioned.begin(),
+                             pair.mentioned.end());
+      if (transfers && event.kind != MirLifecycleEventKind::Drop)
+        for (const std::size_t entity : pair.outputs)
+          join(pair.outputs.front(), entity);
+    }
+  };
+  const auto record = [&](MirBlockId block, std::size_t position,
+                          const Touch &touch) {
+    for (const std::size_t entity : touch.mentioned)
+      mentions[block].emplace_back(entity, position);
+    if (touch.outputs.empty())
+      return;
+    for (const std::size_t entity : touch.outputs)
+      join(touch.outputs.front(), entity);
+    for (const std::size_t entity : touch.inputs)
+      join(touch.outputs.front(), entity);
+    for (const MirLoanId loan : touch.loans)
+      for (const std::size_t entity : touch.outputs)
+        carriers.emplace_back(entity, loan);
+  };
+
+  for (const MirBlock &block : body.blocks) {
+    if (block.id == 0 || block.id > blocks)
+      continue;
+    {
+      Touch touch;
+      for (const MirBlockParameter &parameter : block.parameters)
+        touchValue(touch, parameter.value, Role::Mention);
+      record(block.id, blockEntry, touch);
+    }
+    for (std::size_t index = 0; index < block.instructions.size(); ++index) {
+      const MirInstruction &instruction = block.instructions[index];
+      if (instruction.tombstone)
+        continue;
+      // A drop or an ended loan names storage without relating it to
+      // anything else.
+      const bool relates = instruction.kind != MirInstructionKind::Drop &&
+                           instruction.kind != MirInstructionKind::EndBorrow;
+      const Role input = relates ? Role::Input : Role::Mention;
+      const Role output = relates ? Role::Output : Role::Mention;
+      Touch touch;
+      // Retiring a binding whose cleanup does nothing reads only its drop
+      // flag, never its storage, so the scope end of such a binding is no
+      // use of the binding.
+      if (inertBindingDrop(body, instruction)) {
+        record(block.id, index + 1, touch);
+        continue;
+      }
+      if (instruction.receiver)
+        touchOperand(touch, *instruction.receiver, input);
+      for (const MirOperand &operand : instruction.operands)
+        touchOperand(touch, operand, input);
+      if (instruction.destination)
+        touchPlace(touch, *instruction.destination, output, false);
+      if (instruction.successResultDestination)
+        touchPlace(touch, *instruction.successResultDestination, output, false);
+      if (instruction.retainedOwnerPlace)
+        touchPlace(touch, *instruction.retainedOwnerPlace, output, false);
+      if (instruction.result)
+        touchValue(touch, *instruction.result, output);
+      if (instruction.loan)
+        touchLoan(touch, *instruction.loan, relates);
+      if (instruction.preparedParameterDrop)
+        touchObligation(touch, *instruction.preparedParameterDrop, input);
+      if (instruction.successResultDrop)
+        touchObligation(touch, *instruction.successResultDrop, output);
+      if (instruction.objectAllocation != 0)
+        touchObligation(touch, instruction.objectAllocation, output);
+      touchLifecycle(touch, instruction.lifecycle, relates);
+      for (const MirScopedThreadTask &task : instruction.scopedThreadTasks)
+        touchLoan(touch, task.dependency, true);
+      record(block.id, index + 1, touch);
+    }
+    const MirTerminator &terminator = block.terminator;
+    Touch touch;
+    if (terminator.value)
+      touchOperand(touch, *terminator.value, Role::Mention);
+    if (terminator.returnLoan)
+      touchLoan(touch, *terminator.returnLoan, false);
+    for (const MirOperand &argument : terminator.targetArguments)
+      touchOperand(touch, argument, Role::Mention);
+    for (const MirOperand &argument : terminator.elseArguments)
+      touchOperand(touch, argument, Role::Mention);
+    for (const MirSwitchTarget &target : terminator.switchTargets)
+      for (const MirOperand &argument : target.arguments)
+        touchOperand(touch, argument, Role::Mention);
+    touchLifecycle(touch, terminator.successLifecycle, true);
+    record(block.id, terminatorPosition, touch);
+  }
+
+  // The ramp writes each parameter and publishes each entry loan before the
+  // body's first position; an initially available root is written there.
+  if (initial != 0 && initial <= blocks) {
+    Touch touch;
+    for (const HirBindingId binding : function.parameterBindings)
+      if (const auto found =
+              result.roots.find({MirPlaceRootKind::Binding, binding});
+          found != result.roots.end())
+        touch.mentioned.push_back(found->second);
+    for (const MirPlace &place : body.places)
+      if (place.initiallyAvailable)
+        if (const auto entity = result.root(place))
+          touch.mentioned.push_back(*entity);
+    for (const MirLoan &loan : body.loans)
+      if (loan.entry)
+        touchLoan(touch, loan.id, false);
+    record(initial, blockEntry, touch);
+  }
+
+  // Loan liveness: from the instruction that starts a loan (entry loans from
+  // the body's start) to its EndBorrow, joined over predecessors.
+  const std::size_t loans = body.loans.size();
+  {
+    std::vector<std::vector<char>> liveIn(blocks + 1,
+                                          std::vector<char>(loans, 0));
+    if (initial != 0 && initial <= blocks)
+      for (const MirLoan &loan : body.loans)
+        if (loan.entry && loan.id != 0 && loan.id <= loans)
+          liveIn[initial][loan.id - 1] = 1;
+    const auto transfer = [&](const MirInstruction &instruction,
+                              std::vector<char> &live) {
+      if (instruction.tombstone || !instruction.loan ||
+          *instruction.loan == 0 || *instruction.loan > loans)
+        return;
+      if (instruction.kind == MirInstructionKind::EndBorrow)
+        live[*instruction.loan - 1] = 0;
+      else
+        live[*instruction.loan - 1] = 1;
+    };
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const MirBlock &block : body.blocks) {
+        if (block.id == 0 || block.id > blocks)
+          continue;
+        std::vector<char> live = liveIn[block.id];
+        for (const MirInstruction &instruction : block.instructions)
+          transfer(instruction, live);
+        for (const MirBlockId successor : virtualSuccessors(block)) {
+          if (successor == 0 || successor > blocks)
+            continue;
+          for (std::size_t index = 0; index < loans; ++index)
+            if (live[index] && !liveIn[successor][index]) {
+              liveIn[successor][index] = 1;
+              changed = true;
+            }
+        }
+      }
+    }
+    for (const MirBlock &block : body.blocks) {
+      if (block.id == 0 || block.id > blocks)
+        continue;
+      std::vector<char> live = liveIn[block.id];
+      const auto mentionLive = [&](std::size_t position) {
+        for (std::size_t index = 0; index < loans; ++index)
+          if (live[index])
+            mentions[block.id].emplace_back(result.loanBase + index, position);
+      };
+      mentionLive(blockEntry);
+      for (std::size_t index = 0; index < block.instructions.size(); ++index) {
+        mentionLive(index + 1);
+        transfer(block.instructions[index], live);
+        mentionLive(index + 1);
+      }
+      mentionLive(terminatorPosition);
+    }
+  }
+
+  // Classes, numbered by their first entity.
+  result.classOf.assign(entities, 0);
+  std::vector<std::size_t> classOfRoot(entities, entities);
+  std::size_t classes = 0;
+  for (std::size_t entity = 0; entity < entities; ++entity) {
+    const std::size_t representative = find(entity);
+    if (classOfRoot[representative] == entities)
+      classOfRoot[representative] = classes++;
+    result.classOf[entity] = classOfRoot[representative];
+  }
+
+  // Coverage: a class covers another when its storage must stay live for
+  // the other's whole lifetime.
+  std::vector<std::set<std::size_t>> coveredBy(classes);
+  const auto protectedEntities = [&](MirLoanId id) {
+    std::set<std::size_t> found;
+    std::set<MirLoanId> visited;
+    const auto addPlace = [&](MirPlaceId place) {
+      Touch touch;
+      touchPlace(touch, place, Role::Mention, false);
+      found.insert(touch.mentioned.begin(), touch.mentioned.end());
+    };
+    std::vector<MirLoanId> pending{id};
+    while (!pending.empty()) {
+      const MirLoanId current = pending.back();
+      pending.pop_back();
+      const MirLoan *loan = body.findLoan(current);
+      if (loan == nullptr || !visited.insert(current).second)
+        continue;
+      for (const MirPlaceId place : mirLoanProtectedSources(body, current))
+        addPlace(place);
+      addPlace(loan->source);
+      for (const MirLoanDependency &dependency : loan->additionalDependencies) {
+        addPlace(dependency.source);
+        if (dependency.parent != 0)
+          pending.push_back(dependency.parent);
+      }
+      if (loan->parent != 0)
+        pending.push_back(loan->parent);
+      if (loan->storedDependency != 0)
+        pending.push_back(loan->storedDependency);
+      if (loan->referenceSelection) {
+        addPlace(loan->referenceSelection->carrier);
+        if (const auto value = result.value(loan->referenceSelection->value))
+          found.insert(*value);
+      }
+    }
+    return found;
+  };
+  std::vector<std::set<std::size_t>> protecting(loans + 1);
+  for (const MirLoan &loan : body.loans) {
+    if (loan.id == 0 || loan.id > loans)
+      continue;
+    protecting[loan.id] = protectedEntities(loan.id);
+    std::vector<std::size_t> covered{*result.loan(loan.id)};
+    for (const HirBindingId binding : loan.carriers)
+      if (const auto found =
+              result.roots.find({MirPlaceRootKind::Binding, binding});
+          found != result.roots.end())
+        covered.push_back(found->second);
+    for (const std::size_t source : protecting[loan.id])
+      for (const std::size_t entity : covered)
+        coveredBy[result.classOf[entity]].insert(result.classOf[source]);
+  }
+  for (const auto &[entity, loan] : carriers)
+    if (loan != 0 && loan <= loans)
+      for (const std::size_t source : protecting[loan])
+        coveredBy[result.classOf[entity]].insert(result.classOf[source]);
+
+  // Every class whose lifetime includes each class's mentions: itself and
+  // every class that covers it, transitively.
+  std::vector<std::vector<std::size_t>> including(classes);
+  for (std::size_t start = 0; start < classes; ++start) {
+    std::vector<char> seen(classes, 0);
+    std::vector<std::size_t> pending{start};
+    seen[start] = 1;
+    while (!pending.empty()) {
+      const std::size_t current = pending.back();
+      pending.pop_back();
+      including[start].push_back(current);
+      for (const std::size_t next : coveredBy[current])
+        if (!seen[next]) {
+          seen[next] = 1;
+          pending.push_back(next);
+        }
+    }
+    std::sort(including[start].begin(), including[start].end());
+  }
+  result.escaped.assign(classes, false);
+  for (const std::size_t entity : escapedEntities)
+    for (const std::size_t covering : including[result.classOf[entity]])
+      result.escaped[covering] = true;
+
+  // Each class's first and last mention in each block.
+  using Interval = std::pair<std::size_t, std::size_t>;
+  std::vector<std::map<std::size_t, Interval>> named(blocks + 1);
+  std::vector<Bits> mentioned(blocks + 1, Bits(classes));
+  for (std::size_t block = 1; block <= blocks; ++block)
+    for (const auto &[entity, position] : mentions[block])
+      for (const std::size_t covering : including[result.classOf[entity]]) {
+        auto [found, inserted] =
+            named[block].try_emplace(covering, Interval{position, position});
+        if (!inserted) {
+          found->second.first = std::min(found->second.first, position);
+          found->second.second = std::max(found->second.second, position);
+        }
+        mentioned[block].set(covering);
+      }
+
+  // Some mention reaches a position (forward) and some mention is reachable
+  // from it (backward), over the virtual CFG.
+  std::vector<Bits> reachesIn(blocks + 1, Bits(classes));
+  std::vector<Bits> reachesOut = mentioned;
+  std::vector<Bits> neededOut(blocks + 1, Bits(classes));
+  std::vector<Bits> neededIn = mentioned;
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (const MirBlock &block : body.blocks) {
+      if (block.id == 0 || block.id > blocks)
+        continue;
+      for (const MirBlockId successor : virtualSuccessors(block)) {
+        if (successor == 0 || successor > blocks)
+          continue;
+        if (reachesIn[successor].unite(reachesOut[block.id])) {
+          reachesOut[successor].unite(reachesIn[successor]);
+          changed = true;
+        }
+        if (neededOut[block.id].unite(neededIn[successor])) {
+          neededIn[block.id].unite(neededOut[block.id]);
+          changed = true;
+        }
+      }
+    }
+  }
+
+  result.resident.assign(classes, false);
+  if (suspensions.empty())
+    return result;
+  for (std::size_t index = 0; index < classes; ++index) {
+    bool crosses = result.escaped[index];
+    for (const Suspension &suspension : suspensions)
+      if (!crosses && suspension.suspend != 0 && suspension.suspend <= blocks &&
+          suspension.resume != 0 && suspension.resume <= blocks)
+        crosses = reachesOut[suspension.suspend].test(index) &&
+                  neededIn[suspension.resume].test(index);
+    result.resident[index] = crosses;
+  }
+
+  // Interference among resident classes, from their intervals in each block.
+  for (std::size_t block = 1; block <= blocks; ++block) {
+    std::vector<std::pair<std::size_t, Interval>> live;
+    for (std::size_t index = 0; index < classes; ++index) {
+      if (!result.resident[index] || result.escaped[index])
+        continue;
+      const bool in = reachesIn[block].test(index);
+      const bool out = neededOut[block].test(index);
+      if (const auto found = named[block].find(index);
+          found != named[block].end())
+        live.push_back({index,
+                        {in ? blockEntry : found->second.first,
+                         out ? blockExit : found->second.second}});
+      else if (in && out)
+        live.push_back({index, {blockEntry, blockExit}});
+    }
+    for (std::size_t left = 0; left < live.size(); ++left)
+      for (std::size_t right = left + 1; right < live.size(); ++right)
+        if (live[left].second.first <= live[right].second.second &&
+            live[right].second.first <= live[left].second.second)
+          result.interfering.insert(
+              std::minmax(live[left].first, live[right].first));
+  }
+  return result;
+}
+
 // The frame slots a body needs, in their fixed order: by-value parameters in
 // declaration order; then, when the body suspends, every other binding and
-// temporary root (by root place), every loan, and every value live across a
-// suspension. Storage roots and loans are resident wholesale: a resume
-// function returns at every suspension, and an address published before it
-// may be read after it. Values are resident only when live across one.
+// temporary root (by root place), loan and value whose storage class is
+// resident, and every value live across a suspension. Each parameter has a
+// storage of its own; every other slot shares the first earlier storage
+// whose slots' classes it never overlaps.
 struct FrameDerivation {
   std::vector<MirAsyncSlot> slots;
   std::vector<std::uint32_t> parameterSlots;
   std::map<RootKey, std::uint32_t> rootSlots;
+  StorageLifetimes lifetimes;
 };
+
+// The storage class a slot holds, or none for a slot whose storage the
+// analysis does not place (parameters, or anything outside the body).
+[[nodiscard]] std::optional<std::size_t>
+slotClass(const MirBody &body, const StorageLifetimes &lifetimes,
+          const MirAsyncSlot &slot) {
+  std::optional<std::size_t> entity;
+  switch (slot.kind) {
+  case MirAsyncSlotKind::Parameter:
+    return std::nullopt;
+  case MirAsyncSlotKind::Place:
+    if (const MirPlace *place = body.findPlace(slot.place))
+      entity = lifetimes.root(*place);
+    break;
+  case MirAsyncSlotKind::Loan:
+    entity = lifetimes.loan(slot.loan);
+    break;
+  case MirAsyncSlotKind::Value:
+    entity = lifetimes.value(slot.value);
+    break;
+  }
+  if (!entity || *entity >= lifetimes.classOf.size())
+    return std::nullopt;
+  return lifetimes.classOf[*entity];
+}
+
+// Whether two slots may occupy one storage: neither is a parameter, both are
+// resident storage classes, and their lifetimes never overlap.
+[[nodiscard]] bool mayShareStorage(const MirBody &body,
+                                   const StorageLifetimes &lifetimes,
+                                   const MirAsyncSlot &left,
+                                   const MirAsyncSlot &right) {
+  const auto first = slotClass(body, lifetimes, left);
+  const auto second = slotClass(body, lifetimes, right);
+  return first && second && lifetimes.resident[*first] &&
+         lifetimes.resident[*second] && !lifetimes.interfere(*first, *second);
+}
 
 [[nodiscard]] FrameDerivation
 deriveFrameSlots(const MirFunctionInstance &function, const MirBody &body,
-                 const std::vector<MirBlockId> &resumes) {
+                 MirBlockId initial,
+                 const std::vector<Suspension> &suspensions) {
   FrameDerivation result;
+  result.lifetimes = analyzeStorage(function, body, initial, suspensions);
+  const StorageLifetimes &lifetimes = result.lifetimes;
   const std::map<RootKey, MirPlaceId> roots = rootPlaces(body);
   const auto add = [&](MirAsyncSlot slot) {
     result.slots.push_back(std::move(slot));
@@ -275,14 +952,18 @@ deriveFrameSlots(const MirFunctionInstance &function, const MirBody &body,
              .place = place,
              .type = index < function.parameterTypes.size()
                          ? function.parameterTypes[index]
-                         : SemanticType::Unknown});
+                         : SemanticType::Unknown,
+             .storage = static_cast<std::uint32_t>(index)});
     result.parameterSlots.push_back(slot);
     if (place != 0)
       if (const auto key = storageRoot(*body.findPlace(place)))
         result.rootSlots.emplace(*key, slot);
   }
-  if (resumes.empty())
+  if (suspensions.empty())
     return result;
+  const auto resident = [&](std::optional<std::size_t> entity) {
+    return entity && lifetimes.resident[lifetimes.classOf[*entity]];
+  };
   std::vector<std::pair<MirPlaceId, RootKey>> ordered;
   for (const auto &[key, place] : roots)
     if (!result.rootSlots.contains(key))
@@ -290,6 +971,8 @@ deriveFrameSlots(const MirFunctionInstance &function, const MirBody &body,
   std::sort(ordered.begin(), ordered.end());
   for (const auto &[place, key] : ordered) {
     const MirPlace &root = *body.findPlace(place);
+    if (!resident(lifetimes.root(root)))
+      continue;
     result.rootSlots.emplace(
         key, add({.kind = MirAsyncSlotKind::Place,
                   .binding =
@@ -298,16 +981,53 @@ deriveFrameSlots(const MirFunctionInstance &function, const MirBody &body,
                   .type = root.type}));
   }
   for (const MirLoan &loan : body.loans) {
+    if (!resident(lifetimes.loan(loan.id)))
+      continue;
     const MirPlace *source = body.findPlace(loan.source);
     add({.kind = MirAsyncSlotKind::Loan,
          .loan = loan.id,
          .type = source == nullptr ? SemanticType::Unknown : source->type});
   }
+  std::set<MirValueId> values;
+  std::vector<MirBlockId> resumes;
+  for (const Suspension &suspension : suspensions)
+    resumes.push_back(suspension.resume);
   for (const MirValueId value : crossingValues(body, resumes))
+    values.insert(value);
+  for (const MirValue &value : body.values)
+    if (!scalarStorage(value.info.type) && resident(lifetimes.value(value.id)))
+      values.insert(value.id);
+  for (const MirValueId value : values)
     if (const MirValue *crossing = body.findValue(value))
       add({.kind = MirAsyncSlotKind::Value,
            .value = value,
            .type = crossing->info.type});
+
+  // Storage sharing: greedy, in slot order, so the result is a function of
+  // the body alone.
+  std::uint32_t storages =
+      static_cast<std::uint32_t>(function.parameterBindings.size());
+  std::vector<std::vector<std::size_t>> shared;
+  for (std::size_t index = result.parameterSlots.size();
+       index < result.slots.size(); ++index) {
+    MirAsyncSlot &slot = result.slots[index];
+    const auto group = std::find_if(
+        shared.begin(), shared.end(),
+        [&](const std::vector<std::size_t> &members) {
+          return std::all_of(members.begin(), members.end(),
+                             [&](std::size_t member) {
+                               return mayShareStorage(body, lifetimes, slot,
+                                                      result.slots[member]);
+                             });
+        });
+    if (group == shared.end()) {
+      slot.storage = storages++;
+      shared.push_back({index});
+    } else {
+      slot.storage = result.slots[group->front()].storage;
+      group->push_back(index);
+    }
+  }
   return result;
 }
 
@@ -340,7 +1060,7 @@ lowerFunction(MirFunctionInstance &function) {
 
   MirAsyncFunction lowered{.resultType = body.returnType,
                            .completionTarget = function.asyncCompletionTarget};
-  std::vector<MirBlockId> resumes;
+  std::vector<Suspension> suspensions;
   for (const MirBlock &block : body.blocks)
     if (block.terminator.kind == MirTerminatorKind::Suspend) {
       lowered.frame.states.push_back(
@@ -348,9 +1068,10 @@ lowerFunction(MirFunctionInstance &function) {
            .await = block.terminator.hirValue,
            .suspendBlock = block.id,
            .resumeBlock = block.terminator.target});
-      resumes.push_back(block.terminator.target);
+      suspensions.push_back({block.id, block.terminator.target});
     }
-  const FrameDerivation frame = deriveFrameSlots(function, body, resumes);
+  const FrameDerivation frame =
+      deriveFrameSlots(function, body, body.entry, suspensions);
   lowered.frame.slots = frame.slots;
   lowered.ramp.parameterSlots = frame.parameterSlots;
   for (MirPlace &place : body.places)
@@ -479,7 +1200,7 @@ mir_detail::verifyMirAsyncFrames(const MirProgram &program) {
     // States: 1..n in order, each the suspension block's stored state and
     // its resume edge, and no other suspension in the body.
     std::set<MirBlockId> suspensions;
-    std::vector<MirBlockId> resumes;
+    std::vector<Suspension> crossings;
     bool statesValid = true;
     for (std::size_t index = 0; index < frame.states.size(); ++index) {
       const MirAsyncState &row = frame.states[index];
@@ -506,7 +1227,7 @@ mir_detail::verifyMirAsyncFrames(const MirProgram &program) {
         statesValid = false;
         break;
       }
-      resumes.push_back(row.resumeBlock);
+      crossings.push_back({row.suspendBlock, row.resumeBlock});
     }
     if (!statesValid)
       continue;
@@ -547,7 +1268,8 @@ mir_detail::verifyMirAsyncFrames(const MirProgram &program) {
     // Residency, re-derived from the resume body. The dispatch's state value
     // is read where it is defined, so the derivation over the virtual CFG
     // is the one the body had before lowering.
-    const FrameDerivation expected = deriveFrameSlots(function, body, resumes);
+    const FrameDerivation expected =
+        deriveFrameSlots(function, body, frame.initialBlock, crossings);
     if (async.ramp.parameterSlots != expected.parameterSlots) {
       reject("the async ramp does not move each parameter into its frame "
              "slot");
@@ -566,13 +1288,37 @@ mir_detail::verifyMirAsyncFrames(const MirProgram &program) {
       }
       return std::string("an unknown slot");
     };
+    // Slots that share a storage must be resident storage whose lifetimes
+    // never overlap; a parameter's storage is its own.
     bool slotsValid = true;
+    for (std::size_t left = 0; left < frame.slots.size() && slotsValid; ++left)
+      for (std::size_t right = left + 1; right < frame.slots.size(); ++right)
+        if (frame.slots[left].storage == frame.slots[right].storage &&
+            !mayShareStorage(body, expected.lifetimes, frame.slots[left],
+                             frame.slots[right])) {
+          reject("async frame slots " + std::to_string(left) + " and " +
+                 std::to_string(right) +
+                 " share storage while both may be live");
+          slotsValid = false;
+          break;
+        }
+    if (!slotsValid)
+      continue;
     for (std::size_t index = 0;
          index < std::max(frame.slots.size(), expected.slots.size()); ++index) {
       if (index < frame.slots.size() && index < expected.slots.size() &&
           frame.slots[index] == expected.slots[index])
         continue;
-      reject(index < expected.slots.size()
+      MirAsyncSlot moved =
+          index < frame.slots.size() ? frame.slots[index] : MirAsyncSlot{};
+      if (index < expected.slots.size())
+        moved.storage = expected.slots[index].storage;
+      reject(index < expected.slots.size() && index < frame.slots.size() &&
+                     moved == expected.slots[index]
+                 ? "async frame slot " + std::to_string(index) +
+                       " is not in its storage " +
+                       std::to_string(expected.slots[index].storage)
+             : index < expected.slots.size()
                  ? "async frame slot " + std::to_string(index) +
                        " does not hold " + describe(expected.slots[index]) +
                        ", which is live across a suspension"

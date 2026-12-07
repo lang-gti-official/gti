@@ -54,6 +54,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -3905,6 +3906,104 @@ void rejected(const lang::MirProgram &program, std::string_view expected,
   expect(!result.valid() && named, message);
 }
 
+// Residency (RFC 0015 question 6): forged slot tables that leave a root
+// live across a suspension out of the frame, or that put two slots live at
+// once into one storage.
+void forgedResidency(const lang::FrontendResult &frontend) {
+  {
+    // A root whose storage is live across a suspension becomes a stack slot:
+    // its slot leaves the table and its places lose their frame slot.
+    Forgery forgery = forgeable(frontend, lang::MirAsyncSlotKind::Place);
+    bool forged = false;
+    if (forgery.function != nullptr) {
+      auto &slots = forgery.function->async->frame.slots;
+      const auto root = std::find_if(
+          slots.begin(), slots.end(), [](const lang::MirAsyncSlot &slot) {
+            return slot.kind == lang::MirAsyncSlotKind::Place;
+          });
+      const auto index = static_cast<std::uint32_t>(root - slots.begin());
+      slots.erase(root);
+      for (auto &place : forgery.function->body.places)
+        if (place.frameSlot && *place.frameSlot == index)
+          place.frameSlot.reset();
+        else if (place.frameSlot && *place.frameSlot > index)
+          --*place.frameSlot;
+      forged = true;
+    }
+    expect(forged, "the forged frame has a resident root");
+    rejected(forgery.optimized.mir, "which is live across a suspension",
+             "MIR rejects a root live across a suspension left on the stack");
+  }
+  {
+    // Two slots whose storage is live at once share one storage: the first
+    // slot that opened a storage of its own joins the storage before it.
+    Forgery forgery = forgeable(frontend, lang::MirAsyncSlotKind::Place);
+    bool forged = false;
+    if (forgery.function != nullptr) {
+      auto &slots = forgery.function->async->frame.slots;
+      const std::size_t parameters =
+          forgery.function->async->ramp.parameterSlots.size();
+      if (slots.size() > parameters + 1) {
+        const std::uint32_t first = slots[parameters].storage;
+        for (std::size_t index = parameters + 1; index < slots.size(); ++index)
+          if (slots[index].storage > first) {
+            slots[index].storage = first;
+            forged = true;
+            break;
+          }
+      }
+    }
+    expect(forged, "the forged frame has two storages");
+    rejected(forgery.optimized.mir, "share storage while both may be live",
+             "MIR rejects two simultaneously live slots in one storage");
+  }
+  {
+    // A local shares a parameter's storage, which the ramp writes before
+    // the body runs.
+    Forgery forgery = forgeable(frontend, lang::MirAsyncSlotKind::Parameter);
+    bool forged = false;
+    if (forgery.function != nullptr) {
+      auto &slots = forgery.function->async->frame.slots;
+      const std::size_t parameters =
+          forgery.function->async->ramp.parameterSlots.size();
+      if (parameters > 0 && slots.size() > parameters) {
+        slots[parameters].storage = slots[0].storage;
+        forged = true;
+      }
+    }
+    expect(forged, "the forged frame has a parameter and a local slot");
+    rejected(forgery.optimized.mir, "share storage while both may be live",
+             "MIR rejects a local sharing a parameter's storage");
+  }
+  {
+    // Storage the derivation shares is split: the table no longer matches
+    // the one the body re-derives.
+    Forgery forgery{.optimized =
+                        optimize(frontend, lang::OptimizationLevel::O0)};
+    bool forged = false;
+    for (auto &function :
+         lang::MirProgramTestAccess::functions(forgery.optimized.mir)) {
+      if (!function.async || forged)
+        continue;
+      auto &slots = function.async->frame.slots;
+      std::uint32_t storages = 0;
+      for (const auto &slot : slots)
+        storages = std::max(storages, slot.storage + 1);
+      std::set<std::uint32_t> seen;
+      for (auto &slot : slots)
+        if (!seen.insert(slot.storage).second) {
+          slot.storage = storages;
+          forgery.function = &function;
+          forged = true;
+          break;
+        }
+    }
+    expect(forged, "the fixture shares a frame storage");
+    rejected(forgery.optimized.mir, "is not in its storage",
+             "MIR rejects a slot moved out of its derived storage");
+  }
+}
+
 void forgedFrames(const lang::FrontendResult &frontend) {
   {
     // A value live across a suspension loses its frame slot.
@@ -5037,6 +5136,7 @@ GTI_UNIT_TEST(async_frame_lowering) {
     return 1;
   async_frames::loweredAtEveryLevel(frontend);
   async_frames::forgedFrames(frontend);
+  async_frames::forgedResidency(frontend);
   async_frames::forgedReplay(frontend);
   return async_frames::failures == 0 ? 0 : 1;
 }
