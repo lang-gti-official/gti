@@ -16,6 +16,7 @@
 #include <iterator>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <tuple>
 #include <type_traits>
 #include <unordered_map>
@@ -2757,6 +2758,35 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
 
 } // namespace
 
+std::optional<std::string>
+packageRetention(const MirFunctionInstance &function,
+                 const MirRetainingStoreEffects &effects) {
+  bool named = true;
+  const auto name = [&](Root root) {
+    if (root.kind == MirPlaceRootKind::This && !root.packElement)
+      return std::string("0");
+    const auto index =
+        root.packElement || function.parameterBindings.size() !=
+                                function.parameterTypes.size()
+            ? std::nullopt
+            : mirRetainingParameterIndex(function.body, function.parameterTypes,
+                                         function.parameterBindings, root);
+    named = named && index;
+    return std::to_string(index.value_or(0) + 1);
+  };
+  std::string record = effects.complete ? "complete" : "partial";
+  if (!effects.returnedOrigins)
+    record += " ?";
+  else
+    for (const auto root : *effects.returnedOrigins)
+      record += " " + name(root);
+  for (const auto &effect : effects.effects)
+    record += " " + name(effect.destination) + "<" + name(effect.source);
+  if (!named)
+    return std::nullopt;
+  return record == "complete" ? std::string() : record;
+}
+
 std::map<MirLoanId, MirConservativeRetention>
 conservativeMirRetentions(const MirCarrierFlow &flow) {
   std::map<MirLoanId, MirConservativeRetention> result;
@@ -3004,8 +3034,51 @@ MirRetainingStoreEffects deriveSourceEffects(
   return result;
 }
 
+MirRetainingStoreEffects importedEffects(const MirFunctionInstance &function,
+                                         const std::string &record) {
+  MirRetainingStoreEffects result{.returnedOrigins = std::vector<Root>{},
+                                  .complete = true};
+  bool valid = true;
+  const auto root = [&](std::istream &input) -> Root {
+    std::size_t index = 0;
+    if (!(input >> index) || index > function.parameterBindings.size() ||
+        (index == 0 && !function.owner)) {
+      valid = false;
+      return {};
+    }
+    return index == 0 ? Root{MirPlaceRootKind::This, 0}
+                      : Root{MirPlaceRootKind::Binding,
+                             function.parameterBindings[index - 1]};
+  };
+  std::istringstream fields(record);
+  std::string field;
+  if (fields >> field)
+    result.complete = field == "complete";
+  while (fields >> field) {
+    if (field == "?") {
+      result.returnedOrigins.reset();
+      continue;
+    }
+    std::istringstream input(field);
+    const auto first = root(input);
+    if (input.get() == '<')
+      result.effects.push_back({first, root(input)});
+    else if (result.returnedOrigins)
+      result.returnedOrigins->push_back(first);
+  }
+  if (!valid)
+    return {};
+  if (result.returnedOrigins)
+    std::ranges::sort(*result.returnedOrigins);
+  std::ranges::sort(result.effects);
+  return result;
+}
+
 MirRetainingStoreEffects deriveEffects(const MirFunctionInstance &function,
                                        AnalysisContext &context) {
+  if (context.program && context.program->checkedPackageDefinition(function.id))
+    return importedEffects(
+        function, context.program->checkedPackageRetention(function.id));
   MirRetainingStoreEffects result;
   // The private process allocator ABI takes only scalar/raw-address inputs
   // and retains none of them. This is not a purity or memory-validity fact:
@@ -3176,6 +3249,12 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
     const auto *function = root && root->id == id
                                ? root
                                : context.program->findFunctionInstance(id);
+    // A package supplies the closed relation in place of the body.
+    if (function && context.program->checkedPackageDefinition(id)) {
+      context.callEffects.emplace(id, deriveEffects(*function, context));
+      context.changed(id);
+      return;
+    }
     if (auto *shared = context.shared; shared && function) {
       // Solve an entire reachable graph under one lock. No worker can read
       // a recursive provisional fact, even if an exceptional solve aborts.

@@ -11,7 +11,7 @@ struct PersistentDeclarationOwner;
 [[nodiscard]] std::map<HirFunctionInstanceId, std::string>
 projectPackageEntries(const SemanticModel &, const HirProgram &,
                       const MirProgram &, std::string_view scope,
-                      PackageStorageEffects &,
+                      PackageStorageEffects &, PackageRetentions &,
                       std::map<SymbolId, std::string> &);
 // A recipe retains the exact source declaration and its verified body. Its
 // byte offset distinguishes overloads within that immutable module snapshot.

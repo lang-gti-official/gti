@@ -5,7 +5,9 @@
 #include "gti/persistent_declaration.h"
 #include "gti/source_graph.h"
 #include "lowered_program_closure.h"
+#include "mir_carrier_flow.h"
 #include "mir_storage_effects.h"
+#include "mir_verification_queries.h"
 #include <algorithm>
 #include <array>
 #include <filesystem>
@@ -14,13 +16,13 @@
 #include <set>
 #include <stdexcept>
 namespace lang {
-std::map<HirFunctionInstanceId, std::string>
-projectPackageEntries(const SemanticModel &model, const HirProgram &hir,
-                      const MirProgram &mir, std::string_view scope,
-                      PackageStorageEffects &storage,
-                      std::map<SymbolId, std::string> &roots) {
+std::map<HirFunctionInstanceId, std::string> projectPackageEntries(
+    const SemanticModel &model, const HirProgram &hir, const MirProgram &mir,
+    std::string_view scope, PackageStorageEffects &storage,
+    PackageRetentions &retentions, std::map<SymbolId, std::string> &roots) {
   PackageInstanceKeys keys(model, hir);
   const auto closed = functionStorageSummaries(mir, true);
+  MirCarrierAnalysis carriers(mir);
   std::set<std::string> names, duplicates;
   for (const auto &step : mir.programInitializationPlan().steps) {
     const auto *s = model.database().findSymbol(step.symbol);
@@ -59,6 +61,20 @@ projectPackageEntries(const SemanticModel &model, const HirProgram &hir,
     }
     if (effects.size() != summary.accesses.size() || effects.size() > 256)
       continue;
+    const auto *function = mir.findFunctionInstance(f.id);
+    const auto retention =
+        function ? packageRetention(*function, carriers.retainingStores(f.id))
+                 : std::nullopt;
+    // A caller inspects the body of a function that copies what an argument
+    // holds or reads values that an owner holds.
+    if (!retention || mir_detail::copiedReferenceParameter(*function) ||
+        std::ranges::any_of(function->body.loans, [&](const auto &loan) {
+          return loan.entry &&
+                 mir_detail::ownedContentEntry(function->body, loan, &mir);
+        }))
+      continue;
+    if (!retention->empty())
+      retentions.emplace(name, *retention);
     if (!effects.empty())
       storage.emplace(name, std::move(effects));
     entries.emplace(f.id, std::move(name));

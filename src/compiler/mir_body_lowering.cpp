@@ -15403,7 +15403,8 @@ private:
       return;
     const auto *target =
         retainingProgram->findFunctionInstance(*value.functionTarget);
-    if (!target || target->definitionKind != MirDefinitionKind::Source)
+    if (!target || (target->definitionKind != MirDefinitionKind::Source &&
+                    !retainingProgram->checkedPackageDefinition(target->id)))
       return;
     const auto actual = [&](MirCarrierRoot root) -> std::optional<HirValueId> {
       if (root.kind == MirPlaceRootKind::This)

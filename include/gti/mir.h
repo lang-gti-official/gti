@@ -2042,6 +2042,13 @@ public:
   [[nodiscard]] bool checkedPackageDefinition(HirFunctionInstanceId id) const {
     return checkedPackageDefinitions_.contains(id);
   }
+  // What the producer recorded with `packageRetention`.
+  [[nodiscard]] const std::string &
+  checkedPackageRetention(HirFunctionInstanceId id) const {
+    static const std::string none;
+    const auto row = packageRetentions_.find(id);
+    return row == packageRetentions_.end() ? none : row->second;
+  }
   [[nodiscard]] bool requiresNativeObjectLayout() const {
     return nativeObjectLayout_;
   }
@@ -2268,6 +2275,7 @@ private:
   // the producer. A no-storage proof alone is not a lifetime contract.
   std::map<HirFunctionInstanceId, std::map<SymbolId, AccessMode>>
       checkedPackageDefinitions_;
+  std::map<HirFunctionInstanceId, std::string> packageRetentions_;
   std::vector<MirFunctionInstance> functions;
   std::vector<MirNativeCallbackAdapter> nativeCallbacks;
   std::vector<MirThreadTaskAdapter> threadTasks;
