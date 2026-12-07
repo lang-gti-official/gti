@@ -1,0 +1,12 @@
+// A slice of a rebound view of a local owner cannot be returned.
+import std.string;
+import std.string_view;
+
+std::string_view returned(bool trim) {
+  std::string owner{"abcd"};
+  mut auto section = owner.view();
+  if (trim) section = owner.view().substr(1u64);
+  return section.substr(0u64, 1u64);  //~ ERROR GTI-S2045
+}
+
+int main() { return 0; }
