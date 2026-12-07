@@ -3994,7 +3994,13 @@ definition to the ordinary fallible declaration ABI. Direct calls within the
 object share private definitions. Exclusions propagate backwards through the
 call graph, including cycles. References to unbound storage, callbacks,
 indirect calls and nonportable operations keep their callers on the ordinary
-path. Immutable data the closure reads, such as string literals and failure
+path. A call to an extern C function declared in the package's source
+closure does not: the object imports that symbol by name, the archive lists
+those imports, and every verification of the object admits exactly them.
+The application's native link supplies them as it does for the same calls
+compiled from source. A definition that references a C symbol with no
+provider on the target therefore fails at link time even when nothing calls
+it. Immutable data the closure reads, such as string literals and failure
 locations, is copied privately into the object, and branch weights and
 intrinsics that lower without a library call are kept. A text contract is
 bound with the same proof the ordinary lowering attaches, and only when the
