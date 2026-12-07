@@ -4691,6 +4691,13 @@ auto SemanticVisitor::Impl::reachableDeferrable(const FunctionDecl &stmt) const
         stmt.name().source.text() != unit->path.native() ||
         !unit->checkedFunctions->contains(stmt.name().position))
       return false;
+    const auto &contract =
+        unit->checkedFunctions->at(stmt.name().position).borrowContract;
+    if (!contract.empty()) {
+      const auto *current = semanticModel.findFunction(stmt);
+      if (!current || packageBorrowContract(*current) != contract)
+        return false;
+    }
   }
   if (stmt.isVirtual() || stmt.isOverride() || stmt.isPure()) {
     return false;

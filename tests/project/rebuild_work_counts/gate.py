@@ -12,11 +12,11 @@ import sys
 BOUNDS = {
     "function bodies analysed": 501,  # measured 401
     "generic instance analyses": 209,  # measured 167
-    "functions lowered to HIR": 190,  # measured 151
-    "MIR bodies lowered": 360,  # measured 287
+    "functions lowered to HIR": 187,  # measured 149
+    "MIR bodies lowered": 357,  # measured 285
     "MIR program passes": 5,  # measured 4
     "MIR bodies checked": 805,  # measured 642
-    "LLVM functions emitted": 217,  # measured 173
+    "LLVM functions emitted": 210,  # measured 168
 }
 
 PATTERN = re.compile(

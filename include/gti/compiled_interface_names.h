@@ -1,11 +1,16 @@
 #pragma once
 
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 
 namespace lang {
 
+// Function symbol -> shared data symbol -> may write. No allocation-order
+// IDs, local places or instruction numbers cross the package boundary.
+using PackageStorageEffects =
+    std::map<std::string, std::map<std::string, bool>>;
 inline constexpr std::string_view compiledModuleFunctionPrefix =
     "__gtilib_module_v1_";
 inline constexpr std::string_view compiledModuleDataPrefix =

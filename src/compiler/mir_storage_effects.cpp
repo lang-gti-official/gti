@@ -222,7 +222,8 @@ bool certifiedDirectCall(const MirProgram &program,
          !instruction.elementCleanup &&
          instruction.synchronization.kind ==
              SynchronizationOperationKind::None &&
-         program.importedWithoutAmbientStorage(*instruction.functionTarget);
+         (program.importedWithoutAmbientStorage(*instruction.functionTarget) ||
+          program.checkedPackageDefinition(*instruction.functionTarget));
 }
 
 // Only certify operations whose storage is explicit in their places and
@@ -338,7 +339,8 @@ void record(std::vector<MirBorrowAuditFinding> &findings, const MirBody &body,
 // without, the first rejection is the verification result.
 MirVerificationResult analyzePersistentStorageEffects(
     const MirProgram &program, std::vector<MirBorrowAuditFinding> *findings,
-    std::vector<MirStorageSummary> *exports = nullptr) {
+    std::vector<MirStorageSummary> *exports = nullptr,
+    bool allowNamedStorage = false) {
   std::vector<SymbolId> persistent;
   for (const auto &step : program.programInitializationPlan().steps)
     persistent.push_back(step.symbol);
@@ -347,7 +349,9 @@ MirVerificationResult analyzePersistentStorageEffects(
   std::sort(persistent.begin(), persistent.end());
   persistent.erase(std::unique(persistent.begin(), persistent.end()),
                    persistent.end());
-  if (persistent.empty() && !exports)
+  if (persistent.empty() && !exports &&
+      std::ranges::none_of(program.checkedPackageDefinitions(),
+                           [](const auto &row) { return !row.second.empty(); }))
     return {};
   // Reuse whole-program verification's analysis (and its call summaries)
   // when this query runs inside it.
@@ -370,7 +374,33 @@ MirVerificationResult analyzePersistentStorageEffects(
         {.address = address, .body = findMirBody(program, address)});
   }
 
+  // A checked definition is a leaf in this graph. The producer already
+  // closed its transitive accesses. Keep those accesses attached to the
+  // invocation, so the usual CFG loan checker sees them at the call site.
+  for (const auto &[id, effects] : program.checkedPackageDefinitions()) {
+    if (effects.empty())
+      continue;
+    const auto *fn = program.findFunctionInstance(id);
+    MirBodyAddress address{MirBodyKind::Function, id};
+    if (!fn || fn->definitionKind != MirDefinitionKind::Declaration ||
+        program.importedWithoutAmbientStorage(id) ||
+        !indices.emplace(key(address), nodes.size()).second)
+      return mir_detail::verificationFailure(
+          program.module(), 0, "invalid package storage definition");
+    Node leaf{.address = address, .body = &fn->body};
+    for (auto [symbol, access] : effects) {
+      if (!isPersistent(symbol))
+        return mir_detail::verificationFailure(program.module(), 0,
+                                               "absent imported storage root");
+      leaf.direct.push_back({.symbol = symbol, .access = access});
+    }
+    leaf.summary = leaf.direct;
+    nodes.push_back(std::move(leaf));
+  }
   for (auto &node : nodes) {
+    if (node.address.kind == MirBodyKind::Function &&
+        program.checkedPackageDefinition(node.address.owner))
+      continue;
     // Without a persistent symbol place there can be no canonical direct
     // access to that storage. Calls are still closed below for every body.
     if (std::any_of(node.body->places.begin(), node.body->places.end(),
@@ -401,10 +431,19 @@ MirVerificationResult analyzePersistentStorageEffects(
         }
       node.direct = node.summary;
     }
-    // The separate-compilation proof is deliberately stronger than a local
-    // loan check. Taking a persistent address, an unchecked raw dereference,
-    // or a call outside the closed graph prevents us from exporting it.
-    if (exports)
+    // A checked package entry (allowNamedStorage) exports exactly the summary
+    // a consumer derives when it checks the same source body: the persistent
+    // roots its places access, transitively, or unknown where that derivation
+    // is itself unknown. Binding the entry therefore admits the same programs
+    // as compiling it from source. Raw dereferences and native callees keep
+    // their explicit unsafe obligations in both forms.
+    //
+    // The older ambient-storage import proof (functionsWithoutAmbientStorage)
+    // stays stronger than a local loan check: taking a persistent address, an
+    // unchecked raw dereference, or a call outside the closed graph prevents
+    // it from certifying a function as free of ambient storage.
+    const bool closedExport = exports && !allowNamedStorage;
+    if (closedExport)
       node.unknown =
           std::ranges::any_of(node.body->places, [&](const auto &place) {
             return (place.root == MirPlaceRootKind::Symbol &&
@@ -436,16 +475,31 @@ MirVerificationResult analyzePersistentStorageEffects(
                     : 0,
             .unknown = unknownSourceInvocation(program, *node.body, instruction,
                                                targets)};
-        const bool certified =
-            exports && certifiedDirectCall(program, instruction);
-        if (exports && !certified &&
+        const bool certified = certifiedDirectCall(program, instruction);
+        if (certified &&
+            program.checkedPackageDefinition(*instruction.functionTarget) &&
+            !program.importedWithoutAmbientStorage(
+                *instruction.functionTarget)) {
+          // Bodyless GTI calls need not be enumerated as executable targets.
+          auto found = indices.find(
+              key({MirBodyKind::Function, *instruction.functionTarget}));
+          if (found == indices.end())
+            return mir_detail::verificationFailure(
+                *node.body, node.address.owner,
+                "missing checked package storage effects", block.id,
+                instruction.id);
+          invocation.targets.push_back(found->second);
+        }
+        if (closedExport && !certified &&
             (targets.boundary || !representedForStorageExport(instruction)))
           invocation.unknown = true;
         for (const auto address : targets.addresses) {
           const auto found = indices.find(key(address));
-          if (found != indices.end())
-            invocation.targets.push_back(found->second);
-          else if (exports && !certified)
+          if (found != indices.end()) {
+            if (invocation.targets.empty() ||
+                invocation.targets.front() != found->second)
+              invocation.targets.push_back(found->second);
+          } else if (closedExport && !certified)
             invocation.unknown = true;
         }
         if (invocation.unknown || !invocation.targets.empty()) {
@@ -715,9 +769,11 @@ verifyMirPersistentStorageEffects(const MirProgram &program) {
 }
 
 std::vector<MirStorageSummary>
-functionStorageSummaries(const MirProgram &program) {
+functionStorageSummaries(const MirProgram &program, bool allowNamedStorage) {
   std::vector<MirStorageSummary> result;
-  if (!analyzePersistentStorageEffects(program, nullptr, &result).valid())
+  if (!analyzePersistentStorageEffects(program, nullptr, &result,
+                                       allowNamedStorage)
+           .valid())
     result.clear();
   return result;
 }

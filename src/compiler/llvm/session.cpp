@@ -1606,8 +1606,8 @@ BackendArtifact Session::emitObject() {
     throw BackendUnsupportedError("missing checked body definition");
   }
   if (auto *package = options_.packageCode) {
-    auto compiled =
-        preparePackageCode(module_, program(), sourceDefinitions_, *package);
+    auto compiled = preparePackageCode(module_, program(), sourceDefinitions_,
+                                       *package, abi());
     if (compiled) {
       std::string error;
       llvm::raw_string_ostream output(error);

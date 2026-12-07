@@ -2701,6 +2701,9 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
       std::cerr << "; reused " << result.cache.reusedPackageObjectUnits << "/"
                 << result.cache.packageObjectUnits
                 << " package specialization objects";
+    if (result.cache.importedPackageInstances)
+      std::cerr << "; imported " << result.cache.importedPackageInstances
+                << " checked package instances before body lowering";
     if (result.cache.verifiedPackageUnits)
       std::cerr << "; reused package body verification for "
                 << result.cache.verifiedPackageUnits << " source units";
@@ -3357,6 +3360,9 @@ int buildProjectPlan(
   // keeps its single-unit producer contract even for an incremental consumer.
   const auto codegen =
       capturedLibrary ? lang::LlvmCodegenUnits{} : options.codegenPolicy(&plan);
+  auto library = plan.compiledLibrary();
+  if (library && capturedLibrary && unsupportedLibrary)
+    library->automatic = true;
   const lang::driver::ExecutableBuildResult result =
       lang::driver::buildExecutable(
           lang::driver::ExecutableBuildRequest(
@@ -3378,8 +3384,7 @@ int buildProjectPlan(
                   .trustedRoot = plan.workspaceRoot(),
                   .outputRoot = plan.workspaceRoot() / "build" / "gti"},
               std::move(cCompiler), std::move(cache), std::move(buildReport),
-              plan.compiledLibrary(), std::nullopt, std::move(imports),
-              nativeJobs),
+              std::move(library), std::nullopt, std::move(imports), nativeJobs),
           progress.observer());
   progress.suspend();
   if (unsupportedLibrary && !result.sourceFallbackManifest.empty()) {

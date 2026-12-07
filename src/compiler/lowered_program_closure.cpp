@@ -235,6 +235,19 @@ std::uint64_t constructionSeal(const LoweredProgram &program) {
   SealHashBuffer hash;
   std::ostream output(&hash);
   LoweredProgramPrinter().print(program, output);
+  for (const auto &function : program.mir().functionInstances()) {
+    auto record = program.packageEntries().find(function.id);
+    if (record != program.packageEntries().end())
+      output << "package:" << function.id << ':' << record->second.size() << ':'
+             << record->second;
+  }
+  for (const auto &[id, effects] : program.mir().checkedPackageDefinitions())
+    for (const auto &[root, mode] : effects)
+      output << "package-storage:" << id << ':' << root << ':' << unsigned(mode)
+             << ':'
+             << (program.compiledModuleStorage().contains(root)
+                     ? program.compiledModuleStorage().at(root)
+                     : "<unbound>");
   const auto &ids = program.instanceIdentities();
   for (const auto *rows : {&ids.classes, &ids.functions, &ids.constructors,
                            &ids.destructors, &ids.lambdas}) {
