@@ -1069,7 +1069,8 @@ set_target_properties(
 )
 
 add_executable("gti" "src/cli/main.cpp" "src/cli/registry_input.cpp" "src/cli/project_presentation.cpp"
-                     "src/cli/terminal_style.cpp" "src/cli/build_progress.cpp")
+                     "src/cli/terminal_style.cpp" "src/cli/build_progress.cpp"
+                     "src/cli/compiler_heap.cpp")
 target_link_libraries("gti" PRIVATE gti_driver gti_bindgen Threads::Threads)
 target_include_directories("gti" SYSTEM PRIVATE ${GTI_LLVM_INCLUDE_DIRS})
 target_compile_definitions(

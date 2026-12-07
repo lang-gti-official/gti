@@ -1,4 +1,5 @@
 #include "build_progress.h"
+#include "compiler_heap.h"
 #include "gti/bindgen/bindgen.h"
 #include "gti/diagnostic.h"
 #include "gti/driver/artifact.h"
@@ -4988,6 +4989,7 @@ int runBindgen(int argc, char *argv[]) {
 } // namespace
 
 int main(int argc, char *argv[]) {
+  lang::cli::startCompilerHeap();
   lang::installCrashHandlers(argc > 0 ? argv[0] : "gti");
   // Permit presentation options before a subcommand, without scanning through
   // operands (e.g. an output file literally named --progress=never).
