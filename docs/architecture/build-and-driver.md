@@ -3972,13 +3972,16 @@ against the native entry. Global return places, restored references and
 unresolved proofs require the source body.
 
 A native entry can also name scalar globals owned by its package. MIR
-computes the transitive read and write set. LLVM independently follows
-direct calls and scalar loads and stores, including cycles, and requires
-exact agreement before emitting the entry. The application retains its
+computes the transitive read and write set. It is the summary a consumer
+derives when it checks the same source body, so binding the entry admits the
+same programs as compiling it. Raw dereferences and native callees keep their
+explicit unsafe obligations in both forms. LLVM independently follows direct
+calls and scalar loads and stores, including cycles, and requires exact
+agreement before emitting the entry. The application retains its
 initialization plan. Matching weak definitions coalesce into one storage
 location, so writes from either side are visible to the other. A missing
-or ambiguous root, address escape, thread-local storage or an unrepresented
-operation prevents reuse of the affected closure.
+or ambiguous root, address escape, thread-local storage or an unknown
+summary prevents reuse of the affected closure.
 
 Before demanding a body, HIR discovery looks up the resolved instance. A hit
 installs a signature, including its parameter bindings, and leaves MIR to
@@ -3991,8 +3994,13 @@ definition to the ordinary fallible declaration ABI. Direct calls within the
 object share private definitions. Exclusions propagate backwards through the
 call graph, including cycles. References to unbound storage, callbacks,
 indirect calls and nonportable operations keep their callers on the ordinary
-path. A missing or ambiguous identity, a new specialization, or a return
-borrow contract that needs body-local places also requires ordinary checking.
+path. Immutable data the closure reads, such as string literals and failure
+locations, is copied privately into the object, and branch weights and
+intrinsics that lower without a library call are kept. A text contract is
+bound with the same proof the ordinary lowering attaches, and only when the
+declaration's facts are complete. A missing or ambiguous identity, a new
+specialization, or a return borrow contract that needs body-local places also
+requires ordinary checking.
 A consumer never generates LLVM text to decide whether an entry matches. In
 incremental development builds, package specializations are partitioned by
 source independently of app functions, so a change confined to the app can

@@ -1,8 +1,10 @@
 #include "package_code.h"
 #include "abi.h"
+#include "placement.h"
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/IntrinsicInst.h>
+#include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Transforms/Utils/Cloning.h>
 #include <unordered_map>
@@ -29,6 +31,25 @@ bool portableIntrinsic(const llvm::Function &fn) {
   case llvm::Intrinsic::ctpop:
   case llvm::Intrinsic::ctlz:
   case llvm::Intrinsic::cttz:
+  // Operations every supported target lowers inline, without a library call.
+  case llvm::Intrinsic::trap:
+  case llvm::Intrinsic::assume:
+  case llvm::Intrinsic::expect:
+  case llvm::Intrinsic::abs:
+  case llvm::Intrinsic::smin:
+  case llvm::Intrinsic::smax:
+  case llvm::Intrinsic::umin:
+  case llvm::Intrinsic::umax:
+  case llvm::Intrinsic::fshl:
+  case llvm::Intrinsic::fshr:
+  case llvm::Intrinsic::bitreverse:
+  case llvm::Intrinsic::sadd_sat:
+  case llvm::Intrinsic::ssub_sat:
+  case llvm::Intrinsic::uadd_sat:
+  case llvm::Intrinsic::usub_sat:
+  case llvm::Intrinsic::fabs:
+  case llvm::Intrinsic::copysign:
+  case llvm::Intrinsic::sqrt:
     return true;
   default:
     return false;
@@ -45,6 +66,33 @@ bool localConstant(const llvm::Value &v) {
          });
 }
 
+// Immutable data without an identity of its own (string literals, failure
+// locations): a private copy in the package object means the same as the
+// consumer's copy.
+bool portableConstant(const llvm::Value &v,
+                      std::unordered_set<const llvm::Value *> &visiting) {
+  if (const auto *global = llvm::dyn_cast<llvm::GlobalVariable>(&v)) {
+    if (!global->isConstant() || !global->hasInitializer() ||
+        !global->hasLocalLinkage() || global->isThreadLocal() ||
+        global->hasSection() || global->hasComdat())
+      return false;
+    return !visiting.insert(global).second ||
+           portableConstant(*global->getInitializer(), visiting);
+  }
+  if (llvm::isa<llvm::GlobalValue, llvm::BlockAddress, llvm::InlineAsm>(v))
+    return false;
+  const auto *constant = llvm::dyn_cast<llvm::Constant>(&v);
+  return !constant ||
+         std::ranges::all_of(constant->operands(), [&](const llvm::Use &u) {
+           return portableConstant(*u, visiting);
+         });
+}
+
+bool portableConstant(const llvm::Value &v) {
+  std::unordered_set<const llvm::Value *> visiting;
+  return portableConstant(v, visiting);
+}
+
 bool directService(const llvm::Function &callee,
                    const LlvmPackageCode &package) {
   return portableIntrinsic(callee) ||
@@ -59,8 +107,6 @@ bool portableDefinition(llvm::Function &fn, const Roots &roots,
   if (fn.isDeclaration() || fn.isVarArg() || fn.hasGC() ||
       fn.hasPersonalityFn() || fn.hasPrefixData() || fn.hasPrologueData() ||
       fn.hasComdat() || fn.hasSection() ||
-      fn.hasFnAttribute(llvm::Attribute::AlwaysInline) ||
-      fn.hasFnAttribute(llvm::Attribute::InlineHint) ||
       fn.hasFnAttribute(llvm::Attribute::Naked) ||
       fn.hasFnAttribute(llvm::Attribute::ReturnsTwice) || fn.isConvergent())
     return false;
@@ -83,7 +129,13 @@ bool portableDefinition(llvm::Function &fn, const Roots &roots,
     if (block.hasAddressTaken())
       return false;
     for (auto &inst : block) {
-      if (inst.hasMetadata() || inst.isEHPad())
+      // Branch weights are optimization hints with no identity.
+      llvm::SmallVector<std::pair<unsigned, llvm::MDNode *>> attached;
+      inst.getAllMetadata(attached);
+      if (inst.isEHPad() ||
+          std::ranges::any_of(attached, [](const auto &entry) {
+            return entry.first != llvm::LLVMContext::MD_prof;
+          }))
         return false;
       const auto *call = llvm::dyn_cast<llvm::CallBase>(&inst);
       if (call && (!llvm::isa<llvm::CallInst>(call) || call->isInlineAsm() ||
@@ -94,7 +146,7 @@ bool portableDefinition(llvm::Function &fn, const Roots &roots,
       if (call && !call->getCalledFunction())
         return false;
       for (auto &use : inst.operands()) {
-        if ((call && call->isCallee(&use)) || localConstant(*use))
+        if ((call && call->isCallee(&use)) || portableConstant(*use))
           continue;
         // Accept direct scalar loads/stores only. An escaping address or
         // pointer arithmetic cannot be justified by a root read/write row.
@@ -124,9 +176,10 @@ std::unique_ptr<llvm::Module> moduleLike(llvm::Module &source) {
   return result;
 }
 
-// A reusable native closure can reference only verified package storage.
-// Source locations, callbacks and unbound data exclude the whole reverse
-// call graph. Private callees need no separately exportable contract.
+// A reusable native closure can reference only verified package storage and
+// immutable data, which it copies privately. Callbacks, mutable unbound data
+// and indirect calls exclude the whole reverse call graph. Private callees
+// need no separately exportable contract.
 using Definitions =
     std::span<const std::pair<HirFunctionInstanceId, llvm::Function *>>;
 void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
@@ -201,9 +254,31 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
   }
   std::set<std::string> used;
   std::vector<std::pair<HirFunctionInstanceId, Fn>> roots;
+  const auto &mir = program.mir();
+  // Dispatch admission proves hierarchy-storage operations at each call site
+  // from the callee's lowered body (a borrowed result, a published argument).
+  // An entry whose signature or receiver carries hierarchy storage keeps the
+  // source path so its callers keep those proofs.
+  // Storage the backend cannot classify also stays on the source path.
+  const auto hierarchyStorage = [&](const SemanticType &type) {
+    const auto outcome = classifyHierarchyStorage(mir, type);
+    return !outcome.known() || outcome.contains();
+  };
+  const auto carries = [&](const SemanticType &type) {
+    return hierarchyStorage(type) || (type.kind == SemanticType::Reference &&
+                                      type.arguments.size() == 1 &&
+                                      hierarchyStorage(type.arguments.front()));
+  };
+  const auto hierarchySignature = [&](const MirFunctionInstance &f) {
+    if (carries(f.returnType) || std::ranges::any_of(f.parameterTypes, carries))
+      return true;
+    const auto *owner = f.owner ? mir.findClassInstance(*f.owner) : nullptr;
+    return owner && hierarchyStorage(owner->type);
+  };
   for (auto [id, fn] : definitions) {
     if (!package.checkedEntries.contains(id) || excluded.contains(fn) ||
-        program.instanceIdentities().functions.at(id - 1).empty())
+        program.instanceIdentities().functions.at(id - 1).empty() ||
+        hierarchySignature(mir.functionInstances().at(id - 1)))
       continue;
     const auto &name = package.checkedEntries.at(id);
     const auto &actual = accessed.at(fn);
@@ -258,6 +333,42 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
     for (auto *child : callees[fn])
       pending.push_back(child);
   }
+  // Each copied closure gets private copies of the immutable data it reads.
+  std::vector<llvm::GlobalVariable *> constants;
+  std::unordered_set<const llvm::Value *> visited;
+  std::vector<llvm::Value *> worklist;
+  for (auto *fn : copied)
+    for (auto &block : *fn)
+      for (auto &inst : block)
+        for (auto &use : inst.operands())
+          if (llvm::isa<llvm::Constant>(use.get()) &&
+              !llvm::isa<llvm::Function>(use.get()))
+            worklist.push_back(use.get());
+  while (!worklist.empty()) {
+    auto *value = worklist.back();
+    worklist.pop_back();
+    if (values.count(value) || !visited.insert(value).second)
+      continue;
+    if (auto *global = llvm::dyn_cast<llvm::GlobalVariable>(value)) {
+      constants.push_back(global);
+      worklist.push_back(global->getInitializer());
+    } else if (auto *constant = llvm::dyn_cast<llvm::Constant>(value);
+               constant && !llvm::isa<llvm::GlobalValue>(constant)) {
+      for (auto &use : constant->operands())
+        worklist.push_back(use.get());
+    }
+  }
+  for (auto *global : constants) {
+    auto *copy = new llvm::GlobalVariable(product, global->getValueType(), true,
+                                          llvm::GlobalValue::PrivateLinkage,
+                                          nullptr, global->getName());
+    copy->setAlignment(global->getAlign());
+    copy->setUnnamedAddr(global->getUnnamedAddr());
+    values[global] = copy;
+  }
+  for (auto *global : constants)
+    llvm::cast<llvm::GlobalVariable>(values[global])
+        ->setInitializer(llvm::MapValue(global->getInitializer(), values));
   for (auto *fn : copied) {
     auto *copy = llvm::cast<llvm::Function>(values.lookup(fn));
     for (auto &arg : fn->args())

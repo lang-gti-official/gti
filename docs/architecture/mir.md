@@ -34,7 +34,8 @@ package scalar globals carries its transitive read and write set instead.
 The consumer rebinds each named root to a current symbol. The call contributes
 those accesses at the caller's live loan state, including through wrapper
 calls. A read can overlap another read. A write conflicts with a live loan
-of the same root. Unknown effects prevent export.
+of the same root. The exported set is the one the consumer would derive from
+the same source body; an unknown derivation prevents export.
 
 The lowered program checks the final instance identity, matches both MIR
 programs against the receipt and seals the function and storage mappings.

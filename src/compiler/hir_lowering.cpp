@@ -2557,6 +2557,20 @@ private:
   // declaration body: one binding per parameter, with the instance's exact
   // concrete type, and no statements. Neither its semantic body facts nor a
   // concrete reanalysis are needed, because evaluation never enters it.
+  // The functions HIR publishes an ownerless text contract for (see the
+  // matching validation in hir_model.cpp).
+  static bool textContract(const HirFunctionInstance &function,
+                           const FunctionInfo &declaration) {
+    return std::ranges::any_of(function.parameterTypes,
+                               [](const SemanticType &type) {
+                                 return type.kind == SemanticType::StringView ||
+                                        type.kind == SemanticType::CString;
+                               }) ||
+           !declaration.ownerlessTextParameters.empty() ||
+           !declaration.ownerlessTextFields.empty() ||
+           !declaration.publishedTextFields.empty();
+  }
+
   void lowerSignatureOnlyFunction(std::size_t index,
                                   const FunctionInfo &declaration) {
     const FunctionDecl *source = declaration.bodyDeclaration() != nullptr
@@ -2631,6 +2645,26 @@ private:
           const auto symbol = packageKeys->symbol(entries->scope, snapshot.id);
           if (symbol.empty() || !entries->symbols.contains(symbol))
             continue;
+          // A text contract is published with the proof the full lowering
+          // attaches. Bind only when the declaration's facts are complete and
+          // that proof describes this exact instance.
+          std::optional<SemanticOwnerlessTextContractProof> textProof;
+          if (textContract(output.program.functions[index], *declaration)) {
+            if (!snapshot.source ||
+                !baseModel->hasAnalyzedFunctionBody(*snapshot.source))
+              break;
+            textProof = baseModel->ownerlessTextContractProof(
+                *declaration->declaration);
+            std::vector<SemanticType> proofParameters;
+            if (textProof)
+              for (SemanticType parameter : textProof->parameters())
+                SemanticType::appendExpandedArgument(proofParameters,
+                                                     std::move(parameter));
+            if (!textProof ||
+                proofParameters !=
+                    output.program.functions[index].parameterTypes)
+              break;
+          }
           HirPackageEntry entry{entries, {}};
           if (auto effects = entries->storage.find(symbol);
               effects != entries->storage.end()) {
@@ -2669,6 +2703,13 @@ private:
           lowerSignatureOnlyFunction(index, *declaration);
           auto &f = output.program.functions[index];
           f.bodyOmitted = true;
+          if (textProof) {
+            f.ownerlessTextParameters = declaration->ownerlessTextParameters;
+            f.ownerlessTextFields = declaration->ownerlessTextFields;
+            f.publishedTextFields = declaration->publishedTextFields;
+            f.dependentTextReturn = declaration->dependentTextReturn;
+            f.ownerlessTextContractProof = std::move(textProof);
+          }
           output.program.packageEntries_.emplace(f.id, std::move(entry));
           return;
         }
