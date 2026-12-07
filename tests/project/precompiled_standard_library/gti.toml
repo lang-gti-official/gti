@@ -7,3 +7,5 @@ sums = { path = "lib" }
 [targets.client]
 kind = "executable"
 root = "src/main.gti"
+[package.native]
+c-sources = ["native.c"]

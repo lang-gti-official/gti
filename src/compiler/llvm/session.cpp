@@ -462,6 +462,10 @@ std::unique_ptr<llvm::TargetMachine> makeMachine(const TargetInfo &target,
     throw std::runtime_error("LLVM target lookup failed: " + error);
   llvm::TargetOptions targetOptions;
   targetOptions.AllowFPOpFusion = llvm::FPOpFusion::Strict;
+  // A program drops the package functions it does not use when it links. ELF
+  // needs a section for each; Mach-O divides a section at its symbols.
+  targetOptions.FunctionSections = targetOptions.DataSections =
+      options.packageCode && options.packageCode->producer;
   // No fast-math flags or function attributes are supplied. LLVM 23 removed
   // older target-wide fast-math toggles in favor of those per-operation facts.
   std::unique_ptr<llvm::TargetMachine> machine(registered->createTargetMachine(

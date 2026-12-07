@@ -550,6 +550,10 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
         ir.CreateStore(result, wrapper->getArg(*entry.resultDestination));
       ir.CreateRet(ir.getTrue());
     }
+    // Only other GTI objects in the same link call an entry. Hiding it lets
+    // the linker drop the ones that none of them uses.
+    product.getFunction(name)->setVisibility(
+        llvm::GlobalValue::HiddenVisibility);
     package.symbols.insert(name);
   }
 }

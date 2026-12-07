@@ -358,7 +358,8 @@ struct ToolchainPackage {
   LibraryBundleMember object;
 };
 std::shared_ptr<const ToolchainPackage>
-toolchainPackage(const CompilationRequest &, const std::filesystem::path &);
+toolchainPackage(const CompilationRequest &, const std::filesystem::path &,
+                 std::string *unused = nullptr);
 std::string templateLibraryIdentity(const CompiledLibraryTarget &target);
 LibraryBundleIdentity
 environment(const CompilationRequest &request,
@@ -420,7 +421,7 @@ environment(const CompilationRequest &request,
 }
 std::shared_ptr<const ToolchainPackage>
 toolchainPackage(const CompilationRequest &request,
-                 const std::filesystem::path &runtime) {
+                 const std::filesystem::path &runtime, std::string *unused) {
   const auto &target = request.target();
   if (!request.standardLibrary().useInstalledBundles ||
       request.backend() != BackendKind::Llvm ||
@@ -458,7 +459,11 @@ toolchainPackage(const CompilationRequest &request,
     return {};
   // One build asks for every target it makes.
   static std::mutex mutex;
-  static std::map<std::string, std::shared_ptr<const ToolchainPackage>> loaded;
+  struct Loaded {
+    std::shared_ptr<const ToolchainPackage> package;
+    std::string unused;
+  };
+  static std::map<std::string, Loaded> loaded;
   std::string key;
   field(key, artifact.string());
   field(key, std::to_string(static_cast<long long>(
@@ -467,46 +472,54 @@ toolchainPackage(const CompilationRequest &request,
                      .count())));
   field(key, runtime.string());
   const std::lock_guard lock(mutex);
-  if (const auto found = loaded.find(key); found != loaded.end())
-    return found->second;
-  auto &result = loaded[key];
-  try {
-    const auto bytes = readCompiledLibraryFile(artifact);
-    auto digest = hash(bytes);
-    // Executable input: require the receipt its producer wrote with it.
-    if (readCompiledLibraryFileBounded(artifact.string() + ".sha256", 65) !=
-        digest + "\n")
-      return {};
-    auto bundle = decodeLibraryBundle(bytes);
-    auto expected =
-        environment(request, runtime, LibraryProfile::ToolchainPackage);
-    CompiledLibraryTarget producer;
-    producer.package = toolchainPackageName;
-    producer.target = "std";
-    expected.library = templateLibraryIdentity(producer);
-    expected.sources = bundle.identity.sources;
-    requireLibraryBundleCompatibility(bundle, expected, {});
-    auto package = readPackage(bundle);
-    if (package.nativeClosure.empty() || package.symbols.empty() ||
-        !package.storage.empty())
-      return {};
-    auto imports = runtimeImports(runtime, target, expected.runtime);
-    imports.insert(imports.end(), package.foreignImports.begin(),
-                   package.foreignImports.end());
-    verifyCompiledScalarObject(bundle.objects.front().bytes, target,
-                               {package.symbols.begin(), package.symbols.end()},
-                               imports);
-    auto entries = std::make_shared<CheckedPackageEntries>();
-    entries->scope = expected.library + package.nativeClosure;
-    entries->symbols = std::move(package.symbols);
-    entries->retentions = std::move(package.retentions);
-    entries->toolchain = true;
-    result = std::make_shared<const ToolchainPackage>(ToolchainPackage{
-        std::move(digest), std::move(entries), std::move(package.checkedUnits),
-        std::move(bundle.objects.front())});
-  } catch (const std::exception &) {
-    // Another compiler, runtime or target built it.
+  const auto [found, added] = loaded.try_emplace(key);
+  auto &result = found->second.package;
+  auto &reason = found->second.unused;
+  if (added) {
+    reason = "its archive is damaged";
+    try {
+      const auto bytes = readCompiledLibraryFile(artifact);
+      auto digest = hash(bytes);
+      // Executable input: require the receipt its producer wrote with it.
+      if (readCompiledLibraryFileBounded(artifact.string() + ".sha256", 65) !=
+          digest + "\n")
+        throw std::invalid_argument("damaged toolchain package");
+      auto bundle = decodeLibraryBundle(bytes);
+      auto expected =
+          environment(request, runtime, LibraryProfile::ToolchainPackage);
+      CompiledLibraryTarget producer;
+      producer.package = toolchainPackageName;
+      producer.target = "std";
+      expected.library = templateLibraryIdentity(producer);
+      expected.sources = bundle.identity.sources;
+      reason = "another compiler, runtime or configuration built it";
+      requireLibraryBundleCompatibility(bundle, expected, {});
+      reason = "its archive is damaged";
+      auto package = readPackage(bundle);
+      if (package.nativeClosure.empty() || package.symbols.empty() ||
+          !package.storage.empty())
+        throw std::invalid_argument("incomplete toolchain package");
+      auto imports = runtimeImports(runtime, target, expected.runtime);
+      imports.insert(imports.end(), package.foreignImports.begin(),
+                     package.foreignImports.end());
+      verifyCompiledScalarObject(
+          bundle.objects.front().bytes, target,
+          {package.symbols.begin(), package.symbols.end()}, imports);
+      auto entries = std::make_shared<CheckedPackageEntries>();
+      entries->scope = expected.library + package.nativeClosure;
+      entries->symbols = std::move(package.symbols);
+      entries->retentions = std::move(package.retentions);
+      entries->toolchain = true;
+      result = std::make_shared<const ToolchainPackage>(ToolchainPackage{
+          std::move(digest), std::move(entries),
+          std::move(package.checkedUnits), std::move(bundle.objects.front())});
+      reason.clear();
+    } catch (const std::exception &) {
+      // The program compiles from source.
+    }
   }
+  if (unused)
+    *unused = reason;
   return result;
 }
 // Offers the package's definitions to the standard library this program
@@ -2138,6 +2151,7 @@ CompiledLibraryInputs prepareScalarConsumer(
                     std::back_inserter(inputs.moduleImports));
   validateModuleDependencies(inputs, request.standardLibrary().root);
   std::ranges::move(loaded.objects, std::back_inserter(inputs.objects));
+  inputs.unusedToolchainPackage = std::move(loaded.unusedToolchainPackage);
   // A private module may also be imported directly by the consumer. One
   // live definition must own its storage in both the cold and warm build.
   const auto &consumerGraph = inputs.compilation.sourceGraph;
@@ -2224,12 +2238,15 @@ CompiledLibraryInputs loadExecutableInputs(
   loader.useArchivedPackageInputs(std::move(detachedInputs));
   for (const auto &path : archivedInputs)
     loader.useArchivedEmbeddedInputs(path);
+  std::string unused;
   const auto source = [&] {
-    return CompiledLibraryInputs{
+    CompiledLibraryInputs inputs{
         loadCompilationInputs(request, loader, progress, overlays)};
+    inputs.unusedToolchainPackage = unused;
+    return inputs;
   };
   if (toolchain != ToolchainPackageUse::None)
-    if (const auto package = toolchainPackage(request, runtime)) {
+    if (const auto package = toolchainPackage(request, runtime, &unused)) {
       auto inputs = source();
       const bool bound =
           attachToolchainPackage(request, *package, inputs.compilation);
@@ -2242,6 +2259,9 @@ CompiledLibraryInputs loadExecutableInputs(
         inputs.compilation.standardLibraryBundleDigest = package->digest;
         inputs.objects.push_back(package->object);
       }
+      if (!bound && inputs.compilation.succeeded())
+        inputs.unusedToolchainPackage =
+            "it was not built from this standard library";
       return inputs;
     }
   const auto &target = request.target();
@@ -2394,6 +2414,7 @@ CompiledLibraryInputs loadExecutableInputs(
     inputs.compilation.standardLibraryBundleDigest = hash(receipts);
     validateModuleDependencies(inputs, root);
   }
+  inputs.unusedToolchainPackage = std::move(unused);
   return inputs;
 }
 

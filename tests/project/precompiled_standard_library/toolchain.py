@@ -15,6 +15,23 @@ if sys.argv[1] == "edit":
 elif sys.argv[1] == "restore":
     path = toolchain / "stdlib/std/vector.gti"
     path.write_text(path.read_text().replace("// edited\n", ""))
+elif sys.argv[1] == "entries":
+    # The program calls one of the package's entries and leaves out the rest.
+    def entries(path):
+        return set(re.findall(rb"__gtilib_module_v1_[0-9a-f]{64}", path.read_bytes()))
+    archive, = toolchain.glob("precompiled-stdlib/packages/*/dev/std.gtilib")
+    program, = (path for path in Path("build/gti/dev").glob("*/client") if path.is_file())
+    offered, kept = entries(archive), entries(program)
+    assert offered & kept and offered - kept, (len(offered), len(kept))
+elif sys.argv[1] == "stale":
+    # The archive of another compiler, which its identity starts with.
+    archive, = toolchain.glob("precompiled-stdlib/packages/*/dev/std.gtilib")
+    contents = archive.read_bytes()[:-64]
+    identity = re.search(rb"[0-9a-f]{64}", contents)
+    contents = contents[:identity.start()] + b"0" * 64 + contents[identity.end():]
+    contents += hashlib.sha256(contents).hexdigest().encode()
+    archive.write_bytes(contents)
+    archive.with_name("std.gtilib.sha256").write_text(hashlib.sha256(contents).hexdigest() + "\n")
 elif sys.argv[1] == "damage":
     archive, = toolchain.glob("precompiled-stdlib/packages/*/dev/std.gtilib")
     contents = bytearray(archive.read_bytes())

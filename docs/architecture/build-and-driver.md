@@ -3871,8 +3871,8 @@ instrumented builds, `gti check`, direct compilation of one file, the C++
 backend and the language server. A host that embeds the driver opts in with
 `StandardLibraryLayout::useInstalledBundles`.
 
-Use requires all of the following. A failure of any of them selects source,
-without a diagnostic.
+Use requires all of the following. A failure of any of them selects source.
+`gti build --verbose` then says why.
 
 - The archive matches its `.sha256` receipt and was built by this exact
   compiler and runtime, for this target and configuration.
@@ -3891,14 +3891,20 @@ with it, so replacing it rebuilds them. A library producer binds the
 package's functions and leaves them out of its own archive. `gti build --verbose`
 reports how many functions the toolchain supplied.
 
+The package is one object file. Its entries have hidden visibility, so a program
+that links it, or any other package object, keeps only what it calls. The link
+uses `-dead_strip` with `-export_dynamic` on macOS, and `--gc-sections` with
+`-z nostart-stop-gc` on Linux. Neither removes a global symbol that the program
+could already find by name.
+
 A build tree contains the package beside its compiler, at
 `precompiled-stdlib/`, after the `gti_precompiled_stdlib` target (part of the
 default build) has run. `cmake --build build-release --target gti` alone leaves
-the old one, which no longer matches and is ignored.
+the old one, which no longer matches and is not used.
 `GTI_PRECOMPILED_STDLIB=OFF` omits it.
 
-Some functions still compile in each program: constructors and destructors,
-functions that return text with a lifetime contract, functions
+Some functions still compile in each program: generated and defaulted
+constructors and destructors, constructors that borrow, functions that return text with a lifetime contract, functions
 with mutable or thread-local state, and those that call through virtual
 dispatch. Semantic analysis of the standard library's own declarations and the
 bodies it needs for constant evaluation also runs in each build.

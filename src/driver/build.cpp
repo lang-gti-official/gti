@@ -3546,6 +3546,19 @@ nativeCppIncludeDirectories(const ToolchainLayout &toolchain,
   return directories;
 }
 
+// A package object holds everything its package exports. Its entries are
+// hidden, so this drops the unused ones and leaves the program's own global
+// symbols, which it may look up by name.
+void dropUnusedPackageCode(NativeInputs &inputs, const TargetInfo &target) {
+  const std::vector<std::string> arguments =
+      target.os == "macos"
+          ? std::vector<std::string>{"-Wl,-dead_strip", "-Wl,-export_dynamic"}
+          : std::vector<std::string>{"-Wl,--gc-sections",
+                                     "-Wl,-z,nostart-stop-gc"};
+  inputs.linkerArguments.insert(inputs.linkerArguments.begin(),
+                                arguments.begin(), arguments.end());
+}
+
 NativeInputs
 effectiveNativeInputs(const ToolchainLayout &toolchain,
                       const NativeInputs &additional,
@@ -4848,6 +4861,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       standardImports = std::move(prepared.imports);
       moduleImports = std::move(prepared.moduleImports);
       importedObjects = std::move(prepared.objects);
+      result.cache.unusedToolchainPackage =
+          std::move(prepared.unusedToolchainPackage);
     } catch (const CompiledLibrarySourceConflict &conflict) {
       result.status = ExecutableBuildStatus::CompilationFailure;
       result.sourceFallbackManifest = conflict.sourceManifest;
@@ -4962,6 +4977,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   // Project-package admission bound all imported object bytes into the cache
   // key before reaching this point. Keep the admitted objects for the final
   // link even when the app can reuse its checked runtime-text plan.
+  const bool linksPackageCode =
+      compilationInputs.packageCode && !importedObjects.empty();
   const bool packageObjects =
       compilationInputs.packageCode &&
       (!compiledImport ||
@@ -5825,9 +5842,12 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       }
       objects.push_back(path);
     }
+    auto linkInputs = effectiveInputs;
+    if (linksPackageCode)
+      dropUnusedPackageCode(linkInputs, request.compilation().target());
     const NativeLinkRequest nativeRequest(
         request.nativeCompiler(), std::move(objects), stagedOutput,
-        effectiveInputs, request.compilation().debugInfo(),
+        std::move(linkInputs), request.compilation().debugInfo(),
         ForwardedSourcePolicy{request.compilation().cppStandard(),
                               request.compilation().optimization()});
     result.nativeCommand = nativeToolchain.command(nativeRequest);

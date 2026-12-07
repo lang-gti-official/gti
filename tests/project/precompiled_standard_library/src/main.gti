@@ -1,6 +1,8 @@
 import std.vector;
 import sums;
+extern "C" { c_int own_symbols(); }
 int main() {
+    if (own_symbols() != 1) { return 2; }
     mut std::vector<int> items{};
     items.push_back(sums::three(5));
     return items[0] == 15 ? items[items.size()] : 1;

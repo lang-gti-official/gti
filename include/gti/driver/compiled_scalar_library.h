@@ -18,6 +18,8 @@ struct CompiledLibraryInputs {
   std::vector<LibraryBundleDependency> dependencies;
   std::vector<std::string> symbols;
   std::vector<CompiledModuleImport> moduleImports;
+  // Why a toolchain package that is present was not used.
+  std::string unusedToolchainPackage;
 };
 
 // Admit selected project libraries before considering executable cache hits.
