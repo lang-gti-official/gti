@@ -4079,7 +4079,11 @@ call graph, including cycles. References to unbound storage, virtual dispatch
 and nonportable operations keep their callers on the ordinary path. A call
 through a function pointer and the adapters that turn a function into one are
 portable, as are the bodies of unsafe functions, whose obligations stay with
-their callers. Immutable data the closure reads, such as string literals and failure
+their callers. A call to an extern C function declared in the package's source
+closure is portable too: the object imports that symbol by name, the archive
+lists those imports, and every verification of the object admits exactly them.
+The application's native link supplies them as it does for the same calls
+compiled from source. Immutable data the closure reads, such as string literals and failure
 locations, is copied privately into the object, and branch weights and
 intrinsics that lower without a library call are kept. A text contract is
 bound with the same proof the ordinary lowering attaches, and only when the
