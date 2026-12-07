@@ -1,0 +1,1 @@
+A package without `src/lib.gti` now compiles its registered `main` module as a package library, so development builds compile each dependency once and reuse it across application edits; `default-library = false` keeps a package source-only.

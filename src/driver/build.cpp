@@ -1454,9 +1454,14 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
     }
     // CMake requires a static LLVM closure. The containing executable's bytes
     // identify the actual GTI + LLVM implementation, including dirty builds.
-    if (!addFileIdentity(identity, "llvm.compiler-image",
-                         backend->compilerExecutable, false, errorMessage))
+    const auto image =
+        digestCompilerImage(backend->compilerExecutable, errorMessage);
+    if (!image)
       return std::nullopt;
+    identity.add("llvm.compiler-image.begin", "file");
+    identity.add("llvm.compiler-image.size",
+                 static_cast<std::uint64_t>(image->size));
+    identity.add("llvm.compiler-image.sha256", image->hash);
     identity.add("llvm.schema", backend->schema);
     identity.add("llvm.version", backend->llvmVersion);
     identity.add("llvm.private-abi", backend->privateAbi);
@@ -3541,6 +3546,19 @@ nativeCppIncludeDirectories(const ToolchainLayout &toolchain,
   return directories;
 }
 
+// A package object holds everything its package exports. Its entries are
+// hidden, so this drops the unused ones and leaves the program's own global
+// symbols, which it may look up by name.
+void dropUnusedPackageCode(NativeInputs &inputs, const TargetInfo &target) {
+  const std::vector<std::string> arguments =
+      target.os == "macos"
+          ? std::vector<std::string>{"-Wl,-dead_strip", "-Wl,-export_dynamic"}
+          : std::vector<std::string>{"-Wl,--gc-sections",
+                                     "-Wl,-z,nostart-stop-gc"};
+  inputs.linkerArguments.insert(inputs.linkerArguments.begin(),
+                                arguments.begin(), arguments.end());
+}
+
 NativeInputs
 effectiveNativeInputs(const ToolchainLayout &toolchain,
                       const NativeInputs &additional,
@@ -4836,13 +4854,15 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
               ? loadProjectLibraryInputs(
                     request.compilation(), request.compiledImports(),
                     request.toolchain().runtimeLibrary, progress)
-              : loadStandardLibraryInputs(request.compilation(),
-                                          request.toolchain().runtimeLibrary,
-                                          progress);
+              : loadStandardLibraryInputs(
+                    request.compilation(), request.toolchain().runtimeLibrary,
+                    progress, request.managedOutput().has_value());
       compilationInputs = std::move(prepared.compilation);
       standardImports = std::move(prepared.imports);
       moduleImports = std::move(prepared.moduleImports);
       importedObjects = std::move(prepared.objects);
+      result.cache.unusedToolchainPackage =
+          std::move(prepared.unusedToolchainPackage);
     } catch (const CompiledLibrarySourceConflict &conflict) {
       result.status = ExecutableBuildStatus::CompilationFailure;
       result.sourceFallbackManifest = conflict.sourceManifest;
@@ -4957,9 +4977,12 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   // Project-package admission bound all imported object bytes into the cache
   // key before reaching this point. Keep the admitted objects for the final
   // link even when the app can reuse its checked runtime-text plan.
+  const bool linksPackageCode =
+      compilationInputs.packageCode && !importedObjects.empty();
   const bool packageObjects =
       compilationInputs.packageCode &&
-      !compilationInputs.projectLibraryBundleDigest.empty() &&
+      (!compiledImport ||
+       !compilationInputs.projectLibraryBundleDigest.empty()) &&
       std::ranges::all_of(request.compiledImports(),
                           [](const auto &input) { return input.packageCode; });
   const bool allowsRuntimeText =
@@ -5357,7 +5380,10 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       result.cache.verifiedPackageUnits = packageCode->verifiedUnits;
       result.cache.checkedPackageFunctions = packageCode->checkedFunctions;
       result.cache.importedPackageInstances =
-          packageCode->checkedEntries.size();
+          packageCode->checkedEntries.size() +
+          packageCode->checkedConstructors.size() +
+          packageCode->checkedDestructors.size();
+      result.cache.toolchainFunctions = packageCode->toolchainFunctions;
       result.cache.packageObjectUnits = packageCode->objectUnits;
       result.cache.reusedPackageObjectUnits = packageCode->reusedObjectUnits;
     }
@@ -5816,9 +5842,12 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       }
       objects.push_back(path);
     }
+    auto linkInputs = effectiveInputs;
+    if (linksPackageCode)
+      dropUnusedPackageCode(linkInputs, request.compilation().target());
     const NativeLinkRequest nativeRequest(
         request.nativeCompiler(), std::move(objects), stagedOutput,
-        effectiveInputs, request.compilation().debugInfo(),
+        std::move(linkInputs), request.compilation().debugInfo(),
         ForwardedSourcePolicy{request.compilation().cppStandard(),
                               request.compilation().optimization()});
     result.nativeCommand = nativeToolchain.command(nativeRequest);

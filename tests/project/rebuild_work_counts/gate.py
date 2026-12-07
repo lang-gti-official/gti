@@ -10,13 +10,23 @@ import sys
 # changed facts reach. Lower a bound when a change reduces the work. Raising
 # one needs its reason in the pull request.
 BOUNDS = {
-    "function bodies analysed": 501,  # measured 401
-    "generic instance analyses": 209,  # measured 167
-    "functions lowered to HIR": 187,  # measured 149
-    "MIR bodies lowered": 357,  # measured 285
-    "MIR program passes": 5,  # measured 4
-    "MIR bodies checked": 805,  # measured 642
-    "LLVM functions emitted": 210,  # measured 168
+    "function bodies analysed": 394,  # measured 315
+    "generic instance analyses": 142,  # measured 113
+    "functions lowered to HIR": 177,  # measured 141
+    "MIR bodies lowered": 345,  # measured 276
+    "MIR program passes": 4,  # measured 3
+    "MIR bodies checked": 775,  # measured 620
+    "LLVM functions emitted": 201,  # measured 161
+}
+# With the toolchain's compiled standard library.
+PRECOMPILED_BOUNDS = {
+    "function bodies analysed": 309,  # measured 247
+    "generic instance analyses": 63,  # measured 50
+    "functions lowered to HIR": 102,  # measured 81
+    "MIR bodies lowered": 253,  # measured 202
+    "MIR program passes": 4,  # measured 2
+    "MIR bodies checked": 540,  # measured 432
+    "LLVM functions emitted": 100,  # measured 80
 }
 
 PATTERN = re.compile(
@@ -39,8 +49,10 @@ bodies, instances, hir, mir, passes, checked, llvm = map(int, reports[0])
 work = dict(zip(BOUNDS, (bodies, instances, hir, mir, passes, checked, llvm)))
 if bodies == 0 or llvm == 0:
     sys.exit(f"the edit was not rebuilt: {work}")
-over = {name: (count, BOUNDS[name]) for name, count in work.items()
-        if count > BOUNDS[name]}
+precompiled = "precompiled standard-library functions" in build.stderr
+bounds = PRECOMPILED_BOUNDS if precompiled else BOUNDS
+over = {name: (count, bounds[name]) for name, count in work.items()
+        if count > bounds[name]}
 if over:
     sys.exit("\n".join(
         f"{name}: {count} exceeds the recorded bound {bound}"

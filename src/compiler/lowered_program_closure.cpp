@@ -229,6 +229,25 @@ void setLoweredProgramSealValidation(bool enabled) noexcept {
 
 } // namespace lang
 
+namespace lang {
+std::string LoweredProgram::packageSymbol(MirBodyAddress address) const {
+  const auto find = [&](const auto &rows) {
+    const auto row = rows.find(address.owner);
+    return row == rows.end() ? std::string() : row->second;
+  };
+  switch (address.kind) {
+  case MirBodyKind::Function:
+    return find(packageEntries_);
+  case MirBodyKind::Constructor:
+    return find(packageConstructors_);
+  case MirBodyKind::Destructor:
+    return find(packageDestructors_);
+  default:
+    return {};
+  }
+}
+} // namespace lang
+
 namespace lang::lowered_detail {
 
 std::uint64_t constructionSeal(const LoweredProgram &program) {
@@ -240,6 +259,12 @@ std::uint64_t constructionSeal(const LoweredProgram &program) {
     if (record != program.packageEntries().end())
       output << "package:" << function.id << ':' << record->second.size() << ':'
              << record->second;
+  }
+  for (const auto *rows :
+       {&program.packageConstructors(), &program.packageDestructors()}) {
+    output << "package-lifecycle:" << rows->size();
+    for (const auto &[id, symbol] : *rows)
+      output << ':' << id << ':' << symbol;
   }
   for (const auto &[id, effects] : program.mir().checkedPackageDefinitions())
     for (const auto &[root, mode] : effects)

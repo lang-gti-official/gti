@@ -128,6 +128,9 @@ struct BuildCacheResult {
   std::size_t verifiedPackageUnits = 0;
   std::size_t checkedPackageFunctions = 0;
   std::size_t importedPackageInstances = 0;
+  std::size_t toolchainFunctions = 0;
+  // Why a precompiled standard library that is present was not used.
+  std::string unusedToolchainPackage;
   unsigned packageObjectUnits = 0;
   unsigned reusedPackageObjectUnits = 0;
   std::size_t reusedHirExpressions = 0;

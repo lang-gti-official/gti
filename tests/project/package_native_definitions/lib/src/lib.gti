@@ -1,0 +1,27 @@
+export module gears;
+import std.functional;
+import std.panic;
+export namespace gears {
+    constexpr int TEETH = 12;
+    constexpr int SIZES[3] = {3, 5, 8};
+    T pass<T>(T value) { return value; }
+    // The address of immutable data is the same wherever it is taken.
+    const int* teeth() { return &TEETH; }
+    int size(uint64_t index) { return SIZES[index]; }
+    // A caller must state that it checked the index.
+    unsafe int size_unchecked(uint64_t index) { return SIZES[index]; }
+    // The failure names the line that called this function.
+    [[track_caller]]
+    int positive(int value) {
+        if (value < 0) std::panic("negative");
+        return value;
+    }
+    // Calls through a function value, and makes one.
+    int apply(std::function_ptr<int(int)> step, int value) { return step(value); }
+    int twice(int value) {
+        std::function_ptr<int(int)> step{[](int x) -> int { return x * 2; }};
+        return apply(step, value);
+    }
+    // Rounds toward zero, which some targets do with the C math library.
+    int whole(float value) { return int(value); }
+}

@@ -54,8 +54,11 @@ analysis to its source unit:
 
 The program-effect sweep (`closeConcreteProgramEffects`) performed 3,209 of
 these analyses, almost all of them standard-library instances reached
-through Glazier code. Since gti#845, HIR reuses those analyses. Limiting the
-sweep would move them to HIR rather than remove them.
+through Glazier code. Since gti#845, HIR reuses those analyses, but HIR took
+only about 40% of them once package definitions were bound. The sweep's
+results are read only by initialization and cleanup validation, so it now
+starts from those roots alone; on the package-binding stack that cut the
+Notes edit from 4,892 to 2,766 analyses.
 
 Building Notes against Glazier as a separate path dependency, so that
 Glazier is a compiled package and Notes is the whole application, gave the
@@ -106,6 +109,7 @@ half of a cold build stop re-checking library code.
    which makes a function's exportability depend on its whole call graph.
 2. **Build the standard library as a package with the toolchain.** Only
    instances with application types are then created in the application.
+   Implemented for development builds; see below.
 3. **Application records**, RFC 0016 slice 6, for edits inside a larger
    application.
 4. **Program-wide steps**, RFC 0016 slice 7: the program MIR re-verification
@@ -115,6 +119,56 @@ half of a cold build stop re-checking library code.
 Each step is measured with the same harness on all seven examples and with
 the work census. The goal is met when every example's cold and edit times
 are at or below Rust's.
+
+### Standard library as a toolchain package (2026-12-07)
+
+The toolchain ships the standard-library functions that programs commonly use
+as a compiled package
+([contract](../architecture/build-and-driver.md#toolchain-package-of-standard-library-code)).
+Two changes to packages in general came first. Unsafe and caller-tracking
+functions, calls through function pointers and reads of named constants no
+longer prevent a package from exporting a function. Archives also record
+which borrows a function's result can hold. Without that record, binding a
+function that a constructor calls could reject a valid program or fail with
+an internal error, in any package.
+
+Notes as a separate application over Glazier, built by `92b10e13d`
+and by the same commit with these changes:
+
+| Work | Edit before | Edit after | Cold before | Cold after |
+| --- | ---: | ---: | ---: | ---: |
+| Function bodies analysed | 2,464 | 1,828 | 11,673 | 10,207 |
+| Generic instance analyses | 834 | 502 | 5,828 | 4,710 |
+| Functions lowered to HIR | 2,450 | 1,538 | 11,606 | 9,941 |
+| MIR bodies lowered | 4,245 | 2,998 | 21,706 | 19,504 |
+| MIR bodies checked | 8,894 | 6,266 | 57,496 | 51,406 |
+| LLVM functions emitted | 1,495 | 897 | 7,426 | 5,787 |
+| Wall time (s) | 6.5 | 4.4 | 36.1 | 32.9 |
+
+The edit times are the middle of three alternating runs. The cold times are
+single runs, the quietest of several on a machine that other builds shared.
+
+Most of the edit's saving comes from the general package changes, because
+Glazier's functions are then bound whole and the standard-library code inside
+them is never reached. The toolchain package adds more to a small program:
+a file that uses strings, vectors, maps and formatting builds in 0.89 s
+instead of 1.30 s cold and 0.56 s instead of 0.87 s after an edit.
+
+A differential run built 4,375 programs from the UI tests and examples both
+with the package and against a standard library it does not match. The 2,123
+that bound package functions ran identically, and the programs that the
+compiler rejects were rejected with the same errors. It found the borrow
+problem above.
+
+What still compiles in each program, largest first:
+
+- constructors and destructors, which have no package identity and are about
+  half of the MIR bodies lowered in an edit;
+- instances with application or other packages' types;
+- Glazier functions that reach thread-local state or virtual dispatch;
+- functions with text lifetime contracts or owner-held values;
+- semantic analysis of standard-library declarations and constant-evaluated
+  bodies, about 0.2 s of the Notes edit.
 
 ## C-TIME-05: work done by a one-body edit (2026-12-06)
 

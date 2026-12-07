@@ -727,11 +727,13 @@ struct StagedProgramIdentity {
                            const SemanticModel &model) {
     BodyKeyWriter w(hir, graph, model);
     const auto &[FOREIGN, owners, native, valid, debug, execution, kind, seal,
-                 enums, symbols, classes, packageEntries, functions, adapters,
-                 tasks, ctors, dtors, lambdas, initialization, entry, embedding,
-                 module, tls, sourceValues] = hir;
+                 enums, symbols, classes, packageEntries, packageConstructors,
+                 packageDestructors, functions, adapters, tasks, ctors, dtors,
+                 lambdas, initialization, entry, embedding, module, tls,
+                 sourceValues] = hir;
     // Staged programs have no linker or local package receipts.
-    if (!packageEntries.empty())
+    if (!packageEntries.empty() || !packageConstructors.empty() ||
+        !packageDestructors.empty())
       return {};
     // owners simply keep source nodes alive. The identity includes every
     // referenced node. The auxiliary reverse lookup index is not an input to
@@ -751,8 +753,9 @@ struct StagedProgramIdentity {
                  hostedStartupPlan, hostedStartupBody, moduleBody,
                  threadLocalStorage, payloadEnums, integralEnums, classes,
                  noAmbientStorageImports, checkedPackageDefinitions,
-                 packageRetentions, functions, nativeCallbacks, threadTasks,
-                 constructors, destructors, lambdas] = program;
+                 packageRetentions, packageConstructors, packageDestructors,
+                 functions, nativeCallbacks, threadTasks, constructors,
+                 destructors, lambdas] = program;
     writer.fields(
         'P', foreignStorage, nativeObjectLayout, semanticSnapshot != 0,
         semanticSnapshot == moduleBody.placeDomain.snapshot, valid,
@@ -760,8 +763,9 @@ struct StagedProgramIdentity {
         failureMetadata, embeddingPlan, programInitialization,
         hostedStartupPlan, hostedStartupBody, moduleBody, threadLocalStorage,
         payloadEnums, integralEnums, classes, noAmbientStorageImports,
-        checkedPackageDefinitions, packageRetentions, functions,
-        nativeCallbacks, threadTasks, constructors, destructors, lambdas);
+        checkedPackageDefinitions, packageRetentions, packageConstructors,
+        packageDestructors, functions, nativeCallbacks, threadTasks,
+        constructors, destructors, lambdas);
     return writer.finish('P');
   }
 };

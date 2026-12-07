@@ -2391,7 +2391,8 @@ public:
       const auto *destructor =
           program.findDestructorInstance(*owner.destructor);
       if (!destructor || destructor->owner != owner.id ||
-          destructor->definitionKind != MirDefinitionKind::Source)
+          (destructor->definitionKind != MirDefinitionKind::Source &&
+           !program.packageDestructor(destructor->id)))
         malformed("LLVM transfer lost its exact source destructor");
     }
     if (!interface)

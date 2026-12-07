@@ -7,6 +7,7 @@
 #include "lowered_program_closure.h"
 #include "mir_carrier_flow.h"
 #include "mir_storage_effects.h"
+#include "mir_text_contracts.h"
 #include "mir_verification_queries.h"
 #include <algorithm>
 #include <array>
@@ -16,14 +17,16 @@
 #include <set>
 #include <stdexcept>
 namespace lang {
-std::map<HirFunctionInstanceId, std::string> projectPackageEntries(
+PackageEntrySymbols projectPackageEntries(
     const SemanticModel &model, const HirProgram &hir, const MirProgram &mir,
     std::string_view scope, PackageStorageEffects &storage,
     PackageRetentions &retentions, std::map<SymbolId, std::string> &roots) {
   PackageInstanceKeys keys(model, hir);
-  const auto closed = functionStorageSummaries(mir, true);
+  const auto summaries = packageStorageSummaries(mir);
+  const auto &closed = summaries.functions;
   MirCarrierAnalysis carriers(mir);
   std::set<std::string> names, duplicates;
+  std::set<SymbolId> constants;
   for (const auto &step : mir.programInitializationPlan().steps) {
     const auto *s = model.database().findSymbol(step.symbol);
     // Only storage is shared. The consumer retains the source initializer.
@@ -31,6 +34,11 @@ std::map<HirFunctionInstanceId, std::string> projectPackageEntries(
         step.requiresActiveCleanup || step.nativeRetirement ||
         step.sourceCleanup)
       continue;
+    // Load-time data that never changes has no order to preserve.
+    if (!s->mutableBinding && step.dataConstant) {
+      constants.insert(step.symbol);
+      continue;
+    }
     auto name = packageStorageKey(scope, *s);
     if (name.empty())
       continue;
@@ -40,9 +48,11 @@ std::map<HirFunctionInstanceId, std::string> projectPackageEntries(
   }
   std::erase_if(
       roots, [&](const auto &row) { return duplicates.contains(row.second); });
-  std::map<HirFunctionInstanceId, std::string> entries;
+  PackageEntrySymbols entries;
   std::set<std::string> seen, ambiguous;
   for (const auto &f : hir.functionInstances()) {
+    if (hir.packageEntries().contains(f.id))
+      continue; // Another object already defines it.
     auto name = keys.symbol(scope, f.id);
     if (name.empty())
       continue;
@@ -52,14 +62,21 @@ std::map<HirFunctionInstanceId, std::string> projectPackageEntries(
       continue;
     const auto &summary = closed[f.id - 1];
     std::map<std::string, bool> effects;
+    std::size_t reads = 0;
     for (const auto &access : summary.accesses) {
+      if (access.access == AccessMode::ReadOnly &&
+          !access.destructiveTransfer && constants.contains(access.symbol)) {
+        ++reads;
+        continue;
+      }
       auto it = roots.find(access.symbol);
       if (it == roots.end() || !access.projections.empty() ||
           access.destructiveTransfer)
         break;
       effects.emplace(it->second, access.access == AccessMode::Mutable);
     }
-    if (effects.size() != summary.accesses.size() || effects.size() > 256)
+    if (effects.size() + reads != summary.accesses.size() ||
+        effects.size() > 256)
       continue;
     const auto *function = mir.findFunctionInstance(f.id);
     const auto retention =
@@ -77,10 +94,74 @@ std::map<HirFunctionInstanceId, std::string> projectPackageEntries(
       retentions.emplace(name, *retention);
     if (!effects.empty())
       storage.emplace(name, std::move(effects));
-    entries.emplace(f.id, std::move(name));
+    entries.functions.emplace(f.id, std::move(name));
   }
-  std::erase_if(
-      entries, [&](const auto &row) { return ambiguous.contains(row.second); });
+  // A caller of a constructor or destructor sees only what it would infer
+  // from any source body of this kind: no storage, text or callable contract,
+  // no borrowed state, and the ordinary failure channel.
+  const auto silent = [&](const std::vector<MirStorageSummary> &rows,
+                          std::size_t id, HirClassInstanceId owner,
+                          const MirBody &body) {
+    const auto *type = mir.findClassInstance(owner);
+    return id && id <= rows.size() && !rows[id - 1].unknown && type &&
+           !type->traits.containsBorrowedState && !type->unionLayout &&
+           std::ranges::all_of(rows[id - 1].accesses,
+                               [&](const auto &access) {
+                                 return access.access == AccessMode::ReadOnly &&
+                                        !access.destructiveTransfer &&
+                                        constants.contains(access.symbol);
+                               }) &&
+           std::ranges::none_of(body.blocks, [](const auto &block) {
+             return std::ranges::any_of(
+                 block.instructions, [](const auto &instruction) {
+                   return instruction.functionPointerFunctionTarget ||
+                          instruction.functionPointerLambdaTarget ||
+                          instruction.nativeCallbackAdapter ||
+                          instruction.threadTaskAdapter;
+                 });
+           });
+  };
+  const auto textFree = mir_detail::textFreeConstructors(mir);
+  for (const auto &c : mir.constructorInstances()) {
+    auto name = keys.constructor(scope, c.id);
+    if (name.empty() || mir.packageConstructor(c.id))
+      continue;
+    if (!seen.insert(name).second)
+      ambiguous.insert(name);
+    if (c.definitionKind != MirDefinitionKind::Source ||
+        !c.mayRaiseDefinedFailure || c.dispatchState ||
+        c.id > textFree.size() || !textFree[c.id - 1] ||
+        !silent(summaries.constructors, c.id, c.owner, c.body) ||
+        std::ranges::any_of(c.parameterTypes, [](const auto &type) {
+          return type.kind == SemanticType::Lambda ||
+                 type.kind == SemanticType::FunctionItem;
+        }))
+      continue;
+    const auto retention = carriers.packageConstructor(c.id);
+    if (!retention)
+      continue;
+    if (!retention->empty())
+      retentions.emplace(name, *retention);
+    entries.constructors.emplace(c.id, std::move(name));
+  }
+  for (const auto &d : mir.destructorInstances()) {
+    auto name = keys.destructor(scope, d.id);
+    if (name.empty() || mir.packageDestructor(d.id))
+      continue;
+    if (!seen.insert(name).second)
+      ambiguous.insert(name);
+    if (d.definitionKind == MirDefinitionKind::Source &&
+        d.mayRaiseDefinedFailure && !d.dispatchState &&
+        silent(summaries.destructors, d.id, d.owner, d.body) &&
+        carriers.packageDestructor(d.id))
+      entries.destructors.emplace(d.id, std::move(name));
+  }
+  const auto unclear = [&](const auto &row) {
+    return ambiguous.contains(row.second);
+  };
+  std::erase_if(entries.functions, unclear);
+  std::erase_if(entries.constructors, unclear);
+  std::erase_if(entries.destructors, unclear);
   return entries;
 }
 namespace {

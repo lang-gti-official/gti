@@ -1923,6 +1923,10 @@ def archive_contract(root, cmake):
                     if not modules[module].get("functions"):
                         (directory / f"{module}.gtilib.sha256").write_text(
                             hashlib.sha256(payload).hexdigest() + "\n")
+            package_directory = stage / "share/gti/precompiled-stdlib/packages" / triple / "dev"
+            package_directory.mkdir(parents=True)
+            (package_directory / "std.gtilib").write_bytes(payload)
+            (package_directory / "std.gtilib.sha256").write_text(hashlib.sha256(payload).hexdigest() + "\n")
         for relative in required_files:
             target = stage / relative
             target.parent.mkdir(parents=True, exist_ok=True)

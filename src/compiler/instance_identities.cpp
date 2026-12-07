@@ -521,18 +521,75 @@ public:
     }
     record(h.module(), {Kind::Module, graph.entry});
   }
+  // The archive may be mounted at a private virtual path in a consumer. Its
+  // own owner is supplied by the authenticated enclosing key.
+  bool enterPackage(SourceUnitId unit) {
+    auto it = owners.find(unit);
+    if (it == owners.end())
+      return false;
+    if (localOwner != it->second.package) {
+      slots.clear();
+      localOwner = it->second.package;
+    }
+    return true;
+  }
+  std::string lifecycleKey(std::string_view package, Kind kind, std::size_t id,
+                           HirClassInstanceId classId, SourceUnitId unit,
+                           bool requiresUnsafe) {
+    const auto &classes = hir.classInstances();
+    const auto *type =
+        classId && classId <= classes.size() ? &classes[classId - 1] : nullptr;
+    if (!type || type->compilerCapability != CompilerCapabilityTypeKind::None ||
+        type->polymorphic || type->abstract || type->inactiveDropPointerField ||
+        type->lifecycleBoundBorrowCarrier)
+      return {};
+    try {
+      if (!enterPackage(unit))
+        return {};
+      Recipe r;
+      r.add("gti-checked-lifecycle-1");
+      r.add(package);
+      r.add(key({kind, id}));
+      r.number(requiresUnsafe);
+      return std::string(compiledModuleFunctionPrefix) + r.finish();
+    } catch (const Unavailable &) {
+      return {};
+    }
+  }
+  std::string constructorKey(std::string_view package, std::size_t id) {
+    const auto *c = hir.findConstructorInstance(id);
+    if (!c || !c->source || !c->source->body() || c->generatedDefault ||
+        c->source->name().generated ||
+        c->codegenAttributes != FunctionCodegenAttributes{} ||
+        c->borrowOrigin != BorrowOriginKind::None ||
+        !c->borrowParameters.empty() || c->completeBorrow)
+      return {};
+    // A later construction may yet record what this declaration borrows.
+    const auto *info = model.findConstructor(*c->source);
+    if (!info || info->borrowParameter || !info->borrowParameters.empty() ||
+        info->completeBorrow)
+      return {};
+    return lifecycleKey(package, Kind::Constructor, id, c->owner, c->sourceUnit,
+                        c->requiresUnsafe);
+  }
+  std::string destructorKey(std::string_view package, std::size_t id) {
+    const auto *d = hir.findDestructorInstance(id);
+    if (!d || !d->source || !d->source->body() || d->source->name().generated ||
+        d->codegenAttributes != FunctionCodegenAttributes{})
+      return {};
+    return lifecycleKey(package, Kind::Destructor, id, d->owner, d->sourceUnit,
+                        false);
+  }
   std::string packageKey(std::string_view package, std::size_t id) {
     const auto *f = hir.findFunctionInstance(id);
     // A call may retain only what the current declaration can describe.
     // Hash the checked producer contract and require an exact reconstruction
     // before body demand. Unknown owner witnesses stay on the source path.
     if (!f || !f->source || !f->source->body() || f->source->name().generated ||
-        // Unsafe calls and annotated definitions require a source body in
-        // native admission and MIR verification respectively.
+        // MIR verification needs the source body of an annotated definition.
         f->codegenAttributes != FunctionCodegenAttributes{} ||
-        f->linkage != LanguageLinkage::Gti || f->requiresUnsafe ||
-        f->virtualMethod || f->overrideMethod || f->pureVirtual ||
-        f->proceduralFunction || f->tracksCaller ||
+        f->linkage != LanguageLinkage::Gti || f->virtualMethod ||
+        f->overrideMethod || f->pureVirtual || f->proceduralFunction ||
         f->entryKind != ProgramEntryKind::None || f->threadConfinedCallback ||
         f->cThreadOperation != CThreadRuntimeOperation::None ||
         f->processMemoryOperation != ProcessMemoryRuntimeOperation::None ||
@@ -547,22 +604,16 @@ public:
         info->returnedTextReference || info->requiresCThreadRuntime)
       return {};
     try {
-      auto it = owners.find(f->sourceUnit);
-      if (it == owners.end())
+      if (!enterPackage(f->sourceUnit))
         return {};
-      // The archive may be mounted at a private virtual path in a consumer.
-      // Its own owner is supplied by the authenticated enclosing key.
-      if (localOwner != it->second.package) {
-        slots.clear();
-        localOwner = it->second.package;
-      }
       Recipe r;
-      r.add("gti-checked-entry-effects-2");
+      r.add("gti-checked-entry-effects-3");
       r.add(package);
       r.add(key({Kind::Function, id}));
       type(r, f->returnType);
       r.number(f->staticMember);
       r.number(f->requiresUnsafe);
+      r.number(f->tracksCaller);
       r.number(f->neverReturns);
       r.number(f->ownerlessTextParameters.size());
       for (auto i : f->ownerlessTextParameters)
@@ -681,5 +732,13 @@ PackageInstanceKeys::~PackageInstanceKeys() = default;
 std::string PackageInstanceKeys::symbol(std::string_view package,
                                         std::size_t id) {
   return impl->packageKey(package, id);
+}
+std::string PackageInstanceKeys::constructor(std::string_view package,
+                                             std::size_t id) {
+  return impl->constructorKey(package, id);
+}
+std::string PackageInstanceKeys::destructor(std::string_view package,
+                                            std::size_t id) {
+  return impl->destructorKey(package, id);
 }
 } // namespace lang

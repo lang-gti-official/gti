@@ -390,10 +390,11 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
       if (edge.target.kind == ProgramEffectOwnerKind::ConcreteInstance)
         selectedQueries.insert(edge.target.id);
   };
-  // Root actual source-owner edges, not every entry in the shared query cache:
-  // an ignored speculative probe can register a query without executing it.
-  for (const auto &[_, summary] : programEffects)
-    selectQueries(summary);
+  // Only initialization and cleanup validation read these effects, and both
+  // walk from their plan roots. Close what those roots reach, never every
+  // body's calls nor every entry in the shared query cache: an ignored
+  // speculative probe can register a query without executing it, and the
+  // persistent-storage borrows of ordinary bodies are verified in MIR.
   const auto rejectQuery = [&](ProgramEffectOwner owner,
                                std::vector<SemanticDiagnostic> errors) {
     auto &query = state->queries[owner.id - 1];
@@ -860,6 +861,11 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
     visit(visit,
           {.kind = ProgramEffectOwnerKind::Initializer, .id = step.symbol}, 0);
   }
+  for (const auto &step : plan.steps)
+    if (step.requiresSourceCleanup)
+      visit(visit,
+            {.kind = ProgramEffectOwnerKind::ProgramCleanup, .id = step.symbol},
+            0);
   while (!selectedQueries.empty()) {
     const auto id = *selectedQueries.begin();
     selectedQueries.erase(selectedQueries.begin());
@@ -2048,6 +2054,10 @@ auto SemanticVisitor::Impl::programInitializationUnitOrder() const
     visit(prelude);
   }
   visit(sourceGraph->entryUnit());
+  // A package is checked with all its public modules, imported or not.
+  for (const auto &unit : sourceGraph->sourceUnits())
+    if (unit.role == SourceUnitRole::Application)
+      visit(unit.id);
   return result;
 }
 

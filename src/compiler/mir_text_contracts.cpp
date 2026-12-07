@@ -326,6 +326,9 @@ public:
         returnSummaries(program.functionInstances().size()) {}
 
   MirVerificationResult verify();
+  // After `verify`: each constructor that neither stores nor requires text
+  // from an argument.
+  std::vector<bool> textFreeConstructors() const;
 
   // The ownerless inputs that the constructor's text field initializers
   // require, and the formals that alone initialize one direct text field or
@@ -386,6 +389,8 @@ private:
   std::vector<std::map<std::pair<std::size_t, SymbolId>, TextFieldPath>>
       constructorFieldRelays;
   std::vector<std::set<MirInstructionId>> constructorRelayProducers;
+  // Per constructor: the formal text fields its body lets outlive the call.
+  std::vector<std::set<OwnerlessTextField>> constructorBodyFieldNeeds;
   // (constructor, formal, field) re-rooted under some construction's loan;
   // the body must not also store the field as ownerless text.
   std::set<std::tuple<std::size_t, std::size_t, SymbolId>> publishedFieldRelays;
@@ -3759,6 +3764,17 @@ auto TextContracts::initializerTextInputs(
   return inputs;
 }
 
+std::vector<bool> TextContracts::textFreeConstructors() const {
+  std::vector<bool> result(constructorRequirements.size());
+  for (std::size_t index = 0; index < result.size(); ++index)
+    result[index] = constructorRequirements[index].empty() &&
+                    constructorTextFields[index].empty() &&
+                    constructorPublishedFields[index].empty() &&
+                    constructorFieldRelays[index].empty() &&
+                    constructorBodyFieldNeeds[index].empty();
+  return result;
+}
+
 MirVerificationResult TextContracts::verify() {
   requirements.resize(program.functionInstances().size());
   fieldRequirements.resize(program.functionInstances().size());
@@ -3944,7 +3960,6 @@ MirVerificationResult TextContracts::verify() {
                                 instance.id);
   }
   std::vector<std::set<std::size_t>> constructorBodyNeeds;
-  std::vector<std::set<OwnerlessTextField>> constructorBodyFieldNeeds;
   for (const auto &constructor : program.constructorInstances()) {
     const TextBody context{.body = constructor.body,
                            .types = constructor.parameterTypes,
@@ -4496,5 +4511,12 @@ dependentTextFieldFormal(const MirProgram &program,
 
 MirVerificationResult verifyOwnerlessTextContracts(const MirProgram &program) {
   return TextContracts(program).verify();
+}
+
+std::vector<bool> textFreeConstructors(const MirProgram &program) {
+  TextContracts contracts(program);
+  if (!contracts.verify().valid())
+    return {};
+  return contracts.textFreeConstructors();
 }
 } // namespace lang::mir_detail

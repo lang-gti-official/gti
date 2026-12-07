@@ -1,0 +1,6 @@
+import gauges;
+int main() {
+    int& live = gauges::total;
+    { gauges::Gauge gauge{4}; }
+    return live;
+}

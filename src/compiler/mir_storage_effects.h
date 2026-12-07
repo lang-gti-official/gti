@@ -31,9 +31,14 @@ struct MirStorageSummary {
   bool unknown = true;
 };
 
+// Summaries by instance position within each kind of body.
+struct MirStorageSummaries {
+  std::vector<MirStorageSummary> functions, constructors, destructors;
+};
+[[nodiscard]] MirStorageSummaries
+packageStorageSummaries(const MirProgram &program);
 [[nodiscard]] std::vector<MirStorageSummary>
-functionStorageSummaries(const MirProgram &program,
-                         bool allowNamedStorage = false);
+functionStorageSummaries(const MirProgram &program);
 
 using MirPersistentStorageEffectQuery =
     std::function<std::vector<MirPersistentStorageAccess>(

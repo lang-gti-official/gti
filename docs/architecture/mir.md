@@ -34,12 +34,21 @@ package scalar globals carries its transitive read and write set instead.
 The consumer rebinds each named root to a current symbol. The call contributes
 those accesses at the caller's live loan state, including through wrapper
 calls. A read can overlap another read. A write conflicts with a live loan
-of the same root. Unknown effects prevent export.
+of the same root. The exported set is the one the consumer would derive from
+the same source body; an unknown derivation prevents export.
 
 The lowered program checks the final instance identity, matches both MIR
 programs against the receipt and seals the function and storage mappings.
 LLVM must find each binding in the admitted object set. The storage proof
 is independent of the result's parameter and receiver loan dependencies.
+
+Constructors and destructors enter the same way, keyed by their concrete owner
+and checked source. A producer exports one only when the whole body stays local:
+no storage other than constants, no dispatch state, no function pointers, no
+returned or stored text and no owner whose lifetime carries a borrow. A bound
+constructor's retention row says which arguments the object keeps, as a
+function's does; a bound destructor has none. Generated and defaulted bodies,
+and bodies proven unable to fail, are always built from source.
 
 ## Projected references and existing-value allocation
 

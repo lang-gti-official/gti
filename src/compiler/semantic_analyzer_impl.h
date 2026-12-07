@@ -285,6 +285,8 @@ public:
 
   bool suggestEnumSwitchCases = false;
   std::unordered_set<const FunctionDecl *> requiredFunctionBodies;
+  // Bodies late demand completes for HIR, which could not bind them.
+  std::unordered_set<const FunctionDecl *> lateDemandRoots;
   // Cooperative cancellation of check(program) (see SemanticVisitor). Safe
   // points throw AnalysisCancelled, which only SemanticVisitor::check catches;
   // the abandoned analyzer is discarded. Speculative workers never receive it.
@@ -580,6 +582,9 @@ public:
   // Whether bounded analysis would defer this body (its kind and unit), as
   // seen at its declaration; deferTrustedBody adds the mode and context.
   [[nodiscard]] bool reachableDeferrable(const FunctionDecl &stmt) const;
+  // A deferred checked package definition the application binds to its
+  // native entry: reaching it is no reason to analyse it or its callees.
+  [[nodiscard]] bool boundPackageBody(const FunctionDecl &declaration) const;
   // check() for an adopted preamble.
   [[nodiscard]] bool checkResumed(const Program &program);
   // The registration passes over `declarations`, honouring registrationFloor

@@ -247,6 +247,12 @@ MirLowerer::takeReachablePrefix(MirProgram &&program,
   std::erase_if(program.packageRetentions_, [&](const auto &row) {
     return row.first > program.functions.size();
   });
+  std::erase_if(program.packageConstructors_, [&](const auto &row) {
+    return row.first > program.constructors.size();
+  });
+  std::erase_if(program.packageDestructors_, [&](const auto &row) {
+    return row.first > program.destructors.size();
+  });
   std::erase_if(program.noAmbientStorageImports_,
                 [&](auto id) { return id > program.functions.size(); });
 
@@ -625,6 +631,10 @@ MirLowerer::lowerProgram(const HirProgram &source,
 
   result.program.constructors.reserve(source.constructorInstances().size());
   for (const HirConstructorInstance &instance : source.constructorInstances()) {
+    if (const auto entry = source.packageConstructors().find(instance.id);
+        instance.bodyOmitted && entry != source.packageConstructors().end())
+      result.program.packageConstructors_.emplace(instance.id,
+                                                  entry->second.retention);
     std::vector<MirConstructorInitializer> initializers;
     initializers.reserve(instance.initializers.size());
     for (const HirConstructorInitializer &initializer : instance.initializers) {
@@ -667,6 +677,10 @@ MirLowerer::lowerProgram(const HirProgram &source,
   }
   result.program.destructors.reserve(source.destructorInstances().size());
   for (const HirDestructorInstance &instance : source.destructorInstances()) {
+    if (const auto entry = source.packageDestructors().find(instance.id);
+        instance.bodyOmitted && entry != source.packageDestructors().end())
+      result.program.packageDestructors_.emplace(instance.id,
+                                                 entry->second.retention);
     // An omitted destructor body is empty, which already lowers to the
     // bodyless skeleton; only its definition kind changes.
     result.program.destructors.push_back({

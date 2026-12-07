@@ -60,6 +60,7 @@ public:
 
 // A package may precompile source functions independently of an application.
 // Only locally verified closed definitions have native entry records.
+inline constexpr std::size_t packageSymbolLimit = 16384;
 enum class LlvmPackageRoots { Concrete, StaticCalls, None };
 struct LlvmPackageCode {
   LlvmPackageRoots roots = LlvmPackageRoots::Concrete;
@@ -68,9 +69,16 @@ struct LlvmPackageCode {
   std::set<std::string> runtimeSymbols;
   std::map<unsigned, std::string> sourceScopes;
   std::set<std::string> symbols;
+  // Foreign C functions the package object calls. Each is an extern
+  // declaration in the package's source closure; the application's native
+  // link supplies it exactly as it does for the same calls compiled from
+  // source.
+  std::set<std::string> foreignImports;
   // Producer candidates before native closure checking, or the concrete
   // entries actually imported by a consumer.
   std::map<std::size_t, std::string> checkedEntries;
+  std::map<std::size_t, std::string> checkedConstructors;
+  std::map<std::size_t, std::string> checkedDestructors;
   PackageStorageEffects storageEffects;
   PackageRetentions retentions;
   std::map<std::size_t, std::string> storageSymbols;
@@ -82,6 +90,10 @@ struct LlvmPackageCode {
   unsigned objectUnits = 0;
   unsigned reusedObjectUnits = 0;
   std::size_t reusedCalls = 0;
+  // Symbols the toolchain's own package defines, and the functions this
+  // program binds to one.
+  std::set<std::string> toolchainSymbols;
+  std::size_t toolchainFunctions = 0;
   std::size_t verifiedUnits = 0;
   std::size_t checkedFunctions = 0;
 };

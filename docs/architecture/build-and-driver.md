@@ -3812,8 +3812,9 @@ module. The CLI selects bundles stamped for its executable. Applications that
 embed the driver use the installed sources by default. An embedding host can
 set `StandardLibraryLayout::useInstalledBundles` for bundles it produced;
 the same identity and receipt checks apply. An executable can link installed native objects alongside inferred or
-explicit project libraries. Each project library producer still compiles its
-own standard-library implementation dependencies from source. A producer can
+explicit project libraries. A project library producer never links these
+bundles. It binds the toolchain package described below, or compiles its
+standard-library dependencies from source. A producer can
 use the installed-module configuration identity only
 when every unit belongs to the toolchain and its configuration directives
 neither read nor modify named flags. Application and dependency defines then
@@ -3848,6 +3849,67 @@ let the producer generate the declaration interface from that root. Add a consum
 public module with the implementation source removed. For a hot function,
 also check optimized code generation or compare source and packaged execution.
 
+### Toolchain package of standard-library code
+
+The bundles above save parsing. A development build spends its time checking,
+lowering and generating code for the standard-library functions a program
+calls, so the toolchain also ships those as a compiled package,
+`share/gti/precompiled-stdlib/packages/<target>/dev/std.gtilib`. It is an ordinary
+package-profile library. Its project is `cmake/precompiled-stdlib`, and
+`src/instances.gti` there is the list of what it contains: the functions it
+calls and everything they reach. There is no rule about particular
+standard-library types. A producer exports any instance whose source and type
+arguments it owns or takes from the toolchain, and a consumer looks it up by the
+same identity as any other package entry. An instance with a type argument
+from an application or another package belongs to that program instead.
+
+A build uses the package when it is an LLVM project build at `-O0`, single-threaded,
+with the capability to start threads and without debug information or
+instrumentation, and it produces an executable or a package-profile library. `--no-cache`
+makes no difference. The rest compile from source: optimized, test, debug and
+instrumented builds, `gti check`, direct compilation of one file, the C++
+backend and the language server. A host that embeds the driver opts in with
+`StandardLibraryLayout::useInstalledBundles`.
+
+Use requires all of the following. A failure of any of them selects the bundles
+above in an application without compiled project libraries, and source
+everywhere else. `gti build --verbose` then says why.
+
+- The archive matches its `.sha256` receipt and was built by this exact
+  compiler and runtime, for this target and configuration.
+- Every standard-library source unit of the program, including its imports,
+  is a unit the producer checked, with the same contents. A changed standard
+  library, or one chosen with `GTI_STDLIB_PATH`, has no such match. Nor does a
+  program that imports `std.package`, whose constants differ per program.
+
+A function is therefore skipped only because this compiler already checked its
+source. Its callers are checked against its declaration as for any
+package entry. Development builds read the standard library's source when
+this package is usable, rather than the bundles.
+
+The digest of the package is part of the identity of every library built
+with it, so replacing it rebuilds them. A library producer binds the
+package's functions and leaves them out of its own archive. `gti build --verbose`
+reports how many functions the toolchain supplied.
+
+The package is one object file. Its entries have hidden visibility, so a program
+that links it, or any other package object, keeps only what it calls. The link
+uses `-dead_strip` with `-export_dynamic` on macOS, and `--gc-sections` with
+`-z nostart-stop-gc` on Linux. Neither removes a global symbol that the program
+could already find by name.
+
+A build tree contains the package beside its compiler, at
+`precompiled-stdlib/`, after the `gti_precompiled_stdlib` target (part of the
+default build) has run. `cmake --build build-release --target gti` alone leaves
+the old one, which no longer matches and is not used.
+`GTI_PRECOMPILED_STDLIB=OFF` omits it.
+
+Some functions still compile in each program: generated and defaulted
+constructors and destructors, constructors that borrow, functions that return text with a lifetime contract, functions
+with mutable or thread-local state, and those that call through virtual
+dispatch. Semantic analysis of the standard library's own declarations and the
+bodies it needs for constant evaluation also runs in each build.
+
 ### Compiled-library project requests
 
 A project library whose root exports a generic class or function can supply its
@@ -3877,7 +3939,7 @@ A registered interface at `<source-root>/lib.gti` supplies the default GTI
 library. The target takes the package name, or the package name with a
 `-lib` suffix when the executable already uses it. With no target table, a
 plain `<source-root>/main.gti` supplies an executable. A named module at
-that path retains its existing source-package meaning.
+that path is a source package root instead (see below).
 
 The root's exports and re-exports select the public interface. Private
 implementation imports contribute to the library object and its freshness
@@ -3915,6 +3977,20 @@ conventional `src/lib.gti` gets a package-profile library by default. The
 archive carries the mapping from each interface to its implementation units.
 This also applies to packages fetched from the registry. An explicit library
 target chooses its own profile, and `default-library = false` disables inference.
+
+A source package has no `lib.gti` and no library target; `import alias;`
+resolves to its registered `main` module. That module is its default library
+root, a package-profile target named like a `lib.gti` library. Consumers
+already import the complete source interface, which the package profile
+archives verbatim, and it admits the package's native inputs and build
+scripts. Its other registered modules are archived as submodules when the
+root reaches them. A name collision with a declared target keeps the package
+source-only instead of failing. As with other automatic libraries, a
+package the producer cannot represent, such as one with bindgen imports or
+a private file the consumer imports directly, falls back to source for that
+package alone. Like Rust
+crates, each package in an application's closure is then compiled once into
+its own archive.
 
 A framework can also select the package profile explicitly:
 
@@ -3980,13 +4056,16 @@ no native entry, because callers also inspect that body. An archive of an older
 version binds no entries.
 
 A native entry can also name scalar globals owned by its package. MIR
-computes the transitive read and write set. LLVM independently follows
-direct calls and scalar loads and stores, including cycles, and requires
-exact agreement before emitting the entry. The application retains its
+computes the transitive read and write set. It is the summary a consumer
+derives when it checks the same source body, so binding the entry admits the
+same programs as compiling it. Raw dereferences and native callees keep their
+explicit unsafe obligations in both forms. LLVM independently follows direct
+calls and scalar loads and stores, including cycles, and requires exact
+agreement before emitting the entry. The application retains its
 initialization plan. Matching weak definitions coalesce into one storage
 location, so writes from either side are visible to the other. A missing
-or ambiguous root, address escape, thread-local storage or an unrepresented
-operation prevents reuse of the affected closure.
+or ambiguous root, address escape, thread-local storage or an unknown
+summary prevents reuse of the affected closure.
 
 Before demanding a body, HIR discovery looks up the resolved instance. A hit
 installs a signature, including its parameter bindings, and leaves MIR to
@@ -3997,10 +4076,21 @@ GTI target, an exact parameter, a call-scoped loan and a non-escaping result.
 A scalar facade's storage proof cannot stand in for that provenance. The producer adapts a proven infallible
 definition to the ordinary fallible declaration ABI. Direct calls within the
 object share private definitions. Exclusions propagate backwards through the
-call graph, including cycles. References to unbound storage, callbacks,
-indirect calls and nonportable operations keep their callers on the ordinary
-path. A missing or ambiguous identity, a new specialization, or a return
-borrow contract that needs body-local places also requires ordinary checking.
+call graph, including cycles. References to unbound storage, virtual dispatch
+and nonportable operations keep their callers on the ordinary path. A call
+through a function pointer and the adapters that turn a function into one are
+portable, as are the bodies of unsafe functions, whose obligations stay with
+their callers. A call to an extern C function declared in the package's source
+closure is portable too: the object imports that symbol by name, the archive
+lists those imports, and every verification of the object admits exactly them.
+The application's native link supplies them as it does for the same calls
+compiled from source. Immutable data the closure reads, such as string literals and failure
+locations, is copied privately into the object, and branch weights and
+intrinsics that lower without a library call are kept. A text contract is
+bound with the same proof the ordinary lowering attaches, and only when the
+declaration's facts are complete. A missing or ambiguous identity, a new
+specialization, or a return borrow contract that needs body-local places also
+requires ordinary checking.
 A consumer never generates LLVM text to decide whether an entry matches. In
 incremental development builds, package specializations are partitioned by
 source independently of app functions, so a change confined to the app can
@@ -4036,11 +4126,22 @@ outgoing edges, implicit roots and compile limits. Missing evidence or a
 path back to the application entry keeps ordinary source checking. The
 producer checks unreachable bodies in transitive source dependencies too.
 Matching these units covers only that scheduling decision. Their symbols
-and contracts still belong to their respective packages. Each query checks
+and contracts still belong to their respective packages. A dependency with a
+default library, including a source package, is compiled to its own archive
+first, so its units carry its own checked contracts and native entries rather
+than only this schedule. Only a package that opted out with
+`default-library = false`, or fell back to source, stays in this state. Each query checks
 its own inputs. The consumer registers the portable call requirements up
 front and checks eligible ordinary function bodies when demanded by a
 caller, an initializer or concrete instantiation. Functions whose borrow
-facts refer to producer-local symbols use ordinary analysis. Detached
+facts refer to producer-local symbols use ordinary analysis. A row also
+records whether the producer exported the definition's only instance as a
+native entry with no persistent storage effect. Such a row carries every
+fact a caller reads: it has no callable contract, text contract, or result
+that can return a moved borrow-carrying parameter. Bounded analysis then
+neither analyses a reached definition of that kind nor demands its callees,
+and HIR binds the entry. If HIR cannot bind it after all, late demand
+analyses the body like any other. Detached
 packages, audits, and complete checks use the
 ordinary source path. The final program goes through interprocedural borrow
 and lifetime verification.

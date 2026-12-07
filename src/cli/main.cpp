@@ -2704,6 +2704,12 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     if (result.cache.importedPackageInstances)
       std::cerr << "; imported " << result.cache.importedPackageInstances
                 << " checked package instances before body lowering";
+    if (result.cache.toolchainFunctions)
+      std::cerr << "; bound " << result.cache.toolchainFunctions
+                << " precompiled standard-library functions";
+    if (!result.cache.unusedToolchainPackage.empty())
+      std::cerr << "; did not use the precompiled standard library: "
+                << result.cache.unusedToolchainPackage;
     if (result.cache.verifiedPackageUnits)
       std::cerr << "; reused package body verification for "
                 << result.cache.verifiedPackageUnits << " source units";

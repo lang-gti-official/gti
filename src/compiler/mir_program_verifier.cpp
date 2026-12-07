@@ -2642,8 +2642,9 @@ mirFieldTypeThroughBases(const MirProgram &program,
         const bool exactTarget =
             temporaryConstruction
                 ? constructorTarget &&
-                      constructorTarget->definitionKind ==
-                          MirDefinitionKind::Source &&
+                      (constructorTarget->definitionKind ==
+                           MirDefinitionKind::Source ||
+                       program.packageConstructor(constructorTarget->id)) &&
                       instruction.constructorKind ==
                           ConstructorKind::Ordinary &&
                       index < constructorTarget->parameterTypes.size() &&
@@ -8528,6 +8529,9 @@ staticStorageLoan(const MirProgram &program, const MirBody &body,
   }
   std::optional<MirStoredCarrierReference> storedCarrierReference;
   const MirLoan *storedCarrierEntryLoan = nullptr;
+  // A checked package declaration has no body here: its producer verified the
+  // entry loans. The signature-level contract below is still checked.
+  const bool bodyless = instance.definitionKind != MirDefinitionKind::Source;
   bool dynamicTextCarrier = false;
   bool abstractCarrierValue = false;
   switch (instance.returnBorrowOrigin) {
@@ -8564,7 +8568,7 @@ staticStorageLoan(const MirProgram &program, const MirBody &body,
                 "receiver carrier return has no unique stored entry");
           storedCarrierEntryLoan = &candidate;
         }
-        if (storedCarrierEntryLoan == nullptr)
+        if (storedCarrierEntryLoan == nullptr && !bodyless)
           return invalidSummary(
               "receiver carrier return has no exact stored entry");
       }
@@ -8719,7 +8723,7 @@ staticStorageLoan(const MirProgram &program, const MirBody &body,
           }
           storedCarrierEntryLoan = &loan;
         }
-        if (storedCarrierEntryLoan == nullptr) {
+        if (storedCarrierEntryLoan == nullptr && !bodyless) {
           return invalidSummary(
               "stored-carrier return dependency has no exact entry loan");
         }
@@ -14089,7 +14093,8 @@ verifyMirHostedStartup(const MirProgram &program) {
         append->returnBorrowParameter == 0 &&
         append->returnBorrowAccess == AccessMode::ReadOnly &&
         !append->returnBorrowPlace &&
-        append->definitionKind == MirDefinitionKind::Source &&
+        (append->definitionKind == MirDefinitionKind::Source ||
+         program.checkedPackageDefinition(append->id)) &&
         exactFunctionFailureSummary(append) &&
         vectorConstructor->owner == vectorClass->id &&
         vectorConstructor->typeArguments.empty() &&
@@ -14098,7 +14103,8 @@ verifyMirHostedStartup(const MirProgram &program) {
         vectorConstructor->borrowOrigin == BorrowOriginKind::None &&
         vectorConstructor->borrowParameter == 0 &&
         vectorConstructor->borrowAccess == AccessMode::ReadOnly &&
-        vectorConstructor->definitionKind == MirDefinitionKind::Source &&
+        (vectorConstructor->definitionKind == MirDefinitionKind::Source ||
+         program.packageConstructor(vectorConstructor->id)) &&
         exactConstructorFailureSummary(vectorConstructor) &&
         stringConstructor->owner == stringClass->id &&
         stringConstructor->typeArguments.empty() &&
@@ -14108,7 +14114,8 @@ verifyMirHostedStartup(const MirProgram &program) {
         stringConstructor->borrowOrigin == BorrowOriginKind::None &&
         stringConstructor->borrowParameter == 0 &&
         stringConstructor->borrowAccess == AccessMode::ReadOnly &&
-        stringConstructor->definitionKind == MirDefinitionKind::Source &&
+        (stringConstructor->definitionKind == MirDefinitionKind::Source ||
+         program.packageConstructor(stringConstructor->id)) &&
         exactConstructorFailureSummary(stringConstructor) &&
         vectorClass->requiresActiveCleanup &&
         stringClass->requiresActiveCleanup;

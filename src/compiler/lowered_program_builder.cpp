@@ -2154,6 +2154,56 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
     }
     lowered.packageEntries_.emplace(f.id, std::move(symbol));
   }
+  const auto bindLifecycle = [&](const auto &rows, auto symbolOf,
+                                 const auto &instances, const auto &identities,
+                                 auto bound, auto &output) {
+    for (const auto &[id, entry] : rows) {
+      if (!packageKeys)
+        packageKeys.emplace(semantics, hir);
+      if (!id || id > instances.size() || id > identities.size() ||
+          !entry.record || !entry.storage.empty())
+        return false;
+      const auto &instance = instances[id - 1];
+      auto symbol = symbolOf(*packageKeys, entry.record->scope, id);
+      if (symbol.empty() || !entry.record->symbols.contains(symbol) ||
+          identities[id - 1].empty() || !instance.bodyOmitted ||
+          !instance.body.roots.empty() || !bound(sourceMir, id) ||
+          !bound(optimizedMir, id))
+        return false;
+      output.emplace(id, std::move(symbol));
+    }
+    return true;
+  };
+  if (!bindLifecycle(
+          hir.packageConstructors(),
+          [](auto &keys, const auto &scope, auto id) {
+            return keys.constructor(scope, id);
+          },
+          hir.constructorInstances(), lowered.identities_.constructors,
+          [](const MirProgram &program, auto id) {
+            const auto *instance = program.findConstructorInstance(id);
+            return instance && program.packageConstructor(id) &&
+                   instance->mayRaiseDefinedFailure &&
+                   instance->definitionKind == MirDefinitionKind::Declaration;
+          },
+          lowered.packageConstructors_) ||
+      !bindLifecycle(
+          hir.packageDestructors(),
+          [](auto &keys, const auto &scope, auto id) {
+            return keys.destructor(scope, id);
+          },
+          hir.destructorInstances(), lowered.identities_.destructors,
+          [](const MirProgram &program, auto id) {
+            const auto *instance = program.findDestructorInstance(id);
+            return instance && program.packageDestructor(id) &&
+                   instance->mayRaiseDefinedFailure &&
+                   instance->definitionKind == MirDefinitionKind::Declaration;
+          },
+          lowered.packageDestructors_)) {
+    addIssue(build.issues, LoweredProgramIssueKind::FrontendMismatch,
+             "inconsistent checked package constructor or destructor");
+    return build;
+  }
   lowered.programKind_ = optimizedMir.programKind();
   if (const std::optional<MirEmbeddingPlan> &embedding =
           optimizedMir.embeddingPlan()) {

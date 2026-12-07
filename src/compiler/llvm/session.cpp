@@ -462,6 +462,10 @@ std::unique_ptr<llvm::TargetMachine> makeMachine(const TargetInfo &target,
     throw std::runtime_error("LLVM target lookup failed: " + error);
   llvm::TargetOptions targetOptions;
   targetOptions.AllowFPOpFusion = llvm::FPOpFusion::Strict;
+  // A program drops the package functions it does not use when it links. ELF
+  // needs a section for each; Mach-O divides a section at its symbols.
+  targetOptions.FunctionSections = targetOptions.DataSections =
+      options.packageCode && options.packageCode->producer;
   // No fast-math flags or function attributes are supplied. LLVM 23 removed
   // older target-wide fast-math toggles in favor of those per-operation facts.
   std::unique_ptr<llvm::TargetMachine> machine(registered->createTargetMachine(
@@ -1606,8 +1610,19 @@ BackendArtifact Session::emitObject() {
     throw BackendUnsupportedError("missing checked body definition");
   }
   if (auto *package = options_.packageCode) {
-    auto compiled = preparePackageCode(module_, program(), sourceDefinitions_,
-                                       *package, abi());
+    std::vector<std::pair<MirBodyAddress, llvm::Function *>> definitions;
+    for (const auto &[id, function] : sourceDefinitions_)
+      definitions.emplace_back(MirBodyAddress{MirBodyKind::Function, id},
+                               function);
+    const auto lifecycle = [&](MirBodyKind kind, const auto &rows) {
+      for (const auto &[id, name] : rows)
+        if (auto *function = module_.getFunction(privateSymbol({kind, id})))
+          definitions.emplace_back(MirBodyAddress{kind, id}, function);
+    };
+    lifecycle(MirBodyKind::Constructor, package->checkedConstructors);
+    lifecycle(MirBodyKind::Destructor, package->checkedDestructors);
+    auto compiled =
+        preparePackageCode(module_, program(), definitions, *package, abi());
     if (compiled) {
       std::string error;
       llvm::raw_string_ostream output(error);
