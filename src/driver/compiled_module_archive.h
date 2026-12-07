@@ -20,7 +20,9 @@ std::string_view takeField(std::string_view &bytes,
 void appendEmbeddedInputs(std::string &, std::span<const EmbeddedFile>);
 std::string moduleSourceIdentity(std::string_view, const SourceUnit &);
 
-inline constexpr std::string_view packageMagic = "gti.package-code.6\n";
+inline constexpr std::string_view packageMagic = "gti.package-code.8\n";
+inline constexpr std::string_view entryPackageMagic = "gti.package-code.7\n";
+inline constexpr std::string_view indexedPackageMagic = "gti.package-code.6\n";
 inline constexpr std::size_t maxCheckedUnits = 8192;
 inline constexpr std::string_view typedPackageMagic = "gti.package-code.5\n";
 struct PackageDependency {
@@ -30,6 +32,8 @@ struct PackageDependency {
 struct PackageArchive {
   std::string module;
   std::string checkedClosure;
+  std::string nativeClosure;
+  PackageStorageEffects storage;
   std::set<std::string> checkedUnits;
   std::map<std::string, CheckedPackageFunctions> checkedFunctions;
   std::map<std::string, CheckedPackageTypes> checkedTypes;
@@ -38,6 +42,8 @@ struct PackageArchive {
   std::map<std::string, std::string> stagedPrograms;
   std::map<std::string, std::string> sources;
   std::set<std::string> symbols;
+  // Extern C symbols the object imports (LlvmPackageCode::foreignImports).
+  std::set<std::string> foreignImports;
   std::string sourceRoot;
   std::string version;
   std::map<std::string, std::string> modules;
@@ -67,7 +73,8 @@ struct PackageBodyContext {
 };
 PackageBodyContext packageBodyContext(const CompilationRequest &,
                                       const CompilationInputs &,
-                                      std::vector<SourceUnitId> roots);
+                                      std::vector<SourceUnitId> roots,
+                                      bool relocateOwner = false);
 // Only verified bytecode is retained. Unfinished staging attempts never
 // become part of a reusable package.
 class PackageStagedPrograms final : public StagedMacroStore {
@@ -96,6 +103,17 @@ private:
 void collectCheckedFunctions(PackageArchive &, const FrontendResult &,
                              const CompiledLibraryTarget &,
                              const LlvmPackageCode &);
+// Checked rows whose definition has one candidate native entry, by symbol:
+// a non-generic instance whose callers read no body fact the row omits.
+using NativeEntryRows =
+    std::map<std::string, std::pair<std::string, std::size_t>>;
+NativeEntryRows nativeEntryCandidates(const PackageArchive &,
+                                      const FrontendResult &,
+                                      const CompiledLibraryTarget &,
+                                      const LlvmPackageCode &);
+// Marks the candidates the backend exported without persistent storage
+// effects; call it after archive.symbols and archive.storage are final.
+void markNativeEntries(PackageArchive &, const NativeEntryRows &);
 PackageArchive snapshotPackage(const CompilationInputs &,
                                const CompiledLibraryTarget &,
                                const std::string &identity, LlvmPackageCode &,

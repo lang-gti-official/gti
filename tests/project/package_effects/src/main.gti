@@ -1,0 +1,10 @@
+import numbers;
+int main() {
+    if (numbers::read() != 5) return 4;
+    numbers::total = 11;
+    int& other = numbers::borrow(numbers::other);
+    if (numbers::bump() != 12 || numbers::total != 12) return 1;
+    int& live = numbers::borrow(numbers::total);
+    if (numbers::read() != live) return 2;
+    return other == 1 ? 0 : 3;
+}

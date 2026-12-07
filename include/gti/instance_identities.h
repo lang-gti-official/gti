@@ -1,10 +1,17 @@
 #pragma once
 
+#include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace lang {
 class SemanticModel;
+struct FunctionInfo;
+[[nodiscard]] std::string packageBorrowContract(const FunctionInfo &);
+struct SymbolRecord;
+[[nodiscard]] std::string packageStorageKey(std::string_view scope,
+                                            const SymbolRecord &);
 class HirProgram;
 
 // Dense indexes are snapshot-local lookup handles only. A nonempty entry is a
@@ -17,4 +24,16 @@ struct PersistentInstanceIdentities {
 
 [[nodiscard]] PersistentInstanceIdentities
 persistentInstanceIdentities(const SemanticModel &, const HirProgram &);
+
+// Lookup before body demand and again at the lowering boundary. Only concrete
+// identities whose call contract can be reconstructed without a body qualify.
+class PackageInstanceKeys {
+  struct Impl;
+  std::unique_ptr<Impl> impl;
+
+public:
+  PackageInstanceKeys(const SemanticModel &, const HirProgram &);
+  ~PackageInstanceKeys();
+  [[nodiscard]] std::string symbol(std::string_view package, std::size_t id);
+};
 } // namespace lang

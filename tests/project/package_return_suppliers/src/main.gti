@@ -1,0 +1,7 @@
+import numbers;
+int main() {
+    numbers::Box box{};
+    int local = 42;
+    int& ref = numbers::pick(false, box.get(), local);
+    return ref == 42 && box.get() == 13 ? 0 : 1;
+}

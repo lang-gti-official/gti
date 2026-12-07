@@ -241,6 +241,9 @@ MirLowerer::takeReachablePrefix(MirProgram &&program,
       !trim(program.destructors, reachable.destructorInstances().size()) ||
       !trim(program.lambdas, reachable.lambdaInstances().size()))
     return std::nullopt;
+  std::erase_if(program.checkedPackageDefinitions_, [&](const auto &row) {
+    return row.first > program.functions.size();
+  });
   std::erase_if(program.noAmbientStorageImports_,
                 [&](auto id) { return id > program.functions.size(); });
 
@@ -479,6 +482,14 @@ MirLowerer::lowerProgram(const HirProgram &source,
   result.program.functions.reserve(functions.size());
   for (const HirFunctionInstance &instance : functions) {
 
+    // Only the verified producer can supply these effects. An editor
+    // omission has neither a checked definition nor a storage proof.
+    if (instance.bodyOmitted && source.packageEntries().contains(instance.id)) {
+      const auto &effects = source.packageEntries().at(instance.id).storage;
+      result.program.checkedPackageDefinitions_.emplace(instance.id, effects);
+      if (effects.empty())
+        result.program.noAmbientStorageImports_.insert(instance.id);
+    }
     if (instance.source && !instance.source->body() && !instance.bodyOmitted &&
         instance.linkage == LanguageLinkage::Gti) {
       const auto &units = source.analysisSeal().sourceGraph.units;

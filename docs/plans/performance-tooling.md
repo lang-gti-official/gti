@@ -175,9 +175,34 @@ remaining steps towards avoiding unchanged dependency work.
 The compiler now derives private native names from concrete instance
 identities. The cross-process test relocates the entry, adds an unrelated
 reachable function and changes a lambda body. The work bounds stay unchanged.
-The next slice must validate dependency records by identity, install checked
-summaries and link package code without regenerating LLVM IR to identify it.
-The current package matching rules and all borrow checks still apply.
+
+### RFC 0016 slice 5
+
+Development package objects now bind by concrete input identity before body
+lowering. The same fixture imports three checked definitions at five call
+sites. The logic edit records 514 body analyses (280 generic), 149 HIR
+functions, 285 MIR bodies over four passes, 642 MIR checks and 168 emitted
+LLVM functions. The rebuilt executable matches a cache-disabled build byte
+for byte on macOS arm64.
+
+This first index covered closed native definitions with a verified absence
+of ambient storage access and no body-dependent return loans.
+
+### RFC 0016 slice 6
+
+The package index now supports parameter and receiver loans and verified
+reads and writes of named scalar globals. The storage project test imports
+three definitions, checks that the application and package observe the same
+value, then changes a reader into a transitive writer. Both cached and
+cache-disabled builds must reject the caller's live loan. A second test
+imports a receiver projection and a function with two possible suppliers.
+It must reject an escaping local even when the call passes a constant flag.
+
+The original work-count fixture exercises neither new case. Its slice 5
+bounds still apply. Remaining work includes calls with body-local places,
+storage that requires cleanup, and standard-library instances outside the
+package's coverage. Reducing the count of those upstream body analyses is
+the goal for subsequent work.
 
 ### Generic instances analysed once per build (2026-12-07)
 

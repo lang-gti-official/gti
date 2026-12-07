@@ -225,10 +225,20 @@ void SourceGraph::markVerifiedProjectBodies(SourceUnitId id) {
     throw std::invalid_argument("invalid verified project body provenance");
   unit->verifiedProjectBodies = true;
 }
+void SourceGraph::attachPackageEntries(
+    SourceUnitId id, std::shared_ptr<const CheckedPackageEntries> entries) {
+  auto *unit = findUnit(id);
+  if (!unit || unit->entry ||
+      (!unit->packageIdentity && !isCompilerTrusted(id)) || !entries ||
+      entries->scope.empty())
+    throw std::invalid_argument("invalid checked package entry provenance");
+  unit->packageEntries.push_back(std::move(entries));
+}
 void SourceGraph::clearVerifiedPackageBodies() {
   for (auto &unit : units) {
     unit.verifiedPackageBodies = false;
     unit.verifiedProjectBodies = false;
+    unit.packageEntries.clear();
     unit.checkedFunctions.reset();
     unit.checkedTypes.reset();
   }

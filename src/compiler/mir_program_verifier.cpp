@@ -2650,8 +2650,12 @@ mirFieldTypeThroughBases(const MirProgram &program,
                       constructorTarget->parameterTypes[index] ==
                           argumentInput->info.type
                 : functionTarget &&
-                      functionTarget->definitionKind ==
-                          MirDefinitionKind::Source &&
+                      (functionTarget->definitionKind ==
+                           MirDefinitionKind::Source ||
+                       (functionTarget->definitionKind ==
+                            MirDefinitionKind::Declaration &&
+                        program.checkedPackageDefinition(
+                            functionTarget->id))) &&
                       functionTarget->linkage == LanguageLinkage::Gti &&
                       index < functionTarget->parameterTypes.size() &&
                       functionTarget->parameterTypes[index] ==
@@ -8524,6 +8528,9 @@ staticStorageLoan(const MirProgram &program, const MirBody &body,
   }
   std::optional<MirStoredCarrierReference> storedCarrierReference;
   const MirLoan *storedCarrierEntryLoan = nullptr;
+  // A checked package declaration has no body here: its producer verified the
+  // entry loans. The signature-level contract below is still checked.
+  const bool bodyless = instance.definitionKind != MirDefinitionKind::Source;
   bool dynamicTextCarrier = false;
   bool abstractCarrierValue = false;
   switch (instance.returnBorrowOrigin) {
@@ -8560,7 +8567,7 @@ staticStorageLoan(const MirProgram &program, const MirBody &body,
                 "receiver carrier return has no unique stored entry");
           storedCarrierEntryLoan = &candidate;
         }
-        if (storedCarrierEntryLoan == nullptr)
+        if (storedCarrierEntryLoan == nullptr && !bodyless)
           return invalidSummary(
               "receiver carrier return has no exact stored entry");
       }
@@ -8715,7 +8722,7 @@ staticStorageLoan(const MirProgram &program, const MirBody &body,
           }
           storedCarrierEntryLoan = &loan;
         }
-        if (storedCarrierEntryLoan == nullptr) {
+        if (storedCarrierEntryLoan == nullptr && !bodyless) {
           return invalidSummary(
               "stored-carrier return dependency has no exact entry loan");
         }

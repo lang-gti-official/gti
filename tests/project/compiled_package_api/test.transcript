@@ -17,6 +17,10 @@ stdout: second
 stderr: reused verified code for runtime text edits
 stderr: reused compiled package code at
 $ cp src/main.gti valid.gti
+$ sh -c "sed 's/import ui;/import ui.framework.values;/' valid.gti > src/main.gti"
+$ gti run --verbose
+stdout: second
+stderr: imported 4 checked package instances before body lowering
 $ cp ../escape.gti src/main.gti
 $ gti build
 ? 65
