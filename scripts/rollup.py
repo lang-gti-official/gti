@@ -43,6 +43,7 @@ SHA = re.compile(r"[0-9a-f]{40}\Z")
 REQUEUE_MARKER = "<!-- gti-rollup-requeue -->"
 PARTIAL_MARKER = "<!-- gti-rollup-partial -->"
 GATE_MARKER = "<!-- gti-rollup-red-gate "
+QUEUE_MARKER = "<!-- gti-rollup-queue-failure "
 SECRETS = ("GTI_ROLLUP_APP_ID", "GTI_ROLLUP_APP_PRIVATE_KEY")
 SETUP = '.github/README.md, section "Rollup bot"'
 MISSING_TOKEN = ("GH_TOKEN is not set. The rollup bot writes only with a GitHub App installation token minted "
@@ -444,7 +445,7 @@ class Rollup:
         for pr in rollups:
             record = self.manifest(pr)
             busy |= {member["pr"] for member in (record or {}).get("members", [])}
-        queued = self.queued()
+        queued, history = self.queued(), self.queue_runs()
         candidates = []
         for pr in open_prs:
             if is_rollup(pr):
@@ -456,6 +457,8 @@ class Rollup:
                     reason = "CI gate has not passed on the head"
                     if run and run.get("status") == "completed" and run.get("conclusion") == "failure":
                         self.note_red_gate(pr, run)
+                elif self.failed_in_queue(pr, run, history.get(pr["number"])):
+                    reason = "the merge queue rejected this head"
             if reason:
                 if labels(pr) & ELIGIBLE:
                     report["skipped"].append({"pr": pr["number"], "reason": reason})
@@ -587,6 +590,26 @@ class Rollup:
                              f"({run.get('html_url') or 'see the Checks tab'}), so the rollup bot skips this PR. "
                              "It stays labelled for rollup but will not be composed, retried or reported again "
                              "until a new head passes the gate. Fix the failure and push.")
+
+    def failed_in_queue(self, pr, gate, run):
+        """Whether the queue's `CI gate` failed since this head's own gate passed, saying so once per head.
+
+        Queueing such a head again only repeats the failure, and each repeat
+        ends with a CI run that wakes the bot (2026-12-07: #827 failed 70
+        times). A new head, or a new pull-request gate on this one, retries.
+        """
+        if not run or run.get("status") != "completed":
+            return False
+        started = ready_time({"completed_at": run.get("created_at")})
+        if started <= ready_time(gate) or (self.gate(run.get("head_sha")) or {}).get("conclusion") != "failure":
+            return False
+        number, head = pr["number"], pr["head"]["sha"]
+        marker = f"{QUEUE_MARKER}{head} -->"
+        if not self.has_comment(number, marker):
+            self.comment(number, f"{marker}\nThe merge queue's `CI gate` failed on head `{head[:12]}` "
+                                 f"({run.get('html_url')}), so the rollup bot no longer queues it. Fix the failure and "
+                                 "push, or re-run this PR's CI if the failure is not its own.")
+        return True
 
     def flag_conflict(self, pr, main, report):
         """Label an open PR that no longer merges with main, whichever path it takes.
