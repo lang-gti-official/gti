@@ -845,6 +845,10 @@ auto SemanticVisitor::Impl::analyzeLambdaCall(
     diagnostics.emplace_back(std::move(diagnostic));
     valid = false;
   }
+  valid = validateCallReceiverAvailable(semanticPlace(call.callee()),
+                                        expressionToken(call.callee()),
+                                        expressionToken(call.callee())) &&
+          valid;
   const auto receiver = loanPlace(call.callee());
   if (access == AccessMode::Mutable)
     recordMutableBindingUse(receiver.root);
@@ -5901,6 +5905,11 @@ auto SemanticVisitor::Impl::validateSelectedFunction(
       return false;
     }
   }
+  if (member != nullptr && !function.staticMember &&
+      !validateCallReceiverAvailable(semanticPlace(member->object()),
+                                     expressionToken(member->object()),
+                                     member->name()))
+    return false;
   const AccessMode selectedReceiverAccess =
       receiverAllowsMutation(function.receiverMutability)
           ? AccessMode::Mutable
@@ -7343,6 +7352,13 @@ auto SemanticVisitor::Impl::resolveOperator(
     diagnostics.emplace_back(std::move(diagnostic));
     return std::nullopt;
   }
+  if (receiverState
+          ? !validateCallReceiverAvailable(receiverState->place, token, token)
+          : !isExplicitMoveReceiver(receiver) &&
+                !validateCallReceiverAvailable(semanticPlace(receiver),
+                                               expressionToken(receiver),
+                                               expressionToken(receiver)))
+    return std::nullopt;
   const bool temporaryReceiver =
       selectedReceiverMode == CallReceiverMode::FreshTemporaryRead ||
       selectedReceiverMode == CallReceiverMode::FreshTemporaryMutable;

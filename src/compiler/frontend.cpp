@@ -738,6 +738,7 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                     }))
       continue;
     if (error.borrow.kind == MirBorrowRejectionKind::UnrepresentedRetention ||
+        error.borrow.kind == MirBorrowRejectionKind::CallerRetention ||
         error.borrow.kind == MirBorrowRejectionKind::ErasedRetention) {
       std::optional<SourceSpan> span = error.source;
       const auto [lowered, source] =
@@ -761,6 +762,9 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                 ? "This callable type cannot represent the input lifetimes "
                   "retained by its target. Use a direct call that preserves "
                   "the target's retention contract."
+            : error.borrow.kind == MirBorrowRejectionKind::CallerRetention
+                ? "This stores text in something that outlives this function, "
+                  "but nothing there keeps the text's owner unchanged."
                 : "This call stores borrowed text, but its input has no "
                   "represented "
                   "owner lifetime or proof that it is ownerless.",

@@ -1,0 +1,22 @@
+// A constructor whose body stores a text parameter needs text that nothing owns.
+import std.string;
+import std.vector;
+class Note {
+public:
+  mut std::string body;
+  Note() : body("a text long enough to be on the heap") {}
+  std::string_view text() { return this.body.view(); }
+  std::string_view edited() mut { this.body = std::string("another text that is on the heap"); return this.body.view(); }
+};
+class List {
+public:
+  mut std::vector<std::string_view> items{};
+  List(std::string_view item) { this.items.push_back(item); }
+};
+int main() {
+  mut Note note{};
+  List fixed{"literal"};
+  List list{note.text()}; //~ ERROR GTI-S2045
+  note.body = std::string("changed");
+  return int32_t(fixed.items.size() + list.items.size());
+}

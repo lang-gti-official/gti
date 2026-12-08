@@ -1,0 +1,21 @@
+// A list of a mutable reference's text does not say what it borrows, so it cannot be returned.
+import std.string;
+import std.vector;
+class Note {
+public:
+  mut std::string body;
+  Note() : body("a text long enough to be on the heap") {}
+  std::string_view text() { return this.body.view(); }
+  std::string_view edited() mut { this.body = std::string("another text that is on the heap"); return this.body.view(); }
+};
+std::vector<std::string_view> texts(mut Note& note) {
+  mut std::vector<std::string_view> result{};
+  result.push_back(note.text());
+  return result; //~ ERROR GTI-S2017
+}
+int main() {
+  mut Note note{};
+  auto all = texts(note);
+  note.body = std::string("changed");
+  return int32_t(all.size());
+}

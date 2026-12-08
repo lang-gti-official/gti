@@ -1128,6 +1128,10 @@ completes in an earlier argument may be followed by a later borrow when no
 other active loan conflicts. Known-disjoint origin places remain valid in
 either order.
 
+The call uses its receiver after the arguments, so an argument may not move the
+receiver or part of it: `p.show(take(std::move(p)))` is rejected (`GTI-S2018`),
+as are the operator, subscript and callable forms.
+
 A plain overloaded subscript or dereference store over a local, parameter,
 receiver, or existing loan uses one non-escaping two-phase mutable call-result
 loan. Target evaluation reserves the exact stable place while leaving its
@@ -3222,18 +3226,27 @@ incompatible owner mutation or destruction. A direct by-value indexed copy
 retains the external owners independently of the container's allocation.
 An element reference instead keeps the container storage borrowed.
 
-This stage has two explicit restrictions. Copies obtained through a borrowing
+This stage has explicit restrictions. Copies obtained through a borrowing
 adapter, including a span or iterator, conservatively retain the physical
 source loan as well as the external owners; they cannot yet survive growth or
 ending the source container's scope. Use a direct indexed copy when that
-independence is required. Also, a class with a user-defined destructor cannot
+independence is required. Within a function, text may be stored in a container
+the caller owns only if the caller passed that text in, or a part of it, as a
+view: each call then accounts for the text it passes. Text the function
+borrows from another argument or from its own locals has no owner the caller
+can see there and is rejected (`GTI-S2045`); so is storing text in a global or
+through a lambda's capture, passing owned text to a constructor whose body
+stores it, and moving a container that holds borrowed text into another. A
+returned container may not hold text of a `mut` reference parameter
+(`GTI-S2017`). Also, a class with a user-defined destructor cannot
 receive dynamic borrowed text in a by-value text field through constructor
 publication. Ordinary construction from ownerless text is allowed, but a
 forwarded generic text pack has no ownerless guarantee and is rejected even
 when its caller passes a literal (`GTI-S2045`). Records with
 ordinary shared reference fields retain their existing checked cleanup support.
 Removing these restrictions requires, respectively, independently proved
-adapter-to-element content projection and destructor receiver-field escape
+adapter-to-element content projection, signatures that say which argument's
+owner a stored view depends on, and destructor receiver-field escape
 contracts. Exclusive borrowed elements are outside this shared-element stage.
 
 The initial surface provides default and size construction, `size`, `capacity`,
