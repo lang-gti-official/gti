@@ -436,7 +436,52 @@ auto SemanticVisitor::Impl::activeCleanupCause(const SemanticType &type) const
   return std::nullopt;
 }
 
+thread_local std::vector<SemanticVisitor::Impl::CapabilityAssumption>
+    *SemanticVisitor::Impl::capabilityAssumptions = nullptr;
+
 auto SemanticVisitor::Impl::typeCapabilities(
+    const SemanticType &type, std::vector<SemanticType> &visiting,
+    ThreadTransferBoundary boundary) const -> ConcurrencyCapabilities {
+  if (!visiting.empty())
+    return assumedTypeCapabilities(type, visiting, boundary);
+  // Recursive state is a greatest fixed point. Each back-edge starts out
+  // assumed capable, and an assumption that its own type then contradicts is
+  // withdrawn until the assumptions agree with what they imply. Transfer can
+  // depend on sharing, so the enclosing path alone does not check them.
+  std::vector<CapabilityAssumption> assumptions;
+  auto *outer = std::exchange(capabilityAssumptions, &assumptions);
+  ConcurrencyCapabilities result;
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    result = assumedTypeCapabilities(type, visiting, boundary);
+    for (std::size_t index = 0; index < assumptions.size(); ++index) {
+      const CapabilityAssumption assumed = assumptions[index];
+      std::vector<SemanticType> assumedVisiting;
+      const ConcurrencyCapabilities actual = assumedTypeCapabilities(
+          assumed.type, assumedVisiting, assumed.boundary);
+      const ConcurrencyCapabilities kept{
+          .transferCapable =
+              assumed.capabilities.transferCapable && actual.transferCapable,
+          .shareCapable =
+              assumed.capabilities.shareCapable && actual.shareCapable};
+      if (kept.transferCapable != assumed.capabilities.transferCapable ||
+          kept.shareCapable != assumed.capabilities.shareCapable) {
+        assumptions[index].capabilities = kept;
+        changed = true;
+      }
+      // An unbounded generic recurrence has no proof.
+      if (assumptions.size() > 64) {
+        capabilityAssumptions = outer;
+        return {};
+      }
+    }
+  }
+  capabilityAssumptions = outer;
+  return result;
+}
+
+auto SemanticVisitor::Impl::assumedTypeCapabilities(
     const SemanticType &type, std::vector<SemanticType> &visiting,
     ThreadTransferBoundary boundary) const -> ConcurrencyCapabilities {
   switch (type.kind) {
@@ -552,12 +597,17 @@ auto SemanticVisitor::Impl::typeCapabilities(
     return {};
   }
   if (nonDecreasingNominalRecurrence(type, visiting)) {
-    // Recursive nominal state is evaluated as a greatest fixed point. A
-    // back-edge contributes no new denial; fields and lifecycle on the
-    // enclosing path still decide the final result. Concrete generic nests
-    // that become structurally smaller are not back-edges and must inspect
-    // the nested instance's fields.
-    return {.transferCapable = true, .shareCapable = true};
+    // A back-edge contributes what the query currently assumes about it;
+    // typeCapabilities checks that assumption. Concrete generic nests that
+    // become structurally smaller are not back-edges and must inspect the
+    // nested instance's fields.
+    for (const CapabilityAssumption &assumed : *capabilityAssumptions)
+      if (assumed.type == type && assumed.boundary == boundary)
+        return assumed.capabilities;
+    const ConcurrencyCapabilities capable{.transferCapable = true,
+                                          .shareCapable = true};
+    capabilityAssumptions->push_back({type, boundary, capable});
+    return capable;
   }
   visiting.push_back(type);
 
