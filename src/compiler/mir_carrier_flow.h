@@ -145,6 +145,16 @@ struct MirConservativeRetention {
 [[nodiscard]] std::map<MirLoanId, MirConservativeRetention>
 conservativeMirRetentions(const MirCarrierFlow &flow);
 
+// Storage only this body keeps alive or unchanged: a place it owns, or one
+// it borrows for the call. Text a formal brought in outlives the call.
+[[nodiscard]] bool mirBodyDependency(const MirBody &body, MirLoanId id);
+// Storage that outlives this body: the caller's, or a capture's.
+[[nodiscard]] bool mirCallerStorage(const MirBody &body,
+                                    const MirCarrierRoot &root);
+// A by-value parameter this body hands on, to its caller or another owner.
+[[nodiscard]] bool mirMovedFormal(const MirBody &body,
+                                  const MirCarrierRoot &root);
+
 // Reuse converged helper summaries while inspecting one immutable program.
 // The program and its bodies must remain unchanged for this object's lifetime.
 // A detached caller body may change between flow queries: its flow is always
@@ -167,6 +177,23 @@ enum class MirClassTypeMatch { First, Unique };
 findMirClassByType(const MirProgram &program, const SemanticType &type,
                    MirClassTypeMatch match);
 
+// Stores into storage that outlives a body, and the dependencies of its
+// returned values that none of its formals supplied.
+struct MirOuterStore {
+  MirBlockId block = 0;
+  MirInstructionId instruction = 0;
+  MirCarrierRoot target;
+  // The stored dependency, and the formal that supplied it if one did.
+  MirLoanId loan = 0;
+  std::optional<std::size_t> formal;
+};
+struct MirOuterStores {
+  std::vector<MirOuterStore> stores;
+  std::vector<std::pair<MirBlockId, MirLoanId>> returns;
+  // Calls with a modeled store whose destination or input is unknown here.
+  std::vector<std::pair<MirBlockId, MirInstructionId>> unknownCalls;
+};
+
 namespace mir_detail {
 struct MirFunctionSummary;
 }
@@ -179,6 +206,11 @@ public:
                                     bool includeBlockEntries = false);
   [[nodiscard]] MirRetainingStoreEffects
   retainingStores(HirFunctionInstanceId function);
+  [[nodiscard]] MirOuterStores
+  outerStores(const MirBody &body,
+              const std::vector<SemanticType> &parameterTypes,
+              const std::vector<HirBindingId> &parameterBindings,
+              std::optional<HirClassInstanceId> owner);
   // The same record for a constructor. Nullopt unless it writes only the new
   // object and its own storage, so no caller needs to see its body.
   [[nodiscard]] std::optional<std::string>

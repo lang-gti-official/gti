@@ -1,0 +1,38 @@
+// A call that can fail may return an array of class objects that is discarded.
+//@ run-pass
+class Passive {
+  int value;
+
+public:
+  Passive(int value) : value(value) {}
+};
+
+class Unique {
+  int value;
+
+public:
+  Unique(int value) : value(value) {}
+  Unique(Unique& other) = delete;
+};
+
+Passive[2] passive(int divisor) {
+  int quotient = 8 / divisor;
+  return {Passive(1), Passive(quotient)};
+}
+
+Unique[2] unique(int divisor) {
+  int quotient = 8 / divisor;
+  return {Unique(1), Unique(quotient)};
+}
+
+Passive[2][2] nested(int divisor) {
+  int quotient = 8 / divisor;
+  return {{Passive(1), Passive(quotient)}, {Passive(3), Passive(quotient)}};
+}
+
+int main() {
+  [[discard]] passive(4);
+  [[discard]] unique(4);
+  [[discard]] nested(4);
+  return 0;
+}
