@@ -1,0 +1,31 @@
+// A call's argument may read, change or move other things, and move the receiver before it is assigned again.
+//@ run-pass
+class Owner {
+public:
+  mut int32_t n;
+  Owner(int32_t n) : n(n) {}
+  Owner(Owner& other) = delete;
+  Owner(Owner&& other) = default;
+  int32_t show(int32_t n) { return this.n + n; }
+  int32_t bump(int32_t n) mut { this.n += n; return this.n; }
+  int32_t operator()(int32_t n) { return this.n + n; }
+  int32_t operator[](int32_t n) { return this.n + n; }
+  int32_t operator+(int32_t n) { return this.n + n; }
+  bool operator==(int32_t n) { return this.n == n; }
+  void operator+=(int32_t n) mut { this.n += n; }
+};
+int32_t take(Owner owner) { return owner.n; }
+Owner pass(Owner owner) { return std::move(owner); }
+int main() {
+  mut Owner a{1};
+  Owner b{10};
+  if (!(a.show(a.show(3)) == 5)) { return 1; }
+  if (!(a.show(a.bump(3)) == 8)) { return 2; }
+  if (!(a + take(std::move(b)) == 14)) { return 3; }
+  a = pass(std::move(a));
+  if (!(a.n == 4)) { return 4; }
+  int32_t n = take(std::move(a));
+  a = Owner(n + 1);
+  if (!(a.show(n) == 9)) { return 5; }
+  return 0;
+}
