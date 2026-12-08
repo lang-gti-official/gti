@@ -1,0 +1,23 @@
+// A later initializer that fails drops the captures made before it, once, latest first.
+//@ run-fail
+//@ stdout: drop 2
+//@ stdout: drop 1
+//@ exit-code: 70
+//@ stderr-contains: division_by_zero
+import std.format;
+
+class Noisy {
+  int32_t id;
+
+public:
+  Noisy(int32_t id) : id(id) {}
+  ~Noisy() { std::println("drop {}", this.id); }
+};
+
+int32_t divide(int32_t by) { return 1 / by; }
+
+int main() {
+  int32_t zero = 0;
+  auto call = [first = Noisy(1), second = Noisy(2), third = divide(zero)]() -> int32_t { return third; };
+  return call();
+}

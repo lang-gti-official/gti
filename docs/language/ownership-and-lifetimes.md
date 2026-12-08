@@ -1784,10 +1784,10 @@ array limitation.
 
 References are borrows and cannot be consumed. Globals require interprocedural
 state and dynamic indexes lack an exact element identity, so those places
-remain rejected as direct `std::move` sources. The explicit
-`[owned = std::move(source)]` initializer moves one enclosing local or by-value
-parameter while constructing the closure. The lambda's body may move it out
-again, which makes the lambda callable once.
+remain rejected as direct `std::move` sources. An
+`[owned = std::move(source)]` capture initializer moves from the enclosing
+scope while constructing the closure. The lambda's body may move the capture
+out again, which makes the lambda callable once.
 Fields reached through a borrowed reference are also rejected because the
 owner state cannot be updated. Passing a temporary to `std::move` is rejected
 because the temporary is already a value.
@@ -1913,10 +1913,35 @@ not ownership of that referent. Ordinary call-site exclusivity rules reject
 overlapping mutable/mutable and mutable/read-only inputs before the pack is
 formed. Forwarding does not make the immutable grouped binding reseatable.
 
+### Capture Initializers
+
+A capture may be given a value by any expression:
+
+```gti
+auto call = [next = count + 1, name = this.name.clone(), owned = std::move(buffer), made = make()]() -> int {
+  return next + int(name.size()) + owned.read() + made.read();
+};
+```
+
+The initializer belongs to the enclosing scope: it sees that scope's names and
+not the other captures of its own list. It runs once, when the closure is made,
+left to right with the rest of the list. The capture's type is the type that
+`auto name = initializer;` would give a local, and the same rules say what the
+initializer may be: an ordinary place is copied, a move-only one needs
+`std::move` (`GTI-S2003`), and a fresh value is moved into the closure, which
+drops it with its other captures. If a later initializer leaves, through a
+failure or `?`, the captures already made are dropped, latest first.
+
+A value that borrows keeps its loan in the closure, exactly as a captured local
+of that type does. A later initializer in the same list may not conflict with a
+borrow an earlier capture took (`GTI-S2017`), as for the arguments of one call.
+Text that an expression borrows from a local owner needs a name first
+(`GTI-S2045`): write `std::string_view view = owner.view();` and capture `view`.
+
 ### Changing And Moving Out Owned Captures
 
-A lambda's owned captures, `[name]` and `[name = std::move(source)]`, are
-read-only in its body unless the capture list marks them `mut`:
+A lambda's owned captures, `[name]` and `[name = expression]`, are read-only
+in its body unless the capture list marks them `mut`:
 
 ```gti
 int total = 10;
@@ -1928,8 +1953,8 @@ add(1);  // 11
 add(1);  // 12; the enclosing `total` is still 10
 ```
 
-`mut` works the same way with a move: `[mut items = std::move(items)]`. The
-change is kept between calls, so a lambda with a `mut` capture needs mutable
+`mut` works the same way with an initializer, `[mut items = std::move(items)]`.
+The change is kept between calls, so a lambda with a `mut` capture needs mutable
 access to be called: a `mut` binding or parameter, or
 `std::function<R(Args...) mut>`. A lambda called where it is written, or
 through `std::move`, belongs to the calling expression and needs no binding.

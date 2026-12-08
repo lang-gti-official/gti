@@ -3903,11 +3903,72 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
                  (capture.kind == MirOperandKind::Loan && loan &&
                   (access == AccessMode::ReadOnly ||
                    loan->access == AccessMode::Mutable)));
+            const auto captureTraits =
+                concreteMirTypeTraits(program, lambda->captureTypes[index]);
+            const bool copyable = captureTraits && captureTraits->copyable;
+            // A capture's own initializer makes its value: a copy, or a value
+            // that only this closure takes.
+            const auto ownedValue = [&](const MirOperand &operand) {
+              if (operand.kind != MirOperandKind::Value ||
+                  body.findValue(operand.value) == nullptr)
+                return false;
+              const auto *producer = linearDefinition(body, operand.value);
+              if (producer != nullptr &&
+                  producer->kind == MirInstructionKind::Move)
+                return false;
+              if (copyable)
+                return true;
+              if (producer != nullptr &&
+                  producer->kind == MirInstructionKind::Load)
+                return false;
+              MirPlaceId root = 0;
+              for (const MirValueUse &use : body.usesOf(operand.value)) {
+                if (use.kind == MirValueUseKind::InstructionOperand &&
+                    use.instruction == instruction.id &&
+                    use.operandIndex == index)
+                  continue;
+                const auto *place = use.kind == MirValueUseKind::PlaceRoot
+                                        ? body.findPlace(use.place)
+                                        : nullptr;
+                if (place == nullptr || root != 0 ||
+                    !place->projections.empty())
+                  return false;
+                root = place->id;
+              }
+              // The value's own place is there to drop it if a later
+              // initializer leaves.
+              return root == 0 ||
+                     std::all_of(
+                         body.blocks.begin(), body.blocks.end(),
+                         [&](const MirBlock &other) {
+                           const auto &left = other.terminator.value;
+                           return !(left && left->place == root) &&
+                                  std::none_of(
+                                      other.instructions.begin(),
+                                      other.instructions.end(),
+                                      [&](const MirInstruction &user) {
+                                        return (user.kind !=
+                                                    MirInstructionKind::Drop &&
+                                                user.destination == root) ||
+                                               (user.receiver &&
+                                                user.receiver->place == root) ||
+                                               std::any_of(
+                                                   user.operands.begin(),
+                                                   user.operands.end(),
+                                                   [&](const auto &input) {
+                                                     return input.place == root;
+                                                   });
+                                      });
+                         });
+            };
             const bool exactMode =
                 borrowed ? exactBorrow
                 : mode == LambdaCaptureMode::Copy
-                    ? capture.kind == MirOperandKind::Copy && capture.place != 0
-                    : movedValueInto(body, capture, instruction.id, index);
+                    ? (capture.kind == MirOperandKind::Copy &&
+                       capture.place != 0) ||
+                          (copyable && ownedValue(capture))
+                    : movedValueInto(body, capture, instruction.id, index) ||
+                          ownedValue(capture);
             if (!exactType || !exactMode) {
               return verificationFailure(
                   body, owner,

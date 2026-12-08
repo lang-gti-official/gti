@@ -10257,6 +10257,9 @@ auto SemanticVisitor::Impl::appendTransientMutationPlaces(
     appendTransientMutationPlaces(set->value(), places);
   } else if (const auto *unary = exprAs<Unary>(expression.get())) {
     appendTransientMutationPlaces(unary->right(), places);
+  } else if (const auto *lambda = exprAs<Lambda>(expression.get())) {
+    for (const LambdaCapture &capture : lambda->captures())
+      appendTransientMutationPlaces(capture.initializer, places);
   }
 }
 
@@ -10413,6 +10416,9 @@ auto SemanticVisitor::Impl::appendTransientReadPlaces(
     appendTransientReadPlaces(set->value(), places, productions);
   } else if (const auto *unary = exprAs<Unary>(expression.get())) {
     appendTransientReadPlaces(unary->right(), places, productions);
+  } else if (const auto *lambda = exprAs<Lambda>(expression.get())) {
+    for (const LambdaCapture &capture : lambda->captures())
+      appendTransientReadPlaces(capture.initializer, places, productions);
   }
 }
 

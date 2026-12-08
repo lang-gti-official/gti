@@ -2565,6 +2565,10 @@ private:
 
   void analyzeInferredVariable(const VariableDecl &declaration);
 
+  // The type of a capture that its own initializer makes, as `auto` infers
+  // it; Unknown after a diagnostic.
+  SemanticType analyzeCaptureValue(const LambdaCapture &capture);
+
   bool reportMissingLambdaCapture(const Token &use);
 
   [[nodiscard]] const SemanticTypeTraits *
