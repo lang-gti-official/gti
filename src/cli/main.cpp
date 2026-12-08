@@ -276,8 +276,12 @@ struct ProjectOptions {
         (plan->targetKind() == lang::driver::ProjectTargetKind::Executable ||
          plan->targetKind() == lang::driver::ProjectTargetKind::Test);
     const bool enabled = incremental.value_or(eligible && !codegenUnits);
-    return {codegenUnits.value_or(enabled ? 8u : 1u),
-            codegenThreads.value_or(0), enabled};
+    // Optimizing a unit takes long enough to make more of them worthwhile.
+    const bool optimized =
+        plan && (plan->optimization() == lang::OptimizationLevel::O2 ||
+                 plan->optimization() == lang::OptimizationLevel::O3);
+    const unsigned units = !enabled ? 1 : optimized ? 16 : 8;
+    return {codegenUnits.value_or(units), codegenThreads.value_or(0), enabled};
   }
 
   std::optional<lang::RawPointerAuditMode> rawPointerAudit;
@@ -536,7 +540,7 @@ void printUsage(std::ostream &stream) {
          "(explicit count overrides the default).\n"
          "      --incremental    Reuse unchanged build work (default for "
          "hosted "
-         "project executables and tests, 8 units).\n"
+         "project executables and tests, 8 units or 16 with -O2 and -O3).\n"
          "      --no-incremental Disable incremental project compilation.\n"
          "      --codegen-threads <N>  Bound code generation workers.\n"
          "      --backend <name> Select llvm or cpp for executable builds "
@@ -1706,10 +1710,9 @@ ArgumentResult parseProjectArguments(int argc, char *argv[],
           << "gti: --incremental requires at least two code generation units\n";
       return ArgumentResult::ExitFailure;
     }
-    if (!options.codegenUnits)
-      options.codegenUnits = 8;
   }
-  if ((options.codegenUnits || options.codegenThreads) &&
+  if ((options.codegenUnits || options.codegenThreads ||
+       options.incremental.value_or(false)) &&
       (!buildsExecutable(options.command) || options.emitMir ||
        options.noBuild || options.backend == lang::BackendKind::Cpp)) {
     std::cerr << "gti: code generation units require an LLVM build\n";

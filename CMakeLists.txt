@@ -779,6 +779,7 @@ add_library(
   "src/compiler/llvm/admission.cpp"
   "src/compiler/llvm/coverage.cpp"
   "src/compiler/llvm/session.cpp"
+  "src/compiler/llvm/optimized_units.cpp"
   "src/compiler/llvm/package_code.cpp"
   "src/compiler/llvm/loop_invariants.cpp"
   "src/compiler/llvm/checked_reductions.cpp"

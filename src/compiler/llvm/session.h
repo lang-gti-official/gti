@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/llvm_admission.h"
+#include "optimized_units.h"
 
 #include <llvm/ADT/STLFunctionalExtras.h>
 #include <llvm/ADT/StringMap.h>
@@ -35,6 +36,10 @@ makeMachine(const TargetInfo &target, LlvmBackendOptions options);
     llvm::Module &module, const TargetInfo &target, LlvmBackendOptions options,
     llvm::function_ref<void(unsigned, llvm::LLVMContext &)> testProbe = {},
     llvm::function_ref<unsigned(const llvm::Function &)> sourcePartition = {});
+
+[[nodiscard]] BackendArtifact
+emitOptimizedUnits(llvm::Module &module, const TargetInfo &target,
+                   const LlvmBackendOptions &options, UnitHomes home);
 
 // Drop unused declarations from a source-partition clone before writing it.
 // Keep definitions and references from either IR or metadata.
@@ -139,6 +144,7 @@ private:
   std::map<std::string, llvm::GlobalVariable *> textLiterals_;
   void publishBaseDefinitions();
   void linkReplacement();
+  BackendArtifact emitOptimizedProgram();
 };
 
 [[nodiscard]] std::string emitMachineObject(llvm::Module &module,

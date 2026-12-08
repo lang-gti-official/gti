@@ -1,0 +1,31 @@
+import library;
+import numbers;
+import shapes;
+import std.format;
+import std.string;
+import std.vector;
+
+class Circle : public Shape {
+public:
+  Circle() = default;
+  int area() override { return 5; }
+};
+
+class Counter : public Listener {
+public:
+  Counter() = default;
+  int notify(int value) override { return scaled(value); }
+};
+
+int twist(int value) { return value + 7; }
+
+int main(int argc, std::vector<std::string> argv) {
+  Square square{3};
+  Circle circle{};
+  Counter counter{};
+  std::println("areas {} {}", measure(square), measure(circle));
+  std::println("sum {}", publish(counter, 4));
+  std::println("apply {}", apply(twist, scaled(1)));
+  std::println("calls {}", scaled_calls());
+  return checked(argc - 1);
+}
