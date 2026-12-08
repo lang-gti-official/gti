@@ -3287,11 +3287,12 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
   };
   // Storage only this body keeps alive or unchanged: a place it owns, or one
   // it borrows for the call. Text a formal brought in outlives the call.
-  const auto bodyDependency = [&](MirLoanId id) {
+  const auto bodyDependency = [&](MirLoanId id, bool writable = false) {
     const auto *loan = body.findLoan(id);
     if (!loan || loan->kind != MirLoanKind::Stored ||
-        loan->access != AccessMode::ReadOnly || loan->entry || loan->escapes ||
-        loan->storedDependency || loan->lifecycleBound || loan->twoPhase)
+        (loan->access != AccessMode::ReadOnly && !writable) || loan->entry ||
+        loan->escapes || loan->storedDependency || loan->lifecycleBound ||
+        loan->twoPhase)
       return false;
     // Parents precede their children.
     for (const auto *parent = body.findLoan(loan->parent); parent;
@@ -3388,9 +3389,17 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                                 textType(value.info.type);
                        });
   };
-  // An object holding a reference this function took, such as `View(formal)`.
-  const auto bodyReference = [&](MirLoanId id) {
-    if (body.kind != MirBodyKind::Function || !bodyDependency(id))
+  // An object holding a reference this body took, such as `View(formal)`,
+  // kept where only the caller could protect the referent. A constructor can
+  // set its own fields: its caller sees what they borrow.
+  const auto bodyReference = [&](const MirInstruction &instruction,
+                                 const MirCarrierRoot &target, MirLoanId id) {
+    if (!callerStorage(target) || !bodyDependency(id, true) ||
+        (body.kind != MirBodyKind::Function &&
+         body.kind != MirBodyKind::Destructor &&
+         (body.kind != MirBodyKind::Constructor ||
+          (target.kind == MirPlaceRootKind::This &&
+           instruction.kind != MirInstructionKind::Call))))
       return false;
     const auto *loan = body.findLoan(id);
     return loan->producedBy != 0 &&
@@ -5178,12 +5187,12 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
           if (held && (callerStorage(target) || movedFormal(target)))
             for (const auto loan : *held) {
               const bool text = bodyText(loan);
-              if (!text && !(callerStorage(target) && bodyReference(loan)))
+              if (!text && !bodyReference(instruction, target, loan))
                 continue;
-              auto rejected = failure(body, owner,
-                                      "caller storage keeps loan " +
-                                          std::to_string(loan),
-                                      block.id, instruction.id);
+              auto rejected =
+                  failure(body, owner,
+                          "caller storage keeps loan " + std::to_string(loan),
+                          block.id, instruction.id);
               rejected.errors.back().borrow = {
                   .kind = text ? MirBorrowRejectionKind::CallerRetention
                                : MirBorrowRejectionKind::CallerReference,

@@ -2095,13 +2095,18 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         // call without a represented result loan.
         produced = Fact{};
         expiredProduced = Fact{};
-        if (!localConstruction) {
-          // Unknown effects already prevent loan shortening below.
-        } else if (mir_detail::generatedDefaultConstruction(instruction)) {
-          produced = empty();
-          expiredProduced = empty();
-        } else if (const auto *constructor = program->findConstructorInstance(
-                       *instruction.constructorTarget)) {
+        if (mir_detail::generatedDefaultConstruction(instruction)) {
+          if (localConstruction) {
+            produced = empty();
+            expiredProduced = empty();
+          }
+        } else if (const auto *constructor =
+                       program && instruction.constructorTarget
+                           ? program->findConstructorInstance(
+                                 *instruction.constructorTarget)
+                           : nullptr) {
+          // A constructor can also write elsewhere, which its completeness
+          // below still answers for.
           const auto construction =
               deriveConstructorEffects(*constructor, context);
           if (construction.complete && instruction.operands.size() ==
@@ -2109,12 +2114,22 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             produced = empty();
             expiredProduced = empty();
             for (const auto &effect : construction.effects) {
-              if (effect.destination.kind != MirPlaceRootKind::This)
+              // A fresh object's self-reference is not an external supplier.
+              if (effect.destination.kind != MirPlaceRootKind::This ||
+                  effect.source.kind == MirPlaceRootKind::This)
                 continue;
               const auto index = mirRetainingParameterIndex(
                   constructor->body, constructor->parameterTypes,
                   constructor->parameterBindings, effect.source);
-              if (!index || *index >= instruction.operands.size()) {
+              const auto text = [&] {
+                const auto kind = constructor->parameterTypes[*index].kind;
+                return kind == SemanticType::StringView ||
+                       kind == SemanticType::CString;
+              };
+              // Text contracts answer for text that a constructor also passes
+              // on; only a private one states its exact text.
+              if (!index || *index >= instruction.operands.size() ||
+                  (!localConstruction && text())) {
                 produced.reset();
                 expiredProduced.reset();
                 break;
@@ -3843,6 +3858,24 @@ MirCarrierAnalysis::retainingStores(HirFunctionInstanceId id) {
     return {};
   solveCallEffects(function->body, context, function);
   return context.callEffects.at(id);
+}
+
+std::vector<std::size_t>
+MirCarrierAnalysis::constructedFrom(HirConstructorInstanceId id) {
+  auto &context = implementation->context;
+  const auto *constructor = context.program->findConstructorInstance(id);
+  if (!constructor)
+    return {};
+  solveCallEffects(constructor->body, context);
+  std::vector<std::size_t> parameters;
+  for (const auto &effect :
+       deriveConstructorEffects(*constructor, context).effects)
+    if (effect.destination.kind == MirPlaceRootKind::This)
+      if (const auto index = mirRetainingParameterIndex(
+              constructor->body, constructor->parameterTypes,
+              constructor->parameterBindings, effect.source))
+        parameters.push_back(*index);
+  return parameters;
 }
 
 std::optional<std::string>

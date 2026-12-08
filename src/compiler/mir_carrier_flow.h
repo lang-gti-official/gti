@@ -179,6 +179,10 @@ public:
                                     bool includeBlockEntries = false);
   [[nodiscard]] MirRetainingStoreEffects
   retainingStores(HirFunctionInstanceId function);
+  // The constructor's parameters whose contents the new object keeps. Those
+  // of an incomplete summary only add obligations.
+  [[nodiscard]] std::vector<std::size_t>
+  constructedFrom(HirConstructorInstanceId constructor);
   // The same record for a constructor. Nullopt unless it writes only the new
   // object and its own storage, so no caller needs to see its body.
   [[nodiscard]] std::optional<std::string>
