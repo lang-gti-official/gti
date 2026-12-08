@@ -3660,6 +3660,8 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
       if (operand->kind == MirOperandKind::Loan)
         return namesElement(operand->loan);
       const auto *place = body.findPlace(operand->place);
+      if (place && place->root == MirPlaceRootKind::Loan)
+        return namesElement(place->loan);
       if (!place || place->root != MirPlaceRootKind::Binding)
         return false;
       const auto carried = bindingLoans.find(place->binding);
