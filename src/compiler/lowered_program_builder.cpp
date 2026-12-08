@@ -2135,7 +2135,7 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
         const auto found = entry.storageNames.find(root);
         const auto name = found == entry.storageNames.end() ? std::string()
                                                             : found->second;
-        if (name.empty() ||
+        if (name.empty() || !record->symbols.contains(name) ||
             !rebound.emplace(name, mode == AccessMode::Mutable).second ||
             (lowered.compiledModuleStorage_.contains(root) &&
              lowered.compiledModuleStorage_.at(root) != name)) {

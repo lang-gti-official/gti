@@ -684,22 +684,23 @@ std::string packageBorrowContract(const FunctionInfo &f) {
   }
 }
 
-std::string packageStorageKey(std::string_view scope, const SymbolRecord &s) {
+std::string packageStorageKey(const SourceGraph &graph,
+                              const SymbolRecord &s) {
   // Only named storage can be shared. The application owns the plan that
-  // initializes it and cleans it up. The scope identifies the sources, and so
-  // the layout of any type.
-  if (s.kind != SymbolKind::GlobalVariable || s.generated || s.expansion ||
+  // initializes it and cleans it up. Objects that share storage were compiled
+  // from the same sources, and so agree on its type.
+  const auto *unit = graph.findUnit(s.sourceUnit);
+  if (!unit || graph.isCompilerTrusted(s.sourceUnit) ||
+      !unit->packageIdentity || !unit->packageRelativePath || s.kind != SymbolKind::GlobalVariable || s.generated || s.expansion ||
       s.internalLinkage || s.staticMember || s.qualifiedName.empty())
     return {};
   try {
     Recipe r;
     r.add("checked-package-storage-2");
-    r.add(scope);
+    r.add(*unit->packageIdentity);
+    r.add(*unit->packageRelativePath);
     r.add(s.qualifiedName);
     r.number(s.nameSpan.start);
-    r.number(unsigned(s.type.kind));
-    r.number(s.mutableBinding);
-    r.number(s.threadLocal);
     return std::string(compiledModuleDataPrefix) + r.finish();
   } catch (const Unavailable &) {
     return {};

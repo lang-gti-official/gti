@@ -85,8 +85,6 @@ struct LlvmPackageCode {
   PackageStorageEffects storageEffects;
   PackageRetentions retentions;
   std::map<std::size_t, std::string> storageSymbols;
-  // Storage of the packages this one uses, which their objects define.
-  std::set<std::string> importedStorage;
   // Stable source paths let a consumer isolate its concrete instantiations of
   // library code from app code in the incremental LLVM object cache.
   std::map<unsigned, std::string> partitionSources;

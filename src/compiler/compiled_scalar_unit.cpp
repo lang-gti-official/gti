@@ -18,10 +18,9 @@
 #include <stdexcept>
 namespace lang {
 PackageEntrySymbols projectPackageEntries(
-    const SemanticModel &model, const HirProgram &hir, const MirProgram &mir,
+    const SourceGraph &graph, const SemanticModel &model, const HirProgram &hir, const MirProgram &mir,
     std::string_view scope, PackageStorageEffects &storage,
-    PackageRetentions &retentions, std::map<SymbolId, std::string> &roots,
-    std::set<std::string> &importedStorage) {
+    PackageRetentions &retentions, std::map<SymbolId, std::string> &roots) {
   PackageInstanceKeys keys(model, hir);
   const auto summaries = packageStorageSummaries(mir);
   const auto &closed = summaries.functions;
@@ -30,7 +29,7 @@ PackageEntrySymbols projectPackageEntries(
   std::set<SymbolId> constants;
   const auto share = [&](SymbolId id) {
     const auto *s = model.database().findSymbol(id);
-    auto name = s ? packageStorageKey(scope, *s) : std::string{};
+    auto name = s ? packageStorageKey(graph, *s) : std::string{};
     if (name.empty())
       return;
     if (!names.insert(name).second)
@@ -55,13 +54,6 @@ PackageEntrySymbols projectPackageEntries(
   }
   std::erase_if(
       roots, [&](const auto &row) { return duplicates.contains(row.second); });
-  std::map<SymbolId, std::string> imported;
-  for (const auto &[id, entry] : hir.packageEntries())
-    imported.insert(entry.storageNames.begin(), entry.storageNames.end());
-  for (const auto &[id, name] : imported) {
-    roots.erase(id);
-    importedStorage.insert(name);
-  }
   PackageEntrySymbols entries;
   std::set<std::string> seen, ambiguous;
   for (const auto &f : hir.functionInstances()) {
@@ -86,12 +78,10 @@ PackageEntrySymbols projectPackageEntries(
           if (access.access == AccessMode::ReadOnly &&
               constants.contains(access.symbol))
             return true;
-          const auto own = roots.find(access.symbol);
-          const auto other = imported.find(access.symbol);
-          if (own == roots.end() && other == imported.end())
+          const auto root = roots.find(access.symbol);
+          if (root == roots.end())
             return false;
-          effects[own != roots.end() ? own->second : other->second] |=
-              access.access == AccessMode::Mutable;
+          effects[root->second] |= access.access == AccessMode::Mutable;
           return true;
         });
     if (!shared || effects.size() > 256 ||

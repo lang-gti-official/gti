@@ -2833,26 +2833,19 @@ private:
             if (entry.storage.size() != effects->second.size())
               continue;
           } else if (effects != entries->storage.end()) {
-            // Rebind only within this authenticated source closure. A missing
-            // or ambiguous storage root requires the original source body.
-            // It may be in a package that this one uses.
+            // A missing or ambiguous storage root requires the original source
+            // body.
             if (!packageRoots) {
               packageRoots.emplace();
               for (const auto &s : baseModel->database().symbols()) {
                 if (s.kind != SymbolKind::GlobalVariable)
                   continue;
-                auto *sourceUnit = packageGraph->findUnit(s.sourceUnit);
-                if (!sourceUnit ||
-                    packageGraph->isCompilerTrusted(s.sourceUnit))
+                auto name = packageStorageKey(*packageGraph, s);
+                if (name.empty())
                   continue;
-                for (const auto &record : sourceUnit->packageEntries) {
-                  auto name = packageStorageKey(record->scope, s);
-                  if (record->application || name.empty())
-                    continue;
-                  auto [it, inserted] = packageRoots->emplace(name, s.id);
-                  if (!inserted && it->second != s.id)
-                    it->second = 0;
-                }
+                auto [it, inserted] = packageRoots->emplace(name, s.id);
+                if (!inserted)
+                  it->second = 0;
               }
             }
             for (const auto &[key, write] : effects->second) {

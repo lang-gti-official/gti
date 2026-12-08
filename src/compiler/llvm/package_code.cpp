@@ -499,11 +499,9 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
       };
   for (auto [address, fn] : definitions) {
     auto [entry, owner] = candidate(address, fn);
-    // Only a package's own object may access its storage.
     if (entry.name.empty() || excluded.contains(fn) ||
         hierarchySignature(entry, owner) ||
-        (!promised.contains(entry.name) &&
-         compiledByConsumers(address, fn, owner)))
+        compiledByConsumers(address, fn, owner))
       continue;
     const auto &name = entry.name;
     // The body may not reach storage that its contract leaves out. A load of
@@ -523,8 +521,7 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
             }) ||
         !std::ranges::all_of(effects, [&](const auto &effect) {
           return effect.first == packageAnyStorage ||
-                 byName.contains(effect.first) ||
-                 package.importedStorage.contains(effect.first);
+                 byName.contains(effect.first);
         }))
       continue;
     // A thread-local variable has three parts.
