@@ -12346,55 +12346,9 @@ private:
             value.restoresReferenceResult &&
             !value.restoredBorrowFields.empty())
           output.loans[loan - 1].storedDependency = originLoan;
-        // A text reference may select a literal-backed local. The program
-        // verifier independently proves that case from its initialization;
-        // every dynamic text source still requires its exact owner witness.
-        // Under a signature contract a receiver-tied reference borrows the
-        // receiver shell. A local carrier that retains no external loan at
-        // all (a dependency-free alternative) has no owner to protect beyond
-        // its own storage, which this loan's source already names.
-        const MirPlace *shell = output.findPlace(origin);
-        const HirBinding *local =
-            shell != nullptr && shell->root == MirPlaceRootKind::Binding
-                ? findBinding(shell->binding)
-                : nullptr;
-        const bool ownerlessLocalShell =
-            local != nullptr && local->variable != nullptr &&
-            local->parameter == nullptr &&
-            std::none_of(output.loans.begin(), output.loans.end(),
-                         [&](const MirLoan &candidate) {
-                           return std::find(candidate.carriers.begin(),
-                                            candidate.carriers.end(),
-                                            local->id) !=
-                                  candidate.carriers.end();
-                         });
-        // An opaque storage owner can retain several independent shared
-        // groups. There is no single storedDependency to attach to this
-        // physical result. Preserve the full set instead of choosing one;
-        // whole-program verification must independently prove the exact
-        // owner-content accessor and reconstruct its caller-side groups.
-        const auto contents =
-            local && shell->projections.empty() &&
-                    shell->type.kind != SemanticType::Reference
-                ? bindingLoans.find(local->id)
-                : bindingLoans.end();
-        const bool multipleSharedContents =
-            contents != bindingLoans.end() &&
-            contents->second.groups.size() > 1 &&
-            std::all_of(contents->second.groups.begin(),
-                        contents->second.groups.end(),
-                        [this](auto id) { return plainSharedDependency(id); });
-        // Dependency capacity does not imply a nonempty dependency set.
-        // Ordinary owned storage can be referenced through a receiver field
-        // without carrying external referents. Only a statically reference-
-        // bearing payload requires a declared group here; dynamic contents
-        // remain tracked by the exact physical source and carrier flow.
-        if (output.loans[loan - 1].storedDependency == 0 &&
-            value.info.traits.containsBorrowedState &&
-            value.info.type.kind != SemanticType::StringView &&
-            value.info.type.kind != SemanticType::CString &&
-            !ownerlessLocalShell && !multipleSharedContents)
-          valid = false;
+        // Caller-owned contents and ownerless or multiply owned local storage
+        // have no single dependency to attach. Program verification proves
+        // what the result may hold from its exact source and carrier flow.
       } else if (parent != 0) {
         // A referent returned through an existing carrier reference remains
         // a child of that physical reference. Preserve its already-verified

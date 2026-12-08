@@ -1,0 +1,27 @@
+// Objects copied out of a list still protect what they borrow.
+//@ check-fail
+import std.utility;
+import std.vector;
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+void copy_into(std::vector<Reading>& from, mut std::vector<Reading>& to) {
+  for (Reading& reading : from)
+    to.push_back(reading);
+}
+
+int main() {
+  mut int value = 1;
+  mut std::vector<Reading> copied{};
+  mut std::vector<Reading> readings{};
+  readings.push_back(Reading(value));
+  copy_into(readings, copied);
+  value = 2;  //~ ERROR GTI-S2017
+  return copied[0].read();
+}
