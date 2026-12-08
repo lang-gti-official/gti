@@ -1,0 +1,35 @@
+// A failing call whose array result is discarded cleans up its caller.
+//@ run-fail
+//@ exit-code: 70
+//@ stdout: drop outer
+//@ stderr-contains: GTI-R0002]: division_by_zero in integer_division
+import std.io;
+
+class Passive {
+  int value;
+
+public:
+  Passive(int value) : value(value) {}
+};
+
+class Outer {
+public:
+  Outer() {}
+  Outer(Outer& other) = delete;
+  ~Outer() { std::println("drop outer"); }
+};
+
+Passive[2] passive(int divisor) {
+  int quotient = 8 / divisor;
+  return {Passive(1), Passive(quotient)};
+}
+
+void run(int divisor) {
+  Outer outer = Outer();
+  [[discard]] passive(divisor);
+}
+
+int main() {
+  run(0);
+  return 0;
+}
