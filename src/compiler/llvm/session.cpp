@@ -1623,6 +1623,8 @@ BackendArtifact emitOptimizedUnits(llvm::Module &module,
         input.push_back('O');
         llvm::raw_svector_ostream buffer(input);
         llvm::WriteBitcodeToFile(*part, buffer);
+        if (library)
+          buffer << plan.sharedNames(i);
         if (auto hit =
                 options.unitCache->lookup({input.data(), input.size()}, key)) {
           if (!library)

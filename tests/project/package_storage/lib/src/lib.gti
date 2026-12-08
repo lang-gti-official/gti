@@ -25,6 +25,28 @@ export namespace numbers {
         log.add(word);
     }
 
+    mut int events = 0;
+
+    int handle(int value) {
+        events += value;
+        return events;
+    }
+
+    Callback handler() { return handle; }
+
+    class Watcher {
+        Callback callback = nullptr;
+        int times;
+        mut int last = 0;
+    public:
+        Watcher(int count) : callback(handler()), times(count + 1) {}
+        void fire() mut {
+            for (mut int i = 0; i < times; ++i) {
+                unsafe { last = callback(5); }
+            }
+        }
+    };
+
     interface Shape {
         int sides();
     };

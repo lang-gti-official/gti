@@ -576,15 +576,33 @@ static bool portableConstant(const llvm::GlobalVariable &global) {
          });
 }
 
-std::string OptimizedUnits::shared(llvm::Module &unit, unsigned index) const {
-  llvm::StringMap<llvm::StringRef> originals;
+std::vector<std::pair<std::string, llvm::StringRef>>
+OptimizedUnits::callableCopies(unsigned index) const {
+  std::vector<std::pair<std::string, llvm::StringRef>> result;
   unsigned copies = 0;
   for (const auto &entry : contents_[index].entries)
     if (entry.role == Role::Copied) {
       auto name = "gti.copy." + std::to_string(copies++);
       if (callable_.contains(entry.name))
-        originals[name] = entry.name;
+        result.emplace_back(std::move(name), entry.name);
     }
+  return result;
+}
+
+std::string OptimizedUnits::sharedNames(unsigned index) const {
+  if (!applications_)
+    return {};
+  std::string names = "shared\n";
+  for (const auto &[copy, original] : callableCopies(index))
+    names += copy + (hidden_.contains(original) ? " hidden " : " ") +
+             original.str() + '\n';
+  return names;
+}
+
+std::string OptimizedUnits::shared(llvm::Module &unit, unsigned index) const {
+  llvm::StringMap<llvm::StringRef> originals;
+  for (const auto &[copy, original] : callableCopies(index))
+    originals[copy] = original;
   const auto called = [](const llvm::Function &function) {
     return !function.isDeclaration() && !function.hasLocalLinkage() &&
            !function.hasAvailableExternallyLinkage();

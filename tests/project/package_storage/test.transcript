@@ -1,8 +1,10 @@
 // A package and its consumer share objects, thread-local variables and cleanup, through interfaces and callbacks.
 $ gti run --verbose
 stdout: 9 5
+stdout: events 15
 stdout: log visit other visit one visit other count square closed
-stderr: loaded checked body contracts for 5 package functions
+stderr: loaded checked body contracts for 8 package functions
 $ gti run --profile release
 stdout: 9 5
+stdout: events 15
 stdout: log visit other visit one visit other count square closed

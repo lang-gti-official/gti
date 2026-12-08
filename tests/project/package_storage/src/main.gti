@@ -21,5 +21,8 @@ int main() {
     Square square{};
     int sides = numbers::count(square);
     std::println("{} {}", sides, numbers::calls);
+    mut numbers::Watcher watcher{2};
+    watcher.fire();
+    std::println("events {}", numbers::events);
     return 0;
 }

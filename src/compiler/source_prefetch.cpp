@@ -55,9 +55,11 @@ public:
       read(path, row);
     }
     auto file = std::exchange(row.file, std::nullopt);
-    if (!file || row.stamp != InputStamp::of(path))
+    if (!file)
       return std::nullopt;
-    BuildInputs::note(path);
+    BuildInputs::note(path); // Before it is known to be unchanged.
+    if (row.stamp != InputStamp::of(path))
+      return std::nullopt;
     return file;
   }
 

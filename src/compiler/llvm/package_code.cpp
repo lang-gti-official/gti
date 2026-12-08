@@ -530,6 +530,9 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
     const auto found = promised.find(name);
     auto effects = found == promised.end() ? Effects{} : found->second;
     // The consumer must still share what later code accesses.
+    // A constructor or destructor has no row to say so in.
+    if (address.kind != MirBodyKind::Function && !accessedLater[fn].empty())
+      continue;
     for (const auto &root : accessedLater[fn])
       effects.try_emplace(root, false);
     if (!std::ranges::all_of(

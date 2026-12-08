@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace lang::native_llvm {
@@ -72,6 +73,8 @@ public:
   // out about each function they can call, and the body of each that is small
   // once simplified. Called at that point of the library unit's pipeline.
   [[nodiscard]] std::string shared(llvm::Module &unit, unsigned index) const;
+  // What that depends on besides the unit's bitcode.
+  [[nodiscard]] std::string sharedNames(unsigned index) const;
   // Adds that to an application unit.
   static void import(llvm::Module &unit,
                      llvm::ArrayRef<llvm::StringRef> shared);
@@ -96,6 +99,10 @@ private:
     std::size_t instructions = 0;
     bool application = false;
   };
+  // The unit's names for functions it copied, with the symbols of those.
+  [[nodiscard]] std::vector<std::pair<std::string, llvm::StringRef>>
+  callableCopies(unsigned index) const;
+
   std::vector<Contents> contents_;
   // Private definitions, which other units find by a hidden symbol.
   llvm::StringSet<> hidden_;
