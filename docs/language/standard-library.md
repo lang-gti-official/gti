@@ -551,7 +551,10 @@ The current implemented foundation includes:
   consume an inline or boxed target in place, retaining its remaining resources
   through the outer receiver's full expression. Invoking an empty wrapper follows checked
   null-owner failure, not C++ exceptions.
-  Borrowed captures/results, inferred fresh-lambda return types, global closure
+  The result of a repeatable form may be a `std::task<T>`, which borrows the
+  wrapper and the borrowing arguments until it is consumed
+  ([async](async.md#async-lambdas)). Other borrowed results, borrowed captures,
+  inferred fresh-lambda return types, global closure
   storage, and native callback conversion are outside this wrapper contract.
   Combined validation and local-delivery evidence is recorded under L-CALL-02; and
 - `std.functional` provides non-owning `std::function_ref<R(Args...)>` and

@@ -39,6 +39,7 @@ bool ownsTask(const MirProgram &program, const SemanticType &type,
         return true;
     return false;
   };
+  bool arguments = !type.hasLambdaShape();
   if (type.kind == SemanticType::Class) {
     if (const MirClassInstance *instance =
             findMirClassByType(program, type, MirClassTypeMatch::First)) {
@@ -51,6 +52,20 @@ bool ownsTask(const MirProgram &program, const SemanticType &type,
             owns || (!base.interface && ownsTask(program, base.type, visiting));
       for (const auto &field : instance->declaredFields)
         owns = owns || ownsTask(program, field.type, visiting);
+      // A class owns a value of a type argument only where a field may, be it
+      // through a pointer. An interface or a callable's holder may name the
+      // task in a signature alone.
+      if (instance->compilerCapability == CompilerCapabilityTypeKind::None)
+        arguments =
+            std::any_of(instance->declaredFields.begin(),
+                        instance->declaredFields.end(), [&](const auto &field) {
+                          const SemanticType *pointee = &field.type;
+                          while (pointee->kind == SemanticType::RawPointer &&
+                                 pointee->arguments.size() == 1)
+                            pointee = &pointee->arguments.front();
+                          return pointee != &field.type &&
+                                 ownsTask(program, *pointee, visiting);
+                        });
     }
   } else if (type.kind == SemanticType::Enum) {
     if (const MirPayloadEnum *enumeration = program.findPayloadEnum(type))
@@ -60,7 +75,7 @@ bool ownsTask(const MirProgram &program, const SemanticType &type,
     owns = any(type.lambdaCaptureTypes());
   }
   // A lambda's other arguments are its signature, which it does not own.
-  owns = owns || (!type.hasLambdaShape() && any(type.arguments));
+  owns = owns || (arguments && any(type.arguments));
   visiting.pop_back();
   return owns;
 }

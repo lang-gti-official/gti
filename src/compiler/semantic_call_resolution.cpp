@@ -521,7 +521,8 @@ auto SemanticVisitor::Impl::analyzeDeferredCallableCall(
       symbolicCallableResultTypes(calleeType, argumentTypes);
   if (requiredResults.size() == 1 &&
       requiredResults.front().kind != SemanticType::Reference &&
-      !containsBorrowedState(requiredResults.front()) &&
+      (!containsBorrowedState(requiredResults.front()) ||
+       isAsyncTaskType(requiredResults.front())) &&
       !containsLambdaType(requiredResults.front()))
     returnType = requiredResults.front();
   if (contextualCallableResult && contextualCallableResult->call == &call) {
@@ -550,9 +551,10 @@ auto SemanticVisitor::Impl::analyzeDeferredCallableCall(
       // result-origin contract. The enclosing body names the parameter the
       // relayed result borrows; each concrete instance verifies that the
       // selected callable's origin reaches exactly that parameter.
-    } else if (contextualCallableResult->awaited) {
-      // The task ends in this full expression. What it borrows until then,
-      // the callable and its arguments, is checked in each concrete instance.
+    } else if (contextualCallableResult->awaited ||
+               isAsyncTaskType(returnType)) {
+      // What a task borrows until it is awaited, the callable and its
+      // arguments, is checked in each concrete instance.
     } else if (returnType.kind == SemanticType::Reference ||
                containsBorrowedState(returnType) ||
                containsLambdaType(returnType)) {
@@ -1106,9 +1108,6 @@ auto SemanticVisitor::Impl::analyzeFunctionItemCall(
       valid = false;
     }
   }
-  if (target->declaration->isAsync() &&
-      !asyncBorrowingParameters(target->parameterTypes).empty())
-    valid = validateGenericTaskCall(call) && valid;
   valid = validateCallableReturn(call, target->returnType) && valid;
   valid =
       validateCallableCapability(call, CallableInvocationCapability::Read) &&
@@ -7410,7 +7409,8 @@ auto SemanticVisitor::Impl::resolveOperator(
   AccessMode operatorBorrowAccess = selected.returnBorrowAccess;
   std::optional<std::vector<std::size_t>> contractBorrowParameters;
   if (selected.declaration != nullptr &&
-      selected.returnType.kind == SemanticType::Reference &&
+      (selected.returnType.kind == SemanticType::Reference ||
+       isAsyncTaskType(selected.returnType)) &&
       (hasExplicitBorrowContract(*selected.declaration) ||
        patternResultContract(*selected.declaration, selected.returnType))) {
     // The selected instance's expanded lanes decide which pack elements a
@@ -7421,11 +7421,13 @@ auto SemanticVisitor::Impl::resolveOperator(
         selected.ownerClass, selected.staticMember);
     if (selected.returnBorrowOrigin == BorrowOriginKind::None ||
         (contract.origin == selected.returnBorrowOrigin &&
-         contract.origin == BorrowOriginKind::Argument)) {
+         contract.origin == BorrowOriginKind::Argument) ||
+        isAsyncTaskType(selected.returnType)) {
       operatorBorrowOrigin = contract.origin;
       operatorBorrowParameter = contract.parameter;
       operatorBorrowAccess = contract.access;
-      if (contract.origin == BorrowOriginKind::Argument)
+      if (contract.origin == BorrowOriginKind::Argument ||
+          isAsyncTaskType(selected.returnType))
         contractBorrowParameters = contract.parameters;
     }
   }
@@ -7486,6 +7488,9 @@ auto SemanticVisitor::Impl::resolveOperator(
           operatorBorrowFields = complete->dependencies;
       }
   }
+  if (receiver && operatorBorrowOrigin == BorrowOriginKind::Receiver &&
+      isAsyncTaskType(selected.returnType))
+    checkTaskReceiver(receiver);
   ResolvedOperatorInfo resolved{
       .function = selected.id,
       .declaration = selected.declaration,
@@ -8611,6 +8616,11 @@ auto SemanticVisitor::Impl::recordResolvedCall(
     }
   }
   semanticModel.record(call, resolved);
+  if (const auto *member = exprAs<Get>(call.callee().get());
+      member != nullptr &&
+      resolved.borrowOrigin == BorrowOriginKind::Receiver &&
+      isAsyncTaskType(resolved.returnType))
+    checkTaskReceiver(member->object());
   // A callee that returns an argument in a text field of its fresh result
   // publishes that argument's owner at this call (L-OWN-02). Its relays are
   // body facts, read after the body demand above.

@@ -8679,8 +8679,8 @@ verifyMirTaskReturn(const MirProgram &program,
        instance.returnBorrowParameter != 0) ||
       (instance.returnBorrowOrigin == BorrowOriginKind::Global &&
        !suppliers.empty()) ||
-      instance.virtualMethod || instance.completeReturnBorrow ||
-      !instance.returnBorrowFields.empty() || instance.returnBorrowPlace)
+      instance.completeReturnBorrow || !instance.returnBorrowFields.empty() ||
+      instance.returnBorrowPlace)
     return invalid("task contract does not hold its receiver and borrowing "
                    "parameters");
 
@@ -26193,6 +26193,7 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
           root->overloadedOperator == target->overloadedOperator &&
           root->returnBorrowOrigin == target->returnBorrowOrigin &&
           root->returnBorrowParameter == target->returnBorrowParameter &&
+          root->returnBorrowParameters == target->returnBorrowParameters &&
           root->returnBorrowAccess == target->returnBorrowAccess &&
           (!target->pureVirtual || instance.abstract) &&
           (target->pureVirtual ||

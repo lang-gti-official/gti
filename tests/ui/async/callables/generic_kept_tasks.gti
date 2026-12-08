@@ -1,0 +1,53 @@
+// A generic function keeps or returns the task of a callable it is given.
+//@ run-pass
+import std.async;
+import std.functional;
+import std.io;
+
+async int32_t fan<F>(F f, int32_t n) {
+  std::task<int32_t> first = f(n);
+  std::task<int32_t> second = f(n + 1);
+  int32_t total = await first;
+  return total + await second;
+}
+
+std::task<int32_t> start<F>(F& f, int32_t n) { return f(n); }
+
+async int32_t started<F>(F f) {
+  auto first = start(f, 1);
+  auto second = start(f, 2);
+  return await first + await second;
+}
+
+async int32_t twice(int32_t n) {
+  await std::async::yield_now();
+  return n * 2;
+}
+
+async int main() {
+  int32_t by = 2;
+  auto scale = async [by](int32_t n) -> int32_t {
+    await std::async::yield_now();
+    return n * by;
+  };
+  int32_t a = await fan(scale, 3);
+  int32_t b = await fan(twice, 3);
+  std::function<std::task<int32_t>(int32_t)> held{twice};
+  int32_t c = await fan(std::move(held), 3);
+  std::println(a);
+  std::println(b);
+  std::println(c);
+
+  int32_t three = 3;
+  int32_t d = await started(async [three](int32_t n) -> int32_t { return n * three; });
+  auto add = async [three](int32_t n) -> int32_t {
+    await std::async::yield_now();
+    return n + three;
+  };
+  int32_t e = await started(add);
+  int32_t f = await started(twice);
+  std::println(d);
+  std::println(e);
+  std::println(f);
+  return 0;
+}

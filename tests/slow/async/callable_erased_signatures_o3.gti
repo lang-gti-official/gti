@@ -1,0 +1,78 @@
+// Owning callables of each kind return tasks, whose reference arguments stay
+// borrowed, and a call's task may go straight into another async call.
+//@ slow
+//@ opt: O3
+//@ reason: erased task calls and frames under O3 inlining and devirtualization
+//@ run-pass
+import std.async;
+import std.functional;
+import std.io;
+import std.string;
+
+async int32_t twice(int32_t n) {
+  await std::async::yield_now();
+  return n * 2;
+}
+async int32_t join(std::task<int32_t> task) { return await task; }
+async void log() {
+  await std::async::yield_now();
+  std::println("logged");
+}
+async int32_t length(std::string& text) {
+  await std::async::yield_now();
+  return int32_t(text.size());
+}
+async void extend(mut std::string& text, int32_t count) {
+  for (mut int32_t i = 0; i < count; i++) {
+    await std::async::yield_now();
+    text.push_back('x');
+  }
+}
+
+class Counter {
+  mut int32_t calls = 0;
+public:
+  Counter() = default;
+  async int32_t count(int32_t n) mut {
+    await std::async::yield_now();
+    this.calls += n;
+    return this.calls;
+  }
+  std::task<int32_t> operator()(int32_t n) mut { return this.count(n); }
+};
+
+async int main() {
+  std::string owned{"0123456789"};
+  std::move_only_function<std::task<int32_t>(int32_t)> unique{async [owned = std::move(owned)](int32_t n) -> int32_t {
+    await std::async::yield_now();
+    return n + int32_t(owned.size());
+  }};
+  std::transfer_function<std::task<int32_t>(int32_t)> sent{twice};
+  auto a = unique(3);
+  auto b = sent(4);
+  mut std::move_only_function<std::task<int32_t>(int32_t) mut> counter{Counter()};
+  int32_t once = await counter(2);
+  auto c = counter(4);
+  std::println(await a);
+  std::println(await b);
+  std::println(once - 2 + await c);
+
+  std::function<std::task<void>()> note{log};
+  auto pending = note();
+  await std::move(pending);
+
+  std::function<std::task<int32_t>(std::string&)> measure{length};
+  std::function<std::task<void>(mut std::string&, int32_t)> grow{extend};
+  mut std::string text{"abc"};
+  auto m = measure(text);
+  auto n = measure(text);
+  int32_t before = await m;
+  int32_t same = await n;
+  auto growing = grow(text, 4);
+  await std::move(growing);
+  std::println(before * same / 3);
+  std::println(int32_t(text.size()));
+
+  std::println(await join(sent(6)));
+  return 0;
+}

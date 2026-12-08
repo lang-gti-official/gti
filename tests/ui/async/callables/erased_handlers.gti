@@ -1,0 +1,67 @@
+// A type-erased callable holds an async lambda, an async function, a functor
+// or a plain function that returns a task, and its tasks can be kept.
+//@ run-pass
+import std.async;
+import std.functional;
+import std.io;
+import std.string;
+import std.vector;
+
+struct Request {
+  int32_t value;
+  std::string name;
+};
+using handler = std::function<std::task<int32_t>(Request)>;
+
+async int32_t sum(Request request) {
+  await std::async::yield_now();
+  return request.value + int32_t(request.name.size());
+}
+std::task<int32_t> relay(Request request) { return sum(std::move(request)); }
+
+class Scale {
+  int32_t by;
+public:
+  Scale(int32_t by) : by(by) {}
+  async int32_t scaled(Request request) {
+    await std::async::yield_now();
+    return request.value * this.by;
+  }
+  std::task<int32_t> operator()(Request request) { return this.scaled(std::move(request)); }
+};
+
+async int main() {
+  int32_t base = 5;
+  mut std::vector<handler> handlers{};
+  handlers.push_back(handler(async [base](Request request) -> int32_t {
+    await std::async::yield_now();
+    return base + request.value + int32_t(request.name.size());
+  }));
+  handlers.push_back(handler(sum));
+  handlers.push_back(handler(Scale(3)));
+  handlers.push_back(handler(relay));
+
+  mut int32_t value = 2;
+  for (mut uint64_t i = 0; i < handlers.size(); i++) {
+    Request request{.value = value, .name = std::string("abc")};
+    int32_t result = await handlers[i](std::move(request));
+    std::println(result);
+    value = i == 0 ? 8 : i == 1 ? 4 : 6;
+  }
+
+  // Two tasks may share a callable that only reads, and the callable moves
+  // once both have finished.
+  std::function<std::task<int32_t>(int32_t)> add{async [base](int32_t n) -> int32_t {
+    await std::async::yield_now();
+    return base * n;
+  }};
+  auto first = add(3);
+  auto second = add(4);
+  int32_t both = await first + await second;
+  auto moved = std::move(add);
+  auto copy = moved.clone();
+  auto last = copy(1);
+  std::println(both + 2);
+  std::println(both + 2 + await last);
+  return 0;
+}

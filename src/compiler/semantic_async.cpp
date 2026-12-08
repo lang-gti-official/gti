@@ -496,23 +496,39 @@ auto SemanticVisitor::Impl::analyzeOwnedAsyncCall(const Call &expr) -> bool {
   return true;
 }
 
-// A virtual function's overrides, and a function without a GTI body, keep the
-// contract of an ordinary borrowing result; so does an operator, and a result
-// written with a region.
+// A function without a GTI body keeps the contract of an ordinary borrowing
+// result; so does a result written with a region.
 auto SemanticVisitor::Impl::relaysTask(const FunctionInfo &function) const
     -> bool {
   const FunctionDecl *syntax = function.declaration;
   const FunctionDecl *body = function.bodyDeclaration();
-  return syntax != nullptr && body != nullptr && body->body() != nullptr &&
+  return syntax != nullptr && body != nullptr &&
+         (body->body() != nullptr || dispatchesTask(function)) &&
          !function.isAsync && isAsyncTaskType(function.returnType) &&
-         !function.virtualMethod && !function.overrideMethod &&
-         !function.pureVirtual && function.intrinsic == IntrinsicKind::None &&
+         function.intrinsic == IntrinsicKind::None &&
          function.linkage == LanguageLinkage::Gti &&
          function.externalSymbol.empty() && !function.macroExpansion &&
-         !syntax->isMacro() && !syntax->operatorName() &&
-         !hasExplicitBorrowContract(*syntax) &&
+         !syntax->isMacro() && !hasExplicitBorrowContract(*syntax) &&
          !syntax->returnType().reference &&
          syntax->returnType().lifetimeArguments.empty();
+}
+
+auto SemanticVisitor::Impl::dispatchesTask(const FunctionInfo &function)
+    -> bool {
+  return function.virtualMethod || function.overrideMethod ||
+         function.pureVirtual;
+}
+
+auto SemanticVisitor::Impl::dispatchedTaskResult(
+    const FunctionDecl &syntax, const SemanticType &returnType) const -> bool {
+  if (syntax.isAsync() || !isAsyncTaskType(returnType) ||
+      syntax.returnType().reference || hasExplicitBorrowContract(syntax))
+    return false;
+  const FunctionInfo *function = semanticModel.findFunction(syntax);
+  if (function == nullptr && instanceBaseModel != nullptr)
+    function = instanceBaseModel->findFunction(syntax);
+  return function != nullptr && dispatchesTask(*function) &&
+         function->returnType.kind == SemanticType::TypeParameter;
 }
 
 auto SemanticVisitor::Impl::taskRelay(const FunctionDecl &syntax) const
@@ -684,9 +700,11 @@ auto SemanticVisitor::Impl::recordTaskInputs(const FunctionDecl &syntax)
   if (instanceAnalysisActive)
     return;
   const FunctionInfo *function = semanticModel.findFunction(syntax);
-  if (function == nullptr || !relaysTask(*function))
-    return;
-  if (requestSession.pinnedTaskContracts.contains(&syntax))
+  // An override may tie its task to other inputs than the function it
+  // overrides, and an operator's call does not wait for its body.
+  if (function == nullptr || !relaysTask(*function) ||
+      dispatchesTask(*function) || syntax.operatorName() ||
+      requestSession.pinnedTaskContracts.contains(&syntax))
     return;
   FunctionInfo updated = *function;
   updated.taskInputs = returnedTaskInputs(*function);
@@ -703,6 +721,18 @@ auto SemanticVisitor::Impl::recordTaskInputs(const FunctionDecl &syntax)
   semanticModel.record(declaration, std::move(updated));
 }
 
+auto SemanticVisitor::Impl::checkTaskReceiver(const ExprPtr &receiver) -> void {
+  const Expr *object = receiver.get();
+  while (const auto *group = exprAs<Grouping>(object))
+    object = group->expression().get();
+  if (explicitMoveSource(object) == nullptr)
+    return;
+  diagnostics.push_back(makeDiagnostic(
+      DiagnosticId::AsyncFormNotSupported, expressionToken(receiver),
+      {"This call's task borrows the object it is called on, which "
+       "'std::move' would consume. Call it on the object by name."}));
+}
+
 // A task borrows the closure it runs until it finishes. A closure that only
 // this full expression owns, a temporary or a moved-from value, must
 // therefore be awaited (or run) in it.
@@ -710,16 +740,6 @@ auto SemanticVisitor::Impl::validateAsyncLambdaCallee(const Call &call)
     -> bool {
   if (immediateTaskCalls.contains(&call))
     return true;
-  // A generic client's contract with its callable says nothing of a result
-  // that borrows the callable, so the task must end where it starts.
-  if (callableSignatureRequirement(call)) {
-    diagnostics.push_back(makeDiagnostic(
-        DiagnosticId::AsyncFormNotSupported, expressionToken(call.callee()),
-        {"A generic callable that is an async lambda must be awaited where it "
-         "is called: its task borrows the lambda, so it cannot be kept, "
-         "returned or erased into a function wrapper."}));
-    return false;
-  }
   const ExpressionInfo *info = semanticModel.findExpression(*call.callee());
   if (info == nullptr || info->category == ValueCategory::Place)
     return true;
@@ -730,18 +750,6 @@ auto SemanticVisitor::Impl::validateAsyncLambdaCallee(const Call &call)
   diagnostics.back().hints.emplace_back(
       "Await the call where it is written, or name the lambda first so that "
       "it outlives the task.");
-  return false;
-}
-
-// The same holds for an async function value whose task borrows an argument.
-auto SemanticVisitor::Impl::validateGenericTaskCall(const Call &call) -> bool {
-  if (immediateTaskCalls.contains(&call) || !callableSignatureRequirement(call))
-    return true;
-  diagnostics.push_back(makeDiagnostic(
-      DiagnosticId::AsyncFormNotSupported, expressionToken(call.callee()),
-      {"A generic callable that is an async function with borrowed parameters "
-       "must be awaited where it is called: its task borrows its arguments, "
-       "so it cannot be kept, returned or erased into a function wrapper."}));
   return false;
 }
 

@@ -6268,7 +6268,10 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
         diagnostics.emplace_back(std::move(diagnostic));
         validOverride = false;
       }
-      if (candidate.returnType.kind == SemanticType::Reference &&
+      if ((candidate.returnType.kind == SemanticType::Reference ||
+           (isAsyncTaskType(candidate.returnType) &&
+            (hasExplicitBorrowContract(*candidate.declaration) ||
+             hasExplicitBorrowContract(*base.declaration)))) &&
           (candidate.returnBorrowOrigin != base.returnBorrowOrigin ||
            candidate.returnBorrowAccess != base.returnBorrowAccess ||
            (candidate.returnBorrowOrigin == BorrowOriginKind::Argument &&

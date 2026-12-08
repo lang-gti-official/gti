@@ -1,10 +1,10 @@
-// A generic function that is given an async lambda must await each call
-// where it makes it: it can neither return nor erase the task.
+// A generic function that returns the task of a callable names the task's
+// type: the callable's inferred result cannot borrow.
 import std.async;
 import std.meta;
 
 std::meta::callable_return_type<F> forward<F>(F& fn) {  //~ ERROR GTI-S2045
-  return fn(3);  //~ ERROR GTI-S2131 must be awaited where it is called
+  return fn(3);
 }
 
 async int32_t use(int32_t n) {

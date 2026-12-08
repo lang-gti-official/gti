@@ -5932,11 +5932,151 @@ void contracts() {
   }
 }
 
+// A virtual member's task holds its object and every borrowing parameter,
+// since the override is not known; so does a call operator's.
+constexpr std::string_view dispatchedSource = R"(
+import std.async;
+async int32_t look(int32_t& n) {
+  await std::async::yield_now();
+  return n;
+}
+async int32_t join(std::task<int32_t> task) { return await task; }
+interface Step {
+  std::task<int32_t> run(int32_t& a, int32_t b, int32_t c);
+};
+class Look : public Step {
+public:
+  Look() = default;
+  std::task<int32_t> run(int32_t& a, int32_t b, int32_t c) override {
+    return look(a);
+  }
+};
+class Index {
+  int32_t value = 1;
+public:
+  Index() = default;
+  std::task<int32_t> operator()(int32_t a, int32_t b, int32_t c, int32_t d) {
+    return look(this.value);
+  }
+};
+async int32_t caller(Step& step) {
+  int32_t n = 1;
+  auto task = step.run(n, 2, 3);
+  return await task;
+}
+async int32_t called() {
+  Index index{};
+  return await join(index(1, 2, 3, 4));
+}
+async int main() {
+  Look look{};
+  return await caller(look) + await called();
+}
+)";
+
+void dispatched() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  const lang::FrontendResult frontend = lang::Frontend().analyze(
+      "/tmp/gti-dispatched-task-loans/main.gti", std::string(dispatchedSource),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(), "the dispatched task fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
+         "the unmodified dispatched task program verifies");
+  // The interface's member and its override have three parameters; the call
+  // operator has four.
+  const auto members = [](lang::MirProgram &program, std::size_t arity) {
+    std::vector<lang::MirFunctionInstance *> found;
+    for (auto &candidate : lang::MirProgramTestAccess::functions(program))
+      if (candidate.owner && candidate.parameterTypes.size() == arity &&
+          candidate.returnType.kind == lang::SemanticType::Class &&
+          candidate.explicitReturnBorrowOrigin)
+        found.push_back(&candidate);
+    return found;
+  };
+  {
+    lang::MirProgram program = frontend.mir;
+    const auto run = members(program, 3);
+    expect(run.size() == 2, "both dispatched members have a task contract");
+    for (const auto *member : run)
+      expect(member->returnBorrowOrigin == lang::BorrowOriginKind::Receiver &&
+                 member->returnBorrowParameters == std::vector<std::size_t>{0},
+             "a dispatched task holds its object and borrowing parameter");
+    expect(members(program, 4).size() == 1,
+           "the call operator has a task contract");
+  }
+  const auto forged = [&](const char *message, std::size_t arity,
+                          bool overrides, bool roots, auto &&mutate) {
+    lang::MirProgram program = frontend.mir;
+    bool changed = false;
+    for (auto *member : members(program, arity))
+      if (member->overrideMethod ? overrides : roots) {
+        mutate(*member);
+        changed = true;
+      }
+    expect(changed, "the fixture has what the forgery changes");
+    expect(!lang::verifyMirProgram(program).valid(), message);
+  };
+  const auto dropParameter = [](auto &member) {
+    member.returnBorrowParameters.clear();
+  };
+  const auto dropAll = [](auto &member) {
+    member.returnBorrowParameters.clear();
+    member.returnBorrowOrigin = lang::BorrowOriginKind::Global;
+  };
+  forged("MIR rejects an override whose task drops a parameter", 3, true, false,
+         dropParameter);
+  forged("MIR rejects a virtual member whose task drops a parameter", 3, false,
+         true, dropParameter);
+  forged("MIR rejects an override hierarchy whose task drops a parameter", 3,
+         true, true, dropParameter);
+  forged("MIR rejects an override hierarchy whose task holds nothing", 3, true,
+         true, dropAll);
+  forged("MIR rejects an override whose task holds its object exclusively", 3,
+         true, false, [](auto &member) {
+           member.returnBorrowAccess = lang::AccessMode::Mutable;
+         });
+  forged("MIR rejects a call operator whose task holds nothing", 4, false, true,
+         dropAll);
+  forged("MIR rejects a call operator whose task writes its object", 4, false,
+         true, [](auto &member) {
+           member.returnBorrowAccess = lang::AccessMode::Mutable;
+         });
+  // Only a call that keeps its callable supplies a task to another call.
+  {
+    lang::MirProgram program = frontend.mir;
+    const auto callees = members(program, 4);
+    lang::MirInstruction *call = nullptr;
+    if (!callees.empty())
+      for (auto &function : lang::MirProgramTestAccess::functions(program))
+        for (auto &block : function.body.blocks)
+          for (auto &instruction : block.instructions)
+            if (instruction.functionTarget == callees.front()->id)
+              call = &instruction;
+    expect(call != nullptr && call->callableInvocation ==
+                                  lang::CallableInvocationCapability::Read,
+           "the call operator's call reads its object");
+    if (call != nullptr) {
+      call->callableInvocation = lang::CallableInvocationCapability::Once;
+      expect(!lang::verifyMirProgram(program).valid(),
+             "MIR rejects a consuming call that supplies a kept task");
+    }
+  }
+}
+
 } // namespace
 } // namespace task_relay_loans
 
 GTI_UNIT_TEST(task_relay_loans) {
   task_relay_loans::contracts();
+  task_relay_loans::dispatched();
   return task_relay_loans::failures == 0 ? 0 : 1;
 }
 

@@ -5528,13 +5528,19 @@ private:
   // A synchronous function whose signature returns a task: its contract is
   // an async call's, over the inputs its body may tie the task to.
   [[nodiscard]] bool relaysTask(const FunctionInfo &function) const;
+  [[nodiscard]] static bool dispatchesTask(const FunctionInfo &function);
+  // A member whose result is its class's type parameter, selected by dispatch,
+  // and a task in this instance.
+  [[nodiscard]] bool dispatchedTaskResult(const FunctionDecl &syntax,
+                                          const SemanticType &returnType) const;
   [[nodiscard]] const FunctionInfo *taskRelay(const FunctionDecl &syntax) const;
   [[nodiscard]] FunctionInfo::TaskInputs
   returnedTaskInputs(const FunctionInfo &function) const;
   void recordTaskInputs(const FunctionDecl &syntax);
+  // Reports a moved object as the receiver of a call whose task borrows it.
+  void checkTaskReceiver(const ExprPtr &receiver);
   // The closure of an async lambda's call must outlive the task.
   [[nodiscard]] bool validateAsyncLambdaCallee(const Call &call);
-  [[nodiscard]] bool validateGenericTaskCall(const Call &call);
   void recordAsyncLambdaCall(const Call &call, const SemanticType &closureType,
                              AccessMode access,
                              ResolvedLambdaCallInfo &resolved) const;

@@ -13611,7 +13611,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
               producer->kind != MirInstructionKind::Call ||
               !producer->functionTarget || producer->constructorTarget ||
               producer->lambdaTarget || producer->bodyTarget ||
-              producer->callableInvocation ||
+              producer->callableInvocation ==
+                  CallableInvocationCapability::Once ||
               producer->intrinsic != IntrinsicKind::None || !producer->result ||
               *producer->result != source->id ||
               producer->hirValue != input.hirValue ||

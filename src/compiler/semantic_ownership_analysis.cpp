@@ -7297,9 +7297,10 @@ auto SemanticVisitor::Impl::isConditionalBorrowResult(
 
 auto SemanticVisitor::Impl::patternResultContract(
     const FunctionDecl &syntax, const SemanticType &returnType) const -> bool {
-  return (returnType.kind == SemanticType::Reference ||
-          isBorrowReturningType(returnType)) &&
-         callablePatternResultPack(syntax).has_value();
+  return ((returnType.kind == SemanticType::Reference ||
+           isBorrowReturningType(returnType)) &&
+          callablePatternResultPack(syntax).has_value()) ||
+         dispatchedTaskResult(syntax, returnType);
 }
 
 auto SemanticVisitor::Impl::callablePatternResultPack(
@@ -7372,7 +7373,9 @@ auto SemanticVisitor::Impl::genericReturnBorrowContract(
   // access in MIR. A synchronous function's task is held to the same
   // contract, over the inputs its checked body may tie the task to.
   const FunctionInfo *relay = syntax.isAsync() ? nullptr : taskRelay(syntax);
-  if (syntax.isAsync() || relay != nullptr) {
+  if (syntax.isAsync() || relay != nullptr ||
+      (isAsyncTaskType(returnType) &&
+       patternResultContract(syntax, returnType))) {
     const FunctionInfo::TaskInputs *inputs =
         relay != nullptr && relay->taskInputs ? &*relay->taskInputs : nullptr;
     const auto tied = [&](std::size_t position) {

@@ -140,16 +140,16 @@ kept from such a call takes at most three arguments, by value; otherwise await
 it in the same expression or name the lambda first (`GTI-S2045`).
 `std::async::call(f, arguments...)` does the same for any async callable.
 
-A generic async function awaits an async lambda it is given by value or by
-reference, where it calls it:
+A generic function may be given an async lambda or an async function, by value
+or by reference, and may await or keep the tasks it starts:
 
 ```gti
 import std.async;
 
 async int32_t twice<F>(F& fn) {
-  int32_t first = await fn(1);
-  int32_t second = await fn(2);
-  return first + second;
+  std::task<int32_t> first = fn(1);
+  std::task<int32_t> second = fn(2);
+  return await first + await second;
 }
 
 async int main() {
@@ -160,9 +160,48 @@ async int main() {
 ```
 
 As for a plain lambda, the result type comes from the context of the call, so
-bind each result to a typed local. Keeping, returning or erasing such a call's
-task is `GTI-S2131`. Type-erased callables, `std::thread` and
-`std::async::blocking` do not accept an async lambda.
+bind each result to a typed local. Each instance checks what its tasks borrow:
+a function that is given the callable by reference can return its task, and one
+that owns the callable cannot (`GTI-S2017`).
+
+A type-erased callable holds an async lambda, an async function or anything
+else whose call returns the signature's task:
+
+```gti
+import std.async;
+import std.functional;
+import std.vector;
+
+using handler = std::function<std::task<int32_t>(int32_t)>;
+
+async int32_t doubled(int32_t n) { return n * 2; }
+
+// Through a read-only reference: indexing a `mut` vector holds it exclusively.
+async int32_t both(std::vector<handler>& handlers) {
+  auto first = handlers[0](4);
+  auto second = handlers[1](4);
+  return await first + await second;
+}
+
+async int main() {
+  int32_t base = 3;
+  mut std::vector<handler> handlers{};
+  handlers.push_back(handler(doubled));
+  handlers.push_back(handler(async [base](int32_t n) -> int32_t { return n + base; }));
+  auto task = handlers[1](4);
+  // handlers.clear();  // GTI-S2017: the task borrows its handler
+  int32_t sum = await task;
+  return sum + await both(handlers) - 22;
+}
+```
+
+The signature does not say whether the target is a closure, so the task borrows
+the object that holds the callable and every borrowing argument: until it is
+consumed, the object cannot be moved, replaced or destroyed, and the task cannot
+join a task group (`GTI-S2140`). `std::function`, `std::move_only_function` and
+`std::transfer_function` work this way; a `mut` signature's task holds the
+object exclusively. `std::thread` and `std::async::blocking` do not accept an
+async lambda.
 
 ## 2. Tasks
 
@@ -929,7 +968,9 @@ and a read-only member's task lets other readers in. A member's reference and
 borrowing arguments are borrowed beside the receiver, each at its own access,
 exactly as a namespace-scope function's are; the receiver keeps the
 receiver's access even when an argument is borrowed exclusively. A static
-member borrows its arguments as a namespace-scope function does:
+member borrows its arguments as a namespace-scope function does. Calling a
+member on `std::move(object)`, whose task would borrow what the call consumes,
+is `GTI-S2131`:
 
 ```gti
 import std.async;
@@ -1015,10 +1056,10 @@ async void queue() {
 The compiler infers this from the body, for callers in other modules and
 packages too, and checks every returned task against it: changing the body so
 that the task reads the object makes the calls above errors. What a returned
-task borrows from a local is `GTI-S2017`. The rule leaves out a virtual
-function, whose task borrows as its signature allows, since an override may
-differ. The compiler also assumes that the task borrows every borrowing input:
+task borrows from a local is `GTI-S2017`. The compiler assumes instead that the
+task borrows every borrowing input:
 
+- of a virtual function, since an override may differ, and of an operator;
 - of a function whose body it has not finished when it meets the call, as in a
   recursive call or a call of a function that needs this one;
 - of a returned call's arguments whose type is a type parameter, since that
@@ -1286,8 +1327,11 @@ These parts of RFC 0015 are future work:
 
 - virtual and consuming async members, and async functions with parameter
   packs;
-- an async lambda whose task outlives the statement in a generic function, or
-  that is stored in a type-erased callable;
+- a task from a callable that its call consumes (an `&&` signature), from
+  `std::function_ref` or `std::function_ptr`, or from a plain lambda;
+- constraining a callable to return a task, as in
+  `std::read_callable<F, int32_t, std::task<int32_t>>`: name the task's type
+  where the callable is called;
 - combinators over more than two tasks or over `void` tasks (use a task
   group), which wait for tuple and pack-alternative facilities;
 - group members that borrow: a group cannot yet carry its members' loans

@@ -5750,8 +5750,16 @@ loan the returned task carries or depends on must be of an input the contract
 names, of a call whose task no input supplies, or of read-only static storage.
 Semantics therefore only has to cover what the body does, and a missing input
 rejects the body (`GTI-S2017`, or `GTI-S2045` for an input) instead of freeing
-the caller's owner. Virtual members, operators
-and functions with a written region keep an ordinary carrier result's contract.
+the caller's owner. A function with a written
+region keeps an ordinary carrier result's contract. A virtual member or an
+operator always has the full contract, an async function's over its receiver
+and parameters: an override's contract must be its root's, which the dispatch
+table's verification compares, and an operator's call does not wait for its
+body. That holds too where a class's type argument makes a virtual member's
+result a task (`dispatchedTaskResult`), so the source-defined erased callables
+need no rule of their own: each model's body is verified against the contract
+that callers of the interface rely on. A call through an open callable type is
+accepted in the generic body and its loans are checked in each instance.
 
 A parameter that may hold text (`mayHoldText`: a `std::string_view`, a
 `c_string`, or a type that contains one) is a supplier too, although its type
@@ -5765,7 +5773,10 @@ the call with its target.
 The task-consumption audit sees a task that any owner holds: a drop obligation
 whose type owns a task through a field, base, payload, capture, array element
 or type argument (an owning pointer, a library container) counts as a task, so
-destroying an aggregate that may still own a running task is `GTI-S2137`.
+destroying an aggregate that may still own a running task is `GTI-S2137`. A type
+argument of a source class counts only where a field may reach a task, through
+a raw pointer too: an interface or an erased callable's model may name the task
+in a signature alone.
 Without that rule the aggregate's destruction would end the loan while the
 frame could still run from the queue and write through it. Moving out the one
 field that owns the aggregate's task empties it as moving the aggregate does.
