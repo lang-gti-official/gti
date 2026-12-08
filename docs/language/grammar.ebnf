@@ -385,7 +385,8 @@ signed-integer-literal = [ "+" | "-" ] INT_LITERAL ;
    enum. A payload enum has no explicit backing type or enumerator initializer.
    A payload alternative is constructed as `EnumName::case(arguments)`; a
    unit alternative is the value `EnumName::case` and is not called. Payload
-   field restrictions and exhaustive switch patterns are semantic rules. *)
+   field restrictions, equality, and exhaustive switch patterns are semantic
+   rules. *)
 
 (* Payload enums may declare ordinary type parameters, a suffix of uint64_t
    value parameters, or one final type pack. Defaults and inline constraints

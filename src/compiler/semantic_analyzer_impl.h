@@ -904,6 +904,8 @@ public:
   [[nodiscard]] bool deferTrustedBody(const FunctionDecl &stmt) const;
   std::shared_ptr<BlockStmt> reflectedEnumBody(const FunctionDecl &method,
                                                const FunctionInfo &function);
+  std::shared_ptr<BlockStmt> payloadEnumEqualBody(const FunctionDecl &function,
+                                                  const FunctionInfo &info);
   void analyzeFunctionBody(const FunctionDecl &stmt,
                            const FunctionInfo *functionInfo,
                            bool declarationErrors,
@@ -2654,6 +2656,18 @@ private:
   [[nodiscard]] ConcurrencyCapabilities typeCapabilities(
       const SemanticType &type, std::vector<SemanticType> &visiting,
       ThreadTransferBoundary boundary = ThreadTransferBoundary::Owned) const;
+  // What one capability query assumes about the recursive nominal states it
+  // reached a second time.
+  struct CapabilityAssumption {
+    SemanticType type;
+    ThreadTransferBoundary boundary;
+    ConcurrencyCapabilities capabilities;
+  };
+  static thread_local std::vector<CapabilityAssumption> *capabilityAssumptions;
+  [[nodiscard]] ConcurrencyCapabilities
+  assumedTypeCapabilities(const SemanticType &type,
+                          std::vector<SemanticType> &visiting,
+                          ThreadTransferBoundary boundary) const;
 
   [[nodiscard]] SemanticTypeTraits
   typeTraits(const SemanticType &type,
@@ -4729,6 +4743,25 @@ private:
                                  const SemanticType &rightType);
   bool analyzeStringViewComparison(const Binary &expression,
                                    const SemanticType &rightType);
+  [[nodiscard]] const CallableCandidate *
+  payloadEnumComparison(TokenKind operation) const;
+  bool analyzePayloadEnumComparison(const Binary &expression,
+                                    const SemanticType &leftType,
+                                    const SemanticType &rightType);
+  // The first payload field, if any, whose type has no usable `==`.
+  struct IncomparablePayload {
+    SemanticType enumeration;
+    std::string variant;
+    std::string field;
+    SemanticType type;
+  };
+  [[nodiscard]] std::optional<IncomparablePayload>
+  incomparablePayload(const SemanticType &type, const Token &site) const;
+  [[nodiscard]] bool readOnlyValuesCompare(const SemanticType &type,
+                                           const Token &site) const;
+  // The enums whose fields are being proved comparable, in this analysis and
+  // in the queries that started it. A field can own its enclosing enum.
+  mutable std::vector<SemanticType> activePayloadComparisons;
   void recordLiteralTextConcatenation(const Binary &expression);
 
   void
@@ -5062,8 +5095,23 @@ private:
 
   void prepareInstanceAnalysis();
 
-  void seedExternalLambdaTypes(const std::vector<SemanticType> &types,
-                               const SemanticModel &sourceModel);
+  // The facts of one lambda type, which may come from another instance, or
+  // another generic body, than the one that recorded the lambda's ID.
+  [[nodiscard]] std::optional<LambdaInfo>
+  lambdaInfoFor(const SemanticType &type) const;
+
+  // The parameter a lambda's reference result borrows, under the signature
+  // of one of its types.
+  struct LambdaReturnBorrow {
+    FunctionReturnBorrowSummary summary;
+    BorrowOriginKind origin = BorrowOriginKind::None;
+    std::size_t parameter = 0;
+    AccessMode access = AccessMode::ReadOnly;
+  };
+  [[nodiscard]] LambdaReturnBorrow
+  lambdaReturnBorrow(const Lambda &lambda, const SemanticType &returnType,
+                     const std::vector<SemanticType> &parameterTypes,
+                     ClassId ownerClass) const;
 
   bool prepareClassInstanceContext(
       ClassId classId, const std::vector<SemanticType> &typeArguments,
@@ -8108,6 +8156,7 @@ private:
     // same model to function and constructor bodies only.
     const SemanticModel *reanalysisBase = nullptr;
     const FunctionDecl *currentFunctionDeclaration = nullptr;
+    const ConstructorDecl *currentConstructorDeclaration = nullptr;
     std::optional<SemanticType> contextualInitializerType;
     const Expr *contextualInitializerExpression = nullptr;
     // The value of the return statement whose declared type it initializes.
@@ -8476,6 +8525,7 @@ private:
     SourceUnitId currentSourceUnit = 0;
     std::optional<ClassId> currentClass;
     const FunctionDecl *currentFunctionDeclaration = nullptr;
+    const ConstructorDecl *currentConstructorDeclaration = nullptr;
     bool analyzingFieldInitializer = false;
     bool analyzingConstructorInitializer = false;
     bool analyzingDefaultArgument = false;
@@ -8740,6 +8790,8 @@ private:
   const SemanticModel *&reanalysisBase = requestSession.reanalysisBase;
   const FunctionDecl *&currentFunctionDeclaration =
       requestSession.currentFunctionDeclaration;
+  const ConstructorDecl *&currentConstructorDeclaration =
+      requestSession.currentConstructorDeclaration;
   std::optional<SemanticType> &contextualInitializerType =
       requestSession.contextualInitializerType;
   const Expr *&contextualInitializerExpression =

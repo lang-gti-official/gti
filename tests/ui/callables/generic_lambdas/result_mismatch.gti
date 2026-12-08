@@ -1,0 +1,26 @@
+// A stored generic lambda whose result differs from the call in one instance is rejected there only.
+import std.utility;
+struct P {
+  P() = default;
+};
+class Holder<F, T> {
+  F f;
+public:
+  Holder(F g) : f(std::move(g)) {}
+  int go(T& t) {
+    return this.f(t); //~ ERROR GTI-S2046 must return 'int32_t'
+  }
+};
+int sink<T, F>(T& t, F f) {
+  Holder<F, T> h{std::move(f)};
+  return h.go(t);
+}
+int outer<T>(T& t) {
+  return sink(t, [](T& x) -> T {
+    return x;
+  });
+}
+int main() {
+  P p{};
+  return outer(1) + outer(p);
+}

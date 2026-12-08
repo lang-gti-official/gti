@@ -329,6 +329,18 @@ arguments. Growing class recurrence uses the existing structural nominal-growth
 guard; finite decreasing nesting remains traversable. Owning-indirection
 metadata is not a by-value containment edge.
 
+## Payload enum equality
+
+`==` and `!=` on a payload enum resolve to the trusted generic functions
+`gti_internal::payload_enum_equal` and `payload_enum_not_equal` in `std/meta`,
+recorded on the binary expression as an operand-argument operator with the enum
+as its type argument. Each concrete instance's body is a generated match of
+both operands (`payloadEnumEqualBody`), so ownership checks, constant
+evaluation, HIR, MIR and the backend treat it as an ordinary call. The use site
+first proves that every field type compares (`incomparablePayload`). A payload
+enum is never an operand of MIR `Equal` or `NotEqual`; the program verifier
+rejects one.
+
 ## Exact-owner construction
 
 For one completed value of a class's exact owner type, semantic construction

@@ -815,8 +815,8 @@ auto SemanticVisitor::Impl::validateCallableCapability(
 auto SemanticVisitor::Impl::analyzeLambdaCall(
     const Call &call, const SemanticType &calleeType,
     const std::vector<SemanticType> &argumentTypes) -> void {
-  const LambdaInfo *lambda = semanticModel.findLambda(calleeType.lambdaId);
-  if (lambda == nullptr) {
+  const std::optional<LambdaInfo> lambda = lambdaInfoFor(calleeType);
+  if (!lambda) {
     report(call.paren(), "Unknown lambda value.", "GTI-S2027");
     currentType = SemanticType::Unknown;
     return;
@@ -927,15 +927,16 @@ auto SemanticVisitor::Impl::analyzeLambdaCall(
   if (lambda->async)
     valid = validateAsyncLambdaCallee(call) && valid;
   if (valid) {
-    ResolvedLambdaCallInfo resolved{.lambda = lambda->id,
-                                    .returnType = lambda->returnType,
-                                    .parameterTypes = lambda->parameterTypes,
-                                    .capability = lambda->capability,
-                                    .boundary = boundary,
-                                    .borrowOrigin = lambda->returnBorrowOrigin,
-                                    .borrowArgument =
-                                        lambda->returnBorrowParameter,
-                                    .borrowAccess = lambda->returnBorrowAccess};
+    ResolvedLambdaCallInfo resolved{
+        .type = calleeType,
+        .returnType = lambda->returnType,
+        .parameterTypes = lambda->parameterTypes,
+        .capability = lambda->capability,
+        .boundary = boundary,
+        .borrowOrigin = lambda->returnBorrowOrigin,
+        .borrowArgument = lambda->returnBorrowParameter,
+        .borrowAccess = lambda->returnBorrowAccess,
+        .capturedTextResult = lambda->capturedTextResult};
     if (lambda->async)
       recordAsyncLambdaCall(call, calleeType, lambda->returnBorrowAccess,
                             resolved);

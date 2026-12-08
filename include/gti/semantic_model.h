@@ -1093,6 +1093,12 @@ struct LambdaCaptureInfo {
 struct LambdaInfo {
   LambdaId id = 0;
   const Lambda *declaration = nullptr;
+  // The lambda's type in the body that analyzed it. A model records one
+  // LambdaInfo per written lambda, but a lambda written in generic code has
+  // one type per instance: read the facts of a given lambda type through
+  // SemanticVisitor's lambdaInfoFor, never from this record by ID.
+  SemanticType type = SemanticType::Unknown;
+  ClassId ownerClass = 0;
   SemanticType returnType = SemanticType::Unknown;
   std::vector<SemanticType> parameterTypes;
   std::vector<LambdaCaptureInfo> captures;
@@ -1778,7 +1784,8 @@ struct ResolvedPackFoldInfo {
 };
 
 struct ResolvedLambdaCallInfo {
-  LambdaId lambda = 0;
+  // The exact type called. Its ID alone names every instance of the lambda.
+  SemanticType type = SemanticType::Unknown;
   SemanticType returnType = SemanticType::Unknown;
   std::vector<SemanticType> parameterTypes;
   CallableInvocationCapability capability = CallableInvocationCapability::Read;
@@ -1793,6 +1800,7 @@ struct ResolvedLambdaCallInfo {
   // The same call as the loan analysis reads it: a call of a function whose
   // first argument is the closure, by reference at the call's access.
   std::shared_ptr<const ResolvedCallInfo> taskCall;
+  bool capturedTextResult = false;
 };
 
 struct DeferredCallableCallInfo {
@@ -1831,6 +1839,8 @@ struct ResolvedOperatorInfo {
   CallReceiverMode receiverMode = CallReceiverMode::None;
   SemanticType returnType = SemanticType::Unknown;
   std::vector<SemanticType> parameterTypes;
+  // The exact instance of a generic operand-argument adapter.
+  std::vector<SemanticType> typeArguments;
   std::vector<std::size_t> ephemeralBorrowArguments;
   BorrowOriginKind borrowOrigin = BorrowOriginKind::None;
   std::size_t borrowArgument = 0;

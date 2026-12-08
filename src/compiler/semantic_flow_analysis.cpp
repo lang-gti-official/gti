@@ -1373,7 +1373,8 @@ auto SemanticVisitor::Impl::recordProgramOperatorTargetEffects(
                                  .receiverMode = operation.receiverMode},
                                 semanticPlace(*receiver));
   if ((operation.dispatch != CallDispatch::Static && !exactVirtual) ||
-      target == nullptr || !target->genericParameters.empty()) {
+      target == nullptr ||
+      (!target->genericParameters.empty() && operation.typeArguments.empty())) {
     addUnknownProgramEffect(
         expression,
         "an overloaded operation has no closed static GTI target set");
@@ -1389,9 +1390,11 @@ auto SemanticVisitor::Impl::recordProgramOperatorTargetEffects(
   } else {
     const ProgramEffectOwner effect{.kind = ProgramEffectOwnerKind::Function,
                                     .id = target->id};
-    if (target->ownerClass != 0 &&
-        !classInfo(target->ownerClass).genericParameters.empty())
-      recordConcreteProgramEffect(effect, operation.dispatchOwner, {}, {},
+    if (!operation.typeArguments.empty() ||
+        (target->ownerClass != 0 &&
+         !classInfo(target->ownerClass).genericParameters.empty()))
+      recordConcreteProgramEffect(effect, operation.dispatchOwner,
+                                  operation.typeArguments, {},
                                   tokenSpan(expressionToken(expression)));
     else
       addProgramEffectEdge(effect, expression);
@@ -1930,7 +1933,7 @@ auto SemanticVisitor::Impl::recordProgramCallEffectTargets(
     recordProgramArgumentBoundaryEffects(lambda->parameterTypes,
                                          call->arguments());
     addProgramEffectEdge(
-        {.kind = ProgramEffectOwnerKind::Lambda, .id = lambda->lambda},
+        {.kind = ProgramEffectOwnerKind::Lambda, .id = lambda->type.lambdaId},
         expression);
     return;
   }
@@ -13876,7 +13879,7 @@ auto SemanticVisitor::Impl::validateRawCallAccesses(
     }
   }
   if (lambda)
-    if (const auto *info = semanticModel.findLambda(lambda->lambda);
+    if (const auto *info = semanticModel.findLambda(lambda->type.lambdaId);
         info && info->rawAccessFreeType != SemanticType::Unknown &&
         info->rawAccessFreeType == semanticModel.typeOf(*call->callee()))
       return;
@@ -15443,6 +15446,13 @@ auto SemanticVisitor::Impl::isComparable(SemanticType left, SemanticType right,
     return numericResult(left, right, leftExpression, rightExpression) !=
            SemanticType::Unknown;
   }
+  // Assignable objects need not be comparable. Neither a closure nor a payload
+  // enum is one primitive value.
+  if (left.kind == SemanticType::Lambda || right.kind == SemanticType::Lambda)
+    return false;
+  if (const auto enumeration = enumTypeFor(left);
+      enumeration && enumeration->payload)
+    return false;
   if ((left == SemanticType::CString && right == SemanticType::NullPtr) ||
       (right == SemanticType::CString && left == SemanticType::NullPtr)) {
     return true;

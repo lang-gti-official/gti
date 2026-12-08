@@ -1101,8 +1101,7 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
   const bool mayUpgrade = target && target->automatic && !target->packageCode &&
                           target->functions.empty() &&
                           profile == LibraryProfile::Project &&
-                          inputs.succeeded() && imports.empty() &&
-                          request.optimization() == OptimizationLevel::O0;
+                          inputs.succeeded() && imports.empty();
   // Only a package object may call into the toolchain's.
   const auto toolchain = target && profile == LibraryProfile::Project &&
                                  (target->packageCode || mayUpgrade)
@@ -1131,7 +1130,8 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     CompiledScalarLibraryResult result;
     id.library = templateLibraryIdentity(*target);
     LlvmPackageCode code{.producer = true};
-    code.allowBindings = request.optimization() == OptimizationLevel::O0;
+    code.allowBindings = true;
+    code.inlineInConsumer = request.optimization() != OptimizationLevel::O0;
     code.runtimeSymbols.insert(allowedImports.begin(), allowedImports.end());
     auto archive =
         snapshotPackage(inputs, *target, id.library, code, result.sourceFiles);
@@ -2024,7 +2024,7 @@ CompiledLibraryInputs prepareScalarConsumer(
                            toolchain->symbols.end());
       code->toolchainSymbols = toolchain->toolchainSymbols;
     }
-    code->allowBindings = request.optimization() == OptimizationLevel::O0;
+    code->allowBindings = true;
     code->runtimeSymbols.insert(system.runtimeSymbols.begin(),
                                 system.runtimeSymbols.end());
     for (const auto &[path, scope] : packageScopes)
@@ -2560,7 +2560,6 @@ CompiledLibrarySnapshot reusableCompiledScalarLibrarySnapshot(
     auto bundle = decodeLibraryBundle(*bytes);
     const bool upgraded = target.automatic && !target.packageCode &&
                           target.functions.empty() && imports.empty() &&
-                          request.optimization() == OptimizationLevel::O0 &&
                           bundle.packageCode;
     if (target.packageCode || upgraded) {
       if (!bundle.packageCode ||

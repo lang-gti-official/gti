@@ -1,0 +1,28 @@
+// Each instance of a generic function has its own async lambda type.
+//@ run-pass
+import std.async;
+
+async T apply<F, T>(F& f, T& value) requires std::copyable<T> {
+  T result = await f(value);
+  return result;
+}
+
+async T with<T>(T& value) requires std::copyable<T> {
+  T kept = value;
+  auto f = async [kept](T& v) -> T {
+    await std::async::yield_now();
+    return v;
+  };
+  T got = await apply(f, value);
+  return got;
+}
+
+async int32_t go() {
+  int32_t n = 3;
+  bool b = true;
+  int32_t number = await with(n);
+  bool flag = await with(b);
+  return number == 3 && flag ? 0 : 1;
+}
+
+int main() { return std::async::run(go()); }
