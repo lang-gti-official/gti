@@ -1623,11 +1623,49 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           // between actuals must not make one modeled write feed another.
           std::vector<std::tuple<Storage, Fact, Fact>> writes;
           bool mappedWrites = true;
+          // A reference to a temporary lasts for the call. What a callee
+          // stores from it is what the temporary itself holds, which reaches
+          // the contents of the local it borrows.
+          const auto inputFact = [&](const MirOperand &input, bool expired) {
+            const Fact direct = operandFact(body, state, input, expired);
+            const Fact held =
+                expired ? operandFact(body, state, input) : direct;
+            if (!direct || !held)
+              return Fact{};
+            Fact fact = empty();
+            for (const auto id : *direct) {
+              const auto *loan = body.findLoan(id);
+              if (!loan || loan->kind != MirLoanKind::CallArgument ||
+                  !loan->storedDependency)
+                join(fact, Fact{std::vector<MirLoanId>{id}});
+            }
+            for (const auto id : *held) {
+              const auto *shell = body.findLoan(id);
+              if (!shell || shell->kind != MirLoanKind::CallArgument ||
+                  !shell->storedDependency)
+                continue;
+              const auto *group = body.findLoan(shell->storedDependency);
+              if (!group)
+                return Fact{};
+              if (!expired || state.unavailable.contains(group->id))
+                join(fact, Fact{std::vector<MirLoanId>{group->id}});
+              const auto *owner = body.findPlace(group->source);
+              if (!owner || owner->root != MirPlaceRootKind::Binding ||
+                  owner->type.kind == SemanticType::Reference)
+                continue;
+              const auto &contents = expired ? state.expiredRoots : state.roots;
+              if (const auto found =
+                      contents.find({owner->root, owner->binding});
+                  found != contents.end())
+                join(fact, found->second);
+            }
+            return fact;
+          };
           for (const auto &effect : effects.effects) {
             const auto *target = actual(effect.destination);
             const auto *input = actual(effect.source);
             record(result.retainingInputs[instruction.id], effect.source,
-                   input ? operandFact(body, state, *input) : Fact{});
+                   input ? inputFact(*input, false) : Fact{});
             auto destination =
                 target ? operandStorage(body, state, *target) : std::nullopt;
             if (!destination || !input) {
@@ -1635,14 +1673,13 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               mappedWrites = false;
               continue;
             }
-            const Fact held = operandFact(body, state, *input);
+            const Fact held = inputFact(*input, false);
             if (!held) {
               checkedCallEffects = false;
               mappedWrites = false;
               continue;
             }
-            writes.emplace_back(*destination, held,
-                                operandFact(body, state, *input, true));
+            writes.emplace_back(*destination, held, inputFact(*input, true));
           }
           // Known writes remain retention obligations even when another
           // effect is unknown. They cannot certify the call or its result.

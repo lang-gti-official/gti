@@ -856,7 +856,7 @@ findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place) {
       !producer->info.traits.containsBorrowedState ||
       producer->info.category != ValueCategory::Value || loan == nullptr ||
       loan->kind != MirLoanKind::Stored || loan->entry || loan->escapes ||
-      !loan->carriers.empty() ||
+      (!loan->carriers.empty() && loan->access != AccessMode::ReadOnly) ||
       (loan->storedDependency != 0 &&
        (retained == nullptr || retained->kind != MirLoanKind::Stored ||
         retained->id == loan->id)) ||
