@@ -1,0 +1,142 @@
+// A borrow read through a mutable reference in a block, branch or loop can be
+// stored in a variable outside it.
+//@ run-pass
+import std.string;
+import std.vector;
+
+class Box {
+public:
+  mut std::string text;
+  Box() : text("hello") {}
+  std::string_view view() { return this.text.view(); }
+};
+
+class Cell {
+public:
+  mut int32_t value;
+  Cell(int32_t value) : value(value) {}
+  int32_t& get() { return this.value; }
+};
+class Ref {
+public:
+  int32_t& value;
+  Ref(int32_t& value) : value(value) {}
+};
+
+int32_t block() {
+  mut Box box = Box();
+  mut std::vector<std::string_view> views{};
+  {
+    mut Box& reference = box;
+    views.push_back(reference.view());
+    std::string_view view = reference.view();
+    views.push_back(view);
+  }
+  return int32_t(views.size());
+}
+int32_t nested_block() {
+  mut Box box = Box();
+  mut std::string_view view = "";
+  {
+    mut Box& outer = box;
+    {
+      mut Box& inner = outer;
+      view = inner.text.view();
+    }
+  }
+  return int32_t(view.size());
+}
+int32_t early_return(int32_t limit) {
+  mut Box box = Box();
+  mut std::string_view view = "";
+  {
+    mut Box& reference = box;
+    view = reference.view();
+    if (int32_t(view.size()) > limit)
+      return limit;
+  }
+  return int32_t(view.size());
+}
+int32_t branch(bool taken) {
+  mut Box box = Box();
+  mut std::string_view view = "";
+  if (taken) {
+    mut Box& reference = box;
+    view = reference.view();
+  }
+  return int32_t(view.size());
+}
+int32_t either(bool first) {
+  mut Box box = Box();
+  mut std::string_view view = "";
+  if (first) {
+    mut Box& reference = box;
+    view = reference.view();
+  } else {
+    mut Box& reference = box;
+    view = reference.text.view();
+  }
+  return int32_t(view.size());
+}
+int32_t loop() {
+  mut Box box = Box();
+  mut Box& reference = box;
+  mut std::vector<std::string_view> views{};
+  mut int32_t index = 0;
+  while (index < 3) {
+    views.push_back(reference.view());
+    ++index;
+  }
+  return int32_t(views.size());
+}
+int32_t parameter_branch(mut Box& box, bool taken) {
+  mut std::string_view view = "";
+  if (taken)
+    view = box.view();
+  return int32_t(view.size()) + int32_t(box.text.size());
+}
+int32_t parameter_loop(mut Box& box) {
+  mut std::vector<std::string_view> views{};
+  mut int32_t index = 0;
+  while (index < 3) {
+    views.push_back(box.text.view());
+    ++index;
+  }
+  return int32_t(views.size());
+}
+int32_t carrier() {
+  mut Cell cell = Cell(7);
+  Cell other = Cell(1);
+  mut Ref kept{other.value};
+  {
+    mut Cell& reference = cell;
+    kept = Ref(reference.get());
+  }
+  return kept.value;
+}
+int32_t released() {
+  mut Box box = Box();
+  mut Box& reference = box;
+  mut std::string_view view = "";
+  view = reference.view();
+  int32_t size = int32_t(view.size());
+  reference.text.clear();
+  return size + int32_t(box.text.size());
+}
+
+int main() {
+  mut Box box = Box();
+  if (block() != 2 || nested_block() != 5)
+    return 1;
+  if (early_return(2) != 2 || early_return(9) != 5)
+    return 2;
+  if (branch(true) != 5 || branch(false) != 0)
+    return 3;
+  if (either(true) != 5 || either(false) != 5 || loop() != 3)
+    return 4;
+  if (parameter_branch(box, true) != 10 || parameter_branch(box, false) != 5)
+    return 5;
+  if (parameter_loop(box) != 3 || carrier() != 7 || released() != 5)
+    return 6;
+  return 0;
+}

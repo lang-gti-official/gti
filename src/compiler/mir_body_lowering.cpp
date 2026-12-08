@@ -1778,7 +1778,9 @@ private:
           continue;
         const MirPlace *source = output.findPlace(loan->source);
         if (source == nullptr || source->root != MirPlaceRootKind::Binding ||
-            !source->projections.empty())
+            (!source->projections.empty() &&
+             source->projections.front().kind !=
+                 MirProjectionKind::Dereference))
           continue;
         for (const BindingLoanState *state : {&left, &right})
           if (const auto held = state->find(source->binding);
@@ -1816,10 +1818,14 @@ private:
                                             actual->second->end(),
                                             id) != actual->second->end();
                          }) &&
-             std::all_of(actual->second->begin(), actual->second->end(),
-                         [&](auto id) {
-                           return expected.contains(id) && joinable(id);
-                         });
+             std::all_of(
+                 actual->second->begin(), actual->second->end(), [&](auto id) {
+                   // A formal's own loan is held for the whole body.
+                   const MirLoan &loan = output.loans[id - 1];
+                   return expected.contains(id) &&
+                          (joinable(id) ||
+                           (loan.kind == MirLoanKind::Parameter && loan.entry));
+                 });
     };
     for (const auto &[binding, loans] : left)
       if (!right.contains(binding) && !provenJoin(binding, loans))
@@ -12155,8 +12161,22 @@ private:
         const MirPlaceId shellPlace = placeForValue(shellArgument->id);
         const MirPlace *shell = output.findPlace(shellPlace);
         parent = 0;
+        // A shell inside the formal's referent keeps its own place. Behind a
+        // reference that the referent stores, it is not part of the referent.
+        const std::size_t inner =
+            argument != nullptr && argument->kind == MirLoanKind::Parameter
+                ? innerProjection(shell)
+                : 0;
         if (argument == nullptr || argument->kind == MirLoanKind::Stored) {
           origin = shellPlace;
+        } else if (inner != 0) {
+          origin = shellPlace;
+          if (std::none_of(
+                  shell->projections.begin() + inner, shell->projections.end(),
+                  [](const MirPlaceProjection &projection) {
+                    return projection.kind == MirProjectionKind::Dereference;
+                  }))
+            parent = argumentLoan;
         } else if (argument->kind == MirLoanKind::Local &&
                    argument->parent != 0) {
           MirLoanId root = argumentLoan;
@@ -12191,6 +12211,25 @@ private:
           }
           parent = argumentLoan;
         }
+      }
+      const auto textReceiver =
+          value.borrowOrigin == BorrowOriginKind::Receiver &&
+                  value.borrowFields.empty() && value.borrowArguments.empty() &&
+                  (value.info.type.kind == SemanticType::StringView ||
+                   value.info.type.kind == SemanticType::CString)
+              ? receiverValue(value)
+              : std::nullopt;
+      if (!shellContract && kind == MirLoanKind::Stored && textReceiver &&
+          findValue(*textReceiver)->info.traits.containsBorrowedState) {
+        const MirPlaceId receiver = placeForValue(*textReceiver);
+        const MirLoan *formal = output.findLoan(parent);
+        if (formal != nullptr && formal->kind == MirLoanKind::Parameter &&
+            innerProjection(output.findPlace(receiver)) != 0)
+          origin = receiver;
+        else if (formal != nullptr && formal->kind == MirLoanKind::Stored &&
+                 origin == receiver &&
+                 storedDependencyForPlace(origin) == parent)
+          parent = 0;
       }
       // A fresh adapter over a local dynamic text view has no binding
       // contract. Like that contract, it borrows the exact view shell and
@@ -12337,6 +12376,14 @@ private:
             output.loans[loan - 1].parent ==
                 output.loans[loan - 1].storedDependency)
           output.loans[loan - 1].parent = 0;
+      } else if (kind == MirLoanKind::Stored && parent == 0 && textReceiver &&
+                 findValue(*textReceiver)->info.traits.containsBorrowedState &&
+                 output.findPlace(origin) != nullptr &&
+                 output.findPlace(origin)->type ==
+                     findValue(*textReceiver)->info.type) {
+        // Text of a carrier that a stored reference reaches.
+        output.loans[loan - 1].storedDependency =
+            storedDependencyForPlace(origin);
       } else if (mappedTextReferent && parent != 0 &&
                  output.loans[parent - 1].kind == MirLoanKind::Stored &&
                  !output.loans[parent - 1].entry) {
@@ -15334,6 +15381,24 @@ private:
     finishTerminalFullExpression(id);
   }
 
+  // A stored shared group outlives the mutable references it was read through.
+  // It keeps no reborrow of them: it borrows the storage they name directly,
+  // so a write through any of them conflicts with the group itself.
+  void rootSharedGroup(MirLoan &loan) {
+    if (loan.parent == 0 || loan.entry || loan.storedDependency ||
+        loan.lifecycleBound || loan.twoPhase ||
+        !loan.additionalDependencies.empty())
+      return;
+    for (const MirLoan *parent = output.findLoan(loan.parent); parent;
+         parent = output.findLoan(parent->parent))
+      if ((parent->kind != MirLoanKind::Local &&
+           parent->kind != MirLoanKind::Parameter) ||
+          parent->storedDependency || parent->lifecycleBound ||
+          parent->twoPhase)
+        return;
+    loan.parent = 0;
+  }
+
   // A committed whole-local store retains a shared value's external group,
   // just as initialization does. Keep the group's identity: existing copies
   // must continue to protect their own dependencies after this binding changes.
@@ -15366,6 +15431,8 @@ private:
     for (const auto id : retained.groups) {
       auto *loan = &output.loans[id - 1];
       auto groupScope = *retentionScope;
+      if (replacementStore)
+        rootSharedGroup(*loan);
       // A store into an outer binding must not retire its new dependency with
       // the inner expression's scope. Normal MIR liveness can end it earlier;
       // otherwise owner cleanup must see the still-active retained group.
@@ -15402,6 +15469,28 @@ private:
         conditionalRetainedLoans.insert(id);
       for (auto &scope : scopes)
         std::erase(scope.loans, id);
+      // The loans this group reborrows stay active for as long as it does,
+      // whatever block the references that took them belong to.
+      std::vector<MirLoanId> ancestors{id};
+      for (std::size_t next = 0; next < ancestors.size(); ++next) {
+        const MirLoan &child = output.loans[ancestors[next] - 1];
+        const auto extend = [&](MirLoanId parent) {
+          if (parent == 0 || containsLoan(ancestors, parent))
+            return;
+          for (std::size_t index = groupScope + 1; index < scopes.size();
+               ++index)
+            if (containsLoan(scopes[index].loans, parent)) {
+              std::erase(scopes[index].loans, parent);
+              scopes[groupScope].loans.push_back(parent);
+              ancestors.push_back(parent);
+              return;
+            }
+        };
+        extend(child.parent);
+        extend(child.storedDependency);
+        for (const auto &dependency : child.additionalDependencies)
+          extend(dependency.parent);
+      }
       scopes[groupScope].loans.push_back(id);
     }
   }
@@ -16676,8 +16765,12 @@ private:
     // reference field) retains only what that group retains: like a copy
     // through the reference, the binding carries the group. A loan on a
     // carrier shell is not such a place; it stays the binding's own.
+    const MirPlace *named = output.findPlace(candidate->source);
+    const bool shell = named != nullptr &&
+                       named->type.kind == SemanticType::Class &&
+                       named->traits.containsBorrowedState;
     if (const MirLoan *owners = held(candidate->storedDependency);
-        owners != nullptr && owners->kind == MirLoanKind::Stored &&
+        !shell && owners != nullptr && owners->kind == MirLoanKind::Stored &&
         candidate->kind == MirLoanKind::Stored && candidate->parent == 0 &&
         mir_detail::loanProtectsPlace(output, owners->id, candidate->source,
                                       carriedBindingLoans()))
@@ -17433,10 +17526,15 @@ private:
       // carrier's stored references; a reference to a plain field or value
       // reached through a carrier keeps its parent's stored dependency.
       if (const MirPlace *referent = output.findPlace(sourcePlace);
-          referent != nullptr && referent->traits.containsBorrowedState)
+          referent != nullptr && referent->traits.containsBorrowedState) {
         output.loans[loan - 1].storedDependency =
             referentStoredGroup(sourcePlace);
-      else if (parent != 0)
+        // The group that holds a stored reference to a carrier also retains
+        // what the carrier stores; a shared reference needs it only once.
+        if (parent != 0 && output.loans[loan - 1].storedDependency == parent &&
+            output.loans[loan - 1].access == AccessMode::ReadOnly)
+          parent = output.loans[loan - 1].parent = 0;
+      } else if (parent != 0)
         output.loans[loan - 1].storedDependency =
             output.loans[parent - 1].storedDependency;
       HirValueId extraction = valueId;
@@ -19319,6 +19417,22 @@ private:
     }
   }
 
+  // The first projection past the object a reference formal designates, or
+  // zero when the place is not inside that object.
+  [[nodiscard]] static std::size_t innerProjection(const MirPlace *place) {
+    if (place == nullptr || place->root != MirPlaceRootKind::Binding)
+      return 0;
+    const auto &path = place->projections;
+    const std::size_t referent =
+        !path.empty() && path.front().kind == MirProjectionKind::PackElement
+            ? 2
+            : 1;
+    return path.size() > referent &&
+                   path[referent - 1].kind == MirProjectionKind::Dereference
+               ? referent
+               : 0;
+  }
+
   [[nodiscard]] MirInstructionId lowerVariable(const HirStatement &statement) {
     if (!statement.binding) {
       return 0;
@@ -19491,10 +19605,12 @@ private:
           if (retainedLoan == 0 && value != nullptr &&
               value->info.traits.copyable &&
               (binding->info.type.kind == SemanticType::StringView ||
-               binding->info.type.kind == SemanticType::CString)) {
-            // A value read through a stored text reference retains that
-            // reference's external owner, just as a direct return does. The
-            // projected Load proves which entry supplied the local copy.
+               binding->info.type.kind == SemanticType::CString ||
+               binding->info.type.kind == SemanticType::Class)) {
+            // A value read through a stored text reference, or a carrier
+            // copied out of the receiver, retains that storage's external
+            // owner, just as a direct return does. The projected Load proves
+            // which entry supplied the local copy.
             retainedLoan =
                 storedDependencyForPlace(placeForValue(*statement.value));
           }
