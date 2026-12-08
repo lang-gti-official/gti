@@ -1,0 +1,32 @@
+// A swap moves a borrow into a container that outlives its owner.
+//@ check-fail
+import std.utility;
+import std.vector;
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+class Shelf {
+  mut std::vector<Reading> items{};
+
+public:
+  Shelf() = default;
+  void add(Reading reading) mut { this.items.push_back(std::move(reading)); }
+  int total() { return this.items.empty() ? 0 : this.items[0].read(); }
+};
+
+int main() {
+  mut Shelf outer{};
+  {
+    int inner = 2;
+    mut Shelf local{};
+    local.add(Reading(inner));
+    std::swap(outer, local);
+  }
+  return outer.total();  //~ ERROR GTI-S2017
+}

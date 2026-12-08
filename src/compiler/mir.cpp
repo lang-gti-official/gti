@@ -3388,6 +3388,18 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                                 textType(value.info.type);
                        });
   };
+  // An object holding a reference this function took, such as `View(formal)`.
+  const auto bodyReference = [&](MirLoanId id) {
+    if (body.kind != MirBodyKind::Function || !bodyDependency(id))
+      return false;
+    const auto *loan = body.findLoan(id);
+    return loan->producedBy != 0 &&
+           std::any_of(body.values.begin(), body.values.end(),
+                       [&](const MirValue &value) {
+                         return value.sourceValue == loan->producedBy &&
+                                value.info.type.kind == SemanticType::Class;
+                       });
+  };
   // A by-value parameter this body hands on, to its caller or another owner.
   const auto movedFormal = [&](const MirCarrierRoot &root) {
     return root.kind == MirPlaceRootKind::Binding &&
@@ -5164,17 +5176,20 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
           !instruction.tombstone && stored != carried.storeInputsByTarget.end())
         for (const auto &[target, held] : stored->second)
           if (held && (callerStorage(target) || movedFormal(target)))
-            for (const auto loan : *held)
-              if (bodyText(loan)) {
-                auto rejected = failure(body, owner,
-                                        "caller storage keeps text of loan " +
-                                            std::to_string(loan),
-                                        block.id, instruction.id);
-                rejected.errors.back().borrow = {
-                    .kind = MirBorrowRejectionKind::CallerRetention,
-                    .loan = loan};
-                return rejected;
-              }
+            for (const auto loan : *held) {
+              const bool text = bodyText(loan);
+              if (!text && !(callerStorage(target) && bodyReference(loan)))
+                continue;
+              auto rejected = failure(body, owner,
+                                      "caller storage keeps loan " +
+                                          std::to_string(loan),
+                                      block.id, instruction.id);
+              rejected.errors.back().borrow = {
+                  .kind = text ? MirBorrowRejectionKind::CallerRetention
+                               : MirBorrowRejectionKind::CallerReference,
+                  .loan = loan};
+              return rejected;
+            }
       if (const auto found = ambient.find(instruction.id);
           found != ambient.end()) {
         std::vector<MirPersistentStorageAccess> queried;

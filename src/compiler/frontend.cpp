@@ -742,6 +742,7 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       continue;
     if (error.borrow.kind == MirBorrowRejectionKind::UnrepresentedRetention ||
         error.borrow.kind == MirBorrowRejectionKind::CallerRetention ||
+        error.borrow.kind == MirBorrowRejectionKind::CallerReference ||
         error.borrow.kind == MirBorrowRejectionKind::ErasedRetention) {
       std::optional<SourceSpan> span = error.source;
       const auto [lowered, source] =
@@ -768,6 +769,10 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
             : error.borrow.kind == MirBorrowRejectionKind::CallerRetention
                 ? "This stores text in something that outlives this function, "
                   "but nothing there keeps the text's owner unchanged."
+            : error.borrow.kind == MirBorrowRejectionKind::CallerReference
+                ? "This stores a reference in something that outlives this "
+                  "function, but nothing there keeps its referent unchanged. "
+                  "Let the caller make the borrowing object and pass it in."
                 : "This call stores borrowed text, but its input has no "
                   "represented "
                   "owner lifetime or proof that it is ownerless.",
