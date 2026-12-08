@@ -1,0 +1,13 @@
+// A result from a reference capture cannot construct an owning wrapper.
+import std.functional;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+int main() {
+  mut Counter saved{};
+  std::move_only_function<mut Counter&(mut Page&)> write{[mut &saved](mut Page& q) -> mut Counter& { return saved; }};  //~ ERROR GTI-S2017
+  {
+    Counter saved{};
+    std::move_only_function<Counter&(Page&)> read{[&saved](Page& q) -> Counter& { return saved; }};  //~ ERROR GTI-S2017
+  }
+  return 0;
+}

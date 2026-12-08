@@ -7243,6 +7243,22 @@ auto SemanticVisitor::Impl::patternResultContract(
          callablePatternResultPack(syntax).has_value();
 }
 
+auto SemanticVisitor::Impl::packSuppliesResultRegion(
+    const FunctionInfo &function) const -> bool {
+  const FunctionDecl *syntax = function.bodyDeclaration();
+  if (syntax == nullptr || syntax->parameters().empty() ||
+      !syntax->parameters().back().pack ||
+      !containsOpenTypeParameter(function.parameterTypes.back()))
+    return false;
+  const auto lifetime = explicitLifetimeResult(*syntax, function.parameterTypes,
+                                               function.ownerClass);
+  return lifetime.kind == ExplicitLifetimeResult::Kind::Region &&
+         !lifetime.classBinder &&
+         std::find(lifetime.parameters.begin(), lifetime.parameters.end(),
+                   syntax->parameters().size() - 1) !=
+             lifetime.parameters.end();
+}
+
 auto SemanticVisitor::Impl::callablePatternResultPack(
     const FunctionDecl &syntax) const -> std::optional<std::size_t> {
   if (syntax.parameters().empty() || !syntax.parameters().back().pack)
@@ -9034,7 +9050,8 @@ auto SemanticVisitor::Impl::storedBorrowSource(const Expr *expression) const
   };
   const ResolvedCallInfo *resolved = semanticModel.findCall(*call);
   if (resolved == nullptr) {
-    // A lambda value's result borrows the argument its contract names; a
+    // A lambda value's result borrows the argument its contract names, and a
+    // generic callable's the argument its requirement names. Without one, a
     // generic callable call has no source until its instance selects one.
     const ResolvedLambdaCallInfo *lambdaCall =
         semanticModel.findLambdaCall(*call);
@@ -9042,6 +9059,11 @@ auto SemanticVisitor::Impl::storedBorrowSource(const Expr *expression) const
         lambdaCall->borrowOrigin == BorrowOriginKind::Argument) {
       return writtenOrForwarded(lambdaCall->borrowArgument);
     }
+    if (lambdaCall == nullptr)
+      if (const DeferredCallableCallInfo *deferred =
+              semanticModel.findDeferredCallableCall(*call);
+          deferred != nullptr && deferred->borrowArgument)
+        return writtenOrForwarded(*deferred->borrowArgument);
     return nullptr;
   }
   if (resolved->borrowOrigin == BorrowOriginKind::Argument) {
@@ -9491,9 +9513,14 @@ auto SemanticVisitor::Impl::retainedDependencySource(
   const ResolvedCallInfo *resolved = semanticModel.findCall(*call);
   if (resolved == nullptr) {
     const auto *lambda = semanticModel.findLambdaCall(*call);
-    if (lambda != nullptr &&
-        lambda->returnType.kind == SemanticType::Reference &&
-        lambda->borrowOrigin == BorrowOriginKind::Argument) {
+    const auto *deferred =
+        lambda == nullptr && semanticModel.findOperator(*call) == nullptr
+            ? semanticModel.findDeferredCallableCall(*call)
+            : nullptr;
+    if ((lambda != nullptr &&
+         lambda->returnType.kind == SemanticType::Reference &&
+         lambda->borrowOrigin == BorrowOriginKind::Argument) ||
+        (deferred != nullptr && deferred->borrowArgument)) {
       // The result reborrows the selected argument's existing authority.
       // In particular an incoming mutable reference already has an entry
       // loan: creating an unrelated root would either conflict with it or

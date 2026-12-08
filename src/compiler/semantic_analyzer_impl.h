@@ -3243,6 +3243,10 @@ private:
   // A result written with a region.
   [[nodiscard]] static bool
   hasExplicitBorrowContract(const FunctionDecl &syntax);
+  // Whether a region the function binds names its still-symbolic pack as a
+  // supplier of the result, as in `R&<a> invoke<lifetime a>(Args<a>... args)`.
+  [[nodiscard]] bool
+  packSuppliesResultRegion(const FunctionInfo &function) const;
   // Whether a callable pattern method's result, as this instance types it,
   // borrows from its invocation lanes (see callablePatternResultPack).
   [[nodiscard]] bool
@@ -4334,9 +4338,16 @@ private:
   symbolicRangeMemberReturnType(const SemanticType &rangeType,
                                 std::string_view member) const;
 
-  [[nodiscard]] std::vector<SemanticType>
-  symbolicCallableResultTypes(const SemanticType &receiver,
-                              std::span<const SemanticType> arguments) const;
+  // The result a structural invocation requirement states. A reference result
+  // also states the invocation argument its region names.
+  struct SymbolicCallableResult {
+    SemanticType type = SemanticType::Unknown;
+    std::optional<std::size_t> borrowArgument;
+    bool operator==(const SymbolicCallableResult &) const = default;
+  };
+  [[nodiscard]] std::vector<SymbolicCallableResult>
+  symbolicCallableResults(const Call &call, const SemanticType &receiver,
+                          std::span<const SemanticType> arguments) const;
   [[nodiscard]] std::vector<CallableCandidate> symbolicOperatorRequirements(
       OverloadedOperator kind, const SemanticType &receiverType,
       std::span<const SemanticType> argumentTypes) const;

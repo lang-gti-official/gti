@@ -4016,11 +4016,22 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
       reportMissingFunctionReturnBorrowSummary(stmt, *functionInfo);
   }
   if (stmt.returnMutability() == Mutability::Mutable) {
+    // A result in a region the method itself binds comes from the parameters
+    // written in that region, so the receiver's access does not limit it.
+    const auto borrowsOnlyParameters = [&] {
+      if (functionInfo == nullptr)
+        return false;
+      const auto lifetime = explicitLifetimeResult(
+          stmt, functionInfo->parameterTypes, functionInfo->ownerClass);
+      return lifetime.kind == ExplicitLifetimeResult::Kind::Region &&
+             !lifetime.classBinder && !lifetime.parameters.empty();
+    };
     if (!stmt.returnType().reference) {
       report(stmt.name(), "A mutable function return must be a reference type.",
              "GTI-S2017");
     } else if (methodDeclaration && !staticMethod &&
-               stmt.receiverMutability() != ReceiverMutability::Mutable) {
+               stmt.receiverMutability() != ReceiverMutability::Mutable &&
+               !borrowsOnlyParameters()) {
       report(stmt.name(),
              "A mutable reference return requires a mutable receiver.",
              "GTI-S2017");

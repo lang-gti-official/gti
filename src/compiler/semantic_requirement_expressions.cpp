@@ -871,6 +871,37 @@ auto SemanticVisitor::Impl::expressionRequirementSatisfiedOnce(
                     }))
       return reject("The checked result is not borrowed from the named "
                     "requirement parameter.");
+    // A selected signature may name several suppliers. The result may be any
+    // of them, so each one must belong to the named parameter.
+    const Expr *selected = query.expression().get();
+    while (const auto *group = exprAs<Grouping>(selected))
+      selected = group->expression().get();
+    if (const auto *call = exprAs<Call>(selected)) {
+      const auto suppliedElsewhere =
+          [&](const std::vector<std::size_t> &suppliers) {
+            return std::any_of(
+                suppliers.begin(), suppliers.end(), [&](std::size_t supplier) {
+                  if (supplier >= call->arguments().size())
+                    return true;
+                  const auto sources =
+                      worker->loanPlaces(call->arguments()[supplier]);
+                  return sources.empty() ||
+                         std::any_of(sources.begin(), sources.end(),
+                                     [&](const SemanticLoanPlace &place) {
+                                       return place.receiver ||
+                                              place.root !=
+                                                  parameterIdentities[index];
+                                     });
+                });
+          };
+      const auto *function = worker->semanticModel.findCall(*call);
+      const auto *invoked = worker->semanticModel.findOperator(*call);
+      if ((function != nullptr && function->argumentReceiver == nullptr &&
+           suppliedElsewhere(function->borrowArguments)) ||
+          (invoked != nullptr && suppliedElsewhere(invoked->borrowArguments)))
+        return reject("The checked result may also borrow another argument "
+                      "than the named requirement parameter.");
+    }
     return true;
   }
   if (query.inferredResult())
@@ -878,6 +909,11 @@ auto SemanticVisitor::Impl::expressionRequirementSatisfiedOnce(
   // Call expressions expose their referent as the ordinary expression type.
   // That value-facing view must not erase a selected declaration's borrowed
   // result when proving an exact owned-result requirement.
+  if (required.kind == SemanticType::Reference)
+    return reject("A reference result must name the parameter it borrows: bind "
+                  "a region on that parameter and repeat it on the result, as "
+                  "in 'requires(F& call, mut T&<a> value) { { call(value) } -> "
+                  "mut U&<a>; }'.");
   const Expr *resultExpression = query.expression().get();
   while (const auto *group = exprAs<Grouping>(resultExpression))
     resultExpression = group->expression().get();
