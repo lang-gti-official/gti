@@ -1256,8 +1256,13 @@ void composedRetainingEffects() {
              recursiveFlow.storeInputs.at(1) == set({1, 2}),
          "ordinary caller flow consumes the converged recursive effects");
   auto partialLeaf = leaf;
+  // An unknown call retains nothing unless it receives somewhere to put it.
   partialLeaf.body.blocks[0].instructions.push_back(
-      {.id = 3, .kind = MirInstructionKind::Call, .functionTarget = 99});
+      {.id = 3,
+       .kind = MirInstructionKind::Call,
+       .operands = {copy(2)},
+       .parameterTypes = {SemanticType::rawPointerTo(SemanticType::Void)},
+       .functionTarget = 99});
   MirProgramTestAccess::functions(program, {partialLeaf, wrapper, outer});
   checkSession();
   const auto partial = deriveMirRetainingStoreEffects(outer, &program);
