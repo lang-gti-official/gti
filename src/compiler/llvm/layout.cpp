@@ -27,18 +27,22 @@ Layouts::Layouts(Session &session) : session(session) {
   for (const auto &instance : session.program().mir().classInstances()) {
     records.emplace(
         instance.id,
-        Record{&instance, llvm::StructType::create(
-                              session.context(),
-                              "gti.type.v1.c" + std::to_string(instance.id))});
+        Record{&instance,
+               llvm::StructType::create(
+                   session.context(),
+                   "gti.type.v1.c" +
+                       session.instanceSuffix(
+                           {MirBodyKind::FieldInitializers, instance.id}))});
     classes[instance.declaration].push_back(instance.id);
   }
   for (const auto &instance : session.program().mir().lambdaInstances())
-    lambdas.emplace(
-        instance.id,
-        LambdaRecord{&instance,
-                     llvm::StructType::create(
-                         session.context(),
-                         "gti.lambda.v1.l" + std::to_string(instance.id))});
+    lambdas.emplace(instance.id,
+                    LambdaRecord{&instance, llvm::StructType::create(
+                                                session.context(),
+                                                "gti.lambda.v1.l" +
+                                                    session.instanceSuffix(
+                                                        {MirBodyKind::Lambda,
+                                                         instance.id}))});
 }
 
 llvm::PointerType *Layouts::pointer() const {

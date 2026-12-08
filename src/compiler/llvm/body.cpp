@@ -9,17 +9,20 @@
 #include "dispatch.h"
 #include "embedding.h"
 #include "failure.h"
+#include "gti/work_census.h"
 #include "hosted.h"
 #include "lifetimes.h"
 #include "memory.h"
 #include "mutexes.h"
 #include "native_c_abi.h"
 #include "native_c_contract.h"
+#include "package_code.h"
 #include "parameter_packs.h"
 #include "payloads.h"
 #include "placement.h"
 #include "places.h"
 #include "polymorphic_storage.h"
+#include "reachability.h"
 #include "runtime_abi.h"
 #include "scalar.h"
 #include "simd.h"
@@ -530,6 +533,10 @@ private:
                                *stage) != FreshObjectStorage::Element)
           throw BackendUnsupportedError(
               "LLVM nested hierarchy destination is not admitted");
+      }
+      if (hierarchy ||
+          containsHierarchyStorage(session.program().mir(), type)) {
+        // The aggregate's own storage is its producer's destination.
         const MirInstruction *outer = nullptr;
         for (const auto &block : input.blocks)
           for (const auto &candidate : block.instructions)
@@ -1332,6 +1339,9 @@ private:
 #else
     auto *status = ir.CreateCall(signature.type, callee, arguments);
     signature.applyTo(*status);
+    if (const auto *package = session.options().packageCode;
+        package && package->producer)
+      markPointerCall(*status);
     auto *normal =
         llvm::BasicBlock::Create(session.context(), "call.success", &function);
     auto *failed =
@@ -2131,15 +2141,6 @@ private:
             : nullptr;
     switch (instruction.kind) {
     case MirInstructionKind::Compute: {
-      if (instruction.operation == MirOperation::Literal &&
-          instruction.info.type.kind == SemanticType::StringView &&
-          session.options().runtimeText) {
-        if (auto *descriptor =
-                session.runtimeTextDescriptor(address, instruction)) {
-          result = ir.CreateLoad(session.abi().textView(), descriptor);
-          break;
-        }
-      }
       if (instruction.programConstantSubstitution &&
           instruction.operation == MirOperation::Literal &&
           !instruction.literal) {
@@ -2389,15 +2390,6 @@ private:
       for (const auto &value : instruction.operands)
         inputs.push_back(operand(value));
       result = scalars.compute(instruction, inputs);
-      if (instruction.operation == MirOperation::Literal &&
-          session.options().runtimeText) {
-        if (auto index = session.bodyQueryInput(address, instruction)) {
-          // Keep identities distinct even when several source values lower
-          // to the same uniqued ConstantInt. Removed before machine codegen.
-          result = ir.CreateFreeze(result);
-          session.markBodyInput(*llvm::cast<llvm::Instruction>(result), *index);
-        }
-      }
       break;
     }
     case MirInstructionKind::Load:
@@ -3485,6 +3477,7 @@ private:
          constructor->definitionKind != MirDefinitionKind::Source))
       throw BackendUnsupportedError("LLVM polymorphic construction requires "
                                     "its verified active-class schedule");
+    countWork(WorkKind::LlvmBody);
     auto *entry =
         llvm::BasicBlock::Create(session.context(), "entry", &function);
     ir.SetInsertPoint(entry);
@@ -4008,12 +4001,18 @@ llvm::Function *Bodies::function(MirBodyAddress address) {
              address.kind == MirBodyKind::StaticFieldInitializers ||
              address.kind == MirBodyKind::ThreadLocalInitializer) {
     const auto plan = signature(address);
+    if (const auto name = session.program().packageSymbol(address);
+        !name.empty()) {
+      output =
+          llvm::Function::Create(plan.type, llvm::GlobalValue::ExternalLinkage,
+                                 name, session.module());
+      plan.applyTo(*output);
+      functions.emplace(key, output);
+      return output;
+    }
     output = llvm::Function::Create(
         plan.type, llvm::GlobalValue::InternalLinkage,
-        "__gti_native_v1_body_" +
-            std::to_string(static_cast<unsigned>(address.kind)) + "_" +
-            std::to_string(address.owner),
-        session.module());
+        session.privateSymbol(address), session.module());
     plan.applyTo(*output);
     session.requireDefinition(*output);
   } else
@@ -4029,6 +4028,7 @@ llvm::Function *Bodies::function(MirBodyAddress address) {
                                         .findDestructorInstance(address.owner)
                                         ->codegenAttributes);
   functions.emplace(key, output);
+  session.recordBody(address, *output);
   if (auto *debug = session.debugInfo();
       debug && address.kind == MirBodyKind::Lambda)
     debug->registerLambdaBody(address, *output);
@@ -4363,12 +4363,40 @@ void Bodies::lower(const LlvmAdmissionPlan &admission) {
     global->eraseFromParent();
     global = replacement;
   }
+  // A package object that reads a named constant defines it as well. Give
+  // both definitions one name so the linker keeps a single object.
+  if (const auto *package = session.options().packageCode;
+      package && !package->producer && !package->symbols.empty())
+    for (const auto &step : steps) {
+      const auto *symbol = session.program().findSymbol(step.symbol);
+      auto *global = globals.at(step.symbol);
+      if (!symbol || !global->hasInternalLinkage())
+        continue;
+      if (const auto name = sharedConstantSymbol(*symbol, step, *global);
+          package->symbols.contains(name)) {
+        global->setName(name);
+        global->setLinkage(llvm::GlobalValue::WeakODRLinkage);
+      }
+    }
   declareNativeCStorage(session, globals);
   lifetimes.prepareProgramStorage(globals);
+  if (auto *base = session.options().baseDefinitions)
+    for (auto address : admission.requiredBodies())
+      for (const auto &block :
+           findMirBody(session.program().mir(), address)->blocks)
+        for (const auto &stage : block.instructions)
+          if (const auto owned =
+                  dynamicOwnerAllocation(session.program().mir(), stage))
+            base->owned.insert(*owned);
+  std::vector<MirBodyAddress> emitted;
   for (auto address : admission.requiredBodies())
+    if (!session.options().replacement ||
+        session.options().replacement->emits(address))
+      emitted.push_back(address);
+  for (auto address : emitted)
     static_cast<void>(function(address));
   std::vector<MirNativeCallbackAdapterId> callbacks;
-  for (auto address : admission.requiredBodies())
+  for (auto address : emitted)
     for (const auto &block :
          findMirBody(session.program().mir(), address)->blocks)
       for (const auto &stage : block.instructions)
@@ -4398,8 +4426,10 @@ void Bodies::lower(const LlvmAdmissionPlan &admission) {
     noteInlineCallees(instance.async);
   for (const auto &lambda : session.program().mir().lambdaInstances())
     noteInlineCallees(lambda.async);
-  for (auto address : admission.requiredBodies())
+  for (auto address : emitted)
     body(address);
+  if (session.options().replacement)
+    return;
   for (const auto &binding : session.program().compiledScalarBindings()) {
     if (binding.imported)
       continue;

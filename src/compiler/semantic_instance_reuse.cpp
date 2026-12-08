@@ -245,12 +245,12 @@ bool SemanticVisitor::Impl::reusableInstanceType(
     break;
   case SemanticType::Class:
     if (type.classId == 0 || type.classId > classes.size() ||
-        !trustedUnit(classInfo(type.classId).sourceUnit))
+        !reusableInstanceUnit(classInfo(type.classId).sourceUnit))
       return false;
     break;
   case SemanticType::Enum:
     if (type.enumId == 0 || type.enumId > enums.size() ||
-        !trustedUnit(enums[type.enumId - 1].sourceUnit))
+        !reusableInstanceUnit(enums[type.enumId - 1].sourceUnit))
       return false;
     break;
   default:
@@ -305,7 +305,7 @@ bool SemanticVisitor::Impl::reusableInstanceKey(
   case InstanceAnalysisKind::Function: {
     const FunctionInfo *function = semanticModel.findFunction(key.declaration);
     return function != nullptr && function->declaration != nullptr &&
-           trustedUnit(function->sourceUnit);
+           reusableInstanceUnit(function->sourceUnit);
   }
   case InstanceAnalysisKind::Constructor: {
     bool generated = false;
@@ -316,12 +316,12 @@ bool SemanticVisitor::Impl::reusableInstanceKey(
     return constructor != nullptr && !generated &&
            constructor->declaration != nullptr && constructor->owner != 0 &&
            constructor->owner <= classes.size() &&
-           trustedUnit(classInfo(constructor->owner).sourceUnit);
+           reusableInstanceUnit(classInfo(constructor->owner).sourceUnit);
   }
   case InstanceAnalysisKind::Destructor:
   case InstanceAnalysisKind::ClassFieldInitializers:
     return key.declaration != 0 && key.declaration <= classes.size() &&
-           trustedUnit(classInfo(key.declaration).sourceUnit);
+           reusableInstanceUnit(classInfo(key.declaration).sourceUnit);
   }
   return false;
 }
@@ -354,8 +354,16 @@ bool SemanticVisitor::Impl::instanceRangeFree(
   const SymbolId ceiling = delta.database().symbolIdentityCeiling();
   if (ceiling <= floor)
     return true;
-  if (floor < semanticModel.database().symbolIdentityCeiling())
-    return false;
+  // An earlier snapshot's delta must lie above everything this model
+  // assigned. A delta of this same analysis may also lie in an identity gap
+  // this model reserved for instance deltas and never assigned.
+  if (floor < semanticModel.database().symbolIdentityCeiling()) {
+    if (!buildLocalInstanceReuse)
+      return false;
+    for (SymbolId id = floor + 1; id <= ceiling; ++id)
+      if (!semanticModel.database().identityUnassigned(id))
+        return false;
+  }
   return std::none_of(instanceSymbolRanges.begin(), instanceSymbolRanges.end(),
                       [&](const auto &range) {
                         return floor + 1 <= range.second &&
@@ -412,17 +420,28 @@ SemanticVisitor::Impl::reuseInstance(const InstanceAnalysisKey &key,
   if (entry->declaration == nullptr ||
       entry->declaration != instanceDeclarationSyntax(key))
     return reject();
-  bool pending = false;
+  std::vector<const FunctionDecl *> pending;
   for (const auto &[id, declaration] : entry->consulted) {
     const FunctionInfo *function = semanticModel.findFunction(id);
     if (function == nullptr || function->declaration != declaration)
       return reject();
     if (pendingDeferredBody(function->declaration))
-      pending = true;
+      pending.push_back(function->declaration);
+  }
+  // A delta of this same analysis was computed after the bodies it consulted.
+  // Analyse them here first; they are part of the program either way.
+  if (!pending.empty() && buildLocalInstanceReuse) {
+    if (!analyzeLateDemand(pending) ||
+        std::any_of(pending.begin(), pending.end(),
+                    [&](const FunctionDecl *body) {
+                      return pendingDeferredBody(body);
+                    }))
+      return std::nullopt;
+    pending.clear();
   }
   // Only the final attempt is cached. A pending body must see identities
   // allocated by the preceding attempt, before the final delta is reserved.
-  if (pending) {
+  if (!pending.empty()) {
     retryAfterDemand = true;
     return std::nullopt;
   }
@@ -461,7 +480,7 @@ void SemanticVisitor::Impl::retainInstance(
     for (const FunctionId id : consulted) {
       const FunctionInfo *function = semanticModel.findFunction(id);
       if (function == nullptr || function->declaration == nullptr ||
-          !trustedUnit(function->sourceUnit) ||
+          !reusableInstanceUnit(function->sourceUnit) ||
           pendingDeferredBody(function->declaration)) {
         analysis.model.endInstanceReuseJournal();
         return;

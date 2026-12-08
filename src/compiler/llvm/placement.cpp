@@ -55,13 +55,14 @@ bool isFreshObjectProducer(const MirProgram &program,
        producer.dispatch != CallDispatch::Virtual))
     return false;
   const auto *target = program.findFunctionInstance(*producer.functionTarget);
-  // The callee's own body publishes into the result destination; a virtual
-  // call names its sealed root, whose implementations share that contract.
+  // The callee's own body publishes into the result destination, wherever it
+  // was compiled; a virtual call names its sealed root, whose implementations
+  // share that contract.
   return target && target->linkage == LanguageLinkage::Gti &&
          target->returnType == producer.info.type &&
          (producer.dispatch == CallDispatch::Virtual
               ? target->virtualMethod
-              : target->definitionKind == MirDefinitionKind::Source);
+              : program.definedFunction(*target));
 }
 
 bool isFreshHierarchyAggregate(const MirProgram &program,
@@ -977,10 +978,35 @@ const MirBody &ownedTransferBody(const MirProgram &program,
   return body;
 }
 
+bool bitwiseGeneratedCopy(const MirProgram &program, const SemanticType &type);
+
+// A concrete record whose generated copy and move are exactly its fields'
+// bytes. Every other class, notably one with a base, dispatch state, cleanup
+// or borrowed state, keeps its own class-level generated-member contract.
+bool bitwiseGeneratedRecord(const MirProgram &program,
+                            const MirClassInstance &owner) {
+  return (owner.kind == ClassKind::Class || owner.kind == ClassKind::Struct) &&
+         owner.compilerCapability == CompilerCapabilityTypeKind::None &&
+         owner.bases.empty() && owner.structuralBases.empty() &&
+         owner.virtualDispatch.empty() && !owner.polymorphic &&
+         !owner.abstract && !owner.cAbiRecord && !owner.cAbiLayout &&
+         !owner.cOpaqueHandle && !owner.unionLayout && !owner.destructor &&
+         !owner.requiresActiveDropState && !owner.requiresActiveCleanup &&
+         !owner.lifecycleBoundBorrowCarrier && !owner.mutexGuardBorrowCarrier &&
+         !owner.traits.containsBorrowedState && owner.traits.copyable &&
+         owner.traits.movable &&
+         owner.copyConstructor == SpecialMemberStatus::Generated &&
+         owner.moveConstructor == SpecialMemberStatus::Generated &&
+         owner.destructorStatus == SpecialMemberStatus::Generated &&
+         std::all_of(owner.declaredFields.begin(), owner.declaredFields.end(),
+                     [&](const auto &field) {
+                       return bitwiseGeneratedCopy(program, field.type);
+                     });
+}
+
 // A value whose generated copy is exactly its bytes: passive scalars, integral
-// enums, raw and C-string addresses, stateless function items, and arrays or
-// closures built from them by value without cleanup. Any other field keeps
-// its own class-level generated-member contract.
+// enums, raw and C-string addresses, stateless function items, records of
+// them, and arrays or closures built from them by value without cleanup.
 bool bitwiseGeneratedCopy(const MirProgram &program, const SemanticType &type) {
   if (isPassiveScalarValueType(type) || type == SemanticType::CString)
     return true;
@@ -993,7 +1019,6 @@ bool bitwiseGeneratedCopy(const MirProgram &program, const SemanticType &type) {
   if (type.kind == SemanticType::Array)
     return type.arguments.size() == 1 && !type.arrayLengthParameterId &&
            bitwiseGeneratedCopy(program, type.arguments.front());
-  // A function-pointer handle is one code address with no state or cleanup.
   if (type.kind == SemanticType::Class) {
     const MirClassInstance *owner = nullptr;
     for (const auto &candidate : program.classInstances())
@@ -1002,6 +1027,9 @@ bool bitwiseGeneratedCopy(const MirProgram &program, const SemanticType &type) {
           return false;
         owner = &candidate;
       }
+    if (owner && bitwiseGeneratedRecord(program, *owner))
+      return true;
+    // A function-pointer handle is one code address with no state or cleanup.
     return owner &&
            owner->compilerCapability ==
                CompilerCapabilityTypeKind::FunctionPointer &&
@@ -2411,7 +2439,8 @@ public:
       const auto *destructor =
           program.findDestructorInstance(*owner.destructor);
       if (!destructor || destructor->owner != owner.id ||
-          destructor->definitionKind != MirDefinitionKind::Source)
+          (destructor->definitionKind != MirDefinitionKind::Source &&
+           !program.packageDestructor(destructor->id)))
         malformed("LLVM transfer lost its exact source destructor");
     }
     if (!interface)
@@ -2587,6 +2616,12 @@ void Placement::collect(const MirProgram *program, const MirBody &body) {
       }
       if (stage.operation == MirOperation::Aggregate && stage.result &&
           storesAddress(stage.info.type))
+        for (std::size_t index = 0; index < stage.operands.size(); ++index)
+          if (stage.operands[index].kind == MirOperandKind::Value)
+            bind(stage.operands[index].value,
+                 {.aggregate = *stage.result, .element = index});
+      // A value that a capture's initializer makes is made in its slot.
+      if (stage.operation == MirOperation::Closure && stage.result)
         for (std::size_t index = 0; index < stage.operands.size(); ++index)
           if (stage.operands[index].kind == MirOperandKind::Value)
             bind(stage.operands[index].value,

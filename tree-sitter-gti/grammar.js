@@ -1513,6 +1513,7 @@ module.exports = grammar({
         1,
         choice(
           seq(
+            optional(field("mutable", "mut")),
             field("name", $.identifier),
             optional(seq("=", field("initializer", $._expression_not_comma))),
           ),

@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <mutex>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -581,6 +582,9 @@ StartedProcess startProcess(const std::vector<std::string> &arguments,
   // Close-on-exec handshake distinguishes an exec/setup error from a program
   // that deliberately returns 127. No shell or output parsing is involved.
   int errors[2];
+  // A child started meanwhile would keep the handshake open.
+  static std::mutex launching;
+  std::unique_lock launch(launching);
   if (pipe(errors) == -1) {
     if (capture)
       std::fclose(capture);
@@ -610,6 +614,8 @@ StartedProcess startProcess(const std::vector<std::string> &arguments,
     return started;
   }
   const pid_t child = fork();
+  if (child != 0)
+    launch.unlock();
   if (child == -1) {
     const int forkError = errno;
     close(errors[0]);

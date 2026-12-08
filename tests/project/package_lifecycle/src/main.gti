@@ -1,0 +1,28 @@
+import gauges;
+
+class Meter : public gauges::Gauge {
+public:
+    int scale = 1;
+    Meter(int value) : gauges::Gauge(value) {}
+};
+class Pair {
+public:
+    gauges::Gauge left;
+    gauges::Gauge right;
+    Pair(int value) : left(gauges::Gauge(value)), right(gauges::Gauge(value)) {}
+};
+gauges::Gauge shared{4};
+
+int main() {
+    Meter meter{5};
+    Pair pair{2};
+    gauges::Named named{"text"};
+    gauges::Slot slot{"text"};
+    int source = 20;
+    gauges::Counted counted{source};
+    if (meter.value != 20 || pair.left.value != 50 || pair.right.value != 50)
+        return 1;
+    if (shared.value != 25 || named.size != 50 || counted.size != 5)
+        return 2;
+    return slot.size == 50 && slot.get() == "kept" ? 0 : 3;
+}

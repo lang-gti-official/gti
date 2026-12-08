@@ -389,8 +389,9 @@ with the ordinary fixed-array bounds check. The same applies to an array field
 of a fresh class value.
 `unexpected(error)` evaluates `error` first. Lambda captures are initialized
 from left to right in capture-list order. A bare capture copies its named
-source. `[owned = std::move(source)]` evaluates and moves `source` at that exact
-position, so later captures and the enclosing expression observe it as moved.
+source. `[name = expression]` evaluates the expression at that exact position,
+so later captures and the enclosing expression observe its effects: a source it
+moves is already moved.
 
 The comma operator evaluates its left operand and then its right operand. It
 does not end the enclosing full-expression: a temporary or transient loan

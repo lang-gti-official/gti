@@ -97,21 +97,47 @@ starts a task, `std::task<T>`, as a call of an async function does, and
 everything this chapter says of an async function's body holds for the
 lambda's. A plain lambda inside an async function is still synchronous.
 
-The captures stay in the closure, so the task borrows the closure, what the
-closure borrows, and every argument that borrows, as an async member's task
-borrows its receiver (section 11). Any number of tasks may share a closure that
-only reads; a closure with a `[mut &x]` capture is held exclusively. While a
-task lives, the closure cannot be moved, nor can what it borrows. It follows
-that:
+The captures of a named lambda stay in the closure, so a task of `f()` borrows
+the closure, what the closure borrows, and every argument that borrows, as an
+async member's task borrows its receiver (section 11). Any number of tasks may
+share a closure that only reads; one that changes a capture (`[mut n]`,
+`[mut &x]`) is held exclusively. While a task lives, the closure cannot be
+moved, nor can what it borrows. The task cannot be returned from the function
+that owns the closure (`GTI-S2045`), or join a task group (`GTI-S2140`).
 
-- a lambda called where it is written must also be awaited there
-  (`await async [x]() -> int32_t { ... }()`) or passed to `std::async::run`.
-  Keeping its task is `GTI-S2045`, because the closure is destroyed at the end
-  of the full expression: name the lambda first;
-- `std::move(f)()` is `GTI-S2131`: the call would consume the closure its task
-  needs;
-- the task cannot be returned from the function that owns the closure
-  (`GTI-S2045`), or join a task group (`GTI-S2140`).
+A call that consumes the lambda, `std::move(f)()` or a call where the lambda is
+written, starts a task that owns the closure instead. It borrows only what the
+captures and arguments borrow, so a task of a lambda that owns all it captures
+may be kept, returned or moved into a task group:
+
+```gti
+import std.async;
+
+async int main() {
+  mut std::async::task_group<int32_t> group{};
+  for (mut int32_t n = 1; n <= 3; ++n) {
+    group.spawn(async [n]() -> int32_t {
+      await std::async::yield_now();
+      return n;
+    }());
+  }
+  mut int32_t sum = 0;
+  while (true) {
+    auto next = await group.next();
+    if (!next) {
+      break;
+    }
+    sum += next.value();
+  }
+  await group;
+  return sum - 6;
+}
+```
+
+A lambda that moves a capture out must be called this way (`GTI-S2046`). A task
+kept from such a call takes at most three arguments, by value; otherwise await
+it in the same expression or name the lambda first (`GTI-S2045`).
+`std::async::call(f, arguments...)` does the same for any async callable.
 
 A generic async function awaits an async lambda it is given by value or by
 reference, where it calls it:
@@ -215,10 +241,10 @@ A destructor cannot move a field out (`GTI-S2018`), so a type with a
 destructor never finishes its tasks itself: whoever destroys a value that may
 still own a task is rejected as above. A lambda that captures a task owns it
 through its captures; destroying the lambda while it may still own the task
-is `GTI-S2137`. A lambda body cannot move its captures out, so calling a
-moved lambda (`std::move(f)()`) only uses it, like any other call on a moved
-receiver: the lambda is destroyed when the call ends, and a task it still owns
-is `GTI-S2137` at the call. Unlike Rust, which drops an unpolled future
+is `GTI-S2137`. A lambda body cannot move a captured task out (`GTI-S2018`),
+so calling a moved lambda (`std::move(f)()`) does not finish the task:
+the lambda is destroyed when the call ends, which is `GTI-S2137` at the call.
+Pass the task as an argument instead. Unlike Rust, which drops an unpolled future
 silently, GTI never discards a running task.
 
 ## 3. Await
@@ -1162,10 +1188,10 @@ async int main() {
 - `spawn(job)` starts a job without a result and returns at once. `run(job)`
   starts one when it is called, like any async call, and its task returns the
   job's result.
-- A job is an async callable, such as an async lambda. `spawn(job, argument)`
-  and `run(job, argument)` pass it one argument, which it then owns: a
-  lambda cannot move its captures out or change them, so this is how a job
-  receives a connection. The callable, the argument and the result must be
+- A job is an async callable, such as an async lambda, and is called once, so
+  it may change its captures or move them out. `spawn(job, argument)` and
+  `run(job, argument)` also pass it one argument, which it then owns. The
+  callable, the argument and the result must be
   transferable; the job may then start any tasks it likes on its worker.
 - A job goes to the worker with the fewest unfinished jobs, counting those
   that are waiting. It stays there until it ends: a pool does not move work
@@ -1192,7 +1218,7 @@ than one thread has, as when a server computes each reply:
 async expected<void, std::tcp::errc> serve(mut std::async::tcp::listener& server, std::async::pool& workers) {
   while (true) {
     std::async::tcp::stream client = ?await server.accept();
-    if (!workers.spawn(async [](std::async::tcp::stream client) -> void { await handle(std::move(client)); }, std::move(client))) {
+    if (!workers.spawn(async [client = std::move(client)]() -> void { await handle(std::move(client)); })) {
       return;
     }
   }

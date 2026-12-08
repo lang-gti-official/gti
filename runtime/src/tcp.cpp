@@ -1547,7 +1547,8 @@ private:
       const int count = epoll_wait(host, events, hostEvents, wait);
 #else
       struct kevent events[hostEvents];
-      const timespec wait = hostTimeout(bounded ? remaining : std::chrono::nanoseconds(0));
+      const timespec wait =
+          hostTimeout(bounded ? remaining : std::chrono::nanoseconds(0));
       const int count = kevent(host, nullptr, 0, events, hostEvents,
                                bounded ? &wait : nullptr);
 #endif
@@ -1556,9 +1557,9 @@ private:
           return errno;
         }
         if (total.count() > 0) {
-          remaining = total - std::chrono::duration_cast<
-                                  std::chrono::nanoseconds>(clock::now() -
-                                                            start);
+          remaining =
+              total - std::chrono::duration_cast<std::chrono::nanoseconds>(
+                          clock::now() - start);
           if (remaining.count() < 0) {
             remaining = std::chrono::nanoseconds(0);
           }

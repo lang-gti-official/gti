@@ -3657,6 +3657,40 @@ int main() { return Box<int>(4).identity<int>(0).take() - 4; }
          "receivers");
 }
 
+// A closure may take the value its capture's initializer makes, once.
+void testCaptureInitializers() {
+  const lang::FrontendResult frontend =
+      lang::Frontend().analyze("capture_initializers.gti", R"(
+class Owner {
+public:
+  Owner() {}
+  Owner(Owner& other) = delete;
+  Owner(Owner&& other) = default;
+};
+Owner make() { return Owner(); }
+int main() {
+  auto call = [first = make(), second = make()]() -> int { return 0; };
+  return call();
+}
+)");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "captures of fresh values should verify");
+  lang::MirProgram forged = frontend.mir;
+  bool changed = false;
+  for (auto &function : const_cast<std::vector<lang::MirFunctionInstance> &>(
+           forged.functionInstances()))
+    for (auto &block : function.body.blocks)
+      for (auto &instruction : block.instructions)
+        if (instruction.operation == lang::MirOperation::Closure &&
+            instruction.operands.size() == 2) {
+          instruction.operands[1] = instruction.operands[0];
+          changed = true;
+        }
+  expect(changed && !lang::verifyMirProgram(forged).valid(),
+         "MIR should reject two captures that own one value");
+}
+
 void testLambdas() {
   const std::string source = R"(
 int main() {
@@ -4451,16 +4485,14 @@ int main() {
   Owner second{};
   auto once = [owned = std::move(second)]() -> int { return 3; };
   auto twice = [again = std::move(second)]() -> int { return 4; };
-  int value = 1;
-  auto general = [renamed = value]() -> int { return renamed; };
   Immobile fixed{};
   auto immobile = [owned = std::move(fixed)]() -> int { return 5; };
   mut int number = 1;
   int& alias = number;
   BorrowView view{alias};
   auto borrowed = [owned = std::move(view)]() -> int { return 6; };
-  return moved() + use_after_move() + once() + twice() + general() +
-         immobile() + borrowed();
+  return moved() + use_after_move() + once() + twice() + immobile() +
+         borrowed();
 }
 )",
       {standardLibraryPrelude()}, {}, {standardLibraryRoot()});
@@ -4468,11 +4500,9 @@ int main() {
       !invalidOwnedMoveCapture.canGenerateCode() &&
           hasDiagnostic(invalidOwnedMoveCapture.diagnostics,
                         "already been moved") &&
-          hasDiagnostic(invalidOwnedMoveCapture.diagnostics,
-                        "limited to the explicit owned-move form") &&
           hasDiagnostic(invalidOwnedMoveCapture.diagnostics, "is not movable"),
       "owned move capture should update source availability and reject "
-      "general or non-movable init captures");
+      "non-movable init captures");
 
   lang::Lexer lexer;
   lang::Parser parser(lexer.scan(R"(
@@ -7091,6 +7121,11 @@ void testPayloadSummaryForgeries() {
 
 } // namespace
 } // namespace complete_borrow
+
+GTI_UNIT_TEST(ownership_capture_initializers) {
+  ownership::testCaptureInitializers();
+  return ::failures == 0 ? 0 : 1;
+}
 
 GTI_UNIT_TEST(ownership_lambdas) {
   ownership::testLambdas();

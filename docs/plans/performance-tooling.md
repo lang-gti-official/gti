@@ -1,5 +1,358 @@
 # GTI Performance Measurement And Optimization Tooling Plan
 
+## C-TIME-06: Rust build-time parity on the Glazier examples (2026-12-07)
+
+The target is to match Rust's build times for the seven Glazier examples
+that have Rust GPUI ports. Parity means both a cold build and a rebuild
+after a one-token edit. The edits pair one change in each language:
+
+| Example | GTI edit | Rust edit |
+| --- | --- | --- |
+| notes | title check also rejects `" "` | same |
+| html-basics | breakpoint 600 to 640 | same |
+| blank-window | square 50 px to 72 px | same |
+| hello-text | greeting text | same |
+| counter | increment by 2 | same |
+| focus-buttons | decrement by 2 | same |
+| multiple-windows | settings window opens the document page | same |
+
+Each build is a separate `gti build <example> --locked --offline` or
+`cargo build --frozen --bin <example>-gpui` in a fresh copy, with
+`CARGO_PROFILE_DEV_DEBUG=0` and the dev profile for both. Times are
+single runs on an M4 Pro Mac mini running macOS arm64. GTI is `990fd5eed`
+with gti#845. A cold build starts with empty build directories and warm
+package caches. A no-change rebuild took 0.80–0.93 s for GTI and
+0.26–1.07 s for Rust.
+
+| Example | GTI cold (s) | Rust cold (s) | GTI edit (s) | Rust edit (s) |
+| --- | ---: | ---: | ---: | ---: |
+| notes | 45.0 | 30.4 | 10.4 | 1.05 |
+| html-basics | 39.3 | 23.4 | 10.1 | 0.73 |
+| blank-window | 33.7 | 23.7 | 10.3 | 0.74 |
+| hello-text | 33.6 | 26.4 | 8.4 | 1.37 |
+| counter | 34.0 | 37.2 | 8.9 | 1.08 |
+| focus-buttons | 34.9 | 47.1 | 9.9 | 1.66 |
+| multiple-windows | 34.0 | 38.3 | 9.9 | 1.21 |
+| **Median** | **34.0** | **30.4** | **9.9** | **1.08** |
+
+GTI's cold builds use about 1.6 CPU seconds per second of wall time and
+Rust's about 6.
+
+### Where the edit time goes
+
+The Notes application is 277 lines over about 12,600 lines of Glazier plus
+its dependencies and the standard library. A temporary trace of the Notes
+edit, on `990fd5eed` with gti#843 and gti#845 merged in, attributed each body
+analysis to its source unit:
+
+| Source | Bodies analysed | Generic instance analyses |
+| --- | ---: | ---: |
+| Notes | 5 | 0 |
+| Glazier | 870 | 102 |
+| Glazier's registry dependencies | 447 | 17 |
+| Standard library | 4,460 | 3,158 |
+
+The program-effect sweep (`closeConcreteProgramEffects`) performed 3,209 of
+these analyses, almost all of them standard-library instances reached
+through Glazier code. Since gti#845, HIR reuses those analyses, but HIR took
+only about 40% of them once package definitions were bound. The sweep's
+results are read only by initialization and cleanup validation, so it now
+starts from those roots alone; on the package-binding stack that cut the
+Notes edit from 4,892 to 2,766 analyses.
+
+Building Notes against Glazier as a separate path dependency, so that
+Glazier is a compiled package and Notes is the whole application, gave the
+same 9.9 s edit and the same counts. In both layouts Glazier is consumed as a
+`.gtilib`, and in both the consumer re-checks and re-lowers it:
+
+- **Reachable package bodies are analysed.** 534 Glazier bodies with
+  imported checked contracts were eligible for deferral and were analysed
+  because the application reaches them, and each one demands its callees.
+  Package records only let the consumer skip unreachable bodies.
+- **Few definitions are exported.** `src/compiler/llvm/package_code.cpp`
+  exports a package definition only when its LLVM IR and its whole call graph
+  reference no global other than certified scalar storage: no string
+  constant, vtable, callback, indirect call or exception pad. Of the Glazier
+  functions HIR tried to bind, 104 were in `glazier.gtilib` and 500 were not.
+- **The standard library is not a package.** Its bodies are compiler-trusted
+  source in every program, so a standard-library instance that Glazier
+  created is created again in each application.
+- **Cold builds do the library twice.** The Notes cold build spent 16.2 s on
+  the Glazier library and 28.3 s on the application, which re-checks the
+  same code.
+
+Skipping the analysis of demanded package bodies without binding them,
+tried as an experiment, made the edit slower (13.5 s): HIR demanded the same
+bodies again because their definitions were not in the package object.
+
+The remaining edit cost on the same profile, as shares of main-thread
+samples, was LLVM 21%, MIR verification 18%, the sweep 13%, MIR lowering 12%
+and semantic body analysis 9%. Program-level MIR verification re-derives
+every callee summary. In about 61% of the verifier workers' samples they wait
+on the shared call-effect solver's mutex. The LLVM stage spends about
+0.4 s on self-checks (`verifyModule`, the optimization coherence comparison
+and lowered-program re-verification).
+
+### Order of work
+
+The library is most of every example, so the boundary between application
+and library comes first. It reduces both measures: an edit and the second
+half of a cold build stop re-checking library code.
+
+1. **Bind package definitions by recorded summary.** The producer exports
+   every definition it compiled, including the instances it created, under
+   its identity symbol, with its checked contract and MIR summary in the
+   archive. The consumer installs the summary when it reaches a bound
+   function and neither analyses its body nor demands its callees. A
+   function whose summary cannot be represented keeps the source path.
+   This is RFC 0016 slice 5. It replaces the LLVM IR portability test,
+   which makes a function's exportability depend on its whole call graph.
+2. **Build the standard library as a package with the toolchain.** Only
+   instances with application types are then created in the application.
+   Implemented for development builds; see below.
+3. **Application records**, RFC 0016 slice 6, for edits inside a larger
+   application. Implemented; see below.
+4. **Program-wide steps**, RFC 0016 slice 7: the program MIR re-verification
+   and LLVM self-checks move to validation mode or read records.
+5. **Cold builds**: parallel checking and lowering, then the link.
+
+Each step is measured with the same harness on all seven examples and with
+the work census. The goal is met when every example's cold and edit times
+are at or below Rust's.
+
+### Standard library as a toolchain package (2026-12-07)
+
+The toolchain ships the standard-library functions that programs commonly use
+as a compiled package
+([contract](../architecture/build-and-driver.md#toolchain-package-of-standard-library-code)).
+Two changes to packages in general came first. Unsafe and caller-tracking
+functions, calls through function pointers and reads of named constants no
+longer prevent a package from exporting a function. Archives also record
+which borrows a function's result can hold. Without that record, binding a
+function that a constructor calls could reject a valid program or fail with
+an internal error, in any package.
+
+Notes as a separate application over Glazier, built by `92b10e13d`
+and by the same commit with these changes:
+
+| Work | Edit before | Edit after | Cold before | Cold after |
+| --- | ---: | ---: | ---: | ---: |
+| Function bodies analysed | 2,464 | 1,828 | 11,673 | 10,207 |
+| Generic instance analyses | 834 | 502 | 5,828 | 4,710 |
+| Functions lowered to HIR | 2,450 | 1,538 | 11,606 | 9,941 |
+| MIR bodies lowered | 4,245 | 2,998 | 21,706 | 19,504 |
+| MIR bodies checked | 8,894 | 6,266 | 57,496 | 51,406 |
+| LLVM functions emitted | 1,495 | 897 | 7,426 | 5,787 |
+| Wall time (s) | 6.5 | 4.4 | 36.1 | 32.9 |
+
+The edit times are the middle of three alternating runs. The cold times are
+single runs, the quietest of several on a machine that other builds shared.
+
+Most of the edit's saving comes from the general package changes, because
+Glazier's functions are then bound whole and the standard-library code inside
+them is never reached. The toolchain package adds more to a small program:
+a file that uses strings, vectors, maps and formatting builds in 0.89 s
+instead of 1.30 s cold and 0.56 s instead of 0.87 s after an edit.
+
+A differential run built 4,375 programs from the UI tests and examples both
+with the package and against a standard library it does not match. The 2,123
+that bound package functions ran identically, and the programs that the
+compiler rejects were rejected with the same errors. It found the borrow
+problem above.
+
+What still compiles in each program, largest first:
+
+- constructors and destructors, which have no package identity and are about
+  half of the MIR bodies lowered in an edit;
+- instances with application or other packages' types;
+- Glazier functions that reach thread-local state or virtual dispatch;
+- functions with text lifetime contracts or owner-held values;
+- semantic analysis of standard-library declarations and constant-evaluated
+  bodies, about 0.2 s of the Notes edit.
+
+## C-TIME-05: work done by a one-body edit (2026-12-06)
+
+A rebuild after an edit is judged by per-body work counts, reported by
+`gti build --verbose` (see
+[the work census](../architecture/build-and-driver.md#work-census)). Elapsed
+time on a shared host did not separate the savings of recent reuse changes
+from noise.
+
+The first measurement is `gti` main `76cf42dc3`, macOS arm64, dev profile, on
+the Glazier 0.1.3 registry package's Notes example. The edit changes one token
+in `Note::label` in `examples/notes/view.gti`. Counts are from temporary
+counters at the same sites the census now uses.
+
+| For one changed body | Count |
+| --- | ---: |
+| Function bodies analysed | 9,418 |
+| Generic instance analyses among them | 7,015 |
+| Functions lowered to HIR | 6,230 |
+| MIR bodies lowered | 35,312 |
+| MIR bodies given to the verifier | 35,072 |
+| MIR program passes, staged programs included | 1,628 |
+| Wall time | 15.8 s |
+| Instructions retired | 239 billion |
+
+Checking took 5.0 s, HIR 2.0 s, MIR 4.7 s and emitting 2.6 s. A rebuild with
+no change took 0.95 s. The edit build reported 6,843 reused verified bodies,
+6 of 8 reused code generation units and 118 call sites bound to compiled
+package code. The existing reuse answers whether a result may be kept after
+the stage that produces it has run: package symbols are named by a hash of
+regenerated LLVM IR (`src/compiler/llvm/package_code.cpp`), verification
+receipts by the lowered MIR body (`src/compiler/mir_body_verification_key.cpp`)
+and code generation units by their bitcode (`LlvmCodegenUnitCache`).
+
+`tests/project/rebuild_work_counts` records the same shape at small scale on
+`8e18eff19`. A one-body edit to its five-function application over a local
+generic library costs:
+
+| Work | Full build | After the edit |
+| --- | ---: | ---: |
+| Function bodies analysed | 657 | 518 |
+| Generic instance analyses | 327 | 284 |
+| Functions lowered to HIR | 182 | 151 |
+| MIR bodies lowered | 1,451 | 1,142 |
+| MIR program passes | 16 | 13 |
+| MIR bodies checked | 1,322 | 904 |
+| LLVM functions emitted | 173 | 173 |
+
+With callee-first scheduling the same edit records 287 MIR lowering calls,
+4 program passes and 642 verifier entries. One build can lower multiple
+programs. The other four counts are unchanged. The test bounds each count
+about a quarter above its measurement. Bounds may only be lowered.
+[RFC 0016](https://github.com/lang-gti-official/rfcs/pull/17) describes the
+remaining steps towards avoiding unchanged dependency work.
+
+### RFC 0016 slice 4
+
+The compiler now derives private native names from concrete instance
+identities. The cross-process test relocates the entry, adds an unrelated
+reachable function and changes a lambda body. The work bounds stay unchanged.
+
+### RFC 0016 slice 5
+
+Development package objects now bind by concrete input identity before body
+lowering. The same fixture imports three checked definitions at five call
+sites. The logic edit records 514 body analyses (280 generic), 149 HIR
+functions, 285 MIR bodies over four passes, 642 MIR checks and 168 emitted
+LLVM functions. The rebuilt executable matches a cache-disabled build byte
+for byte on macOS arm64.
+
+This first index covered closed native definitions with a verified absence
+of ambient storage access and no body-dependent return loans.
+
+### RFC 0016 slice 6
+
+The package index now supports parameter and receiver loans and verified
+reads and writes of named scalar globals. The storage project test imports
+three definitions, checks that the application and package observe the same
+value, then changes a reader into a transitive writer. Both cached and
+cache-disabled builds must reject the caller's live loan. A second test
+imports a receiver projection and a function with two possible suppliers.
+It must reject an escaping local even when the call passes a constant flag.
+
+The original work-count fixture exercises neither new case. Its slice 5
+bounds still apply. Remaining work includes calls with body-local places,
+storage that requires cleanup, and standard-library instances outside the
+package's coverage. Reducing the count of those upstream body analyses is
+the goal for subsequent work.
+
+### Application records (2026-12-07)
+
+Implemented for `-O0` LLVM builds without debug information; see
+[the contract](../architecture/build-and-driver.md#rebuilding-edited-functions).
+The owner chose per-function records over saving the compiler's memory image,
+which could not serve most kinds of edit, needed about 1.9 GB per saved build
+and worked only on macOS arm64. A record takes 1-2 MB.
+
+The Glazier examples, as applications in their own package, with the Rust
+times and the edits from above. These are single runs.
+
+| Example | GTI cold (s) | Rust cold (s) | GTI edit (s) | Rust edit (s) |
+| --- | ---: | ---: | ---: | ---: |
+| notes | 25.2 | 30.4 | 1.76 | 1.05 |
+| html-basics | 25.2 | 23.4 | 2.64 | 0.73 |
+| blank-window | 23.2 | 23.7 | 2.17 | 0.74 |
+| hello-text | 23.5 | 26.4 | 1.79 | 1.37 |
+| counter | 24.0 | 37.2 | 1.85 | 1.08 |
+| focus-buttons | 25.0 | 47.1 | 2.04 | 1.66 |
+| multiple-windows | 23.9 | 38.3 | 1.79 | 1.21 |
+| **Median** | **24.0** | **30.4** | **1.85** | **1.08** |
+
+A rebuild with no change takes about 0.6 s. The edited function in html-basics
+compiles to a 569 KB object on its own, which is most of its time.
+
+Other programs, with a compiler from before this campaign (`209d0c6b8`) and
+with all of it:
+
+| Program | Cold before (s) | Cold after (s) | Edit before (s) | Edit after (s) |
+| --- | ---: | ---: | ---: | ---: |
+| voxel-sandbox (OpenGL game) | 27.0 | 24 | 13.4 | 1.2 |
+| voxel-bench | 16.9 | 15.4 | 5.2 | 1.0 |
+| uptime (network service) | 5.6 | 3.9 | 4.7 | 1.2 |
+| physics over gti-jolt | 12.6 | 11.8 | 0.60 | 0.40 |
+| sandbox | 1.65 | 1.08 | 1.57 | 0.92 |
+| procedural-html | 0.95 | 0.60 | 0.73 | 0.37 |
+| transit-planner | 0.54 | 0.42 | 0.52 | 0.34 |
+| module-system | 0.28 | 0.23 | 0.26 | 0.22 |
+| code-editor (debug information) | 8.1 | 6.3 | 5.5 | 4.7 |
+
+The gain is largest where a small application uses a lot of library code. It
+does not apply to builds with debug information, optimized builds, `gti test`,
+single-file mode, or an edit of a library's own source.
+
+**Correctness.** A differential test made random edits to the UI tests, the
+examples and several projects, and after each compared the rebuilt program's
+diagnostics, output and exit code with a clean build's. In more than 10,000
+edits it found three wrong programs that the reasoning behind the design had
+missed, and a reading of the backend for more of their kind found two others:
+
+- virtual table slots were ordered by instance number, which depends on which
+  bodies a build compiles, so an edited function could call another method;
+- a dispatch table was emitted without the cleanup that unedited code relied
+  on, because only unedited code allocated the class;
+- library code compiled for a named function kept calling it by its old
+  convention after an edit let it fail;
+- dispatch tables likewise called an edited method by its old convention;
+- in a program that runs tasks on threads, edited code followed the
+  rules for a failed cleanup of one that does not.
+
+All are whole-program facts that a partial build sees only part of.
+`tests/project/edited_dispatch` and `edited_task` cover them. The test had first
+missed concurrent programs, which need their own execution profile. A new decision of that kind in HIR,
+MIR or the LLVM backend needs a row in the record or a reason it cannot vary.
+
+Remaining work: debug information, constructors whose initializers change, and
+destructors.
+
+### Generic instances analysed once per build (2026-12-07)
+
+In the Notes edit on `990fd5eed` plus the package-summary branches, 5,557
+generic instance analyses covered 2,829 distinct instances. About 2,060
+instances were analysed both by the program-effect sweep and again for HIR.
+Only 134 distinct instances involved the application's own types. A build
+now reuses the sweep's analyses for HIR within the same analysis (see
+[the semantic analysis architecture](../architecture/semantic-analysis.md#instance-reuse-within-one-analysis)).
+
+| Notes edit | Before | After |
+| --- | ---: | ---: |
+| Function bodies analysed | 7,960 | 5,677 |
+| Generic instance analyses | 5,557 | 3,274 |
+| Instructions retired (three alternating pairs) | 148.8 billion | 136.0 billion |
+
+HIR, MIR and LLVM counts and the executable are unchanged. A cold build of
+the same application retires 10% fewer instructions (456.8 to 411.0
+billion). `rebuild_work_counts` now records 401 bodies and 167 generic
+analyses for its edit (from 518 and 284).
+
+Generic analysis was about 27% of the edit's main-thread samples, so removing
+the repeats was worth at most about 15%. After it, the largest edit costs
+are LLVM emission (about 20% of samples), MIR verification (17%) and MIR
+lowering (12%). Each still runs for bodies whose inputs did not change, so
+the next reductions are code generation units keyed before IR is emitted and
+the per-function records of RFC 0016 slice 6.
+
 ## RFC 0007: LLVM admission cost (2026-11-18)
 
 Implementation of [RFC 0007](https://github.com/lang-gti-official/rfcs/pull/8)

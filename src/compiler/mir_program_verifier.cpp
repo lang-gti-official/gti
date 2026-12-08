@@ -8,6 +8,7 @@
 #include "gti/optimization/sccp.h"
 #include "mir_borrow_audits.h"
 #include "mir_carrier_flow.h"
+#include "mir_function_summary.h"
 #include "mir_storage_effects.h"
 #include "mir_text_contracts.h"
 #include "mir_thread_local.h"
@@ -2655,16 +2656,21 @@ mirFieldTypeThroughBases(const MirProgram &program,
         const bool exactTarget =
             temporaryConstruction
                 ? constructorTarget &&
-                      constructorTarget->definitionKind ==
-                          MirDefinitionKind::Source &&
+                      (constructorTarget->definitionKind ==
+                           MirDefinitionKind::Source ||
+                       program.packageConstructor(constructorTarget->id)) &&
                       instruction.constructorKind ==
                           ConstructorKind::Ordinary &&
                       index < constructorTarget->parameterTypes.size() &&
                       constructorTarget->parameterTypes[index] ==
                           argumentInput->info.type
                 : functionTarget &&
-                      functionTarget->definitionKind ==
-                          MirDefinitionKind::Source &&
+                      (functionTarget->definitionKind ==
+                           MirDefinitionKind::Source ||
+                       (functionTarget->definitionKind ==
+                            MirDefinitionKind::Declaration &&
+                        program.checkedPackageDefinition(
+                            functionTarget->id))) &&
                       functionTarget->linkage == LanguageLinkage::Gti &&
                       index < functionTarget->parameterTypes.size() &&
                       functionTarget->parameterTypes[index] ==
@@ -3911,11 +3917,92 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
                  (capture.kind == MirOperandKind::Loan && loan &&
                   (access == AccessMode::ReadOnly ||
                    loan->access == AccessMode::Mutable)));
+            const auto captureTraits =
+                concreteMirTypeTraits(program, lambda->captureTypes[index]);
+            const bool copyable = captureTraits && captureTraits->copyable;
+            // A capture's own initializer makes its value: a copy, or a value
+            // that only this closure takes.
+            const auto ownedValue = [&](const MirOperand &operand) {
+              if (operand.kind != MirOperandKind::Value ||
+                  body.findValue(operand.value) == nullptr)
+                return false;
+              const auto *producer = linearDefinition(body, operand.value);
+              // The value a conditional initializer chose leaves the temporary
+              // that joined its arms.
+              const auto *joined =
+                  producer != nullptr &&
+                          producer->kind == MirInstructionKind::Move &&
+                          producer->operands.size() == 1
+                      ? body.findPlace(producer->operands.front().place)
+                      : nullptr;
+              const bool moved = producer != nullptr &&
+                                 producer->kind == MirInstructionKind::Move;
+              if (moved &&
+                  (producer->operands.front().kind != MirOperandKind::Move ||
+                   (producer->ownership
+                        ? producer->ownership->kind !=
+                                  OwnershipEventKind::Move ||
+                              producer->ownership->before !=
+                                  OwnershipStateSet::Available ||
+                              producer->ownership->after !=
+                                  OwnershipStateSet::Moved
+                        : joined == nullptr ||
+                              joined->root != MirPlaceRootKind::Temporary ||
+                              !joined->projections.empty())))
+                return false;
+              if (copyable && !moved)
+                return true;
+              if (producer != nullptr &&
+                  producer->kind == MirInstructionKind::Load)
+                return false;
+              MirPlaceId root = 0;
+              for (const MirValueUse &use : body.usesOf(operand.value)) {
+                if (use.kind == MirValueUseKind::InstructionOperand &&
+                    use.instruction == instruction.id &&
+                    use.operandIndex == index)
+                  continue;
+                const auto *place = use.kind == MirValueUseKind::PlaceRoot
+                                        ? body.findPlace(use.place)
+                                        : nullptr;
+                if (place == nullptr || root != 0 ||
+                    !place->projections.empty())
+                  return false;
+                root = place->id;
+              }
+              // The value's own place is there to drop it if a later
+              // initializer leaves.
+              return root == 0 ||
+                     std::all_of(
+                         body.blocks.begin(), body.blocks.end(),
+                         [&](const MirBlock &other) {
+                           const auto &left = other.terminator.value;
+                           return !(left && left->place == root) &&
+                                  std::none_of(
+                                      other.instructions.begin(),
+                                      other.instructions.end(),
+                                      [&](const MirInstruction &user) {
+                                        return (user.kind !=
+                                                    MirInstructionKind::Drop &&
+                                                user.destination == root) ||
+                                               (user.receiver &&
+                                                user.receiver->place == root) ||
+                                               std::any_of(
+                                                   user.operands.begin(),
+                                                   user.operands.end(),
+                                                   [&](const auto &input) {
+                                                     return input.place == root;
+                                                   });
+                                      });
+                         });
+            };
             const bool exactMode =
                 borrowed ? exactBorrow
                 : mode == LambdaCaptureMode::Copy
-                    ? capture.kind == MirOperandKind::Copy && capture.place != 0
-                    : movedValueInto(body, capture, instruction.id, index);
+                    ? (capture.kind == MirOperandKind::Copy &&
+                       capture.place != 0) ||
+                          (copyable && ownedValue(capture))
+                    : movedValueInto(body, capture, instruction.id, index) ||
+                          ownedValue(capture);
             if (!exactType || !exactMode) {
               return verificationFailure(
                   body, owner,
@@ -4791,7 +4878,7 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
             instruction.info.category == ValueCategory::Value &&
             instruction.info.type == target->returnType &&
             instruction.borrowAccess == AccessMode::ReadOnly &&
-            mir_detail::copiedReferenceParameter(*target)) {
+            mir_detail::MirFunctionSummary::copiedParameter(*target)) {
           if (!carriedValues)
             carriedValues = carrierAnalysis.flow(body);
           const auto contents =
@@ -8468,17 +8555,14 @@ asyncTaskSuppliers(const MirProgram &program,
 verifyMirAsyncLambdaContract(const MirProgram &program,
                              const MirLambdaInstance &lambda) {
   const auto suppliers = asyncTaskSuppliers(program, lambda.parameterTypes);
-  const bool mutableCapture =
-      std::find(lambda.captureModes.begin(), lambda.captureModes.end(),
-                LambdaCaptureMode::BorrowMut) != lambda.captureModes.end();
+  // A body that changes its closure, or moves out of it, holds it alone.
   if (!suppliers || lambda.returnBorrowParameters != *suppliers ||
       lambda.returnBorrowOrigin != BorrowOriginKind::Receiver ||
       lambda.returnBorrowParameter != 0 ||
       lambda.returnBorrowAccess !=
-          (mutableCapture ? AccessMode::Mutable : AccessMode::ReadOnly) ||
-      lambda.capability != (mutableCapture
-                                ? CallableInvocationCapability::Mutable
-                                : CallableInvocationCapability::Read))
+          (lambda.capability == CallableInvocationCapability::Read
+               ? AccessMode::ReadOnly
+               : AccessMode::Mutable))
     return verificationFailure(
         lambda.body, lambda.id,
         "async lambda task contract does not hold exactly its closure and "
@@ -8812,6 +8896,9 @@ verifyMirAsyncLambdaContract(const MirProgram &program,
   }
   std::optional<MirStoredCarrierReference> storedCarrierReference;
   const MirLoan *storedCarrierEntryLoan = nullptr;
+  // A checked package declaration has no body here: its producer verified the
+  // entry loans. The signature-level contract below is still checked.
+  const bool bodyless = instance.definitionKind != MirDefinitionKind::Source;
   bool dynamicTextCarrier = false;
   bool abstractCarrierValue = false;
   switch (instance.returnBorrowOrigin) {
@@ -8848,7 +8935,7 @@ verifyMirAsyncLambdaContract(const MirProgram &program,
                 "receiver carrier return has no unique stored entry");
           storedCarrierEntryLoan = &candidate;
         }
-        if (storedCarrierEntryLoan == nullptr)
+        if (storedCarrierEntryLoan == nullptr && !bodyless)
           return invalidSummary(
               "receiver carrier return has no exact stored entry");
       }
@@ -9003,7 +9090,7 @@ verifyMirAsyncLambdaContract(const MirProgram &program,
           }
           storedCarrierEntryLoan = &loan;
         }
-        if (storedCarrierEntryLoan == nullptr) {
+        if (storedCarrierEntryLoan == nullptr && !bodyless) {
           return invalidSummary(
               "stored-carrier return dependency has no exact entry loan");
         }
@@ -13711,11 +13798,10 @@ verifyMirHostedStartup(const MirProgram &program) {
       entry.owner || entry.staticMember ||
       entry.linkage != LanguageLinkage::Gti ||
       entry.returnType != SemanticType::Int32 ||
-      entry.definitionKind != MirDefinitionKind::Source ||
-      !entry.externalSymbol.empty() || entry.constexprFunction ||
-      entry.virtualMethod || entry.pureVirtual || entry.overrideMethod ||
-      !entry.virtualRoots.empty() || entry.overloadedOperator ||
-      !entry.callableParameters.empty() ||
+      !program.definedFunction(entry) || !entry.externalSymbol.empty() ||
+      entry.constexprFunction || entry.virtualMethod || entry.pureVirtual ||
+      entry.overrideMethod || !entry.virtualRoots.empty() ||
+      entry.overloadedOperator || !entry.callableParameters.empty() ||
       entry.receiverMutability != ReceiverMutability::ReadOnly ||
       entry.returnBorrowOrigin != BorrowOriginKind::None ||
       entry.returnBorrowParameter != 0 ||
@@ -14388,7 +14474,8 @@ verifyMirHostedStartup(const MirProgram &program) {
         append->returnBorrowParameter == 0 &&
         append->returnBorrowAccess == AccessMode::ReadOnly &&
         !append->returnBorrowPlace &&
-        append->definitionKind == MirDefinitionKind::Source &&
+        (append->definitionKind == MirDefinitionKind::Source ||
+         program.checkedPackageDefinition(append->id)) &&
         exactFunctionFailureSummary(append) &&
         vectorConstructor->owner == vectorClass->id &&
         vectorConstructor->typeArguments.empty() &&
@@ -14397,7 +14484,8 @@ verifyMirHostedStartup(const MirProgram &program) {
         vectorConstructor->borrowOrigin == BorrowOriginKind::None &&
         vectorConstructor->borrowParameter == 0 &&
         vectorConstructor->borrowAccess == AccessMode::ReadOnly &&
-        vectorConstructor->definitionKind == MirDefinitionKind::Source &&
+        (vectorConstructor->definitionKind == MirDefinitionKind::Source ||
+         program.packageConstructor(vectorConstructor->id)) &&
         exactConstructorFailureSummary(vectorConstructor) &&
         stringConstructor->owner == stringClass->id &&
         stringConstructor->typeArguments.empty() &&
@@ -14407,7 +14495,8 @@ verifyMirHostedStartup(const MirProgram &program) {
         stringConstructor->borrowOrigin == BorrowOriginKind::None &&
         stringConstructor->borrowParameter == 0 &&
         stringConstructor->borrowAccess == AccessMode::ReadOnly &&
-        stringConstructor->definitionKind == MirDefinitionKind::Source &&
+        (stringConstructor->definitionKind == MirDefinitionKind::Source ||
+         program.packageConstructor(stringConstructor->id)) &&
         exactConstructorFailureSummary(stringConstructor) &&
         vectorClass->requiresActiveCleanup &&
         stringClass->requiresActiveCleanup;
@@ -22166,7 +22255,7 @@ verifyMirProgramContracts(const MirProgram &program,
           const std::span<const SemanticType> parameters =
               instruction.info.type.functionItemParameterTypes();
           if (target == nullptr || target->owner || target->requiresUnsafe ||
-              target->definitionKind != MirDefinitionKind::Source ||
+              !program.definedFunction(*target) ||
               target->linkage != LanguageLinkage::Gti ||
               instruction.info.type.functionId != target->declaration ||
               returnType == nullptr || *returnType != target->returnType ||
@@ -22398,11 +22487,11 @@ verifyMirProgramContracts(const MirProgram &program,
     if (lambdaEntry) {
       const MirLambdaInstance *target =
           program.findLambda(*adapter.lambdaTarget);
-      exactEntry =
-          exactEntry && target != nullptr && target->type == adapter.taskType &&
-          target->returnType == adapter.resultType &&
-          target->parameterTypes.empty() &&
-          adapter.targetInvocation == CallableInvocationCapability::Read;
+      exactEntry = exactEntry && target != nullptr &&
+                   target->type == adapter.taskType &&
+                   target->returnType == adapter.resultType &&
+                   target->parameterTypes.empty() &&
+                   adapter.targetInvocation == target->capability;
     }
     const bool exactSpawn =
         spawn != nullptr &&
@@ -23848,7 +23937,8 @@ verifyMirProgramContracts(const MirProgram &program,
               exactCallEdge = true;
               exactOnceMoveProof =
                   exactOnceMoveProof &&
-                  (!targetRequiresOnce ||
+                  // Nothing is moved out of a function's name.
+                  (!targetRequiresOnce || callableType.hasFunctionItemShape() ||
                    receiverIsConsumed(instance.body, operand,
                                       MirValueUseKind::InstructionOperand,
                                       instruction.id,
@@ -25396,12 +25486,34 @@ verifyMirProgramContracts(const MirProgram &program,
            .message = "lambda capture ownership metadata has the wrong size"});
     } else {
       std::unordered_set<SymbolId> exactCaptureSymbols;
-      const auto expectedCapability =
+      // A body that moves out of an owned capture leaves its environment
+      // without it, so nothing may invoke that closure again.
+      const auto consumes = [&](const MirOperand &operand) {
+        const MirPlace *place = operand.kind == MirOperandKind::Move
+                                    ? instance.body.findPlace(operand.place)
+                                    : nullptr;
+        return place != nullptr && place->capture != 0;
+      };
+      const bool consumesCapture = std::any_of(
+          instance.body.blocks.begin(), instance.body.blocks.end(),
+          [&](const MirBlock &block) {
+            return std::any_of(
+                block.instructions.begin(), block.instructions.end(),
+                [&](const MirInstruction &instruction) {
+                  return std::any_of(instruction.operands.begin(),
+                                     instruction.operands.end(), consumes) ||
+                         (instruction.receiver &&
+                          consumes(*instruction.receiver));
+                });
+          });
+      const bool borrowsMutably =
           std::find(instance.captureModes.begin(), instance.captureModes.end(),
-                    LambdaCaptureMode::BorrowMut) != instance.captureModes.end()
-              ? CallableInvocationCapability::Mutable
-              : CallableInvocationCapability::Read;
-      if (instance.capability != expectedCapability)
+                    LambdaCaptureMode::BorrowMut) !=
+          instance.captureModes.end();
+      if ((consumesCapture &&
+           instance.capability != CallableInvocationCapability::Once) ||
+          (borrowsMutably &&
+           instance.capability == CallableInvocationCapability::Read))
         result.errors.push_back(
             {.bodyKind = MirBodyKind::Lambda,
              .owner = instance.id,
@@ -25468,8 +25580,10 @@ verifyMirProgramContracts(const MirProgram &program,
              (place.root != MirPlaceRootKind::Symbol || !exactPlaceType ||
               place.type != *exactPlaceType ||
               (place.access == AccessMode::Mutable &&
-               instance.captureModes[exactCapture - 1] !=
-                   LambdaCaptureMode::BorrowMut)))) {
+               instance.capability == CallableInvocationCapability::Read) ||
+              (place.access == AccessMode::Mutable &&
+               instance.captureModes[exactCapture - 1] ==
+                   LambdaCaptureMode::BorrowRead)))) {
           result.errors.push_back(
               {.bodyKind = MirBodyKind::Lambda,
                .owner = instance.id,
@@ -25556,15 +25670,16 @@ verifyMirProgramContracts(const MirProgram &program,
     } else if (instance.returnBorrowOrigin != BorrowOriginKind::None ||
                instance.returnType.kind == SemanticType::Reference) {
       MirFunctionInstance shell{
-          .id = instance.id,
-          .returnType = instance.returnType,
-          .parameterTypes = instance.parameterTypes,
-          .parameterBindings = instance.parameterBindings,
-          .staticMember = true,
-          .returnBorrowOrigin = instance.returnBorrowOrigin,
-          .returnBorrowParameter = instance.returnBorrowParameter,
-          .returnBorrowAccess = instance.returnBorrowAccess,
-          .body = instance.body};
+          MirFunctionContract{
+              .id = instance.id,
+              .returnType = instance.returnType,
+              .parameterTypes = instance.parameterTypes,
+              .parameterBindings = instance.parameterBindings,
+              .staticMember = true,
+              .returnBorrowOrigin = instance.returnBorrowOrigin,
+              .returnBorrowParameter = instance.returnBorrowParameter,
+              .returnBorrowAccess = instance.returnBorrowAccess},
+          instance.body};
       appendVerification(result,
                          verifyMirFunctionBorrowSummary(program, shell));
     }
@@ -25946,7 +26061,32 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
     activeCarrierAnalysis = &*ownCarrierAnalysis;
   }
   MirCarrierAnalysis &carrierAnalysis = *activeCarrierAnalysis;
-  for (const MirBodyAddress address : enumerateMirBodyAddresses(program)) {
+  const auto addresses = enumerateMirBodyAddresses(program);
+  // Parallelize only the independent checks on a new lowering snapshot.
+  // Optimizer edits retain their exact comparison and loan-recheck path.
+  const unsigned workers =
+      reuse && !verifiedInput
+          ? MirBodyWorkers::count(program.functionInstances().size(),
+                                  reuse->bodyJobs)
+          : 1;
+  if (reuse)
+    reuse->recordBodyWorkers(workers);
+  std::vector<MirVerificationResult> checked;
+  if (workers > 1) {
+    checked.resize(addresses.size());
+    MirBodyWorkers::run(workers, addresses.size(), &carrierAnalysis,
+                        MirBodyWorkers::Input::Program,
+                        [&](std::size_t i, MirCarrierAnalysis *worker) {
+                          const auto address = addresses[i];
+                          if (const auto *body = findMirBody(program, address))
+                            checked[i] = verifyMirBody(*body, address.owner,
+                                                       *worker, reuse);
+                        });
+  }
+  // Consume completed checks alongside the remaining structural checks in
+  // inventory order. Unresolved body addresses still fail here.
+  for (std::size_t i = 0; i < addresses.size(); ++i) {
+    const auto address = addresses[i];
     const MirBody *body = findMirBody(program, address);
     if (body == nullptr) {
       result.errors.push_back(
@@ -25957,7 +26097,9 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
     }
     const MirBody *verifiedBody =
         verifiedInput ? findMirBody(*verifiedInput, address) : nullptr;
-    if (!verifiedBody || *verifiedBody != *body)
+    if (workers > 1)
+      appendVerification(result, std::move(checked[i]));
+    else if (!verifiedBody || *verifiedBody != *body)
       appendVerification(
           result, verifyMirBody(*body, address.owner, carrierAnalysis, reuse));
     else
@@ -26487,12 +26629,14 @@ MirVerificationResult verifyMirProgram(const MirProgram &program,
   if (reuse) {
     auto result =
         mir_detail::verifyMirProgramWithVerifiedBodies(program, nullptr, reuse);
-    // The optimizer checks this same executable immediately after lowering.
+    // The optimizer checks this same program immediately after lowering.
     // Hand it the normal exact-program proof, including all caller contracts.
     // Diagnostic-only lowering and editor sessions do not retain this copy.
-    if (reuse->functionReceiptsEnabled() && result.valid() && program.valid() &&
-        program.programKind() == ProgramKind::Executable &&
-        program.hostedStartupPlan()) {
+    if (result.valid() && program.valid() &&
+        (reuse->producesPackage ||
+         (reuse->functionReceiptsEnabled() &&
+          program.programKind() == ProgramKind::Executable &&
+          program.hostedStartupPlan()))) {
       auto &recent = recentMirVerifications();
       recent.clear();
       recent.push_front({program, result});

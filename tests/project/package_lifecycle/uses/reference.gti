@@ -1,0 +1,7 @@
+import gauges;
+int main() {
+    mut int source = 4;
+    gauges::Counted counted{source};
+    source = 5;
+    return counted.size == 25 ? 0 : 1;
+}

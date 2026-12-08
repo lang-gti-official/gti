@@ -1882,14 +1882,13 @@ pack-expansion         = IDENTIFIER "..." ;
    disjoint, but a dynamic index may alias every element and is not movable. A
    non-consuming method must restore moved receiver state before returning;
    an explicitly consuming receiver has its separate transfer contract.
-   References, globals,
-   already-created lambda capture fields, temporaries, and dynamic indexed
+   Inside a lambda body, an owned capture is movable too, and makes the lambda
+   callable only once. References, globals, temporaries, and dynamic indexed
    places are not movable through the current operation. A lambda capture
-   initializer may use the separately defined
-   `[name = std::move(local)]` form to move an enclosing local or by-value
-   parameter into a new closure field. Moving a copyable value is valid but
-   still consumes the source, avoiding C++'s observable unspecified
-   moved-from state. *)
+   initializer such as `[name = std::move(local)]` is evaluated in the
+   enclosing scope and can move any place that scope can move. Moving a
+   copyable value is valid but still consumes the source, avoiding C++'s
+   observable unspecified moved-from state. *)
 
 member-suffix          = ( "." | "->" ) IDENTIFIER ;
 
@@ -1936,11 +1935,9 @@ lambda-expression      = [ "async" ] lambda-capture-list parameter-clause "->" [
 
 lambda-capture-list    = "[" [ lambda-capture { "," lambda-capture } ] "]" ;
 
-lambda-capture         = IDENTIFIER
-                       | "&" IDENTIFIER
-                       | "mut" "&" IDENTIFIER
-                       | IDENTIFIER "=" "std" "::" "move"
-                         "(" IDENTIFIER ")" ;
+lambda-capture         = [ "mut" ] IDENTIFIER
+                       | [ "mut" ] "&" IDENTIFIER
+                       | [ "mut" ] IDENTIFIER "=" assignment-expression ;
 
 (* `async` makes a call return `std::task<T>`, which borrows the closure
    (draft RFC 0015). Lambda parameters and returns are explicit and calls use exact type
@@ -1949,14 +1946,17 @@ lambda-capture         = IDENTIFIER
    mutable results require mutable input, while read-only results may
    reborrow either access mode. Local reference aliases preserve that origin;
    local objects and captures cannot provide an escaping result.
-   A bare listed capture is an immutable value snapshot of a
-   copyable local binding. `[owned = std::move(source)]` is the only init
-   capture: it moves one available movable local or by-value parameter into an
-   immutable environment field and immediately leaves `source` moved.
+   A bare listed capture is a value snapshot of a copyable local binding.
+   `[name = expression]` evaluates the expression in the enclosing scope, once
+   and in list order, and owns its value in an environment field of the type
+   `auto` would infer; a moved-from source is immediately unavailable. The
+   body may read an owned capture; `mut` before its name also lets the body
+   change it, and makes invocation require a mutable receiver. A body that
+   moves an owned capture out makes the lambda callable only once.
    `[&name]` borrows a named addressable binding read-only; `[mut &name]`
    borrows it exclusively and makes invocation require a mutable receiver.
    Borrow dependencies survive concrete generic transport and field storage.
-   Capture defaults, other init captures, implicit capture, `this`, and a
+   Capture defaults, implicit capture, `this`, and a
    trailing C++ `mutable` keyword are rejected. Lambda values are lexical.
    They may be copied into another local `auto` binding or passed to a direct
    by-value or checked-reference generic parameter whose visible body uses it as a confined

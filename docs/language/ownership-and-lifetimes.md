@@ -1142,6 +1142,11 @@ children. The reservation itself cannot be used as a reference, stored,
 returned, synchronized across, or exposed to raw memory. After every
 overlapping right-operand child ends, one explicit activation suspends the
 mutable parent and must be followed immediately by the committing assignment.
+A right operand that completes to an owned value without borrowed state ends
+its temporary reads before that activation, whether it loaded a scalar or
+copied a class into a call: `values[i] = keep(values[i])` is accepted for a
+copyable `Pixel`, while moving the element out still requires an explicit
+whole-value move the language does not yet admit for indexed places.
 Failure cleanup may end an unactivated reservation without ever publishing
 write authority. Ordinary retained references, symbol-rooted globals, and
 calls outside this compiler-generated store schedule do not gain two-phase
@@ -1737,7 +1742,7 @@ payload, and the same unique-owner proof for its boxed fallback. Neither the
 public owner type nor the method name is compiler-recognized. The inline
 payload policy still requires inert cleanup and failure-free relocation;
 consuming access does not grant eligibility to cleanup-bearing payloads.
-Stored lambdas keep their exact closure identity and read-invocation policy;
+Stored lambdas keep their exact closure identity and invocation policy;
 fixed arguments and expanded argument packs use the same retained checkpoint.
 Explicit extraction into a local remains an actual ownership transfer and
 retains that local's ordinary cleanup scope.
@@ -1755,12 +1760,14 @@ for those fields. Moving a separate local owned value inside the destructor
 remains an ordinary permitted ownership transfer.
 
 An explicitly moved lambda with owned captures uses the same full-expression
-lifetime. Its environment is moved before argument evaluation, read invocation
-aliases that environment, and capture cleanup runs exactly once at the normal
+lifetime. Its environment is moved before argument evaluation, invocation uses that
+environment in place, and capture cleanup runs exactly once at the normal
 or failure boundary. This also applies to an exact lambda moved into a generic
 by-value parameter and invoked there: that callee's full expression owns the
-receiver lifetime, not the caller's surrounding expression. Capture fields
-remain immutable; consuming the environment does not make its fields mutable.
+receiver lifetime, not the caller's surrounding expression. Consuming the
+environment does not make its captures mutable; only `mut` in the capture list
+does (see [Changing And Moving Out Owned
+Captures](#changing-and-moving-out-owned-captures)).
 
 Source-defined `std::function<R(Args...) &&>` and
 `std::move_only_function<R(Args...) &&>` use this rule for erased invocation.
@@ -1782,12 +1789,11 @@ possibly moved constant element. This is a safety fallback, not a backend
 array limitation.
 
 References are borrows and cannot be consumed. Globals require interprocedural
-state, dynamic indexes lack an exact element identity, and an already-created
-lambda capture is an immutable environment field, so those places remain
-rejected as direct `std::move` sources. The explicit
-`[owned = std::move(source)]` initializer instead moves one enclosing local or
-by-value parameter while constructing the closure; it is not movement from a
-capture field.
+state and dynamic indexes lack an exact element identity, so those places
+remain rejected as direct `std::move` sources. An
+`[owned = std::move(source)]` capture initializer moves from the enclosing
+scope while constructing the closure. The lambda's body may move the capture
+out again, which makes the lambda callable once.
 Fields reached through a borrowed reference are also rejected because the
 owner state cannot be updated. Passing a temporary to `std::move` is rejected
 because the temporary is already a value.
@@ -1913,6 +1919,80 @@ not ownership of that referent. Ordinary call-site exclusivity rules reject
 overlapping mutable/mutable and mutable/read-only inputs before the pack is
 formed. Forwarding does not make the immutable grouped binding reseatable.
 
+### Capture Initializers
+
+A capture may be given a value by any expression:
+
+```gti
+auto call = [next = count + 1, name = this.name.clone(), owned = std::move(buffer), made = make()]() -> int {
+  return next + int(name.size()) + owned.read() + made.read();
+};
+```
+
+The initializer belongs to the enclosing scope: it sees that scope's names and
+not the other captures of its own list. It runs once, when the closure is made,
+left to right with the rest of the list. The capture's type is the type that
+`auto name = initializer;` would give a local, and the same rules say what the
+initializer may be: an ordinary place is copied, a move-only one needs
+`std::move` (`GTI-S2003`), and a fresh value is moved into the closure, which
+drops it with its other captures. If a later initializer leaves, through a
+failure or `?`, the captures already made are dropped, latest first.
+
+A value that borrows keeps its loan in the closure, exactly as a captured local
+of that type does. A later initializer in the same list may not conflict with a
+borrow an earlier capture took (`GTI-S2017`), as for the arguments of one call.
+Text that an expression borrows from a local owner needs a name first
+(`GTI-S2045`): write `std::string_view view = owner.view();` and capture `view`.
+
+### Changing And Moving Out Owned Captures
+
+A lambda's owned captures, `[name]` and `[name = expression]`, are read-only
+in its body unless the capture list marks them `mut`:
+
+```gti
+int total = 10;
+mut auto add = [mut total](int amount) -> int {
+  total += amount;
+  return total;
+};
+add(1);  // 11
+add(1);  // 12; the enclosing `total` is still 10
+```
+
+`mut` works the same way with an initializer, `[mut items = std::move(items)]`.
+The change is kept between calls, so a lambda with a `mut` capture needs mutable
+access to be called: a `mut` binding or parameter, or
+`std::function<R(Args...) mut>`. A lambda called where it is written, or
+through `std::move`, belongs to the calling expression and needs no binding.
+Copying such a lambda copies its captures, and each copy then changes its own.
+
+The body may also move an owned capture out. The whole capture needs no `mut`;
+moving one field of it does:
+
+```gti
+auto deliver = [message = std::move(message)]() -> std::string {
+  return std::move(message);
+};
+std::string text = std::move(deliver)();
+```
+
+A lambda that moves a capture out can be called only once, so calling it
+consumes it: call it as `std::move(deliver)()` or where it is written. Calling
+it any other way is an error (GTI-S2046), including in a generic function that
+might call its parameter again. This holds even when the body moves the
+capture on only one path, or assigns it a new value afterwards. Captures the
+body did not move out are destroyed as usual after the call.
+
+Two kinds of capture stay as they were. A `mut` owned capture cannot have a
+type that may hold a reference or a text view (GTI-S2027), since the body
+could then store something in it that does not outlive the lambda. And a
+capture that already holds a checked reference cannot be moved out
+(GTI-S2018).
+
+In a generic function, a lambda has the same calling rules in every instance.
+A lambda whose body moves a capture out only inside an `if constexpr` branch
+that the generic check did not select is rejected (GTI-S2018).
+
 ### Borrowing Captures And Callable Views
 
 A fresh lambda may be supplied directly to a typed macro expression parameter.
@@ -1943,7 +2023,8 @@ live is rejected, while references to disjoint fields stay independent. A
 capture list borrows a named local, parameter, or the current method receiver,
 not a capture of an enclosing lambda. Copy
 and move captures retain any checked dependencies already present in the
-captured value; a lambda's text over a captured view is for local use (see
+captured value; a lambda's text over a captured view that does not hold
+ownerless text is for local use (see
 [Text a lambda captured](#text-a-lambda-captured)). Shared environments can
 be copied when all their other fields can; an exclusive borrowed capture makes
 the environment noncopyable. Moving the environment transfers its dependencies
@@ -3328,13 +3409,33 @@ fields, with the receiver as the result's origin.
 ### Text a lambda captured
 
 A copy or move capture of a `std::string_view` or `c_string` holds the view its
-closure copied, and a capture is never a lifetime origin. A lambda that returns
-such text, directly, through a local view, through a call that relays it or
-through another lambda over it, therefore produces text whose owner the
-compiler cannot name, whether the captured view was dynamic or literal-backed.
-Callers use that result locally: in an expression, a local binding or a copy
-of one, and a call that only reads it or relays it back for the same local
-use.
+closure copied, and a capture is never a lifetime origin. When the captured
+binding holds ownerless text, the capture holds that same ownerless text. A
+binding holds ownerless text when it is an immutable local view whose
+initializer is a string literal, static or thread-local text, or another such
+binding, through grouping, `std::move` and both arms of a conditional. A copy
+or move capture of such a binding, including a capture of another such
+capture, holds ownerless text too.
+
+Inside the lambda that text is like any other literal: it may be stored, passed
+to a call that keeps it, and returned. A lambda that returns it produces
+ownerless text, which its callers may store and return as well.
+
+```gti
+std::string_view name = "Agency";
+auto get = [name]() -> std::string_view { return name; };
+mut std::string_view kept = "";
+kept = get();                          // valid: the result is ownerless
+```
+
+Every other captured view keeps an owner the compiler cannot name. That
+includes a view of an owner, a formal or a local copy of one, and a mutable
+local view, even while it holds a literal. A lambda that returns such text,
+directly, through a local view, through a call that relays it or through
+another lambda over it, therefore produces text whose owner the compiler
+cannot name. Callers use that result locally: in an expression, a local binding
+or a copy of one, and a call that only reads it or relays it back for the same
+local use.
 
 A closure over a dynamic view keeps that view's owner borrowed for each use of
 the closure, and so does each call result, local or copy that holds its
@@ -3342,9 +3443,8 @@ captured text, exactly as a copy of the view itself would. The owner may
 change once the last of those uses is done; changing, moving or replacing it
 while one is still used reports `GTI-S2017`. Like a dynamic view, such text
 cannot be assigned into an existing binding (`GTI-S2045`), so it can never
-outlive its owner through a binding of a wider scope. Text captured from a
-literal-backed view has no owner to keep borrowed and may be reassigned
-locally.
+outlive its owner through a binding of a wider scope. Ownerless captured text
+has no owner to keep borrowed and is not restricted this way.
 
 ```gti
 mut std::string owner{"dynamic"};
@@ -3369,7 +3469,7 @@ Returning it from a function, storing it in a field, an array element
 (`{name()}` included), a payload alternative, an optional, a global or
 thread-local, or through a reference, and passing it to a parameter that
 requires ownerless text each report `GTI-S2045` at that site; so does a lambda
-body that stores its captured view. A generic function that returns what a
+body that stores a captured view that does not hold ownerless text. A generic function that returns what a
 callable argument returns rejects that return in the instance that receives
 such a lambda, and forming a GTI invocation pointer from it, as
 `std::function_ref` does, is rejected because the erased call has no
@@ -3378,6 +3478,13 @@ text holds it for its whole scope, so an escape of that view is rejected even
 where it precedes the assignment. A lambda that returns a literal or other
 ownerless text, such as a captured record's text field, stays storable and
 returnable.
+
+Owner decision (2026-12-05): a capture of a binding that holds ownerless text
+holds ownerless text, as a borrowed reference with a static lifetime does
+across a closure boundary in Rust. This replaces the earlier rule that every
+captured view, literal-backed included, had an owner the compiler cannot name.
+A mutable local view stays conservative until value-flow tracking can show that
+it only ever holds ownerless text.
 
 Owner decision (2026-10-27): a lambda's result over a captured view keeps that
 capture's owner borrowed, with the non-lexical extent the view itself has, so

@@ -28,6 +28,9 @@ struct CompiledLibraryTarget {
   std::string target;
   std::vector<std::string> functions;
   bool packageCode = false;
+  // Only an automatically selected project dependency may upgrade its
+  // generic source recipe to a locally checked native package.
+  bool automatic = false;
 };
 
 struct CompiledLibraryImport {

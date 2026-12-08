@@ -165,9 +165,20 @@ when every instance has the same value.
 
 ## Owned MIR Path
 
-`run(OptimizationRequest)` takes ownership of a `MirProgram`, verifies it, and
-returns an `OptimizedProgram` containing both the unchanged canonical
-`sourceMir` snapshot and the possibly transformed `mir`. During intermediate edits
+`run(OptimizationRequest)` takes ownership of a `MirProgram` and returns an `OptimizedProgram` containing both the unchanged canonical
+`sourceMir` snapshot and the possibly transformed `mir`.
+
+The frontend verifies the source MIR of every program it accepts: that is the
+borrow checker, and it always runs. Everything this document says the optimizer
+and the lowered-program builder verify after that, including input
+verification, the check after each edit batch and coherence replay, checks the
+compiler rather than the program. It runs when `OptimizationOptions::verifyMir`
+is set, which is the default for direct callers. The driver sets it only under
+`GTI_COMPILER_VALIDATION`, as every build-tree CTest test does, so an ordinary
+compile does not pay for it; vocabulary admission and each edit's own
+preconditions still run. The output is the same either way.
+
+During intermediate edits
 the verifier can reuse a body-local success from that immutable input when the
 complete body at the same kind and owner compares equal, including source debug
 tables. Other bodies and all cross-body contracts are verified on the candidate.
@@ -414,6 +425,24 @@ body-local pass needs only blocks with local failure origins and transfers
 instructions through the last such site when collecting proofs. Its solver
 still follows predecessor blocks to establish the incoming facts. Contextual
 collection also visits check-free bodies and instructions for call discovery.
+
+A callee's context joins the contexts of every way its body can be entered,
+not only the closed calls discovered from analysis roots. Lambda bodies,
+destructors (scope exit, field drops and failure cleanup) and every body the
+analysis rejects (virtual and pure-virtual methods, native callback and
+thread-task targets, bodies with synchronization, recursive cycles, non-source
+or foreign-linkage functions) are never analyzed with their true inputs, so
+each closed callee they call receives the unknown-inputs context: reached,
+with an observed receiver and arguments that carry no fact. A body named other
+than as the exact target of a closed call receives that context itself: a
+function item formed into a function pointer or erased callable, a base
+constructor run in place by `InitializeBase`, and a construction the
+closed-call vocabulary does not admit, such as `std::make_unique`. A body that
+exhausts its analysis budget passes the same context to its callees. These
+contexts come from call instructions alone, so the source program and the
+optimized candidate derive the same contexts and replay is unchanged.
+`tests/slow/optimizer/open_entry_contexts/` keeps one O3 overflow for each
+entry kind.
 
 Block transfer retains a pre-instruction abstract-state snapshot only for the
 instruction named by an `Invoke` terminator. Its failure edge consumes that
@@ -1683,10 +1712,7 @@ failed rewrite leaves its input unchanged, and a successful one verifies its
 result. Coherence replay does not re-verify an optimized program or replay
 snapshot identical to one it has already verified. The optimizer marks its
 verified input, and `LoweredProgramBuilder` marks the source and optimized
-programs it has just verified, so neither is checked twice. Every
-stage-boundary verification remains. A default build verifies the whole program
-10 times instead of 21; on the larger standard-library examples, GTI's own
-compile time drops by about 17% at `-O0` and `-O1`.
+programs it has just verified, so neither is checked twice.
 
 Every accepted edit produces a sorted typed `MirTransformRecord` retaining
 pass, transform and proof kinds, affected MIR identities, HIR/source

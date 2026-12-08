@@ -1,9 +1,11 @@
 #pragma once
 
 #include "gti/mir.h"
+#include "gti/mir_lowering.h"
 
 #include <compare>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -123,6 +125,15 @@ struct MirRetainingStoreEffects {
   bool complete = false;
 };
 
+// What a caller needs to know of a callee that a package supplies without its
+// body: whether the effects are complete, which inputs the result may hold
+// ("?" if unknown) and which inputs hold another afterwards ("0<1"). Input 0 is
+// the receiver; others are one more than a parameter's index. Empty if the
+// effects are complete and there are none. Nullopt if an input has no index.
+[[nodiscard]] std::optional<std::string>
+packageRetention(const MirFunctionInstance &function,
+                 const MirRetainingStoreEffects &effects);
+
 struct MirConservativeRetention {
   std::vector<HirBindingId> carriers;
   bool unmappedStorage = false;
@@ -156,29 +167,33 @@ enum class MirClassTypeMatch { First, Unique };
 findMirClassByType(const MirProgram &program, const SemanticType &type,
                    MirClassTypeMatch match);
 
+namespace mir_detail {
+struct MirFunctionSummary;
+}
 class MirCarrierAnalysis {
 public:
   explicit MirCarrierAnalysis(const MirProgram &program);
-  // Starts from `donor`'s converged call summaries. Only for a program whose
-  // function bodies equal the donor program's (a copy differing in entry
-  // metadata, for example).
-  MirCarrierAnalysis(const MirProgram &program,
-                     const MirCarrierAnalysis &donor);
-  // Starts from `donor`'s converged summaries of every function whose whole
-  // summary input is unchanged in `program`: its body, and recursively every
-  // function, constructor and cleanup body it reaches. Everything else is
-  // recomputed. Function and class tables must otherwise agree (successive
-  // lowerings of one HIR program).
-  [[nodiscard]] static std::unique_ptr<MirCarrierAnalysis>
-  reusingUnchanged(const MirProgram &program, const MirCarrierAnalysis &donor);
   ~MirCarrierAnalysis();
   [[nodiscard]] const MirProgram &program() const;
   [[nodiscard]] MirCarrierFlow flow(const MirBody &body,
                                     bool includeBlockEntries = false);
   [[nodiscard]] MirRetainingStoreEffects
   retainingStores(HirFunctionInstanceId function);
+  // The same record for a constructor. Nullopt unless it writes only the new
+  // object and its own storage, so no caller needs to see its body.
+  [[nodiscard]] std::optional<std::string>
+  packageConstructor(HirConstructorInstanceId constructor);
+  // Whether a destructor writes only the object and its own storage.
+  [[nodiscard]] bool packageDestructor(HirDestructorInstanceId destructor);
 
 private:
+  friend class MirLowerer;
+  // Only detached lowering uses these projections. The completed program's
+  // verifier starts with a fresh analysis and reconstructs all write sites.
+  void
+  readPredecessors(std::span<const mir_detail::MirFunctionSummary> summaries);
+  void publishPredecessors(std::span<mir_detail::MirFunctionSummary> summaries);
+  friend class MirBodyWorkers;
   friend class MirCarrierAnalysisScope;
   friend const MirClassInstance *findMirClassByType(const MirProgram &,
                                                     const SemanticType &,
@@ -193,6 +208,18 @@ private:
                              MirCarrierAnalysis *analysis);
   struct Impl;
   std::unique_ptr<Impl> implementation;
+};
+
+// Run detached lowerings or verify the current immutable program. A group
+// exclusively borrows the parent analysis until the last worker has joined.
+class MirBodyWorkers {
+public:
+  enum class Input { Detached, Program };
+  static unsigned count(std::size_t functions, unsigned jobs);
+  static void
+  run(unsigned workers, std::size_t bodies, MirCarrierAnalysis *parent,
+      Input input,
+      const std::function<void(std::size_t, MirCarrierAnalysis *)> &process);
 };
 
 // Populate the transient body's SSA use index when carrier flow uses liveness.

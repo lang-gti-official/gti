@@ -1,0 +1,6 @@
+// A function's name may be forwarded to a function that calls it once.
+//@ run-pass
+int32_t three(int32_t x) { return x + 3; }
+int32_t g<F>(F f) { return std::move(f)(1); }
+int32_t h<F>(F f) { return g(std::move(f)); }
+int main() { return h(three) - 4; }

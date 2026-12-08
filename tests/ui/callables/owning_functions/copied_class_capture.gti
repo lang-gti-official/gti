@@ -1,0 +1,38 @@
+// A stored callback owns field copies of the classes it captures, without running their constructors again.
+//@ run-pass
+import std.functional;
+
+mut uint64_t made = 0;
+
+class Handle {
+  uint64_t id_;
+
+public:
+  Handle() : id_(++made) {}
+  uint64_t id() { return this.id_; }
+};
+
+struct Plain {
+  uint8_t tag = 5;
+  Plain() = default;
+};
+
+std::move_only_function<uint64_t()> read(Handle handle) {
+  return std::move_only_function<uint64_t()>([handle]() -> uint64_t { return handle.id(); });
+}
+
+int main() {
+  Handle first{};
+  Handle second{};
+  Plain plain{};
+  uint64_t scalar = 1000;
+  auto one = read(first);
+  auto two = read(second);
+  mut std::function<uint64_t()> all{
+      [first, plain, second, scalar]() -> uint64_t { return first.id() + second.id() * 10 + uint64_t(plain.tag) * 100 + scalar; }};
+  auto clone = all.clone();
+  all.reset();
+  if (one() != 1 || two() != 2) { return 1; }
+  if (clone() != 1521 || first.id() != 1 || second.id() != 2) { return 2; }
+  return made == 2 ? 0 : 3;
+}

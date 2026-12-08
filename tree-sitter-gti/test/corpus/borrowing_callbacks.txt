@@ -248,3 +248,44 @@ int example() {
             (primary_expression
               (identifier))
             (argument_list)))))))
+
+==================
+Owned captures the body may change
+==================
+
+void f() {
+  auto next = [mut count, mut items = std::move(items), name]() -> void {};
+}
+
+---
+
+(source_file
+  (function_declaration
+    (type)
+    (identifier)
+    (parameter_clause)
+    (block
+      (variable_declaration
+        (type)
+        (identifier)
+        (initializer_expression
+          (primary_expression
+            (lambda_expression
+              (lambda_capture_list
+                (lambda_capture
+                  (identifier))
+                (lambda_capture
+                  (identifier)
+                  (call_expression
+                    (primary_expression
+                      (scoped_identifier
+                        (identifier)
+                        (identifier)))
+                    (argument_list
+                      (primary_expression
+                        (identifier)))))
+                (lambda_capture
+                  (identifier)))
+              (parameter_clause)
+              (type)
+              (block))))))))

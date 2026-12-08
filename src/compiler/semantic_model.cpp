@@ -302,6 +302,8 @@ SemanticAnalysisSeal makeSemanticAnalysisSeal(const Program &program,
   result.sourceGraph.preludeRoots = sourceGraph->preludeRoots();
   result.sourceGraph.units.reserve(sourceGraph->sourceUnits().size());
   for (const SourceUnit &unit : sourceGraph->sourceUnits()) {
+    const auto *module =
+        sourceGraph->findModule(sourceGraph->moduleForUnit(unit.id));
     result.sourceGraph.units.push_back(
         {.id = unit.id,
          .path = unit.path.generic_string(),
@@ -314,7 +316,8 @@ SemanticAnalysisSeal makeSemanticAnalysisSeal(const Program &program,
          .entry = unit.entry,
          .prelude = unit.prelude,
          .compiledScalarInterface = unit.compiledScalarInterface,
-         .noAmbientStorageDeclarations = unit.noAmbientStorageDeclarations});
+         .noAmbientStorageDeclarations = unit.noAmbientStorageDeclarations,
+         .moduleName = module ? module->name : std::string{}});
   }
   result.sourceGraph.dependencies.reserve(
       sourceGraph->dependencyEdges().size());
@@ -364,6 +367,14 @@ SemanticDatabase::symbols() const {
 
 SymbolId SemanticDatabase::symbolIdentityCeiling() const {
   return baseSymbolCount + symbolRecords.size();
+}
+
+bool SemanticDatabase::identityUnassigned(SymbolId id) const {
+  if (id == 0 || id <= baseSymbolCount)
+    return false;
+  const SymbolId local = id - baseSymbolCount;
+  return local > symbolRecords.size() ||
+         symbolRecords[local - 1].sourceUnit == 0;
 }
 
 [[nodiscard]] const SymbolRecord *
@@ -2168,7 +2179,9 @@ SemanticModel::findGenericParameter(GenericParameterId id) const {
 
 [[nodiscard]] const ConstructorInfo *
 SemanticModel::findConstructor(const ConstructorDecl &declaration) const {
-  for (const auto &[_, lifecycle] : classLifecycles) {
+  if (const auto owner = constructorOwners.find(&declaration);
+      owner != constructorOwners.end()) {
+    const auto &lifecycle = classLifecycles.at(owner->second);
     const auto found = std::find_if(
         lifecycle.constructors.begin(), lifecycle.constructors.end(),
         [&declaration](const ConstructorInfo &candidate) {
@@ -2283,6 +2296,7 @@ void SemanticModel::clear() {
   contextualConversions.clear();
   contextualIntegerOperands.clear();
   classLifecycles.clear();
+  constructorOwners.clear();
   implicitFieldInitializers.clear();
   sharedImplicitFieldInitializers.clear();
   designatedConstructors.clear();
@@ -3320,6 +3334,25 @@ void SemanticModel::recordContextualIntegerOperand(const Expr &expression) {
 
 void SemanticModel::record(const ClassDecl &declaration,
                            ClassLifecycleInfo info) {
+  const auto forEachConstructor = [](const ClassLifecycleInfo &lifecycle,
+                                     const auto &visit) {
+    for (const auto &constructor : lifecycle.constructors)
+      visit(constructor.declaration);
+    if (lifecycle.declaredCopyConstructor)
+      visit(lifecycle.declaredCopyConstructor->declaration);
+    if (lifecycle.declaredMoveConstructor)
+      visit(lifecycle.declaredMoveConstructor->declaration);
+  };
+  // Registration and concrete reanalysis can replace an owner's facts.
+  if (const auto old = classLifecycles.find(&declaration);
+      old != classLifecycles.end())
+    forEachConstructor(old->second, [&](const ConstructorDecl *constructor) {
+      constructorOwners.erase(constructor);
+    });
+  forEachConstructor(info, [&](const ConstructorDecl *constructor) {
+    if (constructor)
+      constructorOwners.insert_or_assign(constructor, &declaration);
+  });
   classLifecycles.insert_or_assign(&declaration, std::move(info));
 }
 

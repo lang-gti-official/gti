@@ -2051,6 +2051,17 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
                    ? std::string{}
                    : "\npreamble:" +
                          std::to_string(semanticPreambleIdentity(*preamble))));
+    else if (result.sourceValid && options.reuseInstancesWithinAnalysis &&
+             options.instanceCache == nullptr && preamble == nullptr &&
+             trustedBodies == TrustedBodyAnalysis::Reachable)
+      // Its entries live only as long as this analysis, so nothing bounds
+      // them below the analysis itself.
+      semantic.useInstanceAnalysisCache(
+          std::make_shared<InstanceAnalysisCache>(InstanceAnalysisCacheLimits{
+              .maximumEntries = std::numeric_limits<std::size_t>::max(),
+              .maximumEstimatedBytes = std::numeric_limits<std::size_t>::max(),
+              .maximumGenerations = 1}),
+          frontendCacheContext, true);
     if (options.workMetrics != nullptr && attempt == 0) {
       for (const SourceUnitId unitId : result.sourceGraph.compilationOrder()) {
         if (const SourceUnit *unit = result.sourceGraph.findUnit(unitId)) {
@@ -2334,7 +2345,8 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
     if (options.lowerReachableOnly && !options.lowerEntryUnitOnly) {
       std::vector<std::pair<std::size_t, std::size_t>> complete;
       for (const SourceUnit &unit : result.sourceGraph.sourceUnits()) {
-        if ((unit.entry ||
+        if (!unit.recordedBodies &&
+            (unit.entry ||
              (!result.sourceGraph.isCompilerTrusted(unit.id) &&
               !unit.verifiedPackageBodies && !unit.verifiedProjectBodies)) &&
             unit.declarationCount != 0) {
@@ -2368,6 +2380,10 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
         if (result.sourceGraph.isCompilerTrusted(unit.id))
           scope.trustedUnits.push_back(unit.id);
     }
+    if (options.lowerReachableOnly && includeLibraryBodies &&
+        !options.lowerEntryUnitOnly)
+      scope.packageGraph = &result.sourceGraph;
+    scope.packageConstructors = options.retainApplicationBodies;
     return HirLowerer(options.target, scope)
         .lower(result.program, semantic.model(), semantic);
   }();
@@ -2493,6 +2509,11 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
   mir_detail::VerificationSession verification(
       options.mirVerificationCache.get(), options.workMetrics);
   MirLowerer lowerer(verification.enabled() ? &verification : nullptr);
+  verification.bodyJobs = options.mirLoweringJobs;
+  verification.producesPackage = options.retainApplicationBodies;
+  lowerer.functionJobs = options.mirLoweringJobs;
+  if (options.workMetrics)
+    lowerer.peakFunctionWorkers = &options.workMetrics->mirLoweringWorkers;
   std::optional<MirProgram> checkedApplication;
   if (hir.reachable && !options.retainApplicationBodies) {
     const PhaseTimeScope applicationMirTimeScope(
@@ -2503,6 +2524,8 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
         FailureMetadataBuilder().build(result.sourceGraph, result.sources,
                                        checked, entryPath);
     if (completeMetadata.valid()) {
+      verification.prepareFunctionIdentities(checked, result.sourceGraph, model,
+                                             completeMetadata.metadata);
       MirLoweringResult complete =
           lowerer.lowerForDiagnostics(checked, completeMetadata.metadata);
       if (rawAudit) {
@@ -2592,6 +2615,8 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
       if (options.workMetrics)
         ++options.workMetrics->mirReachablePrefixFallbacks;
     }
+    verification.prepareFunctionIdentities(result.hir, result.sourceGraph,
+                                           model, result.failureMetadata);
     return lowerer.lower(result.hir, result.failureMetadata);
   }();
   mirProgress.finish();

@@ -11,6 +11,10 @@ struct MirCarrierFlow;
 namespace lang::mir_detail {
 [[nodiscard]] MirVerificationResult
 verifyOwnerlessTextContracts(const MirProgram &program);
+
+// By position: the constructors that neither store nor require text from an
+// argument, so a caller reads no text contract from the body.
+[[nodiscard]] std::vector<bool> textFreeConstructors(const MirProgram &program);
 // A text field or a text array element: storage whose every safe writer is a
 // checked ownerless text write (L-OWN-02). Shape query used only after the
 // complete program's text-storage invariants have been independently

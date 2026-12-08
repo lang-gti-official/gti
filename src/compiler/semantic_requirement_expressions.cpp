@@ -203,11 +203,38 @@ auto SemanticVisitor::Impl::unevaluatedExpressionWorker(
         if (active)
           std::swap(held, caller);
       }
-    } aside(catalog, workerCatalog.has_value());
+    };
+    // A nested query suspends the caller's flow until its worker dies.
+    // Give it the same copy-on-write namespace indexes as a raw audit.
+    // Keep editor snapshots and registration-time forks independent.
+    struct SetFlowAside {
+      ValueFlowState &caller;
+      ValueFlowState held;
+      bool active;
+      SetFlowAside(ValueFlowState &caller, bool active)
+          : caller(caller), active(active) {
+        static_assert(std::is_nothrow_swappable_v<ValueFlowState>);
+        if (active)
+          std::swap(held, caller);
+      }
+      SetFlowAside(const SetFlowAside &) = delete;
+      SetFlowAside &operator=(const SetFlowAside &) = delete;
+      ~SetFlowAside() {
+        if (active)
+          std::swap(held, caller);
+      }
+    } flow(valueFlow, workerCatalog && !publishedBase &&
+                          valueFlow.namespaceSeal == catalog.sealedShape);
+    SetCatalogAside aside(catalog, workerCatalog.has_value());
     // The query is logically const, but its fork temporarily suspends and
     // restores request-local expression scratch before any probe work
     // begins.
     const_cast<Impl *>(this)->copyRequestSessionForSpeculativeModel(*worker);
+    if (flow.active) {
+      worker->valueFlow.assignSharingNamespaces(flow.held);
+      if (workMetrics && worker->valueFlow.namespaceSymbols.sharesStorage())
+        ++workMetrics->semanticQueryNamespaceShares;
+    }
   }
   if (workerCatalog)
     worker->catalog = std::move(*workerCatalog);

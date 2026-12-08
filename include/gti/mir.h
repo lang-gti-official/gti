@@ -2,6 +2,7 @@
 
 #include "gti/failure_metadata.h"
 #include "gti/hir.h"
+#include <map>
 
 #include <algorithm>
 #include <concepts>
@@ -1704,7 +1705,10 @@ enum class MirDefinitionKind {
   Declaration,
 };
 
-struct MirFunctionInstance {
+// Caller-visible signature and contract. Both executable definitions and
+// independently derived summaries use the same fields. A consumer of this
+// type cannot reach a callee's instructions or local proof state.
+struct MirFunctionContract {
   HirFunctionInstanceId id = 0;
   FunctionId declaration = 0;
   // The instance's substituted generic arguments in declaration order;
@@ -1774,6 +1778,11 @@ struct MirFunctionInstance {
   std::optional<HirFunctionInstanceId> asyncCompletionTarget;
   // Present after frame lowering: `body` is then the frame's resume body.
   std::optional<MirAsyncFunction> async;
+  friend bool operator==(const MirFunctionContract &,
+                         const MirFunctionContract &) = default;
+};
+
+struct MirFunctionInstance : MirFunctionContract {
   MirBody body;
 
   friend bool operator==(const MirFunctionInstance &,
@@ -2233,6 +2242,37 @@ public:
   importedWithoutAmbientStorage(HirFunctionInstanceId id) const {
     return noAmbientStorageImports_.contains(id);
   }
+  [[nodiscard]] const auto &checkedPackageDefinitions() const {
+    return checkedPackageDefinitions_;
+  }
+  [[nodiscard]] bool checkedPackageDefinition(HirFunctionInstanceId id) const {
+    return checkedPackageDefinitions_.contains(id);
+  }
+  // Whether a GTI body exists, in this program or in a checked package.
+  [[nodiscard]] bool
+  definedFunction(const MirFunctionInstance &function) const {
+    return function.definitionKind == MirDefinitionKind::Source ||
+           (function.definitionKind == MirDefinitionKind::Declaration &&
+            checkedPackageDefinition(function.id));
+  }
+  // What the producer recorded with `packageRetention`.
+  [[nodiscard]] const std::string &
+  checkedPackageRetention(HirFunctionInstanceId id) const {
+    static const std::string none;
+    const auto row = packageRetentions_.find(id);
+    return row == packageRetentions_.end() ? none : row->second;
+  }
+  // Constructors and destructors that a package defines, with what
+  // `packageRetention` recorded for each. A producer exports one only if it
+  // writes nothing but the object and its own storage.
+  [[nodiscard]] const std::string *
+  packageConstructor(HirConstructorInstanceId id) const {
+    const auto row = packageConstructors_.find(id);
+    return row == packageConstructors_.end() ? nullptr : &row->second;
+  }
+  [[nodiscard]] bool packageDestructor(HirDestructorInstanceId id) const {
+    return packageDestructors_.contains(id);
+  }
   [[nodiscard]] bool requiresNativeObjectLayout() const {
     return nativeObjectLayout_;
   }
@@ -2456,6 +2496,13 @@ private:
   std::vector<MirClassInstance> classes;
   // Only authenticated bodyless declarations may carry this contract.
   std::unordered_set<HirFunctionInstanceId> noAmbientStorageImports_;
+  // Unlike a scalar facade, this is an ordinary GTI definition checked in
+  // the producer. A no-storage proof alone is not a lifetime contract.
+  std::map<HirFunctionInstanceId, std::map<SymbolId, AccessMode>>
+      checkedPackageDefinitions_;
+  std::map<HirFunctionInstanceId, std::string> packageRetentions_;
+  std::map<HirConstructorInstanceId, std::string> packageConstructors_;
+  std::map<HirDestructorInstanceId, std::string> packageDestructors_;
   std::vector<MirFunctionInstance> functions;
   std::vector<MirNativeCallbackAdapter> nativeCallbacks;
   std::vector<MirThreadTaskAdapter> threadTasks;

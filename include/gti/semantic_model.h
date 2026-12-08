@@ -2077,6 +2077,10 @@ public:
   }
 
   [[nodiscard]] const SymbolRecord *findSymbol(SymbolId id) const;
+  // True when this database assigns `id` to nothing of its own: the identity
+  // is above its ceiling or reserved by reserveIdentities for an instance
+  // delta.
+  [[nodiscard]] bool identityUnassigned(SymbolId id) const;
 
   [[nodiscard]] std::vector<const SemanticOccurrence *>
   occurrencesForSymbol(SymbolId id) const;
@@ -2229,6 +2233,7 @@ struct SemanticSourceUnitSeal {
   // Sorted function-name byte offsets in the admitted, generated facade.
   std::vector<std::size_t> noAmbientStorageDeclarations;
 
+  std::string moduleName;
   friend bool operator==(const SemanticSourceUnitSeal &,
                          const SemanticSourceUnitSeal &) = default;
 };
@@ -3624,6 +3629,10 @@ private:
   std::unordered_map<const Expr *, ResolvedOperatorInfo> contextualConversions;
   std::unordered_set<const Expr *> contextualIntegerOperands;
   std::unordered_map<const ClassDecl *, ClassLifecycleInfo> classLifecycles;
+  // Keep identities, never pointers into a lifecycle's replaceable vectors.
+  // A copied model must return its own concrete constructor facts.
+  std::unordered_map<const ConstructorDecl *, const ClassDecl *>
+      constructorOwners;
   mutable bool nativeObjectLayout_ = false;
   std::unordered_map<const VariableDecl *, std::shared_ptr<const ExprPtr>>
       implicitFieldInitializers;

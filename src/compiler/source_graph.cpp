@@ -225,10 +225,36 @@ void SourceGraph::markVerifiedProjectBodies(SourceUnitId id) {
     throw std::invalid_argument("invalid verified project body provenance");
   unit->verifiedProjectBodies = true;
 }
-void SourceGraph::clearVerifiedPackageBodies() {
+void SourceGraph::attachPackageEntries(
+    SourceUnitId id, std::shared_ptr<const CheckedPackageEntries> entries) {
+  auto *unit = findUnit(id);
+  if (!unit || unit->entry ||
+      (!unit->packageIdentity && !isCompilerTrusted(id)) || !entries ||
+      entries->scope.empty())
+    throw std::invalid_argument("invalid checked package entry provenance");
+  unit->packageEntries.push_back(std::move(entries));
+}
+void SourceGraph::attachApplicationEntries(
+    std::shared_ptr<const CheckedPackageEntries> entries) {
+  if (!entries || !entries->application || entries->scope.empty())
+    throw std::invalid_argument("invalid application entries");
+  for (auto &unit : units) {
+    unit.packageEntries.push_back(entries);
+    if (const auto functions = entries->checked.find(unit.path.string());
+        functions != entries->checked.end()) {
+      unit.recordedBodies = true;
+      unit.checkedFunctions = functions->second;
+    }
+  }
+}
+void SourceGraph::clearVerifiedPackageBodies(bool keepToolchainEntries) {
   for (auto &unit : units) {
     unit.verifiedPackageBodies = false;
+    unit.recordedBodies = false;
     unit.verifiedProjectBodies = false;
+    std::erase_if(unit.packageEntries, [&](const auto &entries) {
+      return !keepToolchainEntries || !entries->toolchain;
+    });
     unit.checkedFunctions.reset();
     unit.checkedTypes.reset();
   }

@@ -6,13 +6,16 @@
 #include "diagnostic_registry.h"
 #include "gti/ast_clone.h"
 #include "gti/compiled_scalar_signature.h"
+#include "gti/failure_metadata.h"
 #include "gti/frontend_work.h"
 #include "gti/generic_instantiation_limits.h"
 #include "gti/instance_analysis_cache.h"
+#include "gti/instance_identities.h"
 #include "gti/lowered_program.h"
 #include "gti/object_layout.h"
 #include "gti/standard_library.h"
 #include "gti/support.h"
+#include "gti/work_census.h"
 #include "semantic_body_context.h"
 #include "semantic_declaration_index.h"
 #include "semantic_diagnostics.h"
@@ -257,13 +260,14 @@ public:
       bool requireFunctionDefinitions = false,
       TrustedBodyAnalysis trustedBodies = TrustedBodyAnalysis::Complete,
       SourceDebugProfile sourceDebugProfile = SourceDebugProfile::None,
-      CompileLimits compileLimits = {})
+      CompileLimits compileLimits = {},
+      const SemanticModel *summaryBase = nullptr)
       : target(std::move(target)), sourceGraph(sourceGraph), sources(sources),
         toolingOccurrences(toolingOccurrences), workMetrics(workMetrics),
         rawPointerAudit(rawPointerAudit),
         requireFunctionDefinitions(requireFunctionDefinitions),
         trustedBodies(trustedBodies), sourceDebugProfile(sourceDebugProfile),
-        compileLimits(compileLimits) {
+        compileLimits(compileLimits), summaryBase(summaryBase) {
     semanticModel.setToolingOccurrencesEnabled(toolingOccurrences);
     semanticModel.setSourceDebugProfile(sourceDebugProfile);
   }
@@ -281,6 +285,8 @@ public:
 
   bool suggestEnumSwitchCases = false;
   std::unordered_set<const FunctionDecl *> requiredFunctionBodies;
+  // Bodies late demand completes for HIR, which could not bind them.
+  std::unordered_set<const FunctionDecl *> lateDemandRoots;
   // Cooperative cancellation of check(program) (see SemanticVisitor). Safe
   // points throw AnalysisCancelled, which only SemanticVisitor::check catches;
   // the abandoned analyzer is discarded. Speculative workers never receive it.
@@ -361,11 +367,14 @@ public:
   // into an empty delta that reads through to the detached base, and the
   // bracket then restores the base and identity counters. Analyses are
   // strictly sequential: a bracket must close before the next one opens.
-  // While it is open, reanalysisBase names the detached base and the
+  // A summary worker already has a suspended caller. It can read that
+  // caller's model in place and use exactly the same private delta. While
+  // the bracket is open, reanalysisBase names the model being read and the
   // instance is on the staging chain's list of open reanalyses.
   struct InstanceAnalysisScope {
     InstanceAnalysisScope(Impl &visitor, InstanceAnalysisKey instance)
-        : visitor(visitor), baseModel(std::move(visitor.semanticModel)),
+        : visitor(visitor), detachedModel(std::move(visitor.semanticModel)),
+          baseModel(visitor.summaryBase ? *visitor.summaryBase : detachedModel),
           baseDiagnostics(std::move(visitor.diagnostics)),
           savedGenericParameterId(visitor.nextGenericParameterId),
           savedConstructorId(visitor.nextConstructorId),
@@ -380,6 +389,11 @@ public:
       visitor.catalog.assertUnchangedSinceSeal();
       visitor.semanticModel.beginInstanceDelta(baseModel,
                                                visitor.instanceSymbolCeiling);
+      // Keep recording the functions consulted for late body demand, even
+      // when the worker itself started with an empty model.
+      visitor.semanticModel.setFunctionDemandSink(baseModel.functionDemandSink);
+      if (visitor.summaryBase && visitor.workMetrics)
+        ++visitor.workMetrics->semanticBorrowSummaryBaseReuses;
       if (auto *tables = visitor.semanticModel.sourceDebug_.tables.get())
         tables->instance = {.concrete = true,
                             .kind = static_cast<std::uint8_t>(instance.kind),
@@ -408,9 +422,13 @@ public:
 
     ~InstanceAnalysisScope() { visitor.catalog.assertUnchangedSinceSeal(); }
 
-    // Takes the delta and diagnostics, restores the visitor, and re-points
-    // the delta at the restored base model. Call exactly once.
+    // Takes the delta and diagnostics and restores the visitor. A detached
+    // base moves back with it. A borrowed base never moved. Call exactly once.
     [[nodiscard]] SemanticInstanceAnalysis finish() {
+      // A build-local reuse places another analyzer's delta in a reserved
+      // gap only where no delta of this analyzer lies.
+      if (visitor.buildLocalInstanceReuse && !visitor.summaryBase)
+        visitor.reserveInstanceRange(visitor.semanticModel);
       visitor.instanceSymbolCeiling =
           visitor.semanticModel.database().symbolIdentityCeiling();
       visitor.instanceLambdaCeiling =
@@ -425,7 +443,7 @@ public:
       SemanticInstanceAnalysis result{.model = std::move(visitor.semanticModel),
                                       .diagnostics =
                                           std::move(visitor.diagnostics)};
-      visitor.semanticModel = std::move(baseModel);
+      visitor.semanticModel = std::move(detachedModel);
       visitor.requestSession.programExpressionCache =
           std::move(savedProgramExpressionCache);
       visitor.requestSession.fullExpressionStates =
@@ -442,12 +460,14 @@ public:
       visitor.requestSession.assertionsOwnedUpChain = false;
       if (!nested)
         openReanalyses->pop_back();
-      result.model.rebase(&visitor.semanticModel);
+      if (!visitor.summaryBase)
+        result.model.rebase(&visitor.semanticModel);
       return result;
     }
 
     Impl &visitor;
-    SemanticModel baseModel;
+    SemanticModel detachedModel;
+    const SemanticModel &baseModel;
     std::vector<SemanticDiagnostic> baseDiagnostics;
     GenericParameterId savedGenericParameterId;
     ConstructorId savedConstructorId;
@@ -562,6 +582,9 @@ public:
   // Whether bounded analysis would defer this body (its kind and unit), as
   // seen at its declaration; deferTrustedBody adds the mode and context.
   [[nodiscard]] bool reachableDeferrable(const FunctionDecl &stmt) const;
+  // A deferred checked package definition the application binds to its
+  // native entry: reaching it is no reason to analyse it or its callees.
+  [[nodiscard]] bool boundPackageBody(const FunctionDecl &declaration) const;
   // check() for an adopted preamble.
   [[nodiscard]] bool checkResumed(const Program &program);
   // The registration passes over `declarations`, honouring registrationFloor
@@ -736,6 +759,9 @@ public:
   // second path: the delta is this analyzer's own earlier output.
   std::shared_ptr<InstanceAnalysisCache> instanceCache;
   std::string instanceCacheContext;
+  // The cache lives only as long as this analysis (an artifact build), so
+  // every unit is as fixed as a trusted one is across editor snapshots.
+  bool buildLocalInstanceReuse = false;
   enum class InstanceReuseState { Unprepared, Active, Unavailable };
   InstanceReuseState instanceReuseState = InstanceReuseState::Unprepared;
   InstanceAnalysisCache::Generation instanceGeneration;
@@ -754,6 +780,11 @@ public:
   [[nodiscard]] bool prepareInstanceReuse();
   [[nodiscard]] std::uint64_t trustedRegistrationFingerprint() const;
   [[nodiscard]] bool trustedUnit(SourceUnitId unit) const;
+  // A unit whose declarations an instance delta may name: a trusted unit,
+  // or any unit when the cache is local to this analysis.
+  [[nodiscard]] bool reusableInstanceUnit(SourceUnitId unit) const {
+    return buildLocalInstanceReuse ? unit != 0 : trustedUnit(unit);
+  }
   [[nodiscard]] bool reusableInstanceType(const SemanticType &type) const;
   [[nodiscard]] bool reusableInstanceKey(const InstanceAnalysisKey &key);
   [[nodiscard]] const Stmt *
@@ -803,6 +834,10 @@ public:
     reserveInstanceRange(result.model);
     if (lateDemandResultClean)
       retainInstance(std::move(key), result, consulted);
+    // Nothing outlives a build-local cache, so its entries serve this
+    // analysis's own later requests at once.
+    if (buildLocalInstanceReuse)
+      publishInstanceAnalyses();
     return result;
   }
 
@@ -1584,6 +1619,10 @@ private:
     // loan flow remain the authority for availability and liveness.
     std::optional<SemanticBorrowDependencySet> completeBorrowSet;
     bool lambdaCapture = false;
+    // This text binding holds ownerless text wherever it is read: an
+    // immutable local whose initializer is ownerless text, or a copy or move
+    // capture of such a binding (L-OWN-02).
+    bool ownerlessText = false;
     SemanticBindingKind bindingKind = SemanticBindingKind::None;
     std::string qualifiedName;
     bool staticMember = false;
@@ -1796,6 +1835,7 @@ private:
     AccessModifier enclosingAccess = AccessModifier::Public;
     std::unordered_map<std::string, ClassId> nestedTypes;
     ClassId exactSpecializationPrimary = 0;
+    bool hasExactSpecializations = false;
     // Disjoint source definitions share a lookup name, not a
     // concrete class identity. The first registered definition owns the list.
     ClassId definitionFamilyPrimary = 0;
@@ -2223,6 +2263,7 @@ private:
     // so tests can prove a program means the same with and without them.
     bool enabled = true;
     std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
+    std::shared_ptr<FailureMetadataBuilder::Session> failureSources;
     // Interned environments: whether a concrete reanalysis is open, then the
     // definitions and constructors a worker may execute and those HIR may
     // lower, each sorted.
@@ -2250,6 +2291,7 @@ private:
     bool recordValues = true;
     bool allowVoidCompletion = false;
     MirProceduralRequest *procedural = nullptr;
+    bool proceduralNativeLayout = false;
     std::optional<SealedSyntaxExpression> proceduralResult;
     std::optional<Diagnostic> proceduralDiagnostic;
     const Expr *immediateRoot = nullptr;
@@ -2531,12 +2573,22 @@ private:
 
   void analyzeInferredVariable(const VariableDecl &declaration);
 
+  // The type of a capture that its own initializer makes, as `auto` infers
+  // it; Unknown after a diagnostic.
+  SemanticType analyzeCaptureValue(const LambdaCapture &capture);
+
   bool reportMissingLambdaCapture(const Token &use);
 
   [[nodiscard]] const SemanticTypeTraits *
   checkedPackageTraits(const SemanticType &) const;
   [[nodiscard]] SemanticTypeTraits typeTraits(const SemanticType &type) const;
   [[nodiscard]] bool containsBorrowedState(const SemanticType &type) const;
+  // Whether a value of `type` can hold a reference or a view of text, judged
+  // from its structure alone.
+  [[nodiscard]] bool mayCarryBorrow(const SemanticType &type) const;
+  [[nodiscard]] bool borrowCapacity(
+      const SemanticType &current, std::vector<SemanticType> &capacityVisiting,
+      std::vector<std::pair<SemanticType, bool>> &capacityResults) const;
   // A readonly iterator can yield an independent ordinary value instead of
   // lending an element. Shared by operator and structural range contracts.
   [[nodiscard]] bool readableIteratorValue(const SemanticType &type) const;
@@ -2646,6 +2698,11 @@ private:
   [[nodiscard]] std::optional<SymbolId>
   localTextView(const Symbol &symbol) const;
   [[nodiscard]] bool capturedTextSymbol(const Symbol &symbol) const;
+  // Whether a text expression's value is ownerless whatever happens later in
+  // the body: a literal, static or thread-local storage, or a binding that
+  // holds ownerless text (`Symbol::ownerlessText`), through grouping, moves
+  // and both arms of a conditional.
+  [[nodiscard]] bool ownerlessTextOrigin(const Expr *expression) const;
   void noteLocalTextEscape(const ExprPtr &value, LocalTextEscapeKind kind,
                            std::string destination = {});
   void noteLocalTextFlow(const ExprPtr &value, SymbolId target);
@@ -3648,6 +3705,7 @@ private:
 
   void analyzeIntrinsicCall(const Call &expr,
                             const CallableCandidate &declaration);
+  void noteCaptureConsumption(const Symbol &symbol);
   void analyzeMoveCall(const Call &expr,
                        const CallableCandidate *declaration = nullptr,
                        bool immediateReceiver = false);
@@ -3755,6 +3813,8 @@ private:
     bool deferred = false;
     // Some return yields text a capture provided (`capturedTextResult`).
     bool capturedText = false;
+    // The body moves out of an owned capture, so it can run only once.
+    bool consumesCapture = false;
   };
   // Set while a lambda body is analyzed, even when the lambda returns an
   // owned value, so returns inside it never read the enclosing function.
@@ -5457,6 +5517,9 @@ private:
   // The parameters whose arguments a task of this signature borrows.
   [[nodiscard]] std::vector<std::size_t>
   asyncBorrowingParameters(std::span<const SemanticType> parameterTypes) const;
+  [[nodiscard]] std::optional<std::span<const Parameter>>
+  consumedAsyncLambda(const ExprPtr &callee) const;
+  [[nodiscard]] bool analyzeOwnedAsyncCall(const Call &expr);
   // The closure of an async lambda's call must outlive the task.
   [[nodiscard]] bool validateAsyncLambdaCallee(const Call &call);
   [[nodiscard]] bool validateGenericTaskCall(const Call &call);
@@ -6456,6 +6519,7 @@ private:
     SyntaxBudget storage;
     std::size_t retainedBytes = 0;
     std::size_t steps = 0;
+    bool nativeObjectLayout = false;
     std::vector<Diagnostic> warnings;
     // The written invocation this result was produced for: its source, the
     // byte range of its captured arguments and the line of their first token.
@@ -8248,10 +8312,26 @@ private:
   struct FunctionDemandScope {
     const SemanticModel &model;
     std::unordered_set<FunctionId> *previous;
+    // A lookup falls through to the models an instance delta extends. Pausing
+    // must reach their sinks too.
+    std::vector<
+        std::pair<const SemanticModel *, std::unordered_set<FunctionId> *>>
+        pausedBases;
     FunctionDemandScope(const SemanticModel &model,
                         std::unordered_set<FunctionId> *sink)
-        : model(model), previous(model.setFunctionDemandSink(sink)) {}
-    ~FunctionDemandScope() { model.setFunctionDemandSink(previous); }
+        : model(model), previous(model.setFunctionDemandSink(sink)) {
+      if (sink == nullptr)
+        for (const auto *base = model.base; base != nullptr; base = base->base)
+          pausedBases.emplace_back(base, base->setFunctionDemandSink(nullptr));
+    }
+    FunctionDemandScope(const FunctionDemandScope &) = delete;
+    FunctionDemandScope &operator=(const FunctionDemandScope &) = delete;
+    ~FunctionDemandScope() {
+      for (auto paused = pausedBases.rbegin(); paused != pausedBases.rend();
+           ++paused)
+        paused->first->setFunctionDemandSink(paused->second);
+      model.setFunctionDemandSink(previous);
+    }
   };
   std::unordered_set<const FunctionDecl *> &visitedFunctionDeclarations =
       requestSession.visitedFunctionDeclarations;
@@ -8534,7 +8614,9 @@ private:
     for (std::size_t round = 0;; ++round) {
       const AttemptCheckpoint checkpoint = captureAttemptCheckpoint();
       const std::uint64_t startRevision = context->revision();
-      BodyContext::AttemptNeeds needs{.resolving = resolving};
+      BodyContext::AttemptNeeds needs{
+          .resolving = resolving,
+          .canReschedule = resolving && round + 1 < bodyDemandRoundLimit};
       auto result = [&] {
         const BodyAttemptScope scope(*context, needs);
         return attempt();
@@ -8689,6 +8771,11 @@ private:
   // The compilation's per-request limits (FrontendOptions::limits). Every
   // worker analyzer this one creates receives the same value.
   CompileLimits compileLimits;
+  // Only a synchronous result-summary worker has an external base. Its
+  // caller is suspended until the worker and the instance delta have been
+  // destroyed. Longer-lived workers (in particular constexpr staging) must
+  // own their snapshots.
+  const SemanticModel *const summaryBase;
 
   // ---- Staged constant evaluation worker --------------------------------
   // The model the constants required here stage against: this analyzer's

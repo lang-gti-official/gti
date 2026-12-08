@@ -1,0 +1,8 @@
+import gauges;
+import std.string;
+gauges::Named made() {
+    std::string owner{"dynamic"};
+    gauges::Named named{owner.view()};
+    return named;
+}
+int main() { return made().size == 50 ? 0 : 1; }

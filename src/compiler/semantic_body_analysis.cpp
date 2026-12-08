@@ -651,13 +651,14 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
     const std::vector<SemanticType> &functionTypeArguments,
     const std::vector<CompileTimeValue> &functionValueArguments)
     -> SemanticInstanceAnalysis {
-  const FunctionInfo *function = semanticModel.findFunction(functionId);
+  countWork(WorkKind::SemanticFunctionInstance);
   InstanceAnalysisScope scope(*this, {.kind = InstanceAnalysisKind::Function,
                                       .declaration = functionId,
                                       .classTypes = classTypeArguments,
                                       .classValues = classValueArguments,
                                       .types = functionTypeArguments,
                                       .values = functionValueArguments});
+  const FunctionInfo *function = scope.baseModel.findFunction(functionId);
   if (function == nullptr || function->declaration == nullptr) {
     return scope.finish();
   }
@@ -4556,6 +4557,7 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
     const FunctionDecl &stmt, const FunctionInfo *functionInfo,
     bool declarationErrors, bool constexprDeclarationValid,
     bool explainMissingReturnAfterBody, const BlockStmt *editedBody) -> void {
+  countWork(WorkKind::SemanticFunctionBody);
   struct SyntaxTypeScope {
     bool &flag;
     bool saved;
@@ -4767,10 +4769,9 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
   }
 }
 
-// A trusted (prelude or standard-library) body is deferred when the policy
-// asks for it. Polymorphic members are reached through dispatch rather than a
-// resolved declaration, so they are always analysed in place; the entry unit
-// is the file being checked and is never deferred.
+// The reachable policy can also defer checked package definitions that
+// have portable contracts. Dispatch can reach polymorphic members without
+// a resolved declaration, so those and entry-file bodies stay eager.
 auto SemanticVisitor::Impl::deferTrustedBody(const FunctionDecl &stmt) const
     -> bool {
   if (trustedBodies == TrustedBodyAnalysis::Complete ||
@@ -4781,12 +4782,65 @@ auto SemanticVisitor::Impl::deferTrustedBody(const FunctionDecl &stmt) const
   return reachableDeferrable(stmt);
 }
 
+// A checked package row marked nativeEntry carries every fact a caller reads
+// from the body, and the application binds the producer's native entry for
+// it (C-TIME-06). Reaching such a definition therefore neither analyses it
+// nor demands its callees. If HIR cannot bind the entry after all, it asks
+// for the body through late demand, which analyses it like any other.
+auto SemanticVisitor::Impl::boundPackageBody(
+    const FunctionDecl &declaration) const -> bool {
+  // The same conditions as reachableDeferrable, from the declaration's own
+  // unit, so a worker without the deferral index answers identically.
+  if (trustedBodies != TrustedBodyAnalysis::Reachable || buildingPreamble ||
+      sourceGraph == nullptr || requiredFunctionBodies.contains(&declaration) ||
+      lateDemandRoots.contains(&declaration) || declaration.isConstexpr() ||
+      declaration.isMacro() || declaration.isProceduralMacro() ||
+      declaration.name().generated || declaration.isVirtual() ||
+      declaration.isOverride() || declaration.isPure())
+    return false;
+  const FunctionInfo *function = semanticModel.findFunction(declaration);
+  if (function == nullptr && instanceBaseModel != nullptr)
+    function = instanceBaseModel->findFunction(declaration);
+  const SourceUnit *unit = function == nullptr
+                               ? nullptr
+                               : sourceGraph->findUnit(function->sourceUnit);
+  if (unit == nullptr || sourceGraph->isCompilerTrusted(unit->id) ||
+      (!unit->verifiedPackageBodies && !unit->recordedBodies) ||
+      !unit->checkedFunctions ||
+      declaration.name().source.text() != unit->path.native())
+    return false;
+  const auto row = unit->checkedFunctions->find(declaration.name().position);
+  return row != unit->checkedFunctions->end() && row->second.nativeEntry &&
+         (row->second.borrowContract.empty() ||
+          packageBorrowContract(*function) == row->second.borrowContract);
+}
+
 auto SemanticVisitor::Impl::reachableDeferrable(const FunctionDecl &stmt) const
     -> bool {
-  if (sourceGraph == nullptr || currentSourceUnit == 0 ||
-      currentSourceUnit == sourceGraph->entryUnit() ||
-      !sourceGraph->isCompilerTrusted(currentSourceUnit)) {
+  const auto *unit = sourceGraph == nullptr
+                         ? nullptr
+                         : sourceGraph->findUnit(currentSourceUnit);
+  if (unit == nullptr || (unit->entry && !unit->recordedBodies)) {
     return false;
+  }
+  if (!sourceGraph->isCompilerTrusted(currentSourceUnit)) {
+    // Match the exact source declaration whose call requirements were
+    // imported. Transitive coverage without a contract only permits HIR
+    // pruning. Package source never acquires compiler privileges.
+    if (trustedBodies != TrustedBodyAnalysis::Reachable || buildingPreamble ||
+        (!unit->verifiedPackageBodies && !unit->recordedBodies) ||
+        !unit->checkedFunctions || stmt.isConstexpr() || stmt.isMacro() ||
+        stmt.name().generated ||
+        stmt.name().source.text() != unit->path.native() ||
+        !unit->checkedFunctions->contains(stmt.name().position))
+      return false;
+    const auto &contract =
+        unit->checkedFunctions->at(stmt.name().position).borrowContract;
+    if (!contract.empty()) {
+      const auto *current = semanticModel.findFunction(stmt);
+      if (!current || packageBorrowContract(*current) != contract)
+        return false;
+    }
   }
   if (stmt.isVirtual() || stmt.isOverride() || stmt.isPure()) {
     return false;
@@ -5027,6 +5081,8 @@ auto SemanticVisitor::Impl::restoreBodyLocalState(BodyLocalState state)
 auto SemanticVisitor::Impl::ensureBodyAnalyzed(const FunctionInfo &function)
     -> void {
   const FunctionDecl *declaration = function.bodyDeclaration();
+  if (declaration != nullptr && boundPackageBody(*declaration))
+    return;
   // While an attempt that can resolve needs is open, a worker sharing the
   // context never completes a pending body privately: it records the need,
   // and the attempt's owner completes the body and repeats the attempt.
@@ -5369,8 +5425,9 @@ auto SemanticVisitor::Impl::analyzeDeferredBodies() -> void {
 
 auto SemanticVisitor::Impl::analyzeDeferredBody(
     const RequestSessionState::DeferredBody body) -> void {
-  if (analyzedBodies.contains(body.declaration)) {
-    return; // Analysed on demand by a caller meanwhile.
+  if (analyzedBodies.contains(body.declaration) ||
+      boundPackageBody(*body.declaration)) {
+    return; // Analysed on demand by a caller meanwhile, or bound natively.
   }
   const std::vector<std::string> enclosingNamespace = currentNamespace;
   const SourceUnitId enclosingUnit = currentSourceUnit;
@@ -5436,6 +5493,9 @@ auto SemanticVisitor::Impl::requireBody(const FunctionDecl *declaration)
   }
   // The reader asked first, whatever the answer (checkBodyFactRead).
   context->noteRequested(*declaration);
+  // The row carries the facts of a natively bound package definition.
+  if (boundPackageBody(*declaration))
+    return BodyReadiness::Ready;
   // A worker that analysed the body privately (outside any resolving
   // attempt; see ensureBodyAnalyzed) has its facts for its own use.
   if (!context->ownedBy(this) && analyzedBodies.contains(declaration) &&
@@ -5467,7 +5527,7 @@ auto SemanticVisitor::Impl::checkBodyFactRead(const FunctionDecl *body,
   if (context == nullptr || body == nullptr ||
       context->state(body) != BodyState::Deferred)
     return;
-  if (context->requested(body))
+  if (context->requested(body) || boundPackageBody(*body))
     return;
   // An instance analysis that consulted the function is repeated by late
   // demand once the body is complete (withLateDemand).
@@ -5673,8 +5733,10 @@ auto SemanticVisitor::Impl::analyzeLateDemand(
   }
   std::vector<const FunctionDecl *> pending;
   for (const FunctionDecl *root : roots)
-    if (pendingDeferredBody(root))
+    if (pendingDeferredBody(root)) {
       pending.push_back(root);
+      lateDemandRoots.insert(root);
+    }
   if (pending.empty())
     return std::all_of(
         roots.begin(), roots.end(), [&](const FunctionDecl *root) {
@@ -5700,6 +5762,9 @@ auto SemanticVisitor::Impl::analyzeLateDemand(
   auto *const enclosingJournal = semanticModel.setCallJournal(&calls);
   lateAnalyzedBodies = &analyzed;
   bodyPhaseActive = true;
+  // The last concrete instance's arguments must not reach an open body.
+  instanceTypeSubstitution.clear();
+  instanceValueSubstitution.clear();
   rebuildLexicalEnvironment();
   {
     const FunctionDemandScope demandScope(semanticModel, &demandedFunctions);
@@ -7333,7 +7398,13 @@ auto SemanticVisitor::Impl::visitConceptDecl(const ConceptDecl &stmt) -> void {
 }
 auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
     -> void {
-  const DeclarationOrderScope declarationOrder{*this, stmt};
+  // An on-demand body can run after the lexical walk or in a worker with
+  // its own declaration counter. A local initializer must still see the
+  // namespace declarations that preceded its enclosing function.
+  std::optional<DeclarationOrderScope> declarationOrder;
+  if (!currentFunctionDeclaration ||
+      !deferredBodyIndex.contains(currentFunctionDeclaration))
+    declarationOrder.emplace(*this, stmt);
   // Runs once the declaration (and its construction) has been analyzed.
   struct WrittenRegions {
     Impl &impl;
@@ -7756,6 +7827,14 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
   if (auto *target = resolveMutable(stmt.name())) {
     target->rawPointerOrigins = rawOrigins;
     target->rawPointerFields = rawFields;
+    // An immutable local view keeps the text its initializer gave it.
+    target->ownerlessText =
+        target->bindingKind == SemanticBindingKind::LocalVariable &&
+        !stmt.isMutable() && !stmt.isThreadLocal() && !localStatic &&
+        (declaredType.kind == SemanticType::StringView ||
+         declaredType.kind == SemanticType::CString) &&
+        initializerType == declaredType &&
+        ownerlessTextOrigin(initializer.get());
     if (target->bindingKind == SemanticBindingKind::LocalVariable &&
         target->type.kind != SemanticType::Reference &&
         initializerType == declaredType) {
@@ -8141,7 +8220,8 @@ auto SemanticVisitor::Impl::visitAssignExpr(const Assign &expr) -> void {
             ? "A shared capture is read-only; use '[mut &name]' when the "
               "source permits exclusive mutable access."
         : symbol.lambdaCapture
-            ? "Lambda captures are value snapshots and remain immutable."
+            ? "A lambda capture is an immutable snapshot unless the capture "
+              "list declares it '[mut name]'."
         : symbol.constant
             ? "A constant cannot be mutated; use separate mutable storage if a "
               "changing value is needed."
@@ -8778,6 +8858,8 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
                                                          : nullptr))
     return;
   noteImmediateTaskArguments(expr);
+  if (analyzeOwnedAsyncCall(expr))
+    return;
   // How this call's result is used decides an accessor pair below; read it
   // before any child analysis supplies its own contexts.
   const std::optional<ResultUse> callUse = resultUseFor(expr);
@@ -11766,6 +11848,84 @@ auto SemanticVisitor::Impl::visitIndexSetExpr(const IndexSet &expr) -> void {
   currentType = elementType;
 }
 
+auto SemanticVisitor::Impl::analyzeCaptureValue(const LambdaCapture &capture)
+    -> SemanticType {
+  struct OrdinaryExpression {
+    bool &flag;
+    bool enclosing;
+    ~OrdinaryExpression() { flag = enclosing; }
+  } ordinary{analyzingCaptureList, analyzingCaptureList};
+  analyzingCaptureList = false;
+  const ExprPtr &initializer = capture.initializer;
+  const Expr *inner = initializer.get();
+  while (const auto *grouping = exprAs<Grouping>(inner))
+    inner = grouping->expression().get();
+  std::optional<ResultUseScope> use;
+  use.emplace(*this, initializer.get(), std::vector<ResultUseStep>{},
+              ResultUseAccess::ReadOnly);
+  const SemanticType type =
+      exprAs<ConditionalExpr>(inner)
+          ? analyzeInitializer(initializer, SemanticType::Unknown)
+          : analyzeExpectedCallableResult(initializer, SemanticType::Unknown);
+  use.reset();
+  if (type.kind == SemanticType::TypeName) {
+    (void)reportTypeUsedAsValue(*initializer, type);
+    return SemanticType::Unknown;
+  }
+  if (type == SemanticType::Void || type == SemanticType::Function ||
+      type.kind == SemanticType::Reference) {
+    report(capture.name,
+           "Lambda capture '" + capture.name.lexeme +
+               "' requires an initializer with a complete value type.",
+           "GTI-S2027");
+    return SemanticType::Unknown;
+  }
+  if (type == SemanticType::Unknown)
+    return type;
+  if (!containsOpenTypeParameter(type) && !typeTraits(type).movable) {
+    report(expressionToken(initializer),
+           "Lambda capture '" + capture.name.lexeme +
+               "' cannot hold a value of type '" + typeSpelling(type) +
+               "', which cannot be moved.",
+           "GTI-S2003");
+    return SemanticType::Unknown;
+  }
+  if (!isOwnershipAssignable(type, type, initializer)) {
+    report(expressionToken(initializer),
+           "Cannot initialize lambda capture '" + capture.name.lexeme +
+               "' by copying move-only type '" + typeSpelling(type) + "'.",
+           "GTI-S2003");
+    diagnostics.back().hints.emplace_back(
+        "Transfer ownership with std::move, or make an independent value with "
+        "a clone operation if the type provides one.");
+    return type;
+  }
+  // A view of a local owner is tracked through the local that names it, and
+  // an expression's own view has no such name.
+  if (const ExpressionInfo *info = semanticModel.findExpression(*initializer);
+      info != nullptr && info->traits.containsBorrowedState &&
+      !containsBorrowedState(type)) {
+    if (exprAs<Variable>(initializer.get()) == nullptr) {
+      report(expressionToken(initializer),
+             "Lambda capture '" + capture.name.lexeme +
+                 "' cannot hold text that borrows a local owner.",
+             "GTI-S2045");
+      diagnostics.back().hints.emplace_back(
+          "Name the view with a local first, or capture an owning "
+          "std::string.");
+    }
+    return type;
+  }
+  if ((type.kind == SemanticType::StringView ||
+       type.kind == SemanticType::CString) &&
+      exprAs<Variable>(initializer.get()) == nullptr)
+    noteLocalTextEscape(initializer, LocalTextEscapeKind::Storage,
+                        "captured by a lambda");
+  if (containsBorrowedState(type))
+    validateStoredBorrowInitialization(type, initializer);
+  return type;
+}
+
 auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   const LambdaInfo *lexicalLambda =
       instanceAnalysisActive && instanceBaseModel != nullptr
@@ -11861,9 +12021,13 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   std::unordered_set<std::string> capturedNames;
   std::vector<LambdaCaptureInfo> captures;
   std::vector<SemanticLoanDependency> captureDependencies;
+  bool mutableCaptures = false;
+  std::vector<const ExprPtr *> captureInitializers;
+  bool valueCaptures = false;
+  const std::size_t diagnosticsBeforeCaptures = diagnostics.size();
   Scope captureScope;
   // Capture initializers run in the enclosing scope, where an enclosing
-  // closure's captures are no places; this body's own captures are.
+  // closure's captures are not borrowable; this body's own captures are.
   struct CaptureListScope {
     bool &flag;
     bool enclosing;
@@ -11871,6 +12035,9 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   } captureListScope{analyzingCaptureList, analyzingCaptureList};
   analyzingCaptureList = true;
   for (const LambdaCapture &capture : expr.captures()) {
+    // A borrowing capture cannot name an enclosing closure's capture; a copy
+    // or move of one reads or consumes that environment field.
+    analyzingCaptureList = capture.borrow.has_value();
     if (!capturedNames.insert(capture.name.lexeme).second) {
       report(capture.name,
              "Lambda capture '" + capture.name.lexeme +
@@ -11895,26 +12062,10 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
         moveName->name().segments[0].lexeme == "std" &&
         moveName->name().segments[1].lexeme == "move" &&
         sourceExpression != nullptr;
-    if (capture.explicitInitializer() && !explicitMoveSyntax) {
-      report(capture.equal ? *capture.equal : capture.name,
-             "Lambda init captures are limited to the explicit owned-move "
-             "form '[name = std::move(local)]'.",
-             "GTI-S2027");
-      const SymbolId recoverySymbol =
-          recordBindingOccurrence(capture.name, SemanticType::Unknown, false,
-                                  SemanticBindingKind::LambdaCapture);
-      captureScope.emplace(
-          capture.name.lexeme,
-          Symbol{.type = SemanticType::Unknown,
-                 .sourceUnit = currentSourceUnit,
-                 .assignable = false,
-                 .declaration = capture.name,
-                 .lambdaCapture = true,
-                 .bindingKind = SemanticBindingKind::LambdaCapture,
-                 .toolingSymbol = recoverySymbol});
-      continue;
-    }
-
+    // Any other initializer makes a value of its own in the enclosing scope,
+    // as `auto name = initializer;` would.
+    const bool valueCapture =
+        capture.explicitInitializer() && !explicitMoveSyntax;
     const auto *copySource = capture.explicitInitializer()
                                  ? nullptr
                                  : exprAs<Variable>(capture.initializer.get());
@@ -11924,7 +12075,8 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
                                   ? capture.name
                                   : sourceExpressionForCapture->name();
     const bool receiverCapture = capture.name.kind == TokenKind::THIS;
-    const Symbol *source = receiverCapture && lambdaDepth == 0
+    const Symbol *source = valueCapture ? nullptr
+                           : receiverCapture && lambdaDepth == 0
                                ? receiverStateSymbol()
                                : resolve(sourceName);
     if (receiverCapture &&
@@ -11934,14 +12086,15 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
              "GTI-S2027");
       continue;
     }
-    if (source == nullptr ||
-        (!receiverCapture &&
-         source->bindingKind != SemanticBindingKind::LocalVariable &&
-         source->bindingKind != SemanticBindingKind::Parameter &&
-         source->bindingKind != SemanticBindingKind::LambdaCapture) ||
-        source->type == SemanticType::Function ||
-        source->type.kind == SemanticType::TypeName ||
-        source->ownerClass != 0) {
+    if (!valueCapture &&
+        (source == nullptr ||
+         (!receiverCapture &&
+          source->bindingKind != SemanticBindingKind::LocalVariable &&
+          source->bindingKind != SemanticBindingKind::Parameter &&
+          source->bindingKind != SemanticBindingKind::LambdaCapture) ||
+         source->type == SemanticType::Function ||
+         source->type.kind == SemanticType::TypeName ||
+         source->ownerClass != 0)) {
       report(capture.name,
              "Lambda captures must name a local value binding; '" +
                  sourceName.lexeme + "' is not capturable.",
@@ -11949,24 +12102,56 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
       continue;
     }
 
-    Symbol sourceBinding = *source;
+    const bool mutableCapture = capture.mutKeyword.has_value();
+    mutableCaptures = mutableCaptures || mutableCapture;
+    const std::size_t diagnosticsBeforeValue = diagnostics.size();
+    const Symbol sourceBinding =
+        source ? *source
+               : Symbol{.type = analyzeCaptureValue(capture),
+                        .sourceUnit = currentSourceUnit,
+                        .declaration = capture.name};
+    if (valueCapture && sourceBinding.type == SemanticType::Unknown) {
+      // A generic body may learn the type only in its instances.
+      const SymbolId recoverySymbol = recordBindingOccurrence(
+          capture.name, SemanticType::Unknown, mutableCapture,
+          SemanticBindingKind::LambdaCapture, false, false,
+          !instanceAnalysisActive &&
+              diagnostics.size() == diagnosticsBeforeValue);
+      captureScope.emplace(
+          capture.name.lexeme,
+          Symbol{.type = SemanticType::Unknown,
+                 .sourceUnit = currentSourceUnit,
+                 .assignable = mutableCapture,
+                 .declaration = capture.name,
+                 .lambdaCapture = true,
+                 .bindingKind = SemanticBindingKind::LambdaCapture,
+                 .toolingSymbol = recoverySymbol});
+      continue;
+    }
+    const ExpressionInfo *captureValue =
+        valueCapture ? semanticModel.findExpression(*capture.initializer)
+                     : nullptr;
     const LambdaCaptureMode mode =
         capture.borrow ? (capture.mutKeyword ? LambdaCaptureMode::BorrowMut
                                              : LambdaCaptureMode::BorrowRead)
-        : capture.explicitInitializer() ? LambdaCaptureMode::Move
-                                        : LambdaCaptureMode::Copy;
-    const SemanticTypeTraits traits = typeTraits(source->type);
+        : capture.explicitInitializer() &&
+                !(captureValue &&
+                  captureValue->category == ValueCategory::Place)
+            ? LambdaCaptureMode::Move
+            : LambdaCaptureMode::Copy;
+    const SemanticTypeTraits traits = typeTraits(sourceBinding.type);
     // An ordinary enum capture owns its active payload through the same
     // environment lifecycle as a captured class. Conditional borrowed payload
     // dependencies retain their separate transport boundary.
-    if (!isBorrowingCapture(mode) && containsOwningPayloadEnum(source->type) &&
-        (source->type.kind != SemanticType::Enum ||
+    if (!isBorrowingCapture(mode) &&
+        containsOwningPayloadEnum(sourceBinding.type) &&
+        (sourceBinding.type.kind != SemanticType::Enum ||
          traits.containsBorrowedState)) {
       Diagnostic diagnostic = makeDiagnostic(
           "GTI-S2067", DiagnosticPhase::Semantics, capture.name,
           "Lambda capture '" + capture.name.lexeme + "' cannot " +
               (mode == LambdaCaptureMode::Move ? "move" : "copy") +
-              " owning payload-enum type '" + typeSpelling(source->type) +
+              " owning payload-enum type '" + typeSpelling(sourceBinding.type) +
               "' in this local-value slice.");
       diagnostic.related.push_back(
           {tokenSpan(sourceBinding.declaration), "Captured source is here."});
@@ -11975,14 +12160,14 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
           "through a checked-reference function boundary.");
       diagnostics.emplace_back(std::move(diagnostic));
     }
-    if (mode == LambdaCaptureMode::Copy &&
-        source->type.kind == SemanticType::Reference) {
+    if (mode == LambdaCaptureMode::Copy && !valueCapture &&
+        sourceBinding.type.kind == SemanticType::Reference) {
       report(capture.name,
              "Lambda capture '" + capture.name.lexeme +
                  "' names a reference; use an explicit '&' or 'mut &' capture.",
              "GTI-S2027");
     }
-    if (mode == LambdaCaptureMode::Copy && !traits.copyable) {
+    if (mode == LambdaCaptureMode::Copy && !valueCapture && !traits.copyable) {
       report(capture.name,
              "Lambda capture '" + capture.name.lexeme +
                  "' is not copyable; use '[" + capture.name.lexeme +
@@ -11991,10 +12176,11 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
              "GTI-S2027");
     }
     const std::size_t diagnosticsBeforeInitializer = diagnostics.size();
-    const SemanticType initializerType = analyze(capture.initializer);
+    const SemanticType initializerType =
+        valueCapture ? sourceBinding.type : analyze(capture.initializer);
     if (!isBorrowingCapture(mode))
       consumeProgramTemporary(capture.initializer);
-    if (!isBorrowingCapture(mode)) {
+    if (!isBorrowingCapture(mode) && !valueCapture) {
       const auto sourcePlace = retainedLoanPlace(capture.initializer);
       for (const auto &previous : captureDependencies)
         if ((mode == LambdaCaptureMode::Move ||
@@ -12018,7 +12204,7 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
                                capture.initializer);
     if (mode == LambdaCaptureMode::BorrowMut)
       recordMutableBindingUse(capture.initializer);
-    if (mode == LambdaCaptureMode::Move &&
+    if (mode == LambdaCaptureMode::Move && !valueCapture &&
         diagnostics.size() == diagnosticsBeforeInitializer &&
         (moveCall == nullptr ||
          resolvedIntrinsicKind(*moveCall) != IntrinsicKind::Move)) {
@@ -12028,11 +12214,22 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
              "GTI-S2027");
     }
 
-    const SymbolId sourceSymbol = toolingSymbolFor(sourceBinding);
-    const SymbolId bindingSymbol = recordBindingOccurrence(
-        capture.name, captureType, mode == LambdaCaptureMode::BorrowMut,
-        SemanticBindingKind::LambdaCapture);
-    semanticModel.recordLambdaCaptureMode(bindingSymbol, mode);
+    if (mutableCapture && !isBorrowingCapture(mode) &&
+        mayCarryBorrow(captureType)) {
+      // A body could otherwise store a borrow of one invocation's values in
+      // the environment, which outlives that invocation.
+      report(capture.name,
+             "A mutable lambda capture must own its value, but type '" +
+                 typeSpelling(captureType) +
+                 "' holds a reference or a view of text.",
+             "GTI-S2027");
+    }
+    const SymbolId sourceSymbol = source ? toolingSymbolFor(sourceBinding) : 0;
+    const SymbolId bindingSymbol =
+        recordBindingOccurrence(capture.name, captureType, mutableCapture,
+                                SemanticBindingKind::LambdaCapture);
+    if (!valueCapture)
+      semanticModel.recordLambdaCaptureMode(bindingSymbol, mode);
     if (isBorrowingCapture(mode)) {
       const auto sourceLoan = retainedDependencySource(capture.initializer);
       SemanticLoanDependency dependency{
@@ -12083,15 +12280,33 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
                         .mode = mode,
                         .sourceSymbol = sourceSymbol,
                         .bindingSymbol = bindingSymbol});
+    captureInitializers.push_back(&capture.initializer);
+    valueCaptures |= valueCapture;
+    // A copy or move capture holds what its source binding held when the
+    // closure was formed; a binding that holds ownerless text never holds
+    // anything else.
+    const bool ownerlessCapture =
+        !receiverCapture && source != nullptr && source->ownerlessText &&
+        (mode == LambdaCaptureMode::Copy || mode == LambdaCaptureMode::Move);
     captureScope.emplace(
         capture.name.lexeme,
         Symbol{.type = captureType,
                .sourceUnit = sourceBinding.sourceUnit,
-               .assignable = mode == LambdaCaptureMode::BorrowMut,
+               .assignable = mutableCapture,
                .declaration = capture.name,
                .lambdaCapture = true,
+               .ownerlessText = ownerlessCapture,
                .bindingKind = SemanticBindingKind::LambdaCapture,
                .toolingSymbol = bindingSymbol});
+  }
+  // Capture initializers are evaluated in order, like call arguments, and the
+  // closure keeps every borrow they make.
+  if (valueCaptures && diagnostics.size() == diagnosticsBeforeCaptures) {
+    std::vector<SemanticType> types;
+    for (const auto &capture : captures)
+      types.push_back(capture.type);
+    validateCallPlaceExclusivityImpl(types, captureInitializers,
+                                     expr.bracket());
   }
   analyzingCaptureList = false;
 
@@ -12150,10 +12365,6 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
                            : enclosingScopes.back().sourceDebugOwner,
                        sourceExpansion);
   currentReturnType = returnType;
-  const bool mutableCaptures =
-      std::any_of(captures.begin(), captures.end(), [](const auto &capture) {
-        return capture.mode == LambdaCaptureMode::BorrowMut;
-      });
   currentReceiverMutability = mutableCaptures ? ReceiverMutability::Mutable
                                               : ReceiverMutability::ReadOnly;
   loanFlow = {};
@@ -12292,6 +12503,23 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   // that is ever given it, leaves the result for local use (L-OWN-02).
   const bool lambdaCapturedText =
       finalizeCapturedText() || currentLambdaReturn->capturedText;
+  bool consumesCapture = currentLambdaReturn->consumesCapture;
+  // Callers know a closure by its source lambda, so its instances share one
+  // invocation capability, the one the symbolic analysis found.
+  if (lexicalLambda != nullptr) {
+    const bool declared =
+        lexicalLambda->capability == CallableInvocationCapability::Once;
+    if (consumesCapture && !declared) {
+      report(expr.bracket(),
+             "Whether this lambda moves out of a capture depends on a "
+             "compile-time branch, which is not supported.",
+             "GTI-S2018");
+      diagnostics.back().hints.emplace_back(
+          "Move the capture on every path that generic code selects, or "
+          "select between two lambdas.");
+    }
+    consumesCapture = declared;
+  }
   currentLambdaReturn = enclosingLambdaReturn;
   if (returnType != SemanticType::Void && returnType != SemanticType::Unknown &&
       summarizeFlow(expr.body()).canFallThrough &&
@@ -12373,8 +12601,9 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   // task borrows its receiver, and every borrowing argument.
   const SemanticType callType =
       expr.isAsync() ? asyncTaskType(returnType) : returnType;
-  const AccessMode closureAccess =
-      mutableCaptures ? AccessMode::Mutable : AccessMode::ReadOnly;
+  const AccessMode closureAccess = mutableCaptures || consumesCapture
+                                       ? AccessMode::Mutable
+                                       : AccessMode::ReadOnly;
   currentType = SemanticType::lambdaType(
       id, callType, parameterTypes, captureTypes, classTypeArguments,
       functionTypeArguments, classValueArguments, functionValueArguments);
@@ -12394,29 +12623,31 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   }
   semanticModel.record(
       expr,
-      LambdaInfo{
-          .id = id,
-          .declaration = &expr,
-          .returnType = callType,
-          .parameterTypes = parameterTypes,
-          .captures = std::move(captures),
-          .traits = lambdaTraitsForCaptures(captureTypes),
-          .capability = mutableCaptures ? CallableInvocationCapability::Mutable
-                                        : CallableInvocationCapability::Read,
-          .returnBorrowOrigin =
-              expr.isAsync() ? BorrowOriginKind::Receiver : lambdaReturnOrigin,
-          .returnBorrowParameter = lambdaReturnParameter,
-          .returnBorrowAccess =
-              expr.isAsync() ? closureAccess : lambdaReturnAccess,
-          .async = expr.isAsync(),
-          .returnBorrowParameters =
-              expr.isAsync() ? asyncBorrowingParameters(parameterTypes)
-                             : std::vector<std::size_t>{},
-          .rawAccessFreeType =
-              rawAccessFree && !containsOpenTypeParameter(currentType)
-                  ? currentType
-                  : SemanticType::Unknown,
-          .capturedTextResult = capturedTextResult});
+      LambdaInfo{.id = id,
+                 .declaration = &expr,
+                 .returnType = callType,
+                 .parameterTypes = parameterTypes,
+                 .captures = std::move(captures),
+                 .traits = lambdaTraitsForCaptures(captureTypes),
+                 .capability =
+                     consumesCapture   ? CallableInvocationCapability::Once
+                     : mutableCaptures ? CallableInvocationCapability::Mutable
+                                       : CallableInvocationCapability::Read,
+                 .returnBorrowOrigin = expr.isAsync()
+                                           ? BorrowOriginKind::Receiver
+                                           : lambdaReturnOrigin,
+                 .returnBorrowParameter = lambdaReturnParameter,
+                 .returnBorrowAccess =
+                     expr.isAsync() ? closureAccess : lambdaReturnAccess,
+                 .async = expr.isAsync(),
+                 .returnBorrowParameters =
+                     expr.isAsync() ? asyncBorrowingParameters(parameterTypes)
+                                    : std::vector<std::size_t>{},
+                 .rawAccessFreeType =
+                     rawAccessFree && !containsOpenTypeParameter(currentType)
+                         ? currentType
+                         : SemanticType::Unknown,
+                 .capturedTextResult = capturedTextResult});
 }
 
 auto SemanticVisitor::Impl::layoutScalarKind(const SemanticType &type)
@@ -17940,7 +18171,7 @@ auto SemanticVisitor::Impl::analyzeInferredVariable(
           ? semanticModel.findLambda(inferredType.lambdaId)
           : nullptr;
   if (inferredLambda != nullptr && declaration.isMutable() &&
-      inferredLambda->capability != CallableInvocationCapability::Mutable) {
+      inferredLambda->capability == CallableInvocationCapability::Read) {
     report(declaration.name(),
            "Lambda bindings are immutable; captured snapshots cannot be "
            "made mutable with 'mut auto'.",

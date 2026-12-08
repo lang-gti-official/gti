@@ -1,4 +1,5 @@
 #include "gti/source_loader.h"
+#include "gti/build_inputs.h"
 
 #include "diagnostic_registry.h"
 
@@ -180,6 +181,7 @@ SourceGraph SourceLoader::load(
       if (root != standard.packageRoot)
         standard.additionalRoots.push_back(root);
       const auto mapPath = root / "module-map.json";
+      BuildInputs::note(mapPath);
       std::ifstream input(mapPath, std::ios::binary);
       if (!input)
         continue; // Missing maps never authorize a directory-based public API.
@@ -575,6 +577,7 @@ void SourceLoader::loadEmbeddedFiles() {
   std::unordered_map<std::string, FileContents> contentsByPath;
   std::uintmax_t bytesRead = 0;
   const auto read = [&](const std::filesystem::path &path) -> FileContents {
+    BuildInputs::note(path);
     std::error_code error;
     if (!std::filesystem::is_regular_file(path, error) || error)
       return {.error = "Embedded input must be a readable regular file."};
@@ -892,6 +895,7 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
     states.emplace(key,
                    FileState{.state = LoadState::Visiting, .unit = unitId});
   }
+  BuildInputs::note(path);
   std::shared_ptr<const ProcessedSourceUnit> processed;
   std::shared_ptr<const std::vector<Token>> lexedTokens;
   std::optional<LoadedLexicalUnit> lexical;

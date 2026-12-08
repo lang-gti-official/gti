@@ -1092,16 +1092,22 @@ as the complete pass over the examples and the standard-library tests;
 and `constexpr` visibility across a demand, and mutually recursive demands.
 `TrustedBodyAnalysis::Reachable` extends that infrastructure for artifact
 builds and editor snapshots/completion. Function lookups during body analysis
-record demand in a scoped sink. Deferred trusted functions are analyzed to a
-fixed point, in their original declaration contexts. Declaration registration,
-all application/package bodies, entry-file bodies and virtual/interface
-instance methods remain checked. Trusted constexpr definitions are deferred
+record demand in a scoped sink. The checker follows calls to a fixed point
+and checks each requested body in its original declaration context. Local
+initializers in a deferred function inherit its declaration order, including
+when an isolated worker asks for the body after the top-level walk.
+
+Artifact consumers can defer ordinary package functions when a verified
+source closure and a portable contract match the exact declaration. This
+does not grant compiler trust. Declaration registration, entry-file bodies,
+other application bodies, virtual and interface instance methods, and package
+functions without a matching record stay eager. The complete policy still
+checks every body. Trusted constexpr definitions are deferred
 like other trusted bodies and are demanded by the compile-time path that needs
 them (see "Compile-Time Body Demand" below). Ordinary static interface
-helpers follow the same demand rules as other static functions. Constructors and destructors are not
-deferred. The only cross-snapshot semantic reuse is the bounded reuse of
-concrete instance analyses described under "Instance Reuse Across Snapshots";
-primary analysis always runs in full.
+helpers follow the same demand rules as other static functions. Constructors
+and destructors stay eager. See "Instance Reuse Across Snapshots" for
+bounded reuse of concrete instance analyses.
 
 Concrete generic instantiation may select another primary function body that
 nothing analysed demanded, typically a library body reached only through a
@@ -1164,11 +1170,13 @@ meet; every other worker shares its creator's. Only an owner changes a state.
   recorded and the facts are unavailable.
 - A query or staged evaluation runs as an attempt (`withBodyDemands`). Its
   needs are the ones recorded while it is open, by any analyzer sharing the
-  context. A need arises only where a body-derived fact is read or a body
-  would execute: `requireBody` at the readers, a staged closure's pending
-  primary body, a pending constexpr callee the staged evaluator reaches at run
-  time, and, when a staged closure cannot be lowered or verified, each pending
-  constexpr callee it would have executed. Looking a function up, for example
+  context. Needs include reads of body-derived facts, a staged closure's
+  pending primary body, and constexpr callees reached during execution or
+  needed to repair an incomplete lowering. For a procedural macro, the owner
+  can also request the deferred compiler-trusted definitions selected by
+  concrete HIR together, before lowering MIR. This requires a repeatable
+  attempt and excludes held-back and in-progress definitions. Each retry
+  constructs fresh HIR, and only verified MIR can execute. Looking a function up, for example
   as an overload candidate, is not a need. An attempt with none is clean. A
   resolving attempt restores one
   `AttemptCheckpoint` (diagnostics, constexpr steps and exhaustion,
@@ -1282,7 +1290,18 @@ not an inferred owner for an empty alternative. The current dependency-free
 enum slice collects every structurally reachable explicit return and demands
 callee bodies before transporting their facts. Concrete generic result queries
 reuse ordinary instance analysis in isolated workers keyed by declaration and
-exact owner/type/value arguments. Recursive or unavailable evidence stays
+exact owner/type/value arguments. During a synchronous query the caller pauses.
+The worker reads the caller's current model through the usual instance delta,
+including when that model is itself a delta. Writes and borrow tables stay
+local. Function lookups still record late body demands. Namespace indexes
+detach on the first edit. When the caller, its namespace bindings and the
+worker share an exact catalog seal, they already share the same frozen
+overload records. Other snapshots rebind the namespace callables as usual.
+The worker and its delta die before the caller
+resumes, and only the normalized result enters the summary table. Workers
+retained across calls, such as staged constant evaluators, own their snapshots.
+
+Recursive or unavailable evidence stays
 unknown; a callable with no normal return does not obtain a vacuous empty
 contract. The synthetic residual return of a prefix `?` contributes its
 selected constructor or `std::from` call's complete set, with no input
@@ -1757,6 +1776,13 @@ is a `ValueFlowState` copy, constexpr binding values remain model/body facts,
 and a seal-shape assertion guards body and concrete-instance analysis against
 catalog insertion or identity drift.
 
+Each primary class records whether it has any exact specializations. A lookup
+with no alternatives can keep its existing identity without scanning unrelated
+classes. For constructor lookups, each model indexes constructor syntax by its
+declaring class. Replacing lifecycle facts rebuilds that owner's entries.
+A copy resolves the constructor in its own lifecycle, and an instance delta
+checks its local entries before reading the base.
+
 The selected target, source-graph pointer, tooling-occurrence mode, and metrics
 sink are visitor configuration and remain outside the session. Reusing a
 visitor therefore preserves configuration but cannot preserve names, compiler
@@ -1839,8 +1865,11 @@ HIR. This proof does not infer safety from a backend or from `findConstant()`.
 
 Closed generic calls use request-local concrete effect queries keyed by the
 declaration, concrete owner, and type/value substitutions. A reused isolated
-semantic instance worker closes queries selected by actual source-owner effect
-edges. Merely
+semantic instance worker closes the queries that the plan's initializer and
+cleanup roots reach, because initialization and cleanup validation are their
+only readers. Calls from other bodies are not roots: MIR verifies their
+persistent-storage borrows, and HIR analyses their concrete instances when it
+reaches them. Merely
 registering a query in a speculative cache is not a root; discarded
 `if constexpr` arms do not contribute effects. Nongeneric bridge
 calls retain their graph edges, and source constructor/destructor/field effects
@@ -2438,8 +2467,10 @@ inputs whenever the standard library is unchanged. A frontend caller may pass
 an `InstanceAnalysisCache` (`include/gti/instance_analysis_cache.h`) through
 `FrontendOptions::instanceCache`; bounded (`Reachable`) analysis then reuses
 its own earlier instance deltas instead of repeating them. Complete analysis
-(`gti check`) and artifact builds do not set it, so their behaviour is
-unchanged. The semantic analyzer gains no second analysis path: a reused
+(`gti check`) never reuses instances; artifact builds reuse them only within
+one analysis (see [Instance Reuse Within One
+Analysis](#instance-reuse-within-one-analysis)). The semantic analyzer gains no
+second analysis path: a reused
 delta is exactly what `InstanceAnalysisScope` produced in an earlier
 snapshot, and every request still flows through the same provider calls.
 
@@ -2512,6 +2543,49 @@ aliased or cross-body references are not equivalent. Its fixtures cover edited
 bodies, changed declarations, an
 edited library unit and complete analysis.
 
+### Instance Reuse Within One Analysis
+
+The program-effect sweep (`closeConcreteProgramEffects`; see "Shared
+initializer-effect results" above) analyses every concrete instance the
+program's bodies reach, and HIR then requests most of the same instances again.
+In a measured body edit of a 7,900-body application, about 2,000 of 2,800
+distinct function instances were analysed by both. A bounded analysis with no
+`instanceCache` and no adopted preamble (every artifact build) therefore gives
+itself an `InstanceAnalysisCache` that lives only as long as that analysis.
+`FrontendOptions::reuseInstancesWithinAnalysis` turns this off; only tests do,
+to obtain a baseline. The entry, journal, identity and consulted-function rules
+above apply unchanged, except:
+
+- **Every source unit.** No declaration or type changes during one analysis,
+  so instances of application declarations and of application types qualify
+  too (`reusableInstanceUnit`).
+- **The sweep stores, HIR reuses.** The sweep's worker journals each function
+  instance it analyses and stores the delta when the analysis is valid, its
+  late demand is clean and it reported no error. The sweep never consumes an
+  entry, since it needs the effects its own analysis records. Entries are
+  published as soon as they are stored, because nothing outlives the cache.
+  A worker analysis that created expanded or synthesized syntax (constexpr-for
+  and reflection expansions, generated expressions) is not stored: that syntax
+  lives in the worker's arenas and is freed with the worker. The worker
+  allocates identities above every range handed out so far, and the analyzer's
+  `instanceSymbolCeiling` follows the worker's.
+- **Identity gaps.** A sweep delta's range can lie below the analyzer's current
+  symbol ceiling, inside a gap reserved for instance deltas that no symbol
+  record occupies (`SemanticDatabase::identityUnassigned`). Reuse accepts such
+  a range only when every identity in it is unassigned and it overlaps no
+  other delta's range. Each instance analysis that finishes in this mode
+  reserves its own range, so a later reuse cannot overlap it.
+- **Pending consulted bodies.** When bodies the entry consulted are still
+  pending, the analyzer demands them first and then reuses the entry instead
+  of analysing the instance again. Those bodies belong to the program either
+  way.
+
+In the measured edit this removes about 40% of generic instance analyses and
+about 9% of retired instructions; a cold build of the same application retires
+about 10% fewer. The `reuse` invariant of `gti-corpus` and
+`instance_reuse_fixtures` compare this mode with an analysis without reuse,
+under the same comparison as above.
+
 A complete-range requirement is checked symbolically before its concrete
 iterator and sentinel types exist. The primary analysis therefore uses private
 range-derived carrier types for generated `begin`/`begin_mut`/`end`,
@@ -2575,8 +2649,12 @@ The common stored-field path identity includes lambda captures as well as record
 fields. Each dependency preserves its origin place, access and parent loan;
 copy/move captures of borrowed carriers retain their nested dependency paths.
 Multiple independent parents are represented explicitly, rather than collapsing
-all captures onto one parent. Global/field capture spelling and general init
-captures remain rejected; a named local reference may select a field first.
+all captures onto one parent. Global/field capture spelling remains rejected; a
+named local reference may select a field first. A capture with an initializer
+(`analyzeCaptureValue`) has no source binding: its initializer is an ordinary
+expression of the enclosing scope, its mode is `Copy` when that expression is a
+place and `Move` otherwise, and a list that has one is checked for conflicting
+accesses as the arguments of one call are.
 Inside the lambda body a by-reference capture symbol is a flow place rooted at
 the capture, like a reference parameter: its loan places keep their field
 projections, and every access through it is checked against live overlapping
@@ -3149,6 +3227,12 @@ instead of copying the catalog again. Sealed worker copies share the callable
 records, their syntax index and frozen overload lists. The pool checks the
 registry identity and catalog shape before reuse. A preamble resumed for
 further registration gets independent records and rebinds its overloads to them.
+While a nested unevaluated query suspends its caller, a worker with the
+same sealed namespace view reads the caller's namespace indexes in place.
+Each index takes a private copy on first mutable access. Local scopes, loop
+evidence and static field state stay private. The worker releases the indexes
+before the caller resumes. Registration and editor queries over published
+snapshots keep independent copies.
 The creator's catalog is only moved
 aside, never copied, while the rest of the session is copied. The trusted facts
 a query retains for the type parameters in its arguments are the caller's
@@ -4504,12 +4588,29 @@ Pending and published closures share a request-local budget of 256 entries and
 256 MiB of estimated retained IR. A deferred write reserves its share until
 the body attempt commits or discards it. Admission and eviction account for preparation
 cost per estimated byte, recent use and reuse frequency. A closure larger than
-the byte budget still executes for its caller. Procedural macros execute each
-new invocation against fresh syntax. Reusing their verified implementation
-preserves the invocation's hygiene, depth and step accounting.
+the byte budget still executes for its caller. Procedural macros can reuse
+portable expansions for identical written arguments. Across project builds
+this requires a fixed imported definition and dependency graph, the same
+limits, matching tokens and relative positions, and a top-level invocation.
+The result contains syntax and resource costs. The frontend parses it,
+relocates spans, assigns current hygiene contexts, charges the original work
+and checks the expression in the current scope. A change to a local binding
+can therefore produce a new diagnostic even when the expansion is reused.
 
-Staged MIR lowering reuses a body between failure-effect refinement rounds when
-its queried callee effects match. The closure owns the immutable program after
+In an incremental project build, a successful, warning-free imported
+constant invocation can also supply a value across processes. The caller
+checks the selected declaration and the exact inputs again. The key includes
+the sets of functions and constructors visible to the evaluation worker.
+An unrelated local declaration can shift statement numbers while leaving
+those sets unchanged. Class, enum and
+field identities in structural constants must resolve to their original
+locations in fixed dependencies. A hit charges the recorded work only when
+the remaining step and depth budgets suffice, and propagates any requirement
+for native layout. Rejected queries use the ordinary evaluation and diagnostic
+path. A result enters the table only when the enclosing attempt commits.
+
+Staged MIR lowering uses the same callee-first order as runtime code.
+Only recursive groups iterate to refine failure effects. The closure owns the immutable program after
 full borrow, cleanup and whole-program verification. Each subsequent constant
 or procedural invocation runs against that same program with its own arguments
 and remaining resource budget. Passing raw MIR to the evaluator still requires
@@ -4606,6 +4707,34 @@ overload and owner separation, strict profile rejection and malformed bytes.
 keys now identify exports in the bounded `.gtilib` interface described below. The rest of
 F1 remains in the build plan.
 
+
+### Concrete instance identities
+
+[RFC 0016](https://github.com/lang-gti-official/rfcs/pull/17) adds a separate
+compiler-private identity table for the checked HIR snapshot. The scalar
+metadata grammar above remains unchanged. Lowering indexes the table by local
+handles and seals it with the rest of the program. Only the digest enters a
+private native name. No digest can authorize reuse of a checked body.
+
+The versioned recipe frames each component by byte length and uses BLAKE3.
+A named module uses its registered package and logical module name. The
+package entry path identifies an unnamed application target. Library modules
+share the library domain across producer and consumer. Source-local names add
+the relative unit. Standard library units use their logical import names and
+direct compilation uses the entry filename and relative sources. Moving the
+checkout changes none of these components.
+
+Function identity includes the qualified name, receiver, operator, generic
+parameter shape, declaration parameter patterns and concrete arguments.
+Generic binders use class or callable positions. Type recipes preserve nominal
+owners, native scalar kinds, reference and pointer access, array lengths,
+function signatures, concrete packs, value arguments and closure contexts.
+Constructors and destructors refer to their concrete class. Lambda ordinals
+are local to the creating instance in source order. Positions, body text and
+ordinary result types do not identify overloads. A conversion operator also
+needs its destination type. Missing owners, open concrete types, cycles,
+ambiguous matches and over-budget recipes yield no persistent key. Interface,
+effect, lifetime, layout and body equivalence remain separate obligations.
 
 ### Nominal references across semantic snapshots
 

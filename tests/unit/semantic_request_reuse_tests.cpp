@@ -2,12 +2,14 @@
 // diagnostics never leak from one request into the next. Library API with no
 // source-level observable. (Moved unchanged from
 // the former compiler_diagnostics_tests.cpp.)
+#include "gti/frontend.h"
 #include "gti/lexer.h"
 #include "gti/parser.h"
 #include "gti/semantic_analyzer.h"
 #include "gti/source_loader.h"
 #include "unit_test.h"
 
+#include <algorithm>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -32,6 +34,88 @@ const lang::FunctionDecl *findTopLevelFunction(const lang::Program &program,
       return function;
   }
   return nullptr;
+}
+
+void testNestedBorrowSummaryBases() {
+  lang::FrontendWorkMetrics metrics;
+  lang::FrontendOptions options;
+  options.workMetrics = &metrics;
+  const auto analyze = [&](std::string source) {
+    return lang::Frontend(options).analyze("nested-summary.gti",
+                                           std::move(source));
+  };
+  const std::string program = R"(
+namespace api {
+struct View<T> {
+  T& value;
+  View(T& owner) : value(owner) {}
+};
+View<T> wrap<T>(T& owner) { return View<T>(owner); }
+int wrap(int first, int second) { return first + second; }
+View<T> relay<T>(T& owner) { return wrap(owner); }
+}
+
+int main() {
+  mut int first = 1;
+  mut int second = 2;
+  auto view = api::relay(first);
+)";
+  const auto valid = analyze(program + "second = 3; return view.value; }");
+  expect(valid.canGenerateCode() &&
+             metrics.semanticBorrowSummaryBaseReuses >= 2,
+         "both generic calls should read through their suspended caller's "
+         "model without borrowing an unrelated owner");
+  const auto invalid =
+      analyze(program + "second = 3; first = 4; return view.value; }");
+  expect(invalid.mirBorrowRejected &&
+             metrics.semanticBorrowSummaryBaseReuses >= 2 &&
+             std::any_of(invalid.diagnostics.begin(), invalid.diagnostics.end(),
+                         [](const auto &d) { return d.code == "GTI-S2017"; }),
+         "a nested result must still protect the original owner");
+  const auto plain = analyze("int main() { return 0; }");
+  expect(plain.canGenerateCode() &&
+             metrics.semanticBorrowSummaryBaseReuses == 0,
+         "a new request should have no result workers from earlier requests");
+}
+
+void testConstructorLookupInACopy() {
+  const auto source = lang::Frontend().analyze("constructor-owners.gti", R"(
+struct Item {
+  Item() = default;
+  Item(int value) : number(value) {}
+  Item(Item& source) = default;
+  Item(Item&& source) = default;
+  int number = 0;
+};
+struct Other { Other() = default; };
+int main() { return Item(2).number; }
+)");
+  expect(source.canGenerateCode(), "constructor lookup fixture should compile");
+  const auto copy = source.semantics;
+  std::size_t visited = 0;
+  const auto check = [&](const lang::ConstructorInfo &constructor) {
+    const auto *declaration = constructor.declaration;
+    expect(declaration && copy.findConstructor(*declaration) == &constructor &&
+               source.semantics.findConstructor(*declaration) != &constructor,
+           "a copied model must resolve its own lifecycle record");
+    ++visited;
+  };
+  for (const auto &declaration : source.program.declarations()) {
+    const auto *owner = lang::stmtAs<lang::ClassDecl>(declaration.get());
+    if (!owner)
+      continue;
+    const auto *lifecycle = copy.findClassLifecycle(*owner);
+    if (!lifecycle)
+      continue;
+    for (const auto &constructor : lifecycle->constructors)
+      check(constructor);
+    if (lifecycle->declaredCopyConstructor)
+      check(*lifecycle->declaredCopyConstructor);
+    if (lifecycle->declaredMoveConstructor)
+      check(*lifecycle->declaredMoveConstructor);
+  }
+  expect(visited == 5,
+         "lookup should cover both owners, ordinary overloads, copy and move");
 }
 
 void testSemanticVisitorRequestReuse() {
@@ -205,6 +289,8 @@ int main() { int value = 7;
 
 GTI_UNIT_TEST(semantic_request_reuse) {
   testSemanticVisitorRequestReuse();
+  testNestedBorrowSummaryBases();
+  testConstructorLookupInACopy();
   assertionReset();
   repeatedSemanticRequest();
   return failures == 0 ? 0 : 1;

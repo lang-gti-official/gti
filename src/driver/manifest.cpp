@@ -1,4 +1,5 @@
 #include "gti/driver/manifest.h"
+#include "gti/build_inputs.h"
 #include "gti/compiled_interface_names.h"
 #include "gti/driver/registry.h"
 #include "gti/driver/semver.h"
@@ -2037,6 +2038,7 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
   }
 
   const std::string sourceName = pathString(manifestPath);
+  BuildInputs::note(manifestPath);
   std::ifstream input(manifestPath, std::ios::binary);
   if (!input && !textOverride) {
     result.status = ManifestLoadStatus::IoFailure;
@@ -2938,6 +2940,7 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
           if (registered != package.modules.end()) {
             parsedTarget.libraryModule = registered->first;
           } else {
+            BuildInputs::note(parsedTarget.root);
             std::ifstream file(parsedTarget.root, std::ios::binary);
             Lexer lexer;
             const auto header = parseModuleHeader(
@@ -3160,6 +3163,7 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
         std::filesystem::canonical(package.sourceRoot / "main.gti", error);
     if (!error && pathIsWithin(packageRoot, main) &&
         std::filesystem::is_regular_file(main, error)) {
+      BuildInputs::note(main);
       std::ifstream file(main, std::ios::binary);
       Lexer lexer;
       if (file &&
@@ -3209,7 +3213,18 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
     if (!package.defaultLibrary && module == package.modules.end() &&
         libraries == 1 && only->compiledFunctions.empty())
       package.defaultLibrary = only->name;
-    if (!package.defaultLibrary && module != package.modules.end()) {
+    // Without lib.gti or any library target, the registered `main` interface
+    // that `import alias;` resolves to is the package's public root. Its
+    // consumers import the complete source interface, so it becomes a
+    // package-profile library: the archive keeps that interface verbatim
+    // beside a verified object, and it may carry native inputs.
+    const bool sourcePackage = module == package.modules.end();
+    auto root = module;
+    if (sourcePackage && libraries == 0)
+      root =
+          std::find_if(package.modules.begin(), package.modules.end(),
+                       [](const auto &entry) { return entry.first == "main"; });
+    if (!package.defaultLibrary && root != package.modules.end()) {
       std::string name = package.name;
       const auto occupied = [&](const std::string &candidate) {
         return std::any_of(targets.begin(), targets.end(),
@@ -3220,19 +3235,21 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
       };
       if (occupied(name))
         name += "-lib";
-      if (occupied(name)) {
+      // A source package keeps its source-only meaning rather than fail.
+      if (occupied(name) && !sourcePackage) {
         result.diagnostics.push_back(buildDiagnostic(
             "GTI-B1005", package.sourceRootDeclaration,
             "Inferred library target name conflicts with a declared target; "
             "declare the library explicitly."));
-      } else {
+      } else if (!occupied(name)) {
         targets.push_back(
             {.name = name,
              .kind = ProjectTargetKind::CompiledLibrary,
-             .root = module->second,
+             .root = root->second,
              .declaration = package.sourceRootDeclaration,
-             .libraryModule = module->first,
-             .packageCode = !package.moduleImplementations.empty()});
+             .libraryModule = root->first,
+             .packageCode =
+                 sourcePackage || !package.moduleImplementations.empty()});
         package.defaultLibrary = std::move(name);
       }
     }

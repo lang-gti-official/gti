@@ -49,8 +49,7 @@ Misplaced `async` and `await` used as a name are parser diagnostics
 - `GTI-S2131` marks an async form that is not supported yet, at its `async`
   keyword: a virtual or consuming member, a parameter pack, a macro
   or test, native linkage or a native callback. It also marks, at the call, an
-  async lambda called through `std::move`, and one a generic function calls
-  without awaiting it there. Reference and borrowed-state
+  async lambda a generic function calls without awaiting it there. Reference and borrowed-state
   parameters are accepted, of members too: the task holds their loans (and a
   member's task its receiver's), and a conflicting use of a borrowed
   owner is the ordinary `GTI-S2017`. An
@@ -1795,11 +1794,11 @@ reports the unsupported boundary at the argument and suggests a visible
 by-value generic or owning-carrier parameter. It must not claim that all owning
 type erasure is unavailable. No automatic fix changes the ownership contract.
 
-`GTI-S2027` owns lambda capture-shape and ownership failures. The parser keeps
-`[target = expression]` recoverable; semantics accepts only
-`[target = std::move(local)]`, rejects non-local or stored-borrowed-state
-sources, and points at the capture target or `=` token. A bare noncopyable
-capture suggests the exact owned spelling. The ordinary `GTI-S2018` move-state
+`GTI-S2027` owns lambda capture-shape and ownership failures. A capture
+initializer is checked as the initializer of an `auto` local: `GTI-S2027`
+reports one with no value type at the capture's name, and `GTI-S2003` one that
+would copy a move-only place or hold a value that cannot move. A bare
+noncopyable capture suggests the exact owned spelling. The ordinary `GTI-S2018` move-state
 diagnostic owns an unavailable move-capture source and later source use, so a
 correctly spelled second move does not receive a misleading init-capture error.
 

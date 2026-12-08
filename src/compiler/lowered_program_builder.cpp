@@ -1,4 +1,5 @@
 #include "gti/lowered_program_builder.h"
+#include "gti/application_functions.h"
 #include "gti/mir_effects.h"
 #include "gti/mir_verifier.h"
 #include "gti/support.h"
@@ -8,6 +9,7 @@
 #include "gti/hir.h"
 #include "gti/lowered_program_printer.h"
 #include "gti/semantic_model.h"
+#include "gti/source_graph.h"
 #include "lowered_program_closure.h"
 #include "lowered_program_source_debug.h"
 #include "mir_source_debug.h"
@@ -1309,7 +1311,9 @@ private:
                                    ? nullptr
                                    : semantics.findFunction(*source.source);
     const MirDefinitionKind expectedDefinition =
-        source.source == nullptr           ? MirDefinitionKind::Declaration
+        source.source == nullptr ||
+                (source.bodyOmitted && hir.packageEntries().contains(source.id))
+            ? MirDefinitionKind::Declaration
         : source.source->runtimeBinding()  ? MirDefinitionKind::RuntimeBinding
         : source.source->body() != nullptr ? MirDefinitionKind::Source
                                            : MirDefinitionKind::Declaration;
@@ -2092,6 +2096,8 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
   // program is identical to its source.
   const MirVerificationResult optimizedVerification = [&] {
     const PhaseTimeScope timeScope("lowered-verify-optimized-mir");
+    if (verified.optimizedMirVerified)
+      return MirVerificationResult{};
     return optimizedMir == sourceMir ? sourceVerification
                                      : verifyMirProgram(optimizedMir);
   }();
@@ -2141,6 +2147,112 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
 
   LoweredProgram lowered;
   lowered.target_ = target;
+  lowered.identities_ = persistentInstanceIdentities(semantics, hir);
+  // Recompute after discovery. Editor-only omissions have no record, and
+  // ambiguous concrete identities may never select a native definition.
+  std::optional<PackageInstanceKeys> packageKeys;
+  for (const auto &[id, entry] : hir.packageEntries()) {
+    const auto &record = entry.record;
+    if (!record || !hir.findFunctionInstance(id) ||
+        !sourceMir.findFunctionInstance(id)) {
+      addIssue(build.issues, LoweredProgramIssueKind::FrontendMismatch,
+               "checked package entry outside the reachable program");
+      return build;
+    }
+    const auto &f = hir.functionInstances()[id - 1];
+    if (!packageKeys)
+      packageKeys.emplace(semantics, hir);
+    auto symbol = record->application
+                      ? applicationContract(*packageKeys, hir, f)
+                      : packageKeys->symbol(record->scope, f.id);
+    std::map<std::string, bool> rebound;
+    if (!record->application)
+      for (auto [root, mode] : entry.storage) {
+        const auto *s = semantics.database().findSymbol(root);
+        auto name = s ? packageStorageKey(record->scope, *s) : std::string{};
+        if (name.empty() || !record->symbols.contains(name) ||
+            !rebound.emplace(name, mode == AccessMode::Mutable).second ||
+            (lowered.compiledModuleStorage_.contains(root) &&
+             lowered.compiledModuleStorage_.at(root) != name)) {
+          addIssue(build.issues, LoweredProgramIssueKind::FrontendMismatch,
+                   "unbound checked package storage");
+          return build;
+        }
+        lowered.compiledModuleStorage_.emplace(root, name);
+      }
+    auto effects = record->storage.find(symbol);
+    if ((effects == record->storage.end() ? !entry.storage.empty()
+         : record->application ? effects->second.size() != entry.storage.size()
+                               : effects->second != rebound) ||
+        !f.bodyOmitted || !f.body.roots.empty() ||
+        !sourceMir.checkedPackageDefinition(id) ||
+        !optimizedMir.checkedPackageDefinition(id) ||
+        sourceMir.checkedPackageDefinitions().at(id) != entry.storage ||
+        optimizedMir.checkedPackageDefinitions().at(id) != entry.storage ||
+        sourceMir.importedWithoutAmbientStorage(id) != entry.storage.empty() ||
+        optimizedMir.importedWithoutAmbientStorage(id) !=
+            entry.storage.empty() ||
+        lowered.identities_.functions.at(f.id - 1).empty() || symbol.empty() ||
+        !record->symbols.contains(symbol) ||
+        !sourceMir.functionInstances().at(f.id - 1).mayRaiseDefinedFailure) {
+      addIssue(build.issues, LoweredProgramIssueKind::FrontendMismatch,
+               "inconsistent checked package instance");
+      return build;
+    }
+    lowered.packageEntries_.emplace(f.id, record->application
+                                              ? record->definitions.at(symbol)
+                                              : std::move(symbol));
+  }
+  const auto bindLifecycle = [&](const auto &rows, auto symbolOf,
+                                 const auto &instances, const auto &identities,
+                                 auto bound, auto &output) {
+    for (const auto &[id, entry] : rows) {
+      if (!packageKeys)
+        packageKeys.emplace(semantics, hir);
+      if (!id || id > instances.size() || id > identities.size() ||
+          !entry.record || !entry.storage.empty())
+        return false;
+      const auto &instance = instances[id - 1];
+      auto symbol = symbolOf(*packageKeys, entry.record->scope, id);
+      if (symbol.empty() || !entry.record->symbols.contains(symbol) ||
+          identities[id - 1].empty() || !instance.bodyOmitted ||
+          !instance.body.roots.empty() || !bound(sourceMir, id) ||
+          !bound(optimizedMir, id))
+        return false;
+      output.emplace(id, std::move(symbol));
+    }
+    return true;
+  };
+  if (!bindLifecycle(
+          hir.packageConstructors(),
+          [](auto &keys, const auto &scope, auto id) {
+            return keys.constructor(scope, id);
+          },
+          hir.constructorInstances(), lowered.identities_.constructors,
+          [](const MirProgram &program, auto id) {
+            const auto *instance = program.findConstructorInstance(id);
+            return instance && program.packageConstructor(id) &&
+                   instance->mayRaiseDefinedFailure &&
+                   instance->definitionKind == MirDefinitionKind::Declaration;
+          },
+          lowered.packageConstructors_) ||
+      !bindLifecycle(
+          hir.packageDestructors(),
+          [](auto &keys, const auto &scope, auto id) {
+            return keys.destructor(scope, id);
+          },
+          hir.destructorInstances(), lowered.identities_.destructors,
+          [](const MirProgram &program, auto id) {
+            const auto *instance = program.findDestructorInstance(id);
+            return instance && program.packageDestructor(id) &&
+                   instance->mayRaiseDefinedFailure &&
+                   instance->definitionKind == MirDefinitionKind::Declaration;
+          },
+          lowered.packageDestructors_)) {
+    addIssue(build.issues, LoweredProgramIssueKind::FrontendMismatch,
+             "inconsistent checked package constructor or destructor");
+    return build;
+  }
   lowered.programKind_ = optimizedMir.programKind();
   if (const std::optional<MirEmbeddingPlan> &embedding =
           optimizedMir.embeddingPlan()) {

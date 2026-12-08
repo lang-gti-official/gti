@@ -1,0 +1,11 @@
+export module sums;
+import std.vector;
+export namespace sums {
+    int three(int value) {
+        mut std::vector<int> items{};
+        items.push_back(value);
+        items.push_back(value);
+        items.push_back(value);
+        return items[0] + items[1] + items[2];
+    }
+}

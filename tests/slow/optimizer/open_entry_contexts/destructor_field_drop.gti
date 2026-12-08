@@ -1,0 +1,32 @@
+// A callee proved safe for main's input keeps its check for a field destructor
+// run by its owner's implicit drop.
+//@ slow
+//@ opt: O3
+//@ reason: contextual safety discharge must cover callers entered other than by a closed call
+//@ run-fail
+//@ exit-code: 70
+//@ stderr-contains: runtime error[GTI-R0001]: integer_overflow in multiplication
+import std.io;
+
+int64_t scale(int64_t value) {
+  return value * 1000000i64;
+}
+
+class Guard {
+public:
+  int64_t v;
+  Guard(int64_t x) : v(x) {}
+  ~Guard() { std::println(scale(this.v)); }
+};
+
+class Holder {
+public:
+  Guard g;
+  Holder(int64_t x) : g(Guard(x)) {}
+};
+
+int main() {
+  int64_t small = scale(12);
+  { Holder h = Holder(9000000000000000000i64); }
+  return small > 0 ? 0 : 1;
+}

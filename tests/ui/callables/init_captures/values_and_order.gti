@@ -1,0 +1,34 @@
+// A capture's initializer runs once, left to right, in the enclosing scope when the closure is made.
+//@ run-pass
+//@ stdout: outer 2
+//@ stdout: n 0
+//@ stdout: first 1, read 2, again 1, second 2
+//@ stdout: nested 25
+import std.format;
+
+int32_t bump(mut int32_t& value) {
+  value += 1;
+  return value;
+}
+
+struct Point {
+  int32_t x;
+  int32_t y;
+};
+
+int main() {
+  mut int32_t n = 0;
+  auto show = [n, first = bump(n), read = n + 1, again = n, second = bump(n)]() -> void {
+    std::println("n {}", n);
+    std::println("first {}, read {}, again {}, second {}", first, read, again, second);
+  };
+  std::println("outer {}", n);
+  show();
+  Point point{.x = 4, .y = 5};
+  auto nested = [x = point.x, inner = [point]() -> int32_t { return point.y * 4; }, whole = point]() -> int32_t {
+    auto sum = [total = x + whole.x]() -> int32_t { return total - 3; };
+    return sum() + inner();
+  };
+  std::println("nested {}", nested());
+  return 0;
+}

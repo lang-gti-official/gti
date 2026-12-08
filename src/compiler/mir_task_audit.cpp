@@ -15,11 +15,12 @@ namespace {
 // 3): the type is a task or token, or owns one through a field, a
 // base, a payload, a capture, an array element or any type argument (an owning
 // pointer or a library container names its element only there). References,
-// raw pointers and function types own nothing. The walk is conservative: a type argument
-// that holds no task still counts. Ending such a value on a normal path would
-// discard a running computation, which may still hold loans on its caller's
-// storage. Cancellation is a request, not a teardown, so every task must still
-// be awaited or moved away first, including a task an aggregate owns.
+// raw pointers and function types own nothing. The walk is conservative: a type
+// argument that holds no task still counts. Ending such a value on a normal
+// path would discard a running computation, which may still hold loans on its
+// caller's storage. Cancellation is a request, not a teardown, so every task
+// must still be awaited or moved away first, including a task an aggregate
+// owns.
 bool ownsTask(const MirProgram &program, const SemanticType &type,
               std::vector<SemanticType> &visiting) {
   if (type.kind == SemanticType::Reference ||

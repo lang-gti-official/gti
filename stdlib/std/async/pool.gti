@@ -233,11 +233,11 @@ namespace gti_internal {
   // A job whose result nothing awaits, on its worker. This frame holds the
   // callable while its task runs.
   export async void async_pool_spawned<F>(F job) {
-    await job();
+    await std::move(job)();
     gti_internal::async_pool_job_finished();
   }
   export async void async_pool_spawned<F, A>(F job, A argument) {
-    await job(std::move(argument));
+    await std::move(job)(std::move(argument));
     gti_internal::async_pool_job_finished();
   }
 
@@ -278,8 +278,8 @@ namespace gti_internal {
 
   // A job whose result is awaited, on its worker. This frame holds the
   // callable while its task runs.
-  async R async_pool_call<F, R>(F job) { return await job(); }
-  async R async_pool_call<F, A, R>(F job, A argument) { return await job(std::move(argument)); }
+  async R async_pool_call<F, R>(F job) { return await std::move(job)(); }
+  async R async_pool_call<F, A, R>(F job, A argument) { return await std::move(job)(std::move(argument)); }
   async void async_pool_answer<R>(std::task<R> job, gti_internal::async_pool_result<R> result,
                                   uint64_t stop) {
     if constexpr (std::meta::type<R>().is_void()) {

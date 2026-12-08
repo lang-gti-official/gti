@@ -70,6 +70,22 @@ struct CallerLocationAssignment {
                          const CallerLocationAssignment &) = default;
 };
 
+// What native code needs to report the failures of one build.
+struct FailureTable {
+  FailureArtifactIdentity identity;
+  std::vector<std::uint8_t> canonical;
+  std::vector<FailureSiteDescriptor> sites;
+};
+
+// Source bytes that an edit moved without changing them.
+struct MovedSource {
+  std::string logicalSource;
+  std::size_t start = 0;
+  std::size_t end = 0;
+  std::ptrdiff_t lines = 0;
+  std::ptrdiff_t bytes = 0;
+};
+
 class FailureMetadata {
 public:
   [[nodiscard]] const FailureArtifactIdentity &artifactIdentity() const {
@@ -152,6 +168,7 @@ struct FailureMetadataBuildResult {
 
 class FailureMetadataBuilder {
 public:
+  class Session;
   [[nodiscard]] FailureMetadataBuildResult
   build(const SourceGraph &sourceGraph, const SourceManager &sources,
         const HirProgram &hir, const std::filesystem::path &entryPath) const;

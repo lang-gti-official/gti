@@ -140,6 +140,12 @@ public:
   [[nodiscard]] bool debugInfo() const;
   [[nodiscard]] LlvmInstrumentationMode llvmInstrumentation() const;
   [[nodiscard]] LlvmCodegenUnits llvmCodegenUnits() const { return codegen; }
+  [[nodiscard]] unsigned mirLoweringJobs() const { return mirJobs; }
+  [[nodiscard]] CompilationRequest withMirLoweringJobs(unsigned jobs) const {
+    auto result = *this;
+    result.mirJobs = jobs;
+    return result;
+  }
   [[nodiscard]] CompilationRequest
   withLlvmCodegenUnits(LlvmCodegenUnits policy) const {
     auto result = *this;
@@ -210,6 +216,7 @@ private:
   BackendKind selectedBackend = BackendKind::Llvm;
   LlvmInstrumentationMode instrumentationMode = LlvmInstrumentationMode::None;
   LlvmCodegenUnits codegen;
+  unsigned mirJobs = 1;
   std::vector<PackageSourceRoot> packageSourceRootSet;
   ConfigurationFlags configuredFlags;
   ConfigurationFlags declaredFlags;
@@ -346,12 +353,17 @@ compileToCpp(const CompilationRequest &request, CompilationInputs inputs,
 compileToSelectedBackend(const CompilationRequest &request,
                          ProgressObserver *progress = nullptr);
 
+namespace detail {
+class ApplicationRecords;
+}
+
+// With `records`, it compiles only what they lack, or else replaces them.
 [[nodiscard]] CompilationResult
 compileToSelectedBackend(const CompilationRequest &request,
                          CompilationInputs inputs,
                          ProgressObserver *progress = nullptr,
                          LlvmCodegenUnitCache *unitCache = nullptr,
-                         LlvmRuntimeTextPlan *runtimeText = nullptr);
+                         detail::ApplicationRecords *records = nullptr);
 
 [[nodiscard]] CompilationResult
 compileToNativeHeader(const CompilationRequest &request,

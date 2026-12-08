@@ -581,7 +581,8 @@ builder seals the value only after every inventory check passes, never
 re-checking a seal it has just computed, and each consumer verifies the seal
 once; an unsealed program is rejected. Outside validation mode neither prints
 the program. Each consumer verifies the complete inventory once in either
-mode. `verifiedLoweredProgram` returns a
+mode, and verifies the optimized MIR itself only in validation mode: the
+frontend verified the MIR it was built from. `verifiedLoweredProgram` returns a
 `VerifiedLoweredProgram`, owning evidence about that exact immutable value.
 A seal match alone is insufficient: the deterministic inspection print is not
 an exhaustive serialization of every verified invariant. For example, changing
@@ -5808,7 +5809,13 @@ without attaching a guessed weight to a source value or forcing an inlining
 decision. It adds no `nounwind`, `noreturn`, alias or memory-effect promise;
 ordinary startup/thread-local services do not inherit this classification.
 
-All GTI functions use deterministic `__gti_native_v2_f<instance-id>` names.
+Private GTI functions use `__gti_native_v2_fs1_<digest>` when their concrete
+instance has a stable identity. Constructors, destructors, closure bodies,
+record initializers, pointer adapters and LLVM record types use the same
+suffix within their respective name spaces. Unrepresentable or ambiguous
+instances retain the build-local numeric suffix. C linkage, imported bindings,
+explicit module symbols and the executable entry point keep their existing
+names. Only the sealed lowered program supplies these identities to LLVM.
 Declaration planning retains source spans as private metadata and records
 definition obligations before body emission, enabling recursion without name
 lookup or upstream access. Unlowered required definitions cannot be emitted as
@@ -6801,21 +6808,21 @@ names and hidden external linkage. Local-only definitions keep their original
 linkage and name. The partition keeps a single definition for text literals,
 TLS, and startup and shutdown data.
 
-A managed, uninstrumented O0 executable without debug information can place
-runtime text in a separate native data object. The frontend identifies a
-written literal and its concrete body and HIR value uses. The driver passes
-those sites to LLVM through a data-only header. The frontend owns the query
-that derives them from a checked program. Each matching source
-literal in MIR loads its counted view from a site-specific hidden symbol. LLVM
-reports a site as replaceable only after it emitted all identified uses. The
-data object defines the view with the target's ordinary pointer and length
-layout and owns NUL-terminated storage shared by equal byte strings. This
-preserves native pointer identity when two sites diverge or an edited literal
-becomes equal to a fixed C string. For an admitted edit the driver regenerates
-the data object with LLVM and passes it and the original code objects to the
-native linker.
+A build that may later be
+[extended with edited functions](build-and-driver.md#rebuilding-edited-functions)
+defines its functions weakly and gives its program storage hidden external
+linkage (`Session::publishBaseDefinitions`). An edit's object defines the
+replaced functions strongly, declares that storage, and keeps everything else
+internal (`Session::linkReplacement`).
 
-The owning thread serializes each partition to bitcode. Bounded workers parse
+LLVM reachability looks up lowered bodies by kind and owner. The completed
+inventory supplies row numbers. Each lookup checks the row’s current address
+and falls back to the inventory scan if the hint is missing or stale.
+
+After recording cross-unit uses, the owning thread prunes unused declarations
+from source-partition clones before writing bitcode. Definitions, IR uses,
+metadata references and attached metadata survive this early pruning. The
+ordinary worker cleanup and linkage restoration still run. Bounded workers parse
 one unit at a time into their own LLVM contexts and create their own target
 machines. They run machine-code generation without a second IR optimization
 pipeline. The driver links and caches the resulting objects in unit order.
@@ -6880,6 +6887,11 @@ capabilities whose storage policy itself requires allocation still compose with
 O-LLVM-08, and polymorphic callable wrappers still compose with O-LLVM-10.
 When a wrapper copies its concrete callable model into owned storage, a
 by-value integral enum capture copies its underlying integer representation.
+A by-value class capture copies its fields when the class has generated copy,
+move and destruction, no base, dispatch state, cleanup or borrowed state, and
+only fields that copy bitwise under the same rule, recursively through records
+and fixed arrays. No constructor runs for that copy. Any other class capture
+keeps its own class-level contract.
 
 Several instantiated lambda bodies may have the same fully concrete lambda type,
 for example when a default field initializer is retained both as its own body
@@ -6923,15 +6935,14 @@ transport or concrete storage shape, so adding an owner representation does not
 silently claim constructor publication for it.
 
 That shared plan has two explicit transports. `ExactValue` retains the original
-same-type scalar/class/callable route. `NullUniqueOwner` accepts only a real
-source `nullptr` literal with `NullPtr` value type and no operands, call/effect,
-borrow, ownership, lifecycle, unsafe or target metadata, targeting exactly one
-complete `UniqueOwner<T>` field. Admission additionally requires the target's
-implemented `NativeUniqueOwnership` shape; the callable component therefore
-fails closed without O-LLVM-08. Native emission keeps the source null SSA value
-but writes a target-typed null pointer directly to the owner field exactly once.
-It never treats the source `NullPtr` as owner placement storage, invents drop
-state or recognizes the source-defined `std::unique_ptr` name.
+same-type scalar/class/callable route. `NullPointer` accepts only a source
+`nullptr` literal with `NullPtr` value type and no operands, call/effect,
+borrow, ownership, lifecycle, unsafe or target metadata. Its destination is
+one C string, raw pointer, native callback or supported unique owner.
+Admission checks the callback's canonical native signature and requires an
+implemented storage shape for an owner. Native emission keeps the source
+null SSA value and writes a target-typed null pointer to the field exactly
+once. The source value supplies neither owner placement nor drop state.
 
 A constructor `Stored` loan is not itself a representation decision. The
 shared publication plan resolves the exact declared field and initializer. A

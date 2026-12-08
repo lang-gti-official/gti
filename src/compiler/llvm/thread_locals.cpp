@@ -122,6 +122,9 @@ llvm::Function *ThreadLocals::cleanup(const MirThreadLocalStorage &storage,
   ir.CreateStore(ir.CreateLoad(session.abi().failureRecord(),
                                failures.record(ir, channel)),
                  function->getArg(1));
+  // The destructor may be in another object than this registration.
+  ir.CreateStore(failures.origin(ir, channel),
+                 ir.CreateStructGEP(registrationType, slot.registration, 3));
   ir.CreateRet(ir.getFalse());
   ir.SetInsertPoint(success);
   ir.CreateRet(ir.getTrue());

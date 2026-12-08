@@ -37,7 +37,7 @@
 // CHECK: { ptr, ptr, ptr, i32, i8, i8, i8, i8, ptr, i64, ptr, i64 }, ptr %0, i32 0, i32 4
 // CHECK-NEXT: store i8 1, ptr
 // CHECK-NEXT: store ptr %0, ptr
-// CHECK-NEXT: call i1 @__gti_native_v2_f{{[0-9]+}}(ptr
+// CHECK-NEXT: call i1 @__gti_native_v2_f{{[0-9a-z_]+}}(ptr
 import std.async;
 
 async int32_t answer(int32_t base) { return base + 1; }

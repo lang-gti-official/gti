@@ -1,0 +1,8 @@
+// A package's unsafe functions, caller-tracking functions, function values and named constants stay inside its native code. The application reads the same constant objects, and a tracked failure names the application's line.
+$ gti run --verbose
+stderr: imported 7 checked package instances before body lowering
+$ cp caller.gti src/main.gti
+$ gti run --verbose
+? 70
+stderr: imported 1 checked package instances before body lowering
+stderr: src/main.gti:2

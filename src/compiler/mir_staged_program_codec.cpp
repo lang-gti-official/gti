@@ -1,5 +1,9 @@
 #include "mir_staged_program_codec.h"
+#include "gti/staged_dependency_cache.h"
 #include "mir_carrier_flow.h"
+#include "staged_dependency_results.h"
+#include <llvm/ADT/ArrayRef.h>
+#include <llvm/Support/SHA256.h>
 
 #include <array>
 #include <limits>
@@ -11,7 +15,7 @@ namespace {
 // no host addresses, ABI padding, current invocation syntax or cache-owned
 // authority. Limit input-driven allocation as well as encoded size.
 constexpr size_t limit = 64 * 1024 * 1024;
-constexpr std::string_view format = "GTI-STAGED-MIR-1\n";
+constexpr std::string_view format = "GTI-STAGED-MIR-2\n";
 struct BadArchive {};
 enum class Shape {
   Record,
@@ -49,9 +53,50 @@ public:
   std::string_view input;
   std::uint64_t snapshot = 0, placeSnapshot = 0;
   const SemanticModel *model = nullptr;
+  const StagedLocals *locals = nullptr;
   std::size_t budget = 320 * 1024 * 1024;
   unsigned depth = 0;
-  template <class... T> void fields(T &...values) { (field(values), ...); }
+  template <class... T> void fields(T &&...values) { (field(values), ...); }
+  // A symbol, with its number in `locals` if it is one of them.
+  template <class V> struct Symbols {
+    V &value;
+  };
+  template <class V> void field(Symbols<V> symbols) {
+    using T = std::remove_cv_t<V>;
+    auto &value = symbols.value;
+    if (!locals)
+      field(value);
+    else if constexpr (ArchiveType<T>::kind == Shape::Vector) {
+      if constexpr (Read) {
+        auto len = number();
+        if (len > input.size())
+          throw BadArchive{};
+        charge(len, sizeof(SymbolId));
+        value.resize(len);
+      } else
+        number(value.size());
+      for (auto &item : value)
+        field(Symbols<std::remove_reference_t<decltype(item)>>{item});
+    } else if constexpr (Read) {
+      const auto n = number();
+      if (n % 2 && n / 2 >= locals->symbols.size())
+        throw BadArchive{};
+      value = n % 2 ? locals->symbols[n / 2] : n / 2;
+    } else {
+      const auto found = locals->numbers.find(value);
+      const auto *record = model->database().findSymbol(value);
+      const auto local = [](SymbolKind kind) {
+        return kind == SymbolKind::LocalVariable ||
+               kind == SymbolKind::Parameter ||
+               kind == SymbolKind::LambdaCapture;
+      };
+      if (found == locals->numbers.end() && value &&
+          (!record || local(record->kind)))
+        throw BadArchive{};
+      number(found == locals->numbers.end() ? 2 * value
+                                            : 2 * found->second + 1);
+    }
+  }
   void charge(std::size_t count, std::size_t width) {
     if (width && count > budget / width)
       throw BadArchive{};
@@ -274,7 +319,7 @@ public:
       record(value);
   }
 
-#define MIR_PLAIN(name) name
+#define MIR_PLAIN(space, name) name
 #define MIR_RECEIPT_FIELDS(Type, ...)                                          \
   template <class V>                                                           \
     requires std::same_as<std::remove_cv_t<V>, Type>                           \
@@ -282,10 +327,44 @@ public:
     auto &[__VA_ARGS__] = v;                                                   \
     this->fields(__VA_ARGS__);                                                 \
   }
+  template <ReceiptSpace space, class V>
+  static decltype(auto) labeled(V &value) {
+    if constexpr (space == ReceiptSpace::Symbol)
+      return Symbols<V>{value};
+    else
+      return (value);
+  }
+#define MIR_LABEL(space, name) labeled<ReceiptSpace::space>(name)
 #define MIR_LABELED_RECORD(Type, Members)                                      \
-  MIR_RECEIPT_FIELDS(Type, Members(MIR_PLAIN, MIR_PLAIN, MIR_PLAIN))
+  template <class V>                                                           \
+    requires std::same_as<std::remove_cv_t<V>, Type>                           \
+  void record(V &v) {                                                          \
+    auto &[Members(MIR_PLAIN)] = v;                                            \
+    this->fields(Members(MIR_LABEL));                                          \
+  }
 #include "mir_structural_fields.inc"
+  template <class V>
+    requires std::same_as<std::remove_cv_t<V>, MirFunctionInstance>
+  void record(V &v) {
+    using Base =
+        std::conditional_t<std::is_const_v<V>, const MirFunctionContract,
+                           MirFunctionContract>;
+    record(static_cast<Base &>(v));
+    fields(v.body);
+  }
+  MIR_RECEIPT_FIELDS(SyntaxCapture, tokens, text, start, origins, textRanges)
+  MIR_RECEIPT_FIELDS(SyntaxBudget, nodes, bytes, tokens)
+  MIR_RECEIPT_FIELDS(StagedExpansion, syntax, caller, definition, fresh,
+                     storage, steps, nativeObjectLayout, source, start, line)
+  MIR_RECEIPT_FIELDS(StagedConstantAnswer, value, bindings, steps, depth,
+                     nativeObjectLayout)
+  template <class V>
+    requires std::same_as<std::remove_cv_t<V>, std::pair<size_t, size_t>>
+  void record(V &v) {
+    fields(v.first, v.second);
+  }
 #undef MIR_LABELED_RECORD
+#undef MIR_LABEL
 #undef MIR_RECEIPT_FIELDS
 #undef MIR_PLAIN
 };
@@ -300,8 +379,13 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
          failureMetadata, embeddingPlan, programInitialization,
          hostedStartupPlan, hostedStartupBody, moduleBody, threadLocalStorage,
          payloadEnums, integralEnums, classes, noAmbientStorageImports,
-         functions, nativeCallbacks, threadTasks, constructors, destructors,
-         lambdas] = program;
+         checkedPackageDefinitions, packageRetentions, packageConstructors,
+         packageDestructors, functions, nativeCallbacks, threadTasks,
+         constructors, destructors, lambdas] = program;
+  // A staged payload must never confer checked package provenance.
+  if (!checkedPackageDefinitions.empty() || !packageRetentions.empty() ||
+      !packageConstructors.empty() || !packageDestructors.empty())
+    throw BadArchive{};
   archive.fields(foreignStorage, nativeObjectLayout, valid, sourceDebugProfile,
                  executionProfile, programKind, embeddingPlan,
                  programInitialization, hostedStartupPlan, hostedStartupBody,
@@ -310,9 +394,13 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
                  threadTasks, constructors, destructors, lambdas);
 }
 
-std::string StagedProgramCodec::encode(const MirProgram &program) {
+std::string StagedProgramCodec::encode(const MirProgram &program,
+                                       const SemanticModel &model,
+                                       const StagedLocals &locals) {
   try {
     Archive<false> archive;
+    archive.model = &model;
+    archive.locals = &locals;
     archive.output.assign(format);
     archive.snapshot = program.semanticSnapshot();
     archive.placeSnapshot = program.module().placeDomain.snapshot;
@@ -325,13 +413,15 @@ std::string StagedProgramCodec::encode(const MirProgram &program) {
 std::optional<MirProgram>
 StagedProgramCodec::decode(std::string_view bytes, const HirProgram &hir,
                            const FailureMetadata &metadata,
-                           const SemanticModel &model) {
+                           const SemanticModel &model,
+                           const StagedLocals &locals) {
   if (bytes.size() > limit || !bytes.starts_with(format))
     return {};
   try {
     MirProgram program;
     Archive<true> archive;
     archive.model = &model;
+    archive.locals = &locals;
     archive.snapshot = hir.analysisSeal().programSnapshot;
     archive.placeSnapshot = hir.module().placeDomain.snapshot;
     archive.input = bytes.substr(format.size());
@@ -347,3 +437,148 @@ StagedProgramCodec::decode(std::string_view bytes, const HirProgram &hir,
   }
 }
 } // namespace lang::mir_detail
+
+namespace lang {
+namespace {
+constexpr std::string_view resultFormat = "GTI-STAGED-RESULTS-1\n";
+constexpr std::size_t maxResultBytes = 8 * 1024 * 1024;
+constexpr std::size_t maxResultRows = 8192;
+} // namespace
+
+void StagedDependencyCache::prepare(std::string outline,
+                                    std::vector<bool> fixed,
+                                    std::string_view authenticated) {
+  identity = std::move(outline);
+  fixedUnits = std::move(fixed);
+  previous.clear();
+  current.clear();
+  expansions = constants = bytes = 0;
+  if (!authenticated.starts_with(resultFormat))
+    return;
+  try {
+    mir_detail::Archive<true> in;
+    in.input = authenticated.substr(resultFormat.size());
+    in.budget = maxResultBytes * 2;
+    std::string saved;
+    in.field(saved);
+    if (saved != identity)
+      return;
+    const auto count = in.number();
+    if (count > maxResultRows)
+      return;
+    decltype(previous) loaded;
+    for (std::size_t i = 0; i < count; ++i) {
+      std::string key, value;
+      in.fields(key, value);
+      if (!loaded.emplace(std::move(key), std::move(value)).second)
+        return;
+    }
+    if (in.input.empty())
+      previous = std::move(loaded);
+  } catch (const mir_detail::BadArchive &) {
+    // A miss never changes the ordinary compilation path.
+  }
+}
+
+std::string_view StagedDependencyCache::find(const std::string &key) const {
+  const auto it = previous.find(key);
+  return it == previous.end() ? std::string_view{} : it->second;
+}
+
+void StagedDependencyCache::retain(const std::string &key,
+                                   std::string_view value) {
+  if (key.empty() || value.empty() || current.size() >= maxResultRows ||
+      key.size() > maxResultBytes - bytes ||
+      value.size() > maxResultBytes - bytes - key.size())
+    return;
+  if (current.try_emplace(key, value).second)
+    bytes += key.size() + value.size();
+}
+
+std::string StagedDependencyCache::snapshot() const {
+  if (identity.empty() || current.empty())
+    return {};
+  mir_detail::Archive<false> out;
+  out.output = resultFormat;
+  out.field(identity);
+  out.number(current.size());
+  for (const auto &[key, value] : current)
+    out.fields(key, value);
+  return std::move(out.output);
+}
+
+std::string stagedQueryIdentity(StagedConstantQuery q) {
+  try {
+    mir_detail::Archive<false> out;
+    std::ranges::sort(q.functions);
+    std::ranges::sort(q.constructors);
+    std::ranges::sort(q.visibleFunctions);
+    std::ranges::sort(q.visibleConstructors);
+    out.fields(q.unit, q.offset, q.function, q.constructor, q.constructedType,
+               q.typeArguments, q.valueArguments, q.parameterTypes, q.kind,
+               q.directInitialization, q.arguments, q.receiver, q.concrete,
+               q.visibleFunctions, q.visibleConstructors, q.functions,
+               q.constructors, q.limits, q.bindings);
+    const auto substitution = [&](const auto &map) {
+      std::vector<GenericParameterId> keys;
+      for (const auto &[id, _] : map)
+        keys.push_back(id);
+      std::ranges::sort(keys);
+      out.field(keys);
+      for (auto id : keys)
+        out.field(map.at(id));
+    };
+    substitution(q.substitution.types);
+    substitution(q.substitution.values);
+    const auto digest = llvm::SHA256::hash(llvm::ArrayRef<std::uint8_t>(
+        reinterpret_cast<const std::uint8_t *>(out.output.data()),
+        out.output.size()));
+    return "constant:" +
+           std::string(reinterpret_cast<const char *>(digest.data()),
+                       digest.size());
+  } catch (const mir_detail::BadArchive &) {
+    return {};
+  }
+}
+
+namespace {
+template <class T> std::string encodeResult(const T &result) {
+  try {
+    mir_detail::Archive<false> out;
+    out.field(result);
+    return std::move(out.output);
+  } catch (const mir_detail::BadArchive &) {
+    return {};
+  }
+}
+
+template <class T> std::optional<T> decodeResult(std::string_view bytes) {
+  if (bytes.empty())
+    return {};
+  try {
+    mir_detail::Archive<true> in;
+    in.input = bytes;
+    in.budget = maxResultBytes * 4;
+    T result;
+    in.field(result);
+    if (in.input.empty())
+      return result;
+  } catch (const mir_detail::BadArchive &) {
+  }
+  return {};
+}
+} // namespace
+std::string encodeStagedExpansion(const StagedExpansion &result) {
+  return encodeResult(result);
+}
+std::optional<StagedExpansion> decodeStagedExpansion(std::string_view bytes) {
+  return decodeResult<StagedExpansion>(bytes);
+}
+std::string encodeStagedConstant(const StagedConstantAnswer &result) {
+  return encodeResult(result);
+}
+std::optional<StagedConstantAnswer>
+decodeStagedConstant(std::string_view bytes) {
+  return decodeResult<StagedConstantAnswer>(bytes);
+}
+} // namespace lang

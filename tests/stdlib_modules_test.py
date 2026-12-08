@@ -41,6 +41,10 @@ def main():
     aggregate = (stdlib / "std.gti").read_text(encoding="utf-8")
     assert [line for line in aggregate.splitlines() if line.startswith("export import ")] == [
         f"export import std.{name};" for name in portable], "portable aggregate inventory drift"
+    seed = (stdlib.parent / "cmake/precompiled-stdlib/src/instances.gti").read_text(encoding="utf-8")
+    assert [line for line in seed.splitlines() if line.startswith("import ")] == [
+        "import std;", *(f"import std.{name};" for name in sorted(modules.keys() - {*portable, "std", "package"}))], \
+        "precompiled standard library inventory drift"
 
     environment = dict(os.environ, GTI_STDLIB_PATH=str(stdlib))
     with tempfile.TemporaryDirectory(prefix="gti-stdlib-modules-") as temporary:

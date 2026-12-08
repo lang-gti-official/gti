@@ -227,6 +227,8 @@ struct TextBody {
   const MirFunctionInstance *function = nullptr;
   // The constructor whose body this is.
   const MirConstructorInstance *constructor = nullptr;
+  // The lambda whose body this is, whose captures its closures initialize.
+  const MirLambdaInstance *lambda = nullptr;
 };
 
 // A class whose direct text fields may hold a relayed owner's text: no
@@ -324,6 +326,9 @@ public:
         returnSummaries(program.functionInstances().size()) {}
 
   MirVerificationResult verify();
+  // After `verify`: each constructor that neither stores nor requires text
+  // from an argument.
+  std::vector<bool> textFreeConstructors() const;
 
   // The ownerless inputs that the constructor's text field initializers
   // require, and the formals that alone initialize one direct text field or
@@ -384,6 +389,8 @@ private:
   std::vector<std::map<std::pair<std::size_t, SymbolId>, TextFieldPath>>
       constructorFieldRelays;
   std::vector<std::set<MirInstructionId>> constructorRelayProducers;
+  // Per constructor: the formal text fields its body lets outlive the call.
+  std::vector<std::set<OwnerlessTextField>> constructorBodyFieldNeeds;
   // (constructor, formal, field) re-rooted under some construction's loan;
   // the body must not also store the field as ownerless text.
   std::set<std::tuple<std::size_t, std::size_t, SymbolId>> publishedFieldRelays;
@@ -416,6 +423,14 @@ private:
   std::set<std::size_t> activeTemporaries;
   // Lambdas whose results are being summarized.
   std::set<HirLambdaId> activeLambdas;
+  // Per lambda, the closures that form it and the body each is formed in,
+  // collected on first use (`captureSources`).
+  std::optional<
+      std::map<HirLambdaId,
+               std::vector<std::pair<MirBodyAddress, const MirInstruction *>>>>
+      closureSites;
+  // Lambda captures whose initializers are being traced.
+  std::set<std::pair<HirLambdaId, std::size_t>> activeCaptures;
   // Per GTI function pointer type, the stateless targets of its forming
   // sites, collected on first use (`pointerTargetsOf`).
   struct PointerTargets {
@@ -1014,6 +1029,10 @@ private:
       if (place->root == MirPlaceRootKind::Symbol && place->capture == 0 &&
           !place->foreignStorage && place->projections.empty())
         return {.known = true};
+      // A lambda's whole by-value capture holds what its closures stored.
+      if (place->root == MirPlaceRootKind::Symbol && place->capture != 0 &&
+          place->projections.empty() && context.lambda)
+        return captureSources(*context.lambda, place->capture - 1);
       if (place->root == MirPlaceRootKind::Temporary &&
           place->projections.empty())
         return temporarySources(context, *place, active);
@@ -1204,8 +1223,8 @@ private:
 
   // What an invocation of a lambda returns: the text its returns hold in its
   // own body, as a source function's call holds its returns'. A lambda has
-  // no text relay contract, so a returned formal, or a capture, which no
-  // initializer in the body defines, is unknown text.
+  // no text relay contract, so a returned formal is unknown text, and so is
+  // a capture unless every closure stored ownerless text in it.
   TextSources lambdaResultSources(HirLambdaId id) {
     const auto lambda = std::find_if(
         program.lambdaInstances().begin(), program.lambdaInstances().end(),
@@ -1216,7 +1235,8 @@ private:
     auto temporaries = std::exchange(activeTemporaries, {});
     const TextBody body{.body = lambda->body,
                         .types = lambda->parameterTypes,
-                        .bindings = lambda->parameterBindings};
+                        .bindings = lambda->parameterBindings,
+                        .lambda = &*lambda};
     TextSources answer{.known = true};
     bool returned = false;
     for (const auto &block : lambda->body.blocks)
@@ -1228,6 +1248,82 @@ private:
     activeTemporaries = std::move(temporaries);
     activeLambdas.erase(id);
     if (!returned || !answer.parameters.empty() || !answer.fields.empty())
+      return {};
+    return answer;
+  }
+
+  // What a lambda's by-value capture holds: the text that a closure of the
+  // lambda stored in it when it was formed. Only its lambda expression forms
+  // a closure, so the program's forming sites are every initializer the
+  // capture holds, and a body that neither writes the capture nor borrows it
+  // mutably never replaces one. A lambda publishes no relation to the
+  // formals, fields or receiver of the body that formed it, so the capture is
+  // ownerless text only when every initializer is; otherwise it is unknown.
+  TextSources captureSources(const MirLambdaInstance &lambda,
+                             std::size_t capture) {
+    if (capture >= lambda.captureModes.size() ||
+        isBorrowingCapture(lambda.captureModes[capture]))
+      return {};
+    const auto capturePlace = [&](MirPlaceId id) {
+      const auto *place = lambda.body.findPlace(id);
+      return place != nullptr && place->root == MirPlaceRootKind::Symbol &&
+             place->capture == capture + 1;
+    };
+    for (const auto &loan : lambda.body.loans)
+      if (loan.access != AccessMode::ReadOnly && capturePlace(loan.source))
+        return {};
+    for (const auto &block : lambda.body.blocks)
+      for (const auto &instruction : block.instructions)
+        if (!instruction.tombstone && instruction.destination &&
+            capturePlace(*instruction.destination) &&
+            instruction.kind != MirInstructionKind::Drop &&
+            instruction.kind != MirInstructionKind::EndBorrow)
+          return {};
+    if (!closureSites) {
+      closureSites.emplace();
+      for (const auto &address : enumerateMirBodyAddresses(program))
+        if (const auto *body = findMirBody(program, address))
+          for (const auto &block : body->blocks)
+            for (const auto &instruction : block.instructions)
+              if (!instruction.tombstone &&
+                  instruction.kind == MirInstructionKind::Compute &&
+                  instruction.operation == MirOperation::Closure &&
+                  instruction.lambdaTarget)
+                (*closureSites)[*instruction.lambdaTarget].emplace_back(
+                    address, &instruction);
+    }
+    const auto sites = closureSites->find(lambda.id);
+    if (sites == closureSites->end() ||
+        !activeCaptures.emplace(lambda.id, capture).second)
+      return {};
+    auto temporaries = std::exchange(activeTemporaries, {});
+    TextSources answer{.known = true};
+    for (const auto &[address, closure] : sites->second) {
+      if (!answer.known)
+        break;
+      const auto *function = address.kind == MirBodyKind::Function
+                                 ? program.findFunctionInstance(address.owner)
+                                 : nullptr;
+      const auto *enclosing = address.kind == MirBodyKind::Lambda
+                                  ? program.findLambda(address.owner)
+                                  : nullptr;
+      if (capture >= closure->operands.size() || (!function && !enclosing)) {
+        answer.known = false;
+        break;
+      }
+      const TextBody context =
+          function ? TextBody{.body = function->body,
+                              .types = function->parameterTypes,
+                              .bindings = function->parameterBindings}
+                   : TextBody{.body = enclosing->body,
+                              .types = enclosing->parameterTypes,
+                              .bindings = enclosing->parameterBindings,
+                              .lambda = enclosing};
+      answer.join(sources(context, closure->operands[capture]));
+    }
+    activeTemporaries = std::move(temporaries);
+    activeCaptures.erase({lambda.id, capture});
+    if (!answer.known || !answer.parameters.empty() || !answer.fields.empty())
       return {};
     return answer;
   }
@@ -3668,6 +3764,17 @@ auto TextContracts::initializerTextInputs(
   return inputs;
 }
 
+std::vector<bool> TextContracts::textFreeConstructors() const {
+  std::vector<bool> result(constructorRequirements.size());
+  for (std::size_t index = 0; index < result.size(); ++index)
+    result[index] = constructorRequirements[index].empty() &&
+                    constructorTextFields[index].empty() &&
+                    constructorPublishedFields[index].empty() &&
+                    constructorFieldRelays[index].empty() &&
+                    constructorBodyFieldNeeds[index].empty();
+  return result;
+}
+
 MirVerificationResult TextContracts::verify() {
   requirements.resize(program.functionInstances().size());
   fieldRequirements.resize(program.functionInstances().size());
@@ -3853,7 +3960,6 @@ MirVerificationResult TextContracts::verify() {
                                 instance.id);
   }
   std::vector<std::set<std::size_t>> constructorBodyNeeds;
-  std::vector<std::set<OwnerlessTextField>> constructorBodyFieldNeeds;
   for (const auto &constructor : program.constructorInstances()) {
     const TextBody context{.body = constructor.body,
                            .types = constructor.parameterTypes,
@@ -3880,17 +3986,14 @@ MirVerificationResult TextContracts::verify() {
     verifyTextCallBorrowedState({destructor.body, {}, {}}, destructor.owner);
   }
   for (const auto &lambda : program.lambdaInstances()) {
-    verifyDependentTextCarriers(
-        {lambda.body, lambda.parameterTypes, lambda.parameterBindings},
-        lambda.id);
-    verifyTextCallBorrowedState(
-        {lambda.body, lambda.parameterTypes, lambda.parameterBindings},
-        lambda.id);
-    if (!scan({lambda.body, lambda.parameterTypes, lambda.parameterBindings},
-              lambda.id, true)
-             .empty())
-      fail({lambda.body, lambda.parameterTypes, lambda.parameterBindings},
-           lambda.id, nullptr,
+    const TextBody context{.body = lambda.body,
+                           .types = lambda.parameterTypes,
+                           .bindings = lambda.parameterBindings,
+                           .lambda = &lambda};
+    verifyDependentTextCarriers(context, lambda.id);
+    verifyTextCallBorrowedState(context, lambda.id);
+    if (!scan(context, lambda.id, true).empty())
+      fail(context, lambda.id, nullptr,
            "lambda requires an unrepresented ownerless text input contract");
   }
   for (const auto &[constructor, index, field] : publishedFieldRelays)
@@ -4408,5 +4511,12 @@ dependentTextFieldFormal(const MirProgram &program,
 
 MirVerificationResult verifyOwnerlessTextContracts(const MirProgram &program) {
   return TextContracts(program).verify();
+}
+
+std::vector<bool> textFreeConstructors(const MirProgram &program) {
+  TextContracts contracts(program);
+  if (!contracts.verify().valid())
+    return {};
+  return contracts.textFreeConstructors();
 }
 } // namespace lang::mir_detail

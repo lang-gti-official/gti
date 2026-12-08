@@ -963,8 +963,8 @@
             "--package",
             "core"
           ],
-          "exit": 65,
-          "pattern": "GTI-B1201"
+          "exit": 0,
+          "pattern": "Checked core"
         },
         {
           "command": [

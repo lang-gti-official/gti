@@ -153,6 +153,7 @@ paths = [
   "include/gti/frontend.h",
   "include/gti/frontend_cache.h",
   "include/gti/frontend_work.h",
+  "include/gti/work_census.h",
   "include/gti/instance_analysis_cache.h",
   "include/gti/program_request.h",
   "include/gti/progress.h",
@@ -242,6 +243,8 @@ paths = [
   "tests/fixtures/semantic_call_regressions.gti",
   "tests/scalar_temporary_borrow*_test.py",
   "tests/fixtures/call_operator_temporary_borrow.gti",
+  "tests/instance_reuse_tests.cpp",
+  "tests/corpus/gti_corpus.cpp",
   "src/compiler/semantic_*",
   "include/gti/semantic_*",
   "include/gti/generic_constraint.h",
@@ -302,6 +305,8 @@ paths = [
   "src/compiler/constant_evaluator.cpp",
   "src/compiler/mir_constant_evaluator.cpp",
   "src/compiler/staged_mir_program.h",
+  "src/compiler/staged_dependency_results.h",
+  "include/gti/staged_dependency_cache.h",
   "src/compiler/staged_syntax_identity.h",
   "src/compiler/mir_staged_program_codec*",
   "src/compiler/mir_staged_hir_fields.inc",
@@ -454,9 +459,6 @@ risk = "shared"
 paths = [
   "src/compiler/lowered_program*",
   "include/gti/lowered_program*",
-  "src/compiler/runtime_text_literals.cpp",
-  "include/gti/runtime_text_literals.h",
-  "include/gti/runtime_text_sites.h",
 ]
 owners = [
   "lowered_program_contract",

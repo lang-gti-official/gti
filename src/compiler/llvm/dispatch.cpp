@@ -188,14 +188,17 @@ Dispatch::slotProfile(HirClassInstanceId view) {
   if (const auto *base = session.layouts().primaryBase(owner->type);
       base && session.layouts().instance(base->type).polymorphic)
     profile = slotProfile(base->instance);
-  std::vector<HirFunctionInstanceId> appended;
-  for (const auto &row : owner->virtualDispatch)
-    if (std::find(profile.begin(), profile.end(), row.root) == profile.end())
-      appended.push_back(row.root);
-  std::sort(appended.begin(), appended.end());
-  if (std::adjacent_find(appended.begin(), appended.end()) != appended.end())
-    throw std::logic_error("LLVM dispatch slot profile repeats a sealed root");
-  profile.insert(profile.end(), appended.begin(), appended.end());
+  // In declaration order. The order of instances depends on which bodies are
+  // compiled, and separately compiled code shares these tables.
+  const auto inherited = profile.size();
+  for (const auto &row : owner->virtualDispatch) {
+    const auto found = std::find(profile.begin(), profile.end(), row.root);
+    if (found == profile.end())
+      profile.push_back(row.root);
+    else if (found >= profile.begin() + static_cast<std::ptrdiff_t>(inherited))
+      throw std::logic_error(
+          "LLVM dispatch slot profile repeats a sealed root");
+  }
   return profiles_.emplace(view, std::move(profile)).first->second;
 }
 
@@ -464,6 +467,8 @@ bool Dispatch::dynamicallyOwned(HirClassInstanceId activeClass) {
     else
       for (const auto address : enumerateMirBodyAddresses(program.mir()))
         visit(address);
+    if (const auto *edit = session.options().replacement)
+      owned.insert(edit->owned.begin(), edit->owned.end());
     for (const auto id : owned) {
       const auto *object = program.mir().findClassInstance(id);
       if (!object || !object->polymorphic || object->abstract ||

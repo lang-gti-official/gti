@@ -1,7 +1,0 @@
-// Edited counted text shares native storage with equal fixed C literals, including after resizing.
-$ gti run --incremental --verbose
-? 11
-$ python3 -c "from pathlib import Path; p = Path('main.gti'); p.write_text(p.read_text().replace('inspect(\"one\")', 'inspect(\"second\")'))"
-$ gti run --incremental --verbose
-? 22
-stderr: reused verified code for runtime text edits

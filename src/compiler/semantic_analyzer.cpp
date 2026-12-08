@@ -397,9 +397,11 @@ SemanticVisitor::scopedThreadTaskShapeFor(const SemanticType &type) {
 }
 
 void SemanticVisitor::useInstanceAnalysisCache(
-    std::shared_ptr<InstanceAnalysisCache> cache, std::string context) {
+    std::shared_ptr<InstanceAnalysisCache> cache, std::string context,
+    bool buildLocal) {
   impl->instanceCache = std::move(cache);
   impl->instanceCacheContext = std::move(context);
+  impl->buildLocalInstanceReuse = buildLocal;
 }
 
 void SemanticVisitor::publishInstanceAnalyses() {

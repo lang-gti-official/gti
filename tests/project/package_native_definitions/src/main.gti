@@ -1,0 +1,15 @@
+import gears;
+import std.functional;
+int add_one(int value) { return value + 1; }
+int main() {
+    if (gears::teeth() != &gears::TEETH) return 1;
+    if (unsafe { *gears::teeth() } != 12) return 2;
+    if (gears::size(1) != 5) return 3;
+    int last = unsafe { gears::size_unchecked(2) };
+    if (last != 8) return 4;
+    if (gears::positive(7) != 7) return 5;
+    if (gears::twice(21) != 42) return 6;
+    if (gears::apply(std::function_ptr<int(int)>(add_one), 41) != 42) return 7;
+    if (gears::whole(2.75f32) != 2) return 8;
+    return gears::pass(0);
+}

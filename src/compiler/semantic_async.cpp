@@ -75,10 +75,17 @@ auto SemanticVisitor::Impl::isMustFinishType(const SemanticType &type) const
 // does a local that cannot be reassigned and was initialized by one.
 auto SemanticVisitor::Impl::argumentCarriesNoBorrow(const Expr *argument) const
     -> bool {
-  while (const auto *group = exprAs<Grouping>(argument))
-    argument = group->expression().get();
+  const auto ungroup = [&] {
+    while (const auto *group = exprAs<Grouping>(argument))
+      argument = group->expression().get();
+  };
+  ungroup();
   if (argument == nullptr)
     return false;
+  if (const Expr *alias = semanticModel.findExpressionAlias(*argument)) {
+    argument = alias;
+    ungroup();
+  }
   const ExpressionInfo *info = semanticModel.findExpression(*argument);
   if (info != nullptr && !info->traits.containsBorrowedState &&
       info->type.kind != SemanticType::Reference)
@@ -299,23 +306,121 @@ auto SemanticVisitor::Impl::asyncBorrowingParameters(
   return suppliers;
 }
 
+// The parameters of the async lambda that `callee` writes in place or moves
+// out of a local, and so leaves to the call alone.
+auto SemanticVisitor::Impl::consumedAsyncLambda(const ExprPtr &callee) const
+    -> std::optional<std::span<const Parameter>> {
+  const Expr *written = callee.get();
+  while (const auto *group = exprAs<Grouping>(written))
+    written = group->expression().get();
+  if (const auto *lambda = exprAs<Lambda>(written))
+    return lambda->isAsync()
+               ? std::optional(std::span<const Parameter>(lambda->parameters()))
+               : std::nullopt;
+  const auto *move = exprAs<Call>(written);
+  if (move == nullptr || move->arguments().size() != 1)
+    return std::nullopt;
+  const auto intrinsic = intrinsicCandidate(move->callee());
+  const auto *variable = exprAs<Variable>(move->arguments().front().get());
+  if (!intrinsic || intrinsic->record().intrinsic != IntrinsicKind::Move ||
+      variable == nullptr)
+    return std::nullopt;
+  const Symbol *symbol = resolve(variable->name());
+  if (symbol == nullptr || symbol->type.kind != SemanticType::Lambda)
+    return std::nullopt;
+  const LambdaInfo *lambda = semanticModel.findLambda(symbol->type.lambdaId);
+  if (lambda == nullptr && instanceBaseModel != nullptr)
+    lambda = instanceBaseModel->findLambda(symbol->type.lambdaId);
+  return lambda != nullptr && lambda->async && lambda->declaration != nullptr
+             ? std::optional(std::span<const Parameter>(
+                   lambda->declaration->parameters()))
+             : std::nullopt;
+}
+
+// Whether `argument` is a number literal that `type` names a type for.
+[[nodiscard]] static bool numberTyped(const Expr &argument,
+                                      const TypeRef &type) {
+  const Expr *number = &argument;
+  if (const auto *negated = exprAs<Unary>(number);
+      negated != nullptr && negated->oper().kind == TokenKind::MINUS)
+    number = negated->right().get();
+  const auto *literal = exprAs<LiteralExpr>(number);
+  if (literal == nullptr || type.name.segments.size() != 1 ||
+      !type.pointers.empty() || !type.arrayExtents.empty() ||
+      type.isNativeFunction() || type.isFunctionSignature())
+    return false;
+  switch (type.name.last().kind) {
+  case TokenKind::INT:
+  case TokenKind::INT8:
+  case TokenKind::INT16:
+  case TokenKind::INT32:
+  case TokenKind::INT64:
+  case TokenKind::UINT:
+  case TokenKind::UINT8:
+  case TokenKind::UINT16:
+  case TokenKind::UINT32:
+  case TokenKind::UINT64:
+    return literal->token().kind == TokenKind::INT_LITERAL;
+  case TokenKind::FLOAT:
+  case TokenKind::DOUBLE:
+    return literal->token().kind == TokenKind::FLOAT_LITERAL;
+  default:
+    return false;
+  }
+}
+
+// A kept task of such a call has nobody else to hold its closure, so it holds
+// the closure itself: the call is `std::async::call(closure, arguments...)`,
+// whose frame owns both. An argument that the task must borrow is not owned,
+// so its call is not this one.
+auto SemanticVisitor::Impl::analyzeOwnedAsyncCall(const Call &expr) -> bool {
+  constexpr std::size_t arityLimit = 3;
+  if (immediateTaskCalls.contains(&expr) || !expr.typeArguments().empty() ||
+      expr.arguments().size() > arityLimit || !asyncLibraryVisible())
+    return false;
+  const auto parameters = consumedAsyncLambda(expr.callee());
+  if (!parameters || parameters->size() != expr.arguments().size() ||
+      std::any_of(parameters->begin(), parameters->end(),
+                  [](const Parameter &parameter) {
+                    return parameter.pack ||
+                           parameter.type.reference.has_value();
+                  }))
+    return false;
+  const Token &anchor = expr.paren();
+  const auto generated = [&](std::string lexeme) {
+    return Token(TokenKind::IDENTIFIER, std::move(lexeme), std::monostate{},
+                 anchor.position, anchor.line, anchor.source, false, true);
+  };
+  ExprList arguments;
+  arguments.push_back(cloneExpr(*expr.callee()));
+  for (std::size_t index = 0; index < expr.arguments().size(); ++index) {
+    ExprPtr argument = cloneExpr(*expr.arguments()[index]);
+    // A literal takes its parameter's type.
+    if (const TypeRef &type = (*parameters)[index].type;
+        numberTyped(*argument, type))
+      argument =
+          std::make_unique<Conversion>(type, anchor, std::move(argument));
+    arguments.push_back(std::move(argument));
+  }
+  auto call = std::make_shared<Call>(
+      std::make_unique<QualifiedName>(NamePath(std::vector<Token>{
+          generated("std"), generated("async"), generated("call")})),
+      std::vector<TypeRef>{}, anchor, std::move(arguments));
+  synthesizedExpressions.push_back(call);
+  const Expr &alias = semanticModel.recordExpressionAlias(expr, call);
+  currentType = analyze(alias);
+  if (const auto *info = semanticModel.findExpression(alias))
+    semanticModel.record(expr, *info);
+  if (const auto *dependencies = semanticModel.findBorrowDependencySet(alias))
+    semanticModel.recordBorrowDependencySet(expr, *dependencies);
+  return true;
+}
+
 // A task borrows the closure it runs until it finishes. A closure that only
 // this full expression owns, a temporary or a moved-from value, must
 // therefore be awaited (or run) in it.
 auto SemanticVisitor::Impl::validateAsyncLambdaCallee(const Call &call)
     -> bool {
-  const Expr *callee = call.callee().get();
-  while (const auto *group = exprAs<Grouping>(callee))
-    callee = group->expression().get();
-  if (const auto *move = exprAs<Call>(callee);
-      move != nullptr && resolvedIntrinsicKind(*move) == IntrinsicKind::Move) {
-    diagnostics.push_back(makeDiagnostic(
-        DiagnosticId::AsyncFormNotSupported, expressionToken(call.callee()),
-        {"An async lambda cannot be called through 'std::move': its task "
-         "borrows the closure, which the call would consume. Call the "
-         "lambda by name."}));
-    return false;
-  }
   if (immediateTaskCalls.contains(&call))
     return true;
   // A generic client's contract with its callable says nothing of a result

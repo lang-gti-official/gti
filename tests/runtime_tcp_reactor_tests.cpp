@@ -57,8 +57,7 @@ void watch(int32_t descriptor, uint32_t interest, uint64_t token) {
                                     token) == GTI_TCP_OK_V1);
 }
 
-bool finished(std::initializer_list<uint64_t> expected,
-              uint64_t capacity = 8) {
+bool finished(std::initializer_list<uint64_t> expected, uint64_t capacity = 8) {
   std::vector<uint64_t> tokens(capacity);
   uint64_t count = 0;
   // A bounded wait, so that a missing report fails instead of hanging. The
@@ -82,8 +81,8 @@ void arguments() {
   const uint64_t near = identity(pair.near);
   CHECK(gti_rt_tcp_reactor_watch_v1(pair.near, near, 0, 0) != GTI_TCP_OK_V1);
   CHECK(gti_rt_tcp_reactor_watch_v1(pair.near, near, 4, 0) != GTI_TCP_OK_V1);
-  CHECK(gti_rt_tcp_reactor_watch_v1(pair.near, near, reading,
-                                    ~uint64_t(0)) != GTI_TCP_OK_V1);
+  CHECK(gti_rt_tcp_reactor_watch_v1(pair.near, near, reading, ~uint64_t(0)) !=
+        GTI_TCP_OK_V1);
   CHECK(gti_rt_tcp_reactor_wait_v1(0, &token, 0, &count) != GTI_TCP_OK_V1);
   CHECK(gti_rt_tcp_reactor_wait_v1(0, nullptr, 1, &count) != GTI_TCP_OK_V1);
   gti_rt_tcp_reactor_cancel_v1(1000);

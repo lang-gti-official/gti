@@ -1,0 +1,87 @@
+// Awaiting a call that consumes an async lambda: the closure lives until the
+// task ends, so its body may change its captures and move them out.
+//@ run-pass
+import std.async;
+import std.memory;
+import std.string;
+
+class trace {
+  int32_t id;
+
+public:
+  trace(int32_t id) : id(id) {}
+  trace(trace& other) = delete;
+  trace(trace&& other) = default;
+  ~trace() {}
+  int32_t value() { return this.id; }
+};
+
+async int32_t consume<F>(F fn) {
+  int32_t result = await std::move(fn)();
+  return result;
+}
+
+async std::unique_ptr<int32_t> relay<F>(F fn) {
+  std::unique_ptr<int32_t> result = await std::move(fn)();
+  return result;
+}
+
+async int32_t changed() {
+  mut auto count = async [mut n = 0](int32_t by) -> int32_t {
+    n += by;
+    await std::async::yield_now();
+    n += 1;
+    return n;
+  };
+  int32_t first = await count(2);
+  int32_t second = await std::move(count)(2);
+  return first * 10 + second;
+}
+
+async int32_t moved() {
+  auto owner = std::make_unique<int32_t>(7);
+  auto give = async [owner = std::move(owner)]() -> std::unique_ptr<int32_t> {
+    await std::async::yield_now();
+    return std::move(owner);
+  };
+  auto back = await std::move(give)();
+  auto again = await async [back = std::move(back)]() -> std::unique_ptr<int32_t> {
+    await std::async::yield_now();
+    return std::move(back);
+  }();
+  auto last = await relay(async [again = std::move(again)]() -> std::unique_ptr<int32_t> {
+    await std::async::yield_now();
+    return std::move(again);
+  });
+  return *last;
+}
+
+async int32_t kept_by_closure() {
+  trace object{5};
+  auto read = async [object = std::move(object)](int32_t more) -> int32_t {
+    await std::async::yield_now();
+    return object.value() + more;
+  };
+  return await std::move(read)(4);
+}
+
+async int32_t plain(int32_t x) {
+  auto f = async [x]() -> int32_t {
+    await std::async::yield_now();
+    return x;
+  };
+  return await consume(std::move(f));
+}
+
+int main() {
+  std::println(std::async::run(changed()));
+  std::println(std::async::run(moved()));
+  std::println(std::async::run(kept_by_closure()));
+  std::println(std::async::run(plain(3)));
+  auto f = async []() -> int32_t {
+    await std::async::yield_now();
+    return 8;
+  };
+  std::println(std::async::run(std::move(f)()));
+  return 0;
+}

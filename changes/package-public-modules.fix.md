@@ -1,0 +1,1 @@
+A compiled package can now hold a public module that its default module does not import, when that module has namespace-scope variables. The language server no longer reports a missing `main` in a library's root module.

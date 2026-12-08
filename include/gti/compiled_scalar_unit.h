@@ -6,6 +6,19 @@
 #include <span>
 namespace lang {
 struct PersistentDeclarationOwner;
+// The symbols of the instances that a package may export, by instance.
+struct PackageEntrySymbols {
+  std::map<HirFunctionInstanceId, std::string> functions;
+  std::map<HirConstructorInstanceId, std::string> constructors;
+  std::map<HirDestructorInstanceId, std::string> destructors;
+};
+// Only complete portable effects from checked concrete MIR may cross the
+// package boundary. Unknown or unbindable storage prevents export.
+[[nodiscard]] PackageEntrySymbols
+projectPackageEntries(const SemanticModel &, const HirProgram &,
+                      const MirProgram &, std::string_view scope,
+                      PackageStorageEffects &, PackageRetentions &,
+                      std::map<SymbolId, std::string> &);
 // A recipe retains the exact source declaration and its verified body. Its
 // byte offset distinguishes overloads within that immutable module snapshot.
 struct CompiledModuleEntry {

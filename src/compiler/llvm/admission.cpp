@@ -457,7 +457,8 @@ public:
                 place.projections.empty()) &&
               !hierarchyContainer(place.type)) ||
              (place.root == MirPlaceRootKind::Symbol && !programObject(place) &&
-              !ownedCapture(body, place)) ||
+              !ownedCapture(body, place) &&
+              !borrowedCaptureReferent(body, place)) ||
              place.foreignStorage ||
              (place.type.kind != SemanticType::Class && place.capture &&
               !(place.type.kind == SemanticType::Lambda &&
@@ -1015,6 +1016,25 @@ public:
                place.capture <= lambda.captureSymbols.size() &&
                lambda.captureSymbols[place.capture - 1] == place.symbol &&
                !isBorrowingCapture(lambda.captureModes[place.capture - 1]);
+    return false;
+  }
+  // An object selected through a borrowing capture in its closure's own
+  // body: the capture slot holds only the address of an object the closure
+  // does not own, so this names the caller's complete object in place, like
+  // a dereferenced reference parameter. Its operations keep their own proofs.
+  bool borrowedCaptureReferent(const MirBody &body,
+                               const MirPlace &place) const {
+    if (body.kind != MirBodyKind::Lambda || !place.capture ||
+        place.root != MirPlaceRootKind::Symbol || place.foreignStorage ||
+        place.projections.empty() ||
+        place.projections.front().kind != MirProjectionKind::Dereference)
+      return false;
+    for (const auto &lambda : program.lambdaInstances())
+      if (&lambda.body == &body)
+        return place.capture <= lambda.captureModes.size() &&
+               place.capture <= lambda.captureSymbols.size() &&
+               lambda.captureSymbols[place.capture - 1] == place.symbol &&
+               isBorrowingCapture(lambda.captureModes[place.capture - 1]);
     return false;
   }
   // A selected place of a payload enum: a local, field, element, parameter
@@ -2229,8 +2249,7 @@ private:
                    (stage.dispatch == CallDispatch::Virtual
                         ? target->virtualMethod && target->owner &&
                               !target->staticMember
-                        : target->definitionKind ==
-                              MirDefinitionKind::Source) &&
+                        : program.definedFunction(*target)) &&
                    target->linkage == LanguageLinkage::Gti
                ? target
                : nullptr;
@@ -2628,6 +2647,7 @@ private:
            place->root != MirPlaceRootKind::Loan && !freshTemporary(*place) &&
            !raw && !hidden && !programObject(*place) &&
            !ownedCapture(body, *place) &&
+           !borrowedCaptureReferent(body, *place) &&
            !(place->root == MirPlaceRootKind::Value &&
              payloadView(body, place->value))) ||
           std::any_of(place->projections.begin() + (raw ? 1 : 0),
@@ -2866,7 +2886,8 @@ private:
         else if (const auto *base =
                      program.findConstructorInstance(*stage.constructorTarget);
                  !base || base->owner != owner.id ||
-                 base->definitionKind != MirDefinitionKind::Source ||
+                 (base->definitionKind != MirDefinitionKind::Source &&
+                  !program.packageConstructor(base->id)) ||
                  (contains(owner.type) &&
                   (!this->body({MirBodyKind::Constructor, base->id}) ||
                    !this->body({MirBodyKind::Constructor, base->id})->shape)))
@@ -3077,7 +3098,7 @@ private:
           return Shape::NativeVirtualInvocation;
         }
         if (!target->owner || target->staticMember ||
-            target->definitionKind != MirDefinitionKind::Source)
+            !program.definedFunction(*target))
           return {};
         const auto &source = unreference(stage.receiver->type);
         const auto &owner = *program.findClassInstance(*target->owner);
@@ -4722,6 +4743,13 @@ public:
                : nullptr;
   }
 
+  // An unsafe callee is admitted because its exact body is admitted too: a
+  // source body in this program's closure, or a checked package definition
+  // whose producer admitted and compiled that body.
+  bool implementedUnsafeCallee(const MirFunctionInstance &callee) const {
+    return program.definedFunction(callee);
+  }
+
   bool unsafeCallResultProducer(const MirBody &body, const MirBlock &block,
                                 const MirInstruction &stage,
                                 const MirLoan &loan,
@@ -4753,7 +4781,7 @@ public:
            !producer->rawMemoryAccess && !producer->nativeCalleeType &&
            !producer->lambdaTarget &&
            producer->dispatch == CallDispatch::Static &&
-           target->definitionKind == MirDefinitionKind::Source &&
+           implementedUnsafeCallee(*target) &&
            target->linkage == LanguageLinkage::Gti && target->requiresUnsafe;
   }
 
@@ -4940,7 +4968,7 @@ public:
            !producer->lambdaTarget &&
            producer->dispatch == CallDispatch::Static &&
            producer->info.category == ValueCategory::Value &&
-           target->definitionKind == MirDefinitionKind::Source &&
+           implementedUnsafeCallee(*target) &&
            target->linkage == LanguageLinkage::Gti && target->requiresUnsafe;
   }
 
@@ -4997,7 +5025,7 @@ public:
            !producer->rawMemoryAccess && !producer->nativeCalleeType &&
            !producer->lambdaTarget &&
            producer->dispatch == CallDispatch::Static && target &&
-           target->definitionKind == MirDefinitionKind::Source &&
+           implementedUnsafeCallee(*target) &&
            target->linkage == LanguageLinkage::Gti && target->requiresUnsafe &&
            target->returnType == place->type;
   }
@@ -5188,6 +5216,12 @@ public:
     if (plan.targetType.kind == SemanticType::CString ||
         plan.targetType.kind == SemanticType::RawPointer)
       return Shape::PassiveAddressValue;
+    // A null native function value is the empty value of an admitted C
+    // function pointer field; storing it is that field's pointer store.
+    if (plan.targetType.hasNativeFunctionShape())
+      return nativeValue(plan.targetType)
+                 ? std::optional(Shape::NativeCFunctionValue)
+                 : std::nullopt;
     if (plan.targetType.kind != SemanticType::UniqueOwner ||
         plan.targetType.arguments.size() != 1 ||
         !native_llvm::uniqueOwnerPointee(program,
@@ -6207,7 +6241,7 @@ public:
           const bool ordinaryUnsafe =
               stage.kind == MirInstructionKind::Call &&
               stage.intrinsic == IntrinsicKind::None && callee &&
-              callee->definitionKind == MirDefinitionKind::Source &&
+              implementedUnsafeCallee(*callee) &&
               callee->linkage == LanguageLinkage::Gti &&
               callee->requiresUnsafe &&
               stage.unsafeOperation == UnsafeOperationKind::DeclaredUnsafeCall;
@@ -6601,7 +6635,8 @@ LlvmAdmissionPlan planLlvmAdmission(VerifiedLoweredProgram program,
   const auto before = hierarchyStorage.statistics();
   const auto closure = [&] {
     const PhaseTimeScope closureTime("llvm-admission-closure");
-    return native_llvm::reachableProgram(input, options.packageCode);
+    return native_llvm::reachableProgram(input, options.packageCode,
+                                         options.replacement);
   }();
   plan.closure_ = closure.conservative
                       ? LlvmAdmissionClosure::AllExecutableBodies

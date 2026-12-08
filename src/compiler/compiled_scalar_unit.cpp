@@ -1,10 +1,14 @@
 #include "gti/compiled_scalar_unit.h"
 #include "gti/compiled_interface_names.h"
 #include "gti/compiled_interface_types.h"
+#include "gti/hir.h"
 #include "gti/persistent_declaration.h"
 #include "gti/source_graph.h"
 #include "lowered_program_closure.h"
+#include "mir_carrier_flow.h"
 #include "mir_storage_effects.h"
+#include "mir_text_contracts.h"
+#include "mir_verification_queries.h"
 #include <algorithm>
 #include <array>
 #include <filesystem>
@@ -13,6 +17,153 @@
 #include <set>
 #include <stdexcept>
 namespace lang {
+PackageEntrySymbols projectPackageEntries(
+    const SemanticModel &model, const HirProgram &hir, const MirProgram &mir,
+    std::string_view scope, PackageStorageEffects &storage,
+    PackageRetentions &retentions, std::map<SymbolId, std::string> &roots) {
+  PackageInstanceKeys keys(model, hir);
+  const auto summaries = packageStorageSummaries(mir);
+  const auto &closed = summaries.functions;
+  MirCarrierAnalysis carriers(mir);
+  std::set<std::string> names, duplicates;
+  std::set<SymbolId> constants;
+  for (const auto &step : mir.programInitializationPlan().steps) {
+    const auto *s = model.database().findSymbol(step.symbol);
+    // Only storage is shared. The consumer retains the source initializer.
+    if (!s || step.storageKind != ProgramStorageKind::NamespaceGlobal ||
+        step.requiresActiveCleanup || step.nativeRetirement ||
+        step.sourceCleanup)
+      continue;
+    // Load-time data that never changes has no order to preserve.
+    if (!s->mutableBinding && step.dataConstant) {
+      constants.insert(step.symbol);
+      continue;
+    }
+    auto name = packageStorageKey(scope, *s);
+    if (name.empty())
+      continue;
+    if (!names.insert(name).second)
+      duplicates.insert(name);
+    roots.emplace(step.symbol, std::move(name));
+  }
+  std::erase_if(
+      roots, [&](const auto &row) { return duplicates.contains(row.second); });
+  PackageEntrySymbols entries;
+  std::set<std::string> seen, ambiguous;
+  for (const auto &f : hir.functionInstances()) {
+    if (hir.packageEntries().contains(f.id))
+      continue; // Another object already defines it.
+    auto name = keys.symbol(scope, f.id);
+    if (name.empty())
+      continue;
+    if (!seen.insert(name).second)
+      ambiguous.insert(name);
+    if (!f.id || f.id > closed.size() || closed[f.id - 1].unknown)
+      continue;
+    const auto &summary = closed[f.id - 1];
+    std::map<std::string, bool> effects;
+    std::size_t reads = 0;
+    for (const auto &access : summary.accesses) {
+      if (access.access == AccessMode::ReadOnly &&
+          !access.destructiveTransfer && constants.contains(access.symbol)) {
+        ++reads;
+        continue;
+      }
+      auto it = roots.find(access.symbol);
+      if (it == roots.end() || !access.projections.empty() ||
+          access.destructiveTransfer)
+        break;
+      effects.emplace(it->second, access.access == AccessMode::Mutable);
+    }
+    if (effects.size() + reads != summary.accesses.size() ||
+        effects.size() > 256)
+      continue;
+    const auto *function = mir.findFunctionInstance(f.id);
+    const auto retention =
+        function ? packageRetention(*function, carriers.retainingStores(f.id))
+                 : std::nullopt;
+    // A caller inspects the body of a function that copies what an argument
+    // holds or reads values that an owner holds.
+    if (!retention || mir_detail::copiedReferenceParameter(*function) ||
+        std::ranges::any_of(function->body.loans, [&](const auto &loan) {
+          return loan.entry &&
+                 mir_detail::ownedContentEntry(function->body, loan, &mir);
+        }))
+      continue;
+    if (!retention->empty())
+      retentions.emplace(name, *retention);
+    if (!effects.empty())
+      storage.emplace(name, std::move(effects));
+    entries.functions.emplace(f.id, std::move(name));
+  }
+  // A caller of a constructor or destructor sees only what it would infer
+  // from any source body of this kind: no storage, text or callable contract,
+  // no borrowed state, and the ordinary failure channel.
+  const auto silent = [&](const std::vector<MirStorageSummary> &rows,
+                          std::size_t id, HirClassInstanceId owner,
+                          const MirBody &body) {
+    const auto *type = mir.findClassInstance(owner);
+    return id && id <= rows.size() && !rows[id - 1].unknown && type &&
+           !type->traits.containsBorrowedState && !type->unionLayout &&
+           std::ranges::all_of(rows[id - 1].accesses,
+                               [&](const auto &access) {
+                                 return access.access == AccessMode::ReadOnly &&
+                                        !access.destructiveTransfer &&
+                                        constants.contains(access.symbol);
+                               }) &&
+           std::ranges::none_of(body.blocks, [](const auto &block) {
+             return std::ranges::any_of(
+                 block.instructions, [](const auto &instruction) {
+                   return instruction.functionPointerFunctionTarget ||
+                          instruction.functionPointerLambdaTarget ||
+                          instruction.nativeCallbackAdapter ||
+                          instruction.threadTaskAdapter;
+                 });
+           });
+  };
+  const auto textFree = mir_detail::textFreeConstructors(mir);
+  for (const auto &c : mir.constructorInstances()) {
+    auto name = keys.constructor(scope, c.id);
+    if (name.empty() || mir.packageConstructor(c.id))
+      continue;
+    if (!seen.insert(name).second)
+      ambiguous.insert(name);
+    if (c.definitionKind != MirDefinitionKind::Source ||
+        !c.mayRaiseDefinedFailure || c.dispatchState ||
+        c.id > textFree.size() || !textFree[c.id - 1] ||
+        !silent(summaries.constructors, c.id, c.owner, c.body) ||
+        std::ranges::any_of(c.parameterTypes, [](const auto &type) {
+          return type.kind == SemanticType::Lambda ||
+                 type.kind == SemanticType::FunctionItem;
+        }))
+      continue;
+    const auto retention = carriers.packageConstructor(c.id);
+    if (!retention)
+      continue;
+    if (!retention->empty())
+      retentions.emplace(name, *retention);
+    entries.constructors.emplace(c.id, std::move(name));
+  }
+  for (const auto &d : mir.destructorInstances()) {
+    auto name = keys.destructor(scope, d.id);
+    if (name.empty() || mir.packageDestructor(d.id))
+      continue;
+    if (!seen.insert(name).second)
+      ambiguous.insert(name);
+    if (d.definitionKind == MirDefinitionKind::Source &&
+        d.mayRaiseDefinedFailure && !d.dispatchState &&
+        silent(summaries.destructors, d.id, d.owner, d.body) &&
+        carriers.packageDestructor(d.id))
+      entries.destructors.emplace(d.id, std::move(name));
+  }
+  const auto unclear = [&](const auto &row) {
+    return ambiguous.contains(row.second);
+  };
+  std::erase_if(entries.functions, unclear);
+  std::erase_if(entries.constructors, unclear);
+  std::erase_if(entries.destructors, unclear);
+  return entries;
+}
 namespace {
 constexpr std::array scalarTypes{std::pair{SemanticType::Void, "void"},
                                  std::pair{SemanticType::Int8, "int8_t"},
@@ -749,7 +900,8 @@ verifyCompiledScalarUnit(const LoweredProgram &program) {
       errors.push_back("duplicate compiled scalar binding");
   }
   for (const auto &f : program.mir().functionInstances())
-    if (requiresScalarImportBinding(f) && !ids.contains(f.id))
+    if (requiresScalarImportBinding(f) && !ids.contains(f.id) &&
+        !program.packageEntries().contains(f.id))
       errors.push_back("unbound GTI declaration in compiled scalar unit");
   return errors;
 }
@@ -819,6 +971,7 @@ LoweredProgram CompiledScalarUnitBuilder::bindScoped(
     bindOne(input, true);
   for (const auto &function : program.mir().functionInstances())
     if (requiresScalarImportBinding(function) &&
+        !program.packageEntries().contains(function.id) &&
         !program.compiledScalarBinding(function.id))
       throw std::invalid_argument(
           "unbound GTI declaration in compiled scalar unit");

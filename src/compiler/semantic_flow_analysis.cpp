@@ -390,10 +390,11 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
       if (edge.target.kind == ProgramEffectOwnerKind::ConcreteInstance)
         selectedQueries.insert(edge.target.id);
   };
-  // Root actual source-owner edges, not every entry in the shared query cache:
-  // an ignored speculative probe can register a query without executing it.
-  for (const auto &[_, summary] : programEffects)
-    selectQueries(summary);
+  // Only initialization and cleanup validation read these effects, and both
+  // walk from their plan roots. Close what those roots reach, never every
+  // body's calls nor every entry in the shared query cache: an ignored
+  // speculative probe can register a query without executing it, and the
+  // persistent-storage borrows of ordinary bodies are verified in MIR.
   const auto rejectQuery = [&](ProgramEffectOwner owner,
                                std::vector<SemanticDiagnostic> errors) {
     auto &query = state->queries[owner.id - 1];
@@ -639,6 +640,18 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
               worker->requestSession.bodyContext =
                   requestSession.bodyContext->fork(worker.get());
             worker->countsPreambleReach = false;
+            // A build-local cache lets HIR reuse this sweep's concrete
+            // analyses. The worker allocates above every identity range
+            // this analyzer has handed out, so its deltas never collide
+            // with them.
+            if (buildLocalInstanceReuse) {
+              worker->instanceCache = instanceCache;
+              worker->instanceCacheContext = instanceCacheContext;
+              worker->buildLocalInstanceReuse = true;
+              worker->analyzedProgram = analyzedProgram;
+              worker->registrationSymbolCeiling = registrationSymbolCeiling;
+              worker->instanceSymbolCeiling = instanceSymbolCeiling;
+            }
             worker->requestSession.preambleBodies =
                 requestSession.preambleBodies;
             worker->requestSession.preambleBodyOrder =
@@ -664,8 +677,23 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
               worker.programEffects = std::move(savedEffects);
             }
           };
-          auto analysis =
-              worker->withLateDemand([&]() -> SemanticInstanceAnalysis {
+          // A clean function instance is offered to the HIR request that
+          // follows (build-local cache only). The sweep itself never reuses
+          // an entry: it needs the effects the analysis records.
+          const bool retainForHir =
+              worker->buildLocalInstanceReuse &&
+              query.target.kind == ProgramEffectOwnerKind::Function &&
+              worker->prepareInstanceReuse();
+          std::unordered_set<FunctionId> retainedConsulted;
+          // Expanded and synthesized syntax stays in this worker's arenas,
+          // which die with it, so an analysis that made any is not retained.
+          const std::uint32_t expansionsBefore = worker->nextExpansion;
+          const std::size_t arenaBefore = worker->expansionArena.size();
+          const std::size_t synthesizedBefore =
+              worker->synthesizedExpressions.size();
+          worker->journalNextInstance = retainForHir;
+          auto analysis = worker->withLateDemand(
+              [&]() -> SemanticInstanceAnalysis {
                 const InstanceEffectsScope attempt(*worker, instanceEffects);
                 switch (query.target.kind) {
                 case ProgramEffectOwnerKind::Function:
@@ -688,7 +716,29 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
                   return {}; // Unsupported owners were classified before
                              // analysis.
                 }
-              });
+              },
+              retainForHir ? &retainedConsulted : nullptr);
+          worker->journalNextInstance = false;
+          instanceSymbolCeiling =
+              std::max(instanceSymbolCeiling, worker->instanceSymbolCeiling);
+          if (retainForHir) {
+            if (analysis.valid() && worker->lateDemandResultClean &&
+                !worker->lateDemandFailed && !worker->hadError() &&
+                worker->nextExpansion == expansionsBefore &&
+                worker->expansionArena.size() == arenaBefore &&
+                worker->synthesizedExpressions.size() == synthesizedBefore) {
+              worker->retainInstance({.kind = InstanceAnalysisKind::Function,
+                                      .declaration = query.target.id,
+                                      .classTypes = query.owner.arguments,
+                                      .classValues = query.owner.valueArguments,
+                                      .types = query.types,
+                                      .values = query.values},
+                                     analysis, retainedConsulted);
+              worker->publishInstanceAnalyses();
+            } else {
+              analysis.model.endInstanceReuseJournal();
+            }
+          }
           // Needs the worker could not meet in its own context are handed
           // to this one, and the query's result is not shared.
           bool unmetDemand = false;
@@ -811,6 +861,11 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
     visit(visit,
           {.kind = ProgramEffectOwnerKind::Initializer, .id = step.symbol}, 0);
   }
+  for (const auto &step : plan.steps)
+    if (step.requiresSourceCleanup)
+      visit(visit,
+            {.kind = ProgramEffectOwnerKind::ProgramCleanup, .id = step.symbol},
+            0);
   while (!selectedQueries.empty()) {
     const auto id = *selectedQueries.begin();
     selectedQueries.erase(selectedQueries.begin());
@@ -1999,6 +2054,10 @@ auto SemanticVisitor::Impl::programInitializationUnitOrder() const
     visit(prelude);
   }
   visit(sourceGraph->entryUnit());
+  // A package is checked with all its public modules, imported or not.
+  for (const auto &unit : sourceGraph->sourceUnits())
+    if (unit.role == SourceUnitRole::Application)
+      visit(unit.id);
   return result;
 }
 
@@ -5286,6 +5345,9 @@ auto SemanticVisitor::Impl::toolingSymbolFor(const Symbol &symbol) -> SymbolId {
 
 auto SemanticVisitor::Impl::genericParameterInfo(GenericParameterId id) const
     -> const GenericParameterInfo * {
+  // Identities start at one. An ordinary concrete substitution has no binder.
+  if (!id)
+    return nullptr;
   for (const EnumInfo &owner : enums) {
     const auto found = std::find_if(
         owner.genericParameters.begin(), owner.genericParameters.end(),
@@ -5453,7 +5515,7 @@ auto SemanticVisitor::Impl::recordTypeUse(const TypeRef &type) -> void {
                                     parameter->projectionMember);
     } else if (info != nullptr) {
       symbol = symbolForDeclaration(info->name);
-    } else {
+    } else if (parameter->kind == SemanticType::TypeParameter) {
       // Declaration attributes are resolved before the enclosing class enters
       // the class catalog. Its generic binders already have stable symbols.
       for (const auto &candidate : semanticModel.database().symbols()) {
@@ -8530,8 +8592,8 @@ auto SemanticVisitor::Impl::appendReadOnlyPlaceContext(
         "owner; otherwise keep this operation read-only.");
   } else if (symbol->lambdaCapture) {
     diagnostic.hints.emplace_back(
-        "This capture is an immutable value snapshot; changing its source "
-        "binding does not make the captured value mutable.");
+        "This capture is an immutable value snapshot; capture it as "
+        "'[mut name]' to let the body change the lambda's own value.");
   } else if (symbol->constant) {
     diagnostic.hints.emplace_back(
         "A constant cannot be mutated; use separate mutable storage if a "
@@ -9581,7 +9643,8 @@ auto SemanticVisitor::Impl::tracksValueState(const Symbol &symbol) const
     -> bool {
   const bool localValue =
       symbol.bindingKind == SemanticBindingKind::LocalVariable ||
-      symbol.bindingKind == SemanticBindingKind::Parameter;
+      symbol.bindingKind == SemanticBindingKind::Parameter ||
+      symbol.bindingKind == SemanticBindingKind::LambdaCapture;
   return localValue && symbol.type.kind != SemanticType::Reference &&
          (typeTraits(symbol.type).movable || packRequiresMove(symbol.type));
 }
@@ -9630,14 +9693,15 @@ auto SemanticVisitor::Impl::receiverStateSymbol() -> Symbol * {
 
 auto SemanticVisitor::Impl::placeForSymbol(Symbol &symbol) -> SemanticPlace {
   // A by-reference capture is a checked reference held by the closure
-  // environment. Inside the body its referent places follow the same overlap
-  // rules as a reference parameter's.
+  // environment, and a by-value capture is an object it owns. Inside the body
+  // their places follow the same overlap rules as a reference parameter's and
+  // a local's.
   if (symbol.bindingKind == SemanticBindingKind::LocalVariable ||
       symbol.bindingKind == SemanticBindingKind::Parameter ||
       symbol.bindingKind == SemanticBindingKind::GlobalVariable ||
       symbol.bindingKind == SemanticBindingKind::StaticField ||
       (symbol.bindingKind == SemanticBindingKind::LambdaCapture &&
-       symbol.type.kind == SemanticType::Reference && !analyzingCaptureList)) {
+       !analyzingCaptureList)) {
     return {.root = &symbol, .rootIdentity = toolingSymbolFor(symbol)};
   }
   if (symbol.bindingKind == SemanticBindingKind::Field &&

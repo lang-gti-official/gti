@@ -1594,3 +1594,26 @@ export namespace gti_internal {
   // Asks every job running on this thread, and every later one, to cancel.
   void async_pool_cancel() { gti_internal::async_group_cancel(async_pool_group); }
 }
+
+export namespace std::async {
+  /// Calls `job`, an async callable, with up to three arguments and returns
+  /// its task, which owns `job` and the arguments. A call of an async lambda
+  /// that is written in place, or moved (`std::move(f)()`), is this call when
+  /// its task is kept.
+  async std::awaitable<std::meta::callable_return_type<F>>::result_type call<F>(F job)
+    requires std::awaitable<std::meta::callable_return_type<F>> {
+    return await std::move(job)();
+  }
+  async std::awaitable<std::meta::callable_return_type<F>>::result_type call<F, A>(F job, A first)
+    requires std::awaitable<std::meta::callable_return_type<F>> {
+    return await std::move(job)(std::move(first));
+  }
+  async std::awaitable<std::meta::callable_return_type<F>>::result_type call<F, A, B>(F job, A first, B second)
+    requires std::awaitable<std::meta::callable_return_type<F>> {
+    return await std::move(job)(std::move(first), std::move(second));
+  }
+  async std::awaitable<std::meta::callable_return_type<F>>::result_type call<F, A, B, C>(F job, A first, B second, C third)
+    requires std::awaitable<std::meta::callable_return_type<F>> {
+    return await std::move(job)(std::move(first), std::move(second), std::move(third));
+  }
+}

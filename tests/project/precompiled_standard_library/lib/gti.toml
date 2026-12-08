@@ -1,0 +1,8 @@
+manifest-version = 1
+[package]
+name = "sums"
+version = "1.0.0"
+[targets.sums]
+kind = "gti-library"
+root = "src/lib.gti"
+library-profile = "package"

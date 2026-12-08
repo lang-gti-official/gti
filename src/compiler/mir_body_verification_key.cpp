@@ -2,19 +2,62 @@
 #include "gti/diagnostic.h"
 #include "gti/source_graph.h"
 #include "mir_carrier_flow.h"
+#include "mir_function_summary.h"
 #include "mir_verification_queries.h"
+#include "mir_verification_session.h"
 #include "staged_syntax_identity.h"
 
 #include <llvm/ADT/ArrayRef.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/Support/BLAKE3.h>
 
+#include <algorithm>
+#include <array>
 #include <concepts>
 #include <set>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 
 namespace lang::mir_detail {
+struct FunctionReceiptIdentities {
+  using Space = ReceiptSpace;
+  struct Index {
+    std::unordered_map<std::size_t, std::string> names;
+    // Two different IDs with the same anchor must never become equal in
+    // the encoded proof, even for generated declarations and specializations.
+    std::unordered_map<std::string, std::size_t> owners;
+
+    void add(std::size_t id, std::string name) {
+      if (!id || name.empty())
+        return;
+      auto [entry, first] = names.try_emplace(id, std::move(name));
+      if (!first) {
+        if (entry->second != name)
+          entry->second.clear();
+        return;
+      }
+      auto [prior, unique] = owners.emplace(entry->second, id);
+      if (!unique) {
+        names.at(prior->second).clear();
+        entry->second.clear();
+      }
+    }
+  };
+  std::array<Index, static_cast<std::size_t>(Space::Raw)> indices;
+  std::size_t snapshot = 0;
+
+  void add(Space kind, std::size_t id, std::string name) {
+    indices[static_cast<std::size_t>(kind)].add(id, std::move(name));
+  }
+  std::string_view find(Space kind, std::size_t id) const {
+    const auto &index = indices[static_cast<std::size_t>(kind)].names;
+    const auto row = index.find(id);
+    return row == index.end() ? std::string_view{}
+                              : std::string_view(row->second);
+  }
+};
+
 namespace {
 // A receipt names the exact structural inputs to verifyMirBodyImpl. Encode
 // logical values (including inactive proof fields), never object padding,
@@ -27,13 +70,109 @@ public:
       : placeSnapshot(body.placeDomain.snapshot),
         semanticSnapshot(program ? program->semanticSnapshot() : 0) {}
   BodyKeyWriter(const HirProgram &hir, const SourceGraph &graph,
-                const SemanticModel &model)
+                const SemanticModel &model, StagedLocals &locals)
       : placeSnapshot(hir.module().placeDomain.snapshot),
-        semanticSnapshot(hir.analysisSeal().programSnapshot), graph(&graph) {
+        semanticSnapshot(hir.analysisSeal().programSnapshot), graph(&graph),
+        locals(&locals), database(&model.database()) {
     maxBytes = 96 * 1024 * 1024;
+    for (const auto &symbol : hir.instanceSymbols())
+      instanceSymbols.emplace(symbol.id, symbol.kind);
     for (const auto *stmt : model.analysisSeal().activeStatements)
       canonical.insert(stmt);
   }
+  using Space = ReceiptSpace;
+  const FunctionReceiptIdentities *identities = nullptr;
+
+  // The raw and resolved forms have distinct tags. A missing or ambiguous
+  // identity retains the old exact-number requirement. Each space has an
+  // injective mapping, so aliasing, non-aliasing and zeroes are preserved.
+  void identity(Space space, std::size_t id) {
+    if (locals && id && space == Space::Symbol) {
+      stagedSymbol(id);
+      return;
+    }
+    if (!identities || !id || space == Space::Raw) {
+      write(id);
+      return;
+    }
+    const auto name = identities->find(space, id);
+    if (name.empty())
+      fields(1u, id);
+    else
+      fields(2u, name);
+  }
+  template <class T> void identity(Space space, const std::optional<T> &id) {
+    write(id.has_value());
+    if (id)
+      identity(space, *id);
+  }
+  template <class T> void identity(Space space, const std::vector<T> &ids) {
+    write(ids.size());
+    for (auto id : ids) {
+      if (!complete || bytes.size() > maxBytes) {
+        complete = false;
+        return;
+      }
+      identity(space, id);
+    }
+  }
+
+  void stagedSymbol(SymbolId id) {
+    const auto found = instanceSymbols.find(id);
+    const auto *record =
+        found == instanceSymbols.end() ? database->findSymbol(id) : nullptr;
+    const auto kind = found != instanceSymbols.end() ? found->second
+                      : record                       ? record->kind
+                                                     : SymbolKind::Field;
+    if (kind != SymbolKind::LocalVariable && kind != SymbolKind::Parameter &&
+        kind != SymbolKind::LambdaCapture) {
+      fields(1u, id);
+      return;
+    }
+    const auto [number, first] =
+        locals->numbers.emplace(id, locals->symbols.size());
+    if (first)
+      locals->symbols.push_back(id);
+    fields(2u, number->second);
+  }
+  // Lowering may compare the numbers of two locals.
+  void localOrder() {
+    std::vector<std::size_t> order(locals->symbols.size());
+    for (std::size_t i = 0; i < order.size(); ++i)
+      order[i] = i;
+    std::ranges::sort(order, {}, [&](auto i) { return locals->symbols[i]; });
+    write(order);
+  }
+
+  // The staged-program encoder expands the same member lists and translates
+  // only local symbols. Only a function receipt uses the per-program index.
+  template <class T> struct Labeled {
+    Space space;
+    const T &value;
+  };
+  template <class T> void write(const Labeled<T> &item) {
+    identity(item.space, item.value);
+  }
+  template <class T> static Labeled<T> label(Space space, const T &value) {
+    return {space, value};
+  }
+  static Space ownerSpace(MirBodyKind kind) {
+    switch (kind) {
+    case MirBodyKind::FieldInitializers:
+    case MirBodyKind::StaticFieldInitializers:
+      return Space::ClassInstance;
+    case MirBodyKind::Function:
+    case MirBodyKind::HostedStartup:
+      return Space::FunctionInstance;
+    case MirBodyKind::Constructor:
+      return Space::Constructor;
+    case MirBodyKind::Destructor:
+      return Space::Destructor;
+    default:
+      return Space::Raw;
+    }
+  }
+
   llvm::SmallVector<char, 2048> bytes;
   bool complete = true;
   bool relativeSourceLabels = false;
@@ -130,8 +269,8 @@ public:
   void write(const UpdateArithmeticDomain &value) { write(value.type()); }
 
   void write(const FunctionControlContract &value) {
-    fields(value.declaration(), value.intrinsic(), value.neverReturns(),
-           value.tracksCaller());
+    fields(label(Space::Function, value.declaration()), value.intrinsic(),
+           value.neverReturns(), value.tracksCaller());
     // The declaration seal belongs to the semantic program. Some local
     // caller-location checks also compare it with the body's place domain.
     const auto id = value.snapshot();
@@ -180,6 +319,9 @@ private:
   std::uint64_t placeSnapshot = 0;
   std::uint64_t semanticSnapshot = 0;
   const SourceGraph *graph = nullptr;
+  StagedLocals *locals = nullptr;
+  const SemanticDatabase *database = nullptr;
+  std::unordered_map<SymbolId, SymbolKind> instanceSymbols;
   // Preserve aliasing with process-independent ordinals. Unrelated object
   // categories can share an address (for instance, a first data member).
   std::unordered_map<const void *,
@@ -343,14 +485,13 @@ private:
   void write(const PlaceDomain &domain) {
     const auto &[snapshotId, body, revision] = domain;
     writeSnapshot(snapshotId);
-    fields(body, revision);
+    fields(label(Space::Body, body), revision);
   }
   // HIR allocates values and statements from two separate program-wide
   // counters. Within a source function their labels identify producers,
   // consumers and expression roots by equality and order. Keep zero distinct
   // and encode the signed distance from the first nonzero label of each kind.
-  // Binding, declaration, MIR and callee identities keep their exact values.
-  enum class LabelSpace { Value, Statement };
+  using LabelSpace = ReceiptSpace;
   struct SourceLabel {
     LabelSpace space;
     std::size_t id;
@@ -389,24 +530,49 @@ private:
     this->fields(__VA_ARGS__);                                                 \
   }
 
-// Describe each record once. The first expansion decomposes every member,
-// the second selects the identity space for just its HIR source fields.
-#define MIR_PLAIN(name) name
-#define MIR_SOURCE_VALUE(name)                                                 \
-  SourceLabel { LabelSpace::Value, name }
-#define MIR_SOURCE_STATEMENT(name)                                             \
-  SourceLabel { LabelSpace::Statement, name }
-#define MIR_SOURCE_VALUES(name)                                                \
-  SourceValues { name }
+  template <Space kind, typename R, typename T>
+  static auto projected(const R &record, const T &value) {
+    if constexpr (kind == Space::Value || kind == Space::Statement)
+      return SourceLabel{kind, value};
+    else if constexpr (kind == Space::Values)
+      return SourceValues{value};
+    else if constexpr (kind == Space::BodyOwner)
+      return label(ownerSpace(record.kind), value);
+    else if constexpr (kind == Space::Carrier)
+      return label(record.kind == MirPlaceRootKind::Binding  ? Space::Binding
+                   : record.kind == MirPlaceRootKind::Symbol ? Space::Symbol
+                                                             : Space::Raw,
+                   value);
+    else if constexpr (kind == Space::ProjectionSelection)
+      return label(record.kind == MirProjectionKind::Base ? Space::ClassInstance
+                                                          : Space::Raw,
+                   value);
+    else if constexpr (kind == Space::AggregateIdentity)
+      return label(record.kind == ConstantAggregateKind::Object ? Space::Class
+                   : record.kind == ConstantAggregateKind::PayloadEnum
+                       ? Space::Enum
+                       : Space::Raw,
+                   value);
+    else
+      return label(kind, value);
+  }
+
+// Decompose every record once and select the identity space of each field.
+// The archive codec expands the same list to unmodified member names.
+#define MIR_PLAIN(space, name) name
+#define MIR_PROJECT(space, name) projected<Space::space>(record, name)
 #define MIR_LABELED_RECORD(Type, MEMBERS)                                      \
   void write(const Type &record) {                                             \
-    const auto &[MEMBERS(MIR_PLAIN, MIR_PLAIN, MIR_PLAIN)] = record;           \
-    this->fields(                                                              \
-        MEMBERS(MIR_SOURCE_VALUE, MIR_SOURCE_STATEMENT, MIR_SOURCE_VALUES));   \
+    const auto &[MEMBERS(MIR_PLAIN)] = record;                                 \
+    this->fields(MEMBERS(MIR_PROJECT));                                        \
   }
 
 #include "mir_staged_hir_fields.inc"
 #include "mir_structural_fields.inc"
+  void write(const MirFunctionInstance &v) {
+    write(static_cast<const MirFunctionContract &>(v));
+    fields(v.body);
+  }
   MIR_RECEIPT_FIELDS(SourceDebugRecord<HirSourceDebugTables>, collection,
                      tables)
   void write(const HirSourceDebugTables &) { complete = false; }
@@ -415,27 +581,170 @@ private:
   void write(const BindingDependency &) { complete = false; }
   void write(const AppliedConceptRequirement &) { complete = false; }
 #undef MIR_LABELED_RECORD
-#undef MIR_SOURCE_VALUES
-#undef MIR_SOURCE_STATEMENT
-#undef MIR_SOURCE_VALUE
+#undef MIR_PROJECT
 #undef MIR_PLAIN
 #undef MIR_RECEIPT_FIELDS
 };
 } // namespace
 
-// Use absolute IDs and a common snapshot to preserve cross-body links. The
-// staged input and reconstructed program have separate digest domains.
+// Build names once from the same checked HIR that supplies the MIR. Neither
+// a cache file nor the library supplies the translation. Workers only read
+// the completed index, which is replaced before a different HIR is lowered.
+void VerificationSession::prepareFunctionIdentities(
+    const HirProgram &hir, const SourceGraph &graph, const SemanticModel &model,
+    const FailureMetadata &metadata) {
+  identities.reset();
+  if (!functionReceiptsEnabled() || !hir.valid())
+    return;
+  using Space = ReceiptSpace;
+  auto names = std::make_shared<FunctionReceiptIdentities>();
+  names->snapshot = hir.module().placeDomain.snapshot;
+  auto digest = [&](Space kind, const auto &...values) {
+    BodyKeyWriter writer;
+    writer.identities = names.get();
+    writer.fields(kind, values...);
+    return writer.finish('I');
+  };
+
+  for (const auto &unit : graph.sourceUnits()) {
+    std::string name;
+    if (unit.prelude)
+      name = digest(Space::Source, 0u);
+    else if (unit.standardLibraryName)
+      name = digest(Space::Source, 1u, *unit.standardLibraryName);
+    else if (unit.packageIdentity && unit.packageRelativePath)
+      name = digest(Space::Source, 2u, *unit.packageIdentity,
+                    *unit.packageRelativePath);
+    else
+      name = digest(Space::Source, 3u, unit.path.generic_string());
+    names->add(Space::Source, unit.id, std::move(name));
+  }
+  auto unitName = [&](SourceUnitId id) {
+    return names->find(Space::Source, id);
+  };
+  auto declaration = [&](Space kind, const auto *info) {
+    if (!info || !info->declaration || !info->id)
+      return;
+    const auto &token = info->declaration->name();
+    const auto source = unitName(info->sourceUnit);
+    if (source.empty() || token.generated || token.expansion)
+      return;
+    names->add(kind, info->id,
+               digest(kind, source, info->qualifiedName, token.position,
+                      token.lexeme));
+  };
+  for (const auto &type : hir.classInstances())
+    declaration(Space::Class, model.findClassType(type.declaration));
+  for (const auto &type : hir.enumDeclarations())
+    declaration(Space::Enum, model.findEnumType(type.declaration));
+  for (const auto &fn : hir.functionInstances())
+    declaration(Space::Function, model.findFunction(fn.declaration));
+  auto symbol = [&](const SymbolRecord &s) {
+    const auto source = unitName(s.sourceUnit);
+    if (!source.empty() && !s.generated && !s.expansion)
+      names->add(Space::Symbol, s.id,
+                 digest(Space::Symbol, source, s.kind, s.qualifiedName, s.name,
+                        s.nameSpan.start, s.nameSpan.end));
+  };
+  for (const auto &s : model.database().symbols())
+    symbol(s);
+  for (const auto &s : hir.instanceSymbols())
+    symbol(s);
+  for (const auto &site : metadata.assignments())
+    names->add(Space::Site, site.site,
+               digest(Space::Site, unitName(site.sourceUnit), site.start,
+                      site.end, site.line, site.outcomes));
+  for (const auto &site : metadata.callerAssignments())
+    names->add(Space::Site, site.site,
+               digest(Space::Site, unitName(site.origin.sourceUnit),
+                      site.origin.start, site.origin.end, site.origin.line,
+                      metadata.callerOutcomes()));
+
+  // Unused arguments still distinguish two specializations with the same
+  // lowered signature. Method owners carry their own type and value arguments.
+  for (const auto &type : hir.classInstances()) {
+    if (names->find(Space::Class, type.declaration).empty())
+      continue;
+    names->add(Space::ClassInstance, type.id,
+               digest(Space::ClassInstance, type.type, type.typeArguments,
+                      type.valueArguments));
+  }
+  auto owner = [&](HirClassInstanceId id) {
+    return names->find(Space::ClassInstance, id);
+  };
+  for (const auto &fn : hir.functionInstances()) {
+    const auto declared = names->find(Space::Function, fn.declaration);
+    const auto receiver = owner(fn.owner.value_or(0));
+    if (declared.empty() || (fn.owner && receiver.empty()))
+      continue;
+    names->add(Space::FunctionInstance, fn.id,
+               digest(Space::FunctionInstance, declared, receiver,
+                      fn.typeArguments, fn.valueArguments, fn.parameterTypes,
+                      fn.returnType, fn.staticMember,
+                      fn.source ? fn.source->receiverMutability()
+                                : ReceiverMutability::ReadOnly,
+                      fn.requiresUnsafe, fn.neverReturns, fn.tracksCaller));
+  }
+  for (const auto &ctor : hir.constructorInstances()) {
+    const auto receiver = owner(ctor.owner);
+    if (receiver.empty() || (!ctor.generatedDefault &&
+                             (!ctor.source || ctor.source->name().generated ||
+                              ctor.source->name().expansion)))
+      continue;
+    names->add(Space::Constructor, ctor.id,
+               digest(Space::Constructor, receiver, ctor.generatedDefault,
+                      ctor.source ? ctor.source->name().position : 0,
+                      ctor.typeArguments, ctor.valueArguments,
+                      ctor.parameterTypes, ctor.requiresUnsafe));
+  }
+  for (const auto &dtor : hir.destructorInstances())
+    if (auto receiver = owner(dtor.owner); !receiver.empty())
+      names->add(Space::Destructor, dtor.id,
+                 digest(Space::Destructor, receiver));
+
+  // Carrier flow can refer to *another* function's formal. Qualifying slots
+  // by concrete owner preserves that relationship in both receipt stages.
+  for (const auto &fn : hir.functionInstances()) {
+    const auto name = names->find(Space::FunctionInstance, fn.id);
+    if (name.empty())
+      continue;
+    names->add(Space::Body, fn.body.placeDomain.body, std::string(name));
+    std::size_t slot = 0;
+    for (const auto &binding : fn.body.bindings)
+      names->add(Space::Binding, binding.id,
+                 digest(Space::Binding, name, slot++));
+  }
+  for (auto &index : names->indices)
+    decltype(index.owners){}.swap(index.owners);
+  identities = std::move(names);
+}
+
+const FunctionReceiptIdentities *
+VerificationSession::identitiesFor(const MirBody &body) const {
+  if (!identities || !identities->snapshot ||
+      identities->snapshot != body.placeDomain.snapshot ||
+      identities->find(ReceiptSpace::Body, body.placeDomain.body).empty())
+    return nullptr;
+  return identities.get();
+}
+
+// Use absolute IDs and a common snapshot to preserve cross-body links.
 // Decompose even private fields exhaustively to make format changes explicit.
 struct StagedProgramIdentity {
   static std::string input(const HirProgram &hir,
                            const FailureMetadata &metadata,
-                           const SourceGraph &graph,
-                           const SemanticModel &model) {
-    BodyKeyWriter w(hir, graph, model);
+                           const SourceGraph &graph, const SemanticModel &model,
+                           StagedLocals &locals) {
+    BodyKeyWriter w(hir, graph, model, locals);
     const auto &[FOREIGN, owners, native, valid, debug, execution, kind, seal,
-                 enums, symbols, classes, functions, adapters, tasks, ctors,
-                 dtors, lambdas, initialization, entry, embedding, module, tls,
+                 enums, symbols, classes, packageEntries, packageConstructors,
+                 packageDestructors, functions, adapters, tasks, ctors, dtors,
+                 lambdas, initialization, entry, embedding, module, tls,
                  sourceValues] = hir;
+    // Staged programs have no linker or local package receipts.
+    if (!packageEntries.empty() || !packageConstructors.empty() ||
+        !packageDestructors.empty())
+      return {};
     // owners simply keep source nodes alive. The identity includes every
     // referenced node. The auxiliary reverse lookup index is not an input to
     // MIR construction. The analysis seal supplies target and source trust.
@@ -443,28 +752,8 @@ struct StagedProgramIdentity {
              seal.sourceGraph, enums, symbols, classes, functions, adapters,
              tasks, ctors, dtors, lambdas, initialization, entry, embedding,
              module, tls, metadata);
+    w.localOrder();
     return w.finish('H');
-  }
-  static std::string key(const MirProgram &program) {
-    BodyKeyWriter writer(program.module(), &program);
-    writer.maxBytes = 64 * 1024 * 1024;
-    const auto &[foreignStorage, nativeObjectLayout, semanticSnapshot, valid,
-                 sourceDebugProfile, target, executionProfile, programKind,
-                 failureMetadata, embeddingPlan, programInitialization,
-                 hostedStartupPlan, hostedStartupBody, moduleBody,
-                 threadLocalStorage, payloadEnums, integralEnums, classes,
-                 noAmbientStorageImports, functions, nativeCallbacks,
-                 threadTasks, constructors, destructors, lambdas] = program;
-    writer.fields('P', foreignStorage, nativeObjectLayout,
-                  semanticSnapshot != 0,
-                  semanticSnapshot == moduleBody.placeDomain.snapshot, valid,
-                  sourceDebugProfile, target, executionProfile, programKind,
-                  failureMetadata, embeddingPlan, programInitialization,
-                  hostedStartupPlan, hostedStartupBody, moduleBody,
-                  threadLocalStorage, payloadEnums, integralEnums, classes,
-                  noAmbientStorageImports, functions, nativeCallbacks,
-                  threadTasks, constructors, destructors, lambdas);
-    return writer.finish('P');
   }
 };
 
@@ -479,12 +768,47 @@ std::string stagedSourceKey(const SourceUnit &unit, std::string_view text) {
 
 std::string stagedInputKey(const HirProgram &hir,
                            const FailureMetadata &metadata,
-                           const SourceGraph &graph,
-                           const SemanticModel &model) {
-  return StagedProgramIdentity::input(hir, metadata, graph, model);
+                           const SourceGraph &graph, const SemanticModel &model,
+                           StagedLocals &locals) {
+  return StagedProgramIdentity::input(hir, metadata, graph, model, locals);
 }
-std::string stagedProgramVerificationKey(const MirProgram &program) {
-  return StagedProgramIdentity::key(program);
+
+std::string functionSummaryKey(const MirFunctionSummary &summary) {
+  BodyKeyWriter writer;
+  // Ordered lists (parameters, paths, ABI) retain order. Effect sets and
+  // closure results can arrive in any traversal order, including in an SCC.
+  auto canonical = [](auto values) {
+    std::sort(values.begin(), values.end());
+    values.erase(std::unique(values.begin(), values.end()), values.end());
+    return values;
+  };
+  // Never mint an identity for uncomputed retaining obligations.
+  if (!summary.retention)
+    return {};
+  const auto &retention = *summary.retention;
+  writer.fields(std::string_view("mir-function-summary-v1"), summary.contract,
+                summary.copiedReferenceParameter,
+                summary.ownedContents.receiver,
+                canonical(summary.ownedContents.parameters), retention.complete,
+                retention.formals, retention.returnedOrigins.has_value());
+  if (retention.returnedOrigins)
+    writer.fields(canonical(*retention.returnedOrigins));
+  const auto transfers = canonical(retention.effects);
+  writer.fields(transfers.size());
+  for (const auto &effect : transfers)
+    writer.fields(effect.destination, effect.source);
+  std::vector<std::string> accesses;
+  for (const auto &access : summary.storage.accesses) {
+    BodyKeyWriter row;
+    row.fields(access.symbol, access.projections, access.access,
+               access.destructiveTransfer);
+    auto key = row.finish('a');
+    if (key.empty())
+      return {};
+    accesses.push_back(std::move(key));
+  }
+  writer.fields(summary.storage.unknown, canonical(std::move(accesses)));
+  return writer.finish('F');
 }
 
 bool copiedReferenceCallResult(const MirInstruction &producer,
@@ -495,18 +819,21 @@ bool copiedReferenceCallResult(const MirInstruction &producer,
     return false;
   const auto *target = program->findFunctionInstance(*producer.functionTarget);
   return target && producer.info.type == target->returnType &&
-         copiedReferenceParameter(*target).has_value();
+         MirFunctionSummary::copiedParameter(*target).has_value();
 }
 
-std::string functionBodyVerificationKey(const MirBody &body,
-                                        const MirProgram *program) {
+std::string
+functionBodyVerificationKey(const MirBody &body, const MirProgram *program,
+                            const FunctionReceiptIdentities *identities) {
   BodyKeyWriter writer(body, program);
+  writer.identities = identities;
   // These optional tables use additional source anchors. Keep their raw
   // identities until their consuming verifiers support the same translation.
   writer.relativeSourceLabels = !body.sourceDebug.tables &&
                                 body.rangeIterations.empty() &&
                                 body.programConstantSubstitutions.empty();
-  writer.fields(structureReceiptTag, writer.relativeSourceLabels, body);
+  writer.fields(structureReceiptTag, identities != nullptr,
+                writer.relativeSourceLabels, body);
   if (!writer.complete || writer.bytes.size() > writer.maxBytes)
     return {};
   // This is the only callee-body fact the structural pass queries.
@@ -518,9 +845,12 @@ std::string functionBodyVerificationKey(const MirBody &body,
   return writer.finish(structureReceiptTag);
 }
 
-std::string functionLoanVerificationKey(std::string_view structuralKey,
-                                        const MirCarrierFlow &carried) {
+std::string
+functionLoanVerificationKey(std::string_view structuralKey,
+                            const MirCarrierFlow &carried,
+                            const FunctionReceiptIdentities *identities) {
   BodyKeyWriter writer;
+  writer.identities = identities;
   writer.fields(loanReceiptTag, structuralKey, carried);
   return writer.finish(loanReceiptTag);
 }

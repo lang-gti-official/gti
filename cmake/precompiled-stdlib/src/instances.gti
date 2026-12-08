@@ -1,0 +1,168 @@
+// The standard-library instances a toolchain ships as native code.
+//
+// Importing a module makes its declarations part of the package's checked
+// closure. A program that imports any other standard module binds none of it.
+// std.package is different in each program. Calling a function here compiles it, and everything it reaches,
+// into the package. Add a call when many programs use an instance.
+export module instances;
+
+import std;
+import std.environment;
+import std.experimental.optional;
+import std.process;
+import std.tcp;
+import std.testing.resources;
+
+namespace instances {
+
+void text() {
+  mut std::string a = std::string("text");
+  std::string b = std::string(" more");
+  std::string_view v = b.view();
+  a.push_back('x');
+  a.append(v);
+  a += b;
+  a += v;
+  a = v;
+  a.reserve(32);
+  a.resize(8);
+  a.insert(1, v);
+  a.replace(0, 1, v);
+  a.erase(0, 1);
+  a.pop_back();
+  a.shrink_to_fit();
+  a[0] = 'y';
+  a.at(0) = 'z';
+  a.front() = 'q';
+  a.back() = 'r';
+  mut bool used = a == b || a == v || a != b || a != v || a.empty() || b.starts_with(v) || b.ends_with(v) ||
+                  b.starts_with('m') || b.ends_with('m') || b.contains(v) || b.contains('m');
+  used = used || a.find(v) == std::string::npos || a.find('x') == std::string::npos || a.rfind(v) == std::string::npos ||
+         a.rfind('x') == std::string::npos || b[0] == 'x' || b.at(0) == 'x' || b.front() == b.back();
+  std::string joined = b + v;
+  std::string both = b + joined;
+  std::string part = b.substr(0, 1);
+  std::string copy = b.clone();
+  for (char c : b) used = used || c == 'x';
+  if (used) std::println(joined);
+  std::println("{} {} {} {}", both, part, copy, v);
+  std::print(v);
+  a.clear();
+}
+
+void numbers(int i, uint64_t u, double d, float f) {
+  std::string text = std::to_string(i) + std::to_string(u) + std::to_string(int64_t(i)) + std::to_string(uint32_t(u));
+  std::println(text);
+  std::println(i);
+  std::println(u);
+  std::println("{}", i);
+  std::println("{}", u);
+  std::println("{}", d);
+  std::println("{}", text);
+  std::println("{} {}", i, i);
+  std::println("{} {}", text, i);
+  std::println("{} {}", text, text);
+  std::println("{} {}", u, u);
+  std::string formatted = std::format("{}", i);
+  std::string wide = std::format("{}", u);
+  std::string real = std::format("{}", d);
+  std::string named = std::format("{}", text);
+  std::string pair = std::format("{} {}", text, i);
+  if (std::stoi(text).has_value() && std::stoull(text).has_value() && std::stod(text).has_value() &&
+      std::stof(text).has_value())
+    std::println("{}", f);
+}
+
+concept plain<T> = std::vector_element<T> && std::copyable<T> && std::default_initializable<T>;
+
+// A sequence of values that can be copied freely.
+void scalars<plain T>(T value) {
+  mut std::vector<T> items = std::vector<T>();
+  items.reserve(4);
+  items.push_back(value);
+  items.emplace_back(value);
+  items.insert(0, value);
+  items[0] = value;
+  items.at(0) = value;
+  mut T held = value;
+  T first = items[0];
+  T last = items.back();
+  items.front() = last;
+  items.back() = first;
+  for (T& item : items) held = item;
+  mut uint64_t count = items.size() + items.capacity();
+  {
+    std::span<T> view = items.as_span();
+    for (T& item : view) count += view.size();
+  }
+  if (!items.empty() && count > 0) items.pop_back();
+  items.erase(0);
+  std::vector<T> copy = items.clone();
+  items.clear();
+  mut std::optional<T> maybe = std::optional<T>(value);
+  if (maybe.has_value()) maybe.reset();
+  maybe = std::optional<T>(value);
+  held = maybe.value();
+  T other = maybe.value_or(held);
+  items = std::vector<T>();
+}
+
+void strings() {
+  mut std::vector<std::string> items{};
+  items.reserve(4);
+  items.push_back(std::string("a"));
+  items.emplace_back(std::string("b"));
+  items.emplace_back("c");
+  items.insert(0, std::string("d"));
+  items[0] = std::string("e");
+  items[0].push_back('f');
+  items.at(0).push_back('f');
+  mut uint64_t count = items.size() + items.capacity();
+  for (std::string& item : items) count += item.size();
+  {
+    std::span<std::string> view = items.as_span();
+    for (std::string& item : view) count += item.size();
+  }
+  if (!items.empty() && items[0].empty()) items.pop_back();
+  items.erase(0);
+  std::vector<std::string> copy = items.clone();
+  items.clear();
+  items = std::vector<std::string>();
+  mut std::optional<std::string> maybe = std::optional<std::string>(std::string("g"));
+  if (maybe.has_value() && maybe.value().empty()) maybe.reset();
+  maybe = std::optional<std::string>(std::string("h"));
+  std::string taken = std::move(maybe).value();
+  std::println("{} {}", taken, count);
+}
+
+void hashed<plain V>(V value) {
+  mut std::unordered_map<std::string, V> map{};
+  std::string key = std::string("k");
+  map.reserve(8);
+  map[std::string("k")] = value;
+  map.at(key) = value;
+  V found = map.at(key);
+  mut uint64_t count = map.size();
+  if (map.contains(key) && !map.empty() && map.find(key) != map.end()) count += uint64_t(1);
+  map.erase(key);
+  map.clear();
+}
+
+export void all() {
+  text();
+  numbers(1, uint64_t(1), 1.0f64, 1.0f32);
+  scalars<int>(1);
+  scalars<uint64_t>(uint64_t(1));
+  scalars<uint32_t>(uint32_t(1));
+  scalars<int64_t>(int64_t(1));
+  scalars<uint8_t>(uint8_t(1));
+  scalars<float>(1.0f32);
+  scalars<double>(1.0f64);
+  scalars<bool>(true);
+  scalars<char>('a');
+  strings();
+  hashed<int>(1);
+  hashed<uint64_t>(uint64_t(1));
+}
+
+}

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "gti/backend.h"
+#include "gti/compiled_interface_names.h"
+#include "gti/mir.h"
 
 #include <cstdint>
 #include <map>
@@ -13,7 +15,6 @@
 namespace lang {
 
 struct TargetInfo;
-struct LlvmRuntimeTextPlan;
 
 inline constexpr unsigned maxLlvmCodegenUnits = 256;
 
@@ -58,7 +59,8 @@ public:
 };
 
 // A package may precompile source functions independently of an application.
-// Reuse requires an exact match against the consumer's checked LLVM body.
+// Only locally verified closed definitions have native entry records.
+inline constexpr std::size_t packageSymbolLimit = 16384;
 enum class LlvmPackageRoots { Concrete, StaticCalls, None };
 struct LlvmPackageCode {
   LlvmPackageRoots roots = LlvmPackageRoots::Concrete;
@@ -67,14 +69,66 @@ struct LlvmPackageCode {
   std::set<std::string> runtimeSymbols;
   std::map<unsigned, std::string> sourceScopes;
   std::set<std::string> symbols;
+  // Foreign C functions the package object calls. Each is an extern
+  // declaration in the package's source closure; the application's native
+  // link supplies it exactly as it does for the same calls compiled from
+  // source.
+  std::set<std::string> foreignImports;
+  // Producer candidates before native closure checking, or the concrete
+  // entries actually imported by a consumer.
+  std::map<std::size_t, std::string> checkedEntries;
+  std::map<std::size_t, std::string> checkedConstructors;
+  std::map<std::size_t, std::string> checkedDestructors;
+  PackageStorageEffects storageEffects;
+  PackageRetentions retentions;
+  std::map<std::size_t, std::string> storageSymbols;
   // Stable source paths let a consumer isolate its concrete instantiations of
   // library code from app code in the incremental LLVM object cache.
   std::map<unsigned, std::string> partitionSources;
+  // Only a placement hint. These definitions have no native package binding.
+  std::set<unsigned> dependencySources;
   unsigned objectUnits = 0;
   unsigned reusedObjectUnits = 0;
   std::size_t reusedCalls = 0;
+  // Symbols the toolchain's own package defines, and the functions this
+  // program binds to one.
+  std::set<std::string> toolchainSymbols;
+  std::size_t toolchainFunctions = 0;
   std::size_t verifiedUnits = 0;
   std::size_t checkedFunctions = 0;
+};
+
+// The native definitions of a finished build, which a later edit of a few
+// bodies links against and overrides.
+struct LlvmBaseDefinitions {
+  std::map<std::pair<MirBodyKind, std::size_t>, std::string> bodies;
+  // Mutable storage. Everything else in a module may be duplicated.
+  std::set<std::string> state;
+  // The polymorphic classes whose objects the program allocates. Only their
+  // dispatch tables have a cleanup.
+  std::set<HirClassInstanceId> owned;
+  // Whether the program runs tasks on threads of its own.
+  bool runsTasks = false;
+};
+
+// Emit only the replaced bodies, and the bodies `base` does not define.
+struct LlvmReplacement {
+  const LlvmBaseDefinitions *base = nullptr;
+  std::set<std::pair<MirBodyKind, std::size_t>> bodies;
+  // `base`'s failure locations, and where its source lines have moved.
+  const FailureTable *failures = nullptr;
+  std::vector<MovedSource> moved;
+  // The symbols of program storage, and those that `base` has for it.
+  std::map<SymbolId, SymbolId> storage;
+  // The polymorphic classes in `base` whose tables have a cleanup, or do not.
+  std::set<HirClassInstanceId> owned;
+  std::set<HirClassInstanceId> unowned;
+  bool baseRunsTasks = false;
+
+  [[nodiscard]] bool emits(MirBodyAddress address) const {
+    const std::pair key(address.kind, address.owner);
+    return bodies.contains(key) || !base->bodies.contains(key);
+  }
 };
 
 struct LlvmBackendOptions {
@@ -86,17 +140,15 @@ struct LlvmBackendOptions {
   // GTI's own MIR optimization and the selected LLVM pipeline. Inspection only;
   // never part of object-cache identity.
   bool textualIr = false;
-  // For an isolated checked body, return its unoptimized module as bitcode
-  // with the requested source definition identified for unit replacement.
-  unsigned captureBody = 0;
   LlvmCodegenUnits codegen;
   LlvmCodegenUnitCache *unitCache = nullptr;
   // Emit distributed library objects for the platform baseline. Ordinary
   // native compilations retain their host's deployment target.
   bool distributedLibrary = false;
-  // Optional separately linked runtime text for checked managed O0 builds.
-  LlvmRuntimeTextPlan *runtimeText = nullptr;
   LlvmPackageCode *packageCode = nullptr;
+  // Filled by an incremental build whose definitions can be overridden.
+  LlvmBaseDefinitions *baseDefinitions = nullptr;
+  const LlvmReplacement *replacement = nullptr;
 };
 
 // Resolved producer facts for whole-program object caches. LLVM types remain

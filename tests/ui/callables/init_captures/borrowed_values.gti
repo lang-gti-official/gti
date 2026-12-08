@@ -1,0 +1,67 @@
+// A captured value that borrows: what it borrows must be named, and a later initializer cannot conflict with it.
+class View {
+  int32_t& value;
+
+public:
+  View(int32_t& value) : value(value) {}
+  int32_t get() { return this.value; }
+};
+
+class Writer {
+  mut int32_t& value;
+
+public:
+  Writer(mut int32_t& value) : value(value) {}
+  int32_t get() { return this.value; }
+};
+
+View view(int32_t& value) { return View(value); }
+Writer writer(mut int32_t& value) { return Writer(value); }
+int32_t bump(mut int32_t& value) {
+  value += 1;
+  return value;
+}
+int32_t fresh() { return 3; }
+
+int32_t accepted() {
+  mut int32_t n = 1;
+  auto reads = [&n, seen = view(n), again = View(n), copy = n]() -> int32_t {
+    return n + seen.get() + again.get() + copy;
+  };
+  int32_t total = reads();
+  n = 4;
+  return total;
+}
+
+int32_t temporary() {
+  auto reads = [seen = view(fresh())]() -> int32_t { return seen.get(); };  //~ ERROR GTI-S2017
+  return reads();
+}
+
+int32_t later_change() {
+  mut int32_t n = 1;
+  auto reads = [seen = view(n), after = bump(n)]() -> int32_t { return seen.get() + after; };  //~ ERROR GTI-S2017
+  return reads();
+}
+
+int32_t later_change_of_reference() {
+  mut int32_t n = 1;
+  auto reads = [&n, after = bump(n)]() -> int32_t { return n + after; };  //~ ERROR GTI-S2017
+  return reads();
+}
+
+int32_t later_read() {
+  mut int32_t n = 1;
+  auto reads = [made = writer(n), after = n]() -> int32_t { return made.get() + after; };  //~ ERROR GTI-S2017
+  return reads();
+}
+
+int32_t two_writers() {
+  mut int32_t n = 1;
+  auto reads = [made = writer(n), other = writer(n)]() -> int32_t { return made.get() + other.get(); };  //~ ERROR GTI-S2017
+  return reads();
+}
+
+int main() {
+  return accepted() + temporary() + later_change() + later_change_of_reference() + later_read() + two_writers();
+}

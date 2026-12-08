@@ -1,0 +1,80 @@
+// Owned captures: what a lambda that changes or moves out its captures may not
+// do.
+import std.utility;
+import std.vector;
+
+int eat(std::vector<int> values) { return int(values.size()); }
+class View {
+  int& target;
+
+public:
+  View(int& target) : target(target) {}
+};
+struct Label {
+  mut std::string_view text;
+};
+
+int once_only(std::vector<int> a, std::vector<int> b) {
+  auto f = [a = std::move(a)]() -> int { return eat(std::move(a)); };
+  int x = f();  //~ ERROR GTI-S2046
+  int y = std::move(f)();
+  int z = std::move(f)();  //~ ERROR GTI-S2018
+  auto g = [b = std::move(b)]() -> int {
+    int size = eat(std::move(b));
+    return size + int(b.size());  //~ ERROR GTI-S2018
+  };
+  return x + y + z + std::move(g)();
+}
+
+int control_flow(std::vector<int> a, std::vector<int> b) {
+  auto loop = [a = std::move(a)](int n) -> int {
+    mut int total = 0;
+    for (mut int i = 0; i < n; i += 1) {  //~ ERROR GTI-S2018
+      total += eat(std::move(a));
+    }
+    return total;
+  };
+  auto branch = [b = std::move(b)](bool first) -> int {
+    mut int total = 0;
+    if (first) { total = eat(std::move(b)); }
+    return total + eat(std::move(b));  //~ ERROR GTI-S2018
+  };
+  return std::move(loop)(2) + std::move(branch)(true);
+}
+
+int immutable(int n, std::vector<int> values) {
+  auto unchanged = [n]() -> int {
+    n += 1;  //~ ERROR GTI-S2002
+    return n;
+  };
+  auto unchanged_owner = [values = std::move(values)]() -> void {
+    values.push_back(1);  //~ ERROR GTI-S2000
+  };
+  auto read_only = [mut n]() -> int {
+    n += 1;
+    return n;
+  };
+  return unchanged() + read_only();  //~ ERROR GTI-S2046
+}
+
+int borrowed_state(int& n) {
+  View view{n};
+  mut auto held = [mut view]() -> int { return 1; };  //~ ERROR GTI-S2027
+  Label label{.text = "a"};
+  mut auto labelled = [mut label]() -> int { return 1; };  //~ ERROR GTI-S2027
+  std::string_view text = "a";
+  mut auto viewed = [mut text]() -> int { return 1; };  //~ ERROR GTI-S2027
+  View moved{n};
+  auto relay = [moved = std::move(moved)]() -> int {
+    View taken = std::move(moved);  //~ ERROR GTI-S2018
+    return 1;
+  };
+  return held() + labelled() + viewed() + relay();
+}
+
+int results(int n) {
+  mut auto reference = [mut n]() -> int& { return n; };  //~ ERROR GTI-S2017
+  return n;
+}
+
+int main() { return 0; }

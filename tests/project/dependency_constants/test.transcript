@@ -1,0 +1,27 @@
+// Reuse imported constant calls and structural results only with matching inputs and limits.
+$ cd app
+$ gti run --verbose
+? 27
+!stderr: dependency constant evaluation
+$ python3 ../edit.py caller
+$ gti run --verbose
+? 28
+stderr: reused 2 dependency constant evaluations
+$ gti build --constexpr-steps 1
+? 65
+stderr: error[GTI-S2057]
+stderr: The request used all 1 steps
+$ python3 ../edit.py argument
+$ gti run --verbose
+? 64
+stderr: reused 1 dependency constant evaluation
+$ python3 ../edit.py constructor
+$ gti run --verbose
+? 66
+stderr: reused 1 dependency constant evaluation
+$ python3 ../edit.py helper
+$ gti run --verbose
+? 73
+!stderr: dependency constant evaluation
+$ gti run --no-cache
+? 73

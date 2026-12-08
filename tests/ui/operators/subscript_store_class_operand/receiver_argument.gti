@@ -1,0 +1,20 @@
+// A subscript store whose right side calls a method on the target element with that element as a by-value argument is accepted.
+import std.vector;
+
+struct Pixel {
+  mut float alpha = 0.0;
+  Pixel() = default;
+
+  Pixel blended(Pixel other) {
+    mut Pixel result{};
+    result.alpha = alpha + other.alpha;
+    return result;
+  }
+};
+
+int main() {
+  mut std::vector<Pixel> values{};
+  values.push_back(Pixel());
+  values[0] = values[0].blended(values[0]);
+  return 0;
+}

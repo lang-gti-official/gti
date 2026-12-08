@@ -1,0 +1,4 @@
+// A procedural macro using a vector waits for deferred library helpers and lowers its complete MIR once.
+$ gti main.gti -O0 --progress=never --time-trace trace.json -o traced
+$ ./traced
+$ python3 check_trace.py

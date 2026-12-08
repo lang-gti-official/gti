@@ -6,6 +6,7 @@
 #include "gti/optimization/coverage.h"
 #include "gti/optimization/safety.h"
 #include "gti/optimization/sccp.h"
+#include "gti/work_census.h"
 #include "mir_body_verification_key.h"
 #include "mir_carrier_flow.h"
 #include "mir_source_debug.h"
@@ -930,6 +931,11 @@ findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place) {
       if (closure && closure.value->id == owner->value &&
           closure.producer->kind == MirInstructionKind::Compute &&
           closure.producer->operation == MirOperation::Closure)
+        return true;
+      // Nor does one moved out of its binding for this call.
+      const auto moved = findMirMovedTemporaryMaterialization(
+          body, *owner, owner->sourceValue);
+      if (moved && moved.value->id == owner->value)
         return true;
     }
     for (const auto &ownerDrop : body.dropObligations) {
@@ -6263,6 +6269,20 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                         : MirTemporaryCarrierDependency{};
               const auto &result = body.loans[loan - 1];
               const auto &mapping = *receiverMapping;
+              // The relayed result is either a reference into the stored
+              // referent or a further carrier whose mapped fields hold that
+              // same referent (a subview); its group names exactly those
+              // fields.
+              const bool relayedResult =
+                  (result.kind == MirLoanKind::CallResult &&
+                   mapping.resultFields.empty()) ||
+                  (result.kind == MirLoanKind::Stored &&
+                   instruction.info.category == ValueCategory::Value &&
+                   instruction.info.traits.containsBorrowedState &&
+                   !mapping.resultFields.empty() &&
+                   result.designatedFields == mapping.resultFields &&
+                   result.conditions.empty() && !result.entry &&
+                   !result.escapes && !result.twoPhase);
               // A fresh carrier's physical shell and external stored group
               // are distinct authorities. Follow their exact staged identity
               // to the original parameter, not an overlapping owner. Shared
@@ -6288,8 +6308,7 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                                }) &&
                   (carrier.loan->access == AccessMode::ReadOnly ||
                    exclusiveGroupRetired(carrier.loan->id)) &&
-                  result.kind == MirLoanKind::CallResult &&
-                  result.access == AccessMode::ReadOnly &&
+                  relayedResult && result.access == AccessMode::ReadOnly &&
                   result.additionalDependencies.size() == laneMappings &&
                   std::all_of(result.additionalDependencies.begin(),
                               result.additionalDependencies.end(),
@@ -6300,7 +6319,6 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                   carrier.loan->source == result.source &&
                   mapping.origin == BorrowOriginKind::Receiver &&
                   mapping.access == AccessMode::ReadOnly &&
-                  mapping.resultFields.empty() &&
                   mapping.resultConditions.empty() &&
                   mapping.sourceFields == carrier.loan->designatedFields &&
                   mapping.sourceConditions == carrier.loan->conditions &&
@@ -7361,7 +7379,8 @@ verifyMirLoanFlow(const MirBody &body, std::size_t owner,
   std::string loanKey;
   if (reuse && !structuralKey.empty() && hidden.empty() && !direct && !query &&
       persistent.empty() && !observations) {
-    loanKey = mir_detail::functionLoanVerificationKey(structuralKey, carried);
+    loanKey = mir_detail::functionLoanVerificationKey(
+        structuralKey, carried, reuse->identitiesFor(body));
     if (!loanKey.empty() && reuse->reuseVerifiedFunction(loanKey))
       return {};
   }
@@ -8768,7 +8787,13 @@ namespace {
     // consumed receiver can be observed.
     std::size_t executableUses = 0;
     std::size_t lifetimeRoots = 0;
+    std::size_t resultRoots = 0;
     const MirValue *value = body.findValue(operand.value);
+    const MirInstruction *consumer = nullptr;
+    for (const MirBlock &block : body.blocks)
+      for (const MirInstruction &instruction : block.instructions)
+        if (instruction.id == expectedUseInstruction)
+          consumer = &instruction;
     for (const MirValueUse &use : body.usesOf(operand.value)) {
       if (use.kind == expectedUseKind &&
           use.instruction == expectedUseInstruction &&
@@ -8782,8 +8807,22 @@ namespace {
       if (value == nullptr || place == nullptr ||
           place->root != MirPlaceRootKind::Value ||
           place->value != operand.value || !place->projections.empty() ||
-          place->type != value->info.type ||
-          std::count_if(body.dropObligations.begin(),
+          place->type != value->info.type)
+        return false;
+      // The root of the loan that the call's own result holds on its closure,
+      // as an async call's task does. Loan checks keep the closure until then.
+      if (consumer != nullptr && consumer->callSite != 0 &&
+          value->info.type.kind == SemanticType::Lambda &&
+          std::any_of(body.loans.begin(), body.loans.end(),
+                      [&](const MirLoan &loan) {
+                        return loan.kind == MirLoanKind::Stored &&
+                               loan.source == place->id &&
+                               loan.producedBy == consumer->callSite;
+                      })) {
+        ++resultRoots;
+        continue;
+      }
+      if (std::count_if(body.dropObligations.begin(),
                         body.dropObligations.end(), [&](const auto &drop) {
                           return drop.kind == MirDropObligationKind::Value &&
                                  drop.place == place->id &&
@@ -8795,7 +8834,8 @@ namespace {
       }
       ++lifetimeRoots;
     }
-    if (executableUses != 1 || lifetimeRoots != 1)
+    if (executableUses != 1 || lifetimeRoots > 1 || resultRoots > 1 ||
+        lifetimeRoots + resultRoots == 0)
       return false;
   }
 
@@ -8803,6 +8843,17 @@ namespace {
   if (definition == nullptr) {
     return false;
   }
+  // A closure formed or returned in this expression belongs to it alone, so
+  // its one receiver stage consumes it.
+  const auto freshClosure = [](const MirInstruction &producer) {
+    return producer.info.type.kind == SemanticType::Lambda &&
+           producer.info.category == ValueCategory::Value &&
+           ((producer.kind == MirInstructionKind::Compute &&
+             producer.operation == MirOperation::Closure) ||
+            producer.kind == MirInstructionKind::Call);
+  };
+  if (depth != 0 && freshClosure(*definition))
+    return true;
   if (definition->operands.size() != 1)
     return false;
   // Fresh owned receivers already have a full-expression materialization.
@@ -8857,8 +8908,9 @@ namespace {
   }
   // A cleanup-free moved environment has no full-expression obligation to
   // retain, so its receiver stage is an ordinary value alias rather than a
-  // MoveValue. The stage transfers nothing; its source must still be the
-  // exact ownership Move that consumed the closure.
+  // MoveValue, as is a fresh environment's. The stage transfers nothing; its
+  // source must still be the exact ownership Move that consumed the closure
+  // or the instruction that produced it.
   if (definition->kind == MirInstructionKind::CallInput &&
       definition->callInputRole == MirCallInputRole::Receiver &&
       definition->callInputKind == HirCallInputKind::Value &&
@@ -8870,7 +8922,8 @@ namespace {
     const MirInstruction *move =
         linearValueDefinition(body, definition->operands.front().value);
     return expectedUseKind == MirValueUseKind::InstructionReceiver &&
-           move != nullptr && move->kind == MirInstructionKind::Move &&
+           move != nullptr &&
+           (move->kind == MirInstructionKind::Move || freshClosure(*move)) &&
            consumedCallableReceiver(body, definition->operands.front(),
                                     MirValueUseKind::InstructionOperand,
                                     definition->id, 0, depth + 1);
@@ -8891,8 +8944,7 @@ namespace {
          instruction.destination == place && !instruction.receiver &&
          instruction.operands.empty() && instruction.lifecycle.size() == 1 &&
          instruction.lifecycle.front().kind == MirLifecycleEventKind::Drop &&
-         instruction.lifecycle.front().failureCleanup &&
-         [&] {
+         instruction.lifecycle.front().failureCleanup && [&] {
            const auto *drop =
                body.findDropObligation(instruction.lifecycle.front().source);
            return drop != nullptr && drop->place == place;
@@ -12439,11 +12491,13 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                   const MirProgram *program = nullptr,
                   MirCarrierAnalysis *analysis = nullptr,
                   mir_detail::VerificationSession *reuse = nullptr) {
+  countWork(WorkKind::MirBodyVerification);
   const mir_detail::MirBodyReadScope readScope(body);
   std::string functionKey;
   if (!observations && body.kind == MirBodyKind::Function && reuse &&
       reuse->functionReceiptsEnabled()) {
-    functionKey = mir_detail::functionBodyVerificationKey(body, program);
+    functionKey = mir_detail::functionBodyVerificationKey(
+        body, program, reuse->identitiesFor(body));
     if (!functionKey.empty() && reuse->reuseVerifiedFunction(functionKey))
       return verifyMirLoanFlow(body, owner, {}, nullptr, nullptr, {},
                                observations, program, analysis, reuse,
@@ -17976,7 +18030,9 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
     const bool exactMovedReceiver =
         ((receiver.callInputKind == HirCallInputKind::MutableTemporaryBorrow ||
           receiver.callInputKind == HirCallInputKind::RetainedReceiver ||
-          receiver.callInputKind == HirCallInputKind::MoveValue) &&
+          receiver.callInputKind == HirCallInputKind::MoveValue ||
+          (receiver.callInputKind == HirCallInputKind::Value &&
+           receiver.info.type.kind == SemanticType::Lambda)) &&
          invocation.receiver &&
          consumedCallableReceiver(body, *invocation.receiver,
                                   MirValueUseKind::InstructionReceiver,

@@ -1,9 +1,12 @@
 #include "semantic_analyzer_impl.h"
 
-#include "gti/failure_metadata.h"
+#include "failure_metadata_session.h"
 #include "gti/hir.h"
 #include "gti/mir_constant_evaluator.h"
+#include "gti/mir_verification_cache.h"
+#include "gti/staged_dependency_cache.h"
 #include "mir_verification_session.h"
+#include "staged_dependency_results.h"
 #include "staged_mir_program.h"
 
 #include <algorithm>
@@ -13,6 +16,80 @@
 
 namespace lang {
 namespace {
+// An ordinal in a constant (field, class or enum) must still identify the
+// same declaration in this program. Bind to an immutable source location as
+// well as the ordinal. Never persist interpreter objects or addresses.
+struct DependencyBindings {
+  const SemanticModel &model;
+  const StagedDependencyCache &cache;
+  std::string identity;
+
+  bool bind(SourceUnitId unit, std::size_t offset, std::size_t id) {
+    if (!cache.fixed(unit))
+      return false;
+    identity += std::to_string(unit) + ":" + std::to_string(offset) + ":" +
+                std::to_string(id) + ";";
+    return true;
+  }
+
+  bool enumeration(EnumId id) {
+    const auto *info = model.findEnumType(id);
+    return info && info->declaration &&
+           bind(info->sourceUnit, info->declaration->name().position, id);
+  }
+
+  static bool concrete(const CompileTimeValue &v) {
+    return v.kind == CompileTimeValue::UInt64 && !v.expression;
+  }
+  bool type(const SemanticType &t) {
+    if (t.kind == SemanticType::Unknown ||
+        (t.genericParameterId &&
+         !(t.kind == SemanticType::TypePack && t.concretePack)) ||
+        t.arrayLengthParameterId || t.projectionConcept || t.functionId ||
+        t.lambdaId || t.kind == SemanticType::TypeName ||
+        t.kind == SemanticType::TypeParameter ||
+        (t.kind == SemanticType::TypePack && !t.concretePack) ||
+        !std::ranges::all_of(t.valueArguments, concrete))
+      return false;
+    if (t.kind == SemanticType::Class) {
+      const auto *info = model.findClassType(t.classId);
+      if (!info || !info->declaration ||
+          !bind(info->sourceUnit, info->declaration->name().position,
+                t.classId))
+        return false;
+    } else if (t.kind == SemanticType::Enum && !enumeration(t.enumId)) {
+      return false;
+    }
+    return std::ranges::all_of(t.arguments,
+                               [&](const auto &arg) { return type(arg); });
+  }
+
+  bool value(const ConstantValue &v) {
+    if (const auto *e = std::get_if<ConstantEnum>(&v))
+      return enumeration(e->enumId);
+    const auto *a = std::get_if<ConstantAggregateValue>(&v);
+    if (!a)
+      return true;
+    if (!a->value || !a->value->exactType || a->value->staticAddress)
+      return false;
+    const auto &n = *a->value;
+    if ((n.kind != ConstantAggregateKind::Array &&
+         n.kind != ConstantAggregateKind::Object &&
+         n.kind != ConstantAggregateKind::PayloadEnum) ||
+        !type(*n.exactType))
+      return false;
+    for (const auto &field : n.fields) {
+      const auto *symbol = model.database().findSymbol(field.symbol);
+      if (!symbol || symbol->generated || symbol->expansion ||
+          !bind(symbol->sourceUnit, symbol->nameSpan.start, field.symbol) ||
+          !value(field.value))
+        return false;
+    }
+    return std::ranges::all_of(n.elements,
+                               [&](const auto &e) { return value(e); });
+  }
+};
+
 // A selected signature may have a concrete outer kind while its layout or
 // specialization still depends on a generic value. Keep this broader query
 // separate from the type-parameter-only predicate used by type resolution.
@@ -1325,19 +1402,29 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   } depthGuard{*context.work, enclosingDepth};
   context.work->stagingDepth += context.callDepth + 1;
   context.work->stagingChain.push_back(stagedTarget);
+  const auto &verificationCache =
+      requestSession.stagedConstants
+          ? requestSession.stagedConstants->proceduralVerificationCache
+          : proceduralVerificationCache;
+  const auto cache =
+      verificationCache ? verificationCache->stagedDependencies : nullptr;
+  const bool trackVisibility = cache && !context.procedural &&
+                               !expressionRoot && !enclosingDepth &&
+                               !concreteReanalysis();
+  std::vector<FunctionId> visibleFunctions;
+  std::vector<ConstructorId> visibleConstructors;
   std::vector<FunctionId> completed;
   std::vector<ConstructorId> constructors;
   for (const auto *declaration : constexprConstructorsAnalyzed) {
-    if (const auto *candidate = stagingModel.findConstructor(*declaration))
+    if (const auto *candidate = stagingModel.findConstructor(*declaration)) {
       constructors.push_back(candidate->id);
+      if (trackVisibility && declaredBeforeCurrent(declaration))
+        visibleConstructors.push_back(candidate->id);
+    }
   }
   // Building keys reads every definition's record; that is not a demand.
   std::vector<FunctionId> keyCompleted;
-  const bool trackPendingMacro =
-      context.procedural && !expressionRoot && requestSession.stagedConstants &&
-      requestSession.stagedConstants->proceduralVerificationCache &&
-      requestSession.stagedConstants->proceduralVerificationCache
-          ->stagedMacroStore();
+  const bool trackPendingMacro = context.procedural && !expressionRoot;
   std::unordered_map<FunctionId, const FunctionDecl *> pendingMacroDefinitions;
   {
     const FunctionDemandScope pauseStaging(stagingModel, nullptr);
@@ -1345,6 +1432,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     for (const auto *declaration : constexprDefinitionsAnalyzed) {
       if (const auto *candidate = stagingModel.findFunction(*declaration)) {
         completed.push_back(candidate->id);
+        if (trackVisibility && declaredBeforeCurrent(declaration))
+          visibleFunctions.push_back(candidate->id);
       }
     }
     if (expressionRoot)
@@ -1353,6 +1442,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     for (const FunctionDecl *declaration : pendingConstexprDefinitions())
       if (const auto *candidate = stagingModel.findFunction(*declaration)) {
         keyCompleted.push_back(candidate->id);
+        if (trackVisibility && declaredBeforeCurrent(declaration))
+          visibleFunctions.push_back(candidate->id);
         if (trackPendingMacro)
           pendingMacroDefinitions.emplace(candidate->id, declaration);
       }
@@ -1403,6 +1494,96 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         return ConstexprEvaluation{.voidCompletion = true,
                                    .location = callSite};
       return ConstexprEvaluation{.value = reused->value, .location = callSite};
+    }
+  }
+  // Before preparing a worker, HIR or MIR, check whether this exact imported
+  // invocation already ran. A nested staging request can depend on the
+  // enclosing execution, so it stays on the ordinary path.
+  const auto dependencyKey = [&]() -> std::string {
+    if (!cache || !stagedConstants->enabled || !reuseKey ||
+        context.procedural || enclosingDepth || !storageDependencies.empty() ||
+        requestSession.layoutAssertionWork)
+      return {};
+    const auto &k = *reuseKey;
+    DependencyBindings bindings{stagingModel, *cache, {}};
+    const Token *name = nullptr;
+    SourceUnitId unit = 0;
+    if (info) {
+      unit = info->sourceUnit;
+      name = &(*function)->name();
+    } else if (k.declaration && !k.generatedDefault &&
+               k.defaultArguments.empty() && k.designatedArguments.empty()) {
+      name = &k.declaration->name();
+      const auto *owner = stagingModel.findClassType(k.constructedType.classId);
+      if (!owner || !bindings.type(k.constructedType))
+        return {};
+      unit = owner->sourceUnit;
+    }
+    if (!name || name->generated || name->expansion || !cache->fixed(unit))
+      return {};
+    for (const auto &t : k.typeArguments)
+      if (!bindings.type(t))
+        return {};
+    for (const auto &t : k.parameterTypes)
+      if (!bindings.type(t))
+        return {};
+    for (const auto &v : k.valueArguments)
+      if (!bindings.concrete(v))
+        return {};
+    std::vector<GenericParameterId> typeParameters;
+    for (const auto &[id, _] : k.substitution.types)
+      typeParameters.push_back(id);
+    std::ranges::sort(typeParameters);
+    for (auto id : typeParameters)
+      if (!bindings.type(k.substitution.types.at(id)))
+        return {};
+    for (const auto &[_, v] : k.substitution.values)
+      if (!bindings.concrete(v))
+        return {};
+    for (const auto &v : k.arguments)
+      if (!bindings.value(v))
+        return {};
+    if (k.receiver && !bindings.value(*k.receiver))
+      return {};
+    return stagedQueryIdentity({unit,
+                                name->position,
+                                k.function,
+                                k.constructor,
+                                k.constructedType,
+                                k.typeArguments,
+                                k.valueArguments,
+                                k.parameterTypes,
+                                k.kind,
+                                k.directInitialization,
+                                k.substitution,
+                                k.arguments,
+                                k.receiver,
+                                concreteReanalysis(),
+                                std::move(visibleFunctions),
+                                std::move(visibleConstructors),
+                                keyCompleted,
+                                constructors,
+                                compileLimitsIdentity(compileLimits),
+                                std::move(bindings.identity)});
+  }();
+  if (!dependencyKey.empty()) {
+    const auto saved = cache->find(dependencyKey);
+    auto answer = decodeStagedConstant(saved);
+    DependencyBindings bindings{stagingModel, *cache, {}};
+    if (answer && answer->depth >= depth &&
+        context.work->steps <= compileLimits.constexprSteps &&
+        answer->steps <= compileLimits.constexprSteps - context.work->steps &&
+        bindings.value(answer->value) &&
+        bindings.identity == answer->bindings) {
+      context.work->steps += answer->steps;
+      if (answer->nativeObjectLayout)
+        semanticModel.requireNativeObjectLayout();
+      if (workMetrics)
+        ++workMetrics->constexprStagedReuses;
+      cache->retain(dependencyKey, saved);
+      ++cache->constants;
+      return ConstexprEvaluation{.value = std::move(answer->value),
+                                 .location = callSite};
     }
   }
   const std::size_t stepsBefore = context.work->steps;
@@ -1511,6 +1692,28 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       }
       return std::nullopt;
     }
+    // A procedural closure can reach deferred standard-library definitions
+    // through concrete instances. Resolve this frontier together before
+    // lowering an incomplete program. The owning attempt restores its charges
+    // and rebuilds HIR with the normal body checks. A worker, a held-back
+    // preamble or the final attempt must still produce an ordinary result.
+    if (const auto &bodies = requestSession.bodyContext;
+        !pendingMacroDefinitions.empty() && bodies && bodies->ownedBy(this) &&
+        bodies->canRescheduleAttempt()) {
+      bool requested = false;
+      for (const auto &instance : hir.program.functionInstances()) {
+        auto found = pendingMacroDefinitions.find(instance.declaration);
+        if (found == pendingMacroDefinitions.end() ||
+            bodies->state(found->second) != BodyState::Deferred ||
+            !deferredBodyIndex.contains(found->second) ||
+            !sourceGraph->isCompilerTrusted(instance.sourceUnit))
+          continue;
+        noteBodyNeed(found->second);
+        requested = true;
+      }
+      if (requested)
+        return std::nullopt;
+    }
     appendStagedWarnings(hir.diagnostics);
     if (hir.program.requiresNativeObjectLayout())
       semanticModel.requireNativeObjectLayout();
@@ -1520,8 +1723,15 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     }
     auto metadata = [&] {
       const PhaseTimeScope metadataScope("constexpr-staged-failure-metadata");
-      return FailureMetadataBuilder().build(*sourceGraph, *sources, hir.program,
-                                            entry->path);
+      auto &session = stagedConstants->failureSources;
+      if (!session || !stagedConstants->enabled ||
+          !session->matches(*sourceGraph, *sources, entry->path)) {
+        session = std::make_shared<FailureMetadataBuilder::Session>(
+            *sourceGraph, *sources, entry->path);
+        if (workMetrics)
+          ++workMetrics->constexprSourceTableBuilds;
+      }
+      return session->build(hir.program);
     }();
     if (!metadata.valid()) {
       needPendingCallees();
@@ -1665,13 +1875,17 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
           compileLimits.constexprDepth - context.work->stagingDepth + 1};
   // Layout queries and raw-region typing use the frontend's checked target
   // layout, the same facts a sizeof/alignof query observes.
+  bool nativeObjectLayout = closure->nativeObjectLayout;
   limits.objectLayout =
-      [this](const SemanticType &type) -> std::optional<ObjectLayout> {
+      [this, &nativeObjectLayout](
+          const SemanticType &type) -> std::optional<ObjectLayout> {
     const LayoutEvaluation layout = evaluateLayout(type);
     if (!layout)
       return std::nullopt;
-    if (layout.nativeRepresentation)
+    if (layout.nativeRepresentation) {
+      nativeObjectLayout = true;
       semanticModel.requireNativeObjectLayout();
+    }
     return ObjectLayout{.size = layout.sizeBytes,
                         .alignment = layout.abiAlignmentBytes};
   };
@@ -1680,6 +1894,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     if (context.procedural) {
       auto execution = closure->staged->evaluateProcedural(
           root.owner, *context.procedural, limits);
+      context.proceduralNativeLayout = nativeObjectLayout;
       context.proceduralResult = std::move(execution.expression);
       context.proceduralDiagnostic = std::move(execution.diagnostic);
       return std::move(execution.execution);
@@ -1748,7 +1963,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                .steps = context.work->steps - stepsBefore,
                .depth = depth,
                .warnings = closure->warnings,
-               .nativeObjectLayout = closure->nativeObjectLayout}]() mutable {
+               .nativeObjectLayout = nativeObjectLayout}]() mutable {
             stagedConstants->record(std::move(recorded));
           });
     return ConstexprEvaluation{.voidCompletion = true, .location = callSite};
@@ -1786,7 +2001,19 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     return std::nullopt;
   };
   if (result) {
-    if (recordable && StagedConstantResults::reusable(*result.value))
+    if (recordable && StagedConstantResults::reusable(*result.value)) {
+      if (!dependencyKey.empty() && closure->warnings.empty()) {
+        DependencyBindings bindings{stagingModel, *cache, {}};
+        if (bindings.value(*result.value)) {
+          auto bytes = encodeStagedConstant(
+              {*result.value, std::move(bindings.identity),
+               context.work->steps - stepsBefore, depth, nativeObjectLayout});
+          writeBodyDependentCache(
+              [cache, dependencyKey, bytes = std::move(bytes)] {
+                cache->retain(dependencyKey, bytes);
+              });
+        }
+      }
       writeBodyDependentCache(
           [stagedConstants,
            recorded = StagedConstantResults::Result{
@@ -1795,9 +2022,10 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                .steps = context.work->steps - stepsBefore,
                .depth = depth,
                .warnings = closure->warnings,
-               .nativeObjectLayout = closure->nativeObjectLayout}]() mutable {
+               .nativeObjectLayout = nativeObjectLayout}]() mutable {
             stagedConstants->record(std::move(recorded));
           });
+    }
     return ConstexprEvaluation{.value = std::move(result.value),
                                .location = callSite};
   }

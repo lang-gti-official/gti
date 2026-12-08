@@ -1743,6 +1743,9 @@ void testConstantEvaluationReuse() {
     repeated += "  require_total(uint64_t(100), uint64_t(5050));\n";
   repeated += "}";
   const auto identical = both(repeated, defaultSteps);
+  expect(identical.first.metrics.constexprSourceTableBuilds == 1 &&
+             identical.second.metrics.constexprSourceTableBuilds >= 20,
+         "staged calls share the source table only inside a reusable request");
   expect(identical.first.result.canGenerateCode() &&
              identical.first.metrics.constexprStagedReuses >= 19 &&
              identical.first.metrics.constexprMirExecutions <
@@ -2129,8 +2132,12 @@ int main() { return read(0, 0) - 42; }
   expect(result.canGenerateCode() && metrics.proceduralExecutions == 3 &&
              metrics.proceduralClosureReuses == 2,
          "a late macro prepares once and executes all three distinct inputs");
-  expect(metrics.stagedMirBodyReuses > 0 && metrics.stagedMirBodyLowerings > 0,
-         "verified staged closures reuse unchanged effect-round bodies");
+  // Each slot specialization has a module and a function. Leave room for
+  // the shared macro closure, but no second pass over the 256 specializations.
+  expect(metrics.stagedMirBodyReuses == 0 &&
+             metrics.stagedMirBodyLowerings >= 2 * 256 &&
+             metrics.stagedMirBodyLowerings <= 2 * 256 + 8,
+         "staged closures must lower the specialization bodies once");
   return failures == 0 ? 0 : 1;
 }
 

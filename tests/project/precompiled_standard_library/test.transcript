@@ -1,0 +1,30 @@
+// A project and the package it depends on bind standard-library code that the toolchain compiled, and link only what they use. A different standard library, or an archive that is damaged or another compiler's, compiles the same program from source and says so.
+$ python3 toolchain.py $GTI
+env GTI_STDLIB_PATH=$DIR/toolchain/stdlib
+$ gti run --verbose
+? 70
+stderr: precompiled standard-library functions
+stderr: <std/vector>:
+$ python3 toolchain.py entries
+$ gti build --verbose
+stderr: gti: cache hit
+$ python3 toolchain.py edit
+$ gti run --verbose
+? 70
+!stderr: precompiled standard-library functions
+stderr: did not use the precompiled standard library: it was not built from this standard library
+stderr: <std/vector>:
+$ python3 toolchain.py restore
+$ gti run --verbose
+? 70
+stderr: gti: cache hit
+$ python3 toolchain.py stale
+$ gti run --verbose
+? 70
+!stderr: precompiled standard-library functions
+stderr: did not use the precompiled standard library: another compiler, runtime or configuration built it
+$ python3 toolchain.py damage
+$ gti run --verbose
+? 70
+!stderr: precompiled standard-library functions
+stderr: did not use the precompiled standard library: its archive is damaged

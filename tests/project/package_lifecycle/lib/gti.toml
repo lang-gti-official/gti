@@ -1,0 +1,8 @@
+manifest-version = 1
+[package]
+name = "gauges"
+version = "1.0.0"
+[targets.gauges]
+kind = "gti-library"
+root = "src/lib.gti"
+library-profile = "package"

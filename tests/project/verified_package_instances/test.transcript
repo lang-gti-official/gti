@@ -1,0 +1,10 @@
+// A compiled dependency's checked generic instances survive unrelated consumer declarations and instantiations.
+$ cd app
+$ gti run --verbose
+? 12
+stderr: verified function bodies
+stderr: function borrow checks
+stderr: Diagnostics: 0 errors, 0 warnings
+$ gti run --no-cache
+? 12
+stderr: Diagnostics: 0 errors, 0 warnings

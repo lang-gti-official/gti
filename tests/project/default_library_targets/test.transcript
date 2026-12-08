@@ -6,4 +6,8 @@ $ sh -c "touch built.marker"
 $ sh -c "sed 's/answer() == 42/answer() > 41/' src/main.gti > edit && mv edit src/main.gti"
 $ gti run --verbose
 stderr: gti: cache hit (compiled library source/configuration/dependency fingerprints match)
+$ gti run --incremental --verbose
+stderr: gti: cache hit (compiled library source/configuration/dependency fingerprints match)
+$ gti run --incremental --codegen-units 4 --verbose
+stderr: gti: cache hit (compiled library source/configuration/dependency fingerprints match)
 $ sh -c "test -z \"$(find build -name '*.gtilib' -newer built.marker -print)\""

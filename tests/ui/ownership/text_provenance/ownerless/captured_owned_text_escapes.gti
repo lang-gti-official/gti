@@ -1,0 +1,28 @@
+// A capture of a local copy of a formal, or of a mutable local view even
+// while it holds a literal, has an owner the compiler cannot name: a lambda
+// cannot store it, and a function cannot return it (L-OWN-02).
+import std.string;
+
+mut std::string_view last = "";
+
+void fromFormal(std::string_view input) {
+  std::string_view copy = input;
+  auto global = [copy]() -> void { last = copy; };  //~ ERROR GTI-S2045
+  global();
+}
+
+std::string_view relay(std::string_view input) {
+  std::string_view copy = input;
+  auto get = [copy]() -> std::string_view { return copy; };
+  return get();  //~ ERROR GTI-S2045
+}
+
+int main() {
+  mut std::string_view changed = "literal";
+  changed = "other";
+  auto keep = [changed]() -> void { last = changed; };  //~ ERROR GTI-S2045
+  keep();
+  fromFormal("literal");
+  std::println(relay("x"));
+  return 0;
+}
