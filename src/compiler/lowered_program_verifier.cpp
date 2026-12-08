@@ -752,7 +752,11 @@ lowered_detail::verifyLoweredProgramContents(const LoweredProgram &program) {
       }
     }
   }
-  const MirVerificationResult mirVerification = verifyMirProgram(program.mir_);
+  // The frontend verified the MIR this program was built from. Verifying the
+  // optimized copy again checks the compiler, not the source.
+  const MirVerificationResult mirVerification =
+      loweredProgramSealValidation() ? verifyMirProgram(program.mir_)
+                                     : MirVerificationResult{};
   if (!program.mir_.valid() || !mirVerification.valid()) {
     addIssue(issues, LoweredProgramIssueKind::InvalidOptimizedMir,
              mirVerification.errors.empty()

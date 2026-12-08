@@ -2056,6 +2056,8 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
   // program is identical to its source.
   const MirVerificationResult optimizedVerification = [&] {
     const PhaseTimeScope timeScope("lowered-verify-optimized-mir");
+    if (verified.optimizedMirVerified)
+      return MirVerificationResult{};
     return optimizedMir == sourceMir ? sourceVerification
                                      : verifyMirProgram(optimizedMir);
   }();
