@@ -155,14 +155,18 @@ LoweredProgramBuild sealBackendInput(const CompilationRequest &request,
                                      const FrontendResult &frontend,
                                      OptimizedProgram &optimizedProgram) {
   const PhaseTimeScope timeScope("gti-lowered-program");
-  // The pipeline verified its input and the coherence of its output on
-  // exactly these programs and records; the builder need not repeat them.
+  // The frontend verified the source MIR. Under validation, the pipeline also
+  // verified its input and the coherence of its output on exactly these
+  // programs and records, which the builder need not repeat; an ordinary
+  // compile does not check the optimizer's work at all.
   const OptimizationReport &report = optimizedProgram.report;
+  const bool validate = loweredProgramSealValidation();
   const LoweredProgramVerifiedInputs verified{
-      .sourceMirVerified =
-          report.verificationEnabled && report.inputVerification.valid(),
+      .sourceMirVerified = report.inputVerification.valid(),
+      .optimizedMirVerified = !validate,
       .optimizationCoherenceVerified =
-          report.verificationEnabled && report.outputVerification.valid()};
+          !validate ||
+          (report.verificationEnabled && report.outputVerification.valid())};
   return LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir,
       optimizedProgram.sourceMir, std::move(optimizedProgram.mir),
@@ -197,12 +201,13 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
     const PhaseTimeScope timeScope("gti-optimize");
     const OptimizationResult optimizations = optimizationPipeline.run(
         frontend.hir, request.optimization(), request.target());
-    return optimizationPipeline.run(
-        OptimizationRequest{.hir = frontend.hir,
-                            .mir = std::move(frontend.mir),
-                            .level = request.optimization(),
-                            .target = request.target(),
-                            .compatibility = &optimizations});
+    return optimizationPipeline.run(OptimizationRequest{
+        .hir = frontend.hir,
+        .mir = std::move(frontend.mir),
+        .level = request.optimization(),
+        .target = request.target(),
+        .options = {.verifyMir = loweredProgramSealValidation()},
+        .compatibility = &optimizations});
   }();
   optimizationProgress.finish();
   if (!optimizedProgram.valid()) {

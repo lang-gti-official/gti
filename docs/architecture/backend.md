@@ -581,7 +581,8 @@ builder seals the value only after every inventory check passes, never
 re-checking a seal it has just computed, and each consumer verifies the seal
 once; an unsealed program is rejected. Outside validation mode neither prints
 the program. Each consumer verifies the complete inventory once in either
-mode. `verifiedLoweredProgram` returns a
+mode, and verifies the optimized MIR itself only in validation mode: the
+frontend verified the MIR it was built from. `verifiedLoweredProgram` returns a
 `VerifiedLoweredProgram`, owning evidence about that exact immutable value.
 A seal match alone is insufficient: the deterministic inspection print is not
 an exhaustive serialization of every verified invariant. For example, changing

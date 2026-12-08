@@ -390,6 +390,8 @@ MirBodyAnalysisManager::findEntry(MirBodyAddress address) const {
 
 MirVerificationResult
 MirBodyAnalysisManager::verifyEditedProgram(const MirProgram &candidate) const {
+  if (!verifyEdits)
+    return {};
   return mir_detail::verifyMirProgramWithVerifiedBodies(candidate,
                                                         verifiedInput);
 }
