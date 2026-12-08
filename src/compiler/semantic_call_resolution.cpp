@@ -847,7 +847,7 @@ auto SemanticVisitor::Impl::analyzeLambdaCall(
   }
   valid = validateCallReceiverAvailable(semanticPlace(call.callee()),
                                         expressionToken(call.callee()),
-                                        call.paren()) &&
+                                        expressionToken(call.callee())) &&
           valid;
   const auto receiver = loanPlace(call.callee());
   if (access == AccessMode::Mutable)
@@ -5896,7 +5896,8 @@ auto SemanticVisitor::Impl::validateSelectedFunction(
   }
   if (member != nullptr && !function.staticMember &&
       !validateCallReceiverAvailable(semanticPlace(member->object()),
-                                     expressionToken(member->object()), paren))
+                                     expressionToken(member->object()),
+                                     member->name()))
     return false;
   const AccessMode selectedReceiverAccess =
       receiverAllowsMutation(function.receiverMutability)
@@ -7342,8 +7343,10 @@ auto SemanticVisitor::Impl::resolveOperator(
   }
   if (receiverState
           ? !validateCallReceiverAvailable(receiverState->place, token, token)
-          : !validateCallReceiverAvailable(semanticPlace(receiver),
-                                           expressionToken(receiver), token))
+          : !isExplicitMoveReceiver(receiver) &&
+                !validateCallReceiverAvailable(semanticPlace(receiver),
+                                               expressionToken(receiver),
+                                               expressionToken(receiver)))
     return std::nullopt;
   const bool temporaryReceiver =
       selectedReceiverMode == CallReceiverMode::FreshTemporaryRead ||

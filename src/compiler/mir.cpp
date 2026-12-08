@@ -3353,16 +3353,63 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                                   place.type.kind == SemanticType::Reference));
                        });
   };
+  const auto textType = [](const SemanticType &type) {
+    return type.kind == SemanticType::StringView ||
+           type.kind == SemanticType::CString;
+  };
+  // Part of a view is text of whatever the view holds. Each call of a
+  // function answers for the text it passes; a lambda's or a constructor's
+  // does not.
+  const auto viewOfFormal = [&](const auto &self, MirLoanId id,
+                                std::size_t depth) -> bool {
+    const auto *loan = body.findLoan(id);
+    const auto *source = loan ? body.findPlace(loan->source) : nullptr;
+    if (body.kind != MirBodyKind::Function || !source || depth == 0 ||
+        source->root != MirPlaceRootKind::Binding ||
+        !source->projections.empty() || !textType(source->type) ||
+        !loan->additionalDependencies.empty())
+      return false;
+    return source->initiallyAvailable ||
+           std::all_of(
+               body.loans.begin(), body.loans.end(), [&](const MirLoan &held) {
+                 return std::find(held.carriers.begin(), held.carriers.end(),
+                                  source->binding) == held.carriers.end() ||
+                        self(self, held.id, depth - 1);
+               });
+  };
   const auto bodyText = [&](MirLoanId id) {
-    if (!bodyDependency(id))
+    if (!bodyDependency(id) || viewOfFormal(viewOfFormal, id, 8))
       return false;
     const auto *loan = body.findLoan(id);
-    return std::any_of(
-        body.values.begin(), body.values.end(), [&](const MirValue &value) {
-          return loan->producedBy != 0 && value.sourceValue == loan->producedBy &&
-                 (value.info.type.kind == SemanticType::StringView ||
-                  value.info.type.kind == SemanticType::CString);
-        });
+    return loan->producedBy != 0 &&
+           std::any_of(body.values.begin(), body.values.end(),
+                       [&](const MirValue &value) {
+                         return value.sourceValue == loan->producedBy &&
+                                textType(value.info.type);
+                       });
+  };
+  // A by-value parameter this body hands on, to its caller or another owner.
+  const auto movedFormal = [&](const MirCarrierRoot &root) {
+    return root.kind == MirPlaceRootKind::Binding &&
+           std::any_of(
+               body.blocks.begin(), body.blocks.end(),
+               [&](const MirBlock &block) {
+                 return std::any_of(
+                     block.instructions.begin(), block.instructions.end(),
+                     [&](const MirInstruction &instruction) {
+                       const auto *place =
+                           !instruction.tombstone &&
+                                   instruction.kind ==
+                                       MirInstructionKind::Move &&
+                                   instruction.operands.size() == 1
+                               ? body.findPlace(
+                                     instruction.operands.front().place)
+                               : nullptr;
+                       return place && place->initiallyAvailable &&
+                              place->root == MirPlaceRootKind::Binding &&
+                              place->binding == root.identity;
+                     });
+               });
   };
   std::unordered_map<MirInstructionId,
                      std::vector<const MirPersistentStorageAccess *>>
@@ -5097,7 +5144,7 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
         if (const auto read = carried.unavailableReads.find(instruction.id);
             read != carried.unavailableReads.end() && read->second)
           for (const auto loan : *read->second)
-            if ((plainStoredDependency(loan) || bodyDependency(loan) ||
+            if ((plainStoredDependency(loan) || bodyText(loan) ||
                  (observingCleanup && body.findLoan(loan) &&
                   body.findLoan(loan)->lifecycleBound)) &&
                 instruction.loan != loan) {
@@ -5116,7 +5163,7 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
       if (const auto stored = carried.storeInputsByTarget.find(instruction.id);
           !instruction.tombstone && stored != carried.storeInputsByTarget.end())
         for (const auto &[target, held] : stored->second)
-          if (held && callerStorage(target))
+          if (held && (callerStorage(target) || movedFormal(target)))
             for (const auto loan : *held)
               if (bodyText(loan)) {
                 auto rejected = failure(body, owner,

@@ -2937,7 +2937,8 @@ MirRetainingStoreEffects deriveSourceEffects(
   const auto origins = [&](const auto &self, MirLoanId id,
                            std::vector<Root> &result) -> bool {
     const auto *loan = body.findLoan(id);
-    if (!loan || loan->storedDependency ||
+    // An entry's stored dependency is what its formal refers to holds.
+    if (!loan || (loan->storedDependency && !loan->entry) ||
         std::find(visiting.begin(), visiting.end(), id) != visiting.end())
       return false;
     visiting.push_back(id);

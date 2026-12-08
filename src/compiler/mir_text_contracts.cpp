@@ -375,6 +375,7 @@ private:
   // outlive the call (L-OWN-02).
   std::vector<std::set<OwnerlessTextField>> fieldRequirements;
   std::vector<std::set<std::size_t>> constructorRequirements;
+  std::map<HirConstructorInstanceId, std::set<std::size_t>> bodyStores;
   // Per constructor: the formals that initialize exactly one text field path
   // and reach no other text initializer, keyed to that path.
   std::vector<std::map<std::size_t, TextFieldPath>> constructorTextFields;
@@ -2865,6 +2866,149 @@ private:
                        });
   }
 
+  void unrepresentedRetention(const TextBody &context, std::size_t owner,
+                              MirBlockId block,
+                              const MirInstruction &instruction,
+                              std::string message) {
+    result.errors.push_back(
+        {.bodyKind = context.body.kind,
+         .owner = owner,
+         .block = block,
+         .instruction = instruction.id,
+         .message = std::move(message),
+         .borrow = {.kind = MirBorrowRejectionKind::UnrepresentedRetention}});
+  }
+
+  const MirCarrierFlow &carriers(const MirBody &body) {
+    auto [flow, fresh] = retainingInputFlows.try_emplace(&body);
+    if (fresh)
+      flow->second = carrierAnalysis.flow(body);
+    return flow->second;
+  }
+
+  const MirRetainingStoreEffects &
+  retainedBy(const MirFunctionInstance &target) {
+    auto [effect, fresh] = retainingWrites.try_emplace(target.id);
+    if (fresh)
+      effect->second = carrierAnalysis.retainingStores(target.id);
+    return effect->second;
+  }
+
+  // Text that an object carries moves with it. A callee whose stores are not
+  // resolved may keep the object, and this body would no longer know it.
+  void verifyMovedText(const TextBody &context, std::size_t owner,
+                       MirBlockId block, const MirInstruction &instruction) {
+    if (instruction.kind != MirInstructionKind::Call ||
+        instruction.dispatch != CallDispatch::Static ||
+        !instruction.functionTarget)
+      return;
+    const auto stored = [](const MirLoan &loan) {
+      return loan.kind == MirLoanKind::Stored;
+    };
+    if (std::none_of(context.body.loans.begin(), context.body.loans.end(),
+                     stored))
+      return;
+    const auto *target =
+        program.findFunctionInstance(*instruction.functionTarget);
+    if (!target)
+      return;
+    for (std::size_t index = 0; index < target->parameterTypes.size() &&
+                                index < instruction.operands.size();
+         ++index) {
+      if (target->parameterTypes[index].kind != SemanticType::Class)
+        continue;
+      const auto &operand = instruction.operands[index];
+      const auto *producer = operand.kind == MirOperandKind::Value
+                                 ? definition(context.body, operand.value)
+                                 : nullptr;
+      if (!producer || retainedBy(*target).complete)
+        continue;
+      const auto &flow = carriers(context.body);
+      const auto read = flow.reads.find(producer->id);
+      if (read == flow.reads.end() || !read->second ||
+          std::none_of(read->second->begin(), read->second->end(),
+                       [&](MirLoanId id) {
+                         const auto *loan = context.body.findLoan(id);
+                         return loan && stored(*loan);
+                       }) ||
+          !mayStoreText(program, target->parameterTypes[index]) ||
+          !hasMutableRetainingDestination(program, *target))
+        continue;
+      unrepresentedRetention(context, owner, block, instruction,
+                             "moved text crosses unresolved retaining effects");
+    }
+  }
+
+  // The text formals that a constructor's body passes to a call that stores
+  // them outside the body's own locals.
+  const std::set<std::size_t> &
+  constructorBodyStores(HirConstructorInstanceId id) {
+    auto [cached, fresh] = bodyStores.try_emplace(id);
+    const auto *constructor =
+        fresh ? program.findConstructorInstance(id) : nullptr;
+    if (!constructor ||
+        std::none_of(constructor->parameterTypes.begin(),
+                     constructor->parameterTypes.end(), textType))
+      return cached->second;
+    const TextBody context{.body = constructor->body,
+                           .types = constructor->parameterTypes,
+                           .bindings = constructor->parameterBindings,
+                           .constructor = constructor};
+    std::set<std::size_t> stored;
+    for (const auto &block : constructor->body.blocks)
+      for (const auto &instruction : block.instructions) {
+        const auto *target =
+            !instruction.tombstone &&
+                    instruction.kind == MirInstructionKind::Call &&
+                    instruction.dispatch == CallDispatch::Static &&
+                    instruction.functionTarget
+                ? program.findFunctionInstance(*instruction.functionTarget)
+                : nullptr;
+        if (!target)
+          continue;
+        for (std::size_t index = 0; index < target->parameterTypes.size() &&
+                                    index < instruction.operands.size();
+             ++index) {
+          if (!textType(target->parameterTypes[index]))
+            continue;
+          const auto origin = sources(context, instruction.operands[index]);
+          if (origin.parameters.empty())
+            continue;
+          const auto &effect = retainedBy(*target);
+          const bool retains =
+              effect.complete
+                  ? std::any_of(effect.effects.begin(), effect.effects.end(),
+                                [&](const auto &retained) {
+                                  return retained.source.kind ==
+                                             MirPlaceRootKind::Binding &&
+                                         mirRetainingParameterIndex(
+                                             target->body,
+                                             target->parameterTypes,
+                                             target->parameterBindings,
+                                             retained.source) == index;
+                                })
+                  : hasMutableRetainingDestination(program, *target);
+          if (!retains)
+            continue;
+          const auto &flow = carriers(constructor->body);
+          const auto roots = flow.storeTargets.find(instruction.id);
+          if (effect.complete && roots != flow.storeTargets.end() &&
+              !roots->second.empty() &&
+              std::all_of(roots->second.begin(), roots->second.end(),
+                          [&](const MirCarrierRoot &root) {
+                            return root.kind == MirPlaceRootKind::Binding &&
+                                   std::find(context.bindings.begin(),
+                                             context.bindings.end(),
+                                             root.identity) ==
+                                       context.bindings.end();
+                          }))
+            continue;
+          stored.insert(origin.parameters.begin(), origin.parameters.end());
+        }
+      }
+    return bodyStores[id] = std::move(stored);
+  }
+
   std::set<std::size_t> scan(const TextBody &context, std::size_t owner,
                              bool diagnose,
                              std::set<OwnerlessTextField> *fieldNeeds = nullptr,
@@ -3328,13 +3472,17 @@ private:
                   represented = input != call->second.end() && input->second &&
                                 !input->second->empty();
                 }
+                // Storage this body cannot name keeps nothing borrowed.
+                const auto destinations =
+                    flow->second.storeTargets.find(instruction.id);
+                represented = represented &&
+                              destinations != flow->second.storeTargets.end() &&
+                              !destinations->second.empty();
                 // Lambda signatures do not publish retaining-input relations.
                 // A formal may feed local storage, whose lifetime ends with
                 // this invocation, but cannot silently escape through another
                 // reference formal or the captured environment.
                 if (lambdaFormal) {
-                  const auto destinations =
-                      flow->second.storeTargets.find(instruction.id);
                   represented =
                       destinations != flow->second.storeTargets.end() &&
                       !destinations->second.empty() &&
@@ -3360,6 +3508,30 @@ private:
                        .borrow = {.kind = MirBorrowRejectionKind::
                                       UnrepresentedRetention}});
               }
+          }
+        }
+        if (diagnose)
+          verifyMovedText(context, owner, block.id, instruction);
+        if (diagnose && instruction.constructorTarget &&
+            (instruction.kind == MirInstructionKind::Construct ||
+             instruction.kind == MirInstructionKind::InitializeBase ||
+             instruction.intrinsic == IntrinsicKind::ObjectConstructOwned)) {
+          // Construction publishes no retaining-input relation for what a
+          // constructor's body stores.
+          const std::size_t first =
+              instruction.intrinsic == IntrinsicKind::ObjectConstructOwned ? 2
+                                                                           : 0;
+          for (const auto index :
+               constructorBodyStores(*instruction.constructorTarget)) {
+            if (index + first >= instruction.operands.size())
+              continue;
+            const auto origin =
+                sources(context, instruction.operands[index + first]);
+            if (!origin.known || !origin.parameters.empty())
+              unrepresentedRetention(
+                  context, owner, block.id, instruction,
+                  "constructor retains text without an owner or ownerless "
+                  "producer proof");
           }
         }
         const std::set<std::size_t> *required = nullptr;

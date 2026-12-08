@@ -10033,13 +10033,10 @@ auto SemanticVisitor::Impl::validateCallReceiverAvailable(
   const SourceSpan call = tokenSpan(location);
   const bool movedByArgument = std::any_of(
       moves.sites.begin(), moves.sites.end(), [&](const SourceSpan &site) {
-        return site.source != call.source || site.start > call.start;
+        return site.source == call.source && site.start > call.start;
       });
-  if (!movedByArgument && std::any_of(diagnostics.begin(), diagnostics.end(),
-                                      [](const Diagnostic &diagnostic) {
-                                        return diagnostic.code == "GTI-S2018";
-                                      }))
-    return false;
+  if (!movedByArgument)
+    return true;
   if (whole)
     reportUnavailableValue(use, *place.root, place.root->declaration.lexeme);
   else
