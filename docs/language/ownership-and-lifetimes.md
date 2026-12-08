@@ -1736,7 +1736,7 @@ payload, and the same unique-owner proof for its boxed fallback. Neither the
 public owner type nor the method name is compiler-recognized. The inline
 payload policy still requires inert cleanup and failure-free relocation;
 consuming access does not grant eligibility to cleanup-bearing payloads.
-Stored lambdas keep their exact closure identity and read-invocation policy;
+Stored lambdas keep their exact closure identity and invocation policy;
 fixed arguments and expanded argument packs use the same retained checkpoint.
 Explicit extraction into a local remains an actual ownership transfer and
 retains that local's ordinary cleanup scope.
@@ -1754,12 +1754,14 @@ for those fields. Moving a separate local owned value inside the destructor
 remains an ordinary permitted ownership transfer.
 
 An explicitly moved lambda with owned captures uses the same full-expression
-lifetime. Its environment is moved before argument evaluation, read invocation
-aliases that environment, and capture cleanup runs exactly once at the normal
+lifetime. Its environment is moved before argument evaluation, invocation uses that
+environment in place, and capture cleanup runs exactly once at the normal
 or failure boundary. This also applies to an exact lambda moved into a generic
 by-value parameter and invoked there: that callee's full expression owns the
-receiver lifetime, not the caller's surrounding expression. Capture fields
-remain immutable; consuming the environment does not make its fields mutable.
+receiver lifetime, not the caller's surrounding expression. Consuming the
+environment does not make its captures mutable; only `mut` in the capture list
+does (see [Changing And Moving Out Owned
+Captures](#changing-and-moving-out-owned-captures)).
 
 Source-defined `std::function<R(Args...) &&>` and
 `std::move_only_function<R(Args...) &&>` use this rule for erased invocation.
@@ -1781,12 +1783,11 @@ possibly moved constant element. This is a safety fallback, not a backend
 array limitation.
 
 References are borrows and cannot be consumed. Globals require interprocedural
-state, dynamic indexes lack an exact element identity, and an already-created
-lambda capture is an immutable environment field, so those places remain
-rejected as direct `std::move` sources. The explicit
-`[owned = std::move(source)]` initializer instead moves one enclosing local or
-by-value parameter while constructing the closure; it is not movement from a
-capture field.
+state and dynamic indexes lack an exact element identity, so those places
+remain rejected as direct `std::move` sources. The explicit
+`[owned = std::move(source)]` initializer moves one enclosing local or by-value
+parameter while constructing the closure. The lambda's body may move it out
+again, which makes the lambda callable once.
 Fields reached through a borrowed reference are also rejected because the
 owner state cannot be updated. Passing a temporary to `std::move` is rejected
 because the temporary is already a value.
@@ -1911,6 +1912,55 @@ element retains an exclusive entry capability over its caller-owned referent,
 not ownership of that referent. Ordinary call-site exclusivity rules reject
 overlapping mutable/mutable and mutable/read-only inputs before the pack is
 formed. Forwarding does not make the immutable grouped binding reseatable.
+
+### Changing And Moving Out Owned Captures
+
+A lambda's owned captures, `[name]` and `[name = std::move(source)]`, are
+read-only in its body unless the capture list marks them `mut`:
+
+```gti
+int total = 10;
+mut auto add = [mut total](int amount) -> int {
+  total += amount;
+  return total;
+};
+add(1);  // 11
+add(1);  // 12; the enclosing `total` is still 10
+```
+
+`mut` works the same way with a move: `[mut items = std::move(items)]`. The
+change is kept between calls, so a lambda with a `mut` capture needs mutable
+access to be called: a `mut` binding or parameter, or
+`std::function<R(Args...) mut>`. A lambda called where it is written, or
+through `std::move`, belongs to the calling expression and needs no binding.
+Copying such a lambda copies its captures, and each copy then changes its own.
+
+The body may also move an owned capture out. The whole capture needs no `mut`;
+moving one field of it does:
+
+```gti
+auto deliver = [message = std::move(message)]() -> std::string {
+  return std::move(message);
+};
+std::string text = std::move(deliver)();
+```
+
+A lambda that moves a capture out can be called only once, so calling it
+consumes it: call it as `std::move(deliver)()` or where it is written. Calling
+it any other way is an error (GTI-S2046), including in a generic function that
+might call its parameter again. This holds even when the body moves the
+capture on only one path, or assigns it a new value afterwards. Captures the
+body did not move out are destroyed as usual after the call.
+
+Two kinds of capture stay as they were. A `mut` owned capture cannot have a
+type that may hold a reference or a text view (GTI-S2027), since the body
+could then store something in it that does not outlive the lambda. And a
+capture that already holds a checked reference cannot be moved out
+(GTI-S2018).
+
+In a generic function, a lambda has the same calling rules in every instance.
+A lambda whose body moves a capture out only inside an `if constexpr` branch
+that the generic check did not select is rejected (GTI-S2018).
 
 ### Borrowing Captures And Callable Views
 

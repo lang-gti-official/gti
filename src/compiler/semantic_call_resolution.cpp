@@ -820,11 +820,29 @@ auto SemanticVisitor::Impl::analyzeLambdaCall(
       lambda->capability == CallableInvocationCapability::Mutable
           ? AccessMode::Mutable
           : AccessMode::ReadOnly;
-  if (access == AccessMode::Mutable && !isMutableObject(call.callee())) {
+  // A moved or fresh closure belongs to this expression alone.
+  const ExpressionInfo *calleeInfo =
+      call.callee() ? semanticModel.findExpression(*call.callee()) : nullptr;
+  const bool ownedCallee =
+      calleeInfo != nullptr && calleeInfo->category == ValueCategory::Value;
+  if (access == AccessMode::Mutable && !ownedCallee &&
+      !isMutableObject(call.callee())) {
     report(expressionToken(call.callee()),
-           "A callback with an exclusive mutable capture requires mutable "
-           "access to the callback.",
+           "A callback with a mutable capture requires mutable access to the "
+           "callback.",
            "GTI-S2046");
+    valid = false;
+  }
+  // A generic callable parameter's own contract reports a repeated call.
+  if (lambda->capability == CallableInvocationCapability::Once &&
+      !ownedCallee && !callableSignatureRequirement(call)) {
+    Diagnostic diagnostic = makeDiagnostic(
+        "GTI-S2046", DiagnosticPhase::Semantics, expressionToken(call.callee()),
+        "This lambda moves out of a capture, so it can be called only once.");
+    diagnostic.hints.emplace_back(
+        "Consume it with std::move(value)(...), which makes it unavailable "
+        "afterwards.");
+    diagnostics.emplace_back(std::move(diagnostic));
     valid = false;
   }
   const auto receiver = loanPlace(call.callee());

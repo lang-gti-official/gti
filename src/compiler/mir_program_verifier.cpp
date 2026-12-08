@@ -21929,11 +21929,11 @@ verifyMirProgramContracts(const MirProgram &program,
     if (lambdaEntry) {
       const MirLambdaInstance *target =
           program.findLambda(*adapter.lambdaTarget);
-      exactEntry =
-          exactEntry && target != nullptr && target->type == adapter.taskType &&
-          target->returnType == adapter.resultType &&
-          target->parameterTypes.empty() &&
-          adapter.targetInvocation == CallableInvocationCapability::Read;
+      exactEntry = exactEntry && target != nullptr &&
+                   target->type == adapter.taskType &&
+                   target->returnType == adapter.resultType &&
+                   target->parameterTypes.empty() &&
+                   adapter.targetInvocation == target->capability;
     }
     const bool exactSpawn =
         spawn != nullptr &&
@@ -24883,12 +24883,34 @@ verifyMirProgramContracts(const MirProgram &program,
            .message = "lambda capture ownership metadata has the wrong size"});
     } else {
       std::unordered_set<SymbolId> exactCaptureSymbols;
-      const auto expectedCapability =
+      // A body that moves out of an owned capture leaves its environment
+      // without it, so nothing may invoke that closure again.
+      const auto consumes = [&](const MirOperand &operand) {
+        const MirPlace *place = operand.kind == MirOperandKind::Move
+                                    ? instance.body.findPlace(operand.place)
+                                    : nullptr;
+        return place != nullptr && place->capture != 0;
+      };
+      const bool consumesCapture = std::any_of(
+          instance.body.blocks.begin(), instance.body.blocks.end(),
+          [&](const MirBlock &block) {
+            return std::any_of(
+                block.instructions.begin(), block.instructions.end(),
+                [&](const MirInstruction &instruction) {
+                  return std::any_of(instruction.operands.begin(),
+                                     instruction.operands.end(), consumes) ||
+                         (instruction.receiver &&
+                          consumes(*instruction.receiver));
+                });
+          });
+      const bool borrowsMutably =
           std::find(instance.captureModes.begin(), instance.captureModes.end(),
-                    LambdaCaptureMode::BorrowMut) != instance.captureModes.end()
-              ? CallableInvocationCapability::Mutable
-              : CallableInvocationCapability::Read;
-      if (instance.capability != expectedCapability)
+                    LambdaCaptureMode::BorrowMut) !=
+          instance.captureModes.end();
+      if ((consumesCapture &&
+           instance.capability != CallableInvocationCapability::Once) ||
+          (borrowsMutably &&
+           instance.capability == CallableInvocationCapability::Read))
         result.errors.push_back(
             {.bodyKind = MirBodyKind::Lambda,
              .owner = instance.id,
@@ -24955,8 +24977,10 @@ verifyMirProgramContracts(const MirProgram &program,
              (place.root != MirPlaceRootKind::Symbol || !exactPlaceType ||
               place.type != *exactPlaceType ||
               (place.access == AccessMode::Mutable &&
-               instance.captureModes[exactCapture - 1] !=
-                   LambdaCaptureMode::BorrowMut)))) {
+               instance.capability == CallableInvocationCapability::Read) ||
+              (place.access == AccessMode::Mutable &&
+               instance.captureModes[exactCapture - 1] ==
+                   LambdaCaptureMode::BorrowRead)))) {
           result.errors.push_back(
               {.bodyKind = MirBodyKind::Lambda,
                .owner = instance.id,

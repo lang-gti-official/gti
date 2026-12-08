@@ -8112,7 +8112,8 @@ auto SemanticVisitor::Impl::visitAssignExpr(const Assign &expr) -> void {
             ? "A shared capture is read-only; use '[mut &name]' when the "
               "source permits exclusive mutable access."
         : symbol.lambdaCapture
-            ? "Lambda captures are value snapshots and remain immutable."
+            ? "A lambda capture is an immutable snapshot unless the capture "
+              "list declares it '[mut name]'."
         : symbol.constant
             ? "A constant cannot be mutated; use separate mutable storage if a "
               "changing value is needed."
@@ -11828,9 +11829,10 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   std::unordered_set<std::string> capturedNames;
   std::vector<LambdaCaptureInfo> captures;
   std::vector<SemanticLoanDependency> captureDependencies;
+  bool mutableCaptures = false;
   Scope captureScope;
   // Capture initializers run in the enclosing scope, where an enclosing
-  // closure's captures are no places; this body's own captures are.
+  // closure's captures are not borrowable; this body's own captures are.
   struct CaptureListScope {
     bool &flag;
     bool enclosing;
@@ -11838,6 +11840,9 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   } captureListScope{analyzingCaptureList, analyzingCaptureList};
   analyzingCaptureList = true;
   for (const LambdaCapture &capture : expr.captures()) {
+    // A borrowing capture cannot name an enclosing closure's capture; a copy
+    // or move of one reads or consumes that environment field.
+    analyzingCaptureList = capture.borrow.has_value();
     if (!capturedNames.insert(capture.name.lexeme).second) {
       report(capture.name,
              "Lambda capture '" + capture.name.lexeme +
@@ -11995,10 +12000,22 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
              "GTI-S2027");
     }
 
+    const bool mutableCapture = capture.mutKeyword.has_value();
+    if (mutableCapture && !isBorrowingCapture(mode) &&
+        mayCarryBorrow(captureType)) {
+      // A body could otherwise store a borrow of one invocation's values in
+      // the environment, which outlives that invocation.
+      report(capture.name,
+             "A mutable lambda capture must own its value, but type '" +
+                 typeSpelling(captureType) +
+                 "' holds a reference or a view of text.",
+             "GTI-S2027");
+    }
+    mutableCaptures = mutableCaptures || mutableCapture;
     const SymbolId sourceSymbol = toolingSymbolFor(sourceBinding);
-    const SymbolId bindingSymbol = recordBindingOccurrence(
-        capture.name, captureType, mode == LambdaCaptureMode::BorrowMut,
-        SemanticBindingKind::LambdaCapture);
+    const SymbolId bindingSymbol =
+        recordBindingOccurrence(capture.name, captureType, mutableCapture,
+                                SemanticBindingKind::LambdaCapture);
     semanticModel.recordLambdaCaptureMode(bindingSymbol, mode);
     if (isBorrowingCapture(mode)) {
       const auto sourceLoan = retainedDependencySource(capture.initializer);
@@ -12060,7 +12077,7 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
         capture.name.lexeme,
         Symbol{.type = captureType,
                .sourceUnit = sourceBinding.sourceUnit,
-               .assignable = mode == LambdaCaptureMode::BorrowMut,
+               .assignable = mutableCapture,
                .declaration = capture.name,
                .lambdaCapture = true,
                .ownerlessText = ownerlessCapture,
@@ -12124,10 +12141,6 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
                            : enclosingScopes.back().sourceDebugOwner,
                        sourceExpansion);
   currentReturnType = returnType;
-  const bool mutableCaptures =
-      std::any_of(captures.begin(), captures.end(), [](const auto &capture) {
-        return capture.mode == LambdaCaptureMode::BorrowMut;
-      });
   currentReceiverMutability = mutableCaptures ? ReceiverMutability::Mutable
                                               : ReceiverMutability::ReadOnly;
   loanFlow = {};
@@ -12266,6 +12279,23 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   // that is ever given it, leaves the result for local use (L-OWN-02).
   const bool lambdaCapturedText =
       finalizeCapturedText() || currentLambdaReturn->capturedText;
+  bool consumesCapture = currentLambdaReturn->consumesCapture;
+  // Callers know a closure by its source lambda, so its instances share one
+  // invocation capability, the one the symbolic analysis found.
+  if (lexicalLambda != nullptr) {
+    const bool declared =
+        lexicalLambda->capability == CallableInvocationCapability::Once;
+    if (consumesCapture && !declared) {
+      report(expr.bracket(),
+             "Whether this lambda moves out of a capture depends on a "
+             "compile-time branch, which is not supported.",
+             "GTI-S2018");
+      diagnostics.back().hints.emplace_back(
+          "Move the capture on every path that generic code selects, or "
+          "select between two lambdas.");
+    }
+    consumesCapture = declared;
+  }
   currentLambdaReturn = enclosingLambdaReturn;
   if (returnType != SemanticType::Void && returnType != SemanticType::Unknown &&
       summarizeFlow(expr.body()).canFallThrough &&
@@ -12358,9 +12388,10 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
                  .parameterTypes = std::move(parameterTypes),
                  .captures = std::move(captures),
                  .traits = lambdaTraitsForCaptures(captureTypes),
-                 .capability = mutableCaptures
-                                   ? CallableInvocationCapability::Mutable
-                                   : CallableInvocationCapability::Read,
+                 .capability =
+                     consumesCapture   ? CallableInvocationCapability::Once
+                     : mutableCaptures ? CallableInvocationCapability::Mutable
+                                       : CallableInvocationCapability::Read,
                  .returnBorrowOrigin = lambdaReturnOrigin,
                  .returnBorrowParameter = lambdaReturnParameter,
                  .returnBorrowAccess = lambdaReturnAccess,
@@ -17863,7 +17894,7 @@ auto SemanticVisitor::Impl::analyzeInferredVariable(
           ? semanticModel.findLambda(inferredType.lambdaId)
           : nullptr;
   if (inferredLambda != nullptr && declaration.isMutable() &&
-      inferredLambda->capability != CallableInvocationCapability::Mutable) {
+      inferredLambda->capability == CallableInvocationCapability::Read) {
     report(declaration.name(),
            "Lambda bindings are immutable; captured snapshots cannot be "
            "made mutable with 'mut auto'.",

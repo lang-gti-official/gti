@@ -2865,7 +2865,7 @@ verifyHirProgramPlans(const SemanticModel &semantics,
           exactEntry && target != nullptr && target->type == adapter.taskType &&
           target->returnType == threadTaskResults[index] &&
           target->parameterTypes.empty() &&
-          adapter.targetInvocation == CallableInvocationCapability::Read;
+          adapter.targetInvocation == target->capability;
     }
     if (adapter.id != index + 1 || adapter.spawnValue == 0 ||
         adapter.taskType == SemanticType::Unknown ||

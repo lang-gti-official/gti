@@ -8518,8 +8518,8 @@ auto SemanticVisitor::Impl::appendReadOnlyPlaceContext(
         "owner; otherwise keep this operation read-only.");
   } else if (symbol->lambdaCapture) {
     diagnostic.hints.emplace_back(
-        "This capture is an immutable value snapshot; changing its source "
-        "binding does not make the captured value mutable.");
+        "This capture is an immutable value snapshot; capture it as "
+        "'[mut name]' to let the body change the lambda's own value.");
   } else if (symbol->constant) {
     diagnostic.hints.emplace_back(
         "A constant cannot be mutated; use separate mutable storage if a "
@@ -9569,7 +9569,8 @@ auto SemanticVisitor::Impl::tracksValueState(const Symbol &symbol) const
     -> bool {
   const bool localValue =
       symbol.bindingKind == SemanticBindingKind::LocalVariable ||
-      symbol.bindingKind == SemanticBindingKind::Parameter;
+      symbol.bindingKind == SemanticBindingKind::Parameter ||
+      symbol.bindingKind == SemanticBindingKind::LambdaCapture;
   return localValue && symbol.type.kind != SemanticType::Reference &&
          (typeTraits(symbol.type).movable || packRequiresMove(symbol.type));
 }
@@ -9618,14 +9619,15 @@ auto SemanticVisitor::Impl::receiverStateSymbol() -> Symbol * {
 
 auto SemanticVisitor::Impl::placeForSymbol(Symbol &symbol) -> SemanticPlace {
   // A by-reference capture is a checked reference held by the closure
-  // environment. Inside the body its referent places follow the same overlap
-  // rules as a reference parameter's.
+  // environment, and a by-value capture is an object it owns. Inside the body
+  // their places follow the same overlap rules as a reference parameter's and
+  // a local's.
   if (symbol.bindingKind == SemanticBindingKind::LocalVariable ||
       symbol.bindingKind == SemanticBindingKind::Parameter ||
       symbol.bindingKind == SemanticBindingKind::GlobalVariable ||
       symbol.bindingKind == SemanticBindingKind::StaticField ||
       (symbol.bindingKind == SemanticBindingKind::LambdaCapture &&
-       symbol.type.kind == SemanticType::Reference && !analyzingCaptureList)) {
+       !analyzingCaptureList)) {
     return {.root = &symbol, .rootIdentity = toolingSymbolFor(symbol)};
   }
   if (symbol.bindingKind == SemanticBindingKind::Field &&
