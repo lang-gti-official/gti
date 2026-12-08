@@ -994,7 +994,9 @@ on declaration-wide registration. It currently:
    inheritance. A class or enum generic parameter's inline concept constraint
    is recorded in step 1 but resolved only after every concept resolves,
    because the concept's requirement types may name aliases or classes that
-   step 1 has not reached;
+   step 1 has not reached. Class and enum type defaults resolve in step 1 with
+   their constraints deferred for the same reason; step 8 checks each default's
+   closed components at its declaration, whether or not a use selects it;
 3. registers function generic parameters and namespace symbols;
 4. collects root native-storage symbols, class members, and summary-only
    namespace-global storage identities;

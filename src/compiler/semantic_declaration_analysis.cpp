@@ -2251,8 +2251,13 @@ auto SemanticVisitor::Impl::resolveEnumGenericDefaults(EnumId id) -> void {
   currentNamespace = info.namespaceScope;
   currentSourceUnit = info.sourceUnit;
   const auto before = diagnostics.size();
+  // Concepts and class members register later, so a constraint checked here
+  // would pass or fail by accident; see validateNominalGenericDefaults.
+  const bool enclosingDeferral = deferringNominalDefaultConstraints;
+  deferringNominalDefaultConstraints = true;
   resolveGenericParameterDefaults(info.declaration->genericParameters(),
                                   info.genericParameters, info.namespaceScope);
+  deferringNominalDefaultConstraints = enclosingDeferral;
   info.defaultsState = diagnostics.size() == before
                            ? EnumInfo::DefaultsState::Resolved
                            : EnumInfo::DefaultsState::Invalid;
@@ -3419,8 +3424,13 @@ auto SemanticVisitor::Impl::resolveClassGenericDefaults(ClassId id) -> void {
   currentNamespace = info.namespaceScope;
   currentSourceUnit = info.sourceUnit;
   const auto before = diagnostics.size();
+  // Concepts and class members register later, so a constraint checked here
+  // would pass or fail by accident; see validateNominalGenericDefaults.
+  const bool enclosingDeferral = deferringNominalDefaultConstraints;
+  deferringNominalDefaultConstraints = true;
   resolveGenericParameterDefaults(info.declaration->genericParameters(),
                                   info.genericParameters, info.namespaceScope);
+  deferringNominalDefaultConstraints = enclosingDeferral;
   info.defaultsState = diagnostics.size() == before
                            ? ClassInfo::DefaultsState::Resolved
                            : ClassInfo::DefaultsState::Invalid;

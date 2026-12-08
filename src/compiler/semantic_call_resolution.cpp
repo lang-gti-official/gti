@@ -1435,7 +1435,7 @@ auto SemanticVisitor::Impl::firstConstraintFailure(
     const std::vector<GenericParameterInfo> &parameters,
     const std::vector<SemanticType> &arguments) const
     -> std::optional<ConstraintFailure> {
-  if (deferringTypeAliasConstraints) {
+  if (deferringTypeAliasConstraints || deferringNominalDefaultConstraints) {
     return std::nullopt;
   }
   std::size_t argumentIndex = 0;

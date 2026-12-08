@@ -1,0 +1,22 @@
+// A class or enum default may name a class whose own members satisfy the constraint.
+//@ check-pass
+class Ordered<std::totally_ordered T> { public: Ordered() = default; };
+class Key {
+public:
+  Key() = default;
+  bool operator==(Key& other) { return true; }
+  bool operator!=(Key& other) { return false; }
+  bool operator<(Key& other) { return false; }
+  bool operator<=(Key& other) { return true; }
+  bool operator>(Key& other) { return false; }
+  bool operator>=(Key& other) { return true; }
+};
+class Nested<T, U = Ordered<Key>> { public: Nested() = default; };
+class Direct<T, std::totally_ordered U = Key> { public: Direct() = default; };
+enum class Payload<T, U = Ordered<Key>> { none, some(T value), };
+
+int main() {
+  Nested<int> nested{};
+  Direct<int> direct{};
+  return 0;
+}
