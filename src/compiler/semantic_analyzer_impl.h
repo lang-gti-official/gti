@@ -5399,6 +5399,11 @@ private:
   [[nodiscard]] bool validateClassPathAliases(const NamePath &path,
                                               const Token &use);
   void resolveClassGenericDefaults(ClassId id);
+  // Checks the constraints that class and enum default resolution deferred,
+  // at the declaration's lexical position.
+  void validateNominalGenericDefaults(
+      const std::vector<GenericParameter> &parameters,
+      const std::vector<GenericParameterInfo> &resolved);
 
   [[nodiscard]] std::vector<GenericParameterInfo>
   makeClassPatternParameters(const ClassDecl &declaration,
@@ -8053,6 +8058,7 @@ private:
     bool allowPackTypeReference = false;
     bool resolvingGenericTypeDefault = false;
     bool deferringTypeAliasConstraints = false;
+    bool deferringNominalDefaultConstraints = false;
     std::vector<DeferredInlineConceptConstraint>
         deferredInlineConceptConstraints;
     LoanFlowState loanFlow;
@@ -8686,6 +8692,8 @@ private:
       requestSession.resolvingGenericTypeDefault;
   bool &deferringTypeAliasConstraints =
       requestSession.deferringTypeAliasConstraints;
+  bool &deferringNominalDefaultConstraints =
+      requestSession.deferringNominalDefaultConstraints;
   std::vector<DeferredInlineConceptConstraint>
       &deferredInlineConceptConstraints =
           requestSession.deferredInlineConceptConstraints;
