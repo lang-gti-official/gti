@@ -938,6 +938,8 @@ struct HirPackageEntry {
   std::shared_ptr<const struct CheckedPackageEntries> record;
   std::map<SymbolId, AccessMode> storage;
   std::string retention;
+  // The names that the package's object and its users give the storage.
+  std::map<SymbolId, std::string> storageNames = {};
 };
 class HirProgram {
 public:

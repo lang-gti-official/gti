@@ -20,6 +20,9 @@ void markPointerCall(llvm::CallBase &);
 // Marks the function a function value names. Function values have no
 // comparable address, so a package object may hold its own copy.
 void markPointerAdapter(llvm::Function &);
+// Marks one that only code outside GTI calls, at a time of its own: a callback
+// given to C, or the cleanup of a thread-local variable.
+void markDeferredAdapter(llvm::Function &);
 // The name a package object and its consumers give one immutable global, so
 // that both read the same object. Empty when the global cannot be shared.
 std::string sharedConstantSymbol(const LoweredSymbol &,

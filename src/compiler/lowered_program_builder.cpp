@@ -2132,9 +2132,10 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
           rebound.emplace(packageAnyStorage, true);
           continue;
         }
-        const auto *s = semantics.database().findSymbol(root);
-        auto name = s ? packageStorageKey(record->scope, *s) : std::string{};
-        if (name.empty() || !record->symbols.contains(name) ||
+        const auto found = entry.storageNames.find(root);
+        const auto name = found == entry.storageNames.end() ? std::string()
+                                                            : found->second;
+        if (name.empty() ||
             !rebound.emplace(name, mode == AccessMode::Mutable).second ||
             (lowered.compiledModuleStorage_.contains(root) &&
              lowered.compiledModuleStorage_.at(root) != name)) {

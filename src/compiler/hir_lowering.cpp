@@ -318,7 +318,7 @@ private:
                   SemanticInstanceProvider &provider) {
     instanceProvider = &provider;
     packageKeys.reset();
-    packageRoots.clear();
+    packageRoots.reset();
     baseModel = &semantics;
     editedDeclaration = nullptr;
     replacementBody = nullptr;
@@ -2835,21 +2835,22 @@ private:
           } else if (effects != entries->storage.end()) {
             // Rebind only within this authenticated source closure. A missing
             // or ambiguous storage root requires the original source body.
-            auto &roots = packageRoots[entries.get()];
-            if (roots.empty()) {
+            // It may be in a package that this one uses.
+            if (!packageRoots) {
+              packageRoots.emplace();
               for (const auto &s : baseModel->database().symbols()) {
                 if (s.kind != SymbolKind::GlobalVariable)
                   continue;
                 auto *sourceUnit = packageGraph->findUnit(s.sourceUnit);
                 if (!sourceUnit ||
-                    packageGraph->isCompilerTrusted(s.sourceUnit) ||
-                    std::ranges::find(sourceUnit->packageEntries, entries) ==
-                        sourceUnit->packageEntries.end())
+                    packageGraph->isCompilerTrusted(s.sourceUnit))
                   continue;
-                auto name = packageStorageKey(entries->scope, s);
-                if (!name.empty()) {
-                  auto [it, inserted] = roots.emplace(name, s.id);
-                  if (!inserted)
+                for (const auto &record : sourceUnit->packageEntries) {
+                  auto name = packageStorageKey(record->scope, s);
+                  if (record->application || name.empty())
+                    continue;
+                  auto [it, inserted] = packageRoots->emplace(name, s.id);
+                  if (!inserted && it->second != s.id)
                     it->second = 0;
                 }
               }
@@ -2859,9 +2860,10 @@ private:
                 entry.storage.emplace(SymbolId{}, AccessMode::Mutable);
                 continue;
               }
-              auto found = roots.find(key);
-              if (found == roots.end() || !found->second)
+              auto found = packageRoots->find(key);
+              if (found == packageRoots->end() || !found->second)
                 break;
+              entry.storageNames.emplace(found->second, key);
               entry.storage.emplace(found->second, write
                                                        ? AccessMode::Mutable
                                                        : AccessMode::ReadOnly);
@@ -8461,8 +8463,7 @@ private:
   const SourceGraph *packageGraph;
   bool packageConstructors = false;
   std::unique_ptr<PackageInstanceKeys> packageKeys;
-  std::map<const CheckedPackageEntries *, std::map<std::string, SymbolId>>
-      packageRoots;
+  std::optional<std::map<std::string, SymbolId>> packageRoots;
   std::optional<std::map<std::string, SymbolId>> applicationRoots;
   bool omitLibraryOnlyBodies = false;
   std::unordered_set<SourceUnitId> trustedUnits;

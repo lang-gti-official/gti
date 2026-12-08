@@ -2,6 +2,7 @@
 #include "debug_info.h"
 #include "failure.h"
 #include "native_c_contract.h"
+#include "package_code.h"
 #include "runtime_abi.h"
 #include "thread_lifecycle.h"
 
@@ -1576,6 +1577,7 @@ void emitNativeCCallbacks(
                                            name, session.module());
     native.signature.applyTo(*wrapper);
     wrapper->addFnAttr(llvm::Attribute::NoUnwind);
+    markDeferredAdapter(*wrapper);
     llvm::IRBuilder<> ir(
         llvm::BasicBlock::Create(session.context(), "entry", wrapper));
     if (auto *debug = session.debugInfo())

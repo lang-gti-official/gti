@@ -1174,7 +1174,7 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
         auto entries = projectPackageEntries(
             frontend.semantics, frontend.hir, frontend.mir,
             id.library + nativeClosure.digest, code.storageEffects,
-            code.retentions, code.storageSymbols);
+            code.retentions, code.storageSymbols, code.importedStorage);
         std::erase_if(code.storageSymbols, [&](const auto &item) {
           const auto *s = frontend.semantics.database().findSymbol(item.first);
           return !s || !code.sourceScopes.contains(s->sourceUnit) ||

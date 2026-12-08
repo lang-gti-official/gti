@@ -85,6 +85,8 @@ std::string mathLibrarySymbol(const llvm::Function &fn) {
 
 constexpr llvm::StringLiteral pointerCall = "gti.pointer_call";
 constexpr llvm::StringLiteral pointerAdapter = "gti.pointer_adapter";
+constexpr llvm::StringLiteral deferredAdapter = "gti.deferred_adapter";
+constexpr llvm::StringLiteral dispatchRoot = "gti.dispatch.root";
 const llvm::Function *pointerAdapterUse(const llvm::Value &value) {
   const auto *fn = llvm::dyn_cast<llvm::Function>(&value);
   return fn && !fn->isDeclaration() && fn->hasFnAttribute(pointerAdapter)
@@ -113,6 +115,12 @@ using Roots = std::unordered_map<const llvm::GlobalVariable *, Root>;
 // Named immutable globals and their shared symbols.
 using Constants = std::unordered_map<const llvm::GlobalVariable *, std::string>;
 
+// The thread that a callback belongs to: its own business, like its code.
+bool callbackOwner(const llvm::GlobalVariable &global) {
+  return global.getName().starts_with("__gti_native_c_callback_") &&
+         global.getName().ends_with(".owner");
+}
+
 // Immutable data without an identity of its own (string literals, failure
 // locations): a private copy in the package object means the same as the
 // consumer's copy. Data with an identity must be a shared constant.
@@ -128,8 +136,8 @@ bool portableConstant(const llvm::Value &v, const Constants &shared,
       touched.insert(global);
       return true;
     }
-    if (!global->isConstant() || !global->hasInitializer() ||
-        !global->hasLocalLinkage() || global->isThreadLocal() ||
+    if ((!global->isConstant() && !callbackOwner(*global)) ||
+        !global->hasInitializer() || !global->hasLocalLinkage() || global->isThreadLocal() ||
         global->hasSection() || global->hasComdat())
       return false;
     return !visiting.insert(global).second ||
@@ -149,14 +157,19 @@ bool directService(const llvm::Function &callee,
                    const LlvmPackageCode &package) {
   return portableIntrinsic(callee) ||
          (callee.isDeclaration() &&
+          // What a callback from C uses to stop an exception.
+          (callee.getName() == "__gxx_personality_v0" ||
+           callee.getName() == "__cxa_begin_catch")) ||
+         (callee.isDeclaration() &&
           package.runtimeSymbols.contains(callee.getName().str()));
 }
 
 using Effects = std::map<std::string, bool>;
 bool portableDefinition(llvm::Function &fn, const Roots &roots,
                         const Constants &shared, Effects &observed) {
+  const bool deferred = fn.hasFnAttribute(deferredAdapter);
   if (fn.isDeclaration() || fn.isVarArg() || fn.hasGC() ||
-      fn.hasPersonalityFn() || fn.hasPrefixData() || fn.hasPrologueData() ||
+      (fn.hasPersonalityFn() && !deferred) || fn.hasPrefixData() || fn.hasPrologueData() ||
       fn.hasComdat() || fn.hasSection() ||
       fn.hasFnAttribute(llvm::Attribute::Naked) ||
       fn.hasFnAttribute(llvm::Attribute::ReturnsTwice) || fn.isConvergent())
@@ -183,19 +196,26 @@ bool portableDefinition(llvm::Function &fn, const Roots &roots,
       // Branch weights are optimization hints with no identity.
       llvm::SmallVector<std::pair<unsigned, llvm::MDNode *>> attached;
       inst.getAllMetadata(attached);
-      if (inst.isEHPad() ||
+      if ((inst.isEHPad() && !deferred) ||
           std::ranges::any_of(attached, [&](const auto &entry) {
             return entry.first != llvm::LLVMContext::MD_prof &&
-                   entry.first != fn.getContext().getMDKindID(pointerCall);
+                   entry.first != fn.getContext().getMDKindID(pointerCall) &&
+                   entry.first != fn.getContext().getMDKindID(dispatchRoot);
           }))
         return false;
       const auto *call = llvm::dyn_cast<llvm::CallBase>(&inst);
-      if (call && (!llvm::isa<llvm::CallInst>(call) || call->isInlineAsm() ||
+      if (call && ((!llvm::isa<llvm::CallInst>(call) && !deferred) ||
+                   call->isInlineAsm() ||
                    call->hasOperandBundles() || call->isMustTailCall() ||
                    call->isConvergent() ||
                    call->hasFnAttr(llvm::Attribute::ReturnsTwice)))
         return false;
+      // A table has the same layout wherever it is compiled.
+      const auto *slot =
+          call ? llvm::dyn_cast<llvm::LoadInst>(call->getCalledOperand())
+               : nullptr;
       if (call && !call->getCalledFunction() &&
+          !(slot && slot->getMetadata(dispatchRoot)) &&
           (!call->getMetadata(pointerCall) ||
            llvm::isa<llvm::Constant>(call->getCalledOperand())))
         return false;
@@ -290,6 +310,8 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
   };
   using Fn = llvm::Function *;
   std::unordered_map<Fn, Effects> accessed;
+  // What code that outlives the call accesses.
+  std::unordered_map<Fn, std::set<std::string>> accessedLater;
   std::unordered_map<Fn, std::vector<Fn>> callers, callees;
   std::unordered_set<Fn> excluded;
   std::vector<Fn> pending;
@@ -329,12 +351,19 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
       if (excluded.contains(parent) || parent == fn)
         continue;
       bool changed = false;
+      auto &later = accessedLater[parent];
+      const auto laterBefore = later.size();
+      later.insert(accessedLater[fn].begin(), accessedLater[fn].end());
       for (const auto &[name, write] : accessed.at(fn)) {
+        if (fn->hasFnAttribute(deferredAdapter)) {
+          later.insert(name);
+          continue;
+        }
         auto [it, added] = accessed.at(parent).try_emplace(name, write);
         changed |= added || (write && !it->second);
         it->second |= write;
       }
-      if (changed)
+      if (changed || later.size() != laterBefore)
         pending.push_back(parent);
     }
   }
@@ -470,15 +499,20 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
       };
   for (auto [address, fn] : definitions) {
     auto [entry, owner] = candidate(address, fn);
+    // Only a package's own object may access its storage.
     if (entry.name.empty() || excluded.contains(fn) ||
         hierarchySignature(entry, owner) ||
-        compiledByConsumers(address, fn, owner))
+        (!promised.contains(entry.name) &&
+         compiledByConsumers(address, fn, owner)))
       continue;
     const auto &name = entry.name;
     // The body may not reach storage that its contract leaves out. A load of
     // a scalar reads it; what any other access does is the contract's to say.
     const auto found = promised.find(name);
-    const auto effects = found == promised.end() ? Effects{} : found->second;
+    auto effects = found == promised.end() ? Effects{} : found->second;
+    // The consumer must still share what later code accesses.
+    for (const auto &root : accessedLater[fn])
+      effects.try_emplace(root, false);
     if (!std::ranges::all_of(
             accessed.at(fn),
             [&](const auto &actual) {
@@ -489,7 +523,8 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
             }) ||
         !std::ranges::all_of(effects, [&](const auto &effect) {
           return effect.first == packageAnyStorage ||
-                 byName.contains(effect.first);
+                 byName.contains(effect.first) ||
+                 package.importedStorage.contains(effect.first);
         }))
       continue;
     // A thread-local variable has three parts.
@@ -498,7 +533,7 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
     if (!effects.empty()) {
       package.storageEffects.emplace(name, effects);
       for (const auto &effect : effects)
-        if (effect.first != packageAnyStorage)
+        if (byName.contains(effect.first))
           used.insert(effect.first);
     }
     roots.push_back(std::move(entry));
@@ -542,7 +577,8 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
       values[fn] = declaration;
       if (auto math = mathLibrarySymbol(*fn); !math.empty())
         package.foreignImports.insert(math);
-      if (!directService(*fn, package))
+      if (!package.runtimeSymbols.contains(fn->getName().str()) &&
+          !portableIntrinsic(*fn))
         package.foreignImports.insert(fn->getName().str());
       continue;
     }
@@ -555,6 +591,8 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
     copied.push_back(fn);
     for (auto *child : callees[fn])
       pending.push_back(child);
+    if (fn->hasPersonalityFn())
+      pending.push_back(llvm::cast<llvm::Function>(fn->getPersonalityFn()));
   }
   // Each copied closure gets private copies of the anonymous data it reads
   // and the consumer's own name for each named constant.
@@ -593,9 +631,9 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
     }
   }
   for (auto *global : privateData) {
-    auto *copy = new llvm::GlobalVariable(product, global->getValueType(), true,
-                                          llvm::GlobalValue::PrivateLinkage,
-                                          nullptr, global->getName());
+    auto *copy = new llvm::GlobalVariable(
+        product, global->getValueType(), global->isConstant(),
+        llvm::GlobalValue::PrivateLinkage, nullptr, global->getName());
     copy->setAlignment(global->getAlign());
     copy->setUnnamedAddr(global->getUnnamedAddr());
     values[global] = copy;
@@ -614,9 +652,11 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
     copy->setDSOLocal(true);
     copy->setMetadata("gti.source", nullptr);
     copy->removeFnAttr(pointerAdapter);
+    copy->removeFnAttr(deferredAdapter);
     for (auto &block : *copy)
       for (auto &inst : block)
-        inst.setMetadata(pointerCall, nullptr);
+        for (const auto kind : {pointerCall, dispatchRoot})
+          inst.setMetadata(kind, nullptr);
   }
   for (const auto &f : roots) {
     auto *copy = llvm::cast<llvm::Function>(values.lookup(f.definition));
@@ -667,6 +707,11 @@ void markPointerCall(llvm::CallBase &call) {
 }
 
 void markPointerAdapter(llvm::Function &fn) { fn.addFnAttr(pointerAdapter); }
+
+void markDeferredAdapter(llvm::Function &fn) {
+  markPointerAdapter(fn);
+  fn.addFnAttr(deferredAdapter);
+}
 
 std::string threadLocalSymbol(SymbolId symbol, llvm::StringRef part) {
   return "__gti_native_tls_" + std::to_string(symbol) + "_" + part.str();

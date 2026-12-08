@@ -572,11 +572,7 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
           "invalid compiled package function inventory");
   }
   for (const auto &[name, row] : result.storage)
-    if (!result.symbols.contains(name) ||
-        std::ranges::any_of(row, [&](const auto &effect) {
-          return effect.first != packageAnyStorage &&
-                 !result.symbols.contains(effect.first);
-        }))
+    if (!result.symbols.contains(name))
       throw std::invalid_argument("unbound checked storage inventory");
   for (const auto &[name, retention] : result.retentions)
     if (!result.symbols.contains(name))

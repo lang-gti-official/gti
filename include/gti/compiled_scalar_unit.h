@@ -18,7 +18,8 @@ struct PackageEntrySymbols {
 projectPackageEntries(const SemanticModel &, const HirProgram &,
                       const MirProgram &, std::string_view scope,
                       PackageStorageEffects &, PackageRetentions &,
-                      std::map<SymbolId, std::string> &);
+                      std::map<SymbolId, std::string> &,
+                      std::set<std::string> &importedStorage);
 // A recipe retains the exact source declaration and its verified body. Its
 // byte offset distinguishes overloads within that immutable module snapshot.
 struct CompiledModuleEntry {

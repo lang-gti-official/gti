@@ -78,7 +78,7 @@ llvm::Function *ThreadLocals::cleanup(const MirThreadLocalStorage &storage,
       "__gti_native_tls_cleanup_" + std::to_string(storage.symbol),
       session.module());
   function->addRetAttr(llvm::Attribute::ZExt);
-  markPointerAdapter(*function);
+  markDeferredAdapter(*function);
   slot.cleanup = function;
   llvm::IRBuilder<> ir(
       llvm::BasicBlock::Create(session.context(), "entry", function));
