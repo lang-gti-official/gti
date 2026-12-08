@@ -224,7 +224,9 @@ them. A public wrapper name or emitted C++ type never grants either fact.
 
 Ordinary classes and aggregates derive both facts structurally through every
 state-bearing base, field, active alternative, capture, and lifecycle rule.
-Recursive nominal values use a cycle-aware fixed point. Interface-erased
+Recursive nominal values use a cycle-aware greatest fixed point: a type on a
+cycle has a capability only if every assumption made to close the cycle then
+holds for the type it was made about. Interface-erased
 values require an explicit interface capability and proof by every
 implementation. Thread affinity is not visible in an integer or opaque-pointer
 representation, so a nominal type may safely opt out. Declaring a cleanup body
@@ -773,7 +775,9 @@ use, such as `read(make_owner().get())` or `parse(make_text().view())`.
 The returned loan ends before the temporary is destroyed, including when a
 later argument or the consuming call fails. Binding that result beyond the
 full expression or returning it remains rejected; no temporary lifetime is
-extended. Mutable borrowed results remain outside this capability.
+extended. One mutable borrowed result is part of this capability: a mutable
+`operator->` on a fresh temporary reaches the member it names, as in
+`cell.borrow_mut()->add(1)`. Other mutable borrowed results remain outside it.
 
 A fresh class or struct containing a statically proven set of stored owner
 dependencies may also supply one immediate ordinary read-only or mutable method
@@ -794,6 +798,13 @@ errors. Consequently, a later argument or operand cannot read an exclusively
 borrowed owner merely because the immediate service method already returned.
 A mutable method on a carrier with a shared owner dependency may mutate its
 own fields; it does not upgrade that shared dependency to exclusive access.
+
+The same rule covers a member that such a carrier's `operator->` reaches. The
+method it calls must also return `void`, a scalar or an owned value, and the
+member cannot be assigned: `make_guard(owner)->view()` and
+`make_guard(owner)->field = value` are `GTI-S2081`. Name the guard first. A
+carrier whose `operator->` returns one of its class regions supplies its
+owner's storage instead and is not limited this way.
 
 This permission does not allow retaining a reference or address to the
 temporary, exporting a borrowed result from its method, moving its owner while
@@ -2426,6 +2437,55 @@ payload's storage, until the final weak credit is released. The current source
 weak handle, like the source strong handle, occupies 16 bytes on supported
 64-bit native targets under the same general null-state proof; this remains
 an implementation detail, not a frozen ABI.
+
+### Shared Mutation On One Thread
+
+`std::ref_cell<T>` in `std.ref_cell` owns one value that shared owners can
+change. It checks the borrow rules while the program runs, in every execution
+profile:
+
+```gti
+auto favorites = std::make_shared<std::ref_cell<Favorites>>(Favorites());
+auto other = favorites.clone();
+favorites->borrow_mut()->add(42);
+int n = other->borrow()->size();
+```
+
+| Operation | Receiver | Result |
+| --- | --- | --- |
+| `borrow()` | read-only | a `ref_cell_guard<T>`; fails while a write guard is live |
+| `borrow_mut()` | read-only | a `ref_cell_mut_guard<T>`; fails while any guard is live |
+| `try_borrow()`, `try_borrow_mut()` | read-only | the same guard, or an empty one on a conflict |
+| `replace(value)`, `take()`, `swap(other)` | read-only | exchange whole values under write borrows |
+| `get_mut()` | `mut` | `mut T&` without a run-time check |
+| `into_inner()` | consumed | the value |
+
+A refused borrow is a `GTI-R0017` panic that reports the caller's location and
+which kind of borrow was live. An empty guard converts to `false`, and using
+it raises `empty_owner_access`.
+
+Guards are move-only. A guard borrows its cell, and through it the handle that
+supplied the cell; a reference obtained from a guard borrows the guard. All of
+these are ordinary checked borrows. Destroying the guard ends its borrow, on
+every exit including a defined failure. A guard that is a temporary lasts until
+the end of its full expression, so `cell.borrow_mut()->add(cell.borrow()->size())`
+is a conflict. There is no poisoning: after a failure unwinds a write guard,
+the cell can be borrowed again and holds whatever the failing code left.
+
+A cell never becomes shared between threads: it is not share-capable, so a
+`std::shared_ptr` to one is neither share- nor transfer-capable, and no
+program-wide cell exists under the concurrent profile. The cell itself is
+transfer-capable when `T` is. Guards are neither. Use `std::mutex<T>` for
+state that several threads change.
+
+`T` must be movable and contain no checked borrow, so a cell cannot be used to
+keep a short borrow in a longer-lived value. The value lives in its own
+allocation, which is the one that raw-pointer writes change; the cell's fields
+stay constant, and read-only references keep their ordinary meaning.
+
+Two strong owners that reach each other through cells are never destroyed.
+This leak is defined behaviour, as with any `std::shared_ptr` cycle: make the
+back reference a `std::weak_ptr<std::ref_cell<T>>`.
 
 ## Nullability And Allocation Failure
 

@@ -1,12 +1,12 @@
 // Opaque owner unknown retention: explicit owner publication remains visible even without nominal storage fields.
 import std.string;
 import std.memory;
-extern "C" { void opaque_effect(); }
+extern "C" { void opaque_effect(void* context); }
 class Owner {
 public:
   Owner() = default;
   unsafe void write(std::string_view* address, std::string_view value) mut {
-    unsafe { opaque_effect(); std::initialize_owned_at(address, this, value); }
+    unsafe { opaque_effect(nullptr); std::initialize_owned_at(address, this, value); }
   }
 };
 int main() {

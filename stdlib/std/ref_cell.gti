@@ -1,0 +1,257 @@
+export module ref_cell;
+
+import std.utility;
+import "detail/memory_core.gti";
+import "detail/memory_capabilities.gti";
+import "detail/memory_storage.gti";
+import "detail/panic.gti";
+
+namespace gti_internal {
+// A cell's value and borrow count, in one heap allocation the cell owns.
+//
+// Everything that changes lives here and is reached through a raw pointer, so
+// the cell's own fields really are constant while it is shared. A read-only
+// checked reference to the cell therefore promises nothing about the node, and
+// the compiler needs no interior-mutability rule. Applications cannot name this
+// type, so only the cell can hand a guard its node.
+class ref_cell_node<T> {
+public:
+  // The number of live read guards, or -1 for one live write guard.
+  mut int64_t borrows = 0;
+  mut T value;
+  ref_cell_node(T initial) : value(std::move(initial)) {}
+};
+}
+
+namespace std {
+// Null for a null node.
+T* ref_cell_value_address<T>(gti_internal::ref_cell_node<T>* node) {
+  if (node == nullptr) { return nullptr; }
+  unsafe { return &node->value; }
+}
+
+/// A move-only read borrow of a ref_cell's value, ended by destruction.
+///
+/// The guard borrows its cell and every reference it supplies borrows the
+/// guard. Only `try_borrow()` makes an empty guard, and using one fails.
+export [[no_transfer, no_share]] class ref_cell_guard<T> {
+  std::ref_cell<T>& owner;
+  gti_internal::ref_cell_node<T>* node = nullptr;
+  T* value = nullptr;
+
+public:
+  /// `node` is null, or is the node of `owner` with one read borrow counted
+  /// for this guard to end.
+  ref_cell_guard(std::ref_cell<T>& owner, gti_internal::ref_cell_node<T>* node)
+      : owner(owner), node(node), value(std::ref_cell_value_address(node)) {}
+  ref_cell_guard(ref_cell_guard<T>& other) = delete;
+  ref_cell_guard(ref_cell_guard<T>&& other) = default;
+
+  /// False only for a `try_borrow()` that found a live write guard.
+  operator bool() { return this.node != nullptr; }
+
+  // SAFETY of both accessors: borrowing `owner` keeps the node alive, and the
+  // borrow counted for this guard keeps every write guard out, until this
+  // guard is destroyed. The result cannot outlive `this`.
+  T&<this> operator*() {
+    if (this.value == nullptr) { gti_internal::fail_empty_owner(); }
+    unsafe { return *this.value; }
+  }
+  T&<this> operator->() {
+    if (this.value == nullptr) { gti_internal::fail_empty_owner(); }
+    unsafe { return *this.value; }
+  }
+
+  // A moved-from guard skips this body, so each borrow ends exactly once.
+  ~ref_cell_guard() {
+    if (this.node != nullptr) {
+      unsafe { this.node->borrows = this.node->borrows - int64_t(1); }
+    }
+  }
+};
+
+/// A move-only write borrow of a ref_cell's value, ended by destruction.
+///
+/// The guard borrows its cell and every reference it supplies borrows the
+/// guard. Only `try_borrow_mut()` makes an empty guard, and using one fails.
+export [[no_transfer, no_share]] class ref_cell_mut_guard<T> {
+  std::ref_cell<T>& owner;
+  gti_internal::ref_cell_node<T>* node = nullptr;
+  T* value = nullptr;
+
+public:
+  /// `node` is null, or is the node of `owner` with its write borrow recorded
+  /// for this guard to end.
+  ref_cell_mut_guard(std::ref_cell<T>& owner, gti_internal::ref_cell_node<T>* node)
+      : owner(owner), node(node), value(std::ref_cell_value_address(node)) {}
+  ref_cell_mut_guard(ref_cell_mut_guard<T>& other) = delete;
+  ref_cell_mut_guard(ref_cell_mut_guard<T>&& other) = default;
+
+  /// False only for a `try_borrow_mut()` that found another live guard.
+  operator bool() { return this.node != nullptr; }
+
+  // SAFETY of all four accessors: borrowing `owner` keeps the node alive, and
+  // the recorded write borrow makes this the node's only guard, until this
+  // guard is destroyed. References to the value come only from here, so the
+  // ordinary read-only or exclusive borrow of `this` is the value's borrow.
+  T&<this> operator*() {
+    if (this.value == nullptr) { gti_internal::fail_empty_owner(); }
+    unsafe { return *this.value; }
+  }
+  mut T&<this> operator*() mut {
+    if (this.value == nullptr) { gti_internal::fail_empty_owner(); }
+    unsafe { return *this.value; }
+  }
+  T&<this> operator->() {
+    if (this.value == nullptr) { gti_internal::fail_empty_owner(); }
+    unsafe { return *this.value; }
+  }
+  mut T&<this> operator->() mut {
+    if (this.value == nullptr) { gti_internal::fail_empty_owner(); }
+    unsafe { return *this.value; }
+  }
+
+  ~ref_cell_mut_guard() {
+    if (this.node != nullptr) { unsafe { this.node->borrows = int64_t(0); } }
+  }
+};
+
+/// One owned value that shared owners can change, with its borrows checked
+/// while the program runs: any number of read guards, or one write guard.
+///
+/// A read-only cell supplies both kinds of guard, so every
+/// `std::shared_ptr<std::ref_cell<T>>` handle can change the value. A cell can
+/// move to another thread when `T` can, but threads cannot share one; use
+/// `std::mutex<T>` for that. `T` must be movable and hold no checked borrows.
+/// Constructing a cell allocates.
+export [[unsafe_owned, unsafe_transfer(T), no_share]]
+class ref_cell<T> {
+  // Releases the node's memory after the destructor below ends its lifetime.
+  mut std::detail::process_lease lease{};
+  mut gti_internal::ref_cell_node<T>* node = nullptr;
+
+public:
+  ref_cell(T value) requires std::storage_element<T> && std::movable<T> {
+    // SAFETY: the fresh region has the node's layout, and the lease owns it
+    // until this cell is destroyed.
+    unsafe {
+      auto result = this.lease.allocate(std::layout_of<gti_internal::ref_cell_node<T>>());
+      if (!result) { gti_internal::fail_allocation(result.error()); }
+      auto region = result.value();
+      this.lease.attach(region);
+      auto address = std::typed_address<gti_internal::ref_cell_node<T>>(region.address);
+      std::construct_at(address, std::move(value));
+      this.node = address;
+    }
+  }
+  ref_cell(ref_cell<T>& other) = delete;
+  ref_cell(ref_cell<T>&& other) = default;
+
+  // SAFETY of the four borrowing methods: the cell owns a live node, and one
+  // thread reaches it, so checking and updating the count is not interrupted.
+
+  /// Borrows the value for reading. Fails while a write guard is live.
+  [[track_caller]]
+  ref_cell_guard<T> borrow() {
+    unsafe {
+      int64_t held = this.node->borrows;
+      if (held < int64_t(0)) {
+        std::detail::panic("std::ref_cell::borrow conflicts with a live write borrow");
+      }
+      if (held == int64_t(9223372036854775807)) {
+        std::detail::panic("std::ref_cell::borrow exceeds the read borrow limit");
+      }
+      this.node->borrows = held + int64_t(1);
+      return ref_cell_guard<T>(this, this.node);
+    }
+  }
+
+  /// Borrows the value for writing. Fails while any guard is live.
+  [[track_caller]]
+  ref_cell_mut_guard<T> borrow_mut() {
+    unsafe {
+      int64_t held = this.node->borrows;
+      if (held > int64_t(0)) {
+        std::detail::panic("std::ref_cell::borrow_mut conflicts with a live read borrow");
+      }
+      if (held < int64_t(0)) {
+        std::detail::panic("std::ref_cell::borrow_mut conflicts with a live write borrow");
+      }
+      this.node->borrows = int64_t(-1);
+      return ref_cell_mut_guard<T>(this, this.node);
+    }
+  }
+
+  /// Borrows the value for reading, or returns an empty guard on a conflict.
+  ref_cell_guard<T> try_borrow() {
+    unsafe {
+      int64_t held = this.node->borrows;
+      if (held < int64_t(0) || held == int64_t(9223372036854775807)) {
+        return ref_cell_guard<T>(this, nullptr);
+      }
+      this.node->borrows = held + int64_t(1);
+      return ref_cell_guard<T>(this, this.node);
+    }
+  }
+
+  /// Borrows the value for writing, or returns an empty guard on a conflict.
+  ref_cell_mut_guard<T> try_borrow_mut() {
+    unsafe {
+      if (this.node->borrows != int64_t(0)) {
+        return ref_cell_mut_guard<T>(this, nullptr);
+      }
+      this.node->borrows = int64_t(-1);
+      return ref_cell_mut_guard<T>(this, this.node);
+    }
+  }
+
+  /// Borrows the value through exclusive access to the cell, which already
+  /// proves that no guard is live.
+  mut T&<this> get_mut() mut {
+    unsafe { return *std::ref_cell_value_address(this.node); }
+  }
+
+  /// Puts `value` in the cell and returns the old value.
+  [[track_caller]]
+  T replace(T value) requires std::relocatable<T> {
+    mut auto guard = this.borrow_mut();
+    return std::exchange(*guard, std::move(value));
+  }
+
+  /// Puts a default value in the cell and returns the old value.
+  [[track_caller]]
+  T take() requires std::relocatable<T> && std::default_initializable<T> {
+    return this.replace(T());
+  }
+
+  /// Moves the value out of a consumed cell, which has no live guard.
+  T into_inner() && requires std::storage_element<T> && std::relocatable<T> {
+    // SAFETY: the value leaves its node exactly once, because the destructor
+    // skips a null node.
+    unsafe {
+      auto address = std::ref_cell_value_address(this.node);
+      this.node = nullptr;
+      return std::take_at(address);
+    }
+  }
+
+  /// Exchanges two cells' values. Swapping a cell with itself fails.
+  [[track_caller]]
+  void swap(ref_cell<T>& other) requires std::relocatable<T> {
+    mut auto left = this.borrow_mut();
+    mut auto right = other.borrow_mut();
+    std::swap(*left, *right);
+  }
+
+  ~ref_cell() {
+    if (this.node != nullptr) {
+      unsafe {
+        // T's cleanup may reach a program-wide cell by name. Borrowing then
+        // fails instead of seeing a partly destroyed value.
+        this.node->borrows = int64_t(-1);
+        std::destroy_at(this.node);
+      }
+    }
+  }
+};
+}

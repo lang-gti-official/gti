@@ -300,6 +300,10 @@ root = "stdlib/std/queue.gti"
 kind = "gti-library"
 root = "stdlib/std/random.gti"
 
+[targets.ref_cell]
+kind = "gti-library"
+root = "stdlib/std/ref_cell.gti"
+
 [targets.regex]
 kind = "gti-library"
 root = "stdlib/std/regex.gti"
