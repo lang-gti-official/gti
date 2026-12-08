@@ -3,6 +3,7 @@
 #include "compiled_module_archive.h"
 #include "compiled_scalar_support.h"
 #include "file_digest.h"
+#include "gti/build_inputs.h"
 #include "gti/compiled_interface_names.h"
 #include "gti/compiled_interface_types.h"
 #include "gti/compiled_scalar_unit.h"
@@ -39,6 +40,7 @@ using compiled_module::takeField;
 namespace {
 std::string readCompiledLibraryFileBounded(const std::filesystem::path &path,
                                            std::size_t limit) {
+  BuildInputs::note(path);
   std::error_code error;
   if (!std::filesystem::is_regular_file(path, error) || error)
     throw std::invalid_argument(

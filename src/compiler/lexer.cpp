@@ -1,4 +1,5 @@
 #include "gti/lexer.h"
+#include "gti/build_inputs.h"
 
 #include "source_text.h"
 
@@ -67,6 +68,7 @@ RawStringScan scanRawStringLiteral(std::string_view source, std::size_t start) {
 }
 
 std::vector<Token> Lexer::consume(const std::filesystem::path &path) {
+  BuildInputs::note(path);
   std::ifstream file(path, std::ios::binary);
 
   if (!file) {

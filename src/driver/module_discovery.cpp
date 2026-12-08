@@ -1,5 +1,6 @@
 #include "module_discovery.h"
 
+#include "gti/build_inputs.h"
 #include "gti/lexer.h"
 
 #include <algorithm>
@@ -67,6 +68,7 @@ discoverModules(const std::filesystem::path &packageRoot,
     if (excluded(directory) || !visited.insert(directory).second ||
         nestedPackage(packageRoot, directory))
       return;
+    BuildInputs::note(directory);
     std::error_code error;
     std::vector<std::filesystem::directory_entry> entries;
     std::filesystem::directory_iterator cursor(directory, error), end;
@@ -157,6 +159,7 @@ discoverModules(const std::filesystem::path &packageRoot,
       continue;
     }
     physicalFiles.emplace(canonical, path);
+    BuildInputs::note(canonical);
     std::ifstream input(canonical, std::ios::binary);
     if (!input) {
       report("GTI-B1102",

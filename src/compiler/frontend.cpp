@@ -2345,7 +2345,8 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
     if (options.lowerReachableOnly && !options.lowerEntryUnitOnly) {
       std::vector<std::pair<std::size_t, std::size_t>> complete;
       for (const SourceUnit &unit : result.sourceGraph.sourceUnits()) {
-        if ((unit.entry ||
+        if (!unit.recordedBodies &&
+            (unit.entry ||
              (!result.sourceGraph.isCompilerTrusted(unit.id) &&
               !unit.verifiedPackageBodies && !unit.verifiedProjectBodies)) &&
             unit.declarationCount != 0) {
@@ -2485,6 +2486,7 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
       options.mirVerificationCache.get(), options.workMetrics);
   MirLowerer lowerer(verification.enabled() ? &verification : nullptr);
   verification.bodyJobs = options.mirLoweringJobs;
+  verification.producesPackage = options.retainApplicationBodies;
   lowerer.functionJobs = options.mirLoweringJobs;
   if (options.workMetrics)
     lowerer.peakFunctionWorkers = &options.workMetrics->mirLoweringWorkers;

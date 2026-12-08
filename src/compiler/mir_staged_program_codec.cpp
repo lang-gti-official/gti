@@ -15,7 +15,7 @@ namespace {
 // no host addresses, ABI padding, current invocation syntax or cache-owned
 // authority. Limit input-driven allocation as well as encoded size.
 constexpr size_t limit = 64 * 1024 * 1024;
-constexpr std::string_view format = "GTI-STAGED-MIR-1\n";
+constexpr std::string_view format = "GTI-STAGED-MIR-2\n";
 struct BadArchive {};
 enum class Shape {
   Record,
@@ -53,9 +53,50 @@ public:
   std::string_view input;
   std::uint64_t snapshot = 0, placeSnapshot = 0;
   const SemanticModel *model = nullptr;
+  const StagedLocals *locals = nullptr;
   std::size_t budget = 320 * 1024 * 1024;
   unsigned depth = 0;
-  template <class... T> void fields(T &...values) { (field(values), ...); }
+  template <class... T> void fields(T &&...values) { (field(values), ...); }
+  // A symbol, with its number in `locals` if it is one of them.
+  template <class V> struct Symbols {
+    V &value;
+  };
+  template <class V> void field(Symbols<V> symbols) {
+    using T = std::remove_cv_t<V>;
+    auto &value = symbols.value;
+    if (!locals)
+      field(value);
+    else if constexpr (ArchiveType<T>::kind == Shape::Vector) {
+      if constexpr (Read) {
+        auto len = number();
+        if (len > input.size())
+          throw BadArchive{};
+        charge(len, sizeof(SymbolId));
+        value.resize(len);
+      } else
+        number(value.size());
+      for (auto &item : value)
+        field(Symbols<std::remove_reference_t<decltype(item)>>{item});
+    } else if constexpr (Read) {
+      const auto n = number();
+      if (n % 2 && n / 2 >= locals->symbols.size())
+        throw BadArchive{};
+      value = n % 2 ? locals->symbols[n / 2] : n / 2;
+    } else {
+      const auto found = locals->numbers.find(value);
+      const auto *record = model->database().findSymbol(value);
+      const auto local = [](SymbolKind kind) {
+        return kind == SymbolKind::LocalVariable ||
+               kind == SymbolKind::Parameter ||
+               kind == SymbolKind::LambdaCapture;
+      };
+      if (found == locals->numbers.end() && value &&
+          (!record || local(record->kind)))
+        throw BadArchive{};
+      number(found == locals->numbers.end() ? 2 * value
+                                            : 2 * found->second + 1);
+    }
+  }
   void charge(std::size_t count, std::size_t width) {
     if (width && count > budget / width)
       throw BadArchive{};
@@ -286,8 +327,21 @@ public:
     auto &[__VA_ARGS__] = v;                                                   \
     this->fields(__VA_ARGS__);                                                 \
   }
+  template <ReceiptSpace space, class V>
+  static decltype(auto) labeled(V &value) {
+    if constexpr (space == ReceiptSpace::Symbol)
+      return Symbols<V>{value};
+    else
+      return (value);
+  }
+#define MIR_LABEL(space, name) labeled<ReceiptSpace::space>(name)
 #define MIR_LABELED_RECORD(Type, Members)                                      \
-  MIR_RECEIPT_FIELDS(Type, Members(MIR_PLAIN))
+  template <class V>                                                           \
+    requires std::same_as<std::remove_cv_t<V>, Type>                           \
+  void record(V &v) {                                                          \
+    auto &[Members(MIR_PLAIN)] = v;                                            \
+    this->fields(Members(MIR_LABEL));                                          \
+  }
 #include "mir_structural_fields.inc"
   template <class V>
     requires std::same_as<std::remove_cv_t<V>, MirFunctionInstance>
@@ -310,6 +364,7 @@ public:
     fields(v.first, v.second);
   }
 #undef MIR_LABELED_RECORD
+#undef MIR_LABEL
 #undef MIR_RECEIPT_FIELDS
 #undef MIR_PLAIN
 };
@@ -339,9 +394,13 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
                  threadTasks, constructors, destructors, lambdas);
 }
 
-std::string StagedProgramCodec::encode(const MirProgram &program) {
+std::string StagedProgramCodec::encode(const MirProgram &program,
+                                       const SemanticModel &model,
+                                       const StagedLocals &locals) {
   try {
     Archive<false> archive;
+    archive.model = &model;
+    archive.locals = &locals;
     archive.output.assign(format);
     archive.snapshot = program.semanticSnapshot();
     archive.placeSnapshot = program.module().placeDomain.snapshot;
@@ -354,13 +413,15 @@ std::string StagedProgramCodec::encode(const MirProgram &program) {
 std::optional<MirProgram>
 StagedProgramCodec::decode(std::string_view bytes, const HirProgram &hir,
                            const FailureMetadata &metadata,
-                           const SemanticModel &model) {
+                           const SemanticModel &model,
+                           const StagedLocals &locals) {
   if (bytes.size() > limit || !bytes.starts_with(format))
     return {};
   try {
     MirProgram program;
     Archive<true> archive;
     archive.model = &model;
+    archive.locals = &locals;
     archive.snapshot = hir.analysisSeal().programSnapshot;
     archive.placeSnapshot = hir.module().placeDomain.snapshot;
     archive.input = bytes.substr(format.size());

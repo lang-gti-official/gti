@@ -1,3 +1,4 @@
+#include "gti/application_functions.h"
 #include "gti/hir.h"
 #include "gti/hir_expression_cache.h"
 #include "gti/instance_identities.h"
@@ -184,6 +185,11 @@ public:
       }
     } else if (reachablePrefixRequested) {
       seedProgramRoots(source.declarations());
+      if (packageGraph)
+        for (const auto &unit : packageGraph->sourceUnits())
+          for (const auto &entries : unit.packageEntries)
+            if (unit.entry && entries->application)
+              seedEditedFunctions(source.declarations(), *entries);
     } else {
       seedDeclarations(source.declarations(), std::nullopt);
     }
@@ -2600,6 +2606,45 @@ private:
            !declaration.publishedTextFields.empty();
   }
 
+  template <typename Declaration>
+  [[nodiscard]] static bool editedSince(const CheckedPackageEntries &entries,
+                                        const Declaration &declaration) {
+    return entries.edited.contains(
+        {declaration.name().source.text(), declaration.name().position});
+  }
+
+  // A function edited since the previous build may be reached only from
+  // functions that are bound to that build.
+  void seedEditedFunctions(const StmtList &declarations,
+                           const CheckedPackageEntries &entries) {
+    for (const StmtPtr &statement : declarations) {
+      if (const auto *space = stmtAs<NamespaceDecl>(statement.get()))
+        seedEditedFunctions(space->declarations(), entries);
+      else if (const auto *owner = stmtAs<ClassDecl>(statement.get())) {
+        if (owner->genericParameters().empty() &&
+            owner->genericArgumentPatterns().empty() &&
+            !owner->isExactSpecialization())
+          seedEditedFunctions(owner->members(), entries);
+      } else if (const auto *function = stmtAs<FunctionDecl>(statement.get())) {
+        const FunctionInfo *info = baseModel->findFunction(*function);
+        if (info && editedSince(entries, *function) &&
+            !function->isConsteval() && info->genericParameters.empty())
+          (void)enqueueFunction(*info, {}, {}, {}, {}, info->returnType,
+                                info->parameterTypes);
+      } else if (const auto *constructor =
+                     stmtAs<ConstructorDecl>(statement.get())) {
+        const ConstructorInfo *info = baseModel->findConstructor(*constructor);
+        if (info && editedSince(entries, *constructor))
+          seedPackageConstructor(*constructor, *info);
+      } else if (const auto *destructor =
+                     stmtAs<DestructorDecl>(statement.get())) {
+        const DestructorInfo *info = baseModel->findDestructor(*destructor);
+        if (info && editedSince(entries, *destructor))
+          (void)enqueueClass(SemanticType::classType(info->owner));
+      }
+    }
+  }
+
   void lowerSignatureOnlyFunction(std::size_t index,
                                   const FunctionInfo &declaration) {
     const FunctionDecl *source = declaration.bodyDeclaration() != nullptr
@@ -2728,9 +2773,15 @@ private:
           if (!packageKeys)
             packageKeys = std::make_unique<PackageInstanceKeys>(*baseModel,
                                                                 output.program);
-          const auto symbol = packageKeys->symbol(entries->scope, snapshot.id);
+          const auto symbol =
+              entries->application
+                  ? applicationContract(*packageKeys, output.program, snapshot)
+                  : packageKeys->symbol(entries->scope, snapshot.id);
           if (symbol.empty() || !entries->symbols.contains(symbol))
             continue;
+          if (entries->application && snapshot.source &&
+              editedSince(*entries, *snapshot.source))
+            break;
           // A text contract is published with the proof the full lowering
           // attaches. Bind only when the declaration's facts are complete and
           // that proof describes this exact instance.
@@ -2756,7 +2807,18 @@ private:
               retention != entries->retentions.end())
             entry.retention = retention->second;
           if (auto effects = entries->storage.find(symbol);
-              effects != entries->storage.end()) {
+              effects != entries->storage.end() && entries->application) {
+            if (!applicationRoots)
+              applicationRoots = applicationStorage(*baseModel, *packageGraph);
+            for (const auto &[name, write] : effects->second)
+              if (const auto found = applicationRoots->find(name);
+                  found != applicationRoots->end())
+                entry.storage.emplace(found->second,
+                                      write ? AccessMode::Mutable
+                                            : AccessMode::ReadOnly);
+            if (entry.storage.size() != effects->second.size())
+              continue;
+          } else if (effects != entries->storage.end()) {
             // Rebind only within this authenticated source closure. A missing
             // or ambiguous storage root requires the original source body.
             auto &roots = packageRoots[entries.get()];
@@ -8373,6 +8435,7 @@ private:
   std::unique_ptr<PackageInstanceKeys> packageKeys;
   std::map<const CheckedPackageEntries *, std::map<std::string, SymbolId>>
       packageRoots;
+  std::optional<std::map<std::string, SymbolId>> applicationRoots;
   bool omitLibraryOnlyBodies = false;
   std::unordered_set<SourceUnitId> trustedUnits;
   std::unordered_set<std::string> trustedSources;

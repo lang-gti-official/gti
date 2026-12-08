@@ -1,4 +1,5 @@
 #include "gti/lowered_program_builder.h"
+#include "gti/application_functions.h"
 #include "gti/mir_effects.h"
 #include "gti/mir_verifier.h"
 #include "gti/support.h"
@@ -2119,24 +2120,28 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
     const auto &f = hir.functionInstances()[id - 1];
     if (!packageKeys)
       packageKeys.emplace(semantics, hir);
-    auto symbol = packageKeys->symbol(record->scope, f.id);
+    auto symbol = record->application
+                      ? applicationContract(*packageKeys, hir, f)
+                      : packageKeys->symbol(record->scope, f.id);
     std::map<std::string, bool> rebound;
-    for (auto [root, mode] : entry.storage) {
-      const auto *s = semantics.database().findSymbol(root);
-      auto name = s ? packageStorageKey(record->scope, *s) : std::string{};
-      if (name.empty() || !record->symbols.contains(name) ||
-          !rebound.emplace(name, mode == AccessMode::Mutable).second ||
-          (lowered.compiledModuleStorage_.contains(root) &&
-           lowered.compiledModuleStorage_.at(root) != name)) {
-        addIssue(build.issues, LoweredProgramIssueKind::FrontendMismatch,
-                 "unbound checked package storage");
-        return build;
+    if (!record->application)
+      for (auto [root, mode] : entry.storage) {
+        const auto *s = semantics.database().findSymbol(root);
+        auto name = s ? packageStorageKey(record->scope, *s) : std::string{};
+        if (name.empty() || !record->symbols.contains(name) ||
+            !rebound.emplace(name, mode == AccessMode::Mutable).second ||
+            (lowered.compiledModuleStorage_.contains(root) &&
+             lowered.compiledModuleStorage_.at(root) != name)) {
+          addIssue(build.issues, LoweredProgramIssueKind::FrontendMismatch,
+                   "unbound checked package storage");
+          return build;
+        }
+        lowered.compiledModuleStorage_.emplace(root, name);
       }
-      lowered.compiledModuleStorage_.emplace(root, name);
-    }
     auto effects = record->storage.find(symbol);
-    if ((effects == record->storage.end() ? !rebound.empty()
-                                          : effects->second != rebound) ||
+    if ((effects == record->storage.end() ? !entry.storage.empty()
+         : record->application ? effects->second.size() != entry.storage.size()
+                               : effects->second != rebound) ||
         !f.bodyOmitted || !f.body.roots.empty() ||
         !sourceMir.checkedPackageDefinition(id) ||
         !optimizedMir.checkedPackageDefinition(id) ||
@@ -2152,7 +2157,9 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
                "inconsistent checked package instance");
       return build;
     }
-    lowered.packageEntries_.emplace(f.id, std::move(symbol));
+    lowered.packageEntries_.emplace(f.id, record->application
+                                              ? record->definitions.at(symbol)
+                                              : std::move(symbol));
   }
   const auto bindLifecycle = [&](const auto &rows, auto symbolOf,
                                  const auto &instances, const auto &identities,

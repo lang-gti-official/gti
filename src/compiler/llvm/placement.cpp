@@ -54,13 +54,14 @@ bool isFreshObjectProducer(const MirProgram &program,
        producer.dispatch != CallDispatch::Virtual))
     return false;
   const auto *target = program.findFunctionInstance(*producer.functionTarget);
-  // The callee's own body publishes into the result destination; a virtual
-  // call names its sealed root, whose implementations share that contract.
+  // The callee's own body publishes into the result destination, wherever it
+  // was compiled; a virtual call names its sealed root, whose implementations
+  // share that contract.
   return target && target->linkage == LanguageLinkage::Gti &&
          target->returnType == producer.info.type &&
          (producer.dispatch == CallDispatch::Virtual
               ? target->virtualMethod
-              : target->definitionKind == MirDefinitionKind::Source);
+              : program.definedFunction(*target));
 }
 
 bool isFreshHierarchyAggregate(const MirProgram &program,

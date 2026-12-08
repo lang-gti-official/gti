@@ -5,6 +5,11 @@
 
 namespace lang::native_llvm {
 
+// A build that edits may extend exports its failure locations under this name.
+// An edit that moves lines overrides them.
+inline constexpr llvm::StringLiteral baseFailureArtifact =
+    "__gti_failure_artifact";
+
 class Failures final {
 public:
   explicit Failures(Session &session);

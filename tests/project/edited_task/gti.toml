@@ -1,0 +1,12 @@
+manifest-version = 1
+[package]
+name = "task"
+version = "1.0.0"
+[targets.app]
+kind = "executable"
+root = "main.gti"
+[targets.local]
+kind = "executable"
+root = "local.gti"
+[profiles.dev]
+execution-profile = "concurrent"

@@ -6,7 +6,8 @@
 
 namespace lang {
 struct LlvmPackageCode;
-}
+struct LlvmReplacement;
+} // namespace lang
 namespace lang::native_llvm {
 
 struct Reachability {
@@ -36,6 +37,7 @@ dynamicOwnerAllocation(const MirProgram &program,
 // inventory. Omission is never inferred from a source spelling or visibility.
 [[nodiscard]] Reachability
 reachableProgram(const LoweredProgram &program,
-                 const LlvmPackageCode *packageCode = nullptr);
+                 const LlvmPackageCode *packageCode = nullptr,
+                 const LlvmReplacement *replacement = nullptr);
 
 } // namespace lang::native_llvm

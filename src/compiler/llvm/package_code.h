@@ -29,5 +29,7 @@ std::string sharedConstantSymbol(const LoweredSymbol &,
 std::unique_ptr<llvm::Module>
 preparePackageCode(llvm::Module &, const LoweredProgram &,
                    std::span<const std::pair<MirBodyAddress, llvm::Function *>>,
-                   LlvmPackageCode &, Abi &);
+                   LlvmPackageCode &, Abi &,
+                   // The application's previous build also supplies entries.
+                   bool application = false);
 } // namespace lang::native_llvm

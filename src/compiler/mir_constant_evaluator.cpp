@@ -1,5 +1,6 @@
 #include "gti/mir_constant_evaluator.h"
 #include "gti/failure.h"
+#include "gti/lowered_program.h"
 #include "gti/mir_lowering.h"
 #include "gti/mir_procedural.h"
 #include "gti/mir_verification_cache.h"
@@ -4450,9 +4451,10 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
   const auto *store = cache.stagedMacroStore();
   if (!store)
     return lower(hir, metadata, &reuse, errors);
+  mir_detail::StagedLocals locals;
   const auto key = [&] {
     const PhaseTimeScope phase("staged-program-input-key");
-    auto key = mir_detail::stagedInputKey(hir, metadata, graph, model);
+    auto key = mir_detail::stagedInputKey(hir, metadata, graph, model, locals);
     if (!procedural && !key.empty())
       key.insert(0, StagedMacroStore::constantKeyPrefix);
     return key;
@@ -4468,18 +4470,16 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
           const PhaseTimeScope phase("staged-program-wait-on-current-helper");
           return nullptr;
         }
-      } else if (entry->size() > mir_detail::stagedDigestSize) {
-        const PhaseTimeScope phase("staged-program-restore-and-verify");
-        const std::string_view view(*entry);
+      } else {
+        const PhaseTimeScope phase("staged-program-restore");
         auto program = mir_detail::StagedProgramCodec::decode(
-            view.substr(mir_detail::stagedDigestSize), hir, metadata, model);
+            *entry, hir, metadata, model, locals);
         if (program && program->valid() &&
-            mir_detail::stagedProgramVerificationKey(*program) ==
-                view.substr(0, mir_detail::stagedDigestSize) &&
-            verifyFailureMetadata(metadata).valid() &&
-            mir_detail::verifyMirProgramWithVerifiedBodies(*program, nullptr,
-                                                           &reuse)
-                .valid()) {
+            (!loweredProgramSealValidation() ||
+             (verifyFailureMetadata(metadata).valid() &&
+              mir_detail::verifyMirProgramWithVerifiedBodies(*program, nullptr,
+                                                             &reuse)
+                  .valid()))) {
           if (procedural)
             cache.recordStagedMacroReplay();
           else
@@ -4495,10 +4495,10 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
     store->writeRetryHint(key, pendingHint);
   if (result && !key.empty()) {
     const PhaseTimeScope phase("staged-program-encode");
-    auto checksum = mir_detail::stagedProgramVerificationKey(result->program());
-    auto bytes = mir_detail::StagedProgramCodec::encode(result->program());
-    if (!checksum.empty() && !bytes.empty())
-      store->write(key, checksum + bytes);
+    auto bytes = mir_detail::StagedProgramCodec::encode(result->program(),
+                                                        model, locals);
+    if (!bytes.empty())
+      store->write(key, bytes);
   }
   return result;
 }

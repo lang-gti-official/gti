@@ -727,6 +727,59 @@ void PackageStagedPrograms::writeRetryHint(std::string_view key,
     project->writeRetryHint(key, hint);
 }
 
+std::optional<CheckedPackageFunction> checkedFunction(const FunctionInfo &fn) {
+  // Facts referring to this compilation's symbol or place IDs stay in
+  // the ordinary analysis path until their referents can be rebound.
+  std::string contract;
+  if (fn.returnBorrowOrigin != BorrowOriginKind::None ||
+      !fn.returnBorrowParameters.empty() || !fn.returnBorrowFields.empty() ||
+      fn.completeReturnBorrow || fn.explicitReturnBorrowOrigin) {
+    contract = packageBorrowContract(fn);
+    if (contract.empty())
+      return std::nullopt;
+  }
+  if (!fn.ownerlessTextFields.empty() || !fn.publishedTextFields.empty() ||
+      fn.returnedTextReference || fn.dependentTextReturn ||
+      !fn.rawBorrowContracts.empty() || fn.returnBorrowPlace ||
+      fn.restoresReferenceResult || !fn.restoredBorrowFields.empty() ||
+      fn.ownedPointeeProjection ||
+      (!fn.ownerlessTextParameters.empty() &&
+       fn.ownerlessTextParameters.back() >= 65536))
+    return std::nullopt;
+  return CheckedPackageFunction{fn.requiresCThreadRuntime,
+                                fn.ownerlessTextParameters,
+                                std::move(contract)};
+}
+
+bool checkedFunctionSuffices(const FunctionInfo &fn,
+                             const HirFunctionInstance &instance) {
+  const auto text = [](const SemanticType &type) {
+    return type.kind == SemanticType::StringView ||
+           type.kind == SemanticType::CString;
+  };
+  // A moved parameter only shapes the return borrow of a result that can
+  // carry one; a scalar or enumeration result has none.
+  const auto kind = instance.returnType.kind;
+  const bool movedResult =
+      !(kind == SemanticType::Void || kind == SemanticType::Enum ||
+        (kind >= SemanticType::Int8 && kind <= SemanticType::Char)) &&
+      std::ranges::any_of(instance.parameterTypes, [&](const auto &p) {
+        return p == instance.returnType ||
+               (p.kind == SemanticType::Reference && p.arguments.size() == 1 &&
+                p.arguments.front() == instance.returnType);
+      });
+  // Body facts a caller reads that the row does not carry: callable
+  // contracts, the moved parameter a by-value result returns, and the text
+  // contract HIR publishes with its proof. Caller location and foreign
+  // linkage keep their ordinary path.
+  return !fn.definition && fn.bodyDeclaration() &&
+         fn.genericParameters.empty() && !fn.parameterPack &&
+         !fn.virtualMethod && !fn.tracksCaller && !fn.constexprFunction &&
+         fn.linkage == LanguageLinkage::Gti && fn.callableParameters.empty() &&
+         fn.ownerlessTextParameters.empty() &&
+         std::ranges::none_of(instance.parameterTypes, text) && !movedResult;
+}
+
 void collectCheckedFunctions(PackageArchive &archive,
                              const FrontendResult &frontend,
                              const CompiledLibraryTarget &target,
@@ -762,31 +815,11 @@ void collectCheckedFunctions(PackageArchive &archive,
           body->name().source.text() != unit->path.string() ||
           !frontend.semantics.hasAnalyzedFunctionBody(*body))
         continue;
-      // Facts referring to this compilation's symbol or place IDs stay in
-      // the ordinary analysis path until their referents can be rebound.
-      std::string contract;
-      if (fn->returnBorrowOrigin != BorrowOriginKind::None ||
-          !fn->returnBorrowParameters.empty() ||
-          !fn->returnBorrowFields.empty() || fn->completeReturnBorrow ||
-          fn->explicitReturnBorrowOrigin) {
-        contract = packageBorrowContract(*fn);
-        if (contract.empty())
-          continue;
-      }
-      if (!fn->ownerlessTextFields.empty() ||
-          !fn->publishedTextFields.empty() || fn->returnedTextReference ||
-          fn->dependentTextReturn || !fn->rawBorrowContracts.empty() ||
-          fn->returnBorrowPlace || fn->restoresReferenceResult ||
-          !fn->restoredBorrowFields.empty() || fn->ownedPointeeProjection ||
-          (!fn->ownerlessTextParameters.empty() &&
-           fn->ownerlessTextParameters.back() >= 65536) ||
-          archive.checkedFunctions[path].size() >= 65536)
+      auto row = checkedFunction(*fn);
+      if (!row || archive.checkedFunctions[path].size() >= 65536)
         continue;
-      archive.checkedFunctions[path].emplace(
-          body->name().position,
-          CheckedPackageFunction{fn->requiresCThreadRuntime,
-                                 fn->ownerlessTextParameters,
-                                 std::move(contract)});
+      archive.checkedFunctions[path].emplace(body->name().position,
+                                             std::move(*row));
     }
   }
 }
@@ -797,23 +830,6 @@ NativeEntryRows nativeEntryCandidates(const PackageArchive &archive,
   const auto &owner = packageOwner(frontend.sourceGraph, target);
   const auto &functions = frontend.hir.functionInstances();
   const auto &classes = frontend.hir.classInstances();
-  const auto text = [](const SemanticType &type) {
-    return type.kind == SemanticType::StringView ||
-           type.kind == SemanticType::CString;
-  };
-  // A moved parameter only shapes the return borrow of a result that can
-  // carry one; a scalar or enumeration result has none.
-  const auto movedResult = [](const HirFunctionInstance &instance) {
-    const auto kind = instance.returnType.kind;
-    return !(kind == SemanticType::Void || kind == SemanticType::Enum ||
-             (kind >= SemanticType::Int8 && kind <= SemanticType::Char)) &&
-           std::ranges::any_of(instance.parameterTypes, [&](const auto &p) {
-             return p == instance.returnType ||
-                    (p.kind == SemanticType::Reference &&
-                     p.arguments.size() == 1 &&
-                     p.arguments.front() == instance.returnType);
-           });
-  };
   NativeEntryRows result;
   for (const auto &[id, name] : code.checkedEntries) {
     const auto &instance = functions.at(id - 1);
@@ -824,18 +840,7 @@ NativeEntryRows nativeEntryCandidates(const PackageArchive &archive,
       continue;
     const auto *fn = frontend.semantics.findFunction(instance.declaration);
     const auto *unit = frontend.sourceGraph.findUnit(instance.sourceUnit);
-    // Body facts a caller reads that the row does not carry: callable
-    // contracts, the moved parameter a by-value result returns, and the text
-    // contract HIR publishes with its proof. Caller location and foreign
-    // linkage keep their ordinary path.
-    if (!fn || !unit || fn->definition || !fn->bodyDeclaration() ||
-        !fn->genericParameters.empty() || fn->parameterPack ||
-        fn->virtualMethod || fn->tracksCaller || fn->constexprFunction ||
-        fn->linkage != LanguageLinkage::Gti ||
-        !fn->callableParameters.empty() ||
-        !fn->ownerlessTextParameters.empty() ||
-        std::ranges::any_of(instance.parameterTypes, text) ||
-        movedResult(instance))
+    if (!fn || !unit || !checkedFunctionSuffices(*fn, instance))
       continue;
     const auto path =
         unit->path.lexically_relative(owner.packageRoot).generic_string();

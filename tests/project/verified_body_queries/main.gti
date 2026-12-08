@@ -1,5 +1,0 @@
-import "helper.gti";
-
-int main() {
-    return observe() == 7 ? 1 : 9;
-}

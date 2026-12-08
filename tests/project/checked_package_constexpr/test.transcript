@@ -2,7 +2,7 @@
 $ cd app
 $ gti run --verbose
 ? 21
-$ python3 -c "from pathlib import Path; archive = next(Path('build').rglob('framework.gtilib')); assert b'GTI-STAGED-MIR-1' in archive.read_bytes()"
+$ python3 -c "from pathlib import Path; archive = next(Path('build').rglob('framework.gtilib')); assert b'GTI-STAGED-MIR-2' in archive.read_bytes()"
 $ sh -c "sed 's/triple(5)/triple(6)/' src/main.gti > next && mv next src/main.gti"
 $ gti run --verbose
 ? 24

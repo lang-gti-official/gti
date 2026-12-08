@@ -634,6 +634,7 @@ add_library(
   "src/compiler/configuration_directive_processor.cpp"
   "src/compiler/constant_evaluator.cpp"
   "src/compiler/mir_constant_evaluator.cpp"
+  "src/compiler/build_inputs.cpp"
   "src/compiler/diagnostic.cpp"
   "src/compiler/documentation.cpp"
   "src/compiler/executable_path.cpp"
@@ -641,7 +642,6 @@ add_library(
   "src/compiler/format_config.cpp"
   "src/compiler/formatter.cpp"
   "src/compiler/frontend.cpp"
-  "src/compiler/runtime_text_literals.cpp"
   "src/compiler/include_suggestions.cpp"
   "src/compiler/frontend_cache.cpp"
   "src/compiler/instance_analysis_cache.cpp"
@@ -703,6 +703,7 @@ add_library(
   "src/compiler/persistent_declaration.cpp"
   "src/compiler/instance_identities.cpp"
   "src/compiler/compiled_mir.cpp"
+  "src/compiler/application_functions.cpp"
   "src/compiler/compiled_scalar_unit.cpp"
   "src/compiler/compiled_template_body.cpp"
   "src/compiler/project_template.cpp"
@@ -779,7 +780,6 @@ add_library(
   "src/compiler/llvm/coverage.cpp"
   "src/compiler/llvm/session.cpp"
   "src/compiler/llvm/package_code.cpp"
-  "src/compiler/llvm/runtime_text.cpp"
   "src/compiler/llvm/loop_invariants.cpp"
   "src/compiler/llvm/checked_reductions.cpp"
   "src/compiler/llvm/checked_float.cpp"
@@ -978,7 +978,10 @@ add_library(
   "src/driver/bindgen_import.cpp"
   "src/driver/build_script.cpp"
   "src/driver/build.cpp"
-  "src/driver/runtime_text_replay.cpp"
+  "src/driver/application_records.cpp"
+  "src/driver/checked_library.cpp"
+  "src/driver/source_changes.cpp"
+  "src/driver/verified_units.cpp"
   "src/driver/file_digest.cpp"
   "src/driver/native_dependency_fingerprints.cpp"
   "src/driver/build_report.cpp"
@@ -1069,7 +1072,8 @@ set_target_properties(
 )
 
 add_executable("gti" "src/cli/main.cpp" "src/cli/registry_input.cpp" "src/cli/project_presentation.cpp"
-                     "src/cli/terminal_style.cpp" "src/cli/build_progress.cpp")
+                     "src/cli/terminal_style.cpp" "src/cli/build_progress.cpp"
+                     "src/cli/compiler_heap.cpp")
 target_link_libraries("gti" PRIVATE gti_driver gti_bindgen Threads::Threads)
 target_include_directories("gti" SYSTEM PRIVATE ${GTI_LLVM_INCLUDE_DIRS})
 target_compile_definitions(

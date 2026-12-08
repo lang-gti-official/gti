@@ -52,4 +52,6 @@ elif sys.argv[1] == "edit":
     source = Path("src0.gti")
     text = source.read_text()
     assert text.count("plain0(v)") == 1
-    source.write_text(text.replace("plain0(v)", "plain0(extra(v))"))
+    text = text.replace("plain0(v)", "plain0(extra(v))")
+    # A change outside functions compiles the whole program.
+    source.write_text(text + "constexpr int revision = 1;\n")

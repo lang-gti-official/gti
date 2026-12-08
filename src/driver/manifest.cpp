@@ -1,4 +1,5 @@
 #include "gti/driver/manifest.h"
+#include "gti/build_inputs.h"
 #include "gti/compiled_interface_names.h"
 #include "gti/driver/registry.h"
 #include "gti/driver/semver.h"
@@ -2037,6 +2038,7 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
   }
 
   const std::string sourceName = pathString(manifestPath);
+  BuildInputs::note(manifestPath);
   std::ifstream input(manifestPath, std::ios::binary);
   if (!input && !textOverride) {
     result.status = ManifestLoadStatus::IoFailure;
@@ -2938,6 +2940,7 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
           if (registered != package.modules.end()) {
             parsedTarget.libraryModule = registered->first;
           } else {
+            BuildInputs::note(parsedTarget.root);
             std::ifstream file(parsedTarget.root, std::ios::binary);
             Lexer lexer;
             const auto header = parseModuleHeader(
@@ -3160,6 +3163,7 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
         std::filesystem::canonical(package.sourceRoot / "main.gti", error);
     if (!error && pathIsWithin(packageRoot, main) &&
         std::filesystem::is_regular_file(main, error)) {
+      BuildInputs::note(main);
       std::ifstream file(main, std::ios::binary);
       Lexer lexer;
       if (file &&

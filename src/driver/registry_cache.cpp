@@ -1,4 +1,5 @@
 #include "registry_cache.h"
+#include "gti/build_inputs.h"
 #include "gti/driver/artifact.h"
 #include "gti/driver/manifest.h"
 #include "package_license.h"
@@ -231,6 +232,7 @@ void storeCachedRegistryMetadata(const RegistryPackageKey &key,
 std::optional<std::string>
 readRegistryCacheFile(const std::filesystem::path &path, std::uintmax_t limit) {
   safePath(path, false);
+  BuildInputs::note(path);
   std::error_code error;
   const auto status = std::filesystem::symlink_status(path, error);
   if (!std::filesystem::exists(status) &&
@@ -302,6 +304,7 @@ void verifyRegistrySource(const std::filesystem::path &root,
   }
   std::size_t observed = 0;
   while (it != end) {
+    BuildInputs::note(it->path());
     const auto status = it->symlink_status(error);
     if (error || std::filesystem::is_symlink(status)) {
       integrity();

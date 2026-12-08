@@ -1,7 +1,9 @@
 // Exact resolved HIR inputs of a prepared procedural program.
-MIR_RECEIPT_FIELDS(BindingInfo, type, access, traits, constant, explicitlyMoved,
-                   symbol, foreignStorage, staticStorage, threadLocal,
-                   internalLinkage)
+#define BINDING_INFO_MEMBERS(idOf) \
+  type, access, traits, constant, explicitlyMoved, idOf(Symbol, symbol), \
+      foreignStorage, staticStorage, threadLocal, internalLinkage
+MIR_LABELED_RECORD(BindingInfo, BINDING_INFO_MEMBERS)
+#undef BINDING_INFO_MEMBERS
 MIR_RECEIPT_FIELDS(CAbiRecordFieldLayout, declaration, type, offsetBytes,
                    sizeBytes, abiAlignmentBytes)
 MIR_RECEIPT_FIELDS(CAbiRecordLayout, sizeBytes, abiAlignmentBytes, fields)
@@ -64,8 +66,11 @@ MIR_RECEIPT_FIELDS(HirEmptyReturnConstruction, source, value, constructionProof)
 MIR_RECEIPT_FIELDS(HirEnum, declaration, type, sourceUnit, source,
                    qualifiedName, underlyingType, enumerators, traits,
                    requiresActiveCleanup, payload)
-MIR_RECEIPT_FIELDS(HirEnumerator, source, value, variantIndex, payloadTypes,
-                   payloadSymbols, payloadRequiresActiveCleanup)
+#define HIR_ENUMERATOR_MEMBERS(idOf) \
+  source, value, variantIndex, payloadTypes, idOf(Symbol, payloadSymbols), \
+      payloadRequiresActiveCleanup
+MIR_LABELED_RECORD(HirEnumerator, HIR_ENUMERATOR_MEMBERS)
+#undef HIR_ENUMERATOR_MEMBERS
 MIR_RECEIPT_FIELDS(HirFullExpression, id, statement, constructorInitializer,
                    roots)
 MIR_RECEIPT_FIELDS(
@@ -96,10 +101,12 @@ MIR_RECEIPT_FIELDS(HirLambda, id, declaration, source, type, returnType,
                    returnBorrowParameter, returnBorrowAccess, body)
 MIR_RECEIPT_FIELDS(HirNativeCallbackAdapter, id, target, type, cThreadCallback)
 MIR_RECEIPT_FIELDS(HirProgramInitializationPlan, unitOrder, steps)
-MIR_RECEIPT_FIELDS(HirProgramInitializationStep, id, sourceUnit, kind, role,
-                   source, symbol, ownerClass, requiresActiveCleanup,
-                   nativeRetirement, sourceCleanup, binding, initializer,
-                   statement, dataConstant)
+#define HIR_PROGRAM_INITIALIZATION_STEP_MEMBERS(idOf) \
+  id, sourceUnit, kind, role, source, idOf(Symbol, symbol), ownerClass, \
+      requiresActiveCleanup, nativeRetirement, sourceCleanup, binding, \
+      initializer, statement, dataConstant
+MIR_LABELED_RECORD(HirProgramInitializationStep, HIR_PROGRAM_INITIALIZATION_STEP_MEMBERS)
+#undef HIR_PROGRAM_INITIALIZATION_STEP_MEMBERS
 MIR_RECEIPT_FIELDS(HirRangeIteration, consumingLowering, strategy, rangeType,
                    iteratorType, sentinelType, elementType, elementAccess,
                    owner, rangeCarrier, iterator, sentinel, element,
@@ -117,34 +124,43 @@ MIR_RECEIPT_FIELDS(HirStructuredBindingElement, binding, projection, field,
                    index)
 MIR_RECEIPT_FIELDS(HirSwitchArm, labels, payloadBindings, statements)
 MIR_RECEIPT_FIELDS(HirSwitchLabel, source, isDefault, value, constant)
-MIR_RECEIPT_FIELDS(HirThreadLocalStorage, symbol, sourceUnit, type, traits,
-                   access, source, requiresActiveCleanup, dataInitializer,
-                   ensureFailure, initializer)
+#define HIR_THREAD_LOCAL_STORAGE_MEMBERS(idOf) \
+  idOf(Symbol, symbol), sourceUnit, type, traits, access, source, \
+      requiresActiveCleanup, dataInitializer, ensureFailure, initializer
+MIR_LABELED_RECORD(HirThreadLocalStorage, HIR_THREAD_LOCAL_STORAGE_MEMBERS)
+#undef HIR_THREAD_LOCAL_STORAGE_MEMBERS
 MIR_RECEIPT_FIELDS(HirThreadTaskAdapter, id, taskType, spawnValue,
                    functionTarget, lambdaTarget, targetInvocation, invocation,
                    scoped, scopeArgument, scopeDependencies)
-MIR_RECEIPT_FIELDS(
-    HirValue, id, kind, source, info, unsafeOperation, symbol, operands,
-    regionBody, defaultArguments, parameterTypes, operation, literal, constant,
-    programConstantSubstitution, intrinsic, intrinsicCallContractProof,
-    objectLayoutType, neverReturns, noNormalBorrowResultProof, tracksCaller,
-    callerLocation, callerLocationProof, sourceLocation, synchronization,
-    definedFailure, borrowOrigin, borrowArgument, borrowAccess, borrowArguments,
-    borrowFields, dependentTextPublication, provisionalTextRelays,
-    restoresReferenceResult, restoredBorrowFields, borrowPlace,
-    borrowDependencies, captureBorrowDependencies, storedReferenceAccess,
-    retainedReceiverProjection, retainedReceiverOwner, dispatch, dispatchOwner,
-    receiver, callPlan, propagation, sequencedInputs, packFoldSymbol,
-    packFoldParameter, packFoldFunction, packFoldArgument, packFoldElements,
-    packElement, packExpansionElements, functionTarget,
-    functionPointerFunctionTarget, functionPointerLambdaTarget,
-    nativeCalleeType, nativeCallbackAdapter, threadTaskAdapter,
-    scopedThreadTasks, constructorTarget, constructorKind,
-    designatedConstruction, lambdaTarget, callableArguments, callableBoundary,
-    callableInvocation, enumOwner, enumValue, enumVariant, payloadIndex,
-    payloadExtractionKind, place, ownership, fullExpression, dropObligation)
-MIR_RECEIPT_FIELDS(LambdaCaptureInfo, capture, declaration, initializer, type,
-                   traits, mode, sourceSymbol, bindingSymbol)
+#define HIR_VALUE_MEMBERS(idOf) \
+  id, kind, source, info, unsafeOperation, idOf(Symbol, symbol), operands, \
+      regionBody, defaultArguments, parameterTypes, operation, literal, \
+      constant, programConstantSubstitution, intrinsic, \
+      intrinsicCallContractProof, objectLayoutType, neverReturns, \
+      noNormalBorrowResultProof, tracksCaller, callerLocation, \
+      callerLocationProof, sourceLocation, synchronization, definedFailure, \
+      borrowOrigin, borrowArgument, borrowAccess, borrowArguments, \
+      borrowFields, dependentTextPublication, provisionalTextRelays, \
+      restoresReferenceResult, restoredBorrowFields, borrowPlace, \
+      borrowDependencies, captureBorrowDependencies, storedReferenceAccess, \
+      retainedReceiverProjection, retainedReceiverOwner, dispatch, \
+      dispatchOwner, receiver, callPlan, propagation, sequencedInputs, \
+      idOf(Symbol, packFoldSymbol), packFoldParameter, packFoldFunction, \
+      packFoldArgument, packFoldElements, packElement, packExpansionElements, \
+      functionTarget, functionPointerFunctionTarget, \
+      functionPointerLambdaTarget, nativeCalleeType, nativeCallbackAdapter, \
+      threadTaskAdapter, scopedThreadTasks, constructorTarget, \
+      constructorKind, designatedConstruction, lambdaTarget, \
+      callableArguments, callableBoundary, callableInvocation, enumOwner, \
+      enumValue, enumVariant, payloadIndex, payloadExtractionKind, place, \
+      ownership, fullExpression, dropObligation
+MIR_LABELED_RECORD(HirValue, HIR_VALUE_MEMBERS)
+#undef HIR_VALUE_MEMBERS
+#define LAMBDA_CAPTURE_INFO_MEMBERS(idOf) \
+  capture, declaration, initializer, type, traits, mode, \
+      idOf(Symbol, sourceSymbol), idOf(Symbol, bindingSymbol)
+MIR_LABELED_RECORD(LambdaCaptureInfo, LAMBDA_CAPTURE_INFO_MEMBERS)
+#undef LAMBDA_CAPTURE_INFO_MEMBERS
 MIR_RECEIPT_FIELDS(Parameter, type, name, mutability, pack, defaultArgument)
 MIR_RECEIPT_FIELDS(
     ResolvedCallInfo, function, declaration, provisionalRequirement,
@@ -182,11 +198,14 @@ MIR_RECEIPT_FIELDS(SemanticSourceUnitSeal, id, path, declarationStart,
                    declarationCount, standardLibraryName, packageIdentity,
                    packageRelativePath, role, entry, prelude,
                    compiledScalarInterface, noAmbientStorageDeclarations, moduleName)
-MIR_RECEIPT_FIELDS(SymbolRecord, id, kind, name, qualifiedName, sourceUnit,
-                   expansion, nameSpan, declarationSpan, definitionSpan, type,
-                   traits, access, mutableBinding, defaultLibrary, staticMember,
-                   threadLocal, internalLinkage, generated, compilerPrivate,
-                   instanceDependentType, documentationMarkdown)
+#define SYMBOL_RECORD_MEMBERS(idOf) \
+  idOf(Symbol, id), kind, name, qualifiedName, sourceUnit, expansion, \
+      nameSpan, declarationSpan, definitionSpan, type, traits, access, \
+      mutableBinding, defaultLibrary, staticMember, threadLocal, \
+      internalLinkage, generated, compilerPrivate, instanceDependentType, \
+      documentationMarkdown
+MIR_LABELED_RECORD(SymbolRecord, SYMBOL_RECORD_MEMBERS)
+#undef SYMBOL_RECORD_MEMBERS
 MIR_RECEIPT_FIELDS(UnionFieldLayout, declaration, type, sizeBytes,
                    abiAlignmentBytes)
 MIR_RECEIPT_FIELDS(UnionLayout, sizeBytes, abiAlignmentBytes, fields)

@@ -5092,6 +5092,9 @@ auto SemanticVisitor::Impl::validateConfinedCallableArguments(
       if ((!byValueCallableBoundary && !borrowedCallableBoundary) ||
           candidate.declaration == nullptr ||
           !candidate.bodyDeclaration()->body() || targetContract == nullptr) {
+        // The proof may be missing only because the body is deferred.
+        if (targetContract == nullptr)
+          noteBodyNeed(candidate.bodyDeclaration());
         Diagnostic diagnostic = makeDiagnostic(
             "GTI-S2046", DiagnosticPhase::Semantics,
             expressionToken(arguments[index]),

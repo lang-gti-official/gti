@@ -2242,8 +2242,7 @@ private:
                    (stage.dispatch == CallDispatch::Virtual
                         ? target->virtualMethod && target->owner &&
                               !target->staticMember
-                        : target->definitionKind ==
-                              MirDefinitionKind::Source) &&
+                        : program.definedFunction(*target)) &&
                    target->linkage == LanguageLinkage::Gti
                ? target
                : nullptr;
@@ -3092,7 +3091,7 @@ private:
           return Shape::NativeVirtualInvocation;
         }
         if (!target->owner || target->staticMember ||
-            target->definitionKind != MirDefinitionKind::Source)
+            !program.definedFunction(*target))
           return {};
         const auto &source = unreference(stage.receiver->type);
         const auto &owner = *program.findClassInstance(*target->owner);
@@ -4741,9 +4740,7 @@ public:
   // source body in this program's closure, or a checked package definition
   // whose producer admitted and compiled that body.
   bool implementedUnsafeCallee(const MirFunctionInstance &callee) const {
-    return callee.definitionKind == MirDefinitionKind::Source ||
-           (callee.definitionKind == MirDefinitionKind::Declaration &&
-            program.checkedPackageDefinition(callee.id));
+    return program.definedFunction(callee);
   }
 
   bool unsafeCallResultProducer(const MirBody &body, const MirBlock &block,
@@ -6631,7 +6628,8 @@ LlvmAdmissionPlan planLlvmAdmission(VerifiedLoweredProgram program,
   const auto before = hierarchyStorage.statistics();
   const auto closure = [&] {
     const PhaseTimeScope closureTime("llvm-admission-closure");
-    return native_llvm::reachableProgram(input, options.packageCode);
+    return native_llvm::reachableProgram(input, options.packageCode,
+                                         options.replacement);
   }();
   plan.closure_ = closure.conservative
                       ? LlvmAdmissionClosure::AllExecutableBodies

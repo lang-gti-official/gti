@@ -20,32 +20,6 @@
 #include <unordered_map>
 
 namespace lang::mir_detail {
-// IDs in these spaces are allocated per program. Only their logical names
-// cross a compilation boundary. MIR block, instruction, value, loan and drop
-// numbers remain exact and are never translated.
-enum class ReceiptSpace {
-  Source,
-  Site,
-  Symbol,
-  Class,
-  Enum,
-  Function,
-  ClassInstance,
-  FunctionInstance,
-  Constructor,
-  Destructor,
-  Binding,
-  Body,
-  Raw,
-  AggregateIdentity,
-  ProjectionSelection,
-  Value,
-  Statement,
-  Values,
-  Carrier,
-  BodyOwner
-};
-
 struct FunctionReceiptIdentities {
   using Space = ReceiptSpace;
   struct Index {
@@ -96,10 +70,13 @@ public:
       : placeSnapshot(body.placeDomain.snapshot),
         semanticSnapshot(program ? program->semanticSnapshot() : 0) {}
   BodyKeyWriter(const HirProgram &hir, const SourceGraph &graph,
-                const SemanticModel &model)
+                const SemanticModel &model, StagedLocals &locals)
       : placeSnapshot(hir.module().placeDomain.snapshot),
-        semanticSnapshot(hir.analysisSeal().programSnapshot), graph(&graph) {
+        semanticSnapshot(hir.analysisSeal().programSnapshot), graph(&graph),
+        locals(&locals), database(&model.database()) {
     maxBytes = 96 * 1024 * 1024;
+    for (const auto &symbol : hir.instanceSymbols())
+      instanceSymbols.emplace(symbol.id, symbol.kind);
     for (const auto *stmt : model.analysisSeal().activeStatements)
       canonical.insert(stmt);
   }
@@ -110,6 +87,10 @@ public:
   // identity retains the old exact-number requirement. Each space has an
   // injective mapping, so aliasing, non-aliasing and zeroes are preserved.
   void identity(Space space, std::size_t id) {
+    if (locals && id && space == Space::Symbol) {
+      stagedSymbol(id);
+      return;
+    }
     if (!identities || !id || space == Space::Raw) {
       write(id);
       return;
@@ -136,8 +117,35 @@ public:
     }
   }
 
-  // The staged-program encoder expands the same member lists without
-  // translation. Only a function receipt uses the per-program index.
+  void stagedSymbol(SymbolId id) {
+    const auto found = instanceSymbols.find(id);
+    const auto *record =
+        found == instanceSymbols.end() ? database->findSymbol(id) : nullptr;
+    const auto kind = found != instanceSymbols.end() ? found->second
+                      : record                       ? record->kind
+                                                     : SymbolKind::Field;
+    if (kind != SymbolKind::LocalVariable && kind != SymbolKind::Parameter &&
+        kind != SymbolKind::LambdaCapture) {
+      fields(1u, id);
+      return;
+    }
+    const auto [number, first] =
+        locals->numbers.emplace(id, locals->symbols.size());
+    if (first)
+      locals->symbols.push_back(id);
+    fields(2u, number->second);
+  }
+  // Lowering may compare the numbers of two locals.
+  void localOrder() {
+    std::vector<std::size_t> order(locals->symbols.size());
+    for (std::size_t i = 0; i < order.size(); ++i)
+      order[i] = i;
+    std::ranges::sort(order, {}, [&](auto i) { return locals->symbols[i]; });
+    write(order);
+  }
+
+  // The staged-program encoder expands the same member lists and translates
+  // only local symbols. Only a function receipt uses the per-program index.
   template <class T> struct Labeled {
     Space space;
     const T &value;
@@ -311,6 +319,9 @@ private:
   std::uint64_t placeSnapshot = 0;
   std::uint64_t semanticSnapshot = 0;
   const SourceGraph *graph = nullptr;
+  StagedLocals *locals = nullptr;
+  const SemanticDatabase *database = nullptr;
+  std::unordered_map<SymbolId, SymbolKind> instanceSymbols;
   // Preserve aliasing with process-independent ordinals. Unrelated object
   // categories can share an address (for instance, a first data member).
   std::unordered_map<const void *,
@@ -717,15 +728,14 @@ VerificationSession::identitiesFor(const MirBody &body) const {
   return identities.get();
 }
 
-// Use absolute IDs and a common snapshot to preserve cross-body links. The
-// staged input and reconstructed program have separate digest domains.
+// Use absolute IDs and a common snapshot to preserve cross-body links.
 // Decompose even private fields exhaustively to make format changes explicit.
 struct StagedProgramIdentity {
   static std::string input(const HirProgram &hir,
                            const FailureMetadata &metadata,
-                           const SourceGraph &graph,
-                           const SemanticModel &model) {
-    BodyKeyWriter w(hir, graph, model);
+                           const SourceGraph &graph, const SemanticModel &model,
+                           StagedLocals &locals) {
+    BodyKeyWriter w(hir, graph, model, locals);
     const auto &[FOREIGN, owners, native, valid, debug, execution, kind, seal,
                  enums, symbols, classes, packageEntries, packageConstructors,
                  packageDestructors, functions, adapters, tasks, ctors, dtors,
@@ -742,31 +752,8 @@ struct StagedProgramIdentity {
              seal.sourceGraph, enums, symbols, classes, functions, adapters,
              tasks, ctors, dtors, lambdas, initialization, entry, embedding,
              module, tls, metadata);
+    w.localOrder();
     return w.finish('H');
-  }
-  static std::string key(const MirProgram &program) {
-    BodyKeyWriter writer(program.module(), &program);
-    writer.maxBytes = 64 * 1024 * 1024;
-    const auto &[foreignStorage, nativeObjectLayout, semanticSnapshot, valid,
-                 sourceDebugProfile, target, executionProfile, programKind,
-                 failureMetadata, embeddingPlan, programInitialization,
-                 hostedStartupPlan, hostedStartupBody, moduleBody,
-                 threadLocalStorage, payloadEnums, integralEnums, classes,
-                 noAmbientStorageImports, checkedPackageDefinitions,
-                 packageRetentions, packageConstructors, packageDestructors,
-                 functions, nativeCallbacks, threadTasks, constructors,
-                 destructors, lambdas] = program;
-    writer.fields(
-        'P', foreignStorage, nativeObjectLayout, semanticSnapshot != 0,
-        semanticSnapshot == moduleBody.placeDomain.snapshot, valid,
-        sourceDebugProfile, target, executionProfile, programKind,
-        failureMetadata, embeddingPlan, programInitialization,
-        hostedStartupPlan, hostedStartupBody, moduleBody, threadLocalStorage,
-        payloadEnums, integralEnums, classes, noAmbientStorageImports,
-        checkedPackageDefinitions, packageRetentions, packageConstructors,
-        packageDestructors, functions, nativeCallbacks, threadTasks,
-        constructors, destructors, lambdas);
-    return writer.finish('P');
   }
 };
 
@@ -781,12 +768,9 @@ std::string stagedSourceKey(const SourceUnit &unit, std::string_view text) {
 
 std::string stagedInputKey(const HirProgram &hir,
                            const FailureMetadata &metadata,
-                           const SourceGraph &graph,
-                           const SemanticModel &model) {
-  return StagedProgramIdentity::input(hir, metadata, graph, model);
-}
-std::string stagedProgramVerificationKey(const MirProgram &program) {
-  return StagedProgramIdentity::key(program);
+                           const SourceGraph &graph, const SemanticModel &model,
+                           StagedLocals &locals) {
+  return StagedProgramIdentity::input(hir, metadata, graph, model, locals);
 }
 
 std::string functionSummaryKey(const MirFunctionSummary &summary) {

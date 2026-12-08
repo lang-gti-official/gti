@@ -1,4 +1,5 @@
 #include "file_digest.h"
+#include "gti/build_inputs.h"
 #include <array>
 #include <fstream>
 #include <map>
@@ -15,6 +16,7 @@ namespace lang::driver {
 
 std::optional<FileDigest> digestFile(const std::filesystem::path &path,
                                      std::string &errorMessage) {
+  BuildInputs::note(path);
   std::error_code error;
   const auto expectedSize = std::filesystem::file_size(path, error);
   if (error) {
@@ -56,6 +58,7 @@ std::optional<FileDigest> digestCompilerImage(const std::filesystem::path &path,
                                               std::string &errorMessage) {
   static std::mutex mutex;
   static std::map<std::filesystem::path, FileDigest> digests;
+  BuildInputs::note(path);
   const std::lock_guard lock(mutex);
   if (const auto found = digests.find(path); found != digests.end())
     return found->second;

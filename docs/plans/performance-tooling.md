@@ -111,7 +111,7 @@ half of a cold build stop re-checking library code.
    instances with application types are then created in the application.
    Implemented for development builds; see below.
 3. **Application records**, RFC 0016 slice 6, for edits inside a larger
-   application.
+   application. Implemented; see below.
 4. **Program-wide steps**, RFC 0016 slice 7: the program MIR re-verification
    and LLVM self-checks move to validation mode or read records.
 5. **Cold builds**: parallel checking and lowering, then the link.
@@ -257,6 +257,74 @@ bounds still apply. Remaining work includes calls with body-local places,
 storage that requires cleanup, and standard-library instances outside the
 package's coverage. Reducing the count of those upstream body analyses is
 the goal for subsequent work.
+
+### Application records (2026-12-07)
+
+Implemented for `-O0` LLVM builds without debug information; see
+[the contract](../architecture/build-and-driver.md#rebuilding-edited-functions).
+The owner chose per-function records over saving the compiler's memory image,
+which could not serve most kinds of edit, needed about 1.9 GB per saved build
+and worked only on macOS arm64. A record takes 1-2 MB.
+
+The Glazier examples, as applications in their own package, with the Rust
+times and the edits from above. These are single runs.
+
+| Example | GTI cold (s) | Rust cold (s) | GTI edit (s) | Rust edit (s) |
+| --- | ---: | ---: | ---: | ---: |
+| notes | 25.2 | 30.4 | 1.76 | 1.05 |
+| html-basics | 25.2 | 23.4 | 2.64 | 0.73 |
+| blank-window | 23.2 | 23.7 | 2.17 | 0.74 |
+| hello-text | 23.5 | 26.4 | 1.79 | 1.37 |
+| counter | 24.0 | 37.2 | 1.85 | 1.08 |
+| focus-buttons | 25.0 | 47.1 | 2.04 | 1.66 |
+| multiple-windows | 23.9 | 38.3 | 1.79 | 1.21 |
+| **Median** | **24.0** | **30.4** | **1.85** | **1.08** |
+
+A rebuild with no change takes about 0.6 s. The edited function in html-basics
+compiles to a 569 KB object on its own, which is most of its time.
+
+Other programs, with a compiler from before this campaign (`209d0c6b8`) and
+with all of it:
+
+| Program | Cold before (s) | Cold after (s) | Edit before (s) | Edit after (s) |
+| --- | ---: | ---: | ---: | ---: |
+| voxel-sandbox (OpenGL game) | 27.0 | 24 | 13.4 | 1.2 |
+| voxel-bench | 16.9 | 15.4 | 5.2 | 1.0 |
+| uptime (network service) | 5.6 | 3.9 | 4.7 | 1.2 |
+| physics over gti-jolt | 12.6 | 11.8 | 0.60 | 0.40 |
+| sandbox | 1.65 | 1.08 | 1.57 | 0.92 |
+| procedural-html | 0.95 | 0.60 | 0.73 | 0.37 |
+| transit-planner | 0.54 | 0.42 | 0.52 | 0.34 |
+| module-system | 0.28 | 0.23 | 0.26 | 0.22 |
+| code-editor (debug information) | 8.1 | 6.3 | 5.5 | 4.7 |
+
+The gain is largest where a small application uses a lot of library code. It
+does not apply to builds with debug information, optimized builds, `gti test`,
+single-file mode, or an edit of a library's own source.
+
+**Correctness.** A differential test made random edits to the UI tests, the
+examples and several projects, and after each compared the rebuilt program's
+diagnostics, output and exit code with a clean build's. In more than 10,000
+edits it found three wrong programs that the reasoning behind the design had
+missed, and a reading of the backend for more of their kind found two others:
+
+- virtual table slots were ordered by instance number, which depends on which
+  bodies a build compiles, so an edited function could call another method;
+- a dispatch table was emitted without the cleanup that unedited code relied
+  on, because only unedited code allocated the class;
+- library code compiled for a named function kept calling it by its old
+  convention after an edit let it fail;
+- dispatch tables likewise called an edited method by its old convention;
+- in a program that runs tasks on threads, edited code followed the
+  rules for a failed cleanup of one that does not.
+
+All are whole-program facts that a partial build sees only part of.
+`tests/project/edited_dispatch` and `edited_task` cover them. The test had first
+missed concurrent programs, which need their own execution profile. A new decision of that kind in HIR,
+MIR or the LLVM backend needs a row in the record or a reason it cannot vary.
+
+Remaining work: debug information, constructors whose initializers change, and
+destructors.
 
 ### Generic instances analysed once per build (2026-12-07)
 

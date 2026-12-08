@@ -1068,64 +1068,10 @@ argument can invalidate one invocation without evicting its neighbors.
 The table keeps at most 8,192 entries and 8 MiB of keys and values from the
 current build. It contains no borrow proofs for the caller.
 
-GTI generates initial LLVM IR on a target miss unless it can reuse a
-verified executable snapshot as described below.
-Optimized builds, debug information
-and LLVM constructs requiring whole-module treatment keep the whole-module
-pipeline, followed by machine-code unit reuse where supported.
-
-A hosted executable built in incremental mode at `-O0` can reuse verified
-code after an edit to a runtime string argument. During a normal
-build, the frontend identifies eligible string literals in application code
-and records their concrete uses. LLVM gives each eligible source position a
-descriptor in a separate data object. Equal strings still share their backing
-storage, and editing one occurrence can give it a different value.
-
-A direct string argument may also bind to a bare by-value type parameter
-when the selected type argument and the concrete parameter are both
-`std::string_view`. Only the type participates in that deduction. The
-compiler excludes reference bindings, conversions, packs and value parameters
-from this rule. Constant evaluation and macro inputs retain their ordinary
-checks.
-
-On a subsequent build the driver checks the complete source graph, compiler,
-configuration and native inputs. It reconstructs the previous source identity
-by substituting the recorded bytes at the certified positions. A match lets it
-regenerate the data object and link it with the previously compiled code.
-Verbose output reports when GTI reuses verified code for runtime text edits.
-
-This path accepts plain, unescaped printable ASCII in a checked call taking
-a string view by value. An edit that changes token width also requires proof
-that the change preserves observable source locations. Compile-time uses,
-debug info, instrumentation and unreadable or mismatched cache records take
-the normal build path.
-
-Multi-unit builds also record checked function inputs and their LLVM units
-in the snapshot. Each unit containing an input keeps bitcode from before
-machine-code generation. Compiler-only markers associate each input with
-its definition or operand and are removed before optimization. The driver
-checks the snapshot digest against a private per-user stamp before decoding
-any bitcode. A missing stamp or an edit outside the recorded inputs selects
-the normal compilation pipeline.
-
-For a closed function on `int` and `bool`, the input is the entire body
-and its environment consists of the declared value parameters. Only
-built-in scalar operations and local control flow are eligible. GTI excludes
-files with source directives or lexer errors from this check. A hash inside
-a comment or a string literal does not count as a directive. GTI checks
-the changed body through the frontend, including MIR verification, and
-compares its result type, parameter types, failure ABI and effects with
-the previous contract. A new lookup, borrow, possible defined failure or
-other contract change sends the program through normal caller checking.
-In larger functions a plain Boolean or unsuffixed decimal integer returned
-directly or through conditional result arms can be checked independently
-when its default type and the verified return type agree. The compiler
-requires a unique source-to-HIR correspondence and a matching MIR literal.
-
-On a match GTI rebuilds only the affected LLVM units, checks their marker
-inventory and verifies the resulting IR. A successful build advances the
-snapshot so the next edit need only check newly changed inputs. Verbose
-output counts distinct changed bodies and reused code generation units.
+GTI generates initial LLVM IR on a target miss, except for the functions that
+[an edit leaves alone](#rebuilding-edited-functions). Optimized builds, debug
+information and LLVM constructs requiring whole-module treatment keep the
+whole-module pipeline, followed by machine-code unit reuse where supported.
 
 Eligible native C, C++, Objective-C and Objective-C++ inputs, including those
 from dependency packages, also reuse individual objects. Each key includes
@@ -1153,6 +1099,74 @@ the Mach-O debug map's temporary object paths from the staged executable.
 LLDB finds the dSYM by UUID, and worker-count changes leave the executable
 bytes stable. The cache fingerprints both symbol collection and stripping tools.
 
+
+### Rebuilding edited functions
+
+After an edit to a program's own functions, a build compiles the functions that
+the edit affects and links them with the rest of the last complete build. This
+applies to `gti build` and `gti run` of an executable with the LLVM backend at
+`-O0`, with incremental code generation and the build cache. Debug information,
+instrumentation, test suites, build reports, `--keep-cpp` and imported
+`.gtilib` files that are not packages turn it off.
+
+**What a complete build leaves.** It defines each function weakly and saves a
+record under `records-v1` in the build cache (`ApplicationRecords`). For each
+source file, the record holds its digest, and for the program's own files their
+text. For each function, it holds the native symbol and the *facts* that
+callers rely on: the checked declaration, the storage that the function may
+access, what its result may borrow, whether it can fail, and similar results
+of checking its body. It also holds the program's warnings and the native
+objects themselves. A checksum covers the whole record, and a record from
+another compiler or configuration is not used.
+
+**What an edit affects.** `changedSource` parses the recorded and current text
+of each changed file and matches functions by their declarations. Everything
+outside function bodies must have the same tokens. The build then compiles:
+
+- each edited function and constructor;
+- every function that mentions the name of one that was added, removed or
+  redeclared, or of an edited function that callers see into, because it is
+  generic or `constexpr`;
+- after checking those, every function that mentions the name of one whose
+  facts are no longer as recorded, and so on for at most four rounds.
+
+An unaffected function is bound in HIR like a package function: its recorded
+facts are installed and its body is neither checked nor lowered. An edited
+function that the recorded program did not reach has no facts, so whatever
+mentions it counts as affected. Finding callers by name finds too many rather
+than too few. A function that contains no edit, but whose position moved, is
+not recompiled; the failure table is rewritten so that its errors report
+current lines.
+
+Some code depends on an edit without mentioning it by name. An instance that
+has a lambda or a named function among its type arguments contains a call to
+that code, so it is always compiled again. A class's dispatch table holds the
+cleanup of its objects only if the program allocates any, so the record says
+which classes have one; an edit that is the first to allocate a class is
+compiled in full. Table slots follow declaration order, which no edit of a
+body changes. A program that runs tasks on threads has its own rules for a
+failed cleanup, so the record says whether it does, and an edit follows it. As a
+final check, an unaffected or virtual function that now fails where it could not
+before, or the reverse, makes the build compile everything.
+
+**Linking.** The new object defines the affected functions strongly, so they
+override the recorded ones. It refers to the recorded program's storage by
+name. Equal text literals are weak symbols named by their content, so they
+keep one address. Edits accumulate against the last complete build, whose
+record stays until the next one.
+
+**When the build compiles everything.** An edit is compiled in full if it
+changes something outside functions, an import, an embedded file, a
+dependency, what a constructor initializes, the effects of a constructor or
+destructor, or a name that a dependency might call back; if it needs storage that the
+recorded program does not have; or if the affected functions report anything
+other than a few warnings that depend only on one body. `--verbose` reports
+`compiled only 2 edited functions` or `compiled every function, because …`.
+
+The program behaves as a clean build does, but its bytes differ, because the
+overridden functions stay in the file until the next complete build. A build
+with `--no-cache` never uses a record. `tests/project/edited_functions` covers
+the kinds of edit.
 
 ## Direct Mode
 

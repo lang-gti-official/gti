@@ -818,7 +818,8 @@ MirLowerer::lowerProgram(const HirProgram &source,
         signatureOnly = instance;
         signatureOnly->source = nullptr;
       }
-      const bool implicitZeroReturn = !instance.owner &&
+      const bool implicitZeroReturn = !instance.bodyOmitted &&
+                                      !instance.owner &&
                                       instance.source != nullptr &&
                                       instance.source->name().lexeme == "main";
       return lowerBody(&inputs, source, failureMetadata, instance.body,
