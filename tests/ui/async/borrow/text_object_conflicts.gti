@@ -1,0 +1,60 @@
+// The owner of an object's text cannot change while a task that
+// borrows the object lives.
+import std.async;
+import std.string;
+
+async int32_t length(std::string_view text) {
+  await std::async::yield_now();
+  return int32_t(text.size());
+}
+
+class Line {
+  std::string_view text;
+public:
+  Line(std::string_view text) : text(text) {}
+  async int32_t size() {
+    await std::async::yield_now();
+    return int32_t(this.text.size());
+  }
+  std::task<int32_t> relayed() { return length(this.text); }
+  std::task<int32_t> operator()() { return length(this.text); }
+};
+
+struct Pair {
+  std::string_view text;
+};
+async int32_t look(Pair& pair) {
+  await std::async::yield_now();
+  return int32_t(pair.text.size());
+}
+
+async int32_t member() {
+  mut std::string name{"name"};
+  Line line{name.view()};
+  auto task = line.size();
+  name = std::string("other");  //~ ERROR GTI-S2017
+  return await task;
+}
+async int32_t relay() {
+  mut std::string name{"name"};
+  Line line{name.view()};
+  auto task = line.relayed();
+  name = std::string("other");  //~ ERROR GTI-S2017
+  return await task;
+}
+async int32_t call() {
+  mut std::string name{"name"};
+  Line line{name.view()};
+  auto task = line();
+  name = std::string("other");  //~ ERROR GTI-S2017
+  return await task;
+}
+async int32_t argument() {
+  mut std::string name{"name"};
+  Pair pair{.text = name.view()};
+  auto task = look(pair);
+  name = std::string("other");  //~ ERROR GTI-S2017
+  return await task;
+}
+
+int main() { return 0; }

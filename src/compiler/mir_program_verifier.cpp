@@ -7736,6 +7736,35 @@ verifyCarrierShellDependencies(const MirProgram &program, const MirBody &body,
         }
       }
     }
+    // A task that borrows an object whose fields hold text keeps the object's
+    // address, and through it the text's owner.
+    if (loan.kind == MirLoanKind::Stored && !loan.entry && !loan.escapes &&
+        loan.storedField == 0 && loan.storedDependency != 0 &&
+        sourceType.kind == SemanticType::Class &&
+        mir_detail::mayHoldText(program, sourceType))
+      for (const auto &block : body.blocks)
+        for (const auto &instruction : block.instructions) {
+          if (instruction.tombstone || instruction.loan != loan.id ||
+              instruction.kind != MirInstructionKind::Call ||
+              instruction.hirValue != loan.producedBy ||
+              !exactMirCapabilityClass(program, instruction.info.type,
+                                       CompilerCapabilityTypeKind::AsyncTask))
+            continue;
+          const SemanticType *lent = nullptr;
+          if (instruction.borrowOrigin == BorrowOriginKind::Receiver &&
+              instruction.receiver)
+            lent = &instruction.receiver->type;
+          else if (instruction.borrowOrigin == BorrowOriginKind::Argument &&
+                   instruction.borrowArgument <
+                       instruction.parameterTypes.size() &&
+                   instruction.parameterTypes[instruction.borrowArgument]
+                           .kind == SemanticType::Reference)
+            lent = &instruction.parameterTypes[instruction.borrowArgument];
+          if (lent != nullptr && lent->kind == SemanticType::Reference &&
+              lent->arguments.size() == 1)
+            lent = &lent->arguments.front();
+          constructedShell = lent != nullptr && *lent == sourceType;
+        }
     if (loan.kind == MirLoanKind::Stored && !loan.entry && !loan.escapes &&
         loan.parent == 0 && loan.storedField == 0 && originalDependency &&
         originalDependency->entry &&

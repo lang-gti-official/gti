@@ -1,0 +1,33 @@
+// A task given a temporary beside an object its caller lent ends with the
+// temporary.
+import std.async;
+import std.string;
+
+class Counter {
+  int32_t base = 2;
+public:
+  Counter() = default;
+  async int32_t text(std::string_view text) {
+    await std::async::yield_now();
+    return this.base + int32_t(text.size());
+  }
+  async int32_t owner(std::string& text) {
+    await std::async::yield_now();
+    return this.base + int32_t(text.size());
+  }
+};
+std::string name() { return std::string("name"); }
+
+async int32_t kept_text(Counter& counter) {
+  auto task = counter.text(name().view());  //~ ERROR GTI-S2045
+  return await task;
+}
+async int32_t kept_owner(Counter& counter) {
+  auto task = counter.owner(name());  //~ ERROR GTI-S2045
+  return await task;
+}
+async int32_t awaited(Counter& counter) {
+  return await counter.text(name().view()) + await counter.owner(name());
+}
+
+int main() { return 0; }

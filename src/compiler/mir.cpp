@@ -3657,8 +3657,10 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
               const auto *sourcePlace = body.findPlace(child);
               const bool independentOwnedInput =
                   authority == 0 && sourcePlace != nullptr &&
-                  sourcePlace->root == MirPlaceRootKind::Binding &&
-                  childPlace.root == MirPlaceRootKind::Binding &&
+                  (sourcePlace->root == MirPlaceRootKind::Binding ||
+                   sourcePlace->root == MirPlaceRootKind::Value ||
+                   sourcePlace->root == MirPlaceRootKind::Temporary) &&
+                  childPlace.root == sourcePlace->root &&
                   !childPlace.ambiguous && childPlace.throughLoan == 0 &&
                   std::none_of(sourcePlace->projections.begin(),
                                sourcePlace->projections.end(),
