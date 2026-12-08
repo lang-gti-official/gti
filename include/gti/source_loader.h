@@ -108,6 +108,9 @@ private:
   };
 
   static std::filesystem::path canonicalPath(const std::filesystem::path &path);
+  // canonicalPath, asked of the file system once for each path in a load.
+  const std::filesystem::path &
+  loadedPath(const std::filesystem::path &path) const;
 
   static bool isImportPathSegment(std::string_view segment);
 
@@ -150,6 +153,7 @@ private:
   SourceGraph graph;
   SourceManager sourceManager;
   std::unordered_map<std::string, FileState> states;
+  mutable std::unordered_map<std::string, std::filesystem::path> loadedPaths;
   // Units published from a processed form; they carry no flag references.
   std::unordered_set<SourceUnitId> flagIndependentUnits;
   std::optional<std::string> entrySource;

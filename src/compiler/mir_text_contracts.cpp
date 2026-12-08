@@ -4000,6 +4000,14 @@ MirVerificationResult TextContracts::verify() {
                         ? &function
                         : nullptr};
   };
+  // A package's own compilation derived what its functions require, which is
+  // part of what their symbols name.
+  for (const auto &function : program.functionInstances())
+    if (program.checkedPackageDefinition(function.id))
+      for (const auto index : function.ownerlessTextParameters)
+        if (index < function.parameterTypes.size() &&
+            inlineTextType(function.parameterTypes[index]))
+          requirements[function.id - 1].insert(index);
   bool changed = true;
   while (changed) {
     changed = false;

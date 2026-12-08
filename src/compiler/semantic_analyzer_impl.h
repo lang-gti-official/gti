@@ -531,10 +531,17 @@ public:
   bool lateDemandReady = false;
   // Needs left for the request (see SemanticVisitor::unmetBodyDemands).
   [[nodiscard]] std::vector<const FunctionDecl *> unmetBodyDemandList() const {
-    return requestSession.bodyContext == nullptr
-               ? std::vector<const FunctionDecl *>{}
-               : requestSession.bodyContext->outstandingNeeds();
+    auto needs = requestSession.bodyContext == nullptr
+                     ? std::vector<const FunctionDecl *>{}
+                     : requestSession.bodyContext->outstandingNeeds();
+    needs.insert(needs.end(), initializerBodyNeeds.begin(),
+                 initializerBodyNeeds.end());
+    return needs;
   }
+  // Bound package functions that may access storage, and that code outside
+  // main reaches.
+  std::vector<const FunctionDecl *> initializerBodyNeeds;
+  void needInitializerBody(ProgramEffectOwner owner);
   // A late batch broke an equivalence condition after analysing; the
   // analysis must be repeated with lateDemandedBodies required.
   bool lateDemandFailed = false;
@@ -585,6 +592,11 @@ public:
   // A deferred checked package definition the application binds to its
   // native entry: reaching it is no reason to analyse it or its callees.
   [[nodiscard]] bool boundPackageBody(const FunctionDecl &declaration) const;
+  // Whether the toolchain or a package's own build checked the declaration
+  // `name` names.
+  [[nodiscard]] bool declarationChecked(const Token &name) const;
+  // The same, of a whole unit.
+  [[nodiscard]] bool unitChecked(SourceUnitId id) const;
   // check() for an adopted preamble.
   [[nodiscard]] bool checkResumed(const Program &program);
   // The registration passes over `declarations`, honouring registrationFloor
@@ -716,7 +728,8 @@ public:
       std::vector<const FunctionDecl *> demanded;
       for (const FunctionId id : consulted) {
         const FunctionInfo *function = semanticModel.findFunction(id);
-        if (function != nullptr && pendingDeferredBody(function->declaration))
+        if (function != nullptr && pendingDeferredBody(function->declaration) &&
+            !boundPackageBody(*function->declaration))
           demanded.push_back(function->declaration);
       }
       std::vector<const FunctionDecl *> heldBack;
@@ -3171,6 +3184,11 @@ private:
   [[nodiscard]] std::optional<std::vector<BorrowAlternativePath>>
   storedBorrowAlternativeInventory(const SemanticType &type);
 
+  // Answers `query` for `type` from the sealed catalog's `fact`, asking once.
+  template <typename Fact, typename Query>
+  [[nodiscard]] auto typeFact(const SemanticType &type, Fact fact,
+                              Query query) const;
+
   enum class StoredReferenceQuery { SymbolicPaths, CompleteInventory };
   [[nodiscard]] std::optional<std::vector<StoredReferencePath>>
   collectStoredReferencePaths(const SemanticType &type,
@@ -5220,6 +5238,12 @@ private:
 
   void reportCompilerPrivateDeclaration(const Token &name);
 
+  // SourceGraph::isDeclarationVisible, which every declaration asks of every
+  // unit, searching for the units a unit sees only once.
+  [[nodiscard]] bool declarationVisibleTo(SourceUnitId requester,
+                                          SourceUnitId declaration,
+                                          std::size_t nameOffset) const;
+
   template <typename Callback>
   void forEachSourceConsumer(SourceUnitId declaration, bool compilerPrivate,
                              std::size_t nameOffset, Callback callback) {
@@ -5230,7 +5254,7 @@ private:
       return;
     }
     for (const SourceUnit &unit : sourceGraph->sourceUnits()) {
-      if (sourceGraph->isDeclarationVisible(unit.id, declaration, nameOffset) &&
+      if (declarationVisibleTo(unit.id, declaration, nameOffset) &&
           (!compilerPrivate || isCompilerTrustedUnit(unit.id))) {
         callback(unit.id);
       }
@@ -7569,6 +7593,20 @@ private:
     // or independently rebound registry receives a new one.
     using Seal = std::shared_ptr<const std::vector<std::size_t>>;
     Seal sealedShape;
+    // What these declarations say of a type with no parameter or lambda in it,
+    // once asked. Shared with the forks that share the declarations.
+    struct TypeFacts {
+      std::optional<SemanticTypeTraits> traits;
+      std::optional<std::optional<std::vector<StoredReferencePath>>> paths;
+      std::optional<std::optional<std::vector<StoredReferencePath>>> inventory;
+      // Generic enums among its parts, which each model asked must record.
+      std::vector<SemanticType> enums;
+    };
+    struct TypeHash {
+      std::size_t operator()(const SemanticType &type) const;
+    };
+    std::shared_ptr<std::unordered_map<SemanticType, TypeFacts, TypeHash>>
+        typeFacts;
 
     SemanticCatalog() = default;
     SemanticCatalog(SemanticCatalog &&) noexcept = default;
@@ -8768,6 +8806,10 @@ private:
 
   TargetInfo target;
   const SourceGraph *sourceGraph = nullptr;
+  // By requester and declaring unit: 0 until asked, else 1 or 2 if visible.
+  mutable std::vector<std::vector<std::uint8_t>> visibleUnits;
+  // Collects the generic enums the type query in progress asks for.
+  mutable std::vector<SemanticType> *enumsAsked = nullptr;
   const SourceManager *sources = nullptr;
   // Mirrors FrontendOptions::toolingOccurrences; reapplied after the
   // model is cleared at the start of each check().

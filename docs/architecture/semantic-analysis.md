@@ -1115,8 +1115,18 @@ Artifact consumers can defer ordinary package functions when a verified
 source closure and a portable contract match the exact declaration. This
 does not grant compiler trust. Declaration registration, entry-file bodies,
 other application bodies, virtual and interface instance methods, and package
-functions without a matching record stay eager. The complete policy still
-checks every body. Trusted constexpr definitions are deferred
+functions without a matching record stay eager. A package's constexpr functions
+and macros are deferred too; a procedural macro's body is demanded only if its
+expansion was not kept. The complete policy still
+checks every body.
+
+Such a build also does not check the declarations of the toolchain or of a
+checked package again: the types, bounds and placement they name
+(`declarationChecked`). An instance is checked against the arguments this
+program gives it, and what a macro expands to belongs to the code that invoked
+it.
+
+Trusted constexpr definitions are deferred
 like other trusted bodies and are demanded by the compile-time path that needs
 them (see "Compile-Time Body Demand" below). Ordinary static interface
 helpers follow the same demand rules as other static functions. Constructors

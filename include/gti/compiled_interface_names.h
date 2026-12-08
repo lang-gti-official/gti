@@ -11,6 +11,9 @@ namespace lang {
 // IDs, local places or instruction numbers cross the package boundary.
 using PackageStorageEffects =
     std::map<std::string, std::map<std::string, bool>>;
+// The row of a function that may reach code its package cannot see, and so
+// any storage.
+inline constexpr std::string_view packageAnyStorage = "*";
 // Function symbol -> which of its inputs the result or another input may hold
 // after a call, as `packageRetention` encodes it. A function without a row
 // keeps none.

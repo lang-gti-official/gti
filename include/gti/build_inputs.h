@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <string_view>
 
@@ -35,6 +36,20 @@ public:
     ~Unnoted();
     Unnoted(const Unnoted &) = delete;
     Unnoted &operator=(const Unnoted &) = delete;
+
+  private:
+    bool outer_;
+  };
+  // While this lives, the process remembers what it reads apart from the rest,
+  // and describe() describes only that. Not for concurrent builds.
+  struct Apart {
+    Apart();
+    ~Apart();
+    Apart(const Apart &) = delete;
+    Apart &operator=(const Apart &) = delete;
+
+  private:
+    std::map<std::string, InputStamp> outer_;
   };
   // Each path with its stamp from before it was first read, as text, and
   // whether a later process finds what it describes. unchanged() notes every

@@ -244,11 +244,12 @@ MIR_LABELED_RECORD(PlaceProjection, PLACE_PROJECTION_MEMBERS)
 MIR_LABELED_RECORD(RestoredBorrowField, RESTORED_BORROW_FIELD_MEMBERS)
 #undef RESTORED_BORROW_FIELD_MEMBERS
 #define SEMANTIC_TYPE_MEMBERS(idOf)                                            \
-  kind, nativeCScalar, arguments, valueArguments, idOf(Class, classId),        \
-      idOf(Enum, enumId), genericParameterId, idOf(Function, functionId),      \
-      lambdaId, lambdaParameterCount, lambdaCaptureCount, lambdaContext,       \
-      arrayLength, arrayLengthParameterId, referenceAccess, pointerAccess,     \
-      signatureReceiver, concretePack, projectionConcept, projectionMember
+  kind, nativeCScalar, idOf(Class, classId), idOf(Enum, enumId),               \
+      genericParameterId, idOf(Function, functionId), lambdaId,                \
+      lambdaParameterCount, lambdaCaptureCount, arrayLength,                   \
+      arrayLengthParameterId, referenceAccess, pointerAccess,                  \
+      signatureReceiver, concretePack, projectionConcept, projectionMember,    \
+      arguments, valueArguments, lambdaContext
 MIR_LABELED_RECORD(SemanticType, SEMANTIC_TYPE_MEMBERS)
 #undef SEMANTIC_TYPE_MEMBERS
 MIR_RECEIPT_FIELDS(SemanticTypeTraits, ownership, drop, copyable, movable,

@@ -8,6 +8,7 @@
 #include "sha256.h"
 #include <algorithm>
 #include <charconv>
+#include <limits>
 
 namespace lang::driver::compiled_module {
 std::string hash(std::string_view bytes) {
@@ -16,8 +17,10 @@ std::string hash(std::string_view bytes) {
   return h.finishHex();
 }
 void field(std::string &out, std::string_view bytes) {
-  out += std::to_string(bytes.size());
-  out += ':';
+  char digits[std::numeric_limits<std::size_t>::digits10 + 2];
+  auto end = std::to_chars(digits, digits + sizeof(digits), bytes.size()).ptr;
+  *end++ = ':';
+  out.append(digits, end);
   out += bytes;
 }
 std::string_view takeField(std::string_view &bytes, std::size_t limit) {
@@ -116,12 +119,20 @@ PackageBodyContext packageBodyContext(const CompilationRequest &request,
     }
     // The loader applies cfg before parsing. Preserve positions and kinds as
     // well as spellings so identical text under different flags cannot alias.
-    if (unit->tokens)
+    if (unit->tokens) {
+      const auto number = [&](std::size_t value) {
+        char digits[std::numeric_limits<std::size_t>::digits10 + 1];
+        const auto end =
+            std::to_chars(digits, digits + sizeof(digits), value).ptr;
+        field(row, {digits, static_cast<std::size_t>(end - digits)});
+      };
+      row.reserve(row.size() + unit->tokens->size() * 24);
       for (const auto &token : *unit->tokens) {
-        field(row, std::to_string(static_cast<unsigned>(token.kind)));
-        field(row, std::to_string(token.position));
+        number(static_cast<unsigned>(token.kind));
+        number(token.position);
         field(row, token.lexeme);
       }
+    }
     for (const auto &edge : graph.dependencyEdges())
       if (edge.source == id) {
         field(row, std::to_string(static_cast<unsigned>(edge.kind)));
@@ -227,9 +238,11 @@ std::string encodePackage(const PackageArchive &archive) {
     field(bytes, path);
     for (const auto &[offset, function] : functions) {
       field(bytes, std::to_string(offset));
-      // Bit 0: the C thread runtime requirement; bit 1: a native entry.
+      // Bit 0: the C thread runtime requirement; bit 1: a native entry; bit 2:
+      // one that may access program storage.
       field(bytes, std::to_string(int(function.requiresCThreadRuntime) |
-                                  int(function.nativeEntry) << 1));
+                                  int(function.nativeEntry) << 1 |
+                                  int(function.accessesStorage) << 2));
       field(bytes, function.borrowContract);
       for (auto index : function.ownerlessTextParameters)
         field(bytes, std::to_string(index));
@@ -410,7 +423,8 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
         if (root.empty())
           break;
         auto mode = takeField(bytes, 1);
-        if (!root.starts_with(compiledModuleDataPrefix) ||
+        if ((!root.starts_with(compiledModuleDataPrefix) &&
+             root != packageAnyStorage) ||
             (mode != "w" && mode != "r") || row.size() >= 256 ||
             !row.emplace(root, mode == "w").second)
           throw std::invalid_argument("invalid checked storage effect");
@@ -464,10 +478,11 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
         auto thread = takeField(bytes);
         auto [row, fresh] = functions.try_emplace(pos);
         if (!fresh || thread.size() != 1 || thread[0] < '0' ||
-            thread[0] > (effects ? '3' : '1') || functions.size() > 65536)
+            thread[0] > (effects ? '7' : '1') || functions.size() > 65536)
           throw std::invalid_argument("invalid checked package function");
         row->second.requiresCThreadRuntime = (thread[0] - '0') & 1;
         row->second.nativeEntry = (thread[0] - '0') & 2;
+        row->second.accessesStorage = (thread[0] - '0') & 4;
         if (effects) {
           auto &contract = row->second.borrowContract;
           contract = takeField(bytes, 64);
@@ -559,7 +574,8 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
   for (const auto &[name, row] : result.storage)
     if (!result.symbols.contains(name) ||
         std::ranges::any_of(row, [&](const auto &effect) {
-          return !result.symbols.contains(effect.first);
+          return effect.first != packageAnyStorage &&
+                 !result.symbols.contains(effect.first);
         }))
       throw std::invalid_argument("unbound checked storage inventory");
   for (const auto &[name, retention] : result.retentions)
@@ -772,11 +788,10 @@ bool checkedFunctionSuffices(const FunctionInfo &fn,
   // contracts, the moved parameter a by-value result returns, and the text
   // contract HIR publishes with its proof. Caller location and foreign
   // linkage keep their ordinary path.
-  return !fn.definition && fn.bodyDeclaration() &&
-         fn.genericParameters.empty() && !fn.parameterPack &&
-         !fn.virtualMethod && !fn.tracksCaller && !fn.constexprFunction &&
-         fn.linkage == LanguageLinkage::Gti && fn.callableParameters.empty() &&
-         fn.ownerlessTextParameters.empty() &&
+  return fn.bodyDeclaration() && fn.genericParameters.empty() &&
+         !fn.parameterPack && !fn.virtualMethod && !fn.tracksCaller &&
+         !fn.constexprFunction && fn.linkage == LanguageLinkage::Gti &&
+         fn.callableParameters.empty() && fn.ownerlessTextParameters.empty() &&
          std::ranges::none_of(instance.parameterTypes, text) && !movedResult;
 }
 
@@ -811,15 +826,30 @@ void collectCheckedFunctions(PackageArchive &archive,
         unit->path.lexically_relative(owner.packageRoot).generic_string();
     for (auto *fn : frontend.semantics.registeredSignatures(id).functions) {
       const auto *body = fn->bodyDeclaration();
-      if (!body || !body->body() || fn->definition || body->name().generated ||
-          body->name().source.text() != unit->path.string() ||
+      if (!body || !body->body() || body->name().generated ||
           !frontend.semantics.hasAnalyzedFunctionBody(*body))
         continue;
-      auto row = checkedFunction(*fn);
-      if (!row || archive.checkedFunctions[path].size() >= 65536)
+      const auto row = checkedFunction(*fn);
+      if (!row)
         continue;
-      archive.checkedFunctions[path].emplace(body->name().position,
-                                             std::move(*row));
+      auto file = path;
+      if (fn->definition) {
+        // Only the definition's file has a row, and the declaration's unit
+        // does not read it.
+        const auto *home = frontend.sourceGraph.findUnit(
+            frontend.sourceGraph.sourceUnitForPath(body->name().source.text()));
+        if (!home || !code.sourceScopes.contains(home->id) ||
+            fn->virtualMethod || row->requiresCThreadRuntime ||
+            !row->ownerlessTextParameters.empty())
+          continue;
+        file =
+            home->path.lexically_relative(owner.packageRoot).generic_string();
+      } else if (body->name().source.text() != unit->path.string()) {
+        continue;
+      }
+      auto &rows = archive.checkedFunctions[file];
+      if (rows.size() < 65536)
+        rows.emplace(body->name().position, *row);
     }
   }
 }
@@ -839,8 +869,13 @@ NativeEntryRows nativeEntryCandidates(const PackageArchive &archive,
           !classes.at(*instance.owner - 1).valueArguments.empty())))
       continue;
     const auto *fn = frontend.semantics.findFunction(instance.declaration);
-    const auto *unit = frontend.sourceGraph.findUnit(instance.sourceUnit);
-    if (!fn || !unit || !checkedFunctionSuffices(*fn, instance))
+    if (!fn || !checkedFunctionSuffices(*fn, instance))
+      continue;
+    const auto *unit = frontend.sourceGraph.findUnit(
+        fn->definition ? frontend.sourceGraph.sourceUnitForPath(
+                             fn->definition->name().source.text())
+                       : instance.sourceUnit);
+    if (!unit)
       continue;
     const auto path =
         unit->path.lexically_relative(owner.packageRoot).generic_string();
@@ -855,10 +890,11 @@ NativeEntryRows nativeEntryCandidates(const PackageArchive &archive,
 
 void markNativeEntries(PackageArchive &archive, const NativeEntryRows &rows) {
   for (const auto &[name, row] : rows) {
-    const auto storage = archive.storage.find(name);
-    if (archive.symbols.contains(name) &&
-        (storage == archive.storage.end() || storage->second.empty()))
-      archive.checkedFunctions.at(row.first).at(row.second).nativeEntry = true;
+    if (!archive.symbols.contains(name))
+      continue;
+    auto &function = archive.checkedFunctions.at(row.first).at(row.second);
+    function.nativeEntry = true;
+    function.accessesStorage = archive.storage.contains(name);
   }
 }
 

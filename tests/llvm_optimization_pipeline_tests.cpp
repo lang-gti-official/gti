@@ -1290,7 +1290,7 @@ int main() {
     llvm::Function *promote = nullptr, *checked = nullptr, *strict = nullptr,
                    *step = nullptr, *drive = nullptr, *guarded = nullptr,
                    *passive = nullptr;
-    std::string privateName, entryName;
+    std::string privateName, entryName, stepName;
     for (const auto &function : input->program().mir().functionInstances()) {
       const auto *declaration =
           input->program().findFunctionDeclaration(function.declaration);
@@ -1318,6 +1318,8 @@ int main() {
     }
     if (!promote || !checked || !strict || !step || !drive)
       throw std::runtime_error("missing pipeline function");
+    // The pipeline deletes the function once nothing calls it.
+    stepName = step->getName().str();
     verifyFailureBranchHints({checked, drive, guarded, passive});
     // Keep these unknown-input observation roots available after optimization.
     llvm::appendToUsed(session.module(), {promote, checked, strict, drive});
@@ -1624,7 +1626,7 @@ int main() {
           if (const auto *call = llvm::dyn_cast<llvm::CallBase>(&row)) {
             const auto *callee = call->getCalledFunction();
             originations += callee == originator;
-            stepCalls += callee == step;
+            stepCalls += callee && callee->getName() == stepName;
             if (callee &&
                 (callee->getName() == "gti_rt_failure_cleanup_enter_v1" ||
                  callee->getName() == "gti_rt_failure_cleanup_leave_v1"))
@@ -1636,7 +1638,9 @@ int main() {
                          level == LlvmCodegenOptimization::Aggressive;
     if (inlines && (stepCalls != 0 || originations == 0))
       throw std::runtime_error(
-          "a two-check scalar helper was not inlined into its loop");
+          "a two-check scalar helper was not inlined into its loop: " +
+          std::to_string(stepCalls) + " calls, " +
+          std::to_string(originations) + " failure sites");
     Session invalid(*input, options);
     auto *malformed = llvm::Function::Create(
         llvm::FunctionType::get(llvm::Type::getVoidTy(invalid.context()),

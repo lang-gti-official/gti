@@ -2382,22 +2382,25 @@ mirDropFollowsDefiniteMove(const MirBlock &block,
 
 // The same proof when the block itself leaves the obligation untouched: it
 // follows invoke edges, from an invoke's success or failure continuation back
-// to the invoking block, until the obligation's last event. Any other incoming
-// edge, a merge or the entry stops it, so a partial CFG during lowering gives
-// the complete CFG's answer. Lowering, verification and the backend share
-// this one rule.
+// to the invoking block, until the obligation's last event. The entry of a
+// shared failure cleanup needs the proof on every edge that enters it. Any
+// other incoming edge, a merge or the entry stops it, so a partial CFG during
+// lowering gives the complete CFG's answer. Lowering, verification and the
+// backend share this one rule.
 [[nodiscard]] bool
 mirDropFollowsDefiniteMove(const MirBody &body, const MirBlock &block,
                            MirDropObligationId obligation,
                            MirInstructionId beforeInstruction = 0);
 
 // Each block's incoming edge count and, when its only incoming edge is an
-// invoke edge, the invoking block. Lowering records each terminator as it is
-// set; a complete body builds the same table at once.
+// invoke edge, the invoking block. Also the blocks that end by continuing
+// their failure there. Lowering records each terminator as it is set; a
+// complete body builds the same table at once.
 struct MirInvokeContinuations {
   std::vector<std::uint32_t> incomingEdges;
   std::vector<MirBlockId> invoker;
   std::vector<bool> successEdge;
+  std::unordered_map<MirBlockId, std::vector<MirBlockId>> continuing;
 
   void record(const MirBlock &block);
 };

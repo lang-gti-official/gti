@@ -847,7 +847,8 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
     }
   };
   for (const auto &step : plan.steps) {
-    if (step.role != ProgramInitializationStepRole::Initializer)
+    if (step.role != ProgramInitializationStepRole::Initializer ||
+        unitChecked(step.sourceUnit))
       continue;
     const auto *binding = step.declaration
                               ? semanticModel.findBinding(*step.declaration)
@@ -862,7 +863,7 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
           {.kind = ProgramEffectOwnerKind::Initializer, .id = step.symbol}, 0);
   }
   for (const auto &step : plan.steps)
-    if (step.requiresSourceCleanup)
+    if (step.requiresSourceCleanup && !unitChecked(step.sourceUnit))
       visit(visit,
             {.kind = ProgramEffectOwnerKind::ProgramCleanup, .id = step.symbol},
             0);
@@ -2327,6 +2328,21 @@ auto SemanticVisitor::Impl::reportProgramInitializationAccess(
   diagnostics.push_back(std::move(diagnostic));
 }
 
+// A package's native code does not say which storage it reaches through which
+// call, as these checks report it. Analyse such a body from its source.
+void SemanticVisitor::Impl::needInitializerBody(ProgramEffectOwner owner) {
+  if (owner.kind != ProgramEffectOwnerKind::Function)
+    return;
+  const auto *function = semanticModel.findFunction(owner.id);
+  const auto *body = function ? function->bodyDeclaration() : nullptr;
+  if (!body || !boundPackageBody(*body))
+    return;
+  const auto *unit = sourceGraph->findUnit(
+      sourceGraph->sourceUnitForPath(body->name().source.text()));
+  if (unit && unit->checkedFunctions->at(body->name().position).accessesStorage)
+    initializerBodyNeeds.push_back(body);
+}
+
 auto SemanticVisitor::Impl::validateProgramInitializationEffects(
     const ProgramInitializationPlan &plan) -> void {
   std::unordered_map<SymbolId, ProgramInitializationStepId> stepForSymbol;
@@ -2336,7 +2352,8 @@ auto SemanticVisitor::Impl::validateProgramInitializationEffects(
   }
   for (const ProgramInitializationStep &initializer : plan.steps) {
     if (initializer.threadLocal ||
-        initializer.role == ProgramInitializationStepRole::DataOnly) {
+        initializer.role == ProgramInitializationStepRole::DataOnly ||
+        unitChecked(initializer.sourceUnit)) {
       continue;
     }
     if (initializer.declaration->isConstexpr()) {
@@ -2357,6 +2374,7 @@ auto SemanticVisitor::Impl::validateProgramInitializationEffects(
           }
           // Late demand must not analyse a body this validation relied on.
           initializerEffectOwners.insert(owner);
+          needInitializerBody(owner);
           const auto found = programEffects.find(owner);
           if (found != programEffects.end()) {
             const ProgramEffectSummary &summary = found->second;
@@ -2404,7 +2422,7 @@ void SemanticVisitor::Impl::validateProgramCleanupEffects(
   for (const auto &step : plan.steps)
     stepForSymbol.emplace(step.symbol, step.id);
   for (const auto &step : plan.steps) {
-    if (!step.requiresSourceCleanup)
+    if (!step.requiresSourceCleanup || unitChecked(step.sourceUnit))
       continue;
     std::unordered_set<ProgramEffectOwner, ProgramEffectOwnerHash> visited;
     const auto report = [&](SourceSpan span, const std::string &reason,
@@ -2429,6 +2447,7 @@ void SemanticVisitor::Impl::validateProgramCleanupEffects(
       if (!visited.insert(owner).second)
         return false;
       initializerEffectOwners.insert(owner);
+      needInitializerBody(owner);
       const auto found = programEffects.find(owner);
       if (found == programEffects.end())
         return false;
@@ -2556,7 +2575,7 @@ auto SemanticVisitor::Impl::finalizeProgramInitialization(
   }
   const auto savedEffectOwner = currentProgramEffectOwner;
   for (const auto &step : plan.steps) {
-    if (!step.requiresSourceCleanup)
+    if (!step.requiresSourceCleanup || unitChecked(step.sourceUnit))
       continue;
     const auto *binding = semanticModel.findBinding(*step.declaration);
     if (!binding)
@@ -11469,7 +11488,7 @@ auto SemanticVisitor::Impl::rawResultQuery(const ResolvedCallInfo &resolved,
     requestSession.rawResultQueries = std::make_shared<RawResultQueryState>();
   auto state = requestSession.rawResultQueries;
   const auto ownerTypes = owner.kind == SemanticType::Class
-                              ? owner.arguments
+                              ? owner.arguments.items()
                               : std::vector<SemanticType>{};
   const auto ownerValues = owner.kind == SemanticType::Class
                                ? owner.valueArguments

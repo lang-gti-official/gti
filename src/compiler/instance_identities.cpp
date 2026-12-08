@@ -684,38 +684,23 @@ std::string packageBorrowContract(const FunctionInfo &f) {
   }
 }
 
-std::string packageStorageKey(std::string_view scope, const SymbolRecord &s) {
-  // Only named scalar storage can be shared here. The application owns
-  // its initialization plan and the native closure cannot own cleanup.
-  if (s.kind != SymbolKind::GlobalVariable || s.generated || s.expansion ||
-      s.internalLinkage || s.staticMember || s.threadLocal ||
-      s.qualifiedName.empty())
+std::string packageStorageKey(const SourceGraph &graph, const SymbolRecord &s) {
+  // Only named storage can be shared. The application owns the plan that
+  // initializes it and cleans it up. Objects that share storage were compiled
+  // from the same sources, and so agree on its type.
+  const auto *unit = graph.findUnit(s.sourceUnit);
+  if (!unit || graph.isCompilerTrusted(s.sourceUnit) ||
+      !unit->packageIdentity || !unit->packageRelativePath ||
+      s.kind != SymbolKind::GlobalVariable || s.generated || s.expansion ||
+      s.internalLinkage || s.staticMember || s.qualifiedName.empty())
     return {};
-  switch (s.type.kind) {
-  case SemanticType::Int8:
-  case SemanticType::Int16:
-  case SemanticType::Int32:
-  case SemanticType::Int64:
-  case SemanticType::UInt8:
-  case SemanticType::UInt16:
-  case SemanticType::UInt32:
-  case SemanticType::UInt64:
-  case SemanticType::Bool:
-  case SemanticType::Char:
-  case SemanticType::Float:
-  case SemanticType::Double:
-    break;
-  default:
-    return {};
-  }
   try {
     Recipe r;
-    r.add("checked-package-storage-1");
-    r.add(scope);
+    r.add("checked-package-storage-2");
+    r.add(*unit->packageIdentity);
+    r.add(*unit->packageRelativePath);
     r.add(s.qualifiedName);
     r.number(s.nameSpan.start);
-    r.number(unsigned(s.type.kind));
-    r.number(s.mutableBinding);
     return std::string(compiledModuleDataPrefix) + r.finish();
   } catch (const Unavailable &) {
     return {};

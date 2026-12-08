@@ -1,5 +1,7 @@
 #include "gti/driver/compilation.h"
 
+#include "gti/background_release.h"
+
 #include "application_records.h"
 #include "compilation_pipeline.h"
 #include "compiled_module_archive.h"
@@ -36,7 +38,7 @@ namespace {
 // declaration's diagnostics, so it lowers library declarations completely.
 FrontendResult analyze(const CompilationRequest &request,
                        CompilationInputs inputs, ProgressObserver *progress,
-                       bool artifact) {
+                       bool artifact, bool reachedCodeOnly = false) {
   // Compilation and `check` consume diagnostics, semantics, and symbols; only
   // editor position queries read the occurrence table, so it is not built on
   // this path.
@@ -67,6 +69,7 @@ FrontendResult analyze(const CompilationRequest &request,
   options.lowerReachableOnly = true;
   options.lowerLibraryReachableOnly = artifact;
   options.retainApplicationBodies = artifact && request.applicationBodies();
+  options.lowerExecutableRootsOnly = reachedCodeOnly;
   const bool sourceBodies = !artifact || request.program().testSuite ||
                             options.rawPointerAudit != RawPointerAuditMode::Off;
   if (sourceBodies || request.applicationBodies())
@@ -178,7 +181,8 @@ LoweredProgramBuild sealBackendInput(const CompilationRequest &request,
 FrontendResult detail::analyzeForArtifact(const CompilationRequest &request,
                                           CompilationInputs inputs,
                                           ProgressObserver *progress) {
-  return analyze(request, std::move(inputs), progress, true);
+  return analyze(request, std::move(inputs), progress, true,
+                 request.backend() == BackendKind::Llvm);
 }
 
 CompilationResult detail::generateArtifact(const CompilationRequest &request,
@@ -286,8 +290,8 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
     *retain = std::move(frontend);
     retain->mir = std::move(optimizedProgram.sourceMir);
   } else {
-    frontend = {};
-    optimizedProgram = {};
+    BackgroundRelease::release(std::exchange(frontend, {}));
+    BackgroundRelease::release(std::exchange(optimizedProgram, {}));
   }
   if (!loweredBuild.valid()) {
     const std::string detail =
@@ -502,9 +506,10 @@ CompilationResult compileWithBackend(const CompilationRequest &request,
 CompilationResult compileWithBackend(const CompilationRequest &request,
                                      CompilationInputs inputs, Backend &backend,
                                      ProgressObserver *progress) {
-  return detail::generateArtifact(
-      request, detail::analyzeForArtifact(request, std::move(inputs), progress),
-      backend, progress);
+  return detail::generateArtifact(request,
+                                  analyze(request, std::move(inputs), progress,
+                                          true, backend.reachedCodeOnly()),
+                                  backend, progress);
 }
 
 CheckResult checkCompilation(const CompilationRequest &request,
