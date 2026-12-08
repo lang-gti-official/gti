@@ -851,6 +851,13 @@ namespace gti_internal {
         : first(first), second(second) {}
   };
 
+  // Whether `run` or a combinator can pass on a result of this type: only
+  // `await` ties a result to what its task borrows.
+  constexpr bool async_owned<T>() {
+    return std::meta::is_borrow_free<T>() && !std::meta::type<T>().is_reference() &&
+           !std::meta::type<T>().is_text();
+  }
+
   // `base + offset` in nanoseconds, clamped to the int64_t range.
   int64_t async_saturating_add(int64_t base, int64_t offset) {
     auto sum = std::checked_add(base, offset);
@@ -890,6 +897,8 @@ export namespace std::async {
   /// task that `run` is already driving, and when called during failure
   /// cleanup.
   T run<T>(std::task<T> task) {
+    static_assert(gti_internal::async_owned<T>(),
+                  "std::async::run returns an owned result; await this task instead");
     // Failure cleanup is the only code that destroys an unfinished task, and
     // a failure never rejoins normal execution. That task's frame, and any
     // queued frame whose completion would wake it, may hold borrows of
@@ -1090,6 +1099,8 @@ export namespace std::async {
     /// result is taken by `next()`, `all` or `await`. In a cancelled group
     /// the task is asked to cancel at once.
     [[unborrowed(task)]] void spawn(std::task<T> task) mut {
+      static_assert(gti_internal::async_owned<T>(),
+                    "A std::async::task_group holds owned results; await this task instead");
       gti_internal::async_group_add(
           gti_internal::async_group_slot(this.token),
           gti_internal::async_task_release(std::move(task)));
@@ -1174,6 +1185,8 @@ export namespace std::async {
   /// `task_group`.
   async std::pair<A, B> all<std::move_constructible A, std::move_constructible B>(
       std::task<A> first, std::task<B> second) {
+    static_assert(gti_internal::async_owned<A>() && gti_internal::async_owned<B>(),
+                  "std::async::all returns owned results; await these tasks instead");
     [[discard]] await gti_internal::async_select(
         gti_internal::async_task_frame(first),
         gti_internal::async_task_frame(second));
@@ -1188,6 +1201,8 @@ export namespace std::async {
   /// task's result is destroyed. A request on the waiting task reaches both.
   async either<A, B> race<std::move_constructible A, std::move_constructible B>(
       std::task<A> first, std::task<B> second) {
+    static_assert(gti_internal::async_owned<A>() && gti_internal::async_owned<B>(),
+                  "std::async::race returns an owned result; await these tasks instead");
     bool first_won = await gti_internal::async_select(
         gti_internal::async_task_frame(first),
         gti_internal::async_task_frame(second));
@@ -1244,6 +1259,8 @@ namespace gti_internal {
   // task, asked by the same request, is then awaited and `finished`.
   async std::async::timed<T> async_timeout<T>(std::task<T> task,
                                               int64_t deadline) {
+    static_assert(gti_internal::async_owned<T>(),
+                  "std::async::timeout returns an owned result; await this task instead");
     std::task<expected<void, std::async::wait_error>> timer =
         gti_internal::async_sleeper<T>(deadline);
     bool finished = await gti_internal::async_select(

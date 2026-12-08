@@ -2864,6 +2864,25 @@ auto SemanticVisitor::Impl::classifyExpression(const Expr &expr,
       return expressionInfo(std::move(type), ValueCategory::Place,
                             plan->output.borrowAccess);
   }
+  if (const auto *unary = exprAs<Unary>(&expr);
+      unary != nullptr && unary->oper().kind == TokenKind::AWAIT) {
+    const SemanticType *task = semanticModel.findType(*unary->right());
+    if (task != nullptr && isAsyncTaskType(*task) &&
+        task->arguments.size() == 1) {
+      const SemanticType &result = task->arguments.front();
+      if (result.kind == SemanticType::Reference)
+        return expressionInfo(std::move(type), ValueCategory::Place,
+                              result.referenceAccess);
+      const ResolvedAwaitInfo *plan = semanticModel.findAwait(*unary);
+      if (plan != nullptr &&
+          plan->resume.borrowOrigin == BorrowOriginKind::Argument) {
+        if (borrowedTextType(type))
+          return ownerDependentTextInfo(std::move(type));
+        if (textDependentType(type))
+          return textDependentValueInfo(std::move(type));
+      }
+    }
+  }
   if (kind == ExprKind::Binary) {
     const Binary &binary = static_cast<const Binary &>(expr);
     if (binary.oper().kind == TokenKind::COMMA) {

@@ -133,6 +133,14 @@ generatedUniqueConstruction(const MirInstruction &instruction);
 [[nodiscard]] bool
 generatedDefaultConstruction(const MirInstruction &instruction);
 
+// Whether this call takes a finished task's result from its frame.
+[[nodiscard]] inline bool taskTake(const MirInstruction &instruction) {
+  return instruction.kind == MirInstructionKind::Call &&
+         instruction.intrinsic == IntrinsicKind::AsyncTaskTake &&
+         !instruction.functionTarget && !instruction.constructorTarget &&
+         !instruction.lambdaTarget && !instruction.bodyTarget;
+}
+
 // A passive union's one-input first-field initialization is independent of
 // generated default construction. Prove its exact concrete owner, overlapping
 // field layout, first field type and neutral construction metadata. This does

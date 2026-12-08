@@ -230,7 +230,7 @@
     "phase": "Semantics",
     "severity": "Error",
     "group": "async",
-    "format": "An async function cannot return '{0}': its result outlives the call, so it cannot be a reference or hold borrowed state.",
+    "format": "{0}",
     "arguments": 1
   },
   {

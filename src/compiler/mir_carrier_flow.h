@@ -33,6 +33,10 @@ mappedTextStorageLoan(const MirBody &body, const MirLoan &access,
 // These are MIR loan groups, not runtime state or lifetime parameter names.
 using MirCarriedLoans = std::optional<std::vector<MirLoanId>>;
 
+// A carrier from a call that no input supplies is its own origin: its loan
+// names no place outside that value.
+[[nodiscard]] bool mirSelfOriginLoan(const MirBody &body, const MirLoan &loan);
+
 struct MirCarrierRoot {
   MirPlaceRootKind kind = MirPlaceRootKind::Binding;
   std::size_t identity = 0;

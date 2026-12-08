@@ -6,6 +6,7 @@
 #include "gti/work_census.h"
 #include "mir_carrier_flow.h"
 #include "mir_function_summary.h"
+#include "mir_text_contracts.h"
 #include "mir_loan_liveness.h"
 #include "mir_lowering_rounds.h"
 #include "mir_source_debug.h"
@@ -8215,6 +8216,34 @@ private:
                : 0;
   }
 
+  // An awaited owned result may hold the text that its call was given.
+  [[nodiscard]] BindingLoanSet awaitedText(const HirValue &value) const {
+    const HirValue *start =
+        value.await && retainingProgram ? findValue(value.await->operand)
+                                        : nullptr;
+    if (start == nullptr || start->kind != HirValueKind::Call ||
+        value.info.traits.containsBorrowedState ||
+        mir_detail::textReach(*retainingProgram, value.info.type) ==
+            mir_detail::TextReach::None)
+      return {};
+    BindingLoanSet contents;
+    for (const HirValueId argument : callArgumentValues(*start)) {
+      const HirValue *text = findValue(argument);
+      if (text == nullptr || text->info.traits.containsBorrowedState !=
+                                 (text->info.type.kind ==
+                                      SemanticType::StringView ||
+                                  text->info.type.kind ==
+                                      SemanticType::CString))
+        continue;
+      for (const MirLoanId id : loansForValue(argument).groups)
+        if (const MirLoan *held = output.findLoan(id);
+            held != nullptr && held->kind == MirLoanKind::Stored &&
+            held->access == AccessMode::ReadOnly && !held->lifecycleBound)
+          contents.groups.insert(id);
+    }
+    return contents;
+  }
+
   [[nodiscard]] BindingLoanSet loansForValue(HirValueId id) const {
     if (const auto contents = copiedCallContents.find(id);
         contents != copiedCallContents.end())
@@ -8264,6 +8293,8 @@ private:
         return BindingLoanSet{captured};
       return {};
     }
+    if (value->kind == HirValueKind::Await)
+      return awaitedText(*value);
     if ((value->kind == HirValueKind::Grouping ||
          value->kind == HirValueKind::Move) &&
         !value->operands.empty()) {

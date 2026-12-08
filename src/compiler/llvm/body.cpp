@@ -1090,7 +1090,8 @@ private:
       // own locals were destroyed by its body before it completed.
       expect(1);
       auto *task = frame(0);
-      const auto &type = instruction.info.type;
+      // A reference result is the address of its referent.
+      const auto &type = instruction.operands.front().type.arguments.front();
       llvm::Value *result = nullptr;
       if (type != SemanticType::Void) {
         auto *source = ir.CreateConstInBoundsGEP1_64(

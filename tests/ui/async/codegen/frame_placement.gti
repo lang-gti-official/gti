@@ -28,7 +28,7 @@
 // CHECK: function cancelled
 // CHECK-NEXT: calls=[{bb1:i3,#{{[0-9]+}},heap:moved}]
 // CHECK: function sequential
-// CHECK-NEXT: {child-frame:#{{[0-9]+}},i3,storage=7,{{.*}}{child-frame:#{{[0-9]+}},i20,storage=7,{{.*}} calls=[{bb1:i3,#{{[0-9]+}},inline,slot={{[0-9]+}}},{bb7:i20,#{{[0-9]+}},inline,slot={{[0-9]+}}}]
+// CHECK-NEXT: {child-frame:#{{[0-9]+}},i3,storage=5,{{.*}}{child-frame:#{{[0-9]+}},i17,storage=5,{{.*}} calls=[{bb1:i3,#{{[0-9]+}},inline,slot={{[0-9]+}}},{bb7:i17,#{{[0-9]+}},inline,slot={{[0-9]+}}}]
 // CHECK: function looped
 // CHECK-NEXT: calls=[{bb3:i14,#{{[0-9]+}},inline,slot={{[0-9]+}}}]
 // CHECK: function countdown

@@ -3459,6 +3459,8 @@ private:
   [[nodiscard]] const ExprPtr *
   storedBorrowSource(const ExprPtr &expression) const;
   [[nodiscard]] const ExprPtr *storedBorrowSource(const Expr *expression) const;
+  [[nodiscard]] const ExprPtr *
+  awaitedBorrowSource(const Expr *expression) const;
 
   [[nodiscard]] const Symbol *
   resolvedBorrowVariable(const Variable &variable) const;
@@ -5514,7 +5516,13 @@ private:
   [[nodiscard]] bool insideAsyncBody() const;
   // Async lambdas (RFC 0015 question 12).
   void checkAsyncLambda(const Lambda &lambda, const SemanticType &result);
-  [[nodiscard]] bool borrowedAsyncResult(const SemanticType &result) const;
+  void refuseAsyncResult(const Token &site, std::string message);
+  [[nodiscard]] bool holdsTask(const SemanticType &type,
+                               std::size_t depth = 0) const;
+  [[nodiscard]] bool lendsResult(const SemanticType &task) const;
+  [[nodiscard]] ResolvedCallInfo taskTakeCall(const SemanticType &task) const;
+  [[nodiscard]] bool awaitedTaskLends(const ExprPtr &operand,
+                                      const SemanticType &task);
   [[nodiscard]] bool suppliesTask(const SemanticType &type) const;
   void narrowTaskSuppliers(const Call &call, ResolvedCallInfo &resolved) const;
   void checkTaskLambdaArguments(const Call &call);

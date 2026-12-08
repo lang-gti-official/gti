@@ -257,20 +257,47 @@ auto SemanticVisitor::Impl::checkAsyncDeclaration(
     return;
   }
   const SemanticType result = functionInfo->asyncResultType();
-  if (borrowedAsyncResult(result)) {
-    Diagnostic diagnostic = makeDiagnostic(DiagnosticId::AsyncResultBorrowed,
-                                           site, {typeSpelling(result)});
-    diagnostic.hints.emplace_back("Return an owned value.");
-    diagnostics.emplace_back(std::move(diagnostic));
-  }
+  if (holdsTask(result))
+    refuseAsyncResult(site, "An async function cannot return '" +
+                                typeSpelling(result) +
+                                "': a task must be awaited where it starts.");
 }
 
-// A result outlives everything its call borrowed, the owner of text too.
-auto SemanticVisitor::Impl::borrowedAsyncResult(
-    const SemanticType &result) const -> bool {
-  return result.kind == SemanticType::Reference ||
-         result.kind == SemanticType::StringView ||
-         result.kind == SemanticType::CString || containsBorrowedState(result);
+auto SemanticVisitor::Impl::refuseAsyncResult(const Token &site,
+                                              std::string message) -> void {
+  Diagnostic diagnostic = makeDiagnostic(DiagnosticId::AsyncResultBorrowed,
+                                         site, {std::move(message)});
+  diagnostic.hints.emplace_back("Return an owned value.");
+  diagnostics.emplace_back(std::move(diagnostic));
+}
+
+// Whether a value of this type owns a task.
+auto SemanticVisitor::Impl::holdsTask(const SemanticType &type,
+                                      std::size_t depth) const -> bool {
+  if (isAsyncTaskType(type))
+    return true;
+  if (depth > 8 || type.kind == SemanticType::Reference ||
+      !containsBorrowedState(type))
+    return false;
+  const auto held = [&](const SemanticType &candidate) {
+    return holdsTask(candidate, depth + 1);
+  };
+  const ClassInfo *owner =
+      type.kind == SemanticType::Class ? classInfo(type) : nullptr;
+  if (owner == nullptr)
+    return std::any_of(type.arguments.begin(), type.arguments.end(), held);
+  const auto substitution = classSubstitution(type);
+  for (const FieldInfo &field : owner->fields) {
+    const auto member =
+        field.declaration == nullptr
+            ? owner->members.end()
+            : owner->members.find(field.declaration->name().lexeme);
+    if (member != owner->members.end() &&
+        !member->second.symbol.staticMember &&
+        held(substituteType(member->second.symbol.type, substitution)))
+      return true;
+  }
+  return false;
 }
 
 auto SemanticVisitor::Impl::insideAsyncBody() const -> bool {
@@ -285,12 +312,12 @@ auto SemanticVisitor::Impl::checkAsyncLambda(const Lambda &lambda,
                                              const SemanticType &result)
     -> void {
   const Token &site = *lambda.asyncKeyword();
-  if (borrowedAsyncResult(result)) {
-    Diagnostic diagnostic = makeDiagnostic(DiagnosticId::AsyncResultBorrowed,
-                                           site, {typeSpelling(result)});
-    diagnostic.hints.emplace_back("Return an owned value.");
-    diagnostics.emplace_back(std::move(diagnostic));
-  }
+  if (result.kind == SemanticType::Reference ||
+      result.kind == SemanticType::StringView ||
+      result.kind == SemanticType::CString || containsBorrowedState(result))
+    refuseAsyncResult(site, "An async lambda cannot return '" +
+                                typeSpelling(result) + "' yet: its result "
+                                "cannot hold a borrow. Use a function.");
   if (instanceAnalysisActive)
     return;
   const auto unsupported = [&](std::string message) {
@@ -863,6 +890,72 @@ auto SemanticVisitor::Impl::suspensionLocation(const Token &site)
           .line = span.line};
 }
 
+// Whether awaiting this task gives a result that may hold what the task held
+// (RFC 0015 question 8). Such a result is taken straight from the frame.
+// Text inside an owned result has no owner: what makes it requires that.
+auto SemanticVisitor::Impl::lendsResult(const SemanticType &task) const
+    -> bool {
+  if (!isAsyncTaskType(task) || task.arguments.size() != 1)
+    return false;
+  const SemanticType &result = task.arguments.front();
+  return result.kind == SemanticType::Reference ||
+         result.kind == SemanticType::StringView ||
+         result.kind == SemanticType::CString || containsBorrowedState(result);
+}
+
+auto SemanticVisitor::Impl::taskTakeCall(const SemanticType &task) const
+    -> ResolvedCallInfo {
+  const SemanticType &result = task.arguments.front();
+  return {.returnType = result,
+          .parameterTypes = {task},
+          .typeArguments = {result},
+          .intrinsic = IntrinsicKind::AsyncTaskTake,
+          .borrowAccess = isBorrowReturningType(result) ? borrowAccess(result)
+                                                        : AccessMode::ReadOnly};
+}
+
+// Whether the result of awaiting this task keeps its borrows.
+auto SemanticVisitor::Impl::awaitedTaskLends(const ExprPtr &operand,
+                                             const SemanticType &task) -> bool {
+  if (!lendsResult(task))
+    return false;
+  const SemanticType &result = task.arguments.front();
+  if (result.kind == SemanticType::Reference || containsBorrowedState(result))
+    return true;
+  // Only a task known to borrow nothing yields text that nobody owns.
+  const Expr *value = operand.get();
+  while (value != nullptr) {
+    if (const auto *group = exprAs<Grouping>(value)) {
+      value = group->expression().get();
+    } else if (const auto *call = exprAs<Call>(value);
+               call != nullptr && call->arguments().size() == 1 &&
+               resolvedIntrinsicKind(*call) == IntrinsicKind::Move) {
+      value = call->arguments().front().get();
+    } else {
+      break;
+    }
+  }
+  const auto lends = [](BorrowOriginKind origin) {
+    return origin == BorrowOriginKind::Argument ||
+           origin == BorrowOriginKind::Receiver;
+  };
+  if (const auto *call = exprAs<Call>(value)) {
+    if (const ResolvedCallInfo *started = borrowingCall(*call))
+      return lends(started->borrowOrigin);
+    if (const ResolvedOperatorInfo *started = semanticModel.findOperator(*call))
+      return lends(started->borrowOrigin);
+    return true;
+  }
+  if (const auto *variable = exprAs<Variable>(value)) {
+    const Symbol *symbol = resolvedBorrowVariable(*variable);
+    return symbol == nullptr || symbol->variableDeclaration == nullptr ||
+           symbol->variableDeclaration->isMutable() ||
+           !symbol->variableDeclaration->initializer() ||
+           awaitedTaskLends(symbol->variableDeclaration->initializer(), task);
+  }
+  return true;
+}
+
 auto SemanticVisitor::Impl::analyzeAwait(const Unary &expr,
                                          const SemanticType &operandType)
     -> SemanticType {
@@ -913,6 +1006,7 @@ auto SemanticVisitor::Impl::analyzeAwait(const Unary &expr,
   const ExpressionInfo *operandInfo =
       semanticModel.findExpression(*expr.right());
   bool movesLocal = false;
+  const bool lent = awaitedTaskLends(expr.right(), operandType);
   if (operandInfo != nullptr && operandInfo->category == ValueCategory::Place) {
     const Variable *variable = movedVariable(expr.right());
     const Symbol *symbol =
@@ -963,8 +1057,13 @@ auto SemanticVisitor::Impl::analyzeAwait(const Unary &expr,
   const std::vector<SemanticType> arguments{operandType};
   if (containsOpenTypeParameter(operandType)) {
     // Each concrete instance selects the block and records the plan.
-    if (isAsyncTaskType(operandType) && operandType.arguments.size() == 1)
-      return operandType.arguments.front();
+    if (isAsyncTaskType(operandType) && operandType.arguments.size() == 1) {
+      const SemanticType &result = operandType.arguments.front();
+      return result.kind == SemanticType::Reference &&
+                     result.arguments.size() == 1
+                 ? result.arguments.front()
+                 : result;
+    }
     if (firstConceptApplicationFailure(
             {.conceptId = *awaitable, .arguments = arguments}))
       return reject("'await' on '" + operand + "' requires 'requires " +
@@ -1004,14 +1103,24 @@ auto SemanticVisitor::Impl::analyzeAwait(const Unary &expr,
   for (const std::size_t index : {*suspend, *resume})
     requireFunctionDefinition(conformance.operations[index].overloads.front(),
                               site);
-  const SemanticType resultType = resumeCall->returnType;
+  const bool lending = lendsResult(operandType);
+  SemanticType resultType = resumeCall->returnType;
   if (suspendCall->returnType != SemanticType::Bool ||
       suspendCall->parameterTypes.size() != 2 ||
       resumeCall->parameterTypes.size() != 2 ||
-      resultType.kind == SemanticType::Reference ||
-      containsBorrowedState(resultType))
+      holdsTask(resultType) ||
+      (!lending && (resultType.kind == SemanticType::Reference ||
+                    containsBorrowedState(resultType))))
     return reject("The 'std::awaitable' block for '" + operand +
                   "' must return an owned result.");
+  if (isAsyncTaskType(operandType)) {
+    resumeCall = taskTakeCall(operandType);
+    if (lent)
+      resumeCall->borrowOrigin = BorrowOriginKind::Argument;
+    if (resultType.kind == SemanticType::Reference &&
+        resultType.arguments.size() == 1)
+      resultType = resultType.arguments.front();
+  }
   semanticModel.recordAwait(expr, {.operandType = operandType,
                                    .resultType = resultType,
                                    .movesLocal = movesLocal,
@@ -1104,6 +1213,11 @@ auto SemanticVisitor::Impl::propagationExitWaits(const Token &site)
     for (const std::size_t index : {*cancel, *suspend, *resume})
       requireFunctionDefinition(conformance.operations[index].overloads.front(),
                                 site);
+    if (isAsyncTaskType(symbol.type)) {
+      resumeCall = taskTakeCall(symbol.type);
+      if (lendsResult(symbol.type))
+        resumeCall->borrowOrigin = BorrowOriginKind::Argument;
+    }
     // The generated await moves the binding on the residual path only, so
     // its storage keeps a drop flag like any explicitly moved local.
     if (symbol.variableDeclaration != nullptr)

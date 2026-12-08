@@ -6289,11 +6289,10 @@ private:
           target(wait.cancel);
       const std::optional<HirFunctionInstanceId> suspendTarget =
           target(wait.suspend);
-      const std::optional<HirFunctionInstanceId> resumeTarget =
-          target(wait.resume);
+      const bool take = wait.resume.intrinsic == IntrinsicKind::AsyncTaskTake;
       if (binding == body.bindings.end() ||
           binding->info.type != wait.taskType || !cancelTarget ||
-          !suspendTarget || !resumeTarget ||
+          !suspendTarget || (!take && !target(wait.resume)) ||
           wait.cancel.parameterTypes.size() != 1) {
         lifecycleValid = false;
         return std::nullopt;
@@ -6359,13 +6358,20 @@ private:
                                        .place = place,
                                        .before = OwnershipStateSet::Available,
                                        .after = OwnershipStateSet::Moved}});
-      const SemanticType &resultType = wait.resume.returnType;
+      const bool reference =
+          wait.resume.returnType.kind == SemanticType::Reference;
+      const SemanticType &resultType =
+          reference ? wait.resume.returnType.arguments.front()
+                    : wait.resume.returnType;
       const std::optional<HirValueId> await = buildAwait(
           moved, awaited,
-          ExpressionInfo{.type = resultType,
-                         .category = ValueCategory::Value,
-                         .access = AccessMode::ReadOnly,
-                         .traits = instanceProvider->traitsFor(resultType)},
+          ExpressionInfo{
+              .type = resultType,
+              .category =
+                  reference ? ValueCategory::Place : ValueCategory::Value,
+              .access = reference ? wait.resume.returnType.referenceAccess
+                                  : AccessMode::ReadOnly,
+              .traits = instanceProvider->traitsFor(resultType)},
           wait.suspend, wait.resume, site, plan.location, nullptr, body);
       if (!await)
         return std::nullopt;
@@ -6399,7 +6405,8 @@ private:
         operandValue->info.category != ValueCategory::Value ||
         resultInfo->type != plan.resultType ||
         plan.suspend.parameterTypes.size() != 2 ||
-        plan.resume.parameterTypes.size() != 2) {
+        plan.resume.parameterTypes.size() !=
+            (plan.resume.intrinsic == IntrinsicKind::None ? 2 : 1)) {
       lifecycleValid = false;
       return std::nullopt;
     }
@@ -6486,14 +6493,16 @@ private:
     // the materialized temporary, and the frame's waker by value.
     const std::optional<HirFunctionInstanceId> suspendTarget =
         target(plan.suspend);
+    // A task's result is taken straight from its frame.
+    const bool take = plan.resume.intrinsic == IntrinsicKind::AsyncTaskTake;
     const std::optional<HirFunctionInstanceId> resumeTarget =
-        target(plan.resume);
-    if (!suspendTarget || !resumeTarget) {
+        take ? std::nullopt : target(plan.resume);
+    if (!suspendTarget || (!take && !resumeTarget)) {
       lifecycleValid = false;
       return std::nullopt;
     }
     const SemanticType wakerType = plan.suspend.parameterTypes[1];
-    if (plan.resume.parameterTypes[1] != wakerType) {
+    if (!take && plan.resume.parameterTypes[1] != wakerType) {
       lifecycleValid = false;
       return std::nullopt;
     }
@@ -6554,35 +6563,50 @@ private:
                              .operands = {*operand},
                              .intrinsic = IntrinsicKind::Move});
     }
-    const HirValueId resumeWaker = currentWaker();
+    const HirValueId resumeWaker = take ? 0 : currentWaker();
+    std::vector<HirValueId> resumeOperands{consumed};
+    if (!take)
+      resumeOperands.push_back(resumeWaker);
     const std::optional<std::vector<HirCallArgument>> resumeArguments =
-        orderedArguments({consumed, resumeWaker}, plan.resume.parameterTypes,
-                         body);
-    if (!resumeArguments || resumeArguments->size() != 2) {
+        orderedArguments(resumeOperands, plan.resume.parameterTypes, body);
+    if (!resumeArguments || resumeArguments->size() != resumeOperands.size()) {
       lifecycleValid = false;
       return std::nullopt;
     }
-    HirValue resume =
-        blockCall(plan.resume, {consumed, resumeWaker}, *resumeArguments);
-    resume.functionTarget = *resumeTarget;
+    HirValue resume = blockCall(plan.resume, resumeOperands, *resumeArguments);
+    if (take) {
+      resume.info = resultInfo;
+      resume.intrinsic = IntrinsicKind::AsyncTaskTake;
+      resume.definedFailure = {};
+      resume.callPlan.reset();
+      resume.parameterTypes = plan.resume.parameterTypes;
+      resume.borrowOrigin = plan.resume.borrowOrigin;
+      resume.borrowAccess = plan.resume.borrowAccess;
+      (void)enqueueClass(resultInfo.type);
+    } else {
+      resume.functionTarget = *resumeTarget;
+    }
     const HirValueId resumeId = resume.id;
     body.values.push_back(std::move(resume));
+    std::vector<HirValueId> steps{*operand, waker, suspendId};
+    if (!take)
+      steps.push_back(resumeWaker);
+    steps.push_back(resumeId);
 
     const HirValueId id = nextValueId++;
-    body.values.push_back(
-        {.id = id,
-         .kind = HirValueKind::Await,
-         .source = source,
-         .info = resultInfo,
-         .operands = {*operand, waker, suspendId, resumeWaker, resumeId},
-         .operation = TokenKind::AWAIT,
-         .await = HirAwaitPlan{.operand = *operand,
-                               .movedPlace = movedPlace,
-                               .waker = waker,
-                               .suspend = suspendId,
-                               .resumeWaker = resumeWaker,
-                               .resume = resumeId,
-                               .location = location}});
+    body.values.push_back({.id = id,
+                           .kind = HirValueKind::Await,
+                           .source = source,
+                           .info = resultInfo,
+                           .operands = std::move(steps),
+                           .operation = TokenKind::AWAIT,
+                           .await = HirAwaitPlan{.operand = *operand,
+                                                 .movedPlace = movedPlace,
+                                                 .waker = waker,
+                                                 .suspend = suspendId,
+                                                 .resumeWaker = resumeWaker,
+                                                 .resume = resumeId,
+                                                 .location = location}});
     return id;
   }
 

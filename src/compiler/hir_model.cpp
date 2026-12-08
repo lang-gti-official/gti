@@ -2398,17 +2398,23 @@ verifyHirProgramPlans(const SemanticModel &semantics,
     const HirValue *suspend = body.findValue(plan.suspend);
     const HirValue *resumeWaker = body.findValue(plan.resumeWaker);
     const HirValue *resume = body.findValue(plan.resume);
+    // A task's result is taken straight from its frame, which needs no waker.
+    const bool take =
+        resume != nullptr && resume->intrinsic == IntrinsicKind::AsyncTaskTake;
+    std::vector<HirValueId> steps{plan.operand, plan.waker, plan.suspend};
+    if (!take)
+      steps.push_back(plan.resumeWaker);
+    steps.push_back(plan.resume);
     if (operand == nullptr || waker == nullptr || suspend == nullptr ||
-        resumeWaker == nullptr || resume == nullptr ||
-        plan.waker == plan.resumeWaker ||
-        value.operands !=
-            std::vector<HirValueId>{plan.operand, plan.waker, plan.suspend,
-                                    plan.resumeWaker, plan.resume}) {
+        resume == nullptr || (resumeWaker == nullptr) != take ||
+        (take && plan.resumeWaker != 0) || plan.waker == plan.resumeWaker ||
+        value.operands != steps) {
       result.errors.emplace_back("await references missing protocol steps");
       return;
     }
     awaitWakers.insert(plan.waker);
-    awaitWakers.insert(plan.resumeWaker);
+    if (!take)
+      awaitWakers.insert(plan.resumeWaker);
     const bool moved =
         plan.movedPlace != 0 && operand->kind == HirValueKind::Move &&
         operand->operands == std::vector<HirValueId>{plan.movedPlace};
@@ -2418,19 +2424,31 @@ verifyHirProgramPlans(const SemanticModel &semantics,
           step.functionTarget
               ? program.findFunctionInstance(*step.functionTarget)
               : nullptr;
+      const bool intrinsic =
+          step.id == plan.resume && take && !step.functionTarget &&
+          arguments == 1 && operand->info.type.kind == SemanticType::Class &&
+          operand->info.type.arguments.size() == 1 &&
+          (chosen == nullptr ||
+           (chosen->intrinsic == IntrinsicKind::AsyncTaskTake &&
+            chosen->returnType == operand->info.type.arguments.front() &&
+            step.borrowOrigin == chosen->borrowOrigin &&
+            step.borrowAccess == chosen->borrowAccess));
       return step.kind == HirValueKind::Call && step.source == nullptr &&
-             step.intrinsic == IntrinsicKind::None && target != nullptr &&
-             (chosen == nullptr || (target->declaration == chosen->function &&
-                                    step.info.type == chosen->returnType)) &&
-             !step.receiver && step.callPlan && !step.callPlan->receiver &&
-             step.callPlan->arguments.size() == arguments &&
+             (intrinsic ||
+              (step.intrinsic == IntrinsicKind::None && target != nullptr &&
+               (chosen == nullptr ||
+                (target->declaration == chosen->function &&
+                 step.info.type == chosen->returnType)))) &&
+             !step.receiver && step.callPlan.has_value() != intrinsic &&
+             (intrinsic || (!step.callPlan->receiver &&
+                            step.callPlan->arguments.size() == arguments)) &&
              step.operands.size() == arguments &&
              step.fullExpression == value.fullExpression;
     };
     const HirCallInputKind borrowKind =
         moved ? HirCallInputKind::ReadBorrow
               : HirCallInputKind::ReadTemporaryBorrow;
-    const HirValue *consumed = resume->operands.size() == 2
+    const HirValue *consumed = resume->operands.size() == (take ? 1 : 2)
                                    ? body.findValue(resume->operands.front())
                                    : nullptr;
     const bool consumes =
@@ -2444,18 +2462,19 @@ verifyHirProgramPlans(const SemanticModel &semantics,
         operand->info.category != ValueCategory::Value ||
         waker->kind != HirValueKind::AsyncCurrentWaker ||
         waker->info.category != ValueCategory::Value ||
-        resumeWaker->kind != HirValueKind::AsyncCurrentWaker ||
-        resumeWaker->info.category != ValueCategory::Value ||
-        resumeWaker->info.type != waker->info.type ||
+        (!take && (resumeWaker->kind != HirValueKind::AsyncCurrentWaker ||
+                   resumeWaker->info.category != ValueCategory::Value ||
+                   resumeWaker->info.type != waker->info.type)) ||
         !call(*suspend, selected ? &selected->suspend : nullptr, 2) ||
         suspend->info.type != SemanticType::Bool ||
         suspend->operands[0] != (moved ? plan.movedPlace : plan.operand) ||
         suspend->operands[1] != plan.waker ||
         suspend->callPlan->arguments[0].kind != borrowKind ||
-        !call(*resume, selected ? &selected->resume : nullptr, 2) ||
-        resume->operands[1] != plan.resumeWaker ||
-        resume->info.type != value.info.type || !consumes ||
-        value.info.category != ValueCategory::Value ||
+        !call(*resume, selected ? &selected->resume : nullptr, take ? 1 : 2) ||
+        (!take && resume->operands[1] != plan.resumeWaker) ||
+        resume->info.type != value.info.type ||
+        resume->info.category != value.info.category || !consumes ||
+        (value.info.category != ValueCategory::Value && !take) ||
         // A moved local is always a moved place; an explicit
         // `std::move(place)` operand is one too, though semantics sees a
         // temporary.

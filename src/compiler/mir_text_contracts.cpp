@@ -4413,6 +4413,67 @@ bool mayHoldText(const MirProgram &program, const SemanticType &type) {
   return textType(type) || nestedTextClass(program, type);
 }
 
+TextReach textReach(const MirProgram &program, const SemanticType &type) {
+  TextReach reach = TextReach::None;
+  std::vector<std::pair<SemanticType, bool>> pending{{type, false}};
+  std::vector<std::pair<SemanticType, bool>> visited;
+  while (!pending.empty() && reach != TextReach::Storage) {
+    auto entry = std::move(pending.back());
+    pending.pop_back();
+    if (std::find(visited.begin(), visited.end(), entry) != visited.end())
+      continue;
+    visited.push_back(entry);
+    const auto &[current, pointed] = entry;
+    if (textType(current) || current.kind == SemanticType::Unknown ||
+        current.kind == SemanticType::TypeParameter) {
+      reach = std::max(reach, pointed ? TextReach::Storage : TextReach::Inline);
+      continue;
+    }
+    const bool through = pointed || current.kind == SemanticType::RawPointer ||
+                         current.kind == SemanticType::SharedPointer ||
+                         current.kind == SemanticType::Reference;
+    if (current.kind == SemanticType::Enum) {
+      if (const MirPayloadEnum *enumeration = program.findPayloadEnum(current))
+        for (const auto &variant : enumeration->variants)
+          for (const auto &payload : variant.payloadTypes)
+            pending.emplace_back(payload, through);
+      continue;
+    }
+    if (current.kind == SemanticType::Lambda) {
+      for (const MirLambdaInstance &lambda : program.lambdaInstances())
+        if (lambda.type == current)
+          for (const auto &capture : lambda.captureTypes)
+            pending.emplace_back(capture, through);
+      continue;
+    }
+    const auto instance = std::find_if(
+        program.classInstances().begin(), program.classInstances().end(),
+        [&](const auto &candidate) { return candidate.type == current; });
+    const bool fields =
+        current.kind == SemanticType::Class &&
+        instance != program.classInstances().end() &&
+        instance->compilerCapability == CompilerCapabilityTypeKind::None;
+    // A type whose storage has no fields holds what its arguments name.
+    const auto capability = instance == program.classInstances().end()
+                                ? CompilerCapabilityTypeKind::None
+                                : instance->compilerCapability;
+    if (!fields && capability != CompilerCapabilityTypeKind::FunctionPointer)
+      for (const auto &argument : current.arguments)
+        pending.emplace_back(
+            argument,
+            through ||
+                (current.kind == SemanticType::Class &&
+                 capability != CompilerCapabilityTypeKind::OptionalStorage));
+    if (fields) {
+      for (const auto &field : instance->declaredFields)
+        pending.emplace_back(field.type, through);
+      for (const auto &base : instance->bases)
+        pending.emplace_back(base.type, through);
+    }
+  }
+  return reach;
+}
+
 bool directTextField(const MirProgram &program, const SemanticType &type,
                      SymbolId field) {
   if (type.kind != SemanticType::Class || field == 0)

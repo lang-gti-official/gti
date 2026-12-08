@@ -1050,8 +1050,16 @@ using BodyKey = std::pair<MirBodyKind, std::size_t>;
     return !place || held(*place) == Held::None;
   };
   const auto awaitResume = [&](const MirInstruction &instruction) {
-    if (!awaits.contains(instruction.hirValue) || !instruction.functionTarget ||
-        instruction.receiver || instruction.operands.empty())
+    if (!awaits.contains(instruction.hirValue) || instruction.receiver ||
+        instruction.operands.empty())
+      return false;
+    if (instruction.intrinsic == IntrinsicKind::AsyncTaskTake) {
+      const MirOperand &taken = instruction.operands.front();
+      return instruction.operands.size() == 1 &&
+             taken.kind == MirOperandKind::Value &&
+             values.contains(taken.value);
+    }
+    if (!instruction.functionTarget)
       return false;
     const MirFunctionInstance *target =
         program.findFunctionInstance(*instruction.functionTarget);

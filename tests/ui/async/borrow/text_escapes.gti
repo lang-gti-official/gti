@@ -1,5 +1,5 @@
-// Text cannot leave with a task: not into a group, not in a lambda that a
-// kept task would own, and not as a result.
+// Text cannot leave with a task: not into a group and not in a lambda that a
+// kept task would own.
 import std.async;
 import std.string;
 
@@ -29,14 +29,6 @@ async int32_t lambdas() {
   auto job = async [view]() -> int32_t { return int32_t(view.size()); };
   auto owned = std::move(job)();  //~ ERROR GTI-S2045
   return now + await later + await owned;
-}
-
-async std::string_view literal() { return "text"; }  //~ ERROR GTI-S2133
-async T same<T>(T value) { return value; }
-async int32_t generic() {
-  std::string_view literal = "text";
-  auto text = await same(literal);  //~ ERROR GTI-S2133
-  return int32_t(text.size());
 }
 
 int main() { return 0; }

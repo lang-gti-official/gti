@@ -1,13 +1,16 @@
-// Async forms slice 1 does not support yet: parameter packs, and a borrowed
-// result (GTI-S2133), which would outlive the call.
-struct Reply {
-  int32_t code;
-};
+// Async forms that are not supported: parameter packs, a result that holds a
+// task, and a lambda's borrowed result (GTI-S2133).
+import std.async;
+
 async int32_t total<Ts...>(Ts... values) {  //~ ERROR GTI-S2131 parameter packs
   return 0;
 }
-Reply stored{.code = 7};
-async Reply& pick() {  //~ ERROR GTI-S2133 cannot return 'Reply&'
-  return stored;
+async int32_t leaf() { return 1; }
+async std::task<int32_t> nested() {  //~ ERROR GTI-S2133 a task must be awaited where it starts
+  return leaf();
+}
+async int32_t lambdas(int32_t& value) {
+  auto pick = async [](int32_t& input) -> int32_t& { return input; };  //~ ERROR GTI-S2133 An async lambda cannot return 'int32_t&' yet
+  return value;
 }
 int main() { return 0; }

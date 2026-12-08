@@ -13737,11 +13737,13 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                                   ? AccessMode::Mutable
                                   : AccessMode::ReadOnly) ||
             !producer || producer->dispatch != CallDispatch::Static ||
-            producer->intrinsic != IntrinsicKind::None ||
+            (producer->intrinsic != IntrinsicKind::None &&
+             !mir_detail::taskTake(*producer)) ||
             // An async lambda's call also publishes a borrowing task.
             (producer->kind == MirInstructionKind::Call
-                 ? producer->functionTarget.has_value() ==
-                       producer->lambdaTarget.has_value()
+                 ? !mir_detail::taskTake(*producer) &&
+                       producer->functionTarget.has_value() ==
+                           producer->lambdaTarget.has_value()
                  : producer->lambdaTarget ||
                        producer->kind != MirInstructionKind::Construct ||
                        !producer->constructorTarget ||
@@ -13797,7 +13799,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           producer->info.category != ValueCategory::Value ||
           !sameCallInputTraits(producer->info.traits, input.info.traits) ||
           (!ordinaryConstruction && !ordinaryCall && !lambdaCall &&
-           !specialConstruction && !generatedDefault && !joinedTemporary)) {
+           !mir_detail::taskTake(*producer) && !specialConstruction && !generatedDefault && !joinedTemporary)) {
         return false;
       }
 
@@ -13950,7 +13952,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
               bool(captureDependency) ||
           !sameCallInputTraits(producer->info.traits, source->info.traits) ||
           (!ordinaryConstruction && !generatedDefault && !ordinaryCall &&
-           !scalarComputation && !scalarCallResult && !payloadConstruction &&
+           !mir_detail::taskTake(*producer) && !scalarComputation && !scalarCallResult && !payloadConstruction &&
            !constantConstruction && !callableConstruction && !joinedTemporary &&
            producer->kind != MirInstructionKind::Move)) {
         return false;

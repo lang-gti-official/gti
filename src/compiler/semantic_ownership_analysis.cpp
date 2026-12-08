@@ -8722,6 +8722,20 @@ auto SemanticVisitor::Impl::storedBorrowDependencies(const Expr *expression)
   if (const auto *group = exprAs<Grouping>(expression)) {
     return storedBorrowDependencies(group->expression());
   }
+  if (const ExprPtr *task = awaitedBorrowSource(expression)) {
+    // The result holds every loan of the task in its own fields.
+    auto dependencies = storedBorrowDependencies(*task);
+    const SemanticType result = semanticModel.typeOf(*expression);
+    const auto path = storedReferencePath(result);
+    for (auto &dependency : dependencies) {
+      dependency.designatedFields =
+          path ? storedFieldSymbols(result, path->fields)
+               : std::vector<SymbolId>{};
+      if (borrowAccess(result) == AccessMode::ReadOnly)
+        dependency.access = AccessMode::ReadOnly;
+    }
+    return dependencies;
+  }
   // A view read through a reference relay holds what its receiver holds in
   // the designated field, as a read of that field would (L-OWN-02).
   if (const auto *call = exprAs<Call>(expression))
@@ -9128,6 +9142,20 @@ auto SemanticVisitor::Impl::storedBorrowSource(const ExprPtr &expression) const
   return storedBorrowSource(expression.get());
 }
 
+// The task whose borrows the result of awaiting it keeps.
+auto SemanticVisitor::Impl::awaitedBorrowSource(const Expr *expression) const
+    -> const ExprPtr * {
+  const auto *unary = exprAs<Unary>(expression);
+  const ResolvedAwaitInfo *plan =
+      unary != nullptr && unary->oper().kind == TokenKind::AWAIT
+          ? semanticModel.findAwait(*unary)
+          : nullptr;
+  return plan != nullptr &&
+                 plan->resume.borrowOrigin == BorrowOriginKind::Argument
+             ? &unary->right()
+             : nullptr;
+}
+
 auto SemanticVisitor::Impl::storedBorrowSource(const Expr *expression) const
     -> const ExprPtr * {
   if (!expression) {
@@ -9153,6 +9181,8 @@ auto SemanticVisitor::Impl::storedBorrowSource(const Expr *expression) const
         plan->output.borrowArgument == 0)
       return &unary->right();
   }
+  if (const ExprPtr *task = awaitedBorrowSource(expression))
+    return task;
   if (const auto *variable = exprAs<Variable>(expression)) {
     const Symbol *symbol = resolvedBorrowVariable(*variable);
     if (symbol != nullptr &&
@@ -9616,6 +9646,8 @@ auto SemanticVisitor::Impl::retainedDependencySource(
         plan->output.borrowArgument == 0)
       return retainedDependencySource(unary->right());
   }
+  if (const ExprPtr *task = awaitedBorrowSource(expression))
+    return retainedDependencySource(*task);
   if (const ResolvedOperatorInfo *resolved =
           semanticModel.findOperator(*expression)) {
     const ExprPtr *source = operatorBorrowSource(expression, *resolved);
@@ -10008,6 +10040,12 @@ auto SemanticVisitor::Impl::transientBorrowProduction(const Expr *expression)
         plan->output.borrowArgument == 0)
       return fromSource(unary->right(), plan->output.borrowAccess, false,
                         false);
+  }
+  if (const ExprPtr *task = awaitedBorrowSource(expression)) {
+    const auto *unary = exprAs<Unary>(expression);
+    return fromSource(*task,
+                      semanticModel.findAwait(*unary)->resume.borrowAccess,
+                      false, false);
   }
 
   if (const ResolvedOperatorInfo *resolved =

@@ -11,12 +11,6 @@
 // CHECK: define {{.*}} ; wrap
 // CHECK-NOT: @__gti_native_v1_inline_
 // CHECK: ret i1 true
-// CHECK: { ptr, ptr, ptr, i32, i8, i8, i8, i8, ptr, i64, ptr, i64 }, ptr %{{[0-9]+}}, i32 0, i32 7
-// CHECK-NEXT: load i8, ptr
-// CHECK-NEXT: icmp eq i8 %{{[0-9]+}}, 0
-// CHECK-NEXT: br i1 %{{[0-9]+}}, label %async.take.release, label %async.take.done
-// CHECK: async.take.release:
-// CHECK-NEXT: call void @gti_rt_{{[a-z_]*}}free_v1(
 // CHECK: define {{.*}} ; grow
 // CHECK: call noalias ptr @gti_rt_malloc_v1(
 // CHECK: { ptr, ptr, ptr, i32, i8, i8, i8, i8, ptr, i64, ptr, i64 }, ptr %{{[0-9]+}}, i32 0, i32 7
@@ -31,6 +25,12 @@
 // CHECK-NEXT: ret i1 true
 // CHECK: define internal void @__gti_native_v1_resume_{{[0-9]+}}(ptr nonnull %0) {{.*}} ; direct
 // CHECK-NOT: gti_rt_malloc_v1
+// CHECK: { ptr, ptr, ptr, i32, i8, i8, i8, i8, ptr, i64, ptr, i64 }, ptr %{{[0-9]+}}, i32 0, i32 7
+// CHECK-NEXT: load i8, ptr
+// CHECK-NEXT: icmp eq i8 %{{[0-9]+}}, 0
+// CHECK-NEXT: br i1 %{{[0-9]+}}, label %async.take.release, label %async.take.done
+// CHECK: async.take.release:
+// CHECK-NEXT: call void @gti_rt_{{[a-z_]*}}free_v1(
 // CHECK: call i1 @__gti_native_v1_inline_{{[0-9]+}}(ptr %{{[0-9]+}}, ptr %{{[0-9]+}}, ptr %{{[0-9]+}}, ptr %{{[0-9]+}})
 import std.async;
 
