@@ -1,0 +1,35 @@
+// Swapped and exchanged containers of text are usable while their text's owner is unchanged.
+//@ run-pass
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+using Names = std::vector<std::string_view>;
+
+void trade(mut Names& left, mut Names& right) { std::swap(left, right); }
+
+class Pages {
+public:
+  mut Names front{};
+  mut Names back{};
+  Pages() = default;
+  void flip() mut { std::swap(this.front, this.back); }
+};
+
+int main() {
+  mut std::string owner{"text"};
+  mut Names from{};
+  from.push_back(owner.view());
+  mut Names to{};
+  std::swap(to, from);
+  trade(from, to);
+  Names empty{};
+  Names taken = std::exchange(from, std::move(empty));
+  mut Pages pages{};
+  pages.front.push_back("literal");
+  pages.flip();
+  int total = int(taken[0].size() + pages.back[0].size());
+  owner.clear();
+  return total - 11;
+}

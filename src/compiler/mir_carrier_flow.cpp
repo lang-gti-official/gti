@@ -1580,6 +1580,66 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                         targets.end());
         }
       }
+      // A swap or exchange moves what each place holds into the other, or
+      // into the result. A place may be part of a larger owner, so the new
+      // contents widen what that owner holds and never replace it.
+      const bool restoringSwap =
+          instruction.intrinsic == IntrinsicKind::RestoringSwap;
+      if ((restoringSwap ||
+           instruction.intrinsic == IntrinsicKind::RestoringExchange) &&
+          instruction.operands.size() == 2) {
+        const auto contents = [&](const Storage &place, bool expired) {
+          const auto &roots = expired ? state.expiredRoots : state.roots;
+          Fact held = empty();
+          for (const auto root : place.roots) {
+            const auto found = roots.find(root);
+            join(held, found == roots.end() ? Fact{} : found->second);
+          }
+          return held;
+        };
+        const auto &first = instruction.operands.front();
+        const auto &second = instruction.operands.back();
+        const auto left = operandStorage(body, state, first);
+        const auto right =
+            restoringSwap ? operandStorage(body, state, second) : std::nullopt;
+        // Read both places before writing either.
+        std::vector<std::tuple<Storage, Fact, Fact>> writes;
+        if (restoringSwap && left && right) {
+          writes.emplace_back(*left, contents(*right, false),
+                              contents(*right, true));
+          writes.emplace_back(*right, contents(*left, false),
+                              contents(*left, true));
+        } else if (!restoringSwap && left) {
+          writes.emplace_back(*left, operandFact(body, state, second),
+                              operandFact(body, state, second, true));
+          callReturned = contents(*left, false);
+          expiredCallReturned = contents(*left, true);
+          modeledCallReturn = callReturned.has_value();
+        }
+        checkedCallEffects =
+            !writes.empty() &&
+            std::all_of(writes.begin(), writes.end(), [](const auto &write) {
+              return std::get<1>(write).has_value();
+            });
+        for (const auto &[destination, held, expired] : writes) {
+          record(result.storeInputs, instruction.id, held);
+          auto &targets = result.storeTargets[instruction.id];
+          for (const auto root : destination.roots) {
+            record(result.storeInputsByTarget[instruction.id], root, held);
+            auto [current, inserted] = state.roots.emplace(root, Fact{});
+            (void)inserted;
+            join(current->second, held);
+            auto [invalid, unused] = state.expiredRoots.emplace(root, Fact{});
+            (void)unused;
+            join(invalid->second, expired);
+            record(result.stores, instruction.id, current->second);
+            targets.push_back(root);
+          }
+          std::sort(targets.begin(), targets.end());
+          targets.erase(std::unique(targets.begin(), targets.end()),
+                        targets.end());
+        }
+      }
       const bool ownedConstruction =
           program &&
           instruction.intrinsic == IntrinsicKind::ObjectConstructOwned &&

@@ -3340,7 +3340,31 @@ can see there and is rejected (`GTI-S2045`), including when the function makes
 a span of that argument and a helper stores what the span reaches; so is
 storing text in a global or through a lambda's capture, passing owned text, or a
 span that reaches it, to a constructor whose body stores it, and moving a
-container that holds borrowed text into another. A
+container that holds borrowed text into another. `std::swap` and
+`std::exchange` move the borrowed text along with the container, and its owner
+must stay unchanged while either container may hold it. Swapping such a
+container with a global or through a reference field is rejected (`GTI-S2045`).
+
+A virtual or overriding method may not keep text it was passed, or an object
+that holds references (`GTI-S2045`), because a call through the base type cannot tell which override it reaches. An
+override may use the text until it returns, store a copy in a `std::string`, or
+store text that lives for the whole program:
+
+```gti
+interface Sink { void add(std::string_view text) mut; };
+
+class Recorder : public Sink {
+public:
+  mut std::vector<std::string_view> lines{};
+  Recorder() = default;
+  void add(std::string_view text) mut override {
+    this.lines.push_back(text);       // GTI-S2045
+    this.lines.push_back("literal");  // allowed
+  }
+};
+```
+
+This applies even when every call names the class directly. A
 returned container may not hold text of a `mut` reference parameter
 (`GTI-S2017`). Also, a class with a user-defined destructor cannot
 receive dynamic borrowed text in a by-value text field through constructor
