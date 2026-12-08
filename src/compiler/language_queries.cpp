@@ -1776,6 +1776,10 @@ public:
           result.notes.emplace_back("unsafe ownership assertion: generic "
                                     "payloads independently checked; "
                                     "no thread capability granted");
+        if (type->unsafeDisjoint)
+          result.notes.emplace_back(
+              "unsafe cursor assertion: a mutable range loop lends each "
+              "element at most once");
         if (type->cOpaqueHandle) {
           result.notes.emplace_back(
               "opaque C handle: address-only through raw pointers");

@@ -3608,6 +3608,12 @@ auto SemanticVisitor::Impl::analyzeRangeForStatement(const RangeForStmt &stmt)
       elementAccess == AccessMode::ReadOnly && elementValue != nullptr &&
       elementValue->category == ValueCategory::Value &&
       cursorRegionDereference(dereference, elementValue->type);
+  const ClassInfo *cursor =
+      iterator == nullptr ? nullptr : classInfo(iterator->type);
+  const bool disjointElements = mutableElementRequested &&
+                                elementAccess == AccessMode::Mutable &&
+                                (rangeType.kind == SemanticType::Array ||
+                                 (cursor != nullptr && cursor->unsafeDisjoint));
   semanticModel.record(
       stmt, {.strategy = rangeType.kind == SemanticType::Array
                              ? RangeIterationStrategy::FixedArray
@@ -3640,7 +3646,8 @@ auto SemanticVisitor::Impl::analyzeRangeForStatement(const RangeForStmt &stmt)
              .materializesElementValue =
                  elementOwner != nullptr &&
                  elementOwner->type.kind != SemanticType::Reference,
-             .elementBorrowsCursorRegions = elementBorrowsCursorRegions});
+             .elementBorrowsCursorRegions = elementBorrowsCursorRegions,
+             .disjointElements = disjointElements});
 }
 
 auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
@@ -7936,6 +7943,11 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
          ownerDependentValue)) {
       validateStoredBorrowInitialization(declaredType, initializer);
       recordRetainedBorrow(stmt, initializer);
+      // As when assigned, text keeps its provenance even where MIR alone
+      // tracks the loan.
+      if (ownerDependentText && !globalStorage)
+        if (Symbol *declared = resolveMutable(stmt.name()))
+          declared->retainsDependency = true;
     }
     if (!initializerAssignable && declaredType != SemanticType::Unknown &&
         initializerType != SemanticType::Unknown) {
@@ -18335,6 +18347,9 @@ auto SemanticVisitor::Impl::analyzeInferredVariable(
       (retainedReference || retainedStoredValue ||
        retainedSymbolicRangeIterator)) {
     recordRetainedBorrow(declaration, declaration.initializer());
+    if (ownerDependentText && !type.reference)
+      if (Symbol *declared = resolveMutable(declaration.name()))
+        declared->retainsDependency = true;
   }
   if (local && !declaration.isThreadLocal())
     recordCapturedTextCarriers(declaration);

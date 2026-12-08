@@ -1896,6 +1896,7 @@ private:
     std::optional<CapabilityCondition> transferCondition;
     std::optional<CapabilityCondition> shareCondition;
     bool unsafeOwned = false;
+    bool unsafeDisjoint = false;
     bool compilerPrivate = false;
     CompilerCapabilityTypeKind compilerCapability =
         CompilerCapabilityTypeKind::None;
@@ -1918,6 +1919,7 @@ private:
 
   struct CapabilityPolicyRegistration {
     std::optional<Token> unsafeOwnedSource;
+    std::optional<Token> unsafeDisjointSource;
     ConcurrencyCapabilityPolicy transfer =
         ConcurrencyCapabilityPolicy::Structural;
     ConcurrencyCapabilityPolicy share = ConcurrencyCapabilityPolicy::Structural;

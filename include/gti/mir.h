@@ -1149,6 +1149,8 @@ struct MirRangeIteration {
   // Semantic fact: the element value retains Stored loans on external owners
   // the cursor protects, not a loan of the cursor or range shell.
   bool elementBorrowsCursorRegions = false;
+  // Semantic fact: the traversal lends each mutable element at most once.
+  bool disjointElements = false;
   std::optional<MirRangeEndpointParking> endpointParking;
 
   friend bool operator==(const MirRangeIteration &,

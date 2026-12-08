@@ -417,7 +417,7 @@ namespace std {
     };
 
     // The logical endpoint excludes the owner's private trailing NUL slot.
-    class string_mut_iterator<uint64_t Reverse = 0> {
+    [[unsafe_disjoint]] class string_mut_iterator<uint64_t Reverse = 0> {
       mut prefix_owner<char>& data;
       mut size_t current_position;
       size_t final_position;

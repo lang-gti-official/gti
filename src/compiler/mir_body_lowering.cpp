@@ -9003,8 +9003,11 @@ private:
   }
 
   [[nodiscard]] MirPlaceId canonicalBorrowSource(MirPlaceId placeId) {
+    // `referent` is false when the result is the owner a call borrowed rather
+    // than the storage its result names.
     const auto resolve = [&](const auto &self, MirPlaceId current,
-                             std::size_t depth) -> MirPlaceId {
+                             std::size_t depth, bool &referent) -> MirPlaceId {
+      referent = true;
       const MirPlace *place = output.findPlace(current);
       if (place == nullptr || depth > output.loans.size() + 1) {
         return 0;
@@ -9047,14 +9050,21 @@ private:
         return current;
       }
 
-      const MirPlaceId baseId = self(self, loan->source, depth + 1);
+      const bool call = loan->kind == MirLoanKind::CallResult;
+      const MirPlaceId baseId = self(self, loan->source, depth + 1, referent);
       const MirPlace *base = output.findPlace(baseId);
       place = output.findPlace(current);
       if (base == nullptr || place == nullptr) {
         return 0;
       }
       if (projectionOffset == place->projections.size()) {
+        referent = referent && !call;
         return baseId;
+      }
+      if (!referent) {
+        // A reborrow of a call's result names the same returned address.
+        referent = true;
+        return current;
       }
       MirPlace composed = *base;
       composed.id = 0;
@@ -9079,7 +9089,8 @@ private:
                                   place->projections.end());
       return appendPlace(std::move(composed));
     };
-    return resolve(resolve, placeId, 0);
+    bool referent = true;
+    return resolve(resolve, placeId, 0, referent);
   }
 
   [[nodiscard]] bool sameBorrowSource(MirPlaceId left, MirPlaceId right) {
@@ -18743,7 +18754,7 @@ private:
           drops.push_back(place);
       }
       std::vector<MirLoanId> loans;
-      for (const MirLoanId loan : scope.loans) {
+      for (const MirLoanId loan : scopeCleanupLoans(scope, &state.scopes)) {
         if (!containsLoan(state.ended, loan))
           loans.push_back(loan);
       }
@@ -20397,6 +20408,7 @@ private:
          .ownsRangeTemporary = sourceRange.ownsRangeTemporary,
          .materializesElementValue = sourceRange.materializesElementValue,
          .elementBorrowsCursorRegions = sourceRange.elementBorrowsCursorRegions,
+         .disjointElements = sourceRange.disjointElements,
          .endpointParking =
              rangeEndpointParking.contains(statement.id)
                  ? std::optional{rangeEndpointParking.at(statement.id)}

@@ -1,0 +1,157 @@
+// A view kept from a mutable range loop still protects its own element until
+// the loop moves on, and the whole range outside the loop.
+import std.string;
+import std.vector;
+
+class Box {
+public:
+  mut std::string text;
+  mut int32_t steps;
+  Box(int32_t steps) : text("a heap allocated text"), steps(steps) {}
+  std::string_view view() { return this.text.view(); }
+  void add() mut { this.text.push_back('x'); }
+};
+void change(mut Box& box) { box.add(); }
+int32_t total(std::vector<std::string_view>& views) { return int32_t(views.size()); }
+std::vector<Box> make() {
+  mut std::vector<Box> boxes{};
+  boxes.push_back(Box(1));
+  boxes.push_back(Box(2));
+  return std::move(boxes);
+}
+
+int32_t same_element() {
+  mut std::vector<Box> boxes{};
+  mut std::vector<std::string_view> views{};
+  for (mut Box& box : boxes) {
+    views.push_back(box.view());
+    box.add();  //~ ERROR GTI-S2017
+  }
+  return total(views);
+}
+int32_t same_element_call() {
+  mut std::vector<Box> boxes{};
+  mut std::vector<std::string_view> views{};
+  for (mut Box& box : boxes) {
+    views.push_back(box.view());
+    change(box);  //~ ERROR GTI-S2017
+  }
+  return total(views);
+}
+int32_t same_element_branch() {
+  mut std::vector<Box> boxes{};
+  mut std::vector<std::string_view> views{};
+  for (mut Box& box : boxes) {
+    if (box.steps == 1) { views.push_back(box.view()); }
+    box.add();  //~ ERROR GTI-S2017
+  }
+  return total(views);
+}
+int32_t same_element_inner_loop() {
+  mut std::vector<Box> boxes{};
+  mut std::vector<std::string_view> views{};
+  for (mut Box& box : boxes) {
+    for (mut int32_t i = 0; i < 2; i++) {
+      box.add();  //~ ERROR GTI-S2017
+      views.push_back(box.view());
+    }
+  }
+  return total(views);
+}
+int32_t range_after() {
+  mut std::vector<Box> boxes{};
+  mut std::vector<std::string_view> views{};
+  for (mut Box& box : boxes) { views.push_back(box.view()); }
+  boxes.clear();  //~ ERROR GTI-S2017
+  return total(views);
+}
+int32_t array_after() {
+  mut Box boxes[2] = {Box(1), Box(2)};
+  mut std::vector<std::string_view> views{};
+  for (mut Box& box : boxes) { views.push_back(box.view()); }
+  boxes[0].add();  //~ ERROR GTI-S2017
+  return total(views);
+}
+int32_t second_traversal() {
+  mut std::vector<Box> boxes{};
+  mut std::vector<std::string_view> views{};
+  for (mut Box& box : boxes) { views.push_back(box.view()); }
+  for (mut Box& box : boxes) { box.add(); }  //~ ERROR GTI-S2017
+  return total(views);
+}
+int32_t repeated_traversal() {
+  mut std::vector<Box> boxes{};
+  mut std::vector<std::string_view> views{};
+  for (mut int32_t i = 0; i < 2; i++) {
+    for (mut Box& box : boxes) {  //~ ERROR GTI-S2017
+      box.add();
+      views.push_back(box.view());
+    }
+  }
+  return total(views);
+}
+int32_t reference_traversed_twice() {
+  mut std::vector<Box> boxes{};
+  mut std::vector<Box>& reference = boxes;
+  mut std::vector<std::string_view> views{};
+  for (mut Box& box : reference) { views.push_back(box.view()); }
+  for (mut Box& box : reference) { box.add(); }  //~ ERROR GTI-S2017
+  return total(views);
+}
+int32_t parameter_changed(mut std::vector<Box>& boxes) {
+  mut std::vector<std::string_view> views{};
+  for (mut Box& box : boxes) { views.push_back(box.view()); }
+  boxes.clear();  //~ ERROR GTI-S2017
+  return total(views);
+}
+int32_t nested_changed() {
+  mut std::vector<std::vector<Box>> groups{};
+  groups.push_back(make());
+  mut std::vector<std::string_view> views{};
+  for (mut std::vector<Box>& boxes : groups) {
+    for (mut Box& box : boxes) { views.push_back(box.view()); }
+    boxes.clear();  //~ ERROR GTI-S2017
+  }
+  return total(views);
+}
+int32_t owner_gone() {
+  mut std::string_view last = "";
+  {
+    mut std::vector<Box> boxes{};
+    for (mut Box& box : boxes) { last = box.view(); }
+  }
+  return int32_t(last.size());  //~ ERROR GTI-S2017
+}
+
+// Nothing says this cursor moves on to a different element, and it does not.
+class OnceEnd {
+public:
+  OnceEnd() {}
+};
+class SameCursor {
+  mut Box& box;
+  mut int32_t position = 0;
+public:
+  SameCursor(mut Box& box) : box(box) {}
+  Box& operator*() { return this.box; }
+  mut Box& operator*() mut { return this.box; }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(OnceEnd end) { return this.position != 2; }
+};
+class Same {
+  mut Box box;
+public:
+  Same() : box(Box(1)) {}
+  SameCursor begin_mut() mut { return SameCursor(this.box); }
+  OnceEnd end() { return OnceEnd(); }
+};
+int32_t unasserted_cursor() {
+  mut Same same = Same();
+  mut std::string_view last = "";
+  for (mut Box& box : same) {  //~ ERROR GTI-S2017
+    box.add();
+    last = box.view();
+  }
+  return int32_t(last.size());
+}
+int main() { return 0; }

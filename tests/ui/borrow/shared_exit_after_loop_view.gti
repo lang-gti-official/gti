@@ -1,0 +1,20 @@
+// Two exits after a loop that stored a view of a local owner both return.
+//@ run-pass
+import std.string;
+int32_t last(int32_t count) {
+  std::string owner = "owned text, long enough for the heap";
+  mut std::string_view view = "";
+  mut int32_t i = 0;
+  while (i < count) {
+    view = owner.view();
+    i += 1;
+  }
+  if (i == 5) { return 9; }
+  return int32_t(view.size());
+}
+int main() {
+  if (last(0) != 0) { return 1; }
+  if (last(2) != 36) { return 2; }
+  if (last(5) != 9) { return 3; }
+  return 0;
+}

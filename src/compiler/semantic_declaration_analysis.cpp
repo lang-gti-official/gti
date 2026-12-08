@@ -2594,7 +2594,8 @@ auto SemanticVisitor::Impl::registerClassAttributes(
                     "requirements."
                   : "Classes and structs may use [[no_transfer]], "
                     "[[no_share]], "
-                    "[[unsafe_owned]], [[unsafe_transfer]], and "
+                    "[[unsafe_owned]], [[unsafe_disjoint]], "
+                    "[[unsafe_transfer]], and "
                     "[[unsafe_share]], optionally "
                     "conditioning an unsafe assertion on a type parameter "
                     "with [[unsafe_transfer(T)]] or [[unsafe_share(T)]]; a "
@@ -2813,20 +2814,28 @@ auto SemanticVisitor::Impl::registerClassAttributes(
       } else {
         setPolicy(attribute, false, ConcurrencyCapabilityPolicy::Denied);
       }
-    } else if (attribute.lexeme == "unsafe_owned") {
+    } else if (attribute.lexeme == "unsafe_owned" ||
+               attribute.lexeme == "unsafe_disjoint") {
+      const bool owned = attribute.lexeme == "unsafe_owned";
+      std::optional<Token> &source =
+          owned ? result.unsafeOwnedSource : result.unsafeDisjointSource;
       if (interface) {
         reportInvalid(
             attribute,
-            "An unsafe ownership assertion belongs on a class or struct.");
-      } else if (result.unsafeOwnedSource) {
-        Diagnostic diagnostic =
-            makeDiagnostic("GTI-S2059", DiagnosticPhase::Semantics, attribute,
-                           "Unsafe ownership is declared more than once.");
-        diagnostic.related.push_back({tokenSpan(*result.unsafeOwnedSource),
-                                      "The first assertion is here."});
+            owned ? "An unsafe ownership assertion belongs on a class or "
+                    "struct."
+                  : "An unsafe disjoint-elements assertion belongs on a "
+                    "cursor class or struct.");
+      } else if (source) {
+        Diagnostic diagnostic = makeDiagnostic(
+            "GTI-S2059", DiagnosticPhase::Semantics, attribute,
+            owned ? "Unsafe ownership is declared more than once."
+                  : "Unsafe disjoint elements are declared more than once.");
+        diagnostic.related.push_back(
+            {tokenSpan(*source), "The first assertion is here."});
         diagnostics.emplace_back(std::move(diagnostic));
       } else {
-        result.unsafeOwnedSource = attribute;
+        source = attribute;
       }
     } else if (attribute.lexeme == "unsafe_transfer") {
       if (interface) {
@@ -3350,6 +3359,7 @@ auto SemanticVisitor::Impl::registerClasses(const StmtList &statements,
           .transferCondition = capabilityPolicies.transferCondition,
           .shareCondition = capabilityPolicies.shareCondition,
           .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value(),
+          .unsafeDisjoint = capabilityPolicies.unsafeDisjointSource.has_value(),
           .compilerPrivate =
               compilerPrivateDeclaration(currentSourceUnit, scope),
           .compilerCapability = compilerCapability,
@@ -5015,7 +5025,8 @@ auto SemanticVisitor::Impl::registerClassSpecializations(
         .sharePolicy = capabilityPolicies.share,
         .transferPolicySource = capabilityPolicies.transferSource,
         .sharePolicySource = capabilityPolicies.shareSource,
-        .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value()});
+        .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value(),
+        .unsafeDisjoint = capabilityPolicies.unsafeDisjointSource.has_value()});
     classInfo(*primaryId).hasExactSpecializations = true;
     exactClassSpecializations.push_back(
         {.primary = *primaryId,
@@ -11276,6 +11287,7 @@ auto SemanticVisitor::Impl::recordClassTypes() -> void {
             .transferCondition = owner.transferCondition,
             .shareCondition = owner.shareCondition,
             .unsafeOwned = owner.unsafeOwned,
+            .unsafeDisjoint = owner.unsafeDisjoint,
             .compilerPrivate = owner.compilerPrivate,
             .reflectPrivate = owner.reflectPrivate,
             .computedTypeProjection =

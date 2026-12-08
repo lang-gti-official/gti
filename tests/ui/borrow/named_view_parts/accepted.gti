@@ -1,0 +1,53 @@
+// Part of a named view can be kept when a mutable reference made the view.
+//@ run-pass
+import std.string;
+
+class Box {
+public:
+  mut std::string text;
+  Box() : text("a heap allocated text") {}
+  std::string_view view() { return this.text.view(); }
+};
+int32_t declared() {
+  mut Box box = Box();
+  mut Box& reference = box;
+  reference.text.push_back('x');
+  std::string_view view = reference.view();
+  std::string_view part = view.substr(0, 6);
+  return int32_t(part.size());
+}
+int32_t inferred(mut Box& box) {
+  box.text.push_back('x');
+  auto view = box.view();
+  return int32_t(view.substr(1).size());
+}
+int32_t assigned() {
+  mut Box box = Box();
+  mut std::string_view kept = "";
+  {
+    mut Box& reference = box;
+    reference.text.push_back('x');
+    std::string_view view = reference.view();
+    kept = view.substr(0, 6);
+  }
+  return int32_t(kept.size());
+}
+class Held {
+public:
+  std::string_view text;
+  Held(std::string_view text) : text(text) {}
+};
+int32_t stored(mut Box& box) {
+  box.text.push_back('x');
+  std::string_view view = box.view();
+  Held held = Held(view);
+  return int32_t(held.text.size());
+}
+int main() {
+  mut Box box = Box();
+  if (declared() != 6) { return 1; }
+  if (inferred(box) != 21) { return 2; }
+  if (assigned() != 6) { return 3; }
+  if (stored(box) != 23) { return 4; }
+  return 0;
+}
