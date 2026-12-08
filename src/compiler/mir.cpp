@@ -8882,6 +8882,23 @@ namespace {
                                   definition->id, 0, depth + 1);
 }
 
+// The cleanup of a prepared argument when a later argument fails. Only the
+// failure edge runs it, instead of the call, so it is not a second use.
+[[nodiscard]] bool failureCleanupOf(const MirBody &body,
+                                    const MirInstruction &instruction,
+                                    MirPlaceId place) {
+  return instruction.kind == MirInstructionKind::Drop &&
+         instruction.destination == place && !instruction.receiver &&
+         instruction.operands.empty() && instruction.lifecycle.size() == 1 &&
+         instruction.lifecycle.front().kind == MirLifecycleEventKind::Drop &&
+         instruction.lifecycle.front().failureCleanup &&
+         [&] {
+           const auto *drop =
+               body.findDropObligation(instruction.lifecycle.front().source);
+           return drop != nullptr && drop->place == place;
+         }();
+}
+
 [[nodiscard]] bool
 movedValueIntoInstruction(const MirBody &body, const MirOperand &operand,
                           MirInstructionId expectedInstruction,
@@ -8946,6 +8963,7 @@ movedValueIntoInstruction(const MirBody &body, const MirOperand &operand,
   for (const MirBlock &block : body.blocks) {
     for (const MirInstruction &instruction : block.instructions) {
       if (bookkeepingPlace &&
+          !failureCleanupOf(body, instruction, *bookkeepingPlace) &&
           ((instruction.destination &&
             *instruction.destination == *bookkeepingPlace) ||
            (instruction.receiver &&
@@ -9067,6 +9085,8 @@ movedValueIntoInstruction(const MirBody &body, const MirOperand &operand,
     if (root != 0) {
       for (const auto &block : body.blocks) {
         for (const auto &instruction : block.instructions) {
+          if (failureCleanupOf(body, instruction, root))
+            continue;
           if (instruction.destination == root ||
               (instruction.receiver && instruction.receiver->place == root) ||
               std::any_of(
@@ -9225,7 +9245,8 @@ movedValueIntoInstruction(const MirBody &body, const MirOperand &operand,
                          [&](const MirOperand &candidate) {
                            return candidate.place == *bookkeepingPlace;
                          });
-        if (usesBookkeeping && !exactPreparationDestination) {
+        if (usesBookkeeping && !exactPreparationDestination &&
+            !failureCleanupOf(body, instruction, *bookkeepingPlace)) {
           return false;
         }
       }

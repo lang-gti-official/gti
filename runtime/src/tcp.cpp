@@ -82,6 +82,12 @@ gti_tcp_status_v1 gti_rt_tcp_reactor_wait_v1(int64_t, uint64_t *, uint64_t,
                                              uint64_t *) {
   return GTI_TCP_UNSUPPORTED_V1;
 }
+uint64_t gti_rt_tcp_reactor_signal_create_v1(void) { return 0; }
+void gti_rt_tcp_reactor_signal_post_v1(uint64_t) {}
+void gti_rt_tcp_reactor_signal_drop_v1(uint64_t) {}
+gti_tcp_status_v1 gti_rt_tcp_reactor_signal_watch_v1(uint64_t, uint64_t) {
+  return GTI_TCP_UNSUPPORTED_V1;
+}
 }
 
 #else
@@ -100,6 +106,7 @@ gti_tcp_status_v1 gti_rt_tcp_reactor_wait_v1(int64_t, uint64_t *, uint64_t,
 
 #if defined(__linux__)
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
 #else
 #include <sys/event.h>
 #endif
@@ -1013,28 +1020,126 @@ gti_tcp_status_v1 gti_rt_tcp_poll_v1(const int32_t *descriptors,
 
 namespace {
 
+// A reactor's host queue and what other threads post to it. A poster may
+// still hold it after the reactor's thread has ended.
+struct Mailbox {
+  int host = -1;
+#if defined(__linux__)
+  int event = -1;
+#endif
+  std::mutex mutex;
+  // The finished watches' tokens and signals. mutex guards them and blocked;
+  // any lets the reactor skip the lock.
+  std::vector<std::pair<uint64_t, uint64_t>> posted;
+  std::atomic<bool> any{false};
+  // Whether the reactor is in, or entering, a host wait that a post must end.
+  bool blocked = false;
+
+  Mailbox() = default;
+  Mailbox(const Mailbox &) = delete;
+  Mailbox &operator=(const Mailbox &) = delete;
+  ~Mailbox() {
+#if defined(__linux__)
+    if (event >= 0) {
+      close(event);
+    }
+#endif
+    if (host >= 0) {
+      close(host);
+    }
+  }
+
+  // Lets wake end a host wait. Returns 0 or errno.
+  int enableWake() {
+#if defined(__linux__)
+    if (event < 0) {
+      event = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+      if (event < 0) {
+        return errno;
+      }
+      epoll_event change{};
+      change.events = uint32_t(EPOLLIN) | uint32_t(EPOLLET);
+      change.data.u64 = ~uint64_t(0);
+      if (epoll_ctl(host, EPOLL_CTL_ADD, event, &change) != 0) {
+        const int error = errno;
+        close(event);
+        event = -1;
+        return error;
+      }
+    }
+    return 0;
+#else
+    struct kevent change;
+    EV_SET(&change, 0, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, nullptr);
+    while (kevent(host, &change, 1, nullptr, 0, nullptr) != 0) {
+      if (errno != EINTR) {
+        return errno;
+      }
+    }
+    return 0;
+#endif
+  }
+
+  void post(uint64_t token, uint64_t signal) {
+    bool asleep = false;
+    {
+      const std::lock_guard<std::mutex> guard(mutex);
+      posted.emplace_back(token, signal);
+      any.store(true, std::memory_order_release);
+      asleep = blocked;
+      blocked = false;
+    }
+    if (asleep) {
+      wake();
+    }
+  }
+
+private:
+  void wake() {
+#if defined(__linux__)
+    // Each write is a new edge, so the counter is never read.
+    const uint64_t one = 1;
+    while (write(event, &one, sizeof(one)) < 0 && errno == EINTR) {
+    }
+#else
+    struct kevent change;
+    EV_SET(&change, 0, EVFILT_USER, 0, NOTE_TRIGGER, 0, nullptr);
+    while (kevent(host, &change, 1, nullptr, 0, nullptr) != 0 &&
+           errno == EINTR) {
+    }
+#endif
+  }
+};
+
+// Signals that have not ended.
+struct Signal {
+  bool posted = false;
+  std::shared_ptr<Mailbox> watcher;
+  uint64_t token = 0;
+};
+std::mutex signalMutex;
+std::unordered_map<uint64_t, Signal> &signals() {
+  // Never destroyed: a thread may post while the process exits.
+  static auto *table = new std::unordered_map<uint64_t, Signal>();
+  return *table;
+}
+uint64_t nextSignal = 1;
+
+void dropSignal(uint64_t signal) {
+  const std::lock_guard<std::mutex> guard(signalMutex);
+  signals().erase(signal);
+}
+
 // One thread's std.async readiness wait; see gti_rt_tcp_reactor_watch_v1.
 class Reactor {
 public:
   Reactor() = default;
   Reactor(const Reactor &) = delete;
   Reactor &operator=(const Reactor &) = delete;
-  ~Reactor() {
-    if (host >= 0) {
-      close(host);
-    }
-  }
 
   gti_tcp_status_v1 watch(int32_t descriptor, uint64_t identity,
                           uint32_t interest, uint64_t token) {
-    if (token >= maximumTokens || interest == 0 ||
-        (interest & ~allDirections) != 0) {
-      return GTI_TCP_INVALID_ARGUMENT_V1;
-    }
-    if (token >= watches.size()) {
-      watches.resize(static_cast<size_t>(token) + 1);
-    }
-    if (watches[token].state == State::Waiting) {
+    if (interest == 0 || (interest & ~allDirections) != 0 || !claim(token)) {
       return GTI_TCP_INVALID_ARGUMENT_V1;
     }
     takeClosed();
@@ -1083,12 +1188,49 @@ public:
     return GTI_TCP_OK_V1;
   }
 
+  gti_tcp_status_v1 watchSignal(uint64_t signal, uint64_t token) {
+    if (!claim(token)) {
+      return GTI_TCP_INVALID_ARGUMENT_V1;
+    }
+    if (!wakeEnabled) {
+      int error = openHost();
+      if (error == 0) {
+        error = mailbox->enableWake();
+      }
+      if (error != 0) {
+        return classify(error);
+      }
+      wakeEnabled = true;
+    }
+    {
+      const std::lock_guard<std::mutex> guard(signalMutex);
+      const auto found = signals().find(signal);
+      if (found != signals().end() && !found->second.posted) {
+        found->second.watcher = mailbox;
+        found->second.token = token;
+        watches[token] = Watch{};
+        watches[token].state = State::Waiting;
+        watches[token].signal = signal;
+        return GTI_TCP_OK_V1;
+      }
+      if (found != signals().end()) {
+        signals().erase(found);
+      }
+    }
+    finish(token);
+    return GTI_TCP_OK_V1;
+  }
+
   void cancel(uint64_t token) {
     if (token >= watches.size()) {
       return;
     }
     if (watches[token].state == State::Waiting) {
-      unlink(token);
+      if (watches[token].signal != 0) {
+        dropSignal(watches[token].signal);
+      } else {
+        unlink(token);
+      }
     }
     // An entry left in finished is skipped: its watch is no longer Finished.
     watches[token].state = State::Idle;
@@ -1097,11 +1239,22 @@ public:
   gti_tcp_status_v1 wait(int64_t timeoutNs, uint64_t *tokens, uint64_t capacity,
                          uint64_t &count) {
     takeClosed();
-    const int error = waitOnHost(finished.empty() ? timeoutNs : 0);
+    takePosted();
+    int64_t allowed = finished.empty() ? timeoutNs : 0;
+    const bool wakeable = wakeEnabled && allowed != 0;
+    if (wakeable && !block()) {
+      allowed = 0;
+    }
+    const int error = waitOnHost(allowed);
+    if (wakeable) {
+      const std::lock_guard<std::mutex> guard(mailbox->mutex);
+      mailbox->blocked = false;
+    }
     if (error != 0) {
       return classify(error);
     }
     takeClosed();
+    takePosted();
     while (next < finished.size() && count < capacity) {
       const uint64_t token = finished[next++];
       if (watches[token].state == State::Finished) {
@@ -1132,6 +1285,8 @@ private:
     int32_t descriptor = -1;
     uint64_t previous = none;
     uint64_t following = none;
+    // The signal watched, or 0 for a descriptor.
+    uint64_t signal = 0;
   };
 
   // Indexed by descriptor number, which the host keeps small.
@@ -1144,7 +1299,8 @@ private:
     uint64_t last = none;
   };
 
-  int host = -1;
+  std::shared_ptr<Mailbox> mailbox = std::make_shared<Mailbox>();
+  bool wakeEnabled = false;
   std::shared_ptr<ClosedDescriptors> closed =
       std::make_shared<ClosedDescriptors>();
   std::vector<Watch> watches;
@@ -1158,10 +1314,48 @@ private:
     return (identity << 32) | uint32_t(descriptor);
   }
 
+  // Makes room for a watch; false if the token cannot name a new one.
+  bool claim(uint64_t token) {
+    if (token >= maximumTokens) {
+      return false;
+    }
+    if (token >= watches.size()) {
+      watches.resize(static_cast<size_t>(token) + 1);
+    }
+    return watches[token].state != State::Waiting;
+  }
+
+  // Finishes the watches other threads have posted. A watch cancelled, or
+  // its token used again, since the post no longer has that signal.
+  void takePosted() {
+    if (!mailbox->any.load(std::memory_order_acquire)) {
+      return;
+    }
+    std::vector<std::pair<uint64_t, uint64_t>> posted;
+    {
+      const std::lock_guard<std::mutex> guard(mailbox->mutex);
+      posted.swap(mailbox->posted);
+      mailbox->any.store(false, std::memory_order_relaxed);
+    }
+    for (const auto &[token, signal] : posted) {
+      if (watches[token].state == State::Waiting &&
+          watches[token].signal == signal) {
+        finish(token);
+      }
+    }
+  }
+
+  // Asks posters to end the coming host wait; false if one already posted.
+  bool block() {
+    const std::lock_guard<std::mutex> guard(mailbox->mutex);
+    mailbox->blocked = mailbox->posted.empty();
+    return mailbox->blocked;
+  }
+
   void link(int32_t descriptor, uint32_t interest, uint64_t token) {
     Socket &socket = sockets[descriptor];
     watches[token] =
-        Watch{State::Waiting, interest, descriptor, socket.last, none};
+        Watch{State::Waiting, interest, descriptor, socket.last, none, 0};
     if (socket.last == none) {
       socket.first = token;
     } else {
@@ -1267,6 +1461,7 @@ private:
     if (const int error = openHost(); error != 0) {
       return error;
     }
+    const int host = mailbox->host;
     const uint64_t tag = hostTag(descriptor, socket.identity);
 #if defined(__linux__)
     const uint32_t wanted = socket.registered | directions;
@@ -1307,6 +1502,7 @@ private:
   }
 
   int openHost() {
+    int &host = mailbox->host;
     if (host >= 0) {
       return 0;
     }
@@ -1334,6 +1530,7 @@ private:
     if (const int error = openHost(); error != 0) {
       return error;
     }
+    const int host = mailbox->host;
     // Longer waits return early, with nothing finished.
     constexpr int64_t longest = int64_t(86400) * 1000000000;
     const bool bounded = timeoutNs >= 0;
@@ -1383,6 +1580,9 @@ private:
         }
         reportReady(events[index].data.u64, directions);
 #else
+        if (events[index].filter == EVFILT_USER) {
+          continue;
+        }
         reportReady(uint64_t(reinterpret_cast<uintptr_t>(events[index].udata)),
                     events[index].filter == EVFILT_WRITE ? writeDirection
                                                          : readDirection);
@@ -1422,6 +1622,40 @@ gti_tcp_status_v1 gti_rt_tcp_reactor_wait_v1(int64_t timeout_ns,
   }
   *output_count = 0;
   return threadReactor().wait(timeout_ns, tokens, capacity, *output_count);
+}
+
+uint64_t gti_rt_tcp_reactor_signal_create_v1(void) {
+  const std::lock_guard<std::mutex> guard(signalMutex);
+  const uint64_t signal = nextSignal++;
+  signals().emplace(signal, Signal{});
+  return signal;
+}
+
+void gti_rt_tcp_reactor_signal_post_v1(uint64_t signal) {
+  std::shared_ptr<Mailbox> watcher;
+  uint64_t token = 0;
+  {
+    const std::lock_guard<std::mutex> guard(signalMutex);
+    const auto found = signals().find(signal);
+    if (found == signals().end()) {
+      return;
+    }
+    if (found->second.watcher == nullptr) {
+      found->second.posted = true;
+      return;
+    }
+    watcher = std::move(found->second.watcher);
+    token = found->second.token;
+    signals().erase(found);
+  }
+  watcher->post(token, signal);
+}
+
+void gti_rt_tcp_reactor_signal_drop_v1(uint64_t signal) { dropSignal(signal); }
+
+gti_tcp_status_v1 gti_rt_tcp_reactor_signal_watch_v1(uint64_t signal,
+                                                     uint64_t token) {
+  return threadReactor().watchSignal(signal, token);
 }
 
 } // extern "C"

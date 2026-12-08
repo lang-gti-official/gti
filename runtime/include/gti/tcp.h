@@ -234,6 +234,19 @@ gti_tcp_status_v1 gti_rt_tcp_reactor_wait_v1(int64_t timeout_ns,
                                              uint64_t capacity,
                                              uint64_t *output_count);
 
+// Signals: how one thread finishes a watch on another's reactor. Each is used
+// once. gti_rt_tcp_reactor_signal_create_v1 returns a fresh nonzero signal;
+// any thread may post it, before or after it is watched; the watch token then
+// finishes as a descriptor's does. A signal ends when its watch finishes or
+// is cancelled, or when it is dropped unwatched; posting, watching or
+// dropping one that has ended is harmless, and such a watch finishes at once.
+// Evaluations before a post happen before the wait that reports its token.
+uint64_t gti_rt_tcp_reactor_signal_create_v1(void);
+void gti_rt_tcp_reactor_signal_post_v1(uint64_t signal);
+void gti_rt_tcp_reactor_signal_drop_v1(uint64_t signal);
+gti_tcp_status_v1 gti_rt_tcp_reactor_signal_watch_v1(uint64_t signal,
+                                                     uint64_t token);
+
 // Resolves host for stream sockets. family is 0 (any), 4 or 6. Up to
 // capacity encoded addresses, each carrying port, are written to output in
 // resolver order; output_count receives how many were written.

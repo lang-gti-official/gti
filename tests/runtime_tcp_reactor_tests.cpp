@@ -196,6 +196,104 @@ void otherThread() {
   CHECK(finished({0}));
 }
 
+void watchSignal(uint64_t signal, uint64_t token) {
+  CHECK(gti_rt_tcp_reactor_signal_watch_v1(signal, token) == GTI_TCP_OK_V1);
+}
+
+void signalOnce() {
+  // Posted before the watch, after it, and by another thread while the
+  // reactor waits.
+  uint64_t signal = gti_rt_tcp_reactor_signal_create_v1();
+  CHECK(signal != 0);
+  gti_rt_tcp_reactor_signal_post_v1(signal);
+  watchSignal(signal, 0);
+  CHECK(finished({0}));
+  CHECK(finished({}));
+  signal = gti_rt_tcp_reactor_signal_create_v1();
+  watchSignal(signal, 0);
+  CHECK(gti_rt_tcp_reactor_signal_watch_v1(signal, 0) != GTI_TCP_OK_V1);
+  CHECK(finished({}));
+  gti_rt_tcp_reactor_signal_post_v1(signal);
+  gti_rt_tcp_reactor_signal_post_v1(signal);
+  CHECK(finished({0}));
+  CHECK(finished({}));
+  signal = gti_rt_tcp_reactor_signal_create_v1();
+  watchSignal(signal, 0);
+  int value = 0;
+  std::thread poster([signal, &value] {
+    usleep(20000);
+    value = 1;
+    gti_rt_tcp_reactor_signal_post_v1(signal);
+  });
+  CHECK(finished({0}));
+  CHECK(value == 1);
+  poster.join();
+}
+
+void signalEnded() {
+  // Ended signals: posting is harmless and a watch finishes at once.
+  uint64_t signal = gti_rt_tcp_reactor_signal_create_v1();
+  gti_rt_tcp_reactor_signal_drop_v1(signal);
+  gti_rt_tcp_reactor_signal_drop_v1(signal);
+  gti_rt_tcp_reactor_signal_post_v1(signal);
+  watchSignal(signal, 0);
+  CHECK(finished({0}));
+  signal = gti_rt_tcp_reactor_signal_create_v1();
+  watchSignal(signal, 0);
+  gti_rt_tcp_reactor_cancel_v1(0);
+  gti_rt_tcp_reactor_signal_post_v1(signal);
+  CHECK(finished({}));
+  // A post that its watch was cancelled after does not finish the token's
+  // next watch.
+  signal = gti_rt_tcp_reactor_signal_create_v1();
+  watchSignal(signal, 0);
+  gti_rt_tcp_reactor_signal_post_v1(signal);
+  gti_rt_tcp_reactor_cancel_v1(0);
+  Pair pair;
+  watch(pair.near, reading, 0);
+  CHECK(finished({}));
+  pair.send();
+  CHECK(finished({0}));
+  // A reactor that is gone.
+  signal = gti_rt_tcp_reactor_signal_create_v1();
+  std::thread([signal] { watchSignal(signal, 0); }).join();
+  gti_rt_tcp_reactor_signal_post_v1(signal);
+}
+
+void signalBesideSocket() {
+  Pair pair;
+  const uint64_t signal = gti_rt_tcp_reactor_signal_create_v1();
+  watch(pair.near, reading, 0);
+  watchSignal(signal, 1);
+  gti_rt_tcp_reactor_signal_post_v1(signal);
+  CHECK(finished({1}));
+  pair.send();
+  CHECK(finished({0}));
+}
+
+// Two threads' reactors wake each other in turn: no post is ever missed.
+void signalPingPong() {
+  constexpr int rounds = 20000;
+  std::vector<uint64_t> there(rounds), back(rounds);
+  for (int round = 0; round < rounds; ++round) {
+    there[round] = gti_rt_tcp_reactor_signal_create_v1();
+    back[round] = gti_rt_tcp_reactor_signal_create_v1();
+  }
+  std::thread other([&] {
+    for (int round = 0; round < rounds; ++round) {
+      watchSignal(there[round], 0);
+      CHECK(finished({0}));
+      gti_rt_tcp_reactor_signal_post_v1(back[round]);
+    }
+  });
+  for (int round = 0; round < rounds; ++round) {
+    gti_rt_tcp_reactor_signal_post_v1(there[round]);
+    watchSignal(back[round], 0);
+    CHECK(finished({0}));
+  }
+  other.join();
+}
+
 } // namespace
 
 int main() {
@@ -207,5 +305,9 @@ int main() {
   hangUp();
   closedAndReused();
   otherThread();
+  signalOnce();
+  signalEnded();
+  signalBesideSocket();
+  signalPingPong();
   return 0;
 }

@@ -1,0 +1,23 @@
+// A job crosses to another thread, so it owns everything it is given, and
+// what it is given and what it returns may move between threads.
+//@ check-fail
+//@ execution-profile: concurrent
+import std.async;
+import std.async.pool;
+
+[[no_transfer]] class thread_bound {
+public:
+  thread_bound() {}
+  thread_bound(thread_bound& other) = delete;
+  thread_bound(thread_bound&& other) = default;
+};
+
+async int32_t go(std::async::pool& workers) {
+  int32_t local = 3;
+  [[discard]] workers.spawn(async [&local]() -> void { std::println(local); });  //~ ERROR GTI-S2029
+  [[discard]] workers.spawn(async [](thread_bound value) -> void {}, thread_bound());  //~ ERROR GTI-S2029
+  auto result = await workers.run(async []() -> thread_bound { return thread_bound(); });  //~ ERROR GTI-S2029
+  return 0;
+}
+
+int main() { return 0; }

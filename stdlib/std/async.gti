@@ -585,8 +585,11 @@ namespace gti_internal {
     // A blocking job's slot holds the descriptor that carries a cancellation
     // request to its worker; every other slot holds -1.
     mut int32_t stop;
-    async_io_slot(gti_internal::async_waker waker, int32_t stop)
-        : waker(waker), stop(stop) {}
+    // The signal that carries a cancellation request to another thread, or 0.
+    mut uint64_t stop_signal;
+    async_io_slot(gti_internal::async_waker waker, int32_t stop,
+                  uint64_t stop_signal)
+        : waker(waker), stop(stop), stop_signal(stop_signal) {}
   };
   thread_local mut std::vector<gti_internal::async_io_slot> async_io_slots{};
   thread_local mut std::vector<uint64_t> async_io_free{};
@@ -599,17 +602,14 @@ namespace gti_internal {
   // they are work in progress, so time does not advance past them.
   thread_local mut uint64_t async_jobs_running = 0;
 
-  // Parks `waker` until `descriptor` is ready for `interest` (read 1,
-  // write 2), has hung up or failed. The caller has just been refused by the
-  // descriptor, or has just created it: readiness it has already seen and not
-  // used up is not reported again. A nonnegative `stop` makes the wait
-  // uninterruptible: a cancellation request is signalled on `stop` instead
-  // and the frame stays parked. The scheduler cannot continue without the
-  // host reactor, so its failure is a panic.
-  void async_io_park(int32_t descriptor, uint64_t identity, uint32_t interest,
-                     int32_t stop, gti_internal::async_waker waker) {
+  // Parks `waker` on a new slot and returns the slot, for a watch to start.
+  // A nonnegative `stop`, or a nonzero `stop_signal`, makes the wait
+  // uninterruptible: a cancellation request is signalled there instead, and
+  // the frame stays parked.
+  uint64_t async_io_claim(int32_t stop, uint64_t stop_signal,
+                          gti_internal::async_waker waker) {
     mut uint64_t slot = async_io_slots.size();
-    gti_internal::async_io_slot entry{waker, stop};
+    gti_internal::async_io_slot entry{waker, stop, stop_signal};
     if (async_io_free.empty()) {
       async_io_slots.push_back(entry);
     } else {
@@ -620,6 +620,17 @@ namespace gti_internal {
     async_io_parked += 1;
     gti_internal::async_waker_set_park(waker, async_park_io);
     gti_internal::async_waker_set_wait_token(waker, slot);
+    return slot;
+  }
+
+  // Parks `waker` until `descriptor` is ready for `interest` (read 1,
+  // write 2), has hung up or failed. The caller has just been refused by the
+  // descriptor, or has just created it: readiness it has already seen and not
+  // used up is not reported again. The scheduler cannot continue without the
+  // host reactor, so its failure is a panic.
+  void async_io_park(int32_t descriptor, uint64_t identity, uint32_t interest,
+                     int32_t stop, gti_internal::async_waker waker) {
+    uint64_t slot = async_io_claim(stop, uint64_t(0), waker);
     if (gti_internal::runtime::gti_rt_tcp_reactor_watch_v1(
             descriptor, identity, interest, slot) != uint32_t(0)) {
       gti_internal::panic("std::async: the socket readiness wait failed");
@@ -737,7 +748,14 @@ namespace gti_internal {
         return;
       } else {
         if (park == async_park_io) {
-          int32_t stop = async_io_slots[gti_internal::async_waker_wait_token(frame)].stop;
+          uint64_t waiting = gti_internal::async_waker_wait_token(frame);
+          int32_t stop = async_io_slots[waiting].stop;
+          uint64_t stop_signal = async_io_slots[waiting].stop_signal;
+          if (stop_signal != 0) {
+            // So does a frame that waits for a task on another thread.
+            gti_internal::runtime::gti_rt_tcp_reactor_signal_post_v1(stop_signal);
+            return;
+          }
           if (stop >= 0) {
             // A blocking job's frame waits for its worker: the request goes
             // to the worker, which decides how soon it returns.
@@ -1506,3 +1524,97 @@ for concept std::awaitable<gti_internal::async_job_wait> {
                            gti_internal::async_waker waker) {}
   void await_cancel(gti_internal::async_job_wait& operand) {}
 };
+
+// What std.async.channel and std.async.pool await: a signal another thread
+// posts. The awaiting frame owns the signal. A cancellation request ends the
+// wait, unless `stop` is another signal (nonzero): then the request posts
+// `stop` and the wait goes on.
+export namespace gti_internal {
+  struct async_signal_wait {
+    uint64_t signal;
+    uint64_t stop;
+    async_signal_wait(uint64_t signal, uint64_t stop)
+        : signal(signal), stop(stop) {}
+  };
+}
+
+for concept std::awaitable<gti_internal::async_signal_wait> {
+  using result_type = expected<void, std::async::wait_error>;
+  bool await_suspend(gti_internal::async_signal_wait& operand,
+                     gti_internal::async_waker waker) {
+    if (gti_internal::async_cancel_requested(waker)) {
+      if (operand.stop == 0) {
+        gti_internal::runtime::gti_rt_tcp_reactor_signal_drop_v1(operand.signal);
+        gti_internal::async_mark_interrupted(waker);
+        return false;
+      }
+      gti_internal::runtime::gti_rt_tcp_reactor_signal_post_v1(operand.stop);
+    }
+    uint64_t slot = gti_internal::async_io_claim(int32_t(-1), operand.stop, waker);
+    if (gti_internal::runtime::gti_rt_tcp_reactor_signal_watch_v1(
+            operand.signal, slot) != uint32_t(0)) {
+      gti_internal::panic("std::async: the socket readiness wait failed");
+    }
+    return true;
+  }
+  result_type await_resume(gti_internal::async_signal_wait operand,
+                           gti_internal::async_waker waker) {
+    if (gti_internal::async_take_interrupted(waker)) {
+      return unexpected(std::async::wait_error::cancelled);
+    }
+    return expected<void, std::async::wait_error>();
+  }
+  void await_cancel(gti_internal::async_signal_wait& operand) {}
+};
+
+// What std.async.pool needs of a worker's scheduler: the group that owns the
+// jobs running on this thread.
+export namespace gti_internal {
+  thread_local mut uint64_t async_pool_group = 0;
+
+  void async_pool_enter(std::async::task_group<void>& group) {
+    async_pool_group = gti_internal::async_group_slot(group.token);
+  }
+
+  // Runs `task`, which borrows nothing, in this thread's group.
+  [[unborrowed(task)]] void async_pool_add(std::task<void> task) {
+    gti_internal::async_group_add(async_pool_group,
+                                  gti_internal::async_task_release(std::move(task)));
+  }
+
+  // Frees the jobs that have finished.
+  void async_pool_reap() {
+    while (gti_internal::async_groups[async_pool_group].finished != 0) {
+      gti_internal::async_task_take(gti_internal::async_task_adopt<void>(
+          gti_internal::async_group_pop_done(async_pool_group)));
+    }
+  }
+
+  // Asks every job running on this thread, and every later one, to cancel.
+  void async_pool_cancel() { gti_internal::async_group_cancel(async_pool_group); }
+
+  async expected<void, std::async::wait_error> async_signalled(uint64_t signal) {
+    return await gti_internal::async_signal_wait(signal, uint64_t(0));
+  }
+
+  // Waits for `task`, which is asked to cancel if `signal` is posted first.
+  async T async_until_signal<T>(std::task<T> task, uint64_t signal) {
+    if (!gti_internal::async_waker_done(gti_internal::async_task_frame(task))) {
+      std::task<expected<void, std::async::wait_error>> posted =
+          gti_internal::async_signalled(signal);
+      bool finished = await gti_internal::async_select(
+          gti_internal::async_task_frame(task),
+          gti_internal::async_task_frame(posted));
+      if (finished) {
+        [[discard]] await std::async::cancel(std::move(posted));
+      } else {
+        expected<void, std::async::wait_error> stop = await std::move(posted);
+        // Else this task was asked itself, and so was `task`.
+        if (stop) {
+          return await std::async::cancel(std::move(task));
+        }
+      }
+    }
+    return await std::move(task);
+  }
+}

@@ -35,7 +35,8 @@ def main():
     # program that starts a task should carry, and its I/O twins.
     portable = sorted(name for name in modules
                       if name not in {"std", "environment", "process", "tcp", "testing.resources", "package",
-                                      "async", "async.blocking", "async.http", "async.process", "async.tcp"}
+                                      "async", "async.blocking", "async.channel", "async.http", "async.pool",
+                                      "async.process", "async.tcp"}
                       and not name.startswith("experimental."))
     aggregate = (stdlib / "std.gti").read_text(encoding="utf-8")
     assert [line for line in aggregate.splitlines() if line.startswith("export import ")] == [

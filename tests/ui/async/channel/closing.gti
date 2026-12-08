@@ -1,0 +1,101 @@
+// Either end closes the channel. Values sent before the last sender went are
+// still received; once the receiver is gone, what it had not received is
+// destroyed, as is each value sent after that.
+//@ run-pass
+//@ execution-profile: concurrent
+//@ exit-code: 0
+import std.async;
+import std.async.channel;
+
+thread_local mut int32_t destroyed = 0;
+
+class counted {
+  int32_t id;
+public:
+  counted(int32_t id) : id(id) {}
+  counted(counted& other) = delete;
+  counted(counted&& other) = default;
+  int32_t get() { return this.id; }
+  ~counted() { destroyed += 1; }
+};
+
+async int32_t senders_go() {
+  mut auto ends = std::async::make_channel<counted>();
+  mut auto rx = std::move(ends.rx);
+  {
+    auto tx = std::move(ends.tx);
+    auto other = tx.clone();
+    if (!tx.send(counted(1)) || !other.send(counted(2)) || !tx.is_open()) {
+      return 1;
+    }
+  }
+  for (mut int32_t i = 1; i <= 2; i++) {
+    auto got = await rx.receive();
+    if (!got || got.value().get() != i) {
+      return 2;
+    }
+  }
+  for (mut int32_t i = 0; i < 2; i++) {
+    auto got = await rx.receive();
+    if (got || got.error() != std::async::channel_errc::closed) {
+      return 3;
+    }
+  }
+  return destroyed == 2 ? 0 : 4;
+}
+
+async int32_t receiver_goes() {
+  destroyed = 0;
+  mut auto ends = std::async::make_channel<counted>();
+  auto tx = std::move(ends.tx);
+  {
+    mut auto rx = std::move(ends.rx);
+    for (mut int32_t i = 0; i < 5; i++) {
+      [[discard]] tx.send(counted(i));
+    }
+    auto got = await rx.receive();
+    [[discard]] tx.send(counted(5));
+    if (!got || destroyed != 0) {
+      return 11;
+    }
+  }
+  if (destroyed != 6) {
+    return 12;
+  }
+  auto late = tx.send(counted(6));
+  if (late || late.error() != std::async::channel_errc::closed || tx.is_open()) {
+    return 13;
+  }
+  return destroyed == 7 ? 0 : 14;
+}
+
+async int32_t drop_soon(std::async::sender<counted> tx) {
+  await std::async::yield_now();
+  return 0;
+}
+
+// The last sender goes while the receiver waits.
+async int32_t waiting_receiver() {
+  mut auto ends = std::async::make_channel<counted>();
+  mut auto rx = std::move(ends.rx);
+  auto dropping = drop_soon(std::move(ends.tx));
+  auto got = await rx.receive();
+  int32_t dropped = await dropping;
+  return !got && got.error() == std::async::channel_errc::closed ? dropped : 21;
+}
+
+async int32_t all() {
+  int32_t first = await senders_go();
+  if (first != 0) {
+    return first;
+  }
+  int32_t second = await receiver_goes();
+  if (second != 0) {
+    return second;
+  }
+  return await waiting_receiver();
+}
+
+int main() {
+  return std::async::run(all());
+}
