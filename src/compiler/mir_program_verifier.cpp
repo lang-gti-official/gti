@@ -5692,7 +5692,8 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
                 : nullptr;
         if (inputLoan != nullptr &&
             inputLoan->kind == MirLoanKind::CallResult &&
-            loan->parent != inputLoan->id)
+            loan->parent != inputLoan->id &&
+            !mirRootedSharedGroup(body, *loan, inputLoan->id))
           return verificationFailure(
               body, owner,
               "stored construction must preserve its accessor parent", block.id,

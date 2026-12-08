@@ -1257,6 +1257,9 @@ struct MirCanonicalPlace {
   MirValueId value = 0;
   std::vector<MirPlaceProjection> projections;
   std::vector<MirCanonicalPayloadSelection> payloadSelections;
+  // Where the path continues from what an accessor call returned: that lies
+  // somewhere in the storage named so far, at no known field or element of it.
+  std::vector<std::pair<std::size_t, MirLoanId>> accessors;
   MirLoanId throughLoan = 0;
   bool ambiguous = false;
 };
@@ -1483,6 +1486,8 @@ canonicalPlace(const MirBody &body, MirPlaceId placeId,
       }
       MirCanonicalPlace result = self(self, loan->source, depth + 1);
       result.throughLoan = throughLoan;
+      if (loan->kind == MirLoanKind::CallResult)
+        result.accessors.emplace_back(result.projections.size(), loan->id);
       result.projections.insert(
           result.projections.end(),
           place->projections.begin() +
@@ -1701,8 +1706,21 @@ canonicalPlace(const MirBody &body, MirPlaceId placeId,
   };
   const std::size_t common =
       std::min(protectedPrefix(left), protectedPrefix(right));
+  // Paths that continue from different accessor results are not comparable.
+  const auto sameAccessorsAt = [&](std::size_t index) {
+    const auto at = [&](const MirCanonicalPlace &place) {
+      std::vector<MirLoanId> loans;
+      for (const auto &[offset, loan] : place.accessors)
+        if (offset == index)
+          loans.push_back(loan);
+      return loans;
+    };
+    return at(left) == at(right);
+  };
 
   for (std::size_t index = 0; index < common; ++index) {
+    if (!sameAccessorsAt(index))
+      return true;
     const MirPlaceProjection &lhs = left.projections[index];
     const MirPlaceProjection &rhs = right.projections[index];
     if (lhs.kind == MirProjectionKind::Field &&
@@ -1722,7 +1740,8 @@ canonicalPlace(const MirBody &body, MirPlaceId placeId,
   }
   // Two payload fields of one selected alternative are disjoint storage,
   // like two fields of a struct. Different alternatives stay conservative.
-  if (!left.payloadSelections.empty() && !right.payloadSelections.empty()) {
+  if (!left.payloadSelections.empty() && !right.payloadSelections.empty() &&
+      sameAccessorsAt(common)) {
     const MirCanonicalPayloadSelection &lhs = left.payloadSelections.front();
     const MirCanonicalPayloadSelection &rhs = right.payloadSelections.front();
     if (lhs.projectionOffset == rhs.projectionOffset &&
@@ -4162,8 +4181,30 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                 .conflictingLoan = child != body.loans.end() ? child->id : 0};
           return rejected;
         }
+        // A group stored on only some paths is not active on the others, where
+        // the owner does not hold it. The value flow proves that nothing the
+        // access selects has expired; from then on, ending the group before
+        // the access is an error of its own.
+        const bool storedOnSomePaths =
+            (active[dependency - 1] == MirLoanFlowState::Inactive ||
+             active[dependency - 1] == MirLoanFlowState::MaybeActive) &&
+            replacedDependencies.contains(dependency) &&
+            (active[loan - 1] == MirLoanFlowState::Active ||
+             active[loan - 1] == MirLoanFlowState::Reserved || [&] {
+               const auto reads = carried.reads.find(instruction);
+               const auto expired = carried.unavailableReads.find(instruction);
+               const auto holds = [&](const auto &facts) {
+                 return std::find(facts.begin(), facts.end(), dependency) !=
+                        facts.end();
+               };
+               return reads != carried.reads.end() && reads->second &&
+                      holds(*reads->second) &&
+                      expired != carried.unavailableReads.end() &&
+                      expired->second && !holds(*expired->second);
+             }());
         if (active[dependency - 1] != MirLoanFlowState::Active &&
-            !reborrowedRestoreWitness && !sharedReadDependency) {
+            !reborrowedRestoreWitness && !sharedReadDependency &&
+            !storedOnSomePaths) {
           return failure(body, owner,
                          "carrier-shell loan " + std::to_string(loan) +
                              " requires active stored dependency loan " +
@@ -4905,7 +4946,8 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
         const MirLoan &lent = body.loans[resolved.loan - 1];
         if (lent.access == AccessMode::Mutable &&
             (lent.kind == MirLoanKind::Local ||
-             lent.kind == MirLoanKind::Parameter) &&
+             lent.kind == MirLoanKind::Parameter ||
+             lent.kind == MirLoanKind::CallResult) &&
             (resolved.type.kind != SemanticType::Reference ||
              resolved.type.referenceAccess == AccessMode::Mutable)) {
           const auto named =

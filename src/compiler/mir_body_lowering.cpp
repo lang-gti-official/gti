@@ -1778,6 +1778,28 @@ private:
         if (loan == nullptr || loan->kind != MirLoanKind::Stored)
           continue;
         const MirPlace *source = output.findPlace(loan->source);
+        // What a branch's own reference names, or an accessor returned, lies
+        // in the storage that its loan borrows.
+        for (std::size_t depth = 0; source != nullptr; ++depth) {
+          const MirLoan *reference = nullptr;
+          if (source->root == MirPlaceRootKind::Loan)
+            reference = output.findLoan(source->loan);
+          else if (source->root == MirPlaceRootKind::Binding &&
+                   !source->projections.empty() &&
+                   source->projections.front().kind ==
+                       MirProjectionKind::Dereference &&
+                   !left.contains(source->binding) &&
+                   !right.contains(source->binding))
+            reference = output.findLoan(carriedLoan(source->binding));
+          const bool through = reference != nullptr &&
+                               reference->source != source->id &&
+                               (reference->kind == MirLoanKind::Local ||
+                                reference->kind == MirLoanKind::CallResult) &&
+                               depth <= output.loans.size();
+          if (!through)
+            break;
+          source = output.findPlace(reference->source);
+        }
         if (source == nullptr || source->root != MirPlaceRootKind::Binding ||
             (!source->projections.empty() &&
              source->projections.front().kind !=
@@ -15386,17 +15408,8 @@ private:
   // so a write through any of them conflicts with the group itself. The final
   // lowering roots it from the start: the references can end before the store.
   void rootSharedGroup(MirLoan &loan) {
-    if (loan.parent == 0 || loan.entry || loan.storedDependency ||
-        loan.lifecycleBound || loan.twoPhase ||
-        !loan.additionalDependencies.empty())
+    if (loan.parent == 0 || !mirRootedSharedGroup(output, loan, loan.parent))
       return;
-    for (const MirLoan *parent = output.findLoan(loan.parent); parent;
-         parent = output.findLoan(parent->parent))
-      if ((parent->kind != MirLoanKind::Local &&
-           parent->kind != MirLoanKind::Parameter) ||
-          parent->storedDependency || parent->lifecycleBound ||
-          parent->twoPhase)
-        return;
     loan.parent = 0;
     rootedGroups.insert(loan.id);
   }

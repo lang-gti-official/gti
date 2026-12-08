@@ -47,6 +47,25 @@ bool mirPlainSharedDependency(const MirLoan *loan, bool allowLifecycleBound) {
                      });
 }
 
+bool mirRootedSharedGroup(const MirBody &body, const MirLoan &group,
+                          MirLoanId reference) {
+  if (group.kind != MirLoanKind::Stored ||
+      group.access != AccessMode::ReadOnly || group.entry ||
+      group.storedDependency || group.lifecycleBound || group.twoPhase ||
+      !group.additionalDependencies.empty() ||
+      (group.parent && group.parent != reference))
+    return false;
+  for (const auto *next = body.findLoan(reference); next;
+       next = next->parent < next->id ? body.findLoan(next->parent) : nullptr)
+    if ((next->kind != MirLoanKind::Local &&
+         next->kind != MirLoanKind::Parameter &&
+         next->kind != MirLoanKind::CallResult) ||
+        next->storedDependency || next->lifecycleBound || next->twoPhase ||
+        next->referenceSelection || !next->additionalDependencies.empty())
+      return false;
+  return true;
+}
+
 const MirLoan *
 mappedTextStorageLoan(const MirBody &body, const MirLoan &access,
                       const ExpressionInfo &info, BorrowOriginKind origin,
@@ -934,6 +953,79 @@ bool passiveObject(const MirProgram &program, const SemanticType &type) {
   return semanticTraits(type).drop == DropKind::Trivial;
 }
 
+// Whether no object of this type can hold a checked borrow: everything it is
+// made of is represented, and none of it is a reference, text or a capture.
+bool holdsNoBorrow(const MirProgram &program, const SemanticType &root) {
+  std::vector<const SemanticType *> pending{&root};
+  std::set<const SemanticType *> visited;
+  while (!pending.empty()) {
+    const auto *type = pending.back();
+    pending.pop_back();
+    if (isPassiveScalarValueType(*type) || !visited.insert(type).second)
+      continue;
+    switch (type->kind) {
+    case SemanticType::Array:
+    case SemanticType::RawPointer:
+    case SemanticType::UniqueOwner:
+      if (type->arguments.size() != 1)
+        return false;
+      // Untyped memory is its owner's: a class names what it keeps there
+      // among its generic arguments.
+      if (type->arguments.front().kind != SemanticType::Void)
+        pending.push_back(&type->arguments.front());
+      else if (type == &root)
+        return false;
+      continue;
+    case SemanticType::Enum: {
+      if (program.findIntegralEnum(*type))
+        continue;
+      const auto *record = program.findPayloadEnum(*type);
+      if (!record)
+        return false;
+      for (const auto &variant : record->variants)
+        for (const auto &payload : variant.payloadTypes)
+          pending.push_back(&payload);
+      continue;
+    }
+    case SemanticType::Class: {
+      const auto record = std::find_if(
+          program.classInstances().begin(), program.classInstances().end(),
+          [&](const auto &candidate) { return candidate.type == *type; });
+      if (record == program.classInstances().end() || record->polymorphic ||
+          record->abstract || record->cOpaqueHandle || record->unionLayout ||
+          record->lifecycleBoundBorrowCarrier ||
+          record->mutexGuardBorrowCarrier || !record->structuralBases.empty())
+        return false;
+      switch (record->compilerCapability) {
+      case CompilerCapabilityTypeKind::None:
+      case CompilerCapabilityTypeKind::UniqueOwner:
+      case CompilerCapabilityTypeKind::OptionalStorage:
+      case CompilerCapabilityTypeKind::AtomicStorage:
+      case CompilerCapabilityTypeKind::UninitializedStorage:
+      case CompilerCapabilityTypeKind::NativeCScalar:
+        break;
+      default:
+        return false;
+      }
+      for (const auto &argument : type->arguments)
+        pending.push_back(&argument);
+      for (const auto &field : record->declaredFields)
+        pending.push_back(&field.type);
+      for (const auto &base : record->bases) {
+        const auto *parent = program.findClassInstance(base.instance);
+        if (!parent)
+          return false;
+        pending.push_back(&parent->type);
+      }
+      continue;
+    }
+    default:
+      return false;
+    }
+  }
+  return true;
+}
+
 // A value made entirely of inline scalar data cannot carry the checked
 // borrow used to read it. Opaque, indirect or unresolved layouts retain
 // conservative carrier flow. Cache by exact concrete layout for this program.
@@ -1535,8 +1627,27 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             expiredCallReturned = empty();
             for (const auto origin : *effects.returnedOrigins) {
               const auto *input = actual(origin);
-              join(callReturned,
-                   input ? operandFact(body, state, *input) : Fact{});
+              const Fact held =
+                  input ? operandFact(body, state, *input) : Fact{};
+              // The result's own loan protects the receiver it was read from.
+              // Where that has no room for a borrow, nothing else is relayed.
+              if (!held && !symbolicSummary && input && instruction.loan &&
+                  mirPlainSharedDependency(body.findLoan(*instruction.loan)) &&
+                  origin.kind == MirPlaceRootKind::This) {
+                const auto aliased = operandStorage(body, state, *input);
+                const SemanticType *type = &input->type;
+                if (type->kind == SemanticType::Reference &&
+                    type->arguments.size() == 1)
+                  type = &type->arguments.front();
+                if (aliased && !aliased->roots.empty() &&
+                    std::all_of(aliased->roots.begin(), aliased->roots.end(),
+                                [](const auto &root) {
+                                  return root.kind == MirPlaceRootKind::This;
+                                }) &&
+                    holdsNoBorrow(*program, *type))
+                  continue;
+              }
+              join(callReturned, held);
               join(expiredCallReturned,
                    input ? operandFact(body, state, *input, true) : Fact{});
             }
@@ -2270,9 +2381,16 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               for (const auto &root : source->roots) {
                 const auto held = state.roots.find(root);
                 const auto expired = state.expiredRoots.find(root);
-                join(produced,
-                     held == state.roots.end() ? Fact{} : held->second);
-                join(expiredProduced, expired == state.expiredRoots.end()
+                // Part of the receiver that has no room for a borrow.
+                const bool owned = held == state.roots.end() &&
+                                   root.kind == MirPlaceRootKind::This &&
+                                   program && contents &&
+                                   holdsNoBorrow(*program, *contents);
+                join(produced, owned                       ? empty()
+                               : held == state.roots.end() ? Fact{}
+                                                           : held->second);
+                join(expiredProduced, owned ? empty()
+                                      : expired == state.expiredRoots.end()
                                           ? Fact{}
                                           : expired->second);
               }

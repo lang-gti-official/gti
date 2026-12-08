@@ -17,6 +17,14 @@ namespace lang {
 [[nodiscard]] bool mirPlainSharedDependency(const MirLoan *loan,
                                             bool allowLifecycleBound = false);
 
+// Whether a stored shared group may borrow the storage its references name
+// directly, instead of being a reborrow of the innermost one. Those references
+// add no dependency of their own: each only names storage, and the group
+// itself protects all of that storage an access could reach.
+[[nodiscard]] bool mirRootedSharedGroup(const MirBody &body,
+                                        const MirLoan &group,
+                                        MirLoanId reference);
+
 // Text copied through a reference mapped to a stored receiver field keeps
 // the owning storage loan as well as the independently tracked text owners.
 [[nodiscard]] const MirLoan *
