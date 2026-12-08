@@ -21,6 +21,7 @@
 #include <llvm/Transforms/Utils/Cloning.h>
 
 #include <llvm/ADT/DenseMap.h>
+#include <llvm/ADT/ScopeExit.h>
 #include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/SmallString.h>
 #include <llvm/ADT/SmallVector.h>
@@ -46,12 +47,14 @@
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Passes/StandardInstrumentations.h>
+#include <llvm/Support/Endian.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Support/TimeProfiler.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Support/thread.h>
 #include <llvm/TargetParser/Host.h>
 #include <llvm/TargetParser/Triple.h>
+#include <llvm/Transforms/IPO/ElimAvailExtern.h>
 #include <llvm/Transforms/IPO/GlobalDCE.h>
 #include <llvm/Transforms/IPO/HotColdSplitting.h>
 #include <llvm/Transforms/Utils/BasicBlockUtils.h>
@@ -64,6 +67,7 @@
 #include <bit>
 #include <exception>
 #include <functional>
+#include <latch>
 #include <mutex>
 #include <numeric>
 #include <optional>
@@ -1111,8 +1115,13 @@ static void optimizeModule(llvm::Module &module, llvm::TargetMachine &machine,
     passTiming.emplace();
     passTiming->registerCallbacks(passCallbacks);
   }
-  llvm::PassBuilder builder(&machine, tuning, std::nullopt,
-                            passTiming ? &passCallbacks : nullptr);
+  // Functions imported from other units can be inlined in every round.
+  const auto moreRounds = std::make_shared<bool>(fullyOptimizes(options));
+  passCallbacks.registerShouldRunOptionalPassCallback(
+      [moreRounds](llvm::StringRef pass, llvm::Any) {
+        return !*moreRounds || pass != "EliminateAvailableExternallyPass";
+      });
+  llvm::PassBuilder builder(&machine, tuning, std::nullopt, &passCallbacks);
   registerPrivateAtomicPass(builder);
   registerCheckedOffsetPass(builder);
   registerCheckedReductionPass(builder);
@@ -1169,6 +1178,10 @@ static void optimizeModule(llvm::Module &module, llvm::TargetMachine &machine,
         modules.invalidate(module, llvm::PreservedAnalyses::none());
         optimizeExposed();
       }
+      *moreRounds = false;
+      modules.invalidate(
+          module, llvm::EliminateAvailableExternallyPass().run(module, modules));
+      modules.invalidate(module, llvm::GlobalDCEPass().run(module, modules));
     }
   }
 }
@@ -1226,7 +1239,7 @@ emitUnits(std::vector<CodegenUnit> &units, const LlvmBackendOptions &options,
                      ? options.codegen.threads
                      : std::max(1u, llvm::thread::hardware_concurrency()));
   if (workers == 1) {
-    for (unsigned i = 0; i < unitCount; ++i)
+    for (const auto i : order)
       emit(i);
   } else {
     std::atomic<unsigned> next{0};
@@ -1480,6 +1493,26 @@ BackendArtifact emitObjectUnits(
                    [&](unsigned i) { return units[i].bitcode.size(); });
 }
 
+// A library unit's cache entry: what it found out, then its object.
+static std::string packUnit(const std::string &facts,
+                            const std::string &object) {
+  std::string result(8, '\0');
+  llvm::support::endian::write64le(result.data(), facts.size());
+  return result + facts + object;
+}
+static bool unpackUnit(std::string_view bytes, std::string &facts,
+                       std::string &object) {
+  if (bytes.size() < 8)
+    return false;
+  const auto size = llvm::support::endian::read64le(bytes.data());
+  bytes.remove_prefix(8);
+  if (size > bytes.size())
+    return false;
+  facts = bytes.substr(0, size);
+  object = bytes.substr(size);
+  return true;
+}
+
 // Optimize each unit as if it were a program of its own. Its bitcode is all
 // that a worker reads, so an unchanged unit keeps its object.
 BackendArtifact emitOptimizedUnits(llvm::Module &module,
@@ -1496,8 +1529,21 @@ BackendArtifact emitOptimizedUnits(llvm::Module &module,
     llvm::WriteBitcodeToFile(module, buffer);
     return plan;
   }();
+  // An application unit waits for what the library units find out.
+  std::vector<std::string> facts(units.size());
+  std::ptrdiff_t libraries = 0;
+  for (unsigned i = 0; i < units.size(); ++i)
+    libraries += !plan.imports(i);
+  std::latch known(libraries);
   const auto emit = [&](unsigned i) {
     auto &unit = units[i];
+    const bool library = !plan.imports(i);
+    llvm::scope_exit done([&] {
+      if (library)
+        known.count_down();
+    });
+    if (!library)
+      known.wait();
     try {
       const PhaseTimeScope timing("llvm-codegen-unit", std::to_string(i));
       llvm::LLVMContext context;
@@ -1507,6 +1553,9 @@ BackendArtifact emitOptimizedUnits(llvm::Module &module,
         const PhaseTimeScope timing("llvm-unit-load");
         return plan.load({program.data(), program.size()}, context, i);
       }();
+      if (!library)
+        OptimizedUnits::addFacts(
+            *part, std::vector<llvm::StringRef>(facts.begin(), facts.end()));
       std::string key;
       if (options.unitCache) {
         llvm::SmallVector<char, 0> input;
@@ -1515,9 +1564,12 @@ BackendArtifact emitOptimizedUnits(llvm::Module &module,
         llvm::WriteBitcodeToFile(*part, buffer);
         if (auto hit =
                 options.unitCache->lookup({input.data(), input.size()}, key)) {
-          unit.object = std::move(*hit);
-          unit.cacheHit = true;
-          return;
+          if (!library)
+            unit.object = std::move(*hit);
+          if (!library || unpackUnit(*hit, facts[i], unit.object)) {
+            unit.cacheHit = true;
+            return;
+          }
         }
       }
       auto machine = makeMachine(target, options);
@@ -1533,15 +1585,20 @@ BackendArtifact emitOptimizedUnits(llvm::Module &module,
         throw std::logic_error("invalid optimized unit: " + error);
       if (unit.diagnosticError)
         return;
+      if (library)
+        facts[i] = OptimizedUnits::facts(*part);
       unit.object = emitMachineObject(*part, *machine);
       if (options.unitCache && !unit.diagnosticError)
-        options.unitCache->store(key, unit.object);
+        options.unitCache->store(
+            key, library ? packUnit(facts[i], unit.object) : unit.object);
     } catch (...) {
       unit.failure = std::current_exception();
     }
   };
-  return emitUnits(units, options, emit,
-                   [&](unsigned i) { return plan.size(i); });
+  // The library units come first, as each application unit waits for them.
+  return emitUnits(units, options, emit, [&](unsigned i) {
+    return plan.imports(i) ? 0 : plan.size(i) + 1;
+  });
 }
 
 // This is a placement and naming hint, never a cache key or ABI. Describe

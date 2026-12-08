@@ -8,6 +8,7 @@
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Bitcode/BitcodeReader.h>
+#include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DebugInfoMetadata.h>
 #include <llvm/IR/Instructions.h>
@@ -315,7 +316,9 @@ OptimizedUnits::OptimizedUnits(llvm::Module &module, unsigned units,
         if (target.application && !application[unit])
           continue;
         Held add{target.owner && (target.identity || !target.priv ||
-                                  !llvm::isa<llvm::Function>(next))
+                                  !llvm::isa<llvm::Function>(next) ||
+                                  (application[unit] && !target.application &&
+                                   !application[*target.owner]))
                      ? Role::Available
                      : Role::Copied,
                  limit};
@@ -347,8 +350,15 @@ OptimizedUnits::OptimizedUnits(llvm::Module &module, unsigned units,
             found->second.exported = true;
         }
   }
+  // An application that starts to use more of a library leaves it as it was.
+  if (llvm::is_contained(application, 1))
+    for (auto &[value, row] : definitions)
+      if (row.owner && row.shared && !application[*row.owner] &&
+          llvm::isa<llvm::Function>(value))
+        row.exported = true;
   for (unsigned unit = 0; unit < units; ++unit) {
     auto &output = contents_[unit];
+    output.application = application[unit];
     for (const auto &[value, entry] : contents[unit]) {
       const auto &row = definitions.find(value)->second;
       output.entries.push_back(
@@ -518,6 +528,62 @@ std::unique_ptr<llvm::Module> OptimizedUnits::load(llvm::StringRef bitcode,
     part.insertGlobalVariable(global);
   }
   return std::move(*loaded);
+}
+
+std::string OptimizedUnits::facts(const llvm::Module &unit) {
+  llvm::Module found("facts", unit.getContext());
+  for (const auto &function : unit)
+    if (!function.isDeclaration() && !function.hasLocalLinkage() &&
+        !function.hasAvailableExternallyLinkage())
+      llvm::Function::Create(function.getFunctionType(),
+                             llvm::GlobalValue::ExternalLinkage,
+                             function.getName(), found)
+          ->setAttributes(function.getAttributes());
+  std::string bitcode;
+  llvm::raw_string_ostream stream(bitcode);
+  llvm::WriteBitcodeToFile(found, stream);
+  return bitcode;
+}
+
+void OptimizedUnits::addFacts(llvm::Module &unit,
+                              llvm::ArrayRef<llvm::StringRef> facts) {
+  // Whether and how to inline a function is for the unit that does so.
+  const auto add = [&](const auto &apply, llvm::AttributeSet attributes) {
+    for (const auto attribute : attributes)
+      if (!attribute.isStringAttribute() && !attribute.isTypeAttribute() &&
+          !llvm::is_contained({llvm::Attribute::AlwaysInline,
+                               llvm::Attribute::NoInline,
+                               llvm::Attribute::InlineHint,
+                               llvm::Attribute::OptimizeNone,
+                               llvm::Attribute::OptimizeForSize,
+                               llvm::Attribute::MinSize},
+                              attribute.getKindAsEnum()))
+        apply(attribute);
+  };
+  for (const auto bitcode : facts) {
+    if (bitcode.empty())
+      continue; // Another application unit.
+    auto found = llvm::parseBitcodeFile(
+        llvm::MemoryBufferRef(bitcode, "facts"), unit.getContext());
+    if (!found)
+      throw std::runtime_error(llvm::toString(found.takeError()));
+    for (const auto &fact : **found) {
+      auto *function = unit.getFunction(fact.getName());
+      if (!function || function->hasLocalLinkage() ||
+          (!function->isDeclaration() &&
+           !function->hasAvailableExternallyLinkage()) ||
+          function->getFunctionType() != fact.getFunctionType())
+        continue;
+      const auto &attributes = fact.getAttributes();
+      add([&](auto attribute) { function->addFnAttr(attribute); },
+          attributes.getFnAttrs());
+      add([&](auto attribute) { function->addRetAttr(attribute); },
+          attributes.getRetAttrs());
+      for (unsigned i = 0; i < fact.arg_size(); ++i)
+        add([&](auto attribute) { function->addParamAttr(i, attribute); },
+            attributes.getParamAttrs(i));
+    }
+  }
 }
 
 } // namespace lang::native_llvm

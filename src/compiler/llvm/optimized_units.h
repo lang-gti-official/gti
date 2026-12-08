@@ -16,10 +16,12 @@ namespace lang::native_llvm {
 // its own bitcode alone, so what it may contain is the contract:
 //
 //   1. The definitions the program assigns to it (`UnitHomes`).
-//   2. An internal copy of each small function those reach through other small
+//   2. The body of each small function those reach through other small
 //      functions, and of the generated code they need. Only a unit that holds
-//      application code copies that. Whether one is small enough depends on
-//      its body and on the functions it was reached through.
+//      application code has bodies of that, and only there are the bodies of
+//      library functions imports, which are inlined or called. The others are
+//      internal copies. Whether one is small enough depends on its body and on
+//      the functions it was reached through.
 //   3. The value of each small immutable global they read.
 //   4. A declaration of everything else they refer to, with the ABI it has
 //      between object files however its own unit optimizes it.
@@ -58,6 +60,19 @@ public:
                                                    llvm::LLVMContext &context,
                                                    unsigned unit) const;
 
+  // Whether the unit holds application code, which imports library functions
+  // instead of copying them.
+  [[nodiscard]] bool imports(unsigned unit) const {
+    return contents_[unit].application;
+  }
+
+  // What LLVM found out about the functions another unit can call, as the
+  // bitcode of their declarations.
+  [[nodiscard]] static std::string facts(const llvm::Module &unit);
+  // Adds to a unit's imports what their own units found out about them.
+  static void addFacts(llvm::Module &unit,
+                       llvm::ArrayRef<llvm::StringRef> facts);
+
   // About how much there is to compile.
   [[nodiscard]] std::size_t size(unsigned unit) const {
     return contents_[unit].instructions;
@@ -76,6 +91,7 @@ private:
     std::string artifact;
     llvm::DenseMap<unsigned, unsigned> sites;
     std::size_t instructions = 0;
+    bool application = false;
   };
   std::vector<Contents> contents_;
   // Private definitions, which other units find by a hidden symbol.
