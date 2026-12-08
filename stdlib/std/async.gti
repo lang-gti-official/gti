@@ -843,7 +843,7 @@ namespace gti_internal {
   // owns. Awaiting it waits until either has finished and produces whether
   // the first did so first. The tasks stay with their owner, which awaits
   // them afterwards.
-  struct async_select {
+  export struct async_select {
     gti_internal::async_waker first;
     gti_internal::async_waker second;
     async_select(gti_internal::async_waker first,
@@ -1568,16 +1568,17 @@ for concept std::awaitable<gti_internal::async_signal_wait> {
 };
 
 // What std.async.pool needs of a worker's scheduler: the group that owns the
-// jobs running on this thread.
+// jobs running on this thread. Generic, though a pool's jobs are all `void`
+// tasks, so that a program without a pool has no `void` task group.
 export namespace gti_internal {
   thread_local mut uint64_t async_pool_group = 0;
 
-  void async_pool_enter(std::async::task_group<void>& group) {
+  void async_pool_enter<T>(std::async::task_group<T>& group) {
     async_pool_group = gti_internal::async_group_slot(group.token);
   }
 
   // Runs `task`, which borrows nothing, in this thread's group.
-  [[unborrowed(task)]] void async_pool_add(std::task<void> task) {
+  [[unborrowed(task)]] void async_pool_add<T>(std::task<T> task) {
     gti_internal::async_group_add(async_pool_group,
                                   gti_internal::async_task_release(std::move(task)));
   }
@@ -1592,29 +1593,4 @@ export namespace gti_internal {
 
   // Asks every job running on this thread, and every later one, to cancel.
   void async_pool_cancel() { gti_internal::async_group_cancel(async_pool_group); }
-
-  async expected<void, std::async::wait_error> async_signalled(uint64_t signal) {
-    return await gti_internal::async_signal_wait(signal, uint64_t(0));
-  }
-
-  // Waits for `task`, which is asked to cancel if `signal` is posted first.
-  async T async_until_signal<T>(std::task<T> task, uint64_t signal) {
-    if (!gti_internal::async_waker_done(gti_internal::async_task_frame(task))) {
-      std::task<expected<void, std::async::wait_error>> posted =
-          gti_internal::async_signalled(signal);
-      bool finished = await gti_internal::async_select(
-          gti_internal::async_task_frame(task),
-          gti_internal::async_task_frame(posted));
-      if (finished) {
-        [[discard]] await std::async::cancel(std::move(posted));
-      } else {
-        expected<void, std::async::wait_error> stop = await std::move(posted);
-        // Else this task was asked itself, and so was `task`.
-        if (stop) {
-          return await std::async::cancel(std::move(task));
-        }
-      }
-    }
-    return await std::move(task);
-  }
 }

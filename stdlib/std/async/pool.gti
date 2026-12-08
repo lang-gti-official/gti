@@ -169,6 +169,30 @@ namespace gti_internal {
     }
   };
 
+  async expected<void, std::async::wait_error> async_pool_signalled(uint64_t signal) {
+    return await gti_internal::async_signal_wait(signal, uint64_t(0));
+  }
+
+  // Waits for `task`, which is asked to cancel if `signal` is posted first.
+  async T async_pool_until_signal<T>(std::task<T> task, uint64_t signal) {
+    if (!gti_internal::async_waker_done(gti_internal::async_task_frame(task))) {
+      std::task<expected<void, std::async::wait_error>> posted = async_pool_signalled(signal);
+      bool finished = await gti_internal::async_select(
+          gti_internal::async_task_frame(task),
+          gti_internal::async_task_frame(posted));
+      if (finished) {
+        [[discard]] await std::async::cancel(std::move(posted));
+      } else {
+        expected<void, std::async::wait_error> stop = await std::move(posted);
+        // Else this task was asked itself, and so was `task`.
+        if (stop) {
+          return await std::async::cancel(std::move(task));
+        }
+      }
+    }
+    return await std::move(task);
+  }
+
   async void async_pool_cancel_on(uint64_t signal) {
     auto posted = await gti_internal::async_signal_wait(signal, uint64_t(0));
     if (posted) {
@@ -181,7 +205,7 @@ namespace gti_internal {
   export async void async_pool_serve(
       mut std::async::receiver<gti_internal::async_pool_start>& inbox, uint64_t cancel) {
     mut std::async::task_group<void> jobs{};
-    gti_internal::async_pool_enter(jobs);
+    gti_internal::async_pool_enter<void>(jobs);
     auto cancelling = async_pool_cancel_on(cancel);
     while (true) {
       auto got = await inbox.receive();
@@ -259,10 +283,10 @@ namespace gti_internal {
   async void async_pool_answer<R>(std::task<R> job, gti_internal::async_pool_result<R> result,
                                   uint64_t stop) {
     if constexpr (std::meta::type<R>().is_void()) {
-      await gti_internal::async_until_signal(std::move(job), stop);
+      await async_pool_until_signal(std::move(job), stop);
       result.put(expected<R, std::async::pool_errc>());
     } else {
-      R value = await gti_internal::async_until_signal(std::move(job), stop);
+      R value = await async_pool_until_signal(std::move(job), stop);
       result.put(expected<R, std::async::pool_errc>(std::move(value)));
     }
   }
@@ -293,7 +317,7 @@ namespace gti_internal {
     async_pool_spawn(async_pool_spawn<F>& other) = delete;
     async_pool_spawn(async_pool_spawn<F>&& other) = default;
     void operator()() && override {
-      gti_internal::async_pool_add(
+      gti_internal::async_pool_add<void>(
           gti_internal::async_pool_spawned(std::move(this.job)));
     }
   };
@@ -308,7 +332,7 @@ namespace gti_internal {
     async_pool_spawn_with(async_pool_spawn_with<F, A>& other) = delete;
     async_pool_spawn_with(async_pool_spawn_with<F, A>&& other) = default;
     void operator()() && override {
-      gti_internal::async_pool_add(gti_internal::async_pool_spawned(
+      gti_internal::async_pool_add<void>(gti_internal::async_pool_spawned(
           std::move(this.job), std::move(this.argument)));
     }
   };
@@ -326,7 +350,7 @@ namespace gti_internal {
     async_pool_run(async_pool_run<F, R>& other) = delete;
     async_pool_run(async_pool_run<F, R>&& other) = default;
     void operator()() && override {
-      gti_internal::async_pool_add(gti_internal::async_pool_answered(
+      gti_internal::async_pool_add<void>(gti_internal::async_pool_answered(
           std::move(this.job), std::move(this.result), std::move(this.ticket)));
     }
   };
@@ -344,7 +368,7 @@ namespace gti_internal {
     async_pool_run_with(async_pool_run_with<F, A, R>& other) = delete;
     async_pool_run_with(async_pool_run_with<F, A, R>&& other) = default;
     void operator()() && override {
-      gti_internal::async_pool_add(gti_internal::async_pool_answered(
+      gti_internal::async_pool_add<void>(gti_internal::async_pool_answered(
           std::move(this.job), std::move(this.argument), std::move(this.result), std::move(this.ticket)));
     }
   };
