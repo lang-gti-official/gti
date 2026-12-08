@@ -1,0 +1,14 @@
+// A write borrow fails while another write guard lives, and reports the caller.
+//@ run-fail
+//@ exit-code: 70
+//@ stderr-contains: main.gti:12: 
+//@ stderr-contains: std::ref_cell::borrow_mut conflicts with a live write borrow
+import std.ref_cell;
+
+int main() {
+  std::ref_cell<int> cell{1};
+  mut auto writer = cell.borrow_mut();
+  mut auto again = std::move(writer);
+  [[discard]] cell.replace(2);  // here
+  return 0;
+}

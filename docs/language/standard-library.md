@@ -363,6 +363,10 @@ The current implemented foundation includes:
   alias; it does not allocate, clone the pointee, or change the strong count.
   Last-owner release performs checked cleanup; reference-count synchronization
   does not grant mutable access to the object; and
+- `std.ref_cell` `std::ref_cell<T>` with `std::ref_cell_guard<T>` and
+  `std::ref_cell_mut_guard<T>` for shared mutation on one thread, with borrows
+  checked while the program runs. See
+  [shared mutation on one thread](ownership-and-lifetimes.md#shared-mutation-on-one-thread); and
 - `std.array` `std::array<T, N>` over checked fixed-array storage, including
   front/back access, copyable-element fill, read-only random-access cursors,
   and checked exclusive positional/reverse cursors. Constructors, `size`,

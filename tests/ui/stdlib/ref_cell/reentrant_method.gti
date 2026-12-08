@@ -1,0 +1,28 @@
+// A method that reaches its own cell while a write guard lives fails.
+//@ run-fail
+//@ exit-code: 70
+//@ stderr-contains: main.gti:19: 
+//@ stderr-contains: std::ref_cell::borrow conflicts with a live write borrow
+import std.memory;
+import std.ref_cell;
+
+struct Node {
+  mut std::weak_ptr<std::ref_cell<Node>> self{};
+  mut int value = 1;
+
+public:
+  Node() = default;
+  void attach(std::weak_ptr<std::ref_cell<Node>> self) mut { this.self = std::move(self); }
+  int get() { return this.value; }
+  void set() mut {
+    auto handle = this.self.lock();
+    this.value = handle->borrow()->get();  // here
+  }
+};
+
+int main() {
+  auto node = std::make_shared<std::ref_cell<Node>>(Node());
+  node->borrow_mut()->attach(node.downgrade());
+  node->borrow_mut()->set();
+  return 0;
+}

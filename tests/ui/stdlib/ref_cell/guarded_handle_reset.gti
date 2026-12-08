@@ -1,0 +1,10 @@
+// A shared_ptr handle with a live guard cannot release its cell.
+import std.memory;
+import std.ref_cell;
+
+int main() {
+  mut auto cell = std::make_shared<std::ref_cell<int>>(1);
+  auto guard = cell->borrow_mut();
+  cell.reset();  //~ ERROR GTI-S2017
+  return *guard;
+}

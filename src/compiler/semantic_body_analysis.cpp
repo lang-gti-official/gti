@@ -13826,6 +13826,38 @@ auto SemanticVisitor::Impl::visitSetExpr(const Set &expr) -> void {
     }
   }
 
+  // `temporary->field = value` has no full-expression cleanup schedule for a
+  // temporary that stores a reference; a method call on the field has one.
+  if (simpleAssignment) {
+    const ExprPtr *object = &expr.object();
+    const ResolvedOperatorInfo *arrow = expr.access().kind == TokenKind::ARROW
+                                            ? semanticModel.findOperator(expr)
+                                            : nullptr;
+    while (expr.access().kind != TokenKind::ARROW && arrow == nullptr) {
+      const auto *field = exprAs<Get>(object->get());
+      if (field == nullptr)
+        break;
+      if (field->access().kind == TokenKind::ARROW)
+        arrow = semanticModel.findOperator(*field);
+      object = &field->object();
+    }
+    const ExpressionInfo *temporary =
+        arrow == nullptr ? nullptr : semanticModel.findExpression(**object);
+    if (temporary != nullptr && temporary->traits.containsBorrowedState &&
+        arrow->receiverMode == CallReceiverMode::FreshTemporaryMutable) {
+      Diagnostic diagnostic = makeDiagnostic(
+          "GTI-S2081", DiagnosticPhase::Semantics, expr.name(),
+          "Cannot assign to a field through a temporary that holds a borrow.");
+      diagnostic.hints.emplace_back(
+          "Bind the temporary to a 'mut' local first, or call a mutable "
+          "method.");
+      diagnostics.emplace_back(std::move(diagnostic));
+      analyze(expr.value());
+      currentType = SemanticType::Unknown;
+      return;
+    }
+  }
+
   const MemberInfo *member = resolveMember(
       objectType, expr.name(),
       mutableReceiver ? std::optional{AccessMode::Mutable} : std::nullopt);

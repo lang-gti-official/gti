@@ -5890,7 +5890,13 @@ auto SemanticVisitor::Impl::validateSelectedFunction(
     if (production) {
       transientReceiver = true;
       receiverPlace = std::move(production->place);
+      const ResolvedOperatorInfo *arrow =
+          member->access().kind == TokenKind::ARROW
+              ? semanticModel.findOperator(*member)
+              : nullptr;
       if (temporaryReceiver ||
+          (arrow != nullptr &&
+           arrow->receiverMode == CallReceiverMode::FreshTemporaryMutable) ||
           function.receiverMutability == ReceiverMutability::Consuming) {
         // Neither mutating a materialized carrier shell nor consuming a
         // fresh carrier upgrades a stored shared dependency into exclusive
@@ -5951,6 +5957,14 @@ auto SemanticVisitor::Impl::validateSelectedFunction(
   if (function.staticMember) {
     // Object-qualified static access is diagnosed while resolving Get.
     return true;
+  }
+
+  if (member != nullptr && member->access().kind == TokenKind::ARROW &&
+      function.returnBorrowOrigin == BorrowOriginKind::Receiver &&
+      temporaryCarrierArrow(*member)) {
+    // The result would borrow the temporary, which no result loan can carry.
+    reportMutableReceiverFailure(member->object(), paren, function, "Method");
+    return false;
   }
 
   if (member != nullptr && receiverMode == CallReceiverMode::Value) {
@@ -7003,7 +7017,7 @@ auto SemanticVisitor::Impl::resolveOperator(
       continue;
     }
     const bool allowFreshTemporary =
-        kind == OverloadedOperator::Call ||
+        kind == OverloadedOperator::Call || kind == OverloadedOperator::Arrow ||
         candidate.receiverMutability == ReceiverMutability::ReadOnly;
     const CallReceiverMode receiverMode =
         receiverState
