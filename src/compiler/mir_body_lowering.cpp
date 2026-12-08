@@ -15608,6 +15608,27 @@ private:
                        projectedOwner);
   }
 
+  // A view of a local owner reaches the contents that owner holds, so storing
+  // what the view reaches also keeps those contents borrowed.
+  [[nodiscard]] BindingLoanSet withOwnerContents(BindingLoanSet held) const {
+    std::vector<MirLoanId> pending(held.groups.begin(), held.groups.end());
+    while (!pending.empty()) {
+      const auto *loan = output.findLoan(pending.back());
+      pending.pop_back();
+      if (!loan || loan->entry)
+        continue;
+      for (const auto owner : retainedLocalOwners(*loan)) {
+        const auto contents = bindingLoans.find(owner);
+        if (contents == bindingLoans.end())
+          continue;
+        for (const auto id : contents->second.groups)
+          if (held.groups.insert(id).second)
+            pending.push_back(id);
+      }
+    }
+    return held;
+  }
+
   // A retaining source call transfers value dependencies into caller storage.
   // Keep the original groups and their scopes, just as for a direct store;
   // this does not create permission or infer retention from a nominal type.
@@ -15667,7 +15688,8 @@ private:
       if (!binding || binding->info.type.kind == SemanticType::Reference)
         continue; // Reference aliases require independently resolved storage
                   // roots.
-      writes.emplace_back(place->binding, loansForValue(*input));
+      writes.emplace_back(place->binding,
+                          withOwnerContents(loansForValue(*input)));
     }
     // Resolve every input before applying writes: aliased actuals must not
     // turn an earlier modeled store into a later store's input.
