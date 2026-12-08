@@ -1,0 +1,30 @@
+// A lambda or a constructor's body cannot keep text reached through a view it is passed.
+import std.span;
+import std.string;
+import std.string_view;
+import std.vector;
+
+void add(mut std::vector<std::string_view>& list, std::span<std::string_view> texts) {
+  for (auto& text : texts) list.push_back(text);
+}
+
+class Names {
+public:
+  mut std::vector<std::string_view> list{};
+  Names(std::span<std::string_view> texts) {
+    for (auto& text : texts) this.list.push_back(text);
+  }
+};
+
+int main() {
+  std::string owner{"text"};
+  mut std::vector<std::string_view> source{};
+  source.push_back(owner.view());
+  mut std::vector<std::string_view> list{};
+  mut auto store = [mut &list](std::span<std::string_view> texts) -> void {
+    add(list, texts); //~ ERROR GTI-S2045
+  };
+  store(source.as_span());
+  Names names{source.as_span()}; //~ ERROR GTI-S2045
+  return int(names.list.size());
+}
