@@ -253,6 +253,14 @@ target_compile_features("gti_runtime_thread_tests" PRIVATE cxx_std_23)
 target_link_libraries("gti_runtime_thread_tests" PRIVATE gti_runtime)
 add_test(NAME managed_thread_runtime COMMAND gti_runtime_thread_tests)
 
+if(NOT WIN32)
+  add_executable(gti_runtime_tcp_reactor_tests runtime_tcp_reactor_tests.cpp)
+  target_compile_features(gti_runtime_tcp_reactor_tests PRIVATE cxx_std_20)
+  target_link_libraries(gti_runtime_tcp_reactor_tests PRIVATE gti_runtime)
+  add_test(NAME tcp_reactor_runtime COMMAND gti_runtime_tcp_reactor_tests)
+  set_tests_properties(tcp_reactor_runtime PROPERTIES TIMEOUT 60)
+endif()
+
 
 add_executable(gti_runtime_scoped_thread_tests runtime_scoped_thread_tests.cpp)
 target_include_directories(gti_runtime_scoped_thread_tests PRIVATE

@@ -350,16 +350,18 @@ is zero or negative. The task is never resumed before its deadline, unless
 it is asked to cancel (section 6).
 
 **Scheduling.** `std::async::run` works in rounds. At the start of each
-round it reads the clock, if any timer is pending, and schedules every task
-whose deadline has passed, earliest deadline first; tasks with the same
-deadline resume in the order they began sleeping. It then runs the tasks
-that were scheduled at that point, in order. A task scheduled during a round,
-by a yield, a finishing task or an expired timer, runs in a later round. So
-a task whose deadline has passed waits at most one round however busy the
-other tasks are, and a past deadline resumes after every task that was
-already runnable. When no task is runnable, `run` blocks the thread until the
-earliest deadline. With no timer pending, `run` reads no clock and behaves as
-in section 4.
+round it reads the clock, if any timer is pending, and schedules the tasks
+whose deadlines have passed, earliest deadline first; tasks with the same
+deadline resume in the order they began sleeping. One round schedules at most
+64 of them, or one for every 16 tasks already scheduled if that is more; the
+rest keep their order and wait for the next rounds, where newly ready sockets
+run between them. It then runs the tasks that were scheduled at that point, in
+order. A task scheduled during a round, by a yield, a finishing task or an
+expired timer, runs in a later round. So a task whose deadline has passed
+waits one round for each batch ahead of it, however busy the other tasks are,
+and a past deadline resumes after every task that was already runnable. When
+no task is runnable, `run` blocks the thread until the earliest deadline. With
+no timer pending, `run` reads no clock and behaves as in section 4.
 
 Wall-clock speed decides only in which round a deadline falls, never the
 order among tasks that are runnable together. Programs that need a fixed
@@ -720,10 +722,12 @@ usable. `std::async::timeout` bounds any of these operations; a socket's
 read and write timeouts from `std::tcp` do not apply to its async twin.
 Name resolution in `connect(host, port)` still blocks the thread.
 
-The reactor belongs to the thread, like the run and timer queues. When no
-task is runnable, `run` waits in one host readiness call for the parked
-sockets and the earliest timer together, rounding the timer up to whole
-milliseconds; while tasks are runnable it polls the parked sockets once per
+The reactor belongs to the thread, like the run and timer queues. It is
+kqueue on macOS and epoll on Linux, so idle connections cost memory but no
+time. When no task is runnable, `run` waits in one host call for the parked
+sockets and the earliest timer together (epoll rounds the timer up to whole
+milliseconds). Tasks whose sockets are ready resume in the order the host
+reports them. While tasks are runnable it polls the parked sockets once per
 round without waiting, so a busy run queue cannot starve them. Under
 `run_with_virtual_clock` a pending socket wait does not hold the virtual
 clock back: with a timer pending, the sockets are polled once and, if none is
@@ -1076,8 +1080,7 @@ These parts of RFC 0015 are future work:
   mutably: the exit's cancellation request reads the borrowed task, which is
   `GTI-S2017` at the `?`;
 - UDP and other socket kinds; name resolution that does not block the
-  thread; a kqueue or epoll reactor (the reactor makes one `poll(2)` call
-  over every parked socket);
+  thread;
 - HTTP connection reuse, streaming responses and HTTP/2 for the async client,
   and readiness-driven transfers that need no worker thread; child processes
   with piped standard input or incremental output;

@@ -9305,15 +9305,20 @@
         "gti_internal::runtime::gti_rt_tcp_job_signal_v1",
         "gti_internal::runtime::gti_rt_tcp_job_stop_install_v1",
         "gti_internal::runtime::gti_rt_tcp_job_stop_requested_v1",
-        "gti_internal::runtime::gti_rt_tcp_poll_v1"
+        "gti_internal::runtime::gti_rt_tcp_poll_v1",
+        "gti_internal::runtime::gti_rt_tcp_reactor_cancel_v1",
+        "gti_internal::runtime::gti_rt_tcp_reactor_wait_v1",
+        "gti_internal::runtime::gti_rt_tcp_reactor_watch_v1"
       ],
       "test_paths": [
         "tests/ui/async/blocking/results_and_interleaving.gti",
         "tests/ui/async/tcp/many_connections.gti",
+        "tests/ui/async/tcp/wait_again.gti",
         "tests/ui/stdlib/tcp/poller/readiness.gti"
       ],
       "required_instantiations": [
-        "the poller's and the reactor's host readiness wait",
+        "the poller's host readiness wait",
+        "the reactor's watches, their cancellation and its host wait",
         "the blocking-job channel and its thread-local stop descriptor"
       ],
       "evidence": [

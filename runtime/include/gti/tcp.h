@@ -200,6 +200,40 @@ gti_rt_tcp_poll_v1(const int32_t *descriptors, const uint32_t *interests,
                    const uint64_t *identities, uint32_t *ready, uint64_t count,
                    int64_t timeout_ms, uint64_t *output_ready_count);
 
+// The calling thread's reactor: the std.async scheduler's readiness wait,
+// kqueue on macOS and epoll on Linux. The reactor registers a descriptor with
+// the host the first time it is watched in a direction and keeps it there
+// until it closes, so a wait costs time in the sockets that became ready, not
+// in every one being watched. The registration is edge triggered: a caller
+// watches only after a nonblocking operation reported
+// GTI_TCP_WOULD_BLOCK_V1, or after creating the descriptor, and treats
+// readiness as a hint.
+//
+// gti_rt_tcp_reactor_watch_v1 starts one watch of descriptor, which carries
+// identity, for the interest bits (at least one). token names the watch: a
+// small number the caller picks that names no other unfinished watch on this
+// thread. Several watches may share a descriptor. The watch finishes when
+// gti_rt_tcp_reactor_wait_v1 reports its token or
+// gti_rt_tcp_reactor_cancel_v1 ends it. A descriptor that is closed, or was
+// closed and reused, finishes its watches.
+gti_tcp_status_v1 gti_rt_tcp_reactor_watch_v1(int32_t descriptor,
+                                              uint64_t identity,
+                                              uint32_t interest,
+                                              uint64_t token);
+
+// Ends the watch token without reporting it; an unknown token is ignored.
+void gti_rt_tcp_reactor_cancel_v1(uint64_t token);
+
+// Waits until a watch of the calling thread finishes or timeout_ns
+// nanoseconds elapse (negative: indefinitely), then writes up to capacity
+// finished tokens, in the order they finished, and their count. It may also
+// return none early. Finished tokens that do not fit are reported by the next
+// call, which then does not block. No pointer is retained after return.
+gti_tcp_status_v1 gti_rt_tcp_reactor_wait_v1(int64_t timeout_ns,
+                                             uint64_t *tokens,
+                                             uint64_t capacity,
+                                             uint64_t *output_count);
+
 // Resolves host for stream sockets. family is 0 (any), 4 or 6. Up to
 // capacity encoded addresses, each carrying port, are written to output in
 // resolver order; output_count receives how many were written.

@@ -896,6 +896,7 @@ owners = [
   "process_resource_policy",
   "process_capture_failure",
   "process_group_identity",
+  "tcp_reactor_runtime",
   "http_runtime",
   "http_url_operators",
 ]

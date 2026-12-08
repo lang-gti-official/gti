@@ -304,10 +304,17 @@ expires reports `timed_out`, while a nonblocking socket reports
 then restore blocking mode. The async twins start a connection with
 `gti_rt_tcp_connect_start_v1`, which leaves the descriptor nonblocking, and
 read its outcome with `gti_rt_tcp_connect_finish_v1` once it is writable. A
-poller passes its registrations to
+`std::tcp::poller` passes its registrations to
 `gti_rt_tcp_poll_v1`, one `poll(2)` call on both macOS and Linux. That call
 checks each registration's identity, which `gti_rt_tcp_identity_v1`
 reports, before and after the wait.
+
+The `std.async` scheduler waits on a reactor instead, which belongs to its
+thread: kqueue on macOS, epoll on Linux. `gti_rt_tcp_reactor_watch_v1` watches
+a descriptor under a token and registers it with the host once, until it
+closes; `gti_rt_tcp_reactor_wait_v1` returns the tokens whose descriptors are
+ready or have closed, and `gti_rt_tcp_reactor_cancel_v1` ends a watch. A wait
+costs time in the sockets that became ready, not in every socket watched.
 
 `std::async::blocking` uses the same boundary for its job channel:
 `gti_rt_tcp_job_pair_v1` creates a connected, nonblocking descriptor pair with

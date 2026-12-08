@@ -1,11 +1,15 @@
 export module detail_tcp_readiness_impl;
 
-// The host readiness wait shared by std.tcp's poller and the std.async
-// reactor, the descriptor identities it compares, and the blocking-job
-// channel std.async.blocking parks on. Each caller passes parallel arrays of descriptors, interest bits
-// and the runtime identities the descriptors carried when registered; an
-// entry whose identity no longer matches reports the stale bit (16) and no
-// readiness.
+// std.tcp's readiness poll, the std.async reactor, the descriptor identities
+// both compare, and the blocking-job channel std.async.blocking parks on.
+//
+// A poll passes parallel arrays of descriptors, interest bits and the runtime
+// identities the descriptors carried when registered; an entry whose identity
+// no longer matches reports the stale bit (16) and no readiness.
+//
+// The reactor is the calling thread's, kqueue or epoll: `watch` starts one
+// watch of a descriptor under a token, and `wait` returns the tokens of the
+// watches that finished.
 namespace gti_internal {
 namespace runtime {
 export extern "C" {
@@ -16,6 +20,9 @@ void gti_rt_tcp_job_stop_install_v1(int32_t descriptor);
 uint32_t gti_rt_tcp_job_stop_requested_v1();
 uint32_t gti_rt_tcp_close_v1(int32_t descriptor);
 uint32_t gti_rt_tcp_poll_v1(const int32_t* descriptors, const uint32_t* interests, const uint64_t* identities, uint32_t* ready, uint64_t count, int64_t timeout_ms, uint64_t* output_ready_count);
+uint32_t gti_rt_tcp_reactor_watch_v1(int32_t descriptor, uint64_t identity, uint32_t interest, uint64_t token);
+void gti_rt_tcp_reactor_cancel_v1(uint64_t token);
+uint32_t gti_rt_tcp_reactor_wait_v1(int64_t timeout_ns, uint64_t* tokens, uint64_t capacity, uint64_t* output_count);
 }
 }
 }
