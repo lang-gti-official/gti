@@ -13800,7 +13800,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           producer->info.category != ValueCategory::Value ||
           !sameCallInputTraits(producer->info.traits, input.info.traits) ||
           (!ordinaryConstruction && !ordinaryCall && !lambdaCall &&
-           !mir_detail::taskTake(*producer) && !specialConstruction && !generatedDefault && !joinedTemporary)) {
+           !mir_detail::taskTake(*producer) && !specialConstruction &&
+           !generatedDefault && !joinedTemporary)) {
         return false;
       }
 
@@ -13953,8 +13954,9 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
               bool(captureDependency) ||
           !sameCallInputTraits(producer->info.traits, source->info.traits) ||
           (!ordinaryConstruction && !generatedDefault && !ordinaryCall &&
-           !mir_detail::taskTake(*producer) && !scalarComputation && !scalarCallResult && !payloadConstruction &&
-           !constantConstruction && !callableConstruction && !joinedTemporary &&
+           !mir_detail::taskTake(*producer) && !scalarComputation &&
+           !scalarCallResult && !payloadConstruction && !constantConstruction &&
+           !callableConstruction && !joinedTemporary &&
            producer->kind != MirInstructionKind::Move)) {
         return false;
       }

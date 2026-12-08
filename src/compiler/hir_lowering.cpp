@@ -6365,13 +6365,13 @@ private:
                     : wait.resume.returnType;
       const std::optional<HirValueId> await = buildAwait(
           moved, awaited,
-          ExpressionInfo{
-              .type = resultType,
-              .category =
-                  reference ? ValueCategory::Place : ValueCategory::Value,
-              .access = reference ? wait.resume.returnType.referenceAccess
-                                  : AccessMode::ReadOnly,
-              .traits = instanceProvider->traitsFor(resultType)},
+          ExpressionInfo{.type = resultType,
+                         .category = reference ? ValueCategory::Place
+                                               : ValueCategory::Value,
+                         .access = reference
+                                       ? wait.resume.returnType.referenceAccess
+                                       : AccessMode::ReadOnly,
+                         .traits = instanceProvider->traitsFor(resultType)},
           wait.suspend, wait.resume, site, plan.location, nullptr, body);
       if (!await)
         return std::nullopt;

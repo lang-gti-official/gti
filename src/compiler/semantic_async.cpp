@@ -292,8 +292,7 @@ auto SemanticVisitor::Impl::holdsTask(const SemanticType &type,
         field.declaration == nullptr
             ? owner->members.end()
             : owner->members.find(field.declaration->name().lexeme);
-    if (member != owner->members.end() &&
-        !member->second.symbol.staticMember &&
+    if (member != owner->members.end() && !member->second.symbol.staticMember &&
         held(substituteType(member->second.symbol.type, substitution)))
       return true;
   }
@@ -316,7 +315,8 @@ auto SemanticVisitor::Impl::checkAsyncLambda(const Lambda &lambda,
       result.kind == SemanticType::StringView ||
       result.kind == SemanticType::CString || containsBorrowedState(result))
     refuseAsyncResult(site, "An async lambda cannot return '" +
-                                typeSpelling(result) + "' yet: its result "
+                                typeSpelling(result) +
+                                "' yet: its result "
                                 "cannot hold a borrow. Use a function.");
   if (instanceAnalysisActive)
     return;
@@ -1107,8 +1107,7 @@ auto SemanticVisitor::Impl::analyzeAwait(const Unary &expr,
   SemanticType resultType = resumeCall->returnType;
   if (suspendCall->returnType != SemanticType::Bool ||
       suspendCall->parameterTypes.size() != 2 ||
-      resumeCall->parameterTypes.size() != 2 ||
-      holdsTask(resultType) ||
+      resumeCall->parameterTypes.size() != 2 || holdsTask(resultType) ||
       (!lending && (resultType.kind == SemanticType::Reference ||
                     containsBorrowedState(resultType))))
     return reject("The 'std::awaitable' block for '" + operand +

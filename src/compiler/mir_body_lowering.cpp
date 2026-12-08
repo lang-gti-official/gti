@@ -6,10 +6,10 @@
 #include "gti/work_census.h"
 #include "mir_carrier_flow.h"
 #include "mir_function_summary.h"
-#include "mir_text_contracts.h"
 #include "mir_loan_liveness.h"
 #include "mir_lowering_rounds.h"
 #include "mir_source_debug.h"
+#include "mir_text_contracts.h"
 #include "mir_verification_queries.h"
 #include "mir_verification_session.h"
 #include "mir_verification_support.h"
@@ -8218,9 +8218,9 @@ private:
 
   // An awaited owned result may hold the text that its call was given.
   [[nodiscard]] BindingLoanSet awaitedText(const HirValue &value) const {
-    const HirValue *start =
-        value.await && retainingProgram ? findValue(value.await->operand)
-                                        : nullptr;
+    const HirValue *start = value.await && retainingProgram
+                                ? findValue(value.await->operand)
+                                : nullptr;
     if (start == nullptr || start->kind != HirValueKind::Call ||
         value.info.traits.containsBorrowedState ||
         mir_detail::textReach(*retainingProgram, value.info.type) ==
@@ -8229,11 +8229,10 @@ private:
     BindingLoanSet contents;
     for (const HirValueId argument : callArgumentValues(*start)) {
       const HirValue *text = findValue(argument);
-      if (text == nullptr || text->info.traits.containsBorrowedState !=
-                                 (text->info.type.kind ==
-                                      SemanticType::StringView ||
-                                  text->info.type.kind ==
-                                      SemanticType::CString))
+      if (text == nullptr ||
+          text->info.traits.containsBorrowedState !=
+              (text->info.type.kind == SemanticType::StringView ||
+               text->info.type.kind == SemanticType::CString))
         continue;
       for (const MirLoanId id : loansForValue(argument).groups)
         if (const MirLoan *held = output.findLoan(id);
@@ -11986,6 +11985,7 @@ private:
         value.borrowOrigin != BorrowOriginKind::None && origin != 0 &&
         (!textFieldResult || heldTextField)) {
       const bool shellReference = borrowsCarrierStorage(value);
+      const bool takenTask = value.intrinsic == IntrinsicKind::AsyncTaskTake;
       const MirLoanKind kind =
           (value.info.traits.containsBorrowedState ||
            (value.info.category == ValueCategory::Value &&
@@ -12538,6 +12538,27 @@ private:
                   value.borrowArgument < arguments.size()
               ? loanForValue(arguments[value.borrowArgument])
               : 0;
+      // An awaited result holds what its task's borrows hold.
+      if (takenTask && output.loans[loan - 1].storedDependency == 0 &&
+          dependencyLoan != 0 && dependencyLoan <= output.loans.size()) {
+        const MirLoanId held =
+            output.loans[dependencyLoan - 1].storedDependency;
+        if (kind != MirLoanKind::Stored)
+          output.loans[loan - 1].storedDependency = held;
+        // A value result is no shell of the task's receiver, so it borrows
+        // what that receiver holds beside the receiver itself.
+        std::unordered_set<MirLoanId> seen;
+        for (const MirLoan *next = output.findLoan(held);
+             kind == MirLoanKind::Stored && next != nullptr &&
+             seen.insert(next->id).second;
+             next = output.findLoan(next->storedDependency)) {
+          output.loans[loan - 1].additionalDependencies.push_back(
+              {.source = next->source, .access = next->access});
+          for (const auto &dependency : next->additionalDependencies)
+            output.loans[loan - 1].additionalDependencies.push_back(
+                {.source = dependency.source, .access = dependency.access});
+        }
+      }
       // A physical carrier borrow retains its external field set through the
       // separately verified stored-dependency edge. Copying those sources
       // into the shell loan would mix physical storage and external authority
@@ -12547,8 +12568,8 @@ private:
       // field's referent, which its source already names; the carrier's other
       // owners are not dependencies of the result.
       if (!shellReference && !crossedAccess &&
-          output.loans[loan - 1].storedDependency == 0 && dependencyLoan != 0 &&
-          dependencyLoan <= output.loans.size()) {
+          (output.loans[loan - 1].storedDependency == 0 || takenTask) &&
+          dependencyLoan != 0 && dependencyLoan <= output.loans.size()) {
         for (const auto &dependency :
              output.loans[dependencyLoan - 1].additionalDependencies)
           if (dependency.source != 0)
@@ -21978,6 +21999,12 @@ private:
                                 MirPlaceRootKind::Binding &&
                             output.findPlace(sourcePlace)->binding ==
                                 returnBorrowParameterBinding()));
+            if (!validTail && findValue(*statement.value) != nullptr &&
+                findValue(*statement.value)->kind == HirValueKind::Await) {
+              // A stored task's result borrows what the task was started with.
+              rejectSource(*statement.value, MirBorrowRejectionKind::Escape);
+              return;
+            }
             if (!validTail || transientChain.empty()) {
               valid = false;
             } else {

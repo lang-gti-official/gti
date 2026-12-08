@@ -739,7 +739,8 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                     }))
       continue;
     if (error.borrow.kind == MirBorrowRejectionKind::UnrepresentedRetention ||
-        error.borrow.kind == MirBorrowRejectionKind::ErasedRetention) {
+        error.borrow.kind == MirBorrowRejectionKind::ErasedRetention ||
+        error.borrow.kind == MirBorrowRejectionKind::AwaitedBorrow) {
       std::optional<SourceSpan> span = error.source;
       const auto [lowered, source] =
           bodiesOf(error.body.kind, error.body.owner);
@@ -756,6 +757,12 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                   span = tokenSpan(token);
               }
             }
+      if (span && error.borrow.kind == MirBorrowRejectionKind::AwaitedBorrow) {
+        add(*span,
+            "Cannot tell what this awaited result borrows. Give the task "
+            "locals or parameters to borrow, or return an owned value.");
+        continue;
+      }
       if (span) {
         add(*span,
             error.borrow.kind == MirBorrowRejectionKind::ErasedRetention

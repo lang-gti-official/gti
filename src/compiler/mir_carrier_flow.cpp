@@ -2452,9 +2452,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               continue;
             join(produced,
                  operandFact(body, state, instruction.operands[index]));
-            join(expiredProduced, operandFact(body, state,
-                                              instruction.operands[index],
-                                              true));
+            join(expiredProduced,
+                 operandFact(body, state, instruction.operands[index], true));
           }
         state.unavailable.erase(*instruction.loan);
       }
@@ -2555,9 +2554,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                 const auto *loan = body.findLoan(id);
                 return loan &&
                        (mirSelfOriginLoan(body, *loan) ||
-                        taskTextLoan(
-                            *program, body, *loan,
-                            reach == mir_detail::TextReach::Inline));
+                        taskTextLoan(*program, body, *loan,
+                                     reach == mir_detail::TextReach::Inline));
               });
         }
         // Syntax inspection copies its text into an owning constant in the
