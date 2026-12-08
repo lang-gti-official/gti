@@ -3030,6 +3030,16 @@
             "named": true
           }
         ]
+      },
+      "parameter": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
       }
     },
     "children": {
@@ -7375,6 +7385,10 @@
   },
   {
     "type": "uint8_t",
+    "named": false
+  },
+  {
+    "type": "unborrowed",
     "named": false
   },
   {

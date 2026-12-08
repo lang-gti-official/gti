@@ -1,6 +1,10 @@
 // The std.async reactor at the runtime boundary: what a GTI program cannot
 // arrange, such as a descriptor closed or reused while it is watched.
 
+#if !defined(_WIN32)
+
+#include "unit_test.h"
+
 #include "gti/tcp.h"
 
 #include <cstdint>
@@ -295,18 +299,64 @@ void signalPingPong() {
 
 } // namespace
 
-int main() {
+GTI_UNIT_TEST(tcp_reactor_arguments) {
   arguments();
+  return 0;
+}
+
+GTI_UNIT_TEST(tcp_reactor_shared_socket) {
   sharedSocket();
+  return 0;
+}
+
+GTI_UNIT_TEST(tcp_reactor_cancelled_report) {
   cancelledReport();
+  return 0;
+}
+
+GTI_UNIT_TEST(tcp_reactor_directions) {
   directions();
+  return 0;
+}
+
+GTI_UNIT_TEST(tcp_reactor_unclaimed_readiness) {
   unclaimedReadiness();
+  return 0;
+}
+
+GTI_UNIT_TEST(tcp_reactor_hang_up) {
   hangUp();
+  return 0;
+}
+
+GTI_UNIT_TEST(tcp_reactor_closed_and_reused) {
   closedAndReused();
+  return 0;
+}
+
+GTI_UNIT_TEST(tcp_reactor_other_thread) {
   otherThread();
+  return 0;
+}
+
+GTI_UNIT_TEST(tcp_reactor_signal_once) {
   signalOnce();
+  return 0;
+}
+
+GTI_UNIT_TEST(tcp_reactor_signal_ended) {
   signalEnded();
+  return 0;
+}
+
+GTI_UNIT_TEST(tcp_reactor_signal_beside_socket) {
   signalBesideSocket();
+  return 0;
+}
+
+GTI_UNIT_TEST(tcp_reactor_signal_ping_pong) {
   signalPingPong();
   return 0;
 }
+
+#endif

@@ -5138,6 +5138,10 @@
             {
               "type": "STRING",
               "value": "noinline"
+            },
+            {
+              "type": "SYMBOL",
+              "name": "_unborrowed_attribute"
             }
           ]
         },
@@ -5184,6 +5188,10 @@
                   {
                     "type": "STRING",
                     "value": "noinline"
+                  },
+                  {
+                    "type": "SYMBOL",
+                    "name": "_unborrowed_attribute"
                   }
                 ]
               }
@@ -5193,6 +5201,31 @@
         {
           "type": "STRING",
           "value": "]]"
+        }
+      ]
+    },
+    "_unborrowed_attribute": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "unborrowed"
+        },
+        {
+          "type": "STRING",
+          "value": "("
+        },
+        {
+          "type": "FIELD",
+          "name": "parameter",
+          "content": {
+            "type": "SYMBOL",
+            "name": "identifier"
+          }
+        },
+        {
+          "type": "STRING",
+          "value": ")"
         }
       ]
     },

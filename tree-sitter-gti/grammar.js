@@ -806,11 +806,14 @@ module.exports = grammar({
     function_contract_attribute: ($) =>
       seq(
         "[[",
-        choice($._test_attribute, "noreturn", "track_caller", "discardable", "thread_confined_callback", "inline", "cold", "noinline"),
-        repeat(seq(",", choice($._test_attribute, "noreturn", "track_caller", "discardable", "thread_confined_callback", "inline", "cold", "noinline"))),
+        choice($._test_attribute, "noreturn", "track_caller", "discardable", "thread_confined_callback", "inline", "cold", "noinline", $._unborrowed_attribute),
+        repeat(seq(",", choice($._test_attribute, "noreturn", "track_caller", "discardable", "thread_confined_callback", "inline", "cold", "noinline", $._unborrowed_attribute))),
         "]]",
       ),
 
+    // `[[unborrowed(task)]]`: the argument for this parameter borrows nothing.
+    _unborrowed_attribute: ($) =>
+      seq("unborrowed", "(", field("parameter", $.identifier), ")"),
 
     _function_declaration_body: ($) =>
       seq(
