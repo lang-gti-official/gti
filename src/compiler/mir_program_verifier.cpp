@@ -6015,7 +6015,7 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
             carriedValues = carrierAnalysis.flow(body);
           if (const auto contents = ownedCallResultContents(
                   program, body, instruction, *carriedValues);
-              contents && !contents->empty() &&
+              contents &&
               loan->storedDependency ==
                   (contents->size() == 1 ? contents->front() : MirLoanId{0}))
             return true;

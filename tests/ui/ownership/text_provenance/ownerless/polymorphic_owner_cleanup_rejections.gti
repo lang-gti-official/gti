@@ -5,6 +5,8 @@
 import std.memory;
 import std.string;
 
+extern "C" { void opaque_effect(void* context); }
+
 struct Registry {
   mut std::string_view title = "";
   Registry() = default;
@@ -19,7 +21,7 @@ public:
 class Logged : public Shape {
 public:
   Logged() = default;
-  ~Logged() { std::println("dropped"); }
+  ~Logged() { unsafe { opaque_effect(nullptr); } }
   int32_t sides() override { return 0; }
 };
 
