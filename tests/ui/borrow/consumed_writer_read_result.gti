@@ -30,7 +30,7 @@ int main() {
       return 1;
   }
   pair.first = 7;
-  mut Writer writer{pair};
+  Writer writer{pair};
   Reader reader = finish(std::move(writer));
   return reader.first() - 8;
 }
