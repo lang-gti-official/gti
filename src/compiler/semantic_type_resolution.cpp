@@ -8682,6 +8682,7 @@ auto SemanticVisitor::Impl::prepareInstanceAnalysis() -> void {
   instanceAnalysisActive = false;
   instanceBaseModel = nullptr;
   currentFunctionDeclaration = nullptr;
+  currentConstructorDeclaration = nullptr;
   analyzingFieldInitializer = false;
   analyzingConstructorInitializer = false;
   analyzingDefaultArgument = false;
@@ -8717,46 +8718,51 @@ auto SemanticVisitor::Impl::prepareInstanceAnalysis() -> void {
   currentReturnType = SemanticType::Unknown;
 }
 
-auto SemanticVisitor::Impl::seedExternalLambdaTypes(
-    const std::vector<SemanticType> &types, const SemanticModel &sourceModel)
-    -> void {
-  const auto seed = [&](const SemanticType &type, const auto &self) -> void {
-    if (type.kind == SemanticType::Lambda) {
-      const LambdaInfo *lambda = sourceModel.findLambda(type.lambdaId);
-      if (lambda != nullptr && lambda->declaration != nullptr) {
-        LambdaInfo concrete = *lambda;
-        if (const SemanticType *returnType = type.lambdaReturnType();
-            returnType != nullptr &&
-            type.lambdaParameterTypes().size() ==
-                concrete.parameterTypes.size() &&
-            type.lambdaCaptureTypes().size() == concrete.captures.size()) {
-          concrete.returnType = *returnType;
-          concrete.parameterTypes.assign(type.lambdaParameterTypes().begin(),
-                                         type.lambdaParameterTypes().end());
-          for (std::size_t index = 0; index < concrete.captures.size();
-               ++index) {
-            concrete.captures[index].type = type.lambdaCaptureTypes()[index];
-            concrete.captures[index].traits =
-                typeTraits(concrete.captures[index].type);
-          }
-          concrete.traits = lambdaTraitsForCaptures(type.lambdaCaptureTypes());
-        }
-        semanticModel.record(*concrete.declaration, std::move(concrete));
-      }
-    }
-    for (const SemanticType &argument : type.arguments) {
-      self(argument, self);
-    }
-    for (const SemanticType &argument : type.lambdaClassTypeArguments()) {
-      self(argument, self);
-    }
-    for (const SemanticType &argument : type.lambdaFunctionTypeArguments()) {
-      self(argument, self);
-    }
-  };
-  for (const SemanticType &type : types) {
-    seed(type, seed);
+auto SemanticVisitor::Impl::lambdaInfoFor(const SemanticType &type) const
+    -> std::optional<LambdaInfo> {
+  const LambdaInfo *written = semanticModel.findLambda(type.lambdaId);
+  if (written == nullptr && instanceBaseModel != nullptr)
+    written = instanceBaseModel->findLambda(type.lambdaId);
+  if (written == nullptr)
+    return std::nullopt;
+  LambdaInfo result = *written;
+  if (!type.hasLambdaShape() || written->type == type)
+    return result;
+  // Another instance's type: the record holds what does not depend on the
+  // enclosing arguments, and everything else follows from the type.
+  result.type = type;
+  result.returnType = *type.lambdaReturnType();
+  result.parameterTypes.assign(type.lambdaParameterTypes().begin(),
+                               type.lambdaParameterTypes().end());
+  const auto captures = type.lambdaCaptureTypes();
+  bool capturesText = false;
+  for (std::size_t index = 0;
+       index < std::min(result.captures.size(), captures.size()); ++index) {
+    LambdaCaptureInfo &capture = result.captures[index];
+    capture.type = captures[index];
+    capture.traits = typeTraits(capture.type);
+    capturesText |= capture.type.kind == SemanticType::StringView ||
+                    capture.type.kind == SemanticType::CString;
   }
+  result.traits = lambdaTraitsForCaptures(captures);
+  result.returnBorrowOrigin = BorrowOriginKind::None;
+  result.returnBorrowParameter = 0;
+  result.returnBorrowAccess = AccessMode::ReadOnly;
+  if (result.returnType.kind == SemanticType::Reference &&
+      result.declaration != nullptr) {
+    const LambdaReturnBorrow borrow =
+        lambdaReturnBorrow(*result.declaration, result.returnType,
+                           result.parameterTypes, result.ownerClass);
+    result.returnBorrowOrigin = borrow.origin;
+    result.returnBorrowParameter = borrow.parameter;
+    result.returnBorrowAccess = borrow.access;
+  }
+  // Only the instance that wrote the lambda knows whether its text result is
+  // text it captured; assume so elsewhere (L-OWN-02).
+  result.capturedTextResult =
+      capturesText && (result.returnType.kind == SemanticType::StringView ||
+                       result.returnType.kind == SemanticType::CString);
+  return result;
 }
 
 auto SemanticVisitor::Impl::prepareClassInstanceContext(

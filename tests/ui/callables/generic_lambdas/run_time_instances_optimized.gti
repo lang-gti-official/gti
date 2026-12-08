@@ -1,0 +1,157 @@
+// Optimized instances with different sizes and destructors run and clean up their own lambda, captures and results.
+//@ run-pass
+//@ opt: O3
+//@ reason: a lambda shared between instances of different layout must also be caught once calls are inlined
+import std.functional;
+import std.utility;
+mut int smallDrops = 0;
+mut int bigDrops = 0;
+class Small {
+  mut int n;
+public:
+  Small(int v) : n(v) {}
+  Small(Small&& other) = default;
+  ~Small() {
+    smallDrops = smallDrops + 1;
+  }
+  int value() {
+    return this.n;
+  }
+  Small next() {
+    return Small(this.n + 1);
+  }
+};
+class Big {
+  mut int64_t a;
+  mut int64_t b;
+  mut int64_t c;
+public:
+  Big(int v) : a(v), b(v * 2), c(v * 3) {}
+  Big(Big&& other) = default;
+  ~Big() {
+    bigDrops = bigDrops + 10;
+  }
+  int value() {
+    return int(this.a + this.b * 10 + this.c * 100);
+  }
+  Big next() {
+    return Big(int(this.a) + 1);
+  }
+};
+concept part<T> = requires(T& x) {
+  { x.value() } -> int;
+  { x.next() } -> T;
+};
+struct Visit<T> {
+  mut int seen = 0;
+  mut int64_t total = 0;
+  Visit() = default;
+};
+class Context<T> {
+  mut int calls = 0;
+public:
+  Context() = default;
+  int count() {
+    return this.calls;
+  }
+  void store<U, F>(mut Visit<U>& visit, F f) mut
+    requires requires(F& c, mut Visit<U>& v) {
+      { c(v) } -> void;
+    } {
+    std::move_only_function<void(mut Visit<U>&)> g{std::move(f)};
+    g(visit);
+    g(visit);
+    this.calls = this.calls + 1;
+  }
+  void view<U>(mut Visit<U>& visit, U found) mut
+    requires part<U> {
+    this.store(visit, [found = std::move(found)](mut Visit<U>& v) -> void {
+      U local = found.next();
+      v.seen = v.seen + 1;
+      v.total = v.total + local.value() + int(sizeof(U)) * 10000;
+    });
+  }
+};
+// Three generic functions deep, with a lambda written at two of the levels.
+int third<A, F>(A& a, F f)
+  requires requires(F& c, A& x) {
+    { c(x) } -> int;
+  } {
+  mut std::move_only_function<int(A&) mut> g{std::move(f)};
+  return g(a);
+}
+int second<A, B, F>(A& a, B& b, F f)
+  requires part<B>&& requires(F& c, A& x) {
+    { c(x) } -> int;
+  } {
+  return third(a, std::move(f)) * 1000 + third(b, [](B& x) -> int {
+    return x.value();
+  });
+}
+int first<A, B>(A& a, B& b)
+  requires part<A> && part<B> {
+  return second(a, b, [](A& x) -> int {
+    return x.value();
+  });
+}
+T make<T, F>(T& like, F f)
+  requires requires(F& c, T& x) {
+    { c(x) } -> T;
+  } {
+  std::move_only_function<T(T&) &&> g{std::move(f)};
+  return std::move(g)(like);
+}
+int made<T>(T& like)
+  requires part<T> {
+  T result = make(like, [](T& x) -> T {
+    return x.next();
+  });
+  return result.value();
+}
+int run() {
+  mut Context<bool> context{};
+  mut Visit<Small> small{};
+  mut Visit<Big> big{};
+  context.view(small, Small(4));
+  if (smallDrops != 3 || bigDrops != 0) {
+    return 1;
+  }
+  context.view(big, Big(4));
+  if (smallDrops != 3 || bigDrops != 30) {
+    return 2;
+  }
+  if (context.count() != 2 || small.seen != 2 || big.seen != 2) {
+    return 3;
+  }
+  if (small.total != 2 * (5 + int64_t(sizeof(Small)) * 10000)) {
+    return 4;
+  }
+  if (big.total != 2 * (1605 + int64_t(sizeof(Big)) * 10000)) {
+    return 5;
+  }
+  Small s{1};
+  Big b{1};
+  if (first(s, b) != 1321) {
+    return 6;
+  }
+  if (first(b, s) != 321001) {
+    return 7;
+  }
+  if (first(s, s) != 1001) {
+    return 8;
+  }
+  if (made(s) != 2 || made(b) != 642) {
+    return 9;
+  }
+  if (smallDrops != 4 || bigDrops != 40) {
+    return 10;
+  }
+  return 0;
+}
+int main() {
+  int result = run();
+  if (result != 0) {
+    return result;
+  }
+  return smallDrops == 5 && bigDrops == 50 ? 0 : 11;
+}

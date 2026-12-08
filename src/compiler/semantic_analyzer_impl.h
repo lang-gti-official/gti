@@ -5039,8 +5039,23 @@ private:
 
   void prepareInstanceAnalysis();
 
-  void seedExternalLambdaTypes(const std::vector<SemanticType> &types,
-                               const SemanticModel &sourceModel);
+  // The facts of one lambda type, which may come from another instance, or
+  // another generic body, than the one that recorded the lambda's ID.
+  [[nodiscard]] std::optional<LambdaInfo>
+  lambdaInfoFor(const SemanticType &type) const;
+
+  // The parameter a lambda's reference result borrows, under the signature
+  // of one of its types.
+  struct LambdaReturnBorrow {
+    FunctionReturnBorrowSummary summary;
+    BorrowOriginKind origin = BorrowOriginKind::None;
+    std::size_t parameter = 0;
+    AccessMode access = AccessMode::ReadOnly;
+  };
+  [[nodiscard]] LambdaReturnBorrow
+  lambdaReturnBorrow(const Lambda &lambda, const SemanticType &returnType,
+                     const std::vector<SemanticType> &parameterTypes,
+                     ClassId ownerClass) const;
 
   bool prepareClassInstanceContext(
       ClassId classId, const std::vector<SemanticType> &typeArguments,
@@ -8004,6 +8019,7 @@ private:
     // same model to function and constructor bodies only.
     const SemanticModel *reanalysisBase = nullptr;
     const FunctionDecl *currentFunctionDeclaration = nullptr;
+    const ConstructorDecl *currentConstructorDeclaration = nullptr;
     std::optional<SemanticType> contextualInitializerType;
     const Expr *contextualInitializerExpression = nullptr;
     // The value of the return statement whose declared type it initializes.
@@ -8372,6 +8388,7 @@ private:
     SourceUnitId currentSourceUnit = 0;
     std::optional<ClassId> currentClass;
     const FunctionDecl *currentFunctionDeclaration = nullptr;
+    const ConstructorDecl *currentConstructorDeclaration = nullptr;
     bool analyzingFieldInitializer = false;
     bool analyzingConstructorInitializer = false;
     bool analyzingDefaultArgument = false;
@@ -8636,6 +8653,8 @@ private:
   const SemanticModel *&reanalysisBase = requestSession.reanalysisBase;
   const FunctionDecl *&currentFunctionDeclaration =
       requestSession.currentFunctionDeclaration;
+  const ConstructorDecl *&currentConstructorDeclaration =
+      requestSession.currentConstructorDeclaration;
   std::optional<SemanticType> &contextualInitializerType =
       requestSession.contextualInitializerType;
   const Expr *&contextualInitializerExpression =

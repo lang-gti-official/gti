@@ -236,6 +236,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   instanceBaseModel = nullptr;
   reanalysisBase = nullptr;
   currentFunctionDeclaration = nullptr;
+  currentConstructorDeclaration = nullptr;
   currentProgramEffectOwner = {};
   programEffects.clear();
   requestSession.programExpressionCache = {};
@@ -666,7 +667,6 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
   prepareInstanceAnalysis();
   instanceAnalysisActive = true;
   instanceBaseModel = &scope.baseModel;
-  seedExternalLambdaTypes(functionTypeArguments, scope.baseModel);
   if (!prepareInstanceContext(*function, classTypeArguments,
                               classValueArguments, functionTypeArguments,
                               functionValueArguments)) {
@@ -881,7 +881,6 @@ auto SemanticVisitor::Impl::analyzeConstructorInstance(
   prepareInstanceAnalysis();
   instanceAnalysisActive = true;
   instanceBaseModel = &scope.baseModel;
-  seedExternalLambdaTypes(constructorTypeArguments, scope.baseModel);
   if (!prepareClassInstanceContext(constructor->owner, classTypeArguments,
                                    classValueArguments)) {
     return scope.finish();
@@ -2513,6 +2512,8 @@ auto SemanticVisitor::Impl::visitConstructorDecl(const ConstructorDecl &stmt)
   valueControlFlow.clear();
   ++functionDepth;
   ++constructorDepth;
+  const ConstructorDecl *enclosingConstructor = currentConstructorDeclaration;
+  currentConstructorDeclaration = &stmt;
   currentProgramEffectOwner = {.kind = ProgramEffectOwnerKind::Constructor,
                                .id = constructorInfo->id};
   beginScope();
@@ -2923,6 +2924,7 @@ auto SemanticVisitor::Impl::visitConstructorDecl(const ConstructorDecl &stmt)
   valueControlFlow = std::move(enclosingValueControlFlow);
   valueFlow.rawPointerLoops = std::move(enclosingRawPointerLoops);
   currentReturnType = enclosingReturnType;
+  currentConstructorDeclaration = enclosingConstructor;
   currentProgramEffectOwner = enclosingEffectOwner;
   endRequirementScope();
   endTypeParameterScope();
@@ -4800,6 +4802,7 @@ auto SemanticVisitor::Impl::captureBodyLocalState() -> BodyLocalState {
       .currentSourceUnit = currentSourceUnit,
       .currentClass = currentClass,
       .currentFunctionDeclaration = currentFunctionDeclaration,
+      .currentConstructorDeclaration = currentConstructorDeclaration,
       .analyzingFieldInitializer = analyzingFieldInitializer,
       .analyzingConstructorInitializer = analyzingConstructorInitializer,
       .analyzingDefaultArgument = analyzingDefaultArgument,
@@ -4855,6 +4858,7 @@ auto SemanticVisitor::Impl::captureBodyLocalState() -> BodyLocalState {
   currentSourceUnit = 0;
   currentClass.reset();
   currentFunctionDeclaration = nullptr;
+  currentConstructorDeclaration = nullptr;
   analyzingFieldInitializer = false;
   analyzingConstructorInitializer = false;
   analyzingDefaultArgument = false;
@@ -4908,6 +4912,7 @@ auto SemanticVisitor::Impl::restoreBodyLocalState(BodyLocalState state)
   currentSourceUnit = state.currentSourceUnit;
   currentClass = state.currentClass;
   currentFunctionDeclaration = state.currentFunctionDeclaration;
+  currentConstructorDeclaration = state.currentConstructorDeclaration;
   analyzingFieldInitializer = state.analyzingFieldInitializer;
   analyzingConstructorInitializer = state.analyzingConstructorInitializer;
   analyzingDefaultArgument = state.analyzingDefaultArgument;
@@ -6061,7 +6066,8 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
   if (currentReturnType == SemanticType::Void) {
     if (stmt.value()) {
       const SemanticType valueType = analyze(stmt.value());
-      if (valueType != SemanticType::Void) {
+      if (valueType != SemanticType::Void &&
+          valueType != SemanticType::Unknown) {
         report(stmt.keyword(), "Void function cannot return a value.");
       }
     }
@@ -12208,9 +12214,9 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
     SemanticType::appendExpandedArgument(lambdaReturn.parameterTypes,
                                          parameterType);
   if (returnType.kind == SemanticType::Reference) {
-    const FunctionReturnBorrowSummary summary = functionReturnBorrowSummary(
-        returnType, lambdaReturn.parameterTypes, 0, true, IntrinsicKind::None,
-        std::nullopt, true);
+    const LambdaReturnBorrow borrow =
+        lambdaReturnBorrow(expr, returnType, lambdaReturn.parameterTypes,
+                           currentClass.value_or(0));
     // A pack or open parameter type decides the origin only once concrete;
     // the instance's reanalysis reports a missing contract then.
     const bool openParameters = std::any_of(
@@ -12220,42 +12226,11 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
         });
     lambdaReturn.deferred =
         openParameters || containsOpenTypeParameter(returnType);
-    // RFC 0004 elision, as for a function: several eligible reference
-    // parameters leave an elided lambda result ambiguous (Rust E0106).
-    const bool ambiguous = summary.parameters.size() > 1;
-    // A result written as the class's callable pattern result, with the
-    // pattern's pack as its final parameter, is supplied by that pack's
-    // lanes alone, exactly as for a method of the class.
-    std::optional<std::size_t> patternLane;
-    if (const auto pack = currentClass ? callablePatternResultPack(
-                                             expr.returnType(),
-                                             expr.parameters(), *currentClass)
-                                       : std::nullopt) {
-      std::size_t lanes = 0;
-      for (std::size_t position = *pack;
-           position < lambdaReturn.parameterTypes.size(); ++position) {
-        const SemanticType &lane = lambdaReturn.parameterTypes[position];
-        if (lane.kind == SemanticType::Reference &&
-            (returnType.referenceAccess == AccessMode::ReadOnly ||
-             lane.referenceAccess == AccessMode::Mutable)) {
-          patternLane = position;
-          ++lanes;
-        }
-      }
-      if (lanes != 1)
-        patternLane.reset();
-    }
-    if (patternLane) {
-      lambdaReturn.origin = BorrowOriginKind::Argument;
-      lambdaReturn.parameter = *patternLane;
-      lambdaReturn.access = returnType.referenceAccess;
-    } else if (summary.origin == BorrowOriginKind::Argument && !ambiguous) {
-      lambdaReturn.origin = summary.origin;
-      lambdaReturn.parameter = summary.parameter;
-      lambdaReturn.access = summary.access;
-    } else if (!lambdaReturn.deferred) {
-      reportMissingLambdaReturnBorrowSummary(expr, summary);
-    }
+    lambdaReturn.origin = borrow.origin;
+    lambdaReturn.parameter = borrow.parameter;
+    lambdaReturn.access = borrow.access;
+    if (borrow.origin == BorrowOriginKind::None && !lambdaReturn.deferred)
+      reportMissingLambdaReturnBorrowSummary(expr, borrow.summary);
   }
   currentLambdaReturn = std::move(lambdaReturn);
   analyze(expr.body());
@@ -12318,26 +12293,34 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
     classTypeArguments = owner.arguments;
     classValueArguments = owner.valueArguments;
   }
+  // Each instance of the enclosing function or constructor writes its own
+  // lambda, even when the lambda's signature and captures do not differ.
   std::vector<SemanticType> functionTypeArguments;
   std::vector<CompileTimeValue> functionValueArguments;
-  if (currentFunctionDeclaration != nullptr) {
-    for (const GenericParameterInfo &parameter :
-         genericParametersFor(*currentFunctionDeclaration)) {
-      if (parameter.value) {
-        const auto concrete = instanceValueSubstitution.find(parameter.id);
-        functionValueArguments.emplace_back(
-            concrete == instanceValueSubstitution.end()
-                ? CompileTimeValue::parameter(parameter.id)
-                : concrete->second);
-        continue;
-      }
-      const auto concrete = instanceTypeSubstitution.find(parameter.id);
-      functionTypeArguments.emplace_back(
-          concrete == instanceTypeSubstitution.end()
-              ? SemanticType::typeParameter(parameter.id)
-              : concrete->second);
-    }
-  }
+  const auto appendEnclosing =
+      [&](const std::vector<GenericParameterInfo> &parameters) {
+        for (const GenericParameterInfo &parameter : parameters) {
+          if (parameter.value) {
+            const auto concrete = instanceValueSubstitution.find(parameter.id);
+            functionValueArguments.emplace_back(
+                concrete == instanceValueSubstitution.end()
+                    ? CompileTimeValue::parameter(parameter.id)
+                    : concrete->second);
+            continue;
+          }
+          const auto concrete = instanceTypeSubstitution.find(parameter.id);
+          functionTypeArguments.emplace_back(
+              concrete == instanceTypeSubstitution.end()
+                  ? SemanticType::typeParameter(parameter.id)
+                  : concrete->second);
+        }
+      };
+  if (currentFunctionDeclaration != nullptr)
+    appendEnclosing(genericParametersFor(*currentFunctionDeclaration));
+  if (currentConstructorDeclaration != nullptr)
+    if (const ConstructorInfo *constructor =
+            semanticModel.findConstructor(*currentConstructorDeclaration))
+      appendEnclosing(constructor->genericParameters);
   std::vector<SemanticType> expandedParameterTypes;
   for (const auto &parameterType : parameterTypes)
     SemanticType::appendExpandedArgument(expandedParameterTypes, parameterType);
@@ -12354,6 +12337,8 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
       expr,
       LambdaInfo{.id = id,
                  .declaration = &expr,
+                 .type = currentType,
+                 .ownerClass = currentClass.value_or(0),
                  .returnType = returnType,
                  .parameterTypes = std::move(parameterTypes),
                  .captures = std::move(captures),

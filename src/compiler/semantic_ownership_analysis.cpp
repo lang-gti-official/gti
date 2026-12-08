@@ -1142,14 +1142,17 @@ auto SemanticVisitor::Impl::transferCapabilityDenial(
     if (lambda == nullptr) {
       return std::nullopt;
     }
-    for (const LambdaCaptureInfo &capture : lambda->captures) {
-      if (!capture.traits.transferCapable ||
-          capture.traits.containsBorrowedState ||
-          capture.type.kind == SemanticType::RawPointer) {
+    // The record's tokens outlive this query; the types are this lambda's.
+    const auto types = type.lambdaCaptureTypes();
+    for (std::size_t index = 0;
+         index < std::min(lambda->captures.size(), types.size()); ++index) {
+      const SemanticTypeTraits traits = typeTraits(types[index]);
+      if (!traits.transferCapable || traits.containsBorrowedState ||
+          types[index].kind == SemanticType::RawPointer) {
         return TransferCapabilityDenial{
-            .source = &capture.capture,
+            .source = &lambda->captures[index].capture,
             .message = "This capture has non-transfer-capable type '" +
-                       typeSpelling(capture.type) + "'."};
+                       typeSpelling(types[index]) + "'."};
       }
     }
     return std::nullopt;
@@ -3582,13 +3585,11 @@ auto SemanticVisitor::Impl::textValueSources(const Expr *expression) const
     if (call->arguments().size() == 1 &&
         resolvedIntrinsicKind(*call) == IntrinsicKind::Move)
       return textValueSources(call->arguments().front().get());
-    if (const auto *lambdaCall = semanticModel.findLambdaCall(*call))
-      if (const LambdaInfo *lambda =
-              semanticModel.findLambda(lambdaCall->lambda);
-          lambda != nullptr && lambda->capturedTextResult) {
-        sources.captured = true;
-        return sources;
-      }
+    if (const auto *lambdaCall = semanticModel.findLambdaCall(*call);
+        lambdaCall != nullptr && lambdaCall->capturedTextResult) {
+      sources.captured = true;
+      return sources;
+    }
     if (const ResolvedCallInfo *resolved = semanticModel.findCall(*call)) {
       if (resolved->borrowOrigin == BorrowOriginKind::Argument &&
           resolved->borrowFields.empty() &&
@@ -3742,12 +3743,10 @@ auto SemanticVisitor::Impl::capturedTextViews(const Expr *expression) const
     // A call of a lambda returning its captured text keeps what the closure
     // keeps; a call that relays one argument's or its receiver's text keeps
     // what that text keeps.
-    if (const auto *lambdaCall = semanticModel.findLambdaCall(*call)) {
-      const LambdaInfo *lambda = semanticModel.findLambda(lambdaCall->lambda);
-      return lambda != nullptr && lambda->capturedTextResult
+    if (const auto *lambdaCall = semanticModel.findLambdaCall(*call))
+      return lambdaCall->capturedTextResult
                  ? capturedTextViews(call->callee().get())
                  : views;
-    }
     if (const ResolvedCallInfo *resolved = semanticModel.findCall(*call)) {
       if (resolved->borrowOrigin == BorrowOriginKind::Argument &&
           resolved->borrowFields.empty() &&
@@ -7228,6 +7227,49 @@ auto SemanticVisitor::Impl::applyFunctionReturnBorrowSummary(
   function.returnBorrowPlace = summary.place;
 }
 
+auto SemanticVisitor::Impl::lambdaReturnBorrow(
+    const Lambda &lambda, const SemanticType &returnType,
+    const std::vector<SemanticType> &parameterTypes, ClassId ownerClass) const
+    -> LambdaReturnBorrow {
+  LambdaReturnBorrow result;
+  result.summary =
+      functionReturnBorrowSummary(returnType, parameterTypes, 0, true,
+                                  IntrinsicKind::None, std::nullopt, true);
+  // A result written as the class's callable pattern result, with the
+  // pattern's pack as its final parameter, is supplied by that pack's
+  // lanes alone, exactly as for a method of the class.
+  std::optional<std::size_t> patternLane;
+  if (const auto pack = callablePatternResultPack(
+          lambda.returnType(), lambda.parameters(), ownerClass)) {
+    std::size_t lanes = 0;
+    for (std::size_t position = *pack; position < parameterTypes.size();
+         ++position) {
+      const SemanticType &lane = parameterTypes[position];
+      if (lane.kind == SemanticType::Reference &&
+          (returnType.referenceAccess == AccessMode::ReadOnly ||
+           lane.referenceAccess == AccessMode::Mutable)) {
+        patternLane = position;
+        ++lanes;
+      }
+    }
+    if (lanes != 1)
+      patternLane.reset();
+  }
+  if (patternLane) {
+    result.origin = BorrowOriginKind::Argument;
+    result.parameter = *patternLane;
+    result.access = returnType.referenceAccess;
+  } else if (result.summary.origin == BorrowOriginKind::Argument &&
+             result.summary.parameters.size() <= 1) {
+    // RFC 0004 elision, as for a function: several eligible reference
+    // parameters leave an elided lambda result ambiguous (Rust E0106).
+    result.origin = result.summary.origin;
+    result.parameter = result.summary.parameter;
+    result.access = result.summary.access;
+  }
+  return result;
+}
+
 auto SemanticVisitor::Impl::isConditionalBorrowResult(
     const SemanticType &type) const -> bool {
   const auto inventory = storedReferenceInventory(type);
@@ -7548,11 +7590,8 @@ auto SemanticVisitor::Impl::callableResultOriginContract(const Call &call) const
     -> bool {
   const SemanticType callee = semanticModel.typeOf(*call.callee());
   if (callee.kind == SemanticType::Lambda) {
-    const LambdaInfo *lambda = semanticModel.findLambda(callee.lambdaId);
-    if (lambda == nullptr && instanceBaseModel != nullptr)
-      lambda = instanceBaseModel->findLambda(callee.lambdaId);
-    return lambda != nullptr &&
-           lambda->returnBorrowOrigin == BorrowOriginKind::Argument &&
+    const std::optional<LambdaInfo> lambda = lambdaInfoFor(callee);
+    return lambda && lambda->returnBorrowOrigin == BorrowOriginKind::Argument &&
            lambda->returnType.kind == SemanticType::Reference &&
            lambda->returnBorrowAccess == lambda->returnType.referenceAccess;
   }
