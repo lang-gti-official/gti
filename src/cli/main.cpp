@@ -1,11 +1,13 @@
 #include "build_progress.h"
 #include "compiler_heap.h"
+#include "gti/background_release.h"
 #include "gti/bindgen/bindgen.h"
 #include "gti/build_inputs.h"
 #include "gti/diagnostic.h"
 #include "gti/driver/artifact.h"
 #include "gti/driver/bindgen_import.h"
 #include "gti/driver/build.h"
+#include "gti/driver/build_memo.h"
 #include "gti/driver/build_report.h"
 #include "gti/driver/build_script.h"
 #include "gti/driver/compilation.h"
@@ -20,6 +22,7 @@
 #include "gti/driver/test_runner.h"
 #include "gti/executable_path.h"
 #include "gti/module_name.h"
+#include "gti/source_prefetch.h"
 #include "gti/support.h"
 #include "gti/target.h"
 #include "gti/work_census.h"
@@ -40,6 +43,7 @@
 #include <iomanip>
 #include <iostream>
 #include <optional>
+#include <ranges>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -276,8 +280,13 @@ struct ProjectOptions {
         (plan->targetKind() == lang::driver::ProjectTargetKind::Executable ||
          plan->targetKind() == lang::driver::ProjectTargetKind::Test);
     const bool enabled = incremental.value_or(eligible && !codegenUnits);
-    return {codegenUnits.value_or(enabled ? 8u : 1u),
-            codegenThreads.value_or(0), enabled};
+    // Optimizing a unit takes long enough to make more of them worthwhile.
+    const bool optimized =
+        plan && (plan->optimization() == lang::OptimizationLevel::O2 ||
+                 plan->optimization() == lang::OptimizationLevel::O3);
+    const unsigned units = !enabled ? 1 : optimized ? 16 : 8;
+    return {codegenUnits.value_or(units), codegenThreads.value_or(0), enabled,
+            !codegenUnits};
   }
 
   std::optional<lang::RawPointerAuditMode> rawPointerAudit;
@@ -536,7 +545,7 @@ void printUsage(std::ostream &stream) {
          "(explicit count overrides the default).\n"
          "      --incremental    Reuse unchanged build work (default for "
          "hosted "
-         "project executables and tests, 8 units).\n"
+         "project executables and tests, 8 units or 16 with -O2 and -O3).\n"
          "      --no-incremental Disable incremental project compilation.\n"
          "      --codegen-threads <N>  Bound code generation workers.\n"
          "      --backend <name> Select llvm or cpp for executable builds "
@@ -1706,10 +1715,9 @@ ArgumentResult parseProjectArguments(int argc, char *argv[],
           << "gti: --incremental requires at least two code generation units\n";
       return ArgumentResult::ExitFailure;
     }
-    if (!options.codegenUnits)
-      options.codegenUnits = 8;
   }
-  if ((options.codegenUnits || options.codegenThreads) &&
+  if ((options.codegenUnits || options.codegenThreads ||
+       options.incremental.value_or(false)) &&
       (!buildsExecutable(options.command) || options.emitMir ||
        options.noBuild || options.backend == lang::BackendKind::Cpp)) {
     std::cerr << "gti: code generation units require an LLVM build\n";
@@ -3216,6 +3224,20 @@ int buildProjectPlan(
     std::filesystem::path *unsupportedLibrary = nullptr) {
   lang::driver::CompiledLibrarySnapshots localLibraries;
   auto &libraries = selectedLibraries ? *selectedLibraries : localLibraries;
+  if (options.useCache && !capturedLibrary) {
+    lang::driver::BuildMemo::open(plan.workspaceRoot() /
+                                  "build/gti/cache/memo");
+    if (const auto loaded = lang::driver::BuildMemo::find(
+            "sources " + plan.output().string())) {
+      std::vector<std::filesystem::path> files;
+      for (const auto name : std::views::split(*loaded, '\x1e'))
+        if (const std::filesystem::path file(
+                std::string(name.begin(), name.end()));
+            file.extension() == ".gti")
+          files.push_back(file);
+      lang::SourcePrefetch::start(std::move(files));
+    }
+  }
   // Configuration precedence: an explicit command-line option, then the
   // manifest's declared toolchain for the selected target, then the existing
   // environment/default discovery order. A declared toolchain deliberately
@@ -3245,9 +3267,15 @@ int buildProjectPlan(
   }
   const std::string cppCompiler =
       lang::driver::discoverNativeCompiler(selectedCxx);
+  std::vector<std::string> compilers{cppCompiler};
+  if (cCompiler)
+    compilers.push_back(*cCompiler);
+  const auto identified = lang::driver::identifyCompilers(std::move(compilers));
   lang::driver::NativeInputs nativeInputs = plan.nativeInputs();
   const unsigned nativeJobs = options.jobs.value_or(
       std::min(4u, std::max(1u, std::thread::hardware_concurrency())));
+  const unsigned bodyJobs = options.jobs.value_or(
+      std::min(8u, std::max(1u, std::thread::hardware_concurrency())));
   const bool runsScripts =
       !plan.buildScripts().empty() && !plan.compiledLibrary();
   const auto startScripts = [&] {
@@ -3395,7 +3423,7 @@ int buildProjectPlan(
                   plan.declaredConfigurationFlags(),
                   plan.rawPointerAuditLibraryFindings())
                   .withBackend(plan.backend())
-                  .withMirLoweringJobs(nativeJobs)
+                  .withMirLoweringJobs(bodyJobs)
                   .withLlvmCodegenUnits(codegen)
                   .withCompileLimits(plan.compileLimits()),
               toolchain, plan.generatedSource(), plan.output(), cppCompiler,
@@ -3431,6 +3459,8 @@ int buildProjectPlan(
     *capturedLibrary = {result.compiledLibrarySnapshot,
                         result.compiledSourceFiles,
                         result.compiledPackageProof};
+  if (options.useCache && !capturedLibrary)
+    lang::driver::BuildMemo::save();
   progress.finish(status == exitCode(ExitStatus::Success));
   return status;
 }
@@ -4072,6 +4102,7 @@ struct WorkCensusReport {
 
 int runProject(const ProjectOptions &options, const char *driver) {
   const WorkCensusReport workReport{options.verbose};
+  lang::BackgroundRelease::start();
   lang::BuildInputs::record();
   std::vector<std::filesystem::path> sourceOnlyLibraries;
   while (true) {

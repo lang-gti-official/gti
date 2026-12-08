@@ -542,6 +542,13 @@ void SemanticVisitor::Impl::SemanticCatalog::forEachSymbol(Visit visit) {
       visit(enumerator.symbol);
 }
 
+std::size_t SemanticVisitor::Impl::SemanticCatalog::TypeHash::operator()(
+    const SemanticType &type) const {
+  StagedHash hash;
+  hash.type(type);
+  return hash.value;
+}
+
 void SemanticVisitor::Impl::SemanticCatalog::seal() {
   assert(!sealed);
   forEachSymbol([](Symbol &symbol) { symbol.overloads.freeze(); });
@@ -552,6 +559,7 @@ void SemanticVisitor::Impl::SemanticCatalog::seal() {
         return owner.requiresConcurrentProfile();
       });
   sealedShape = std::make_shared<const std::vector<std::size_t>>(shape());
+  typeFacts = std::make_shared<typename decltype(typeFacts)::element_type>();
   sealed = true;
 }
 
@@ -660,6 +668,8 @@ auto SemanticVisitor::Impl::SemanticCatalog::clone(CallableCopy mode) const
     copy.sealedShape =
         share ? sealedShape
               : std::make_shared<const std::vector<std::size_t>>(*sealedShape);
+  if (share)
+    copy.typeFacts = typeFacts;
   if (!share)
     copy.rebindCallables();
   return copy;
@@ -1692,7 +1702,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       }
       return std::nullopt;
     }
-    // A procedural closure can reach deferred standard-library definitions
+    // A procedural closure can reach deferred definitions of a library
     // through concrete instances. Resolve this frontier together before
     // lowering an incomplete program. The owning attempt restores its charges
     // and rebuilds HIR with the normal body checks. A worker, a held-back
@@ -1705,8 +1715,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         auto found = pendingMacroDefinitions.find(instance.declaration);
         if (found == pendingMacroDefinitions.end() ||
             bodies->state(found->second) != BodyState::Deferred ||
-            !deferredBodyIndex.contains(found->second) ||
-            !sourceGraph->isCompilerTrusted(instance.sourceUnit))
+            !deferredBodyIndex.contains(found->second))
           continue;
         noteBodyNeed(found->second);
         requested = true;

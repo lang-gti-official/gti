@@ -10,7 +10,8 @@ class SemanticModel;
 struct FunctionInfo;
 [[nodiscard]] std::string packageBorrowContract(const FunctionInfo &);
 struct SymbolRecord;
-[[nodiscard]] std::string packageStorageKey(std::string_view scope,
+class SourceGraph;
+[[nodiscard]] std::string packageStorageKey(const SourceGraph &,
                                             const SymbolRecord &);
 class HirProgram;
 

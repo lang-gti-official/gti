@@ -1,5 +1,6 @@
 #include "gti/frontend.h"
 #include "gti/ast_clone.h"
+#include "gti/background_release.h"
 
 #include "diagnostic_registry.h"
 #include "gti/compiled_template_body.h"
@@ -16,6 +17,7 @@
 #include "gti/support.h"
 #include "mir_body_verification_key.h"
 #include "mir_borrow_audit_diagnostics.h"
+#include "mir_carrier_flow.h"
 #include "mir_verification_session.h"
 #include <cstdint>
 #include <cstdlib>
@@ -29,6 +31,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -738,6 +741,7 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                     }))
       continue;
     if (error.borrow.kind == MirBorrowRejectionKind::UnrepresentedRetention ||
+        error.borrow.kind == MirBorrowRejectionKind::CallerRetention ||
         error.borrow.kind == MirBorrowRejectionKind::ErasedRetention) {
       std::optional<SourceSpan> span = error.source;
       const auto [lowered, source] =
@@ -761,6 +765,9 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                 ? "This callable type cannot represent the input lifetimes "
                   "retained by its target. Use a direct call that preserves "
                   "the target's retention contract."
+            : error.borrow.kind == MirBorrowRejectionKind::CallerRetention
+                ? "This stores text in something that outlives this function, "
+                  "but nothing there keeps the text's owner unchanged."
                 : "This call stores borrowed text, but its input has no "
                   "represented "
                   "owner lifetime or proof that it is ownerless.",
@@ -1590,7 +1597,42 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
     const ProgressScope progress(options.progress, ProgressPhase::Parsing, {},
                                  result.sourceGraph.compilationOrder().size());
     std::size_t completed = 0;
-    for (const SourceUnitId unitId : result.sourceGraph.compilationOrder()) {
+    // What a previous build kept of each unit is read on several threads.
+    struct Kept {
+      std::string sourceKey;
+      std::string bodyKey;
+      std::optional<CachedParsedUnit> parsed;
+    };
+    const auto &order = result.sourceGraph.compilationOrder();
+    std::vector<Kept> kept(order.size());
+    const auto readKept = [&](std::size_t index, MirCarrierAnalysis *) {
+      const SourceUnit *unit =
+          std::as_const(result.sourceGraph).findUnit(order[index]);
+      const auto *source =
+          unit ? result.sources.find(unit->path.string()) : nullptr;
+      if (!source)
+        return;
+      auto &row = kept[index];
+      if (macroStore)
+        row.sourceKey = mir_detail::stagedSourceKey(*unit, *source);
+      if (!options.cache && options.bodyStore && !unit->compiledTemplate &&
+          unit->embeddedFiles.empty() && unit->tokens &&
+          source->size() <= compiledTemplateSyntaxLimit &&
+          !options.completionOffset && result.sourceValid) {
+        row.bodyKey = options.bodyStore->keyFor(*unit, *source);
+        if (!row.bodyKey.empty())
+          if (const auto bytes = options.bodyStore->read(row.bodyKey))
+            row.parsed = readParsedBodies(*bytes, *unit, *source);
+      }
+    };
+    if (macroStore || (options.bodyStore && !options.cache))
+      MirBodyWorkers::run(
+          std::min<unsigned>(
+              {static_cast<unsigned>(std::max<std::size_t>(order.size(), 1)),
+               8u, std::max(1u, std::thread::hardware_concurrency())}),
+          order.size(), nullptr, MirBodyWorkers::Input::Detached, readKept);
+    for (std::size_t at = 0; at < order.size(); ++at) {
+      const SourceUnitId unitId = order[at];
       SourceUnit *unit = result.sourceGraph.findUnit(unitId);
       if (unit == nullptr) {
         continue;
@@ -1613,19 +1655,13 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
       std::string bodyKey;
       const auto *bodySource = result.sources.find(unit->path.string());
       if (macroStore && bodySource)
-        unit->stagedMacroSourceKey =
-            mir_detail::stagedSourceKey(*unit, *bodySource);
-      if (!cached && options.bodyStore && !unit->compiledTemplate &&
-          unit->embeddedFiles.empty() && unit->tokens && bodySource &&
-          bodySource->size() <= compiledTemplateSyntaxLimit &&
-          !options.completionOffset && result.sourceValid) {
-        bodyKey = options.bodyStore->keyFor(*unit, *bodySource);
-        if (!bodyKey.empty())
-          if (auto bytes = options.bodyStore->read(bodyKey))
-            if ((cached = readParsedBodies(*bytes, *unit, *bodySource))) {
-              ++options.bodyStore->reusedUnits;
-              unit->tokens.reset();
-            }
+        unit->stagedMacroSourceKey = std::move(kept[at].sourceKey);
+      if (!cached) {
+        bodyKey = std::move(kept[at].bodyKey);
+        if ((cached = std::move(kept[at].parsed))) {
+          ++options.bodyStore->reusedUnits;
+          unit->tokens.reset();
+        }
       }
       if (cached) {
         unitDeclarations = std::move(cached->declarations);
@@ -2011,6 +2047,7 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
   HirLoweringResult hir;
   bool includeLibraryBodies = options.lowerLibraryOnlyInstanceBodies;
   TrustedBodyAnalysis trustedBodies = options.trustedBodies;
+  bool bindPackages = true;
   const auto applyAuditPolicy = [&] {
     if (!options.reportLibraryAuditFindings)
       dropTrustedAuditFindings(result.diagnostics, result.sourceGraph);
@@ -2242,7 +2279,7 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
     }
 
     for (;;) {
-      hir = lowerHir(result, semantic, includeLibraryBodies);
+      hir = lowerHir(result, semantic, includeLibraryBodies, bindPackages);
       // Late demand may report diagnostics in the bodies it analysed.
       const auto &semanticErrors = semantic.errors();
       for (std::size_t index = semanticDiagnosticCount;
@@ -2298,10 +2335,29 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
         hir = {};
         continue;
       }
+      // A package's function says which storage it accesses, but not which
+      // part of it. If that rejects the program, judge it by the sources.
+      if (result.mirBorrowRejected && bindPackages &&
+          std::ranges::any_of(result.hir.packageEntries(), [](const auto &row) {
+            return !row.second.record->application &&
+                   !row.second.storage.empty();
+          })) {
+        bindPackages = false;
+        trustedBodies = TrustedBodyAnalysis::Complete;
+        result.mirBorrowRejected = false;
+        result.hirValid = result.failureMetadataValid = result.mirValid = false;
+        result.mir = {};
+        result.failureMetadata = {};
+        result.hir = {};
+        break;
+      }
       result.semantics = semantic.takeModel();
       if (options.retainBodyQueryContext) {
         semantic.detachBodyQueryContext();
         result.bodyQueryContext = std::move(semanticOwner);
+      } else {
+        BackgroundRelease::release(
+            std::shared_ptr<SemanticVisitor>(std::move(semanticOwner)));
       }
       return result;
     }
@@ -2324,7 +2380,8 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
 
 HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
                                      SemanticVisitor &semantic,
-                                     bool includeLibraryBodies) const {
+                                     bool includeLibraryBodies,
+                                     bool bindPackages) const {
   if (options.workMetrics != nullptr)
     ++options.workMetrics->hirPasses;
   const auto hirStart = std::chrono::steady_clock::now();
@@ -2381,9 +2438,10 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
           scope.trustedUnits.push_back(unit.id);
     }
     if (options.lowerReachableOnly && includeLibraryBodies &&
-        !options.lowerEntryUnitOnly)
+        !options.lowerEntryUnitOnly && bindPackages)
       scope.packageGraph = &result.sourceGraph;
     scope.packageConstructors = options.retainApplicationBodies;
+    scope.executableRootsOnly = options.lowerExecutableRootsOnly;
     return HirLowerer(options.target, scope)
         .lower(result.program, semantic.model(), semantic);
   }();

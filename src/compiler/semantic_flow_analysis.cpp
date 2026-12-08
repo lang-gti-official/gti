@@ -847,7 +847,8 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
     }
   };
   for (const auto &step : plan.steps) {
-    if (step.role != ProgramInitializationStepRole::Initializer)
+    if (step.role != ProgramInitializationStepRole::Initializer ||
+        unitChecked(step.sourceUnit))
       continue;
     const auto *binding = step.declaration
                               ? semanticModel.findBinding(*step.declaration)
@@ -862,7 +863,7 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
           {.kind = ProgramEffectOwnerKind::Initializer, .id = step.symbol}, 0);
   }
   for (const auto &step : plan.steps)
-    if (step.requiresSourceCleanup)
+    if (step.requiresSourceCleanup && !unitChecked(step.sourceUnit))
       visit(visit,
             {.kind = ProgramEffectOwnerKind::ProgramCleanup, .id = step.symbol},
             0);
@@ -1373,7 +1374,8 @@ auto SemanticVisitor::Impl::recordProgramOperatorTargetEffects(
                                  .receiverMode = operation.receiverMode},
                                 semanticPlace(*receiver));
   if ((operation.dispatch != CallDispatch::Static && !exactVirtual) ||
-      target == nullptr || !target->genericParameters.empty()) {
+      target == nullptr ||
+      (!target->genericParameters.empty() && operation.typeArguments.empty())) {
     addUnknownProgramEffect(
         expression,
         "an overloaded operation has no closed static GTI target set");
@@ -1389,9 +1391,11 @@ auto SemanticVisitor::Impl::recordProgramOperatorTargetEffects(
   } else {
     const ProgramEffectOwner effect{.kind = ProgramEffectOwnerKind::Function,
                                     .id = target->id};
-    if (target->ownerClass != 0 &&
-        !classInfo(target->ownerClass).genericParameters.empty())
-      recordConcreteProgramEffect(effect, operation.dispatchOwner, {}, {},
+    if (!operation.typeArguments.empty() ||
+        (target->ownerClass != 0 &&
+         !classInfo(target->ownerClass).genericParameters.empty()))
+      recordConcreteProgramEffect(effect, operation.dispatchOwner,
+                                  operation.typeArguments, {},
                                   tokenSpan(expressionToken(expression)));
     else
       addProgramEffectEdge(effect, expression);
@@ -1930,7 +1934,7 @@ auto SemanticVisitor::Impl::recordProgramCallEffectTargets(
     recordProgramArgumentBoundaryEffects(lambda->parameterTypes,
                                          call->arguments());
     addProgramEffectEdge(
-        {.kind = ProgramEffectOwnerKind::Lambda, .id = lambda->lambda},
+        {.kind = ProgramEffectOwnerKind::Lambda, .id = lambda->type.lambdaId},
         expression);
     return;
   }
@@ -2324,6 +2328,21 @@ auto SemanticVisitor::Impl::reportProgramInitializationAccess(
   diagnostics.push_back(std::move(diagnostic));
 }
 
+// A package's native code does not say which storage it reaches through which
+// call, as these checks report it. Analyse such a body from its source.
+void SemanticVisitor::Impl::needInitializerBody(ProgramEffectOwner owner) {
+  if (owner.kind != ProgramEffectOwnerKind::Function)
+    return;
+  const auto *function = semanticModel.findFunction(owner.id);
+  const auto *body = function ? function->bodyDeclaration() : nullptr;
+  if (!body || !boundPackageBody(*body))
+    return;
+  const auto *unit = sourceGraph->findUnit(
+      sourceGraph->sourceUnitForPath(body->name().source.text()));
+  if (unit && unit->checkedFunctions->at(body->name().position).accessesStorage)
+    initializerBodyNeeds.push_back(body);
+}
+
 auto SemanticVisitor::Impl::validateProgramInitializationEffects(
     const ProgramInitializationPlan &plan) -> void {
   std::unordered_map<SymbolId, ProgramInitializationStepId> stepForSymbol;
@@ -2333,7 +2352,8 @@ auto SemanticVisitor::Impl::validateProgramInitializationEffects(
   }
   for (const ProgramInitializationStep &initializer : plan.steps) {
     if (initializer.threadLocal ||
-        initializer.role == ProgramInitializationStepRole::DataOnly) {
+        initializer.role == ProgramInitializationStepRole::DataOnly ||
+        unitChecked(initializer.sourceUnit)) {
       continue;
     }
     if (initializer.declaration->isConstexpr()) {
@@ -2354,6 +2374,7 @@ auto SemanticVisitor::Impl::validateProgramInitializationEffects(
           }
           // Late demand must not analyse a body this validation relied on.
           initializerEffectOwners.insert(owner);
+          needInitializerBody(owner);
           const auto found = programEffects.find(owner);
           if (found != programEffects.end()) {
             const ProgramEffectSummary &summary = found->second;
@@ -2401,7 +2422,7 @@ void SemanticVisitor::Impl::validateProgramCleanupEffects(
   for (const auto &step : plan.steps)
     stepForSymbol.emplace(step.symbol, step.id);
   for (const auto &step : plan.steps) {
-    if (!step.requiresSourceCleanup)
+    if (!step.requiresSourceCleanup || unitChecked(step.sourceUnit))
       continue;
     std::unordered_set<ProgramEffectOwner, ProgramEffectOwnerHash> visited;
     const auto report = [&](SourceSpan span, const std::string &reason,
@@ -2426,6 +2447,7 @@ void SemanticVisitor::Impl::validateProgramCleanupEffects(
       if (!visited.insert(owner).second)
         return false;
       initializerEffectOwners.insert(owner);
+      needInitializerBody(owner);
       const auto found = programEffects.find(owner);
       if (found == programEffects.end())
         return false;
@@ -2553,7 +2575,7 @@ auto SemanticVisitor::Impl::finalizeProgramInitialization(
   }
   const auto savedEffectOwner = currentProgramEffectOwner;
   for (const auto &step : plan.steps) {
-    if (!step.requiresSourceCleanup)
+    if (!step.requiresSourceCleanup || unitChecked(step.sourceUnit))
       continue;
     const auto *binding = semanticModel.findBinding(*step.declaration);
     if (!binding)
@@ -8518,8 +8540,8 @@ auto SemanticVisitor::Impl::appendReadOnlyPlaceContext(
         "owner; otherwise keep this operation read-only.");
   } else if (symbol->lambdaCapture) {
     diagnostic.hints.emplace_back(
-        "This capture is an immutable value snapshot; changing its source "
-        "binding does not make the captured value mutable.");
+        "This capture is an immutable value snapshot; capture it as "
+        "'[mut name]' to let the body change the lambda's own value.");
   } else if (symbol->constant) {
     diagnostic.hints.emplace_back(
         "A constant cannot be mutated; use separate mutable storage if a "
@@ -9569,7 +9591,8 @@ auto SemanticVisitor::Impl::tracksValueState(const Symbol &symbol) const
     -> bool {
   const bool localValue =
       symbol.bindingKind == SemanticBindingKind::LocalVariable ||
-      symbol.bindingKind == SemanticBindingKind::Parameter;
+      symbol.bindingKind == SemanticBindingKind::Parameter ||
+      symbol.bindingKind == SemanticBindingKind::LambdaCapture;
   return localValue && symbol.type.kind != SemanticType::Reference &&
          (typeTraits(symbol.type).movable || packRequiresMove(symbol.type));
 }
@@ -9618,14 +9641,15 @@ auto SemanticVisitor::Impl::receiverStateSymbol() -> Symbol * {
 
 auto SemanticVisitor::Impl::placeForSymbol(Symbol &symbol) -> SemanticPlace {
   // A by-reference capture is a checked reference held by the closure
-  // environment. Inside the body its referent places follow the same overlap
-  // rules as a reference parameter's.
+  // environment, and a by-value capture is an object it owns. Inside the body
+  // their places follow the same overlap rules as a reference parameter's and
+  // a local's.
   if (symbol.bindingKind == SemanticBindingKind::LocalVariable ||
       symbol.bindingKind == SemanticBindingKind::Parameter ||
       symbol.bindingKind == SemanticBindingKind::GlobalVariable ||
       symbol.bindingKind == SemanticBindingKind::StaticField ||
       (symbol.bindingKind == SemanticBindingKind::LambdaCapture &&
-       symbol.type.kind == SemanticType::Reference && !analyzingCaptureList)) {
+       !analyzingCaptureList)) {
     return {.root = &symbol, .rootIdentity = toolingSymbolFor(symbol)};
   }
   if (symbol.bindingKind == SemanticBindingKind::Field &&
@@ -10012,6 +10036,33 @@ auto SemanticVisitor::Impl::reportUnavailablePlace(
   appendMoveContext(diagnostics.back(), state.moveOrigins);
 }
 
+auto SemanticVisitor::Impl::validateCallReceiverAvailable(
+    const SemanticPlace &place, const Token &use, const Token &location)
+    -> bool {
+  if (place.root == nullptr || bodyFlow.deferredGenericFlow)
+    return true;
+  const bool whole = place.root->valueState != ValueState::Available;
+  const ProjectedValueState *part =
+      whole ? nullptr : unavailableProjectedState(place);
+  if (!whole && part == nullptr)
+    return true;
+  // A value moved before the call was already reported where it was read.
+  const SemanticMoveOrigins &moves =
+      whole ? place.root->moveOrigins : part->moveOrigins;
+  const SourceSpan call = tokenSpan(location);
+  const bool movedByArgument = std::any_of(
+      moves.sites.begin(), moves.sites.end(), [&](const SourceSpan &site) {
+        return site.source == call.source && site.start > call.start;
+      });
+  if (!movedByArgument)
+    return true;
+  if (whole)
+    reportUnavailableValue(use, *place.root, place.root->declaration.lexeme);
+  else
+    reportUnavailablePlace(use, *part, &place);
+  return false;
+}
+
 auto SemanticVisitor::Impl::validateProjectedPlaceRead(const Expr &expression)
     -> void {
   if (std::find(suppressedProjectedPlaceReads.begin(),
@@ -10080,15 +10131,17 @@ auto SemanticVisitor::Impl::packRequiresMove(const SemanticType &type) const
 }
 
 auto SemanticVisitor::Impl::reportUnavailableValue(const Token &use,
-                                                   const Symbol &symbol)
+                                                   const Symbol &symbol,
+                                                   std::string_view name)
     -> void {
   if (bodyFlow.deferredGenericFlow) {
     return;
   }
+  const std::string value(name.empty() ? std::string_view(use.lexeme) : name);
   report(use,
          symbol.valueState == ValueState::Moved
-             ? "Value '" + use.lexeme + "' has already been moved."
-             : "Value '" + use.lexeme +
+             ? "Value '" + value + "' has already been moved."
+             : "Value '" + value +
                    "' may have been moved on another control-flow path.",
          "GTI-S2018");
   appendMoveContext(diagnostics.back(), symbol.moveOrigins);
@@ -11435,7 +11488,7 @@ auto SemanticVisitor::Impl::rawResultQuery(const ResolvedCallInfo &resolved,
     requestSession.rawResultQueries = std::make_shared<RawResultQueryState>();
   auto state = requestSession.rawResultQueries;
   const auto ownerTypes = owner.kind == SemanticType::Class
-                              ? owner.arguments
+                              ? owner.arguments.items()
                               : std::vector<SemanticType>{};
   const auto ownerValues = owner.kind == SemanticType::Class
                                ? owner.valueArguments
@@ -13777,7 +13830,7 @@ auto SemanticVisitor::Impl::validateRawCallAccesses(
     }
   }
   if (lambda)
-    if (const auto *info = semanticModel.findLambda(lambda->lambda);
+    if (const auto *info = semanticModel.findLambda(lambda->type.lambdaId);
         info && info->rawAccessFreeType != SemanticType::Unknown &&
         info->rawAccessFreeType == semanticModel.typeOf(*call->callee()))
       return;
@@ -15344,6 +15397,13 @@ auto SemanticVisitor::Impl::isComparable(SemanticType left, SemanticType right,
     return numericResult(left, right, leftExpression, rightExpression) !=
            SemanticType::Unknown;
   }
+  // Assignable objects need not be comparable. Neither a closure nor a payload
+  // enum is one primitive value.
+  if (left.kind == SemanticType::Lambda || right.kind == SemanticType::Lambda)
+    return false;
+  if (const auto enumeration = enumTypeFor(left);
+      enumeration && enumeration->payload)
+    return false;
   if ((left == SemanticType::CString && right == SemanticType::NullPtr) ||
       (right == SemanticType::CString && left == SemanticType::NullPtr)) {
     return true;

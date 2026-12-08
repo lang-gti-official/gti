@@ -1369,6 +1369,7 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
       compatibility = &localCompatibility;
     }
     MirBodyAnalysisManager analyses;
+    analyses.verifyEdits = request.options.verifyMir;
     if (request.options.verifyMir)
       analyses.verifiedInput = &result.sourceMir;
     MirPassContext context{

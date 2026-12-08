@@ -434,6 +434,10 @@ private:
                                *stage) != FreshObjectStorage::Element)
           throw BackendUnsupportedError(
               "LLVM nested hierarchy destination is not admitted");
+      }
+      if (hierarchy ||
+          containsHierarchyStorage(session.program().mir(), type)) {
+        // The aggregate's own storage is its producer's destination.
         const MirInstruction *outer = nullptr;
         for (const auto &block : input.blocks)
           for (const auto &candidate : block.instructions)
@@ -1981,6 +1985,9 @@ private:
       }
       if ((instruction.operation == MirOperation::Equal ||
            instruction.operation == MirOperation::NotEqual) &&
+          // An object's SSA value is its address, which is not its identity.
+          !addressValue(session.program().mir(),
+                        instruction.operands.at(0).type) &&
           session.layouts()
               .get(instruction.operands.at(0).type)
               .value->isPointerTy()) {

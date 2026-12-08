@@ -2,6 +2,7 @@
 #include "gti/build_inputs.h"
 
 #include "build_source_identity.h"
+#include "gti/driver/artifact.h"
 #include "gti/driver/build.h"
 #include "gti/driver/process.h"
 #include "gti/target.h"
@@ -561,7 +562,7 @@ void appendOutput(NativeInputs &inputs, const BuildScriptPlan &plan,
 
 std::optional<std::vector<std::string>> buildScriptCommand(
     const ProjectBuildPlan &project, const BuildScriptPlan &script,
-    const BuildScriptExecutionOptions &options,
+    const BuildScriptExecutionOptions &options, const std::string &identity,
     const std::filesystem::path &output, BuildScriptExecutionResult &result) {
   if (!script.source) {
     return script.command;
@@ -580,6 +581,37 @@ std::optional<std::vector<std::string>> buildScriptCommand(
                                     : ".build-script.gti.o");
   const std::filesystem::path executable =
       script.outputDirectory / "build-script-host";
+  std::vector<std::string> command{
+      executable.string(),
+      output.string(),
+      script.packageRoot.string(),
+      script.outputDirectory.string(),
+      targetTriple(TargetInfo::host()),
+      targetTriple(project.target()),
+      project.target().os,
+      project.profileName(),
+      std::to_string(options.jobs),
+      options.cCompiler,
+      options.cppCompiler,
+  };
+  // The program is the one last built here while every file that went into it
+  // is unchanged.
+  const BuildInputs::Apart apart;
+  const std::filesystem::path inputsFile =
+      script.outputDirectory / ".build-script-host.inputs";
+  const std::string inputsHeader =
+      identity + ' ' + options.hostToolchain->standardLibrary.root.string() +
+      ' ' + options.hostToolchain->runtimeLibrary.string() + '\n';
+  const auto last = [&] {
+    const BuildInputs::Unnoted unnoted;
+    return readFile(inputsFile);
+  }();
+  if (last && last->size() > inputsHeader.size() &&
+      last->starts_with(inputsHeader) &&
+      BuildInputs::unchanged(
+          std::string_view(*last).substr(inputsHeader.size()))) {
+    return command;
+  }
   std::optional<BuildCachePolicy> hostCache;
   if (project.backend() == BackendKind::Llvm) {
     hostCache = BuildCachePolicy{
@@ -657,19 +689,14 @@ std::optional<std::vector<std::string>> buildScriptCommand(
     return std::nullopt;
   }
 
-  return std::vector<std::string>{
-      executable.string(),
-      output.string(),
-      script.packageRoot.string(),
-      script.outputDirectory.string(),
-      targetTriple(TargetInfo::host()),
-      targetTriple(project.target()),
-      project.target().os,
-      project.profileName(),
-      std::to_string(options.jobs),
-      options.cCompiler,
-      options.cppCompiler,
-  };
+  BuildInputs::noteWritten(executable);
+  if (const auto inputs = BuildInputs::describe(); !inputs.empty()) {
+    const auto staged = stagedArtifactPath(inputsFile);
+    if (writeArtifact(staged, inputsHeader + inputs) ==
+        ArtifactWriteStatus::Success)
+      static_cast<void>(publishArtifact(staged, inputsFile));
+  }
+  return command;
 }
 
 struct PreparedScript {
@@ -712,7 +739,7 @@ prepareBuildScripts(const ProjectBuildPlan &plan,
     entry.identity = std::move(*identity);
     if (!reusableState(plan, script)) {
       entry.command =
-          buildScriptCommand(plan, script, options,
+          buildScriptCommand(plan, script, options, entry.identity,
                              script.outputDirectory / outputFilename, result);
       if (!entry.command) {
         return {};
@@ -785,7 +812,8 @@ BuildScriptExecutionResult runBuildScripts(
     }
 
     if (!command) {
-      command = buildScriptCommand(plan, script, options, output, result);
+      command = buildScriptCommand(plan, script, options, stateIdentity, output,
+                                   result);
       if (!command) {
         return result;
       }
@@ -858,7 +886,10 @@ std::future<BuildScriptExecutionResult>
 startBuildScripts(const ProjectBuildPlan &plan,
                   BuildScriptExecutionOptions options) {
   BuildScriptExecutionResult result;
-  auto prepared = prepareBuildScripts(plan, options, result);
+  auto prepared = [&] {
+    const BuildInputs::Apart apart;
+    return prepareBuildScripts(plan, options, result);
+  }();
   const bool failed = prepared.size() != plan.buildScripts().size();
   // A thread's stack is too small for the compiler.
   const bool compiles =

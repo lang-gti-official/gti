@@ -581,7 +581,8 @@ builder seals the value only after every inventory check passes, never
 re-checking a seal it has just computed, and each consumer verifies the seal
 once; an unsealed program is rejected. Outside validation mode neither prints
 the program. Each consumer verifies the complete inventory once in either
-mode. `verifiedLoweredProgram` returns a
+mode, and verifies the optimized MIR itself only in validation mode: the
+frontend verified the MIR it was built from. `verifiedLoweredProgram` returns a
 `VerifiedLoweredProgram`, owning evidence about that exact immutable value.
 A seal match alone is insufficient: the deterministic inspection print is not
 an exhaustive serialization of every verified invariant. For example, changing
@@ -6691,7 +6692,9 @@ metadata references and attached metadata survive this early pruning. The
 ordinary worker cleanup and linkage restoration still run. Bounded workers parse
 one unit at a time into their own LLVM contexts and create their own target
 machines. They run machine-code generation without a second IR optimization
-pipeline. The driver links and caches the resulting objects in unit order.
+pipeline. An incremental `-O2` or `-O3` executable instead
+[optimizes each unit separately](build-and-driver.md#optimizing-in-units).
+The driver links and caches the resulting objects in unit order.
 Failures are reported in unit order after joining all workers, with no
 partial backend artifact returned. Compiler validation checks definition
 coverage, linkage and the LLVM verifier for each partition.

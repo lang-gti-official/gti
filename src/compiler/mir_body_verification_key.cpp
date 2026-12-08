@@ -265,6 +265,7 @@ public:
     }
   }
   void write(const TokenSourceName &value) { write(value.text()); }
+  void write(const SemanticTypeList &value) { write(value.items()); }
   void write(const LambdaTypeContext &value) { write(value.arguments()); }
   void write(const UpdateArithmeticDomain &value) { write(value.type()); }
 

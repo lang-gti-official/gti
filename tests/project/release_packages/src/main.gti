@@ -1,0 +1,6 @@
+import numbers;
+int main() {
+    if (numbers::twice(4) != 8) return 1;
+    if (numbers::mix(30) != 40) return 2;
+    return numbers::row(0).get();
+}

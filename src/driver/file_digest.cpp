@@ -1,5 +1,6 @@
 #include "file_digest.h"
 #include "gti/build_inputs.h"
+#include "gti/driver/build_memo.h"
 #include <array>
 #include <fstream>
 #include <map>
@@ -62,7 +63,20 @@ std::optional<FileDigest> digestCompilerImage(const std::filesystem::path &path,
   const std::lock_guard lock(mutex);
   if (const auto found = digests.find(path); found != digests.end())
     return found->second;
-  auto digest = digestFile(path, errorMessage);
+  // As Cargo asks rustc about itself again only when its file changes.
+  const auto stamp = InputStamp::of(path);
+  std::string key = "compiler " + path.string();
+  std::string prefix;
+  for (const auto value :
+       {stamp.size, stamp.modifiedNs, stamp.changedNs, stamp.inode})
+    prefix += std::to_string(value) + ' ';
+  std::optional<FileDigest> digest;
+  if (const auto known = BuildMemo::find(key);
+      known && stamp != InputStamp{} && known->starts_with(prefix) &&
+      known->size() == prefix.size() + 64)
+    digest = FileDigest{known->substr(prefix.size()), stamp.size};
+  else if ((digest = digestFile(path, errorMessage)))
+    BuildMemo::set(std::move(key), prefix + digest->hash);
   if (digest)
     digests.emplace(path, *digest);
   return digest;

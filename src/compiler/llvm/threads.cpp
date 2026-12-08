@@ -221,7 +221,7 @@ bool nativeThreadTaskAdapter(const MirProgram &program,
     return false;
   if (adapter.functionTarget) {
     const auto *target = program.findFunctionInstance(*adapter.functionTarget);
-    if (!target || target->definitionKind != MirDefinitionKind::Source ||
+    if (!target || !program.definedFunction(*target) ||
         target->linkage != LanguageLinkage::Gti ||
         target->returnType != adapter.resultType ||
         !target->parameterTypes.empty() || target->pureVirtual ||
@@ -248,7 +248,7 @@ bool nativeThreadTaskAdapter(const MirProgram &program,
     if (!target || target->type != adapter.taskType ||
         target->returnType != adapter.resultType ||
         !target->parameterTypes.empty() ||
-        adapter.targetInvocation != CallableInvocationCapability::Read)
+        adapter.targetInvocation != target->capability)
       return false;
   }
   if (adapter.scoped)

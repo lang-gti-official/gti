@@ -25,6 +25,10 @@ enum class OptimizationLevel {
 };
 
 struct OptimizationOptions {
+  // Verifies the input, every edit batch and the output, and replays every
+  // transformation from the input. The frontend has already verified the MIR
+  // it accepts, so this checks the optimizer itself: the driver asks for it
+  // only under GTI_COMPILER_VALIDATION.
   bool verifyMir = true;
 };
 

@@ -914,7 +914,9 @@ trailing parameters; there is no result-context inference. A written suffix
 must supply every non-defaulted type parameter; once it supplies a value, it
 must also supply every non-defaulted value parameter. An omitted value may
 still be inferred from a fixed-array argument when the suffix writes only type
-arguments. The full concrete values are retained by semantic selection,
+arguments. A written argument is not inferred again: a call argument of another
+type converts to the resulting parameter as it would for a function that is not
+generic, so `same<int64_t>(4)` passes an `int64_t`. The full concrete values are retained by semantic selection,
 concrete reanalysis, HIR, MIR, and the detached lowered instance inventory.
 Constructor-local value parameters remain inference-only, cannot declare a
 default, and cannot shadow an enclosing class or struct generic parameter.
@@ -2048,8 +2050,24 @@ but cannot let local, by-value-parameter or temporary payloads escape. Every
 alternative must be handled exactly once unless a
 `default` arm is present. A complete payload switch is exhaustive for return,
 ownership-state, loan, HIR, and MIR control-flow analysis. `GTI-S2067` owns
-payload declaration, construction, and pattern/exhaustiveness, local-value
-containment, and callable-boundary failures.
+payload declaration, construction, pattern/exhaustiveness, comparison,
+local-value containment, and callable-boundary failures.
+
+Two values of one payload enum type compare with `==` and `!=`. They are equal
+when they have the same case and each pair of its fields, in order, is equal
+by the field type's own `==`; `!=` is the negation. So a nested enum compares
+its own case and fields, text compares its characters, a NaN field is unequal
+to itself, a class field calls its `operator==`, and a reference field compares
+its referents. Both operands are borrowed read-only for the comparison and
+neither is copied or moved, so move-only fields compare too. Fields after the
+first unequal pair are not compared, and a field's `operator==` can fail as any
+other call.
+
+Every field of every case needs a usable `==`: two read-only values of its type
+must compare as `bool` without special access. A class without a public
+`operator==` and a fixed array have none. Otherwise the comparison is rejected
+with `GTI-S2067`, whichever cases the values have, and the enum does not satisfy
+`std::equality_comparable`. Payload enums have no order and no hash.
 
 ## 3.9 Operators And Contextual Conversion
 

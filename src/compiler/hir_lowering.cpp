@@ -26,6 +26,7 @@ public:
         expressionCache(scope.expressionCache),
         packageGraph(scope.packageGraph),
         packageConstructors(scope.packageConstructors),
+        executableRootsOnly(scope.executableRootsOnly),
         omitLibraryOnlyBodies(scope.omitLibraryOnlyBodies),
         trustedUnits(scope.trustedUnits.begin(), scope.trustedUnits.end()),
         trustedSources(scope.trustedSources.begin(),
@@ -318,7 +319,7 @@ private:
                   SemanticInstanceProvider &provider) {
     instanceProvider = &provider;
     packageKeys.reset();
-    packageRoots.clear();
+    packageRoots.reset();
     baseModel = &semantics;
     editedDeclaration = nullptr;
     replacementBody = nullptr;
@@ -355,6 +356,7 @@ private:
     constructorDiscoveryDepths.clear();
     destructorDiscoveryDepths.clear();
     lambdaTargets.clear();
+    programLambdaTargets.clear();
     loweredProgramStorage.clear();
     functionAnalyses.clear();
     constructorAnalyses.clear();
@@ -1305,6 +1307,9 @@ private:
         seedRootDeclarations(space->declarations(), roots, templateContext);
       } else if (const auto *externC = stmtAs<ExternCDecl>(statement.get())) {
         seedRootDeclarations(externC->declarations(), roots, templateContext);
+      } else if (executableRootsOnly &&
+                 !stmtAs<FunctionDecl>(statement.get())) {
+        continue;
       } else if (const auto *alias = stmtAs<TypeAliasDecl>(statement.get())) {
         if (const TypeAliasInfo *info = baseModel->findTypeAlias(*alias))
           seedEnumIdentities(info->type);
@@ -1350,11 +1355,17 @@ private:
           continue;
         }
         if (templateContext || !info->genericParameters.empty()) {
-          seedTemplateSignature(info->returnType, info->parameterTypes);
+          if (!executableRootsOnly)
+            seedTemplateSignature(info->returnType, info->parameterTypes);
           continue;
         }
-        if (info->ownerClass != 0 || (!roots.contains(info->id) &&
-                                      info->linkage != LanguageLinkage::C)) {
+        if (info->ownerClass != 0 ||
+            (!roots.contains(info->id) &&
+             (info->linkage != LanguageLinkage::C ||
+              // Program start and exit call these with no call in the source.
+              (executableRootsOnly && !function->body() &&
+               info->cThreadOperation != CThreadRuntimeOperation::Begin &&
+               info->cThreadOperation != CThreadRuntimeOperation::End)))) {
           continue;
         }
         (void)enqueueFunction(*info, {}, {}, {}, {}, info->returnType,
@@ -2050,31 +2061,20 @@ private:
     }
   }
 
-  [[nodiscard]] static bool lambdaMatchesType(const HirLambda &lambda,
-                                              const SemanticType &type) {
-    return type.kind == SemanticType::Lambda && lambda.type == type;
-  }
-
-  void seedLambdaTarget(const SemanticType &type) {
-    if (type.kind == SemanticType::Lambda) {
-      const auto existing = std::find_if(
-          output.program.lambdas.begin(), output.program.lambdas.end(),
-          [&](const HirLambda &candidate) {
-            return lambdaMatchesType(candidate, type);
-          });
-      if (existing != output.program.lambdas.end()) {
-        lambdaTargets.insert_or_assign(type.lambdaId, existing->id);
-      }
+  // One written lambda has a type, and a HIR lambda, per instance that writes
+  // it, so only the type selects the target. The current body's own lambdas
+  // come first; any other was lowered by the body that wrote it.
+  [[nodiscard]] std::optional<HirLambdaId>
+  lambdaTargetFor(const SemanticType &type) const {
+    for (const auto *targets : {&lambdaTargets, &programLambdaTargets}) {
+      const auto found = targets->find(type.lambdaId);
+      if (found == targets->end())
+        continue;
+      for (const auto &[written, id] : found->second)
+        if (written == type)
+          return id;
     }
-    for (const SemanticType &argument : type.arguments) {
-      seedLambdaTarget(argument);
-    }
-  }
-
-  void seedLambdaTargets(const std::vector<SemanticType> &types) {
-    for (const SemanticType &type : types) {
-      seedLambdaTarget(type);
-    }
+    return std::nullopt;
   }
 
   [[nodiscard]] static bool containsLambdaType(const SemanticType &type) {
@@ -2116,7 +2116,6 @@ private:
   void processClass(std::size_t index) {
     lambdaTargets.clear();
     const HirClassInstance snapshot = output.program.classes[index];
-    seedLambdaTargets(snapshot.typeArguments);
     const ClassTypeInfo *declaration =
         baseModel->findClassType(snapshot.declaration);
     if (declaration == nullptr) {
@@ -2176,6 +2175,14 @@ private:
       seedEnumIdentities(alias->type);
     }
     output.program.classes[index].typeAliases = std::move(aliases);
+    const auto *home = packageGraph
+                           ? packageGraph->findUnit(declaration->sourceUnit)
+                           : nullptr;
+    const bool checkedLibrary =
+        home && baseModel->sourceDebugProfile() == SourceDebugProfile::None &&
+        (home->verifiedPackageBodies ||
+         packageGraph->isCompilerTrusted(home->id)) &&
+        executableRootsOnly;
     std::vector<HirClassField> fields;
     HirBody fieldInitializers;
     std::unordered_set<HirBindingId> fieldBindings;
@@ -2205,8 +2212,10 @@ private:
               ? 0
               : lowerBinding(*field.declaration, info, fieldInitializers);
       fieldBindings.insert(binding);
+      // Each constructor runs its own copy of a default initializer. The
+      // class's copy is only checked, and a library's has been.
       const std::optional<HirValueId> initializer =
-          field.declaration == nullptr
+          field.declaration == nullptr || checkedLibrary
               ? std::nullopt
               : lowerExpression(
                     model->resolvedFieldInitializer(*field.declaration), *model,
@@ -2231,7 +2240,8 @@ private:
                                      fieldInitializers, {*initializer});
     }
     output.program.classes[index].fields = std::move(fields);
-    finalizeLifetimes(fieldInitializers, *model, fieldBindings);
+    if (!checkedLibrary)
+      finalizeLifetimes(fieldInitializers, *model, fieldBindings);
     ensurePlaceDomain(fieldInitializers);
     finishInitializerSourceDebug(fieldInitializers);
     output.program.classes[index].fieldInitializers =
@@ -2741,6 +2751,22 @@ private:
     return true;
   }
 
+  // Whether the package says what callers read from this body, in a row of
+  // the file that holds it.
+  [[nodiscard]] bool checkedInPackage(const SourceUnit &unit,
+                                      const FunctionInfo &function,
+                                      const FunctionDecl *body) const {
+    if (!body)
+      return false;
+    const auto *home =
+        function.definition == body
+            ? packageGraph->findUnit(
+                  packageGraph->sourceUnitForPath(body->name().source.text()))
+            : &unit;
+    return home && home->checkedFunctions &&
+           home->checkedFunctions->contains(body->name().position);
+  }
+
   void processFunction(std::size_t index) {
     countWork(WorkKind::HirFunction);
     const HirFunctionInstance snapshot = output.program.functions[index];
@@ -2766,9 +2792,7 @@ private:
                    !unit->verifiedPackageBodies ||
                    (snapshot.source &&
                     baseModel->hasAnalyzedFunctionBody(*snapshot.source)) ||
-                   (unit->checkedFunctions && snapshot.source &&
-                    unit->checkedFunctions->contains(
-                        snapshot.source->name().position)))) {
+                   checkedInPackage(*unit, *declaration, snapshot.source))) {
         for (const auto &entries : unit->packageEntries) {
           if (!packageKeys)
             packageKeys = std::make_unique<PackageInstanceKeys>(*baseModel,
@@ -2819,31 +2843,30 @@ private:
             if (entry.storage.size() != effects->second.size())
               continue;
           } else if (effects != entries->storage.end()) {
-            // Rebind only within this authenticated source closure. A missing
-            // or ambiguous storage root requires the original source body.
-            auto &roots = packageRoots[entries.get()];
-            if (roots.empty()) {
+            // A missing or ambiguous storage root requires the original source
+            // body.
+            if (!packageRoots) {
+              packageRoots.emplace();
               for (const auto &s : baseModel->database().symbols()) {
                 if (s.kind != SymbolKind::GlobalVariable)
                   continue;
-                auto *sourceUnit = packageGraph->findUnit(s.sourceUnit);
-                if (!sourceUnit ||
-                    packageGraph->isCompilerTrusted(s.sourceUnit) ||
-                    std::ranges::find(sourceUnit->packageEntries, entries) ==
-                        sourceUnit->packageEntries.end())
+                auto name = packageStorageKey(*packageGraph, s);
+                if (name.empty())
                   continue;
-                auto name = packageStorageKey(entries->scope, s);
-                if (!name.empty()) {
-                  auto [it, inserted] = roots.emplace(name, s.id);
-                  if (!inserted)
-                    it->second = 0;
-                }
+                auto [it, inserted] = packageRoots->emplace(name, s.id);
+                if (!inserted)
+                  it->second = 0;
               }
             }
             for (const auto &[key, write] : effects->second) {
-              auto found = roots.find(key);
-              if (found == roots.end() || !found->second)
+              if (key == packageAnyStorage) {
+                entry.storage.emplace(SymbolId{}, AccessMode::Mutable);
+                continue;
+              }
+              auto found = packageRoots->find(key);
+              if (found == packageRoots->end() || !found->second)
                 break;
+              entry.storageNames.emplace(found->second, key);
               entry.storage.emplace(found->second, write
                                                        ? AccessMode::Mutable
                                                        : AccessMode::ReadOnly);
@@ -2982,7 +3005,6 @@ private:
     }
 
     lambdaTargets.clear();
-    seedLambdaTargets(snapshot.typeArguments);
     HirBody body;
     const FunctionDecl *bodyDeclaration = declaration->bodyDeclaration();
     std::vector<HirBindingId> parameterBindings;
@@ -3199,8 +3221,6 @@ private:
     }
 
     lambdaTargets.clear();
-    seedLambdaTargets(classArguments);
-    seedLambdaTargets(snapshot.typeArguments);
     HirBody body;
     std::vector<HirBindingId> parameterBindings;
     if (!snapshot.generatedDefault) {
@@ -3538,7 +3558,6 @@ private:
     }
 
     lambdaTargets.clear();
-    seedLambdaTargets(owner.typeArguments);
     HirBody body;
     body.roots =
         lowerStatements(snapshot.source->body()->statements(), *model,
@@ -3848,10 +3867,7 @@ private:
                            instanceProvider->requiresActiveCleanupFor(type)};
     if (type.kind != SemanticType::Class) {
       if (type.kind == SemanticType::Lambda) {
-        const auto lambda = lambdaTargets.find(type.lambdaId);
-        if (lambda != lambdaTargets.end()) {
-          result.lambdaInstance = lambda->second;
-        }
+        result.lambdaInstance = lambdaTargetFor(type);
       }
       return result;
     }
@@ -4994,13 +5010,15 @@ private:
     if (info == nullptr) {
       return 0;
     }
-    if (const auto found = lambdaTargets.find(info->id);
-        found != lambdaTargets.end()) {
-      return found->second;
-    }
+    const SemanticType type = model.typeOf(lambda);
+    auto &written = lambdaTargets[info->id];
+    for (const auto &[candidate, id] : written)
+      if (candidate == type)
+        return id;
 
     const HirLambdaId id = output.program.lambdas.size() + 1;
-    lambdaTargets.emplace(info->id, id);
+    written.emplace_back(type, id);
+    programLambdaTargets[info->id].emplace_back(type, id);
     output.program.lambdas.push_back({.id = id});
 
     (void)enqueueClass(info->returnType);
@@ -5040,7 +5058,7 @@ private:
         .id = id,
         .declaration = info->id,
         .source = &lambda,
-        .type = model.typeOf(lambda),
+        .type = type,
         .returnType = info->returnType,
         .parameterTypes = info->parameterTypes,
         .parameterBindings = std::move(parameterBindings),
@@ -5049,8 +5067,7 @@ private:
         .captureRequiresActiveCleanup = std::move(captureRequiresActiveCleanup),
         .traits = info->traits,
         .lifecycleBoundBorrowCarrier =
-            instanceProvider->lifecycleBoundBorrowCarrierFor(
-                model.typeOf(lambda)),
+            instanceProvider->lifecycleBoundBorrowCarrierFor(type),
         .returnBorrowOrigin = info->returnBorrowOrigin,
         .returnBorrowParameter = info->returnBorrowParameter,
         .returnBorrowAccess = info->returnBorrowAccess,
@@ -5429,7 +5446,7 @@ private:
       }
       value.functionTarget = enqueueFunction(
           *target,
-          ownerType.kind == SemanticType::Class ? ownerType.arguments
+          ownerType.kind == SemanticType::Class ? ownerType.arguments.items()
                                                 : std::vector<SemanticType>{},
           ownerType.kind == SemanticType::Class
               ? ownerType.valueArguments
@@ -5842,7 +5859,7 @@ private:
         receiverType.classId != target->ownerClass)
       receiverType = model.typeOf(source);
     const auto &ownerArguments = receiverType.kind == SemanticType::Class
-                                     ? receiverType.arguments
+                                     ? receiverType.arguments.items()
                                      : classArguments;
     const auto &ownerValueArguments = receiverType.kind == SemanticType::Class
                                           ? receiverType.valueArguments
@@ -6880,7 +6897,8 @@ private:
           if (auto lowered = lowerDefaultArgument(
                   argument,
                   declarationDefault && defaults ? defaults->model : model,
-                  declarationDefault ? target.arguments : classArguments,
+                  declarationDefault ? target.arguments.items()
+                                     : classArguments,
                   declarationDefault ? target.valueArguments
                                      : classValueArguments,
                   body)) {
@@ -6996,13 +7014,14 @@ private:
       }
     } else if (const auto *lambda = exprAs<Lambda>(raw)) {
       kind = HirValueKind::Lambda;
+      // The body may call a lambda that a capture's initializer writes.
+      for (const LambdaCapture &capture : lambda->captures()) {
+        lowerOperand(capture.initializer);
+      }
       const HirLambdaId target =
           lowerLambda(*lambda, model, classArguments, classValueArguments);
       if (target != 0) {
         lambdaTarget = target;
-      }
-      for (const LambdaCapture &capture : lambda->captures()) {
-        lowerOperand(capture.initializer);
       }
     } else if (exprAs<MemberRequirement>(raw) != nullptr ||
                exprAs<ConceptTest>(raw) != nullptr) {
@@ -7435,12 +7454,11 @@ private:
                   enqueueFunction(*target, {}, {}, {}, {}, target->returnType,
                                   target->parameterTypes);
           }
-          if (resolved->functionPointerLambda != 0) {
-            if (const auto target =
-                    lambdaTargets.find(resolved->functionPointerLambda);
-                target != lambdaTargets.end())
-              value.functionPointerLambdaTarget = target->second;
-          }
+          // The intrinsic's type arguments are its signature and target.
+          if (resolved->functionPointerLambda != 0 &&
+              resolved->typeArguments.size() == 2)
+            value.functionPointerLambdaTarget =
+                lambdaTargetFor(resolved->typeArguments[1]);
           if (value.functionPointerFunctionTarget.has_value() ==
               value.functionPointerLambdaTarget.has_value())
             lifecycleValid = false;
@@ -7526,7 +7544,7 @@ private:
                 const auto instance =
                     enqueueFunction(*target,
                                     taskType.kind == SemanticType::Class
-                                        ? taskType.arguments
+                                        ? taskType.arguments.items()
                                         : std::vector<SemanticType>{},
                                     taskType.kind == SemanticType::Class
                                         ? taskType.valueArguments
@@ -7536,9 +7554,7 @@ private:
                   functionTarget = instance;
               }
             } else if (entry.lambda != 0 && entry.function == 0) {
-              if (const auto target = lambdaTargets.find(entry.lambda);
-                  target != lambdaTargets.end())
-                lambdaTarget = target->second;
+              lambdaTarget = lambdaTargetFor(taskType);
             }
             if (functionTarget.has_value() == lambdaTarget.has_value()) {
               lifecycleValid = false;
@@ -7590,7 +7606,7 @@ private:
               const HirFunctionInstanceId instance =
                   enqueueFunction(*target,
                                   taskType.kind == SemanticType::Class
-                                      ? taskType.arguments
+                                      ? taskType.arguments.items()
                                       : std::vector<SemanticType>{},
                                   taskType.kind == SemanticType::Class
                                       ? taskType.valueArguments
@@ -7602,10 +7618,7 @@ private:
             }
           } else if (entry.lambda != 0 && entry.function == 0 &&
                      taskType.hasLambdaShape()) {
-            if (const auto target = lambdaTargets.find(entry.lambda);
-                target != lambdaTargets.end()) {
-              lambdaTarget = target->second;
-            }
+            lambdaTarget = lambdaTargetFor(taskType);
           }
           if (functionTarget.has_value() == lambdaTarget.has_value()) {
             lifecycleValid = false;
@@ -7747,22 +7760,7 @@ private:
         }
         value.callableBoundary = resolved->boundary;
         value.callableInvocation = resolved->capability;
-        if (const auto target = lambdaTargets.find(resolved->lambda);
-            target != lambdaTargets.end()) {
-          value.lambdaTarget = target->second;
-        } else {
-          const auto existing = std::find_if(
-              output.program.lambdas.begin(), output.program.lambdas.end(),
-              [&](const HirLambda &candidate) {
-                const SemanticType calleeType = model.typeOf(*call->callee());
-                return candidate.returnType == resolved->returnType &&
-                       candidate.parameterTypes == resolved->parameterTypes &&
-                       lambdaMatchesType(candidate, calleeType);
-              });
-          if (existing != output.program.lambdas.end()) {
-            value.lambdaTarget = existing->id;
-          }
-        }
+        value.lambdaTarget = lambdaTargetFor(resolved->type);
       }
       if (model.findLambdaCall(*call) == nullptr &&
           model.findOperator(*call) == nullptr &&
@@ -8040,17 +8038,18 @@ private:
         }
         const std::vector<SemanticType> ownerArguments =
             resolved->operandArguments ? std::vector<SemanticType>{}
-            : receiverType.kind == SemanticType::Class ? receiverType.arguments
-                                                       : classArguments;
+            : receiverType.kind == SemanticType::Class
+                ? receiverType.arguments.items()
+                : classArguments;
         const std::vector<CompileTimeValue> ownerValueArguments =
             resolved->operandArguments ? std::vector<CompileTimeValue>{}
             : receiverType.kind == SemanticType::Class
                 ? receiverType.valueArguments
                 : classValueArguments;
-        value.functionTarget =
-            enqueueFunction(*target, ownerArguments, ownerValueArguments, {},
-                            {}, resolved->returnType, resolved->parameterTypes,
-                            operatorInstantiationSite(raw));
+        value.functionTarget = enqueueFunction(
+            *target, ownerArguments, ownerValueArguments,
+            resolved->typeArguments, {}, resolved->returnType,
+            resolved->parameterTypes, operatorInstantiationSite(raw));
       }
     }
     // The conversion applied to this value is a further call; its dispatch
@@ -8432,9 +8431,9 @@ private:
   HirExpressionCache *expressionCache = nullptr;
   const SourceGraph *packageGraph;
   bool packageConstructors = false;
+  bool executableRootsOnly = false;
   std::unique_ptr<PackageInstanceKeys> packageKeys;
-  std::map<const CheckedPackageEntries *, std::map<std::string, SymbolId>>
-      packageRoots;
+  std::optional<std::map<std::string, SymbolId>> packageRoots;
   std::optional<std::map<std::string, SymbolId>> applicationRoots;
   bool omitLibraryOnlyBodies = false;
   std::unordered_set<SourceUnitId> trustedUnits;
@@ -8482,7 +8481,13 @@ private:
   SemanticType currentReceiverType = SemanticType::Unknown;
   AccessMode currentReceiverAccess = AccessMode::ReadOnly;
   std::string currentSourceFunctionName;
-  std::unordered_map<LambdaId, HirLambdaId> lambdaTargets;
+  // Lambdas by written identity, each with the types lowered for it: in the
+  // body being lowered, and in the whole program.
+  using LambdaTargets =
+      std::unordered_map<LambdaId,
+                         std::vector<std::pair<SemanticType, HirLambdaId>>>;
+  LambdaTargets lambdaTargets;
+  LambdaTargets programLambdaTargets;
   std::unordered_map<const VariableDecl *, LoweredProgramStorage>
       loweredProgramStorage;
   std::unordered_map<HirFunctionInstanceId,

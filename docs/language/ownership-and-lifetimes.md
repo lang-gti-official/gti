@@ -1132,6 +1132,10 @@ completes in an earlier argument may be followed by a later borrow when no
 other active loan conflicts. Known-disjoint origin places remain valid in
 either order.
 
+The call uses its receiver after the arguments, so an argument may not move the
+receiver or part of it: `p.show(take(std::move(p)))` is rejected (`GTI-S2018`),
+as are the operator, subscript and callable forms.
+
 A plain overloaded subscript or dereference store over a local, parameter,
 receiver, or existing loan uses one non-escaping two-phase mutable call-result
 loan. Target evaluation reserves the exact stable place while leaving its
@@ -1740,7 +1744,7 @@ payload, and the same unique-owner proof for its boxed fallback. Neither the
 public owner type nor the method name is compiler-recognized. The inline
 payload policy still requires inert cleanup and failure-free relocation;
 consuming access does not grant eligibility to cleanup-bearing payloads.
-Stored lambdas keep their exact closure identity and read-invocation policy;
+Stored lambdas keep their exact closure identity and invocation policy;
 fixed arguments and expanded argument packs use the same retained checkpoint.
 Explicit extraction into a local remains an actual ownership transfer and
 retains that local's ordinary cleanup scope.
@@ -1758,12 +1762,14 @@ for those fields. Moving a separate local owned value inside the destructor
 remains an ordinary permitted ownership transfer.
 
 An explicitly moved lambda with owned captures uses the same full-expression
-lifetime. Its environment is moved before argument evaluation, read invocation
-aliases that environment, and capture cleanup runs exactly once at the normal
+lifetime. Its environment is moved before argument evaluation, invocation uses that
+environment in place, and capture cleanup runs exactly once at the normal
 or failure boundary. This also applies to an exact lambda moved into a generic
 by-value parameter and invoked there: that callee's full expression owns the
-receiver lifetime, not the caller's surrounding expression. Capture fields
-remain immutable; consuming the environment does not make its fields mutable.
+receiver lifetime, not the caller's surrounding expression. Consuming the
+environment does not make its captures mutable; only `mut` in the capture list
+does (see [Changing And Moving Out Owned
+Captures](#changing-and-moving-out-owned-captures)).
 
 Source-defined `std::function<R(Args...) &&>` and
 `std::move_only_function<R(Args...) &&>` use this rule for erased invocation.
@@ -1785,12 +1791,11 @@ possibly moved constant element. This is a safety fallback, not a backend
 array limitation.
 
 References are borrows and cannot be consumed. Globals require interprocedural
-state, dynamic indexes lack an exact element identity, and an already-created
-lambda capture is an immutable environment field, so those places remain
-rejected as direct `std::move` sources. The explicit
-`[owned = std::move(source)]` initializer instead moves one enclosing local or
-by-value parameter while constructing the closure; it is not movement from a
-capture field.
+state and dynamic indexes lack an exact element identity, so those places
+remain rejected as direct `std::move` sources. An
+`[owned = std::move(source)]` capture initializer moves from the enclosing
+scope while constructing the closure. The lambda's body may move the capture
+out again, which makes the lambda callable once.
 Fields reached through a borrowed reference are also rejected because the
 owner state cannot be updated. Passing a temporary to `std::move` is rejected
 because the temporary is already a value.
@@ -1915,6 +1920,80 @@ element retains an exclusive entry capability over its caller-owned referent,
 not ownership of that referent. Ordinary call-site exclusivity rules reject
 overlapping mutable/mutable and mutable/read-only inputs before the pack is
 formed. Forwarding does not make the immutable grouped binding reseatable.
+
+### Capture Initializers
+
+A capture may be given a value by any expression:
+
+```gti
+auto call = [next = count + 1, name = this.name.clone(), owned = std::move(buffer), made = make()]() -> int {
+  return next + int(name.size()) + owned.read() + made.read();
+};
+```
+
+The initializer belongs to the enclosing scope: it sees that scope's names and
+not the other captures of its own list. It runs once, when the closure is made,
+left to right with the rest of the list. The capture's type is the type that
+`auto name = initializer;` would give a local, and the same rules say what the
+initializer may be: an ordinary place is copied, a move-only one needs
+`std::move` (`GTI-S2003`), and a fresh value is moved into the closure, which
+drops it with its other captures. If a later initializer leaves, through a
+failure or `?`, the captures already made are dropped, latest first.
+
+A value that borrows keeps its loan in the closure, exactly as a captured local
+of that type does. A later initializer in the same list may not conflict with a
+borrow an earlier capture took (`GTI-S2017`), as for the arguments of one call.
+Text that an expression borrows from a local owner needs a name first
+(`GTI-S2045`): write `std::string_view view = owner.view();` and capture `view`.
+
+### Changing And Moving Out Owned Captures
+
+A lambda's owned captures, `[name]` and `[name = expression]`, are read-only
+in its body unless the capture list marks them `mut`:
+
+```gti
+int total = 10;
+mut auto add = [mut total](int amount) -> int {
+  total += amount;
+  return total;
+};
+add(1);  // 11
+add(1);  // 12; the enclosing `total` is still 10
+```
+
+`mut` works the same way with an initializer, `[mut items = std::move(items)]`.
+The change is kept between calls, so a lambda with a `mut` capture needs mutable
+access to be called: a `mut` binding or parameter, or
+`std::function<R(Args...) mut>`. A lambda called where it is written, or
+through `std::move`, belongs to the calling expression and needs no binding.
+Copying such a lambda copies its captures, and each copy then changes its own.
+
+The body may also move an owned capture out. The whole capture needs no `mut`;
+moving one field of it does:
+
+```gti
+auto deliver = [message = std::move(message)]() -> std::string {
+  return std::move(message);
+};
+std::string text = std::move(deliver)();
+```
+
+A lambda that moves a capture out can be called only once, so calling it
+consumes it: call it as `std::move(deliver)()` or where it is written. Calling
+it any other way is an error (GTI-S2046), including in a generic function that
+might call its parameter again. This holds even when the body moves the
+capture on only one path, or assigns it a new value afterwards. Captures the
+body did not move out are destroyed as usual after the call.
+
+Two kinds of capture stay as they were. A `mut` owned capture cannot have a
+type that may hold a reference or a text view (GTI-S2027), since the body
+could then store something in it that does not outlive the lambda. And a
+capture that already holds a checked reference cannot be moved out
+(GTI-S2018).
+
+In a generic function, a lambda has the same calling rules in every instance.
+A lambda whose body moves a capture out only inside an `if constexpr` branch
+that the generic check did not select is rejected (GTI-S2018).
 
 ### Borrowing Captures And Callable Views
 
@@ -3189,18 +3268,27 @@ incompatible owner mutation or destruction. A direct by-value indexed copy
 retains the external owners independently of the container's allocation.
 An element reference instead keeps the container storage borrowed.
 
-This stage has two explicit restrictions. Copies obtained through a borrowing
+This stage has explicit restrictions. Copies obtained through a borrowing
 adapter, including a span or iterator, conservatively retain the physical
 source loan as well as the external owners; they cannot yet survive growth or
 ending the source container's scope. Use a direct indexed copy when that
-independence is required. Also, a class with a user-defined destructor cannot
+independence is required. Within a function, text may be stored in a container
+the caller owns only if the caller passed that text in, or a part of it, as a
+view: each call then accounts for the text it passes. Text the function
+borrows from another argument or from its own locals has no owner the caller
+can see there and is rejected (`GTI-S2045`); so is storing text in a global or
+through a lambda's capture, passing owned text to a constructor whose body
+stores it, and moving a container that holds borrowed text into another. A
+returned container may not hold text of a `mut` reference parameter
+(`GTI-S2017`). Also, a class with a user-defined destructor cannot
 receive dynamic borrowed text in a by-value text field through constructor
 publication. Ordinary construction from ownerless text is allowed, but a
 forwarded generic text pack has no ownerless guarantee and is rejected even
 when its caller passes a literal (`GTI-S2045`). Records with
 ordinary shared reference fields retain their existing checked cleanup support.
 Removing these restrictions requires, respectively, independently proved
-adapter-to-element content projection and destructor receiver-field escape
+adapter-to-element content projection, signatures that say which argument's
+owner a stored view depends on, and destructor receiver-field escape
 contracts. Exclusive borrowed elements are outside this shared-element stage.
 
 The initial surface provides default and size construction, `size`, `capacity`,

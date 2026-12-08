@@ -1,0 +1,6 @@
+// Closures have no equality; == must not compare the addresses of their storage.
+int main() {
+  int added = 3;
+  auto add = [added](int value) -> int { return value + added; };
+  return add == add ? 0 : 1;  //~ ERROR GTI-S2000
+}

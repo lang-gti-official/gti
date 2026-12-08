@@ -352,6 +352,7 @@ auto SemanticVisitor::Impl::unevaluatedExpressionWorker(
   worker->expressionRequirementDepth = expressionRequirementDepth;
   worker->requirementQueryWork = requirementQueryWork;
   worker->activeRequirementQueries = activeRequirementQueries;
+  worker->activePayloadComparisons = activePayloadComparisons;
   worker->requestSession.trackAssertionDiagnostics = false;
   worker->requestSession.trackedAssertionFailed = false;
   worker->requestSession.assertionDiagnostics.clear();
@@ -382,6 +383,7 @@ auto SemanticVisitor::Impl::prepareRequirementLookup(
     contextualCallableResult.reset();
     contextualResultUse.reset();
     currentFunctionDeclaration = nullptr;
+    currentConstructorDeclaration = nullptr;
     currentReturnType = SemanticType::Unknown;
     currentNamespace = *lookupScope;
     currentClass.reset();

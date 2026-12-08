@@ -2562,6 +2562,17 @@ verifyMirOwnershipFlow(const MirBody &body, std::size_t owner,
       }
     }
   }
+  // A place borrowed for a call is read before later inputs are evaluated and
+  // used by the call after them.
+  std::vector<MirPlaceId> stagedBorrows(body.values.size() + 1);
+  for (const MirBlock &block : body.blocks)
+    for (const MirInstruction &instruction : block.instructions)
+      if (instruction.kind == MirInstructionKind::CallInput &&
+          (instruction.callInputKind == HirCallInputKind::ReadBorrow ||
+           instruction.callInputKind == HirCallInputKind::MutableBorrow) &&
+          instruction.result && *instruction.result < stagedBorrows.size() &&
+          instruction.operands.size() == 1)
+        stagedBorrows[*instruction.result] = instruction.operands.front().place;
   std::vector<std::optional<MirOwnershipFlowState>> entryStates(
       body.blocks.size());
   MirOwnershipFlowState initialState;
@@ -2658,8 +2669,14 @@ verifyMirOwnershipFlow(const MirBody &body, std::size_t owner,
           case MirOperandKind::BorrowWrite:
             return requireAvailable(state, operand.place, *block, instruction,
                                     "place access");
-          case MirOperandKind::Move:
           case MirOperandKind::Value:
+            return instruction.kind != MirInstructionKind::Call ||
+                           operand.value >= stagedBorrows.size() ||
+                           stagedBorrows[operand.value] == 0
+                       ? std::nullopt
+                       : requireAvailable(state, stagedBorrows[operand.value],
+                                          *block, instruction, "call input");
+          case MirOperandKind::Move:
           case MirOperandKind::Constant:
             return std::nullopt;
           case MirOperandKind::Loan:
@@ -3268,6 +3285,22 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                                 dependency.access == AccessMode::ReadOnly;
                        });
   };
+  // Storage only this body keeps alive or unchanged: a place it owns, or one
+  // it borrows for the call. Text a formal brought in outlives the call.
+  const auto bodyDependency = [&](MirLoanId id) {
+    const auto *loan = body.findLoan(id);
+    if (!loan || loan->kind != MirLoanKind::Stored ||
+        loan->access != AccessMode::ReadOnly || loan->entry || loan->escapes ||
+        loan->storedDependency || loan->lifecycleBound || loan->twoPhase)
+      return false;
+    // Parents precede their children.
+    for (const auto *parent = body.findLoan(loan->parent); parent;
+         parent = parent->parent < parent->id ? body.findLoan(parent->parent)
+                                              : nullptr)
+      if (parent->kind == MirLoanKind::Stored && parent->entry)
+        return false;
+    return true;
+  };
   std::unordered_set<MirLoanId> replacedDependencies;
   std::unordered_set<MirLoanId> directSubviewStores;
   for (const auto &block : body.blocks)
@@ -3304,6 +3337,80 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
           replacedDependencies.insert(id);
       }
     }
+  // Storage that outlives this body: the caller's, or a capture's.
+  const auto callerStorage = [&](const MirCarrierRoot &root) {
+    if (root.kind == MirPlaceRootKind::This ||
+        root.kind == MirPlaceRootKind::Symbol)
+      return true;
+    return root.kind == MirPlaceRootKind::Binding &&
+           std::any_of(body.places.begin(), body.places.end(),
+                       [&](const MirPlace &place) {
+                         return place.root == MirPlaceRootKind::Binding &&
+                                place.binding == root.identity &&
+                                (place.capture ||
+                                 (place.projections.empty() &&
+                                  place.initiallyAvailable &&
+                                  place.type.kind == SemanticType::Reference));
+                       });
+  };
+  const auto textType = [](const SemanticType &type) {
+    return type.kind == SemanticType::StringView ||
+           type.kind == SemanticType::CString;
+  };
+  // Part of a view is text of whatever the view holds. Each call of a
+  // function answers for the text it passes; a lambda's or a constructor's
+  // does not.
+  const auto viewOfFormal = [&](const auto &self, MirLoanId id,
+                                std::size_t depth) -> bool {
+    const auto *loan = body.findLoan(id);
+    const auto *source = loan ? body.findPlace(loan->source) : nullptr;
+    if (body.kind != MirBodyKind::Function || !source || depth == 0 ||
+        source->root != MirPlaceRootKind::Binding ||
+        !source->projections.empty() || !textType(source->type) ||
+        !loan->additionalDependencies.empty())
+      return false;
+    return source->initiallyAvailable ||
+           std::all_of(
+               body.loans.begin(), body.loans.end(), [&](const MirLoan &held) {
+                 return std::find(held.carriers.begin(), held.carriers.end(),
+                                  source->binding) == held.carriers.end() ||
+                        self(self, held.id, depth - 1);
+               });
+  };
+  const auto bodyText = [&](MirLoanId id) {
+    if (!bodyDependency(id) || viewOfFormal(viewOfFormal, id, 8))
+      return false;
+    const auto *loan = body.findLoan(id);
+    return loan->producedBy != 0 &&
+           std::any_of(body.values.begin(), body.values.end(),
+                       [&](const MirValue &value) {
+                         return value.sourceValue == loan->producedBy &&
+                                textType(value.info.type);
+                       });
+  };
+  // A by-value parameter this body hands on, to its caller or another owner.
+  const auto movedFormal = [&](const MirCarrierRoot &root) {
+    return root.kind == MirPlaceRootKind::Binding &&
+           std::any_of(
+               body.blocks.begin(), body.blocks.end(),
+               [&](const MirBlock &block) {
+                 return std::any_of(
+                     block.instructions.begin(), block.instructions.end(),
+                     [&](const MirInstruction &instruction) {
+                       const auto *place =
+                           !instruction.tombstone &&
+                                   instruction.kind ==
+                                       MirInstructionKind::Move &&
+                                   instruction.operands.size() == 1
+                               ? body.findPlace(
+                                     instruction.operands.front().place)
+                               : nullptr;
+                       return place && place->initiallyAvailable &&
+                              place->root == MirPlaceRootKind::Binding &&
+                              place->binding == root.identity;
+                     });
+               });
+  };
   std::unordered_map<MirInstructionId,
                      std::vector<const MirPersistentStorageAccess *>>
       ambient;
@@ -5037,7 +5144,7 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
         if (const auto read = carried.unavailableReads.find(instruction.id);
             read != carried.unavailableReads.end() && read->second)
           for (const auto loan : *read->second)
-            if ((plainStoredDependency(loan) ||
+            if ((plainStoredDependency(loan) || bodyText(loan) ||
                  (observingCleanup && body.findLoan(loan) &&
                   body.findLoan(loan)->lifecycleBound)) &&
                 instruction.loan != loan) {
@@ -5051,6 +5158,23 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                   .loan = loan};
               return rejected;
             }
+      // A caller sees which of its arguments another now holds, but not a
+      // borrow of what an argument refers to or of this body's own storage.
+      if (const auto stored = carried.storeInputsByTarget.find(instruction.id);
+          !instruction.tombstone && stored != carried.storeInputsByTarget.end())
+        for (const auto &[target, held] : stored->second)
+          if (held && (callerStorage(target) || movedFormal(target)))
+            for (const auto loan : *held)
+              if (bodyText(loan)) {
+                auto rejected = failure(body, owner,
+                                        "caller storage keeps text of loan " +
+                                            std::to_string(loan),
+                                        block.id, instruction.id);
+                rejected.errors.back().borrow = {
+                    .kind = MirBorrowRejectionKind::CallerRetention,
+                    .loan = loan};
+                return rejected;
+              }
       if (const auto found = ambient.find(instruction.id);
           found != ambient.end()) {
         std::vector<MirPersistentStorageAccess> queried;
@@ -7085,7 +7209,8 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
             mir_detail::callerOwnedSharedContents(body, *body.findLoan(loan)))
           continue;
         if (block.terminator.kind == MirTerminatorKind::Return &&
-            !block.terminator.returnLoan && plainStoredDependency(loan)) {
+            !block.terminator.returnLoan &&
+            (plainStoredDependency(loan) || bodyDependency(loan))) {
           auto rejected =
               failure(body, owner,
                       "returned value carries unavailable dependency loan " +
@@ -8776,6 +8901,17 @@ namespace {
   if (definition == nullptr) {
     return false;
   }
+  // A closure formed or returned in this expression belongs to it alone, so
+  // its one receiver stage consumes it.
+  const auto freshClosure = [](const MirInstruction &producer) {
+    return producer.info.type.kind == SemanticType::Lambda &&
+           producer.info.category == ValueCategory::Value &&
+           ((producer.kind == MirInstructionKind::Compute &&
+             producer.operation == MirOperation::Closure) ||
+            producer.kind == MirInstructionKind::Call);
+  };
+  if (depth != 0 && freshClosure(*definition))
+    return true;
   if (definition->operands.size() != 1)
     return false;
   // Fresh owned receivers already have a full-expression materialization.
@@ -8830,8 +8966,9 @@ namespace {
   }
   // A cleanup-free moved environment has no full-expression obligation to
   // retain, so its receiver stage is an ordinary value alias rather than a
-  // MoveValue. The stage transfers nothing; its source must still be the
-  // exact ownership Move that consumed the closure.
+  // MoveValue, as is a fresh environment's. The stage transfers nothing; its
+  // source must still be the exact ownership Move that consumed the closure
+  // or the instruction that produced it.
   if (definition->kind == MirInstructionKind::CallInput &&
       definition->callInputRole == MirCallInputRole::Receiver &&
       definition->callInputKind == HirCallInputKind::Value &&
@@ -8843,7 +8980,8 @@ namespace {
     const MirInstruction *move =
         linearValueDefinition(body, definition->operands.front().value);
     return expectedUseKind == MirValueUseKind::InstructionReceiver &&
-           move != nullptr && move->kind == MirInstructionKind::Move &&
+           move != nullptr &&
+           (move->kind == MirInstructionKind::Move || freshClosure(*move)) &&
            consumedCallableReceiver(body, definition->operands.front(),
                                     MirValueUseKind::InstructionOperand,
                                     definition->id, 0, depth + 1);
@@ -8853,6 +8991,22 @@ namespace {
          consumedCallableReceiver(body, definition->operands.front(),
                                   MirValueUseKind::InstructionOperand,
                                   definition->id, 0, depth + 1);
+}
+
+// The cleanup of a prepared argument when a later argument fails. Only the
+// failure edge runs it, instead of the call, so it is not a second use.
+[[nodiscard]] bool failureCleanupOf(const MirBody &body,
+                                    const MirInstruction &instruction,
+                                    MirPlaceId place) {
+  return instruction.kind == MirInstructionKind::Drop &&
+         instruction.destination == place && !instruction.receiver &&
+         instruction.operands.empty() && instruction.lifecycle.size() == 1 &&
+         instruction.lifecycle.front().kind == MirLifecycleEventKind::Drop &&
+         instruction.lifecycle.front().failureCleanup && [&] {
+           const auto *drop =
+               body.findDropObligation(instruction.lifecycle.front().source);
+           return drop != nullptr && drop->place == place;
+         }();
 }
 
 [[nodiscard]] bool
@@ -8919,6 +9073,7 @@ movedValueIntoInstruction(const MirBody &body, const MirOperand &operand,
   for (const MirBlock &block : body.blocks) {
     for (const MirInstruction &instruction : block.instructions) {
       if (bookkeepingPlace &&
+          !failureCleanupOf(body, instruction, *bookkeepingPlace) &&
           ((instruction.destination &&
             *instruction.destination == *bookkeepingPlace) ||
            (instruction.receiver &&
@@ -17738,7 +17893,9 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
     const bool exactMovedReceiver =
         ((receiver.callInputKind == HirCallInputKind::MutableTemporaryBorrow ||
           receiver.callInputKind == HirCallInputKind::RetainedReceiver ||
-          receiver.callInputKind == HirCallInputKind::MoveValue) &&
+          receiver.callInputKind == HirCallInputKind::MoveValue ||
+          (receiver.callInputKind == HirCallInputKind::Value &&
+           receiver.info.type.kind == SemanticType::Lambda)) &&
          invocation.receiver &&
          consumedCallableReceiver(body, *invocation.receiver,
                                   MirValueUseKind::InstructionReceiver,
@@ -18847,6 +19004,8 @@ void MirInvokeContinuations::record(const MirBlock &block) {
     }
     const std::size_t index = successor - 1;
     const bool invoke = block.terminator.kind == MirTerminatorKind::Invoke;
+    if (block.terminator.kind == MirTerminatorKind::ContinueFailure)
+      continuing[successor].push_back(block.id);
     if (++incomingEdges[index] == 1 && invoke) {
       invoker[index] = block.id;
       successEdge[index] = block.terminator.target == successor;
@@ -18876,36 +19035,66 @@ bool mirDropFollowsDefiniteMove(const MirBody &body,
   if (obligation == 0) {
     return false;
   }
-  MirDefiniteMoveState state =
+  const MirDefiniteMoveState here =
       blockDefiniteMove(block, obligation, beforeInstruction);
-  std::unordered_set<MirBlockId> visited{block.id};
-  const MirBlock *current = &block;
+  if (here != MirDefiniteMoveState::Untouched)
+    return here == MirDefiniteMoveState::Moved;
   // An untouched invoke continuation inherits the state at the end of its
   // invoke. Lowering creates each continuation with that single edge, so the
   // answer is the same on a partial and a complete CFG. Any other block may
   // still become a merge or loop header and ends the proof. Instructions
   // apply on both edges; an invoke's success lifecycle applies only on its
   // success edge, as in lifecycle verification.
-  while (state == MirDefiniteMoveState::Untouched) {
+  //
+  // Lowering joins the cleanup of several failures once the rest of the body
+  // is complete. The entry of their shared cleanup has no other edges, and
+  // inherits a state that they all have.
+  std::unordered_set<MirBlockId> visited{block.id};
+  std::vector<const MirBlock *> untouched{&block};
+  bool moved = false;
+  while (!untouched.empty()) {
+    const MirBlock *current = untouched.back();
+    untouched.pop_back();
     const std::size_t index = current->id - 1;
-    if (current->id == body.entry || index >= continuations.invoker.size() ||
-        continuations.invoker[index] == 0) {
+    if (current->id == body.entry || index >= continuations.invoker.size()) {
       return false;
     }
-    const MirBlock *predecessor = body.findBlock(continuations.invoker[index]);
-    if (predecessor == nullptr || !visited.insert(predecessor->id).second) {
-      return false;
-    }
-    state = blockDefiniteMove(*predecessor, obligation, 0);
-    if (continuations.successEdge[index]) {
-      for (const MirLifecycleEvent &event :
-           predecessor->terminator.successLifecycle) {
-        applyDefiniteMoveEvent(event, obligation, state);
+    const auto inherits = [&](MirBlockId id, bool success) {
+      const MirBlock *predecessor = body.findBlock(id);
+      if (predecessor == nullptr) {
+        return false;
       }
+      MirDefiniteMoveState state =
+          blockDefiniteMove(*predecessor, obligation, 0);
+      if (success) {
+        for (const MirLifecycleEvent &event :
+             predecessor->terminator.successLifecycle) {
+          applyDefiniteMoveEvent(event, obligation, state);
+        }
+      }
+      if (state == MirDefiniteMoveState::Untouched) {
+        if (visited.insert(id).second)
+          untouched.push_back(predecessor);
+        return true;
+      }
+      moved = true;
+      return state == MirDefiniteMoveState::Moved;
+    };
+    if (const MirBlockId invoker = continuations.invoker[index]) {
+      if (!inherits(invoker, continuations.successEdge[index]))
+        return false;
+      continue;
     }
-    current = predecessor;
+    const auto joined = continuations.continuing.find(current->id);
+    if (joined == continuations.continuing.end() ||
+        joined->second.size() != continuations.incomingEdges[index] ||
+        !std::ranges::all_of(joined->second, [&](MirBlockId id) {
+          return inherits(id, false);
+        })) {
+      return false;
+    }
   }
-  return state == MirDefiniteMoveState::Moved;
+  return moved;
 }
 
 bool isMirDeclarationOnlyFieldInitialization(

@@ -1,0 +1,16 @@
+manifest-version = 1
+
+[package]
+name = "optimized_units"
+version = "0.1.0"
+
+[dependencies]
+library = { path = "library" }
+
+[modules]
+numbers = "numbers.gti"
+shapes = "shapes.gti"
+
+[targets.optimized_units]
+kind = "executable"
+root = "main.gti"

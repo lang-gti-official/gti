@@ -327,8 +327,14 @@ bool SourceGraph::isDeclarationVisible(SourceUnitId requester,
                                        SourceUnitId declaration,
                                        std::size_t nameOffset) const {
   return isVisible(requester, declaration) &&
-         (requester == declaration || sameModule(requester, declaration) ||
-          isExported(declaration, nameOffset));
+         isDeclarationOffered(requester, declaration, nameOffset);
+}
+
+bool SourceGraph::isDeclarationOffered(SourceUnitId requester,
+                                       SourceUnitId declaration,
+                                       std::size_t nameOffset) const {
+  return requester == declaration || sameModule(requester, declaration) ||
+         isExported(declaration, nameOffset);
 }
 
 std::vector<SourceUnitId> SourceGraph::compilationOrder() const {

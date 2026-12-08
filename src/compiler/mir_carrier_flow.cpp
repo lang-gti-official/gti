@@ -2937,7 +2937,8 @@ MirRetainingStoreEffects deriveSourceEffects(
   const auto origins = [&](const auto &self, MirLoanId id,
                            std::vector<Root> &result) -> bool {
     const auto *loan = body.findLoan(id);
-    if (!loan || loan->storedDependency ||
+    // An entry's stored dependency is what its formal refers to holds.
+    if (!loan || (loan->storedDependency && !loan->entry) ||
         std::find(visiting.begin(), visiting.end(), id) != visiting.end())
       return false;
     visiting.push_back(id);
@@ -3496,7 +3497,10 @@ std::uint64_t activeMirCarrierSession(const MirProgram &program) {
 }
 
 unsigned MirBodyWorkers::count(std::size_t functions, unsigned jobs) {
-  return functions < 64 ? 1u : std::clamp(jobs, 1u, 4u);
+  // The last groups of a program have few bodies, but its largest.
+  return std::min<unsigned>(
+      std::clamp(jobs, 1u, 8u),
+      static_cast<unsigned>(std::max<std::size_t>(functions / 3, 1)));
 }
 
 void MirBodyWorkers::run(

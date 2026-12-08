@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -119,7 +120,8 @@ private:
 class MirBodyAnalysisManager {
 public:
   // Checks all program contracts. An optimizer-owned manager can reuse local
-  // body checks from its immutable, successfully verified input.
+  // body checks from its immutable, successfully verified input, and reports
+  // success without checking when its request disabled verification.
   [[nodiscard]] MirVerificationResult
   verifyEditedProgram(const MirProgram &candidate) const;
 
@@ -173,11 +175,13 @@ private:
 
   friend class OptimizationPipeline;
   const MirProgram *verifiedInput = nullptr;
+  bool verifyEdits = true;
   const MirProgram *programIdentity = nullptr;
   std::size_t programRevision = 0;
   std::size_t closedCallSafetyRevision = 0;
   std::optional<MirClosedCallSafetyAnalysis> closedCallSafetyCache;
   std::deque<Entry> entries;
+  std::map<std::pair<MirBodyKind, std::size_t>, std::size_t> entryIndex;
 };
 
 struct MirPassContext {

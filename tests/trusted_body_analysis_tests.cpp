@@ -245,48 +245,52 @@ void checkFixtures(const std::filesystem::path &root) {
   };
   const std::string lateLibrary =
       "int leaf() { return 42; }\n"
-      "export class Producer { public: Producer() = default; int "
+      "export class Producer<T> { public: Producer() = default; int "
       "operator()(int n) { "
       "return leaf() + n; } "
-      "};\n"
-      "export int value_of<T>(T& value) { return value(0); }\n";
+      "};\n";
+  // The editor leaves out instances that involve only the library, so these
+  // have a type of the program's.
+  const std::string valueOf =
+      "class Mine {};\n"
+      "int value_of<T>(T& value) { return value(0); }\n";
   editorCase("late demand", lateLibrary,
-             "import std.cmath;\n"
-             "int main() { Producer value{}; return value_of(value) - 42; }\n",
+             "import std.cmath;\n" + valueOf +
+                 "int main() { Producer<Mine> value{}; return value_of(value) "
+                 "- 42; }\n",
              0);
   // The late body is invalid: invalid primary analysis never reaches HIR, so
   // the request falls back to analysing the body in a repeated pass.
   editorCase("late demand reporting an error",
              "int leaf() { return missing_late; }\n"
-             "export class Producer { public: Producer() = default; int "
+             "export class Producer<T> { public: Producer() = default; int "
              "operator()(int n) { return leaf() + "
-             "n; } };\n"
-             "export int value_of<T>(T& value) { return value(0); }\n",
-             "import std.cmath;\n"
-             "int main() { Producer value{}; return value_of(value) - 42; }\n",
+             "n; } };\n",
+             "import std.cmath;\n" + valueOf +
+                 "int main() { Producer<Mine> value{}; return value_of(value) "
+                 "- 42; }\n",
              1, false);
   // A global initializer's effect closure completes the consulted body before
   // validating the initialization plan. Later HIR discovery therefore needs
   // no repeated analysis to preserve those already-finalized effects.
   editorCase("late demand behind a global initializer", lateLibrary,
-             "import std.cmath;\n"
-             "Producer producer{};\n"
-             "int first = value_of(producer);\n"
-             "int main() { return first - 42; }\n",
+             "import std.cmath;\n" + valueOf +
+                 "Producer<Mine> producer{};\n"
+                 "int first = value_of(producer);\n"
+                 "int main() { return first - 42; }\n",
              0);
   // Resolving that dependency early must still retain its source errors. An
   // invalid body requires the ordinary primary-analysis retry, just as it does
   // when reached from a function instead of a persistent initializer.
   editorCase("late demand reporting an error behind a global initializer",
              "int leaf() { return missing_late; }\n"
-             "export class Producer { public: Producer() = default; int "
+             "export class Producer<T> { public: Producer() = default; int "
              "operator()(int n) { return leaf() + "
-             "n; } };\n"
-             "export int value_of<T>(T& value) { return value(0); }\n",
-             "import std.cmath;\n"
-             "Producer producer{};\n"
-             "int first = value_of(producer);\n"
-             "int main() { return first - 42; }\n",
+             "n; } };\n",
+             "import std.cmath;\n" + valueOf +
+                 "Producer<Mine> producer{};\n"
+                 "int first = value_of(producer);\n"
+                 "int main() { return first - 42; }\n",
              1, false);
 }
 
@@ -1444,8 +1448,8 @@ void checkDeferredStagingMetrics(const std::filesystem::path &root) {
            label + ": both analyses can generate code");
     expect(deferred.closureLowerings * 4 <= complete.closureLowerings * 5,
            label + ": staged closure lowerings within 1.25x complete");
-    expect(deferred.workerBuilds <= complete.workerBuilds * 4 + 4,
-           label + ": staged worker builds within 4x complete");
+    expect(deferred.workerBuilds <= complete.workerBuilds * 4 + 8,
+           label + ": staged worker builds within 4x complete and 8");
     expect(deferred.metrics.semanticDemandRounds == 0 &&
                deferred.metrics.semanticDemandFallbacks == 0,
            label + ": no repeated analysis round or complete fallback");

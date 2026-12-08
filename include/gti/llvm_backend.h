@@ -45,6 +45,8 @@ struct LlvmCodegenUnits {
   unsigned units = 1;
   unsigned threads = 0; // Resolve from hardware concurrency when unspecified.
   bool incremental = false;
+  // Use fewer units to optimize a small program.
+  bool atMost = false;
 };
 
 // A managed project may cache independent machine-code inputs. Calls can
@@ -66,6 +68,9 @@ struct LlvmPackageCode {
   LlvmPackageRoots roots = LlvmPackageRoots::Concrete;
   bool producer = false;
   bool allowBindings = false;
+  // Leaves generic instances and small functions for each consumer to compile,
+  // so that they can be inlined there.
+  bool inlineInConsumer = false;
   std::set<std::string> runtimeSymbols;
   std::map<unsigned, std::string> sourceScopes;
   std::set<std::string> symbols;
@@ -194,6 +199,7 @@ public:
   explicit LlvmBackend(LlvmBackendOptions options = {});
 
   [[nodiscard]] std::string_view name() const override;
+  [[nodiscard]] bool reachedCodeOnly() const override { return true; }
   [[nodiscard]] BackendArtifact generate(LoweredProgram program) override;
 
 private:

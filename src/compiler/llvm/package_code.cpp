@@ -85,6 +85,8 @@ std::string mathLibrarySymbol(const llvm::Function &fn) {
 
 constexpr llvm::StringLiteral pointerCall = "gti.pointer_call";
 constexpr llvm::StringLiteral pointerAdapter = "gti.pointer_adapter";
+constexpr llvm::StringLiteral deferredAdapter = "gti.deferred_adapter";
+constexpr llvm::StringLiteral dispatchRoot = "gti.dispatch.root";
 const llvm::Function *pointerAdapterUse(const llvm::Value &value) {
   const auto *fn = llvm::dyn_cast<llvm::Function>(&value);
   return fn && !fn->isDeclaration() && fn->hasFnAttribute(pointerAdapter)
@@ -102,52 +104,73 @@ bool localConstant(const llvm::Value &v) {
          });
 }
 
+// Storage that the package's object shares with its consumers.
+struct Root {
+  std::string name, symbol;
+  // Whether every access is a load or a store of the whole.
+  bool scalar;
+};
+using Roots = std::unordered_map<const llvm::GlobalVariable *, Root>;
+
 // Named immutable globals and their shared symbols.
 using Constants = std::unordered_map<const llvm::GlobalVariable *, std::string>;
+
+// The thread that a callback belongs to: its own business, like its code.
+bool callbackOwner(const llvm::GlobalVariable &global) {
+  return global.getName().starts_with("__gti_native_c_callback_") &&
+         global.getName().ends_with(".owner");
+}
 
 // Immutable data without an identity of its own (string literals, failure
 // locations): a private copy in the package object means the same as the
 // consumer's copy. Data with an identity must be a shared constant.
+// Mutable storage may be a shared root, which joins those touched.
 bool portableConstant(const llvm::Value &v, const Constants &shared,
+                      const Roots &roots,
+                      std::unordered_set<const llvm::GlobalVariable *> &touched,
                       std::unordered_set<const llvm::Value *> &visiting) {
   if (const auto *global = llvm::dyn_cast<llvm::GlobalVariable>(&v)) {
     if (shared.contains(global))
       return true;
-    if (!global->isConstant() || !global->hasInitializer() ||
-        !global->hasLocalLinkage() || global->isThreadLocal() ||
-        global->hasSection() || global->hasComdat())
+    if (roots.contains(global)) {
+      touched.insert(global);
+      return true;
+    }
+    if ((!global->isConstant() && !callbackOwner(*global)) ||
+        !global->hasInitializer() || !global->hasLocalLinkage() ||
+        global->isThreadLocal() || global->hasSection() || global->hasComdat())
       return false;
     return !visiting.insert(global).second ||
-           portableConstant(*global->getInitializer(), shared, visiting);
+           portableConstant(*global->getInitializer(), shared, roots, touched,
+                            visiting);
   }
   if (llvm::isa<llvm::GlobalValue, llvm::BlockAddress, llvm::InlineAsm>(v))
     return false;
   const auto *constant = llvm::dyn_cast<llvm::Constant>(&v);
   return !constant ||
          std::ranges::all_of(constant->operands(), [&](const llvm::Use &u) {
-           return portableConstant(*u, shared, visiting);
+           return portableConstant(*u, shared, roots, touched, visiting);
          });
-}
-
-bool portableConstant(const llvm::Value &v, const Constants &shared) {
-  std::unordered_set<const llvm::Value *> visiting;
-  return portableConstant(v, shared, visiting);
 }
 
 bool directService(const llvm::Function &callee,
                    const LlvmPackageCode &package) {
   return portableIntrinsic(callee) ||
          (callee.isDeclaration() &&
+          // What a callback from C uses to stop an exception.
+          (callee.getName() == "__gxx_personality_v0" ||
+           callee.getName() == "__cxa_begin_catch")) ||
+         (callee.isDeclaration() &&
           package.runtimeSymbols.contains(callee.getName().str()));
 }
 
-using Roots = std::unordered_map<llvm::GlobalVariable *, std::string>;
 using Effects = std::map<std::string, bool>;
 bool portableDefinition(llvm::Function &fn, const Roots &roots,
                         const Constants &shared, Effects &observed) {
+  const bool deferred = fn.hasFnAttribute(deferredAdapter);
   if (fn.isDeclaration() || fn.isVarArg() || fn.hasGC() ||
-      fn.hasPersonalityFn() || fn.hasPrefixData() || fn.hasPrologueData() ||
-      fn.hasComdat() || fn.hasSection() ||
+      (fn.hasPersonalityFn() && !deferred) || fn.hasPrefixData() ||
+      fn.hasPrologueData() || fn.hasComdat() || fn.hasSection() ||
       fn.hasFnAttribute(llvm::Attribute::Naked) ||
       fn.hasFnAttribute(llvm::Attribute::ReturnsTwice) || fn.isConvergent())
     return false;
@@ -173,40 +196,40 @@ bool portableDefinition(llvm::Function &fn, const Roots &roots,
       // Branch weights are optimization hints with no identity.
       llvm::SmallVector<std::pair<unsigned, llvm::MDNode *>> attached;
       inst.getAllMetadata(attached);
-      if (inst.isEHPad() ||
+      if ((inst.isEHPad() && !deferred) ||
           std::ranges::any_of(attached, [&](const auto &entry) {
             return entry.first != llvm::LLVMContext::MD_prof &&
-                   entry.first != fn.getContext().getMDKindID(pointerCall);
+                   entry.first != fn.getContext().getMDKindID(pointerCall) &&
+                   entry.first != fn.getContext().getMDKindID(dispatchRoot);
           }))
         return false;
       const auto *call = llvm::dyn_cast<llvm::CallBase>(&inst);
-      if (call && (!llvm::isa<llvm::CallInst>(call) || call->isInlineAsm() ||
-                   call->hasOperandBundles() || call->isMustTailCall() ||
-                   call->isConvergent() ||
+      if (call && ((!llvm::isa<llvm::CallInst>(call) && !deferred) ||
+                   call->isInlineAsm() || call->hasOperandBundles() ||
+                   call->isMustTailCall() || call->isConvergent() ||
                    call->hasFnAttr(llvm::Attribute::ReturnsTwice)))
         return false;
+      // A table has the same layout wherever it is compiled.
+      const auto *slot =
+          call ? llvm::dyn_cast<llvm::LoadInst>(call->getCalledOperand())
+               : nullptr;
       if (call && !call->getCalledFunction() &&
+          !(slot && slot->getMetadata(dispatchRoot)) &&
           (!call->getMetadata(pointerCall) ||
            llvm::isa<llvm::Constant>(call->getCalledOperand())))
         return false;
       for (auto &use : inst.operands()) {
-        if ((call && call->isCallee(&use)) || pointerAdapterUse(*use) ||
-            portableConstant(*use, shared))
+        if ((call && call->isCallee(&use)) || pointerAdapterUse(*use))
           continue;
-        // Accept direct scalar loads/stores only. An escaping address or
-        // pointer arithmetic cannot be justified by a root read/write row.
-        auto *global = llvm::dyn_cast<llvm::GlobalVariable>(use.get());
-        if (!global || !roots.contains(global))
+        std::unordered_set<const llvm::GlobalVariable *> touched;
+        std::unordered_set<const llvm::Value *> visiting;
+        if (!portableConstant(*use, shared, roots, touched, visiting))
           return false;
-        if (auto *load = llvm::dyn_cast<llvm::LoadInst>(&inst);
-            load && load->isSimple() && load->getPointerOperand() == global)
-          observed.try_emplace(roots.at(global), false);
-        else if (auto *store = llvm::dyn_cast<llvm::StoreInst>(&inst);
-                 store && store->isSimple() &&
-                 store->getPointerOperand() == global)
-          observed[roots.at(global)] = true;
-        else
-          return false;
+        for (const auto *global : touched) {
+          const auto *load = llvm::dyn_cast<llvm::LoadInst>(&inst);
+          observed[roots.at(global).name] |=
+              !load || !load->isSimple() || load->getPointerOperand() != global;
+        }
       }
     }
   }
@@ -236,18 +259,26 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
       package.checkedDestructors.empty())
     return;
   Roots storage;
-  std::map<std::string, llvm::GlobalVariable *> byName;
+  std::map<std::string, std::vector<llvm::GlobalVariable *>> byName;
+  const auto share = [&](const std::string &name, llvm::GlobalVariable *g,
+                         std::string symbol) {
+    if (!g || !g->hasInternalLinkage() || !g->hasInitializer() ||
+        !localConstant(*g->getInitializer()))
+      return;
+    const bool scalar =
+        !g->isThreadLocal() && (g->getValueType()->isIntegerTy() ||
+                                g->getValueType()->isFloatingPointTy());
+    storage.emplace(g, Root{name, std::move(symbol), scalar});
+    byName[name].push_back(g);
+  };
   for (const auto &[id, name] : package.storageSymbols) {
-    auto *g = module.getGlobalVariable("__gti_native_v1_g" + std::to_string(id),
-                                       true);
-    if (g && g->hasInternalLinkage() && !g->isThreadLocal() &&
-        g->hasInitializer() &&
-        (g->getValueType()->isIntegerTy() ||
-         g->getValueType()->isFloatingPointTy()) &&
-        localConstant(*g->getInitializer())) {
-      storage.emplace(g, name);
-      byName.emplace(name, g);
-    }
+    share(name,
+          module.getGlobalVariable("__gti_native_v1_g" + std::to_string(id),
+                                   true),
+          name);
+    for (const auto *part : {"value", "state", "registration"})
+      share(name, module.getGlobalVariable(threadLocalSymbol(id, part), true),
+            sharedThreadLocalSymbol(name, part));
   }
   Constants constants;
   for (const auto &step : program.mir().programInitializationPlan().steps) {
@@ -278,6 +309,8 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
   };
   using Fn = llvm::Function *;
   std::unordered_map<Fn, Effects> accessed;
+  // What code that outlives the call accesses.
+  std::unordered_map<Fn, std::set<std::string>> accessedLater;
   std::unordered_map<Fn, std::vector<Fn>> callers, callees;
   std::unordered_set<Fn> excluded;
   std::vector<Fn> pending;
@@ -317,12 +350,19 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
       if (excluded.contains(parent) || parent == fn)
         continue;
       bool changed = false;
+      auto &later = accessedLater[parent];
+      const auto laterBefore = later.size();
+      later.insert(accessedLater[fn].begin(), accessedLater[fn].end());
       for (const auto &[name, write] : accessed.at(fn)) {
+        if (fn->hasFnAttribute(deferredAdapter)) {
+          later.insert(name);
+          continue;
+        }
         auto [it, added] = accessed.at(parent).try_emplace(name, write);
         changed |= added || (write && !it->second);
         it->second |= write;
       }
-      if (changed)
+      if (changed || later.size() != laterBefore)
         pending.push_back(parent);
     }
   }
@@ -392,23 +432,130 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
     }
     return row;
   };
+  // As in rustc, a consumer of optimized code compiles for itself what it may
+  // want to inline: a generic instance, or a function that stays small even
+  // with everything it calls inlined. But a package keeps the instances of its
+  // own generics and over its own types, which its consumers would otherwise
+  // compile again to the same code, and any instance too large to inline.
+  constexpr unsigned inlinedSize = 100;
+  std::unordered_map<Fn, unsigned> sizes;
+  const auto size = [&](const auto &self, Fn fn) -> unsigned {
+    if (fn->isDeclaration())
+      return 0;
+    // Recursion is never inlined whole.
+    const auto [found, added] = sizes.try_emplace(fn, inlinedSize);
+    if (!added)
+      return found->second;
+    unsigned total = std::min(fn->getInstructionCount(), inlinedSize);
+    for (auto *callee : callees[fn]) {
+      if (total >= inlinedSize)
+        break;
+      total += self(self, callee);
+    }
+    return sizes[fn] = std::min(total, inlinedSize);
+  };
+  // Optimization shrinks an instance more, as its arguments become constants.
+  constexpr unsigned instanceSize = 400;
+  // The same, with a call to whatever another entry defines.
+  std::unordered_set<Fn> offered;
+  for (auto [address, fn] : definitions) {
+    const auto [entry, owner] = candidate(address, fn);
+    if (!entry.name.empty() && !excluded.contains(fn) &&
+        !hierarchySignature(entry, owner))
+      offered.insert(fn);
+  }
+  std::unordered_map<Fn, unsigned> outlinedSizes;
+  const auto outlinedSize = [&](const auto &self, Fn fn) -> unsigned {
+    if (fn->isDeclaration())
+      return 0;
+    const auto [found, added] = outlinedSizes.try_emplace(fn, instanceSize);
+    if (!added)
+      return found->second;
+    unsigned total = std::min(fn->getInstructionCount(), instanceSize);
+    for (auto *callee : callees[fn]) {
+      if (total >= instanceSize)
+        break;
+      const auto inner = self(self, callee);
+      total += inner >= instanceSize && offered.contains(callee) ? 0 : inner;
+    }
+    return outlinedSizes[fn] = std::min(total, instanceSize);
+  };
+  std::set<ClassId> ownTypes;
+  for (const auto &type : mir.classInstances())
+    if (package.sourceScopes.contains(type.sourceUnit))
+      ownTypes.insert(type.declaration);
+  const auto mentionsOwnType = [&](const auto &self,
+                                   const SemanticType &type) -> bool {
+    return (type.kind == SemanticType::Class &&
+            ownTypes.contains(type.classId)) ||
+           std::ranges::any_of(type.arguments, [&](const auto &argument) {
+             return self(self, argument);
+           });
+  };
+  const auto compiledByConsumers =
+      [&](MirBodyAddress address, Fn fn,
+          std::optional<HirClassInstanceId> owner) {
+        if (!package.inlineInConsumer)
+          return false;
+        if (size(size, fn) < inlinedSize)
+          return true;
+        const auto *type = owner ? mir.findClassInstance(*owner) : nullptr;
+        const auto *function =
+            address.kind == MirBodyKind::Function
+                ? &mir.functionInstances().at(address.owner - 1)
+                : nullptr;
+        if (!(type && !type->type.arguments.empty()) &&
+            !(function && !(function->typeArguments.empty() &&
+                            function->valueArguments.empty())))
+          return false;
+        const auto overOwnType = [&](const auto &arguments) {
+          return std::ranges::any_of(arguments, [&](const auto &argument) {
+            return mentionsOwnType(mentionsOwnType, argument);
+          });
+        };
+        if ((type && overOwnType(type->type.arguments)) ||
+            (function && overOwnType(function->typeArguments)))
+          return false;
+        return outlinedSize(outlinedSize, fn) < instanceSize;
+      };
   for (auto [address, fn] : definitions) {
     auto [entry, owner] = candidate(address, fn);
     if (entry.name.empty() || excluded.contains(fn) ||
-        hierarchySignature(entry, owner))
+        hierarchySignature(entry, owner) ||
+        compiledByConsumers(address, fn, owner))
       continue;
     const auto &name = entry.name;
-    const auto &actual = accessed.at(fn);
-    auto expected = promised.find(name);
-    if (expected == promised.end() ? !actual.empty()
-                                   : expected->second != actual)
+    // The body may not reach storage that its contract leaves out. A load of
+    // a scalar reads it; what any other access does is the contract's to say.
+    const auto found = promised.find(name);
+    auto effects = found == promised.end() ? Effects{} : found->second;
+    // The consumer must still share what later code accesses.
+    // A constructor or destructor has no row to say so in.
+    if (address.kind != MirBodyKind::Function && !accessedLater[fn].empty())
       continue;
-    if (roots.size() + used.size() + actual.size() >= packageSymbolLimit)
+    for (const auto &root : accessedLater[fn])
+      effects.try_emplace(root, false);
+    if (!std::ranges::all_of(
+            accessed.at(fn),
+            [&](const auto &actual) {
+              const auto row = effects.find(actual.first);
+              return row != effects.end() &&
+                     (row->second || !actual.second ||
+                      !storage.at(byName.at(actual.first).front()).scalar);
+            }) ||
+        !std::ranges::all_of(effects, [&](const auto &effect) {
+          return effect.first == packageAnyStorage ||
+                 byName.contains(effect.first);
+        }))
       continue;
-    if (!actual.empty()) {
-      package.storageEffects.emplace(name, actual);
-      for (const auto &effect : actual)
-        used.insert(effect.first);
+    // A thread-local variable has three parts.
+    if (roots.size() + 3 * (used.size() + effects.size()) >= packageSymbolLimit)
+      continue;
+    if (!effects.empty()) {
+      package.storageEffects.emplace(name, effects);
+      for (const auto &effect : effects)
+        if (byName.contains(effect.first))
+          used.insert(effect.first);
     }
     roots.push_back(std::move(entry));
     pending.push_back(fn);
@@ -417,13 +564,24 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
   // The application emits the same weak definition for each rebound root.
   // The linker coalesces them, including for direct submodule imports.
   for (const auto &name : used) {
-    auto *global = byName.at(name);
-    auto *shared = new llvm::GlobalVariable(
-        product, global->getValueType(), false,
-        llvm::GlobalValue::WeakODRLinkage, global->getInitializer(), name);
-    shared->setAlignment(global->getAlign());
-    values[global] = shared;
-    package.symbols.insert(name);
+    // A part that the code leaves alone is defined all the same: the
+    // consumer looks for the name.
+    for (auto *global : byName.at(name)) {
+      const auto &symbol = storage.at(global).symbol;
+      auto *shared = new llvm::GlobalVariable(
+          product, global->getValueType(), false,
+          llvm::GlobalValue::WeakODRLinkage, global->getInitializer(), symbol,
+          nullptr, global->getThreadLocalMode());
+      shared->setAlignment(global->getAlign());
+      if (global->isThreadLocal()) {
+        shared->setVisibility(llvm::GlobalValue::HiddenVisibility);
+        const llvm::Triple &triple = product.getTargetTriple();
+        package.foreignImports.insert(
+            triple.isOSBinFormatMachO() ? "_tlv_bootstrap" : "__tls_get_addr");
+      }
+      values[global] = shared;
+      package.symbols.insert(symbol);
+    }
   }
   std::vector<Fn> copied;
   while (!pending.empty()) {
@@ -440,7 +598,8 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
       values[fn] = declaration;
       if (auto math = mathLibrarySymbol(*fn); !math.empty())
         package.foreignImports.insert(math);
-      if (!directService(*fn, package))
+      if (!package.runtimeSymbols.contains(fn->getName().str()) &&
+          !portableIntrinsic(*fn))
         package.foreignImports.insert(fn->getName().str());
       continue;
     }
@@ -453,6 +612,8 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
     copied.push_back(fn);
     for (auto *child : callees[fn])
       pending.push_back(child);
+    if (fn->hasPersonalityFn())
+      pending.push_back(llvm::cast<llvm::Function>(fn->getPersonalityFn()));
   }
   // Each copied closure gets private copies of the anonymous data it reads
   // and the consumer's own name for each named constant.
@@ -491,9 +652,9 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
     }
   }
   for (auto *global : privateData) {
-    auto *copy = new llvm::GlobalVariable(product, global->getValueType(), true,
-                                          llvm::GlobalValue::PrivateLinkage,
-                                          nullptr, global->getName());
+    auto *copy = new llvm::GlobalVariable(
+        product, global->getValueType(), global->isConstant(),
+        llvm::GlobalValue::PrivateLinkage, nullptr, global->getName());
     copy->setAlignment(global->getAlign());
     copy->setUnnamedAddr(global->getUnnamedAddr());
     values[global] = copy;
@@ -512,9 +673,11 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
     copy->setDSOLocal(true);
     copy->setMetadata("gti.source", nullptr);
     copy->removeFnAttr(pointerAdapter);
+    copy->removeFnAttr(deferredAdapter);
     for (auto &block : *copy)
       for (auto &inst : block)
-        inst.setMetadata(pointerCall, nullptr);
+        for (const auto kind : {pointerCall, dispatchRoot})
+          inst.setMetadata(kind, nullptr);
   }
   for (const auto &f : roots) {
     auto *copy = llvm::cast<llvm::Function>(values.lookup(f.definition));
@@ -565,6 +728,25 @@ void markPointerCall(llvm::CallBase &call) {
 }
 
 void markPointerAdapter(llvm::Function &fn) { fn.addFnAttr(pointerAdapter); }
+
+void markDeferredAdapter(llvm::Function &fn) {
+  markPointerAdapter(fn);
+  fn.addFnAttr(deferredAdapter);
+}
+
+std::string threadLocalSymbol(SymbolId symbol, llvm::StringRef part) {
+  return "__gti_native_tls_" + std::to_string(symbol) + "_" + part.str();
+}
+
+std::string sharedThreadLocalSymbol(const std::string &name,
+                                    llvm::StringRef part) {
+  if (part == "value")
+    return name;
+  const auto digest = llvm::SHA256::hash(
+      llvm::arrayRefFromStringRef(llvm::StringRef(name + "|" + part.str())));
+  return std::string(compiledModuleDataPrefix) +
+         llvm::toHex(digest, /*LowerCase=*/true);
+}
 
 std::string sharedConstantSymbol(const LoweredSymbol &symbol,
                                  const MirProgramInitializationStep &step,

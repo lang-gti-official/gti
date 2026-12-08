@@ -1,0 +1,32 @@
+// Owned captures: a failure after a capture was moved out destroys it once,
+// then the captures that remain.
+//@ run-fail
+//@ stdout: drop 1
+//@ stdout: drop 2
+//@ stderr-contains: index_out_of_bounds
+import std.format;
+import std.utility;
+
+class Noisy {
+  int id;
+
+public:
+  Noisy(int id) : id(id) {}
+  Noisy(Noisy& other) = delete;
+  Noisy(Noisy&& other) = default;
+  ~Noisy() { std::println("drop {}", this.id); }
+};
+
+int fail(Noisy item, int index) {
+  int[2] values = {1, 2};
+  return values[index];
+}
+
+int main() {
+  Noisy moved{1};
+  Noisy kept{2};
+  auto f = [moved = std::move(moved), kept = std::move(kept)](int index) -> int {
+    return fail(std::move(moved), index);
+  };
+  return std::move(f)(5);
+}

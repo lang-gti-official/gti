@@ -114,24 +114,84 @@ auto SemanticVisitor::Impl::checkedPackageTraits(const SemanticType &type) const
   return &row->second;
 }
 
+namespace {
+
+// Whether only the sealed declarations decide what a type is: nothing in it
+// depends on the generic scope, or on a lambda its body has yet to finish.
+bool closedType(const SemanticType &type) {
+  switch (type.kind) {
+  case SemanticType::Unknown:
+  case SemanticType::TypeParameter:
+  case SemanticType::TypePack:
+  case SemanticType::TypeName:
+  case SemanticType::Function:
+  case SemanticType::Lambda:
+    return false;
+  default:
+    return type.arrayLengthParameterId == 0 &&
+           std::ranges::all_of(type.arguments, closedType) &&
+           std::ranges::all_of(type.valueArguments, [](const auto &value) {
+             return value.kind == CompileTimeValue::UInt64;
+           });
+  }
+}
+
+} // namespace
+
+template <typename Fact, typename Query>
+auto SemanticVisitor::Impl::typeFact(const SemanticType &type, Fact fact,
+                                     Query query) const {
+  if (!catalog.typeFacts ||
+      (type.kind != SemanticType::Class && type.kind != SemanticType::Enum) ||
+      !closedType(type))
+    return query();
+  const auto record = [&](const SemanticType &enumeration) {
+    if (enumsAsked &&
+        std::ranges::find(*enumsAsked, enumeration) == enumsAsked->end())
+      enumsAsked->push_back(enumeration);
+  };
+  if (const auto found = catalog.typeFacts->find(type);
+      found != catalog.typeFacts->end() && found->second.*fact) {
+    for (const SemanticType &enumeration : found->second.enums)
+      (void)enumTypeFor(enumeration);
+    return *(found->second.*fact);
+  }
+  std::vector<SemanticType> asked;
+  auto *enclosing = std::exchange(enumsAsked, &asked);
+  auto result = query();
+  enumsAsked = enclosing;
+  auto &row = (*catalog.typeFacts)[type];
+  row.*fact = result;
+  for (auto &enumeration : asked) {
+    record(enumeration);
+    if (std::ranges::find(row.enums, enumeration) == row.enums.end())
+      row.enums.push_back(std::move(enumeration));
+  }
+  return result;
+}
+
 auto SemanticVisitor::Impl::typeTraits(const SemanticType &type) const
     -> SemanticTypeTraits {
   if (auto *checked = checkedPackageTraits(type))
     return *checked;
-  std::vector<SemanticType> visiting;
-  SemanticTypeTraits traits = typeTraits(type, visiting);
-  std::vector<SemanticType> capabilityVisiting;
-  const ConcurrencyCapabilities capabilities =
-      typeCapabilities(type, capabilityVisiting);
-  traits.transferCapable = capabilities.transferCapable;
-  traits.shareCapable = capabilities.shareCapable;
-  return traits;
+  return typeFact(type, &SemanticCatalog::TypeFacts::traits, [&] {
+    std::vector<SemanticType> visiting;
+    SemanticTypeTraits traits = typeTraits(type, visiting);
+    std::vector<SemanticType> capabilityVisiting;
+    const ConcurrencyCapabilities capabilities =
+        typeCapabilities(type, capabilityVisiting);
+    traits.transferCapable = capabilities.transferCapable;
+    traits.shareCapable = capabilities.shareCapable;
+    return traits;
+  });
 }
 
 auto SemanticVisitor::Impl::containsBorrowedState(
     const SemanticType &type) const -> bool {
   if (auto *checked = checkedPackageTraits(type))
     return checked->containsBorrowedState;
+  if (type.kind == SemanticType::Class || type.kind == SemanticType::Enum)
+    return typeTraits(type).containsBorrowedState;
   // Ownership classification is complete before typeTraits adds concurrency
   // transfer and sharing capabilities.
   std::vector<SemanticType> visiting;
@@ -436,7 +496,52 @@ auto SemanticVisitor::Impl::activeCleanupCause(const SemanticType &type) const
   return std::nullopt;
 }
 
+thread_local std::vector<SemanticVisitor::Impl::CapabilityAssumption>
+    *SemanticVisitor::Impl::capabilityAssumptions = nullptr;
+
 auto SemanticVisitor::Impl::typeCapabilities(
+    const SemanticType &type, std::vector<SemanticType> &visiting,
+    ThreadTransferBoundary boundary) const -> ConcurrencyCapabilities {
+  if (!visiting.empty())
+    return assumedTypeCapabilities(type, visiting, boundary);
+  // Recursive state is a greatest fixed point. Each back-edge starts out
+  // assumed capable, and an assumption that its own type then contradicts is
+  // withdrawn until the assumptions agree with what they imply. Transfer can
+  // depend on sharing, so the enclosing path alone does not check them.
+  std::vector<CapabilityAssumption> assumptions;
+  auto *outer = std::exchange(capabilityAssumptions, &assumptions);
+  ConcurrencyCapabilities result;
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    result = assumedTypeCapabilities(type, visiting, boundary);
+    for (std::size_t index = 0; index < assumptions.size(); ++index) {
+      const CapabilityAssumption assumed = assumptions[index];
+      std::vector<SemanticType> assumedVisiting;
+      const ConcurrencyCapabilities actual = assumedTypeCapabilities(
+          assumed.type, assumedVisiting, assumed.boundary);
+      const ConcurrencyCapabilities kept{
+          .transferCapable =
+              assumed.capabilities.transferCapable && actual.transferCapable,
+          .shareCapable =
+              assumed.capabilities.shareCapable && actual.shareCapable};
+      if (kept.transferCapable != assumed.capabilities.transferCapable ||
+          kept.shareCapable != assumed.capabilities.shareCapable) {
+        assumptions[index].capabilities = kept;
+        changed = true;
+      }
+      // An unbounded generic recurrence has no proof.
+      if (assumptions.size() > 64) {
+        capabilityAssumptions = outer;
+        return {};
+      }
+    }
+  }
+  capabilityAssumptions = outer;
+  return result;
+}
+
+auto SemanticVisitor::Impl::assumedTypeCapabilities(
     const SemanticType &type, std::vector<SemanticType> &visiting,
     ThreadTransferBoundary boundary) const -> ConcurrencyCapabilities {
   switch (type.kind) {
@@ -552,12 +657,17 @@ auto SemanticVisitor::Impl::typeCapabilities(
     return {};
   }
   if (nonDecreasingNominalRecurrence(type, visiting)) {
-    // Recursive nominal state is evaluated as a greatest fixed point. A
-    // back-edge contributes no new denial; fields and lifecycle on the
-    // enclosing path still decide the final result. Concrete generic nests
-    // that become structurally smaller are not back-edges and must inspect
-    // the nested instance's fields.
-    return {.transferCapable = true, .shareCapable = true};
+    // A back-edge contributes what the query currently assumes about it;
+    // typeCapabilities checks that assumption. Concrete generic nests that
+    // become structurally smaller are not back-edges and must inspect the
+    // nested instance's fields.
+    for (const CapabilityAssumption &assumed : *capabilityAssumptions)
+      if (assumed.type == type && assumed.boundary == boundary)
+        return assumed.capabilities;
+    const ConcurrencyCapabilities capable{.transferCapable = true,
+                                          .shareCapable = true};
+    capabilityAssumptions->push_back({type, boundary, capable});
+    return capable;
   }
   visiting.push_back(type);
 
@@ -1142,14 +1252,17 @@ auto SemanticVisitor::Impl::transferCapabilityDenial(
     if (lambda == nullptr) {
       return std::nullopt;
     }
-    for (const LambdaCaptureInfo &capture : lambda->captures) {
-      if (!capture.traits.transferCapable ||
-          capture.traits.containsBorrowedState ||
-          capture.type.kind == SemanticType::RawPointer) {
+    // The record's tokens outlive this query; the types are this lambda's.
+    const auto types = type.lambdaCaptureTypes();
+    for (std::size_t index = 0;
+         index < std::min(lambda->captures.size(), types.size()); ++index) {
+      const SemanticTypeTraits traits = typeTraits(types[index]);
+      if (!traits.transferCapable || traits.containsBorrowedState ||
+          types[index].kind == SemanticType::RawPointer) {
         return TransferCapabilityDenial{
-            .source = &capture.capture,
+            .source = &lambda->captures[index].capture,
             .message = "This capture has non-transfer-capable type '" +
-                       typeSpelling(capture.type) + "'."};
+                       typeSpelling(types[index]) + "'."};
       }
     }
     return std::nullopt;
@@ -3582,13 +3695,11 @@ auto SemanticVisitor::Impl::textValueSources(const Expr *expression) const
     if (call->arguments().size() == 1 &&
         resolvedIntrinsicKind(*call) == IntrinsicKind::Move)
       return textValueSources(call->arguments().front().get());
-    if (const auto *lambdaCall = semanticModel.findLambdaCall(*call))
-      if (const LambdaInfo *lambda =
-              semanticModel.findLambda(lambdaCall->lambda);
-          lambda != nullptr && lambda->capturedTextResult) {
-        sources.captured = true;
-        return sources;
-      }
+    if (const auto *lambdaCall = semanticModel.findLambdaCall(*call);
+        lambdaCall != nullptr && lambdaCall->capturedTextResult) {
+      sources.captured = true;
+      return sources;
+    }
     if (const ResolvedCallInfo *resolved = semanticModel.findCall(*call)) {
       if (resolved->borrowOrigin == BorrowOriginKind::Argument &&
           resolved->borrowFields.empty() &&
@@ -3742,12 +3853,10 @@ auto SemanticVisitor::Impl::capturedTextViews(const Expr *expression) const
     // A call of a lambda returning its captured text keeps what the closure
     // keeps; a call that relays one argument's or its receiver's text keeps
     // what that text keeps.
-    if (const auto *lambdaCall = semanticModel.findLambdaCall(*call)) {
-      const LambdaInfo *lambda = semanticModel.findLambda(lambdaCall->lambda);
-      return lambda != nullptr && lambda->capturedTextResult
+    if (const auto *lambdaCall = semanticModel.findLambdaCall(*call))
+      return lambdaCall->capturedTextResult
                  ? capturedTextViews(call->callee().get())
                  : views;
-    }
     if (const ResolvedCallInfo *resolved = semanticModel.findCall(*call)) {
       if (resolved->borrowOrigin == BorrowOriginKind::Argument &&
           resolved->borrowFields.empty() &&
@@ -4406,6 +4515,68 @@ auto SemanticVisitor::Impl::reportCapturedTextReturn(const Expr &value)
   diagnostics.emplace_back(std::move(diagnostic));
 }
 
+auto SemanticVisitor::Impl::borrowCapacity(
+    const SemanticType &current, std::vector<SemanticType> &capacityVisiting,
+    std::vector<std::pair<SemanticType, bool>> &capacityResults) const -> bool {
+  const auto cached =
+      std::find_if(capacityResults.begin(), capacityResults.end(),
+                   [&](const auto &entry) { return entry.first == current; });
+  if (cached != capacityResults.end())
+    return cached->second;
+  // Substituting a recursive generic field can grow its type at every
+  // step without ever repeating an exact type. Reuse the same structural
+  // termination rule as cleanup and capability queries.
+  if (nonDecreasingNominalRecurrence(current, capacityVisiting))
+    return true;
+  if (containsBorrowedState(current) ||
+      current.kind == SemanticType::StringView ||
+      current.kind == SemanticType::CString)
+    return true;
+  capacityVisiting.push_back(current);
+  bool carries = false;
+  if (current.kind == SemanticType::Array && current.arguments.size() == 1) {
+    carries = borrowCapacity(current.arguments.front(), capacityVisiting,
+                             capacityResults);
+  } else if (current.kind == SemanticType::Lambda && current.hasLambdaShape()) {
+    for (const auto &capture : current.lambdaCaptureTypes())
+      carries =
+          carries || borrowCapacity(capture, capacityVisiting, capacityResults);
+  } else if (current.kind == SemanticType::Enum) {
+    if (const auto enumeration = enumTypeFor(current);
+        enumeration && enumeration->payload)
+      for (const auto &variant : enumeration->enumerators)
+        for (const auto &field : variant.payloadTypes)
+          carries = carries ||
+                    borrowCapacity(field, capacityVisiting, capacityResults);
+  } else if (const auto *owner = classInfo(current)) {
+    const auto substitution = classSubstitution(current);
+    for (const auto &base : owner->bases)
+      carries =
+          carries || (!base.interface &&
+                      borrowCapacity(substituteType(base.type, substitution),
+                                     capacityVisiting, capacityResults));
+    for (const auto &field : owner->fields) {
+      if (!field.declaration)
+        continue;
+      const auto member = owner->members.find(field.declaration->name().lexeme);
+      carries = carries || member == owner->members.end() ||
+                borrowCapacity(
+                    substituteType(member->second.symbol.type, substitution),
+                    capacityVisiting, capacityResults);
+    }
+  }
+  capacityVisiting.pop_back();
+  capacityResults.emplace_back(current, carries);
+  return carries;
+}
+
+auto SemanticVisitor::Impl::mayCarryBorrow(const SemanticType &type) const
+    -> bool {
+  std::vector<SemanticType> visiting;
+  std::vector<std::pair<SemanticType, bool>> results;
+  return borrowCapacity(type, visiting, results);
+}
+
 auto SemanticVisitor::Impl::lifecycleBoundBorrowCarrierFor(
     const SemanticType &type) const -> bool {
   // Text fields can carry value-specific external dependencies without a
@@ -4414,56 +4585,6 @@ auto SemanticVisitor::Impl::lifecycleBoundBorrowCarrierFor(
   // constructors/destructors), before asking whether cleanup observes them.
   std::vector<SemanticType> capacityVisiting;
   std::vector<std::pair<SemanticType, bool>> capacityResults;
-  const auto mayCarry = [&](const auto &self,
-                            const SemanticType &current) -> bool {
-    const auto cached =
-        std::find_if(capacityResults.begin(), capacityResults.end(),
-                     [&](const auto &entry) { return entry.first == current; });
-    if (cached != capacityResults.end())
-      return cached->second;
-    // Substituting a recursive generic field can grow its type at every
-    // step without ever repeating an exact type. Reuse the same structural
-    // termination rule as cleanup and capability queries.
-    if (nonDecreasingNominalRecurrence(current, capacityVisiting))
-      return true;
-    if (containsBorrowedState(current) ||
-        current.kind == SemanticType::StringView ||
-        current.kind == SemanticType::CString)
-      return true;
-    capacityVisiting.push_back(current);
-    bool carries = false;
-    if (current.kind == SemanticType::Array && current.arguments.size() == 1) {
-      carries = self(self, current.arguments.front());
-    } else if (current.kind == SemanticType::Lambda &&
-               current.hasLambdaShape()) {
-      for (const auto &capture : current.lambdaCaptureTypes())
-        carries = carries || self(self, capture);
-    } else if (current.kind == SemanticType::Enum) {
-      if (const auto enumeration = enumTypeFor(current);
-          enumeration && enumeration->payload)
-        for (const auto &variant : enumeration->enumerators)
-          for (const auto &field : variant.payloadTypes)
-            carries = carries || self(self, field);
-    } else if (const auto *owner = classInfo(current)) {
-      const auto substitution = classSubstitution(current);
-      for (const auto &base : owner->bases)
-        carries =
-            carries || (!base.interface &&
-                        self(self, substituteType(base.type, substitution)));
-      for (const auto &field : owner->fields) {
-        if (!field.declaration)
-          continue;
-        const auto member =
-            owner->members.find(field.declaration->name().lexeme);
-        carries = carries || member == owner->members.end() ||
-                  self(self, substituteType(member->second.symbol.type,
-                                            substitution));
-      }
-    }
-    capacityVisiting.pop_back();
-    capacityResults.emplace_back(current, carries);
-    return carries;
-  };
   std::vector<SemanticType> visiting;
   std::vector<std::pair<SemanticType, bool>> lifecycleResults;
   const auto visit = [&](const auto &self,
@@ -4474,7 +4595,8 @@ auto SemanticVisitor::Impl::lifecycleBoundBorrowCarrierFor(
     if (cached != lifecycleResults.end())
       return cached->second;
     const auto calculate = [&]() -> bool {
-      if (!mayCarry(mayCarry, current) || !requiresActiveCleanupFor(current))
+      if (!borrowCapacity(current, capacityVisiting, capacityResults) ||
+          !requiresActiveCleanupFor(current))
         return false;
       if (current.kind == SemanticType::Enum) {
         const auto enumeration = enumTypeFor(current);
@@ -5174,8 +5296,10 @@ auto SemanticVisitor::Impl::collectStoredReferencePaths(
 
 auto SemanticVisitor::Impl::storedReferenceInventory(const SemanticType &type)
     const -> std::optional<std::vector<StoredReferencePath>> {
-  return collectStoredReferencePaths(type,
-                                     StoredReferenceQuery::CompleteInventory);
+  return typeFact(type, &SemanticCatalog::TypeFacts::inventory, [&] {
+    return collectStoredReferencePaths(type,
+                                       StoredReferenceQuery::CompleteInventory);
+  });
 }
 
 auto SemanticVisitor::Impl::storedBorrowAlternativeInventory(
@@ -5287,8 +5411,10 @@ auto SemanticVisitor::Impl::storedBorrowAlternativeInventory(
 
 auto SemanticVisitor::Impl::storedReferencePaths(const SemanticType &type) const
     -> std::vector<StoredReferencePath> {
-  auto symbolic =
-      collectStoredReferencePaths(type, StoredReferenceQuery::SymbolicPaths);
+  auto symbolic = typeFact(type, &SemanticCatalog::TypeFacts::paths, [&] {
+    return collectStoredReferencePaths(type,
+                                       StoredReferenceQuery::SymbolicPaths);
+  });
   return symbolic ? std::move(*symbolic) : std::vector<StoredReferencePath>{};
 }
 
@@ -7046,7 +7172,7 @@ auto SemanticVisitor::Impl::functionReturnBorrowSummary(
     std::optional<std::size_t> exactReturnParameter,
     bool allowReadOnlyReferenceReborrow) const -> FunctionReturnBorrowSummary {
   FunctionReturnBorrowSummary summary;
-  if (!isBorrowReturningType(returnType) || intrinsic != IntrinsicKind::None) {
+  if (intrinsic != IntrinsicKind::None || !isBorrowReturningType(returnType)) {
     return summary;
   }
 
@@ -7228,6 +7354,49 @@ auto SemanticVisitor::Impl::applyFunctionReturnBorrowSummary(
   function.returnBorrowPlace = summary.place;
 }
 
+auto SemanticVisitor::Impl::lambdaReturnBorrow(
+    const Lambda &lambda, const SemanticType &returnType,
+    const std::vector<SemanticType> &parameterTypes, ClassId ownerClass) const
+    -> LambdaReturnBorrow {
+  LambdaReturnBorrow result;
+  result.summary =
+      functionReturnBorrowSummary(returnType, parameterTypes, 0, true,
+                                  IntrinsicKind::None, std::nullopt, true);
+  // A result written as the class's callable pattern result, with the
+  // pattern's pack as its final parameter, is supplied by that pack's
+  // lanes alone, exactly as for a method of the class.
+  std::optional<std::size_t> patternLane;
+  if (const auto pack = callablePatternResultPack(
+          lambda.returnType(), lambda.parameters(), ownerClass)) {
+    std::size_t lanes = 0;
+    for (std::size_t position = *pack; position < parameterTypes.size();
+         ++position) {
+      const SemanticType &lane = parameterTypes[position];
+      if (lane.kind == SemanticType::Reference &&
+          (returnType.referenceAccess == AccessMode::ReadOnly ||
+           lane.referenceAccess == AccessMode::Mutable)) {
+        patternLane = position;
+        ++lanes;
+      }
+    }
+    if (lanes != 1)
+      patternLane.reset();
+  }
+  if (patternLane) {
+    result.origin = BorrowOriginKind::Argument;
+    result.parameter = *patternLane;
+    result.access = returnType.referenceAccess;
+  } else if (result.summary.origin == BorrowOriginKind::Argument &&
+             result.summary.parameters.size() <= 1) {
+    // RFC 0004 elision, as for a function: several eligible reference
+    // parameters leave an elided lambda result ambiguous (Rust E0106).
+    result.origin = result.summary.origin;
+    result.parameter = result.summary.parameter;
+    result.access = result.summary.access;
+  }
+  return result;
+}
+
 auto SemanticVisitor::Impl::isConditionalBorrowResult(
     const SemanticType &type) const -> bool {
   const auto inventory = storedReferenceInventory(type);
@@ -7238,9 +7407,8 @@ auto SemanticVisitor::Impl::isConditionalBorrowResult(
 
 auto SemanticVisitor::Impl::patternResultContract(
     const FunctionDecl &syntax, const SemanticType &returnType) const -> bool {
-  return (returnType.kind == SemanticType::Reference ||
-          isBorrowReturningType(returnType)) &&
-         callablePatternResultPack(syntax).has_value();
+  return callablePatternResultPack(syntax).has_value() &&
+         isBorrowReturningType(returnType);
 }
 
 auto SemanticVisitor::Impl::packSuppliesResultRegion(
@@ -7564,11 +7732,8 @@ auto SemanticVisitor::Impl::callableResultOriginContract(const Call &call) const
     -> bool {
   const SemanticType callee = semanticModel.typeOf(*call.callee());
   if (callee.kind == SemanticType::Lambda) {
-    const LambdaInfo *lambda = semanticModel.findLambda(callee.lambdaId);
-    if (lambda == nullptr && instanceBaseModel != nullptr)
-      lambda = instanceBaseModel->findLambda(callee.lambdaId);
-    return lambda != nullptr &&
-           lambda->returnBorrowOrigin == BorrowOriginKind::Argument &&
+    const std::optional<LambdaInfo> lambda = lambdaInfoFor(callee);
+    return lambda && lambda->returnBorrowOrigin == BorrowOriginKind::Argument &&
            lambda->returnType.kind == SemanticType::Reference &&
            lambda->returnBorrowAccess == lambda->returnType.referenceAccess;
   }
@@ -10271,6 +10436,9 @@ auto SemanticVisitor::Impl::appendTransientMutationPlaces(
     appendTransientMutationPlaces(set->value(), places);
   } else if (const auto *unary = exprAs<Unary>(expression.get())) {
     appendTransientMutationPlaces(unary->right(), places);
+  } else if (const auto *lambda = exprAs<Lambda>(expression.get())) {
+    for (const LambdaCapture &capture : lambda->captures())
+      appendTransientMutationPlaces(capture.initializer, places);
   }
 }
 
@@ -10427,6 +10595,9 @@ auto SemanticVisitor::Impl::appendTransientReadPlaces(
     appendTransientReadPlaces(set->value(), places, productions);
   } else if (const auto *unary = exprAs<Unary>(expression.get())) {
     appendTransientReadPlaces(unary->right(), places, productions);
+  } else if (const auto *lambda = exprAs<Lambda>(expression.get())) {
+    for (const LambdaCapture &capture : lambda->captures())
+      appendTransientReadPlaces(capture.initializer, places, productions);
   }
 }
 
@@ -12341,9 +12512,13 @@ auto SemanticVisitor::Impl::exactThreadTaskEntry(const SemanticType &type,
         !type.lambdaParameterTypes().empty()) {
       return std::nullopt;
     }
-    return ResolvedThreadTaskEntry{.lambda = type.lambdaId,
-                                   .capability =
-                                       CallableInvocationCapability::Read};
+    const LambdaInfo *lambda = semanticModel.findLambda(type.lambdaId);
+    if (lambda == nullptr && instanceBaseModel != nullptr)
+      lambda = instanceBaseModel->findLambda(type.lambdaId);
+    return ResolvedThreadTaskEntry{
+        .lambda = type.lambdaId,
+        .capability = lambda == nullptr ? CallableInvocationCapability::Read
+                                        : lambda->capability};
   }
   if (type.hasFunctionItemShape()) {
     const SemanticType *result = type.functionItemReturnType();
@@ -14866,6 +15041,15 @@ auto SemanticVisitor::Impl::analyzeIntrinsicCall(
   throw std::logic_error("unhandled compiler intrinsic in semantic analysis");
 }
 
+auto SemanticVisitor::Impl::noteCaptureConsumption(const Symbol &symbol)
+    -> void {
+  // Moving out of an environment field leaves the closure without it, so its
+  // body can run only once.
+  if (symbol.bindingKind == SemanticBindingKind::LambdaCapture &&
+      currentLambdaReturn)
+    currentLambdaReturn->consumesCapture = true;
+}
+
 auto SemanticVisitor::Impl::analyzeMoveCall(
     const Call &expr, const CallableCandidate *declaration,
     bool immediateReceiver) -> void {
@@ -15060,6 +15244,7 @@ auto SemanticVisitor::Impl::analyzeMoveCall(
     }
     const ValueState before =
         projectedValueState(*place.root, place.projections);
+    noteCaptureConsumption(*place.root);
     setProjectedValueState(place, ValueState::Moved, expressionToken(argument));
     if (place.root->variableDeclaration != nullptr) {
       semanticModel.recordExplicitMove(*place.root->variableDeclaration);
@@ -15181,16 +15366,9 @@ auto SemanticVisitor::Impl::analyzeMoveCall(
     currentType = SemanticType::Unknown;
     return;
   }
-  if (symbol->bindingKind == SemanticBindingKind::LambdaCapture) {
-    report(variable->name(),
-           "std::move cannot consume immutable lambda capture '" +
-               variable->name().lexeme + "'.",
-           "GTI-S2018");
-    currentType = SemanticType::Unknown;
-    return;
-  }
   if (symbol->bindingKind != SemanticBindingKind::LocalVariable &&
-      symbol->bindingKind != SemanticBindingKind::Parameter) {
+      symbol->bindingKind != SemanticBindingKind::Parameter &&
+      symbol->bindingKind != SemanticBindingKind::LambdaCapture) {
     report(variable->name(),
            "std::move requires a named local value or by-value parameter.",
            "GTI-S2018");
@@ -15221,6 +15399,16 @@ auto SemanticVisitor::Impl::analyzeMoveCall(
     currentType = SemanticType::Unknown;
     return;
   }
+  if (symbol->bindingKind == SemanticBindingKind::LambdaCapture &&
+      containsBorrowedState(symbol->type)) {
+    report(variable->name(),
+           "std::move cannot consume lambda capture '" +
+               variable->name().lexeme + "', whose type holds a reference.",
+           "GTI-S2018");
+    currentType = SemanticType::Unknown;
+    return;
+  }
+  noteCaptureConsumption(*mutableSymbol);
   const ValueState before = mutableSymbol->valueState;
   if (mutableSymbol->completeBorrowSet)
     semanticModel.recordBorrowDependencySet(expr,

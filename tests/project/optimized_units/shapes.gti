@@ -1,0 +1,19 @@
+export module shapes;
+
+import numbers;
+
+export class Shape {
+public:
+  Shape() = default;
+  virtual int area() { return 1; }
+};
+
+export class Square : public Shape {
+  int side;
+
+public:
+  Square(int side) : side(side) {}
+  int area() override { return side * scaled(side); }
+};
+
+export int measure(Shape& shape) { return shape.area(); }

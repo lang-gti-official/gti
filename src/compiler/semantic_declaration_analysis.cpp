@@ -377,6 +377,20 @@ bool SemanticVisitor::Impl::reportAmbiguousName(const Token &use,
   return true;
 }
 
+bool SemanticVisitor::Impl::declarationVisibleTo(SourceUnitId requester,
+                                                 SourceUnitId declaration,
+                                                 std::size_t nameOffset) const {
+  if (visibleUnits.size() <= requester)
+    visibleUnits.resize(requester + 1);
+  auto &row = visibleUnits[requester];
+  if (row.size() <= declaration)
+    row.resize(declaration + 1);
+  if (row[declaration] == 0)
+    row[declaration] = sourceGraph->isVisible(requester, declaration) ? 2 : 1;
+  return row[declaration] == 2 &&
+         sourceGraph->isDeclarationOffered(requester, declaration, nameOffset);
+}
+
 bool SemanticVisitor::Impl::declarationVisible(SourceUnitId declaration,
                                                const Token &name) const {
   if (sourceGraph == nullptr ||
@@ -691,7 +705,7 @@ auto SemanticVisitor::Impl::publishNamespaceSymbol(const std::string &name,
           std::erase_if(published.overloads.edit(),
                         [&](const CallableCandidate &overload) {
                           return overload.declaration != nullptr &&
-                                 !sourceGraph->isDeclarationVisible(
+                                 !declarationVisibleTo(
                                      consumer, overload.record().sourceUnit,
                                      overload.declaration->name().position);
                         });
@@ -2254,8 +2268,13 @@ auto SemanticVisitor::Impl::resolveEnumGenericDefaults(EnumId id) -> void {
   currentNamespace = info.namespaceScope;
   currentSourceUnit = info.sourceUnit;
   const auto before = diagnostics.size();
+  // Concepts and class members register later, so a constraint checked here
+  // would pass or fail by accident; see validateNominalGenericDefaults.
+  const bool enclosingDeferral = deferringNominalDefaultConstraints;
+  deferringNominalDefaultConstraints = true;
   resolveGenericParameterDefaults(info.declaration->genericParameters(),
                                   info.genericParameters, info.namespaceScope);
+  deferringNominalDefaultConstraints = enclosingDeferral;
   info.defaultsState = diagnostics.size() == before
                            ? EnumInfo::DefaultsState::Resolved
                            : EnumInfo::DefaultsState::Invalid;
@@ -3422,8 +3441,13 @@ auto SemanticVisitor::Impl::resolveClassGenericDefaults(ClassId id) -> void {
   currentNamespace = info.namespaceScope;
   currentSourceUnit = info.sourceUnit;
   const auto before = diagnostics.size();
+  // Concepts and class members register later, so a constraint checked here
+  // would pass or fail by accident; see validateNominalGenericDefaults.
+  const bool enclosingDeferral = deferringNominalDefaultConstraints;
+  deferringNominalDefaultConstraints = true;
   resolveGenericParameterDefaults(info.declaration->genericParameters(),
                                   info.genericParameters, info.namespaceScope);
+  deferringNominalDefaultConstraints = enclosingDeferral;
   info.defaultsState = diagnostics.size() == before
                            ? ClassInfo::DefaultsState::Resolved
                            : ClassInfo::DefaultsState::Invalid;

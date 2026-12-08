@@ -1,0 +1,15 @@
+export module main;
+
+export interface Listener {
+  int notify(int value);
+};
+
+export int publish(Listener& listener, int count) {
+  mut int total = 0;
+  for (mut int i = 0; i < count; ++i) total = total + listener.notify(i);
+  return total;
+}
+
+export int apply<Operation>(Operation operation, int value) {
+  return operation(value);
+}

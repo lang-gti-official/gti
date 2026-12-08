@@ -288,7 +288,7 @@ template <class T> T get(Input &in) {
     auto mut = get<std::optional<Token>>(in);
     if ((equal && (equal->kind != TokenKind::EQUAL || borrow)) ||
         (borrow && borrow->kind != TokenKind::AMPERSAND) ||
-        (mut && (!borrow || mut->kind != TokenKind::MUT)) ||
+        (mut && mut->kind != TokenKind::MUT) ||
         (name.kind != TokenKind::THIS && name.kind != TokenKind::IDENTIFIER) ||
         (name.kind == TokenKind::THIS && !borrow))
       invalid("invalid lambda capture");

@@ -1,0 +1,40 @@
+// A stored generic lambda whose parameter differs from the argument in one instance is rejected there only.
+import std.functional;
+import std.utility;
+struct P {
+  P() = default;
+};
+struct Q {
+  Q() = default;
+};
+class Holder<F, T> {
+  F f;
+public:
+  Holder(F g) : f(std::move(g)) {}
+  int go(T& t) {
+    return this.f(t); //~ ERROR GTI-S2003 has type 'P' but the parameter requires 'Q&'
+  }
+};
+int hold<T, F>(T& t, F f) {
+  Holder<F, T> h{std::move(f)};
+  return h.go(t);
+}
+int held<T, U>(T& t, U& u) {
+  return hold(t, [](U& x) -> int {
+    return 7;
+  });
+}
+void erase<T, F>(T& t, F f) {
+  std::move_only_function<void(T&)> g{std::move(f)};
+  g(t);
+}
+void erased<T, U>(T& t, U& u) {
+  erase(t, [](U& x) -> void {});
+}
+int main() {
+  P p{};
+  Q q{};
+  erased(p, p);
+  erased(q, p); //~ ERROR GTI-S2003 has type 'Q&' but the parameter requires 'P&'
+  return held(p, p) + held(p, q);
+}

@@ -531,10 +531,17 @@ public:
   bool lateDemandReady = false;
   // Needs left for the request (see SemanticVisitor::unmetBodyDemands).
   [[nodiscard]] std::vector<const FunctionDecl *> unmetBodyDemandList() const {
-    return requestSession.bodyContext == nullptr
-               ? std::vector<const FunctionDecl *>{}
-               : requestSession.bodyContext->outstandingNeeds();
+    auto needs = requestSession.bodyContext == nullptr
+                     ? std::vector<const FunctionDecl *>{}
+                     : requestSession.bodyContext->outstandingNeeds();
+    needs.insert(needs.end(), initializerBodyNeeds.begin(),
+                 initializerBodyNeeds.end());
+    return needs;
   }
+  // Bound package functions that may access storage, and that code outside
+  // main reaches.
+  std::vector<const FunctionDecl *> initializerBodyNeeds;
+  void needInitializerBody(ProgramEffectOwner owner);
   // A late batch broke an equivalence condition after analysing; the
   // analysis must be repeated with lateDemandedBodies required.
   bool lateDemandFailed = false;
@@ -585,6 +592,11 @@ public:
   // A deferred checked package definition the application binds to its
   // native entry: reaching it is no reason to analyse it or its callees.
   [[nodiscard]] bool boundPackageBody(const FunctionDecl &declaration) const;
+  // Whether the toolchain or a package's own build checked the declaration
+  // `name` names.
+  [[nodiscard]] bool declarationChecked(const Token &name) const;
+  // The same, of a whole unit.
+  [[nodiscard]] bool unitChecked(SourceUnitId id) const;
   // check() for an adopted preamble.
   [[nodiscard]] bool checkResumed(const Program &program);
   // The registration passes over `declarations`, honouring registrationFloor
@@ -716,7 +728,8 @@ public:
       std::vector<const FunctionDecl *> demanded;
       for (const FunctionId id : consulted) {
         const FunctionInfo *function = semanticModel.findFunction(id);
-        if (function != nullptr && pendingDeferredBody(function->declaration))
+        if (function != nullptr && pendingDeferredBody(function->declaration) &&
+            !boundPackageBody(*function->declaration))
           demanded.push_back(function->declaration);
       }
       std::vector<const FunctionDecl *> heldBack;
@@ -904,6 +917,8 @@ public:
   [[nodiscard]] bool deferTrustedBody(const FunctionDecl &stmt) const;
   std::shared_ptr<BlockStmt> reflectedEnumBody(const FunctionDecl &method,
                                                const FunctionInfo &function);
+  std::shared_ptr<BlockStmt> payloadEnumEqualBody(const FunctionDecl &function,
+                                                  const FunctionInfo &info);
   void analyzeFunctionBody(const FunctionDecl &stmt,
                            const FunctionInfo *functionInfo,
                            bool declarationErrors,
@@ -2565,12 +2580,22 @@ private:
 
   void analyzeInferredVariable(const VariableDecl &declaration);
 
+  // The type of a capture that its own initializer makes, as `auto` infers
+  // it; Unknown after a diagnostic.
+  SemanticType analyzeCaptureValue(const LambdaCapture &capture);
+
   bool reportMissingLambdaCapture(const Token &use);
 
   [[nodiscard]] const SemanticTypeTraits *
   checkedPackageTraits(const SemanticType &) const;
   [[nodiscard]] SemanticTypeTraits typeTraits(const SemanticType &type) const;
   [[nodiscard]] bool containsBorrowedState(const SemanticType &type) const;
+  // Whether a value of `type` can hold a reference or a view of text, judged
+  // from its structure alone.
+  [[nodiscard]] bool mayCarryBorrow(const SemanticType &type) const;
+  [[nodiscard]] bool borrowCapacity(
+      const SemanticType &current, std::vector<SemanticType> &capacityVisiting,
+      std::vector<std::pair<SemanticType, bool>> &capacityResults) const;
   // A readonly iterator can yield an independent ordinary value instead of
   // lending an element. Shared by operator and structural range contracts.
   [[nodiscard]] bool readableIteratorValue(const SemanticType &type) const;
@@ -2636,6 +2661,18 @@ private:
   [[nodiscard]] ConcurrencyCapabilities typeCapabilities(
       const SemanticType &type, std::vector<SemanticType> &visiting,
       ThreadTransferBoundary boundary = ThreadTransferBoundary::Owned) const;
+  // What one capability query assumes about the recursive nominal states it
+  // reached a second time.
+  struct CapabilityAssumption {
+    SemanticType type;
+    ThreadTransferBoundary boundary;
+    ConcurrencyCapabilities capabilities;
+  };
+  static thread_local std::vector<CapabilityAssumption> *capabilityAssumptions;
+  [[nodiscard]] ConcurrencyCapabilities
+  assumedTypeCapabilities(const SemanticType &type,
+                          std::vector<SemanticType> &visiting,
+                          ThreadTransferBoundary boundary) const;
 
   [[nodiscard]] SemanticTypeTraits
   typeTraits(const SemanticType &type,
@@ -3146,6 +3183,11 @@ private:
 
   [[nodiscard]] std::optional<std::vector<BorrowAlternativePath>>
   storedBorrowAlternativeInventory(const SemanticType &type);
+
+  // Answers `query` for `type` from the sealed catalog's `fact`, asking once.
+  template <typename Fact, typename Query>
+  [[nodiscard]] auto typeFact(const SemanticType &type, Fact fact,
+                              Query query) const;
 
   enum class StoredReferenceQuery { SymbolicPaths, CompleteInventory };
   [[nodiscard]] std::optional<std::vector<StoredReferencePath>>
@@ -3691,6 +3733,7 @@ private:
 
   void analyzeIntrinsicCall(const Call &expr,
                             const CallableCandidate &declaration);
+  void noteCaptureConsumption(const Symbol &symbol);
   void analyzeMoveCall(const Call &expr,
                        const CallableCandidate *declaration = nullptr,
                        bool immediateReceiver = false);
@@ -3798,6 +3841,8 @@ private:
     bool deferred = false;
     // Some return yields text a capture provided (`capturedTextResult`).
     bool capturedText = false;
+    // The body moves out of an owned capture, so it can run only once.
+    bool consumesCapture = false;
   };
   // Set while a lambda body is analyzed, even when the lambda returns an
   // owned value, so returns inside it never read the enclosing function.
@@ -4128,7 +4173,8 @@ private:
                           const std::vector<GenericParameterInfo> &parameters,
                           GenericSubstitution &substitution,
                           const Token &argumentToken,
-                          const ExprPtr *expression = nullptr);
+                          const ExprPtr *expression = nullptr,
+                          const GenericSubstitution *prescribed = nullptr);
 
   bool applyFunctionTypeArguments(
       CallableCandidate &function,
@@ -4137,12 +4183,17 @@ private:
       const std::vector<SemanticType> &argumentTypes, const ExprList &arguments,
       const Token &paren, bool checkedArguments = false);
 
+  // `prescribed` holds the arguments the call writes explicitly. They are not
+  // deduced: an argument of another type is a conversion for the later
+  // argument match to accept or reject, not a deduction conflict. A written
+  // trailing pack must still equal the pack an argument spells.
   [[nodiscard]] bool tryInferTypeArguments(
       const SemanticType &pattern, const SemanticType &argument,
       const std::vector<GenericParameterInfo> &parameters,
       GenericSubstitution &substitution, const ExprPtr *expression = nullptr,
       GenericParameterId *conflictingParameter = nullptr,
-      bool *conflictingValueParameter = nullptr) const;
+      bool *conflictingValueParameter = nullptr,
+      const GenericSubstitution *prescribed = nullptr) const;
 
   [[nodiscard]] bool tryInstantiateFunction(
       const CallableCandidate &candidate,
@@ -4717,6 +4768,25 @@ private:
                                  const SemanticType &rightType);
   bool analyzeStringViewComparison(const Binary &expression,
                                    const SemanticType &rightType);
+  [[nodiscard]] const CallableCandidate *
+  payloadEnumComparison(TokenKind operation) const;
+  bool analyzePayloadEnumComparison(const Binary &expression,
+                                    const SemanticType &leftType,
+                                    const SemanticType &rightType);
+  // The first payload field, if any, whose type has no usable `==`.
+  struct IncomparablePayload {
+    SemanticType enumeration;
+    std::string variant;
+    std::string field;
+    SemanticType type;
+  };
+  [[nodiscard]] std::optional<IncomparablePayload>
+  incomparablePayload(const SemanticType &type, const Token &site) const;
+  [[nodiscard]] bool readOnlyValuesCompare(const SemanticType &type,
+                                           const Token &site) const;
+  // The enums whose fields are being proved comparable, in this analysis and
+  // in the queries that started it. A field can own its enclosing enum.
+  mutable std::vector<SemanticType> activePayloadComparisons;
   void recordLiteralTextConcatenation(const Binary &expression);
 
   void
@@ -5050,8 +5120,23 @@ private:
 
   void prepareInstanceAnalysis();
 
-  void seedExternalLambdaTypes(const std::vector<SemanticType> &types,
-                               const SemanticModel &sourceModel);
+  // The facts of one lambda type, which may come from another instance, or
+  // another generic body, than the one that recorded the lambda's ID.
+  [[nodiscard]] std::optional<LambdaInfo>
+  lambdaInfoFor(const SemanticType &type) const;
+
+  // The parameter a lambda's reference result borrows, under the signature
+  // of one of its types.
+  struct LambdaReturnBorrow {
+    FunctionReturnBorrowSummary summary;
+    BorrowOriginKind origin = BorrowOriginKind::None;
+    std::size_t parameter = 0;
+    AccessMode access = AccessMode::ReadOnly;
+  };
+  [[nodiscard]] LambdaReturnBorrow
+  lambdaReturnBorrow(const Lambda &lambda, const SemanticType &returnType,
+                     const std::vector<SemanticType> &parameterTypes,
+                     ClassId ownerClass) const;
 
   bool prepareClassInstanceContext(
       ClassId classId, const std::vector<SemanticType> &typeArguments,
@@ -5164,6 +5249,12 @@ private:
 
   void reportCompilerPrivateDeclaration(const Token &name);
 
+  // SourceGraph::isDeclarationVisible, which every declaration asks of every
+  // unit, searching for the units a unit sees only once.
+  [[nodiscard]] bool declarationVisibleTo(SourceUnitId requester,
+                                          SourceUnitId declaration,
+                                          std::size_t nameOffset) const;
+
   template <typename Callback>
   void forEachSourceConsumer(SourceUnitId declaration, bool compilerPrivate,
                              std::size_t nameOffset, Callback callback) {
@@ -5174,7 +5265,7 @@ private:
       return;
     }
     for (const SourceUnit &unit : sourceGraph->sourceUnits()) {
-      if (sourceGraph->isDeclarationVisible(unit.id, declaration, nameOffset) &&
+      if (declarationVisibleTo(unit.id, declaration, nameOffset) &&
           (!compilerPrivate || isCompilerTrustedUnit(unit.id))) {
         callback(unit.id);
       }
@@ -5349,6 +5440,11 @@ private:
   [[nodiscard]] bool validateClassPathAliases(const NamePath &path,
                                               const Token &use);
   void resolveClassGenericDefaults(ClassId id);
+  // Checks the constraints that class and enum default resolution deferred,
+  // at the declaration's lexical position.
+  void validateNominalGenericDefaults(
+      const std::vector<GenericParameter> &parameters,
+      const std::vector<GenericParameterInfo> &resolved);
 
   [[nodiscard]] std::vector<GenericParameterInfo>
   makeClassPatternParameters(const ClassDecl &declaration,
@@ -7052,13 +7148,20 @@ private:
 
   void validateProjectedPlaceRead(const Expr &expression);
 
+  // The receiver is read before the arguments, but used after them: an
+  // argument must not have moved it.
+  [[nodiscard]] bool validateCallReceiverAvailable(const SemanticPlace &place,
+                                                   const Token &use,
+                                                   const Token &location);
+
   SemanticType analyzeProjectionBase(const ExprPtr &expression);
 
   void requireInitializedReceiver(const Token &location);
 
   [[nodiscard]] bool packRequiresMove(const SemanticType &type) const;
 
-  void reportUnavailableValue(const Token &use, const Symbol &symbol);
+  void reportUnavailableValue(const Token &use, const Symbol &symbol,
+                              std::string_view name = {});
 
   [[nodiscard]] static ValueState mergedValueState(ValueState left,
                                                    ValueState right);
@@ -7501,6 +7604,20 @@ private:
     // or independently rebound registry receives a new one.
     using Seal = std::shared_ptr<const std::vector<std::size_t>>;
     Seal sealedShape;
+    // What these declarations say of a type with no parameter or lambda in it,
+    // once asked. Shared with the forks that share the declarations.
+    struct TypeFacts {
+      std::optional<SemanticTypeTraits> traits;
+      std::optional<std::optional<std::vector<StoredReferencePath>>> paths;
+      std::optional<std::optional<std::vector<StoredReferencePath>>> inventory;
+      // Generic enums among its parts, which each model asked must record.
+      std::vector<SemanticType> enums;
+    };
+    struct TypeHash {
+      std::size_t operator()(const SemanticType &type) const;
+    };
+    std::shared_ptr<std::unordered_map<SemanticType, TypeFacts, TypeHash>>
+        typeFacts;
 
     SemanticCatalog() = default;
     SemanticCatalog(SemanticCatalog &&) noexcept = default;
@@ -8003,6 +8120,7 @@ private:
     bool allowPackTypeReference = false;
     bool resolvingGenericTypeDefault = false;
     bool deferringTypeAliasConstraints = false;
+    bool deferringNominalDefaultConstraints = false;
     std::vector<DeferredInlineConceptConstraint>
         deferredInlineConceptConstraints;
     LoanFlowState loanFlow;
@@ -8015,6 +8133,7 @@ private:
     // same model to function and constructor bodies only.
     const SemanticModel *reanalysisBase = nullptr;
     const FunctionDecl *currentFunctionDeclaration = nullptr;
+    const ConstructorDecl *currentConstructorDeclaration = nullptr;
     std::optional<SemanticType> contextualInitializerType;
     const Expr *contextualInitializerExpression = nullptr;
     // The value of the return statement whose declared type it initializes.
@@ -8383,6 +8502,7 @@ private:
     SourceUnitId currentSourceUnit = 0;
     std::optional<ClassId> currentClass;
     const FunctionDecl *currentFunctionDeclaration = nullptr;
+    const ConstructorDecl *currentConstructorDeclaration = nullptr;
     bool analyzingFieldInitializer = false;
     bool analyzingConstructorInitializer = false;
     bool analyzingDefaultArgument = false;
@@ -8634,6 +8754,8 @@ private:
       requestSession.resolvingGenericTypeDefault;
   bool &deferringTypeAliasConstraints =
       requestSession.deferringTypeAliasConstraints;
+  bool &deferringNominalDefaultConstraints =
+      requestSession.deferringNominalDefaultConstraints;
   std::vector<DeferredInlineConceptConstraint>
       &deferredInlineConceptConstraints =
           requestSession.deferredInlineConceptConstraints;
@@ -8647,6 +8769,8 @@ private:
   const SemanticModel *&reanalysisBase = requestSession.reanalysisBase;
   const FunctionDecl *&currentFunctionDeclaration =
       requestSession.currentFunctionDeclaration;
+  const ConstructorDecl *&currentConstructorDeclaration =
+      requestSession.currentConstructorDeclaration;
   std::optional<SemanticType> &contextualInitializerType =
       requestSession.contextualInitializerType;
   const Expr *&contextualInitializerExpression =
@@ -8693,6 +8817,10 @@ private:
 
   TargetInfo target;
   const SourceGraph *sourceGraph = nullptr;
+  // By requester and declaring unit: 0 until asked, else 1 or 2 if visible.
+  mutable std::vector<std::vector<std::uint8_t>> visibleUnits;
+  // Collects the generic enums the type query in progress asks for.
+  mutable std::vector<SemanticType> *enumsAsked = nullptr;
   const SourceManager *sources = nullptr;
   // Mirrors FrontendOptions::toolingOccurrences; reapplied after the
   // model is cleared at the start of each check().
