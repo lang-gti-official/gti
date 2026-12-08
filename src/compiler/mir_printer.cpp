@@ -2146,6 +2146,8 @@ private:
       output << " materializes-element-value=" << item.materializesElementValue;
       if (item.elementBorrowsCursorRegions)
         output << " element-borrows-cursor-regions=1";
+      if (item.disjointElements)
+        output << " disjoint-elements=1";
       if (item.endpointParking) {
         const auto &parking = *item.endpointParking;
         output << " endpoint-parking=loan" << parking.cursor

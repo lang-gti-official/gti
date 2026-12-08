@@ -3563,6 +3563,151 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
       dependentShells[loan.storedDependency - 1].push_back(loan.id);
     }
   }
+  // A mutable range whose cursor yields each element once lends elements that
+  // do not overlap. A shared group borrowed from one element therefore does not
+  // conflict with the traversal after the cursor moves on: not with advancing
+  // it, and not with any element it yields later. Until then, the group still
+  // names storage the traversal can reach. Every access that is not made
+  // through the range loan, including another traversal, conflicts throughout.
+  struct YieldedBorrow {
+    MirLoanId group = 0;
+    const MirRangeIteration *range = nullptr;
+    MirInstructionId producer = 0;
+    // Blocks entered while the element the group borrows may be the current
+    // one. The edge into the range's increment is what moves on from it.
+    std::vector<bool> current;
+  };
+  // Parents precede their children.
+  const auto lentBy = [&](MirLoanId ancestor, MirLoanId id) {
+    for (const auto *loan = body.findLoan(id); loan && ancestor != 0;
+         loan = loan->parent < loan->id ? body.findLoan(loan->parent) : nullptr)
+      if (loan->id == ancestor)
+        return true;
+      else if (loan->referenceSelection)
+        return false;
+    return false;
+  };
+  std::vector<YieldedBorrow> yieldedBorrows;
+  for (const auto &range : body.rangeIterations) {
+    const auto *element = body.findLoan(range.elementLoan);
+    const auto *traversed = body.findLoan(range.rangeLoan);
+    if (!range.disjointElements || !element || !traversed ||
+        element->kind != MirLoanKind::Local ||
+        element->access != AccessMode::Mutable ||
+        traversed->access != AccessMode::Mutable || traversed->entry ||
+        element->parent != traversed->id)
+      continue;
+    // Only this traversal's hidden bindings may reach its range through it.
+    if (!std::all_of(traversed->carriers.begin(), traversed->carriers.end(),
+                     [&](HirBindingId carrier) {
+                       const auto named = [&](MirPlaceId id) {
+                         const auto *place = body.findPlace(id);
+                         return place && place->binding == carrier;
+                       };
+                       return named(range.rangeCarrier) ||
+                              named(range.iterator) || named(range.sentinel);
+                     }))
+      continue;
+    std::vector<std::pair<MirLoanId, MirInstructionId>> groups;
+    const auto yieldedGroup = [&](MirLoanId id) {
+      return std::any_of(groups.begin(), groups.end(),
+                         [&](const auto &group) { return group.first == id; });
+    };
+    const auto makesView = [](const MirInstruction &instruction) {
+      return instruction.kind == MirInstructionKind::Call ||
+             instruction.kind == MirInstructionKind::Construct;
+    };
+    const auto namesElement = [&](MirLoanId id) {
+      return yieldedGroup(id) || lentBy(element->id, id);
+    };
+    const auto borrowsElement = [&](const MirOperand &origin,
+                                    MirLoanId result) {
+      const auto *operand = &origin;
+      const auto producerOf = [&] {
+        return operand->kind == MirOperandKind::Value
+                   ? mir_detail::definitionFor(body, operand->value)
+                   : nullptr;
+      };
+      const auto *producer = producerOf();
+      for (std::size_t step = 0;
+           step < 2 && producer && producer->operands.size() == 1 &&
+           (producer->kind == MirInstructionKind::CallInput ||
+            producer->kind == MirInstructionKind::Load);
+           ++step) {
+        operand = &producer->operands.front();
+        producer = producerOf();
+      }
+      if (producer)
+        return makesView(*producer) && producer->loan &&
+               namesElement(*producer->loan);
+      if (operand->kind == MirOperandKind::Loan)
+        return namesElement(operand->loan);
+      const auto *place = body.findPlace(operand->place);
+      if (!place || place->root != MirPlaceRootKind::Binding)
+        return false;
+      const auto carried = bindingLoans.find(place->binding);
+      return carried != bindingLoans.end() && !carried->second.empty() &&
+             std::all_of(carried->second.begin(), carried->second.end(),
+                         [&](MirLoanId id) {
+                           return id == result || namesElement(id);
+                         });
+    };
+    // A view of a yielded view names the same element.
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const auto &block : body.blocks)
+        for (const auto &instruction : block.instructions) {
+          if (instruction.tombstone || !instruction.loan ||
+              !makesView(instruction) || yieldedGroup(*instruction.loan) ||
+              !plainStoredDependency(*instruction.loan) ||
+              !body.loans[*instruction.loan - 1]
+                   .additionalDependencies.empty() ||
+              !instruction.borrowFields.empty() ||
+              !instruction.borrowArguments.empty())
+            continue;
+          const MirOperand *origin =
+              instruction.borrowOrigin == BorrowOriginKind::Receiver &&
+                      instruction.receiver
+                  ? &*instruction.receiver
+              : instruction.borrowOrigin == BorrowOriginKind::Argument &&
+                      instruction.borrowArgument < instruction.operands.size()
+                  ? &instruction.operands[instruction.borrowArgument]
+                  : nullptr;
+          if (origin && borrowsElement(*origin, *instruction.loan)) {
+            groups.emplace_back(*instruction.loan, instruction.id);
+            changed = true;
+          }
+        }
+    }
+    for (const auto &[group, producer] : groups)
+      yieldedBorrows.push_back(
+          {.group = group,
+           .range = &range,
+           .producer = producer,
+           .current = std::vector<bool>(body.blocks.size())});
+  }
+  for (auto &yielded : yieldedBorrows) {
+    std::vector<MirBlockId> pending;
+    const auto leave = [&](const MirBlock &block) {
+      for (const auto successor : successors(block.terminator))
+        if (successor != yielded.range->incrementBlock &&
+            !yielded.current[successor - 1]) {
+          yielded.current[successor - 1] = true;
+          pending.push_back(successor);
+        }
+    };
+    for (const auto &block : body.blocks)
+      if (std::any_of(block.instructions.begin(), block.instructions.end(),
+                      [&](const MirInstruction &instruction) {
+                        return instruction.id == yielded.producer;
+                      }))
+        leave(block);
+    while (!pending.empty()) {
+      const auto &block = body.blocks[pending.back() - 1];
+      pending.pop_back();
+      leave(block);
+    }
+  }
   const MirLoanState inactive(body.loans.size(), MirLoanFlowState::Inactive);
   std::vector<std::pair<const MirRangeIteration *, std::vector<MirLoanId>>>
       materializedElementLoans;
@@ -3976,6 +4121,23 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
         liveLoans.insert(id);
       }
     }
+    const auto passedElement = [&](MirLoanId group, MirLoanId through,
+                                   MirInstructionId at) {
+      return std::any_of(yieldedBorrows.begin(), yieldedBorrows.end(),
+                         [&](const YieldedBorrow &yielded) {
+                           if (yielded.group != group ||
+                               yielded.current[block.id - 1] ||
+                               !lentBy(yielded.range->rangeLoan, through))
+                             return false;
+                           for (const auto &instruction : block.instructions) {
+                             if (instruction.id == at)
+                               return true;
+                             if (instruction.id == yielded.producer)
+                               return false;
+                           }
+                           return true;
+                         });
+    };
     // Enumerate only non-inactive loans at access checks, in original ID order.
     // Mutations still go through the existing state vector; refresh exactly
     // the touched IDs before reading this derived membership index.
@@ -4618,6 +4780,7 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
             isParkedLoan(loanState) || loan.id == exemptLoan ||
             siblingPayloadLoans.contains(loan.id) ||
             loan.id == place.throughLoan ||
+            passedElement(loan.id, place.throughLoan, instruction) ||
             (place.throughLoan != 0 &&
              isLoanAncestor(body, loan.id, place.throughLoan)) ||
             abstractAccesses.contains(loan.id) ||
@@ -4933,6 +5096,7 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
           for (const auto id : liveLoanIds()) {
             if (active[id - 1] == MirLoanFlowState::Inactive ||
                 id == resolved.loan || !plainStoredDependency(id) ||
+                passedElement(id, resolved.loan, instruction) ||
                 !canonicalPlacesOverlap(
                     named, canonicalPlace(body, body.loans[id - 1].source,
                                           bindingLoans, active)))
@@ -5850,6 +6014,7 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
           if (other.id == parent ||
               active[other.id - 1] == MirLoanFlowState::Inactive ||
               isLoanAncestor(body, other.id, parent) ||
+              passedElement(other.id, parent, instruction.id) ||
               abstractAuthorityForLoan(other, body.loans[loan - 1])) {
             continue;
           }
@@ -7088,6 +7253,7 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
             if (other.id == parent ||
                 active[other.id - 1] == MirLoanFlowState::Inactive ||
                 isLoanAncestor(body, other.id, parent) ||
+                passedElement(other.id, parent, instruction.id) ||
                 (selectedAlias != 0 &&
                  (other.id == selectedAlias ||
                   isLoanAncestor(body, other.id, selectedAlias))) ||
@@ -11119,6 +11285,11 @@ verifyMirRangeIterations(const MirBody &body, std::size_t owner) {
       return failure(body, owner,
                      "cursor-region range element must be a read-only "
                      "structural yield");
+    if (range.disjointElements &&
+        (range.strategy == RangeIterationStrategy::Consuming ||
+         range.elementAccess != AccessMode::Mutable))
+      return failure(body, owner,
+                     "disjoint range elements must be mutable loans");
     if (range.elementOwner == 0) {
       if (range.elementOwnerStatement != 0 || range.elementOwnerLoan != 0 ||
           range.elementAccessValue != 0 || range.materializesElementValue ||

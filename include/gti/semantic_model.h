@@ -151,6 +151,9 @@ struct ResolvedRangeIterationInfo {
   // parameters (or `static`): the element borrows what the cursor stores,
   // never the cursor or the range shell, so it survives advancement.
   bool elementBorrowsCursorRegions = false;
+  // Each step of a mutable traversal lends a different element: a fixed
+  // array's do, and a cursor class asserts it with [[unsafe_disjoint]].
+  bool disjointElements = false;
 };
 
 enum class StructuredBindingProjectionKind {
@@ -1168,6 +1171,7 @@ struct ClassTypeInfo {
   std::optional<CapabilityCondition> transferCondition;
   std::optional<CapabilityCondition> shareCondition;
   bool unsafeOwned = false;
+  bool unsafeDisjoint = false;
   bool compilerPrivate = false;
   // `[[reflect_private]]`: reflected access reaches private instance fields
   // from anywhere, so the representation must not hide them either.

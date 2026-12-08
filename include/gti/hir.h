@@ -372,6 +372,7 @@ struct HirRangeIteration {
   bool nonBorrowingEndpoint = false;
   bool materializesElementValue = false;
   bool elementBorrowsCursorRegions = false;
+  bool disjointElements = false;
 
   friend bool operator==(const HirRangeIteration &,
                          const HirRangeIteration &) = default;

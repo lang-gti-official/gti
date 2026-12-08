@@ -132,7 +132,7 @@ make_prefix_span_iterator<std::layout_queryable T, uint64_t Reverse, lifetime so
   }
 }
 
-class mutable_span_iterator<std::layout_queryable T, uint64_t Reverse = 0> {
+[[unsafe_disjoint]] class mutable_span_iterator<std::layout_queryable T, uint64_t Reverse = 0> {
   mut std::detail::prefix_owner<T>& data;
   mut size_t current_position;
   size_t first_position;

@@ -3608,6 +3608,12 @@ auto SemanticVisitor::Impl::analyzeRangeForStatement(const RangeForStmt &stmt)
       elementAccess == AccessMode::ReadOnly && elementValue != nullptr &&
       elementValue->category == ValueCategory::Value &&
       cursorRegionDereference(dereference, elementValue->type);
+  const ClassInfo *cursor =
+      iterator == nullptr ? nullptr : classInfo(iterator->type);
+  const bool disjointElements = mutableElementRequested &&
+                                elementAccess == AccessMode::Mutable &&
+                                (rangeType.kind == SemanticType::Array ||
+                                 (cursor != nullptr && cursor->unsafeDisjoint));
   semanticModel.record(
       stmt, {.strategy = rangeType.kind == SemanticType::Array
                              ? RangeIterationStrategy::FixedArray
@@ -3640,7 +3646,8 @@ auto SemanticVisitor::Impl::analyzeRangeForStatement(const RangeForStmt &stmt)
              .materializesElementValue =
                  elementOwner != nullptr &&
                  elementOwner->type.kind != SemanticType::Reference,
-             .elementBorrowsCursorRegions = elementBorrowsCursorRegions});
+             .elementBorrowsCursorRegions = elementBorrowsCursorRegions,
+             .disjointElements = disjointElements});
 }
 
 auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
@@ -7948,6 +7955,11 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
       validateStoredBorrowInitialization(declaredType, initializer);
       recordRetainedBorrow(stmt, initializer);
     }
+    if (!globalStorage &&
+        (ownerDependentText || viewsOwnerText(initializer.get())))
+      if (Symbol *declared = resolveMutable(stmt.name());
+          declared != nullptr && localTextView(*declared))
+        declared->viewsOwnerText = !declared->retainsDependency;
     if (!initializerAssignable && declaredType != SemanticType::Unknown &&
         initializerType != SemanticType::Unknown) {
       report(expressionToken(initializer),
@@ -8392,6 +8404,8 @@ auto SemanticVisitor::Impl::visitAssignExpr(const Assign &expr) -> void {
           const auto *source = semanticModel.findExpression(*expr.value());
           target->retainsDependency =
               source && source->traits.containsBorrowedState;
+          // MIR keeps an earlier value's loan on this binding.
+          target->viewsOwnerText |= viewsOwnerText(expr.value().get());
         }
         if (tracksValueState(*target)) {
           const ValueState reinitializeStateBefore =
@@ -18379,6 +18393,11 @@ auto SemanticVisitor::Impl::analyzeInferredVariable(
        retainedSymbolicRangeIterator)) {
     recordRetainedBorrow(declaration, declaration.initializer());
   }
+  if (local &&
+      (ownerDependentText || viewsOwnerText(declaration.initializer().get())))
+    if (Symbol *declared = resolveMutable(declaration.name());
+        declared != nullptr && localTextView(*declared))
+      declared->viewsOwnerText = !declared->retainsDependency;
   if (local && !declaration.isThreadLocal())
     recordCapturedTextCarriers(declaration);
 }
