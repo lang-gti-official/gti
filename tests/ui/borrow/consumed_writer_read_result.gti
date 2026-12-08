@@ -1,0 +1,36 @@
+// A function may return a read-only view of what a consumed writer borrows.
+//@ run-pass
+import std.utility;
+
+struct Pair {
+  mut int32_t first;
+  mut int32_t second;
+};
+class Reader {
+public:
+  Pair& pair;
+  Reader(Pair& pair) : pair(pair) {}
+  int32_t& first() { return this.pair.first; }
+};
+class Writer {
+public:
+  mut Pair& pair;
+  Writer(mut Pair& pair) : pair(pair) {}
+};
+Reader finish(mut Writer writer) {
+  writer.pair.first += 1;
+  return Reader(writer.pair);
+}
+
+int main() {
+  mut Pair pair{.first = 4, .second = 1};
+  {
+    Reader reader = finish(Writer(pair));
+    if (reader.first() != 5)
+      return 1;
+  }
+  pair.first = 7;
+  mut Writer writer{pair};
+  Reader reader = finish(std::move(writer));
+  return reader.first() - 8;
+}

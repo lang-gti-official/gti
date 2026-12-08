@@ -8,5 +8,7 @@ More borrowing code no longer fails with an internal compiler error:
   needs a branch or loop to be accepted either.
 - Storing an object that holds a reference in a variable outside the current
   branch or loop.
+- Calling a function that takes an object holding a `mut` reference by value
+  and returns a read-only borrow of what that refers to, which now compiles.
 
 Changing the owner while such a borrow is in use is still rejected.
