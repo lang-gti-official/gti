@@ -3943,9 +3943,8 @@ and borrow checks as application source. The installed toolchain can instead
 restore its independently authenticated recipes directly. Neither route
 requires the library’s implementation files or a list of future element types.
 
-When a development build selects a generic project dependency automatically,
-the compiler can put its already checked instances in a package object alongside
-the source interface. The original exported generic declaration remains
+When a build selects a generic project dependency automatically, the compiler
+can put its already checked instances in a package object alongside the source interface. The original exported generic declaration remains
 available for new consumer instantiations. Explicit recipe targets and the
 installed standard library retain their distribution formats.
 
@@ -4039,7 +4038,7 @@ the compiler, target, profile, sources, embedded inputs, dependencies and exact
 artifact bytes. A warning-free verification of the same complete source closure also covers
 unused concrete package bodies.
 
-At development optimization level, the producer indexes native entries by
+The producer indexes native entries by
 the package identity, the active transitive source graph, the concrete
 declaration and arguments, and the portable call contract. The archive's
 verified symbol inventory is the index. An archive mounted at a new location
@@ -4105,6 +4104,17 @@ bound with the same proof the ordinary lowering attaches, and only when the
 declaration's facts are complete. A missing or ambiguous identity, a new
 specialization, or a return borrow contract that needs body-local places also
 requires ordinary checking.
+An optimized producer leaves some definitions without an entry, so that its
+consumers compile and can inline them. The rule is rustc's: a function that
+stays under 100 LLVM instructions with everything it calls inlined, and every
+generic instance. Unlike rustc, a package keeps entries for the instances of
+its own generics and over its own types, such as a `std::vector` of one of its
+classes: a consumer would compile the same code again. Instances of the
+standard library over other types always compile in the consumer, so the speed
+of a loop over a `std::vector<int>` does not depend on which packages also use
+one. A development producer has an entry for every definition that can have
+one.
+
 A consumer never generates LLVM text to decide whether an entry matches. In
 incremental development builds, package specializations are partitioned by
 source independently of app functions, so a change confined to the app can
