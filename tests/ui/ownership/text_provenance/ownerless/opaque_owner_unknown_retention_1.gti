@@ -2,12 +2,12 @@
 import std.string;
 import std.utility;
 import std.memory;
-extern "C" { void opaque_effect(); }
+extern "C" { void opaque_effect(void* context); }
 class RawBox<std::layout_queryable T> {
 public:
   mut std::uninitialized<T> slot{};
   RawBox() = default;
-  unsafe void write(T value) mut requires std::move_constructible<T> { unsafe { opaque_effect(); std::initialize_owned_at(this.slot.data(), this, std::move(value)); } }
+  unsafe void write(T value) mut requires std::move_constructible<T> { unsafe { opaque_effect(nullptr); std::initialize_owned_at(this.slot.data(), this, std::move(value)); } }
   unsafe T& read() {
     unsafe { return std::borrow_owned_at(this.slot.data(), this); }
   }

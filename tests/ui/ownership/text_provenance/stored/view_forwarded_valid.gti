@@ -1,0 +1,57 @@
+// A helper may pass on a view it was given, and may copy or only read what a view it makes reaches.
+//@ run-pass
+import std.span;
+import std.string;
+import std.string_view;
+import std.vector;
+
+void add(mut std::vector<std::string_view>& list, std::span<std::string_view> texts) {
+  for (auto& text : texts) list.push_back(text);
+}
+
+void forward(mut std::vector<std::string_view>& list, std::span<std::string_view> texts) {
+  add(list, texts);
+}
+
+void copy(mut std::vector<std::string>& list, std::span<std::string_view> texts) {
+  for (auto& text : texts) list.push_back(std::string(text));
+}
+
+void copy_all(mut std::vector<std::string>& list, std::vector<std::string_view>& source) {
+  copy(list, source.as_span());
+}
+
+uint64_t count(std::vector<std::string_view>& source) {
+  mut std::vector<std::string_view> list{};
+  add(list, source.as_span());
+  return list.size();
+}
+
+// Its rules hold text, but loading other names only copies.
+class Names {
+  mut std::vector<std::string> copies{};
+  mut std::vector<std::string_view> texts{};
+
+public:
+  Names() = default;
+  void text(std::string_view text) mut { this.texts.push_back(text); }
+  void load(std::span<std::string_view> texts) mut { copy(this.copies, texts); }
+  void load_all(std::vector<std::string_view>& source) mut { this.load(source.as_span()); }
+  uint64_t size() { return this.copies.size() + this.texts.size(); }
+};
+
+int main() {
+  mut std::string owner{"text"};
+  mut std::vector<std::string_view> source{};
+  source.push_back(owner.view());
+  mut std::vector<std::string_view> list{};
+  forward(list, source.as_span());
+  bool same = list[0] == "text" && count(source) == uint64_t(1);
+  mut std::vector<std::string> copies{};
+  copy_all(copies, source);
+  mut Names names{};
+  names.text("literal");
+  names.load_all(source);
+  owner.clear();
+  return same && copies[0].view() == "text" && names.size() == uint64_t(2) ? 0 : 1;
+}

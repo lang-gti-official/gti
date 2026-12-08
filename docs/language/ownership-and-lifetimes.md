@@ -3355,9 +3355,11 @@ independence is required. Within a function, text may be stored in a container
 the caller owns only if the caller passed that text in, or a part of it, as a
 view: each call then accounts for the text it passes. Text the function
 borrows from another argument or from its own locals has no owner the caller
-can see there and is rejected (`GTI-S2045`); so is storing text in a global or
-through a lambda's capture, passing owned text to a constructor whose body
-stores it, and moving a container that holds borrowed text into another. A
+can see there and is rejected (`GTI-S2045`), including when the function makes
+a span of that argument and a helper stores what the span reaches; so is
+storing text in a global or through a lambda's capture, passing owned text, or a
+span that reaches it, to a constructor whose body stores it, and moving a
+container that holds borrowed text into another. A
 returned container may not hold text of a `mut` reference parameter
 (`GTI-S2017`). Also, a class with a user-defined destructor cannot
 receive dynamic borrowed text in a by-value text field through constructor

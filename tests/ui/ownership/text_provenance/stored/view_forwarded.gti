@@ -1,0 +1,107 @@
+// A helper cannot store, for the caller, text reached through a view of what another argument owns.
+import std.span;
+import std.string;
+import std.string_view;
+import std.vector;
+
+void add(mut std::vector<std::string_view>& list, std::span<std::string_view> texts) {
+  for (auto& text : texts) list.push_back(text);
+}
+
+void forward(mut std::vector<std::string_view>& list, std::vector<std::string_view>& source) {
+  add(list, source.as_span()); //~ ERROR GTI-S2045
+}
+
+void named(mut std::vector<std::string_view>& list, std::vector<std::string_view>& source) {
+  std::span<std::string_view> texts = source.as_span();
+  add(list, texts); //~ ERROR GTI-S2045
+}
+
+std::span<std::string_view> view(std::vector<std::string_view>& source) { return source.as_span(); }
+
+void through_helper(mut std::vector<std::string_view>& list, std::vector<std::string_view>& source) {
+  add(list, view(source).subspan(uint64_t(0), uint64_t(1))); //~ ERROR GTI-S2045
+}
+
+class Holder {
+  std::vector<std::string_view>& source;
+
+public:
+  Holder(std::vector<std::string_view>& source) : source(source) {}
+  std::span<std::string_view> texts() { return this.source.as_span(); }
+};
+
+void through_class(mut std::vector<std::string_view>& list, std::vector<std::string_view>& source) {
+  Holder holder{source};
+  add(list, holder.texts()); //~ ERROR GTI-S2045
+}
+
+void two_levels(mut std::vector<std::string_view>& list, std::vector<std::string_view>& source) {
+  forward(list, source);
+}
+
+void in_lambda(mut std::vector<std::string_view>& list, std::vector<std::string_view>& source) {
+  auto store = [](mut std::vector<std::string_view>& to, std::vector<std::string_view>& from) -> void {
+    add(to, from.as_span()); //~ ERROR GTI-S2045
+  };
+  store(list, source);
+}
+
+class Names {
+public:
+  mut std::vector<std::string_view> list{};
+  Names() = default;
+  void add(std::span<std::string_view> texts) mut {
+    for (auto& text : texts) this.list.push_back(text);
+  }
+  void all(std::vector<std::string_view>& source) mut {
+    this.add(source.as_span()); //~ ERROR GTI-S2045
+  }
+  void copy_into(mut std::vector<std::string_view>& other) {
+    add_all(other, this.list.as_span()); //~ ERROR GTI-S2045
+  }
+};
+
+void add_all<std::vector_element T>(mut std::vector<T>& list, std::span<T> values) {
+  for (auto& value : values) list.push_back(value);
+}
+
+void through_local(mut std::vector<std::string_view>& list, std::vector<std::string_view>& source) {
+  mut std::vector<std::string_view> local{};
+  add(local, source.as_span());
+  list = std::move(local); //~ ERROR GTI-S2045
+}
+
+std::vector<std::string_view> relayed(std::span<std::string_view> texts) {
+  mut std::vector<std::string_view> list{};
+  add(list, texts);
+  return list;
+}
+
+void through_result(mut std::vector<std::string_view>& list, std::vector<std::string_view>& source) {
+  list = relayed(source.as_span()); //~ ERROR GTI-S2045
+}
+
+std::vector<std::string_view> returned(std::vector<std::string_view>& source) {
+  mut std::vector<std::string_view> list{};
+  add(list, source.as_span());
+  return list; //~ ERROR GTI-S2017
+}
+
+int main() {
+  std::string owner{"text"};
+  mut std::vector<std::string_view> source{};
+  source.push_back(owner.view());
+  mut std::vector<std::string_view> list{};
+  two_levels(list, source);
+  named(list, source);
+  through_helper(list, source);
+  through_class(list, source);
+  in_lambda(list, source);
+  through_local(list, source);
+  through_result(list, source);
+  mut Names names{};
+  names.all(source);
+  names.copy_into(list);
+  return int(list[0].size() + returned(source).size());
+}

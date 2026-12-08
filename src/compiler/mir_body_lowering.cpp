@@ -1953,6 +1953,43 @@ private:
     return bindings;
   }
 
+  // A store in a loop also outlives the snapshot of the scopes before it.
+  void restoreRetainedLoans() {
+    for (const auto id : conditionalRetainedLoans) {
+      const auto *loan = output.findLoan(id);
+      if (!loan || loanIsActive(scopes, id))
+        continue;
+      const auto held =
+          std::find_if(scopes.begin(), scopes.end(), [&](const Scope &scope) {
+            return std::any_of(
+                loan->carriers.begin(), loan->carriers.end(),
+                [&](HirBindingId carrier) {
+                  return std::find(scope.bindings.begin(), scope.bindings.end(),
+                                   carrier) != scope.bindings.end();
+                });
+          });
+      const auto owners = retainedLocalOwners(*loan);
+      if (held == scopes.end() ||
+          !std::all_of(owners.begin(), owners.end(), [&](HirBindingId owner) {
+            return std::any_of(
+                scopes.begin(), scopes.end(), [&](const Scope &scope) {
+                  return std::find(scope.bindings.begin(), scope.bindings.end(),
+                                   owner) != scope.bindings.end();
+                });
+          }))
+        continue;
+      auto scope = held;
+      for (auto candidate = held; candidate != scopes.end(); ++candidate)
+        if (std::any_of(owners.begin(), owners.end(), [&](HirBindingId owner) {
+              return std::find(candidate->bindings.begin(),
+                               candidate->bindings.end(),
+                               owner) != candidate->bindings.end();
+            }))
+          scope = candidate;
+      scope->loans.push_back(id);
+    }
+  }
+
   // Recover a completed loop's value dependencies from the same forward
   // flow used by verification. A traversal snapshot predates backedge stores.
   // Seal only the analysis copy's unfinished frontiers; these prefix facts
@@ -1960,6 +1997,7 @@ private:
   void refreshRetainedBindingsAtLoopExit(MirBlockId firstLoopBlock) {
     if (conditionalRetainedLoans.empty())
       return;
+    restoreRetainedLoans();
     const auto flow = deriveMirPrefixCarrierFlow(
         output, current, retainingProgram, retainingAnalysis);
     const auto entry = flow.entryRoots.find(current);
@@ -12429,55 +12467,9 @@ private:
             value.restoresReferenceResult &&
             !value.restoredBorrowFields.empty())
           output.loans[loan - 1].storedDependency = originLoan;
-        // A text reference may select a literal-backed local. The program
-        // verifier independently proves that case from its initialization;
-        // every dynamic text source still requires its exact owner witness.
-        // Under a signature contract a receiver-tied reference borrows the
-        // receiver shell. A local carrier that retains no external loan at
-        // all (a dependency-free alternative) has no owner to protect beyond
-        // its own storage, which this loan's source already names.
-        const MirPlace *shell = output.findPlace(origin);
-        const HirBinding *local =
-            shell != nullptr && shell->root == MirPlaceRootKind::Binding
-                ? findBinding(shell->binding)
-                : nullptr;
-        const bool ownerlessLocalShell =
-            local != nullptr && local->variable != nullptr &&
-            local->parameter == nullptr &&
-            std::none_of(output.loans.begin(), output.loans.end(),
-                         [&](const MirLoan &candidate) {
-                           return std::find(candidate.carriers.begin(),
-                                            candidate.carriers.end(),
-                                            local->id) !=
-                                  candidate.carriers.end();
-                         });
-        // An opaque storage owner can retain several independent shared
-        // groups. There is no single storedDependency to attach to this
-        // physical result. Preserve the full set instead of choosing one;
-        // whole-program verification must independently prove the exact
-        // owner-content accessor and reconstruct its caller-side groups.
-        const auto contents =
-            local && shell->projections.empty() &&
-                    shell->type.kind != SemanticType::Reference
-                ? bindingLoans.find(local->id)
-                : bindingLoans.end();
-        const bool multipleSharedContents =
-            contents != bindingLoans.end() &&
-            contents->second.groups.size() > 1 &&
-            std::all_of(contents->second.groups.begin(),
-                        contents->second.groups.end(),
-                        [this](auto id) { return plainSharedDependency(id); });
-        // Dependency capacity does not imply a nonempty dependency set.
-        // Ordinary owned storage can be referenced through a receiver field
-        // without carrying external referents. Only a statically reference-
-        // bearing payload requires a declared group here; dynamic contents
-        // remain tracked by the exact physical source and carrier flow.
-        if (output.loans[loan - 1].storedDependency == 0 &&
-            value.info.traits.containsBorrowedState &&
-            value.info.type.kind != SemanticType::StringView &&
-            value.info.type.kind != SemanticType::CString &&
-            !ownerlessLocalShell && !multipleSharedContents)
-          valid = false;
+        // Caller-owned contents and ownerless or multiply owned local storage
+        // have no single dependency to attach. Program verification proves
+        // what the result may hold from its exact source and carrier flow.
       } else if (parent != 0) {
         // A referent returned through an existing carrier reference remains
         // a child of that physical reference. Preserve its already-verified
@@ -15632,6 +15624,27 @@ private:
                        projectedOwner);
   }
 
+  // A view of a local owner reaches the contents that owner holds, so storing
+  // what the view reaches also keeps those contents borrowed.
+  [[nodiscard]] BindingLoanSet withOwnerContents(BindingLoanSet held) const {
+    std::vector<MirLoanId> pending(held.groups.begin(), held.groups.end());
+    while (!pending.empty()) {
+      const auto *loan = output.findLoan(pending.back());
+      pending.pop_back();
+      if (!loan || loan->entry)
+        continue;
+      for (const auto owner : retainedLocalOwners(*loan)) {
+        const auto contents = bindingLoans.find(owner);
+        if (contents == bindingLoans.end())
+          continue;
+        for (const auto id : contents->second.groups)
+          if (held.groups.insert(id).second)
+            pending.push_back(id);
+      }
+    }
+    return held;
+  }
+
   // A retaining source call transfers value dependencies into caller storage.
   // Keep the original groups and their scopes, just as for a direct store;
   // this does not create permission or infer retention from a nominal type.
@@ -15691,7 +15704,8 @@ private:
       if (!binding || binding->info.type.kind == SemanticType::Reference)
         continue; // Reference aliases require independently resolved storage
                   // roots.
-      writes.emplace_back(place->binding, loansForValue(*input));
+      writes.emplace_back(place->binding,
+                          withOwnerContents(loansForValue(*input)));
     }
     // Resolve every input before applying writes: aliased actuals must not
     // turn an earlier modeled store into a later store's input.
