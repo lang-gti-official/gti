@@ -6481,7 +6481,10 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
         // inventing one representative owner or weakening a single-group edge.
         if ((loan->storedDependency == 0 && !independentText &&
              !completeOwnedContents) ||
-            !loan->additionalSources().empty() ||
+            // A task also borrows the object it was started on.
+            (!loan->additionalSources().empty() &&
+             !exactMirCapabilityClass(program, instruction.info.type,
+                                      CompilerCapabilityTypeKind::AsyncTask)) ||
             !instruction.borrowArguments.empty())
           return verificationFailure(
               body, owner,

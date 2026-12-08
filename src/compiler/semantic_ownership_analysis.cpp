@@ -10043,9 +10043,15 @@ auto SemanticVisitor::Impl::transientBorrowProduction(const Expr *expression)
   }
   if (const ExprPtr *task = awaitedBorrowSource(expression)) {
     const auto *unary = exprAs<Unary>(expression);
-    return fromSource(*task,
-                      semanticModel.findAwait(*unary)->resume.borrowAccess,
-                      false, false);
+    const auto &resume = semanticModel.findAwait(*unary)->resume;
+    auto result = fromSource(*task, resume.borrowAccess, false, false);
+    // The task is gone: the result has its own access and lifetime.
+    if (result) {
+      result->access = resume.borrowAccess;
+      result->retainsValueCarrier =
+          resume.returnType.kind != SemanticType::Reference;
+    }
+    return result;
   }
 
   if (const ResolvedOperatorInfo *resolved =
@@ -10603,6 +10609,24 @@ auto SemanticVisitor::Impl::appendTransientReadPlaces(
   } else if (const auto *set = exprAs<Set>(expression.get())) {
     appendTransientReadPlaces(set->object(), places, productions);
     appendTransientReadPlaces(set->value(), places, productions);
+  } else if (const auto *unary = exprAs<Unary>(expression.get());
+             unary != nullptr && unary->oper().kind == TokenKind::AWAIT) {
+    // The await consumes its task, which ends what the task borrowed. What its
+    // result borrows was added above.
+    std::vector<TransientBorrowProduction> ended;
+    if (auto task = transientBorrowProduction(unary->right()))
+      ended.push_back(std::move(*task));
+    for (const auto &dependency : storedBorrowDependencies(unary->right()))
+      ended.push_back({.place = dependency.place,
+                       .access = dependency.access,
+                       .retainsValueCarrier = true});
+    std::vector<TransientBorrowProduction> operands;
+    appendTransientReadPlaces(unary->right(), places, operands);
+    for (auto &operand : operands)
+      if (std::none_of(ended.begin(), ended.end(), [&](const auto &task) {
+            return task.place == operand.place;
+          }))
+        appendProduction(std::move(operand));
   } else if (const auto *unary = exprAs<Unary>(expression.get())) {
     appendTransientReadPlaces(unary->right(), places, productions);
   } else if (const auto *lambda = exprAs<Lambda>(expression.get())) {

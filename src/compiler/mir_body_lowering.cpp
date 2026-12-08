@@ -21778,7 +21778,12 @@ private:
                      bodyReturnBorrowOrigin() != BorrowOriginKind::None &&
                      borrow.loan <= output.loans.size() &&
                      output.loans[borrow.loan - 1].kind ==
-                         MirLoanKind::CallResult) {
+                         MirLoanKind::CallResult &&
+                     // A task may borrow any of the function's inputs. The
+                     // checks of an async body's returns prove them all.
+                     (findValue(*statement.value) == nullptr ||
+                      findValue(*statement.value)->kind !=
+                          HirValueKind::Await)) {
             const MirPlaceId sourcePlace = output.loans[borrow.loan - 1].source;
             std::vector<MirLoanId> transientChain;
             std::unordered_set<MirLoanId> visited;
@@ -21999,12 +22004,6 @@ private:
                                 MirPlaceRootKind::Binding &&
                             output.findPlace(sourcePlace)->binding ==
                                 returnBorrowParameterBinding()));
-            if (!validTail && findValue(*statement.value) != nullptr &&
-                findValue(*statement.value)->kind == HirValueKind::Await) {
-              // A stored task's result borrows what the task was started with.
-              rejectSource(*statement.value, MirBorrowRejectionKind::Escape);
-              return;
-            }
             if (!validTail || transientChain.empty()) {
               valid = false;
             } else {

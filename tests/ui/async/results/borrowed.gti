@@ -1,0 +1,151 @@
+// An async function may return a reference, a view of text, or a class that
+// holds a borrow. The awaited result refers to the caller's own storage.
+//@ run-pass
+//@ exit-code: 0
+import std.async;
+import std.span;
+import std.string;
+import std.vector;
+
+class Ref {
+public:
+  int32_t& value;
+  Ref(int32_t& value) : value(value) {}
+};
+class Box {
+public:
+  mut int32_t value;
+  mut std::string text;
+  Box(int32_t value) : value(value), text("a text too long to be kept inline") {}
+  async int32_t& read() {
+    await std::async::yield_now();
+    return this.value;
+  }
+  async mut int32_t& write() mut {
+    await std::async::yield_now();
+    return this.value;
+  }
+  async std::string_view view() {
+    await std::async::yield_now();
+    return this.text.view();
+  }
+};
+// A borrowing object's result borrows what that object refers to.
+class Holder {
+  Box& box;
+
+public:
+  Holder(Box& box) : box(box) {}
+  async int32_t& read() {
+    await std::async::yield_now();
+    return this.box.value;
+  }
+  async std::string_view view() {
+    await std::async::yield_now();
+    return this.box.text.view();
+  }
+};
+class Line {
+  std::string_view text;
+
+public:
+  Line(std::string_view text) : text(text) {}
+  async std::string_view get() {
+    await std::async::yield_now();
+    return this.text;
+  }
+};
+
+async int32_t& same(int32_t& value) {
+  await std::async::yield_now();
+  return value;
+}
+async mut int32_t& writable(mut int32_t& value) {
+  await std::async::yield_now();
+  return value;
+}
+async int32_t& pick(bool first, int32_t& one, int32_t& two) {
+  await std::async::yield_now();
+  if (first) {
+    return one;
+  }
+  return await same(two);
+}
+async Ref hold(int32_t& value) {
+  await std::async::yield_now();
+  return Ref(value);
+}
+async std::span<int32_t> all(std::vector<int32_t>& values) {
+  await std::async::yield_now();
+  return values.as_span();
+}
+async std::string_view tail(std::string_view text) {
+  await std::async::yield_now();
+  return text.substr(std::size_t(2)).substr(std::size_t(1));
+}
+async std::vector<std::string_view> pair(std::string_view text) {
+  await std::async::yield_now();
+  mut std::vector<std::string_view> parts{};
+  parts.push_back(text);
+  parts.push_back("literal");
+  return parts;
+}
+async int32_t& through(Holder& holder) {
+  auto pending = holder.read();
+  return await pending;
+}
+
+async int32_t main() {
+  int32_t one = 1;
+  int32_t two = 2;
+  int32_t& chosen = await pick(false, one, two);
+  auto task = pick(true, one, two);
+  int32_t& other = await task;
+  if (chosen != 2 || other != 1) {
+    return 1;
+  }
+
+  mut int32_t count = 0;
+  {
+    mut int32_t& slot = await writable(count);
+    slot = 5;
+  }
+  if (count != 5) {
+    return 2;
+  }
+  auto held = await hold(count);
+  if (held.value != 5) {
+    return 3;
+  }
+
+  mut Box box = Box(7);
+  {
+    mut int32_t& slot = await box.write();
+    slot += 1;
+  }
+  Holder holder = Holder(box);
+  if (await box.read() != 8 || await holder.read() != 8 ||
+      await through(holder) != 8) {
+    return 4;
+  }
+  auto view = await box.view();
+  auto relayed = await holder.view();
+  if (view != "a text too long to be kept inline" || relayed != view) {
+    return 5;
+  }
+
+  auto rest = await tail(box.text.view());
+  auto parts = await pair(rest);
+  Line line = Line("literal");
+  if (rest != "ext too long to be kept inline" || parts.size() != std::size_t(2) ||
+      parts[0] != rest || await line.get() != "literal") {
+    return 6;
+  }
+
+  mut std::vector<int32_t> values{};
+  values.push_back(4);
+  values.push_back(5);
+  values.push_back(6);
+  auto span = await all(values);
+  return span.size() == std::size_t(3) && span[2] == 6 ? 0 : 7;
+}

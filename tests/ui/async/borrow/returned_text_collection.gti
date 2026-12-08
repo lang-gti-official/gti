@@ -1,0 +1,17 @@
+// The text in a returned vector must come from the text the function was given.
+import std.async;
+import std.string;
+import std.vector;
+
+class Owner {
+public:
+  mut std::string text;
+  Owner() : text("text") {}
+};
+async std::vector<std::string_view> collected(mut Owner& owner) {
+  mut std::vector<std::string_view> result{};
+  result.push_back(owner.text.view());
+  return result;  //~ ERROR GTI-S2085
+}
+
+int main() { return 0; }
