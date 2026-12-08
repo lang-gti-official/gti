@@ -10064,9 +10064,11 @@ bool requiresMirFailureControlFlow(const MirInstruction &instruction) {
   // can publish such a result into a field without a drop obligation; that
   // does not make a failing constructor safe to invoke without an edge.
   // The consumer still owns publication, exactly as for a class-valued call.
-  if ((instruction.kind == MirInstructionKind::Call ||
-       instruction.kind == MirInstructionKind::Construct) &&
-      instruction.result && instruction.info.type.kind == SemanticType::Class &&
+  // A fixed array of such classes, like any other lexical call result, is
+  // produced as one value and follows the same rule.
+  if (instruction.result &&
+      (instruction.kind == MirInstructionKind::Call ||
+       instruction.info.type.kind == SemanticType::Class) &&
       instruction.info.traits.drop == DropKind::Lexical) {
     return true;
   }
