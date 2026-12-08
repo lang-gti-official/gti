@@ -1,0 +1,22 @@
+// A caller makes the borrowing object, so it knows what its container holds.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+void put(mut std::vector<Reading>& kept, Reading reading) {
+  kept.push_back(std::move(reading));
+}
+int main() {
+  mut std::vector<Reading> kept{};
+  int value = 1;
+  put(kept, Reading(value));
+  return kept[0].read() == 1 ? 0 : 1;
+}
