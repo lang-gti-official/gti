@@ -7922,10 +7922,11 @@ auto SemanticVisitor::Impl::validateNominalGenericDefaults(
   for (const GenericParameter &parameter : parameters) {
     if (!parameter.defaultType)
       continue;
-    const auto found = std::find_if(
-        resolved.begin(), resolved.end(), [&](const GenericParameterInfo &info) {
-          return info.name.lexeme == parameter.name.lexeme;
-        });
+    const auto found =
+        std::find_if(resolved.begin(), resolved.end(),
+                     [&](const GenericParameterInfo &info) {
+                       return info.name.lexeme == parameter.name.lexeme;
+                     });
     if (found == resolved.end() || !found->defaultType)
       continue;
     // Only closed components have an answer here. applyGenericDefaults checks
