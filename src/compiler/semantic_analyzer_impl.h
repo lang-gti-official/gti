@@ -531,10 +531,17 @@ public:
   bool lateDemandReady = false;
   // Needs left for the request (see SemanticVisitor::unmetBodyDemands).
   [[nodiscard]] std::vector<const FunctionDecl *> unmetBodyDemandList() const {
-    return requestSession.bodyContext == nullptr
-               ? std::vector<const FunctionDecl *>{}
-               : requestSession.bodyContext->outstandingNeeds();
+    auto needs = requestSession.bodyContext == nullptr
+                     ? std::vector<const FunctionDecl *>{}
+                     : requestSession.bodyContext->outstandingNeeds();
+    needs.insert(needs.end(), initializerBodyNeeds.begin(),
+                 initializerBodyNeeds.end());
+    return needs;
   }
+  // Bound package functions that may access storage, and that code outside
+  // main reaches.
+  std::vector<const FunctionDecl *> initializerBodyNeeds;
+  void needInitializerBody(ProgramEffectOwner owner);
   // A late batch broke an equivalence condition after analysing; the
   // analysis must be repeated with lateDemandedBodies required.
   bool lateDemandFailed = false;

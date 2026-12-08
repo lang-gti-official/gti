@@ -2855,6 +2855,10 @@ private:
               }
             }
             for (const auto &[key, write] : effects->second) {
+              if (key == packageAnyStorage) {
+                entry.storage.emplace(SymbolId{}, AccessMode::Mutable);
+                continue;
+              }
               auto found = roots.find(key);
               if (found == roots.end() || !found->second)
                 break;

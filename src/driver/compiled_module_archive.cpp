@@ -238,9 +238,11 @@ std::string encodePackage(const PackageArchive &archive) {
     field(bytes, path);
     for (const auto &[offset, function] : functions) {
       field(bytes, std::to_string(offset));
-      // Bit 0: the C thread runtime requirement; bit 1: a native entry.
+      // Bit 0: the C thread runtime requirement; bit 1: a native entry; bit 2:
+      // one that may access program storage.
       field(bytes, std::to_string(int(function.requiresCThreadRuntime) |
-                                  int(function.nativeEntry) << 1));
+                                  int(function.nativeEntry) << 1 |
+                                  int(function.accessesStorage) << 2));
       field(bytes, function.borrowContract);
       for (auto index : function.ownerlessTextParameters)
         field(bytes, std::to_string(index));
@@ -421,7 +423,8 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
         if (root.empty())
           break;
         auto mode = takeField(bytes, 1);
-        if (!root.starts_with(compiledModuleDataPrefix) ||
+        if ((!root.starts_with(compiledModuleDataPrefix) &&
+             root != packageAnyStorage) ||
             (mode != "w" && mode != "r") || row.size() >= 256 ||
             !row.emplace(root, mode == "w").second)
           throw std::invalid_argument("invalid checked storage effect");
@@ -475,10 +478,11 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
         auto thread = takeField(bytes);
         auto [row, fresh] = functions.try_emplace(pos);
         if (!fresh || thread.size() != 1 || thread[0] < '0' ||
-            thread[0] > (effects ? '3' : '1') || functions.size() > 65536)
+            thread[0] > (effects ? '7' : '1') || functions.size() > 65536)
           throw std::invalid_argument("invalid checked package function");
         row->second.requiresCThreadRuntime = (thread[0] - '0') & 1;
         row->second.nativeEntry = (thread[0] - '0') & 2;
+        row->second.accessesStorage = (thread[0] - '0') & 4;
         if (effects) {
           auto &contract = row->second.borrowContract;
           contract = takeField(bytes, 64);
@@ -570,7 +574,8 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
   for (const auto &[name, row] : result.storage)
     if (!result.symbols.contains(name) ||
         std::ranges::any_of(row, [&](const auto &effect) {
-          return !result.symbols.contains(effect.first);
+          return effect.first != packageAnyStorage &&
+                 !result.symbols.contains(effect.first);
         }))
       throw std::invalid_argument("unbound checked storage inventory");
   for (const auto &[name, retention] : result.retentions)
@@ -886,10 +891,11 @@ NativeEntryRows nativeEntryCandidates(const PackageArchive &archive,
 
 void markNativeEntries(PackageArchive &archive, const NativeEntryRows &rows) {
   for (const auto &[name, row] : rows) {
-    const auto storage = archive.storage.find(name);
-    if (archive.symbols.contains(name) &&
-        (storage == archive.storage.end() || storage->second.empty()))
-      archive.checkedFunctions.at(row.first).at(row.second).nativeEntry = true;
+    if (!archive.symbols.contains(name))
+      continue;
+    auto &function = archive.checkedFunctions.at(row.first).at(row.second);
+    function.nativeEntry = true;
+    function.accessesStorage = archive.storage.contains(name);
   }
 }
 

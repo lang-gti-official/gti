@@ -122,10 +122,12 @@ struct CheckedPackageFunction {
   // Only defer a borrowed result when the signature recreates its proven
   // suppliers.
   std::string borrowContract;
-  // The producer exported this definition's only instance as a native entry
-  // with no persistent storage effect, and a caller reads no body fact that
-  // the row does not carry. A consumer that binds it need not analyse it.
+  // The producer exported this definition's only instance as a native entry,
+  // and a caller reads no body fact that the row does not carry. A consumer
+  // that binds it need not analyse it, unless it runs before main or after it
+  // and may access program storage.
   bool nativeEntry = false;
+  bool accessesStorage = false;
 
   friend bool operator==(const CheckedPackageFunction &,
                          const CheckedPackageFunction &) = default;

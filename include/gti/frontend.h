@@ -380,7 +380,7 @@ private:
 
   HirLoweringResult lowerHir(const FrontendResult &result,
                              SemanticVisitor &semantic,
-                             bool includeLibraryBodies) const;
+                             bool includeLibraryBodies, bool bindPackages) const;
   void verifyLowering(const std::filesystem::path &entryPath,
                       FrontendResult &result, HirLoweringResult &hir,
                       const SemanticModel &model) const;

@@ -2011,6 +2011,7 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
   HirLoweringResult hir;
   bool includeLibraryBodies = options.lowerLibraryOnlyInstanceBodies;
   TrustedBodyAnalysis trustedBodies = options.trustedBodies;
+  bool bindPackages = true;
   const auto applyAuditPolicy = [&] {
     if (!options.reportLibraryAuditFindings)
       dropTrustedAuditFindings(result.diagnostics, result.sourceGraph);
@@ -2242,7 +2243,7 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
     }
 
     for (;;) {
-      hir = lowerHir(result, semantic, includeLibraryBodies);
+      hir = lowerHir(result, semantic, includeLibraryBodies, bindPackages);
       // Late demand may report diagnostics in the bodies it analysed.
       const auto &semanticErrors = semantic.errors();
       for (std::size_t index = semanticDiagnosticCount;
@@ -2298,6 +2299,22 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
         hir = {};
         continue;
       }
+      // A package's function says which storage it accesses, but not which
+      // part of it. If that rejects the program, judge it by the sources.
+      if (result.mirBorrowRejected && bindPackages &&
+          std::ranges::any_of(result.hir.packageEntries(), [](const auto &row) {
+            return !row.second.record->application &&
+                   !row.second.storage.empty();
+          })) {
+        bindPackages = false;
+        trustedBodies = TrustedBodyAnalysis::Complete;
+        result.mirBorrowRejected = false;
+        result.hirValid = result.failureMetadataValid = result.mirValid = false;
+        result.mir = {};
+        result.failureMetadata = {};
+        result.hir = {};
+        break;
+      }
       result.semantics = semantic.takeModel();
       if (options.retainBodyQueryContext) {
         semantic.detachBodyQueryContext();
@@ -2324,7 +2341,8 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
 
 HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
                                      SemanticVisitor &semantic,
-                                     bool includeLibraryBodies) const {
+                                     bool includeLibraryBodies,
+                                     bool bindPackages) const {
   if (options.workMetrics != nullptr)
     ++options.workMetrics->hirPasses;
   const auto hirStart = std::chrono::steady_clock::now();
@@ -2381,7 +2399,7 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
           scope.trustedUnits.push_back(unit.id);
     }
     if (options.lowerReachableOnly && includeLibraryBodies &&
-        !options.lowerEntryUnitOnly)
+        !options.lowerEntryUnitOnly && bindPackages)
       scope.packageGraph = &result.sourceGraph;
     scope.packageConstructors = options.retainApplicationBodies;
     return HirLowerer(options.target, scope)

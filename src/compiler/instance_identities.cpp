@@ -685,37 +685,21 @@ std::string packageBorrowContract(const FunctionInfo &f) {
 }
 
 std::string packageStorageKey(std::string_view scope, const SymbolRecord &s) {
-  // Only named scalar storage can be shared here. The application owns
-  // its initialization plan and the native closure cannot own cleanup.
+  // Only named storage can be shared. The application owns the plan that
+  // initializes it and cleans it up. The scope identifies the sources, and so
+  // the layout of any type.
   if (s.kind != SymbolKind::GlobalVariable || s.generated || s.expansion ||
-      s.internalLinkage || s.staticMember || s.threadLocal ||
-      s.qualifiedName.empty())
+      s.internalLinkage || s.staticMember || s.qualifiedName.empty())
     return {};
-  switch (s.type.kind) {
-  case SemanticType::Int8:
-  case SemanticType::Int16:
-  case SemanticType::Int32:
-  case SemanticType::Int64:
-  case SemanticType::UInt8:
-  case SemanticType::UInt16:
-  case SemanticType::UInt32:
-  case SemanticType::UInt64:
-  case SemanticType::Bool:
-  case SemanticType::Char:
-  case SemanticType::Float:
-  case SemanticType::Double:
-    break;
-  default:
-    return {};
-  }
   try {
     Recipe r;
-    r.add("checked-package-storage-1");
+    r.add("checked-package-storage-2");
     r.add(scope);
     r.add(s.qualifiedName);
     r.number(s.nameSpan.start);
     r.number(unsigned(s.type.kind));
     r.number(s.mutableBinding);
+    r.number(s.threadLocal);
     return std::string(compiledModuleDataPrefix) + r.finish();
   } catch (const Unavailable &) {
     return {};

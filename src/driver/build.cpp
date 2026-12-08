@@ -4965,7 +4965,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
        !compilationInputs.projectLibraryBundleDigest.empty()) &&
       std::ranges::all_of(request.compiledImports(),
                           [](const auto &input) { return input.packageCode; });
-  const bool mayReplaceParts =
+  const bool reusesChecks =
       codegen.incremental && request.managedOutput() &&
       !request.keepGeneratedSource() && !library && !compiledLibrary &&
       standardImports.empty() && moduleImports.empty() &&
@@ -4975,7 +4975,9 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       !request.compilation().optimizationOutputs().requested() &&
       !request.compilation().debugInfo() &&
       request.compilation().llvmInstrumentation() ==
-          LlvmInstrumentationMode::None &&
+          LlvmInstrumentationMode::None;
+  const bool mayReplaceParts =
+      reusesChecks &&
       request.compilation().optimization() == OptimizationLevel::O0;
   const bool keepsRecords = mayReplaceParts && request.cache();
   detail::EditableInputs editableInputs;
@@ -5072,7 +5074,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                   !request.nativeInputs().instrumentation
               ? &nativeKeys
               : nullptr,
-          mayReplaceParts ? &editableInputs : nullptr);
+          reusesChecks ? &editableInputs : nullptr);
       if (!key) {
         result.cache.status = BuildCacheStatus::Bypassed;
         result.cache.detail =

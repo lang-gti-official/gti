@@ -2128,6 +2128,10 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
     std::map<std::string, bool> rebound;
     if (!record->application)
       for (auto [root, mode] : entry.storage) {
+        if (!root) {
+          rebound.emplace(packageAnyStorage, true);
+          continue;
+        }
         const auto *s = semantics.database().findSymbol(root);
         auto name = s ? packageStorageKey(record->scope, *s) : std::string{};
         if (name.empty() || !record->symbols.contains(name) ||

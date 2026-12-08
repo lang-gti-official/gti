@@ -27,6 +27,17 @@ PackageEntrySymbols projectPackageEntries(
   MirCarrierAnalysis carriers(mir);
   std::set<std::string> names, duplicates;
   std::set<SymbolId> constants;
+  const auto share = [&](SymbolId id) {
+    const auto *s = model.database().findSymbol(id);
+    auto name = s ? packageStorageKey(scope, *s) : std::string{};
+    if (name.empty())
+      return;
+    if (!names.insert(name).second)
+      duplicates.insert(name);
+    roots.emplace(id, std::move(name));
+  };
+  for (const auto &row : mir.threadLocalStorage())
+    share(row.symbol);
   for (const auto &step : mir.programInitializationPlan().steps) {
     const auto *s = model.database().findSymbol(step.symbol);
     // Only storage is shared. The consumer retains the source initializer.
@@ -39,12 +50,7 @@ PackageEntrySymbols projectPackageEntries(
       constants.insert(step.symbol);
       continue;
     }
-    auto name = packageStorageKey(scope, *s);
-    if (name.empty())
-      continue;
-    if (!names.insert(name).second)
-      duplicates.insert(name);
-    roots.emplace(step.symbol, std::move(name));
+    share(step.symbol);
   }
   std::erase_if(
       roots, [&](const auto &row) { return duplicates.contains(row.second); });
@@ -58,25 +64,28 @@ PackageEntrySymbols projectPackageEntries(
       continue;
     if (!seen.insert(name).second)
       ambiguous.insert(name);
-    if (!f.id || f.id > closed.size() || closed[f.id - 1].unknown)
+    if (!f.id || f.id > closed.size())
       continue;
+    // An access to a part counts as one to the whole.
     const auto &summary = closed[f.id - 1];
     std::map<std::string, bool> effects;
-    std::size_t reads = 0;
-    for (const auto &access : summary.accesses) {
-      if (access.access == AccessMode::ReadOnly &&
-          !access.destructiveTransfer && constants.contains(access.symbol)) {
-        ++reads;
-        continue;
-      }
-      auto it = roots.find(access.symbol);
-      if (it == roots.end() || !access.projections.empty() ||
-          access.destructiveTransfer)
-        break;
-      effects.emplace(it->second, access.access == AccessMode::Mutable);
-    }
-    if (effects.size() + reads != summary.accesses.size() ||
-        effects.size() > 256)
+    if (summary.unknown)
+      effects.emplace(packageAnyStorage, true);
+    const bool shared =
+        std::ranges::all_of(summary.accesses, [&](const auto &access) {
+          if (access.destructiveTransfer)
+            return false;
+          if (access.access == AccessMode::ReadOnly &&
+              constants.contains(access.symbol))
+            return true;
+          const auto root = roots.find(access.symbol);
+          if (root == roots.end())
+            return false;
+          effects[root->second] |= access.access == AccessMode::Mutable;
+          return true;
+        });
+    if (!shared || effects.size() > 256 ||
+        (!effects.empty() && f.returnType.kind == SemanticType::Reference))
       continue;
     const auto *function = mir.findFunctionInstance(f.id);
     const auto retention =

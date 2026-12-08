@@ -2,6 +2,7 @@
 
 #include "gti/llvm_backend.h"
 #include "gti/lowered_program.h"
+#include <llvm/ADT/StringRef.h>
 #include <memory>
 #include <span>
 
@@ -24,6 +25,11 @@ void markPointerAdapter(llvm::Function &);
 std::string sharedConstantSymbol(const LoweredSymbol &,
                                  const MirProgramInitializationStep &,
                                  const llvm::GlobalVariable &);
+// The names of one part of a thread-local variable: its value, state or
+// registration. A package object and its consumers share the second one.
+std::string threadLocalSymbol(SymbolId, llvm::StringRef part);
+std::string sharedThreadLocalSymbol(const std::string &name,
+                                    llvm::StringRef part);
 // The producer owns the returned module. Consumer calls already target
 // checked declarations by the time LLVM emission starts.
 std::unique_ptr<llvm::Module>

@@ -2324,6 +2324,21 @@ auto SemanticVisitor::Impl::reportProgramInitializationAccess(
   diagnostics.push_back(std::move(diagnostic));
 }
 
+// A package's native code does not say which storage it reaches through which
+// call, as these checks report it. Analyse such a body from its source.
+void SemanticVisitor::Impl::needInitializerBody(ProgramEffectOwner owner) {
+  if (owner.kind != ProgramEffectOwnerKind::Function)
+    return;
+  const auto *function = semanticModel.findFunction(owner.id);
+  const auto *body = function ? function->bodyDeclaration() : nullptr;
+  if (!body || !boundPackageBody(*body))
+    return;
+  const auto *unit = sourceGraph->findUnit(
+      sourceGraph->sourceUnitForPath(body->name().source.text()));
+  if (unit && unit->checkedFunctions->at(body->name().position).accessesStorage)
+    initializerBodyNeeds.push_back(body);
+}
+
 auto SemanticVisitor::Impl::validateProgramInitializationEffects(
     const ProgramInitializationPlan &plan) -> void {
   std::unordered_map<SymbolId, ProgramInitializationStepId> stepForSymbol;
@@ -2354,6 +2369,7 @@ auto SemanticVisitor::Impl::validateProgramInitializationEffects(
           }
           // Late demand must not analyse a body this validation relied on.
           initializerEffectOwners.insert(owner);
+          needInitializerBody(owner);
           const auto found = programEffects.find(owner);
           if (found != programEffects.end()) {
             const ProgramEffectSummary &summary = found->second;
@@ -2426,6 +2442,7 @@ void SemanticVisitor::Impl::validateProgramCleanupEffects(
       if (!visited.insert(owner).second)
         return false;
       initializerEffectOwners.insert(owner);
+      needInitializerBody(owner);
       const auto found = programEffects.find(owner);
       if (found == programEffects.end())
         return false;

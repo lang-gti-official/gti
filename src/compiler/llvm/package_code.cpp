@@ -102,36 +102,47 @@ bool localConstant(const llvm::Value &v) {
          });
 }
 
+// Storage that the package's object shares with its consumers.
+struct Root {
+  std::string name, symbol;
+  // Whether every access is a load or a store of the whole.
+  bool scalar;
+};
+using Roots = std::unordered_map<const llvm::GlobalVariable *, Root>;
+
 // Named immutable globals and their shared symbols.
 using Constants = std::unordered_map<const llvm::GlobalVariable *, std::string>;
 
 // Immutable data without an identity of its own (string literals, failure
 // locations): a private copy in the package object means the same as the
 // consumer's copy. Data with an identity must be a shared constant.
+// Mutable storage may be a shared root, which joins those touched.
 bool portableConstant(const llvm::Value &v, const Constants &shared,
+                      const Roots &roots,
+                      std::unordered_set<const llvm::GlobalVariable *> &touched,
                       std::unordered_set<const llvm::Value *> &visiting) {
   if (const auto *global = llvm::dyn_cast<llvm::GlobalVariable>(&v)) {
     if (shared.contains(global))
       return true;
+    if (roots.contains(global)) {
+      touched.insert(global);
+      return true;
+    }
     if (!global->isConstant() || !global->hasInitializer() ||
         !global->hasLocalLinkage() || global->isThreadLocal() ||
         global->hasSection() || global->hasComdat())
       return false;
     return !visiting.insert(global).second ||
-           portableConstant(*global->getInitializer(), shared, visiting);
+           portableConstant(*global->getInitializer(), shared, roots, touched,
+                            visiting);
   }
   if (llvm::isa<llvm::GlobalValue, llvm::BlockAddress, llvm::InlineAsm>(v))
     return false;
   const auto *constant = llvm::dyn_cast<llvm::Constant>(&v);
   return !constant ||
          std::ranges::all_of(constant->operands(), [&](const llvm::Use &u) {
-           return portableConstant(*u, shared, visiting);
+           return portableConstant(*u, shared, roots, touched, visiting);
          });
-}
-
-bool portableConstant(const llvm::Value &v, const Constants &shared) {
-  std::unordered_set<const llvm::Value *> visiting;
-  return portableConstant(v, shared, visiting);
 }
 
 bool directService(const llvm::Function &callee,
@@ -141,7 +152,6 @@ bool directService(const llvm::Function &callee,
           package.runtimeSymbols.contains(callee.getName().str()));
 }
 
-using Roots = std::unordered_map<llvm::GlobalVariable *, std::string>;
 using Effects = std::map<std::string, bool>;
 bool portableDefinition(llvm::Function &fn, const Roots &roots,
                         const Constants &shared, Effects &observed) {
@@ -190,23 +200,17 @@ bool portableDefinition(llvm::Function &fn, const Roots &roots,
            llvm::isa<llvm::Constant>(call->getCalledOperand())))
         return false;
       for (auto &use : inst.operands()) {
-        if ((call && call->isCallee(&use)) || pointerAdapterUse(*use) ||
-            portableConstant(*use, shared))
+        if ((call && call->isCallee(&use)) || pointerAdapterUse(*use))
           continue;
-        // Accept direct scalar loads/stores only. An escaping address or
-        // pointer arithmetic cannot be justified by a root read/write row.
-        auto *global = llvm::dyn_cast<llvm::GlobalVariable>(use.get());
-        if (!global || !roots.contains(global))
+        std::unordered_set<const llvm::GlobalVariable *> touched;
+        std::unordered_set<const llvm::Value *> visiting;
+        if (!portableConstant(*use, shared, roots, touched, visiting))
           return false;
-        if (auto *load = llvm::dyn_cast<llvm::LoadInst>(&inst);
-            load && load->isSimple() && load->getPointerOperand() == global)
-          observed.try_emplace(roots.at(global), false);
-        else if (auto *store = llvm::dyn_cast<llvm::StoreInst>(&inst);
-                 store && store->isSimple() &&
-                 store->getPointerOperand() == global)
-          observed[roots.at(global)] = true;
-        else
-          return false;
+        for (const auto *global : touched) {
+          const auto *load = llvm::dyn_cast<llvm::LoadInst>(&inst);
+          observed[roots.at(global).name] |=
+              !load || !load->isSimple() || load->getPointerOperand() != global;
+        }
       }
     }
   }
@@ -236,18 +240,26 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
       package.checkedDestructors.empty())
     return;
   Roots storage;
-  std::map<std::string, llvm::GlobalVariable *> byName;
+  std::map<std::string, std::vector<llvm::GlobalVariable *>> byName;
+  const auto share = [&](const std::string &name, llvm::GlobalVariable *g,
+                         std::string symbol) {
+    if (!g || !g->hasInternalLinkage() || !g->hasInitializer() ||
+        !localConstant(*g->getInitializer()))
+      return;
+    const bool scalar =
+        !g->isThreadLocal() && (g->getValueType()->isIntegerTy() ||
+                                g->getValueType()->isFloatingPointTy());
+    storage.emplace(g, Root{name, std::move(symbol), scalar});
+    byName[name].push_back(g);
+  };
   for (const auto &[id, name] : package.storageSymbols) {
-    auto *g = module.getGlobalVariable("__gti_native_v1_g" + std::to_string(id),
-                                       true);
-    if (g && g->hasInternalLinkage() && !g->isThreadLocal() &&
-        g->hasInitializer() &&
-        (g->getValueType()->isIntegerTy() ||
-         g->getValueType()->isFloatingPointTy()) &&
-        localConstant(*g->getInitializer())) {
-      storage.emplace(g, name);
-      byName.emplace(name, g);
-    }
+    share(name,
+          module.getGlobalVariable("__gti_native_v1_g" + std::to_string(id),
+                                   true),
+          name);
+    for (const auto *part : {"value", "state", "registration"})
+      share(name, module.getGlobalVariable(threadLocalSymbol(id, part), true),
+            sharedThreadLocalSymbol(name, part));
   }
   Constants constants;
   for (const auto &step : program.mir().programInitializationPlan().steps) {
@@ -463,17 +475,31 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
         compiledByConsumers(address, fn, owner))
       continue;
     const auto &name = entry.name;
-    const auto &actual = accessed.at(fn);
-    auto expected = promised.find(name);
-    if (expected == promised.end() ? !actual.empty()
-                                   : expected->second != actual)
+    // The body may not reach storage that its contract leaves out. A load of
+    // a scalar reads it; what any other access does is the contract's to say.
+    const auto found = promised.find(name);
+    const auto effects = found == promised.end() ? Effects{} : found->second;
+    if (!std::ranges::all_of(
+            accessed.at(fn),
+            [&](const auto &actual) {
+              const auto row = effects.find(actual.first);
+              return row != effects.end() &&
+                     (row->second || !actual.second ||
+                      !storage.at(byName.at(actual.first).front()).scalar);
+            }) ||
+        !std::ranges::all_of(effects, [&](const auto &effect) {
+          return effect.first == packageAnyStorage ||
+                 byName.contains(effect.first);
+        }))
       continue;
-    if (roots.size() + used.size() + actual.size() >= packageSymbolLimit)
+    // A thread-local variable has three parts.
+    if (roots.size() + 3 * (used.size() + effects.size()) >= packageSymbolLimit)
       continue;
-    if (!actual.empty()) {
-      package.storageEffects.emplace(name, actual);
-      for (const auto &effect : actual)
-        used.insert(effect.first);
+    if (!effects.empty()) {
+      package.storageEffects.emplace(name, effects);
+      for (const auto &effect : effects)
+        if (effect.first != packageAnyStorage)
+          used.insert(effect.first);
     }
     roots.push_back(std::move(entry));
     pending.push_back(fn);
@@ -482,13 +508,24 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
   // The application emits the same weak definition for each rebound root.
   // The linker coalesces them, including for direct submodule imports.
   for (const auto &name : used) {
-    auto *global = byName.at(name);
-    auto *shared = new llvm::GlobalVariable(
-        product, global->getValueType(), false,
-        llvm::GlobalValue::WeakODRLinkage, global->getInitializer(), name);
-    shared->setAlignment(global->getAlign());
-    values[global] = shared;
-    package.symbols.insert(name);
+    // A part that the code leaves alone is defined all the same: the
+    // consumer looks for the name.
+    for (auto *global : byName.at(name)) {
+      const auto &symbol = storage.at(global).symbol;
+      auto *shared = new llvm::GlobalVariable(
+          product, global->getValueType(), false,
+          llvm::GlobalValue::WeakODRLinkage, global->getInitializer(), symbol,
+          nullptr, global->getThreadLocalMode());
+      shared->setAlignment(global->getAlign());
+      if (global->isThreadLocal()) {
+        shared->setVisibility(llvm::GlobalValue::HiddenVisibility);
+        const llvm::Triple &triple = product.getTargetTriple();
+        package.foreignImports.insert(
+            triple.isOSBinFormatMachO() ? "_tlv_bootstrap" : "__tls_get_addr");
+      }
+      values[global] = shared;
+      package.symbols.insert(symbol);
+    }
   }
   std::vector<Fn> copied;
   while (!pending.empty()) {
@@ -630,6 +667,20 @@ void markPointerCall(llvm::CallBase &call) {
 }
 
 void markPointerAdapter(llvm::Function &fn) { fn.addFnAttr(pointerAdapter); }
+
+std::string threadLocalSymbol(SymbolId symbol, llvm::StringRef part) {
+  return "__gti_native_tls_" + std::to_string(symbol) + "_" + part.str();
+}
+
+std::string sharedThreadLocalSymbol(const std::string &name,
+                                    llvm::StringRef part) {
+  if (part == "value")
+    return name;
+  const auto digest = llvm::SHA256::hash(
+      llvm::arrayRefFromStringRef(llvm::StringRef(name + "|" + part.str())));
+  return std::string(compiledModuleDataPrefix) +
+         llvm::toHex(digest, /*LowerCase=*/true);
+}
 
 std::string sharedConstantSymbol(const LoweredSymbol &symbol,
                                  const MirProgramInitializationStep &step,
