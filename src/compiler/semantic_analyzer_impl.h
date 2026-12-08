@@ -2636,6 +2636,18 @@ private:
   [[nodiscard]] ConcurrencyCapabilities typeCapabilities(
       const SemanticType &type, std::vector<SemanticType> &visiting,
       ThreadTransferBoundary boundary = ThreadTransferBoundary::Owned) const;
+  // What one capability query assumes about the recursive nominal states it
+  // reached a second time.
+  struct CapabilityAssumption {
+    SemanticType type;
+    ThreadTransferBoundary boundary;
+    ConcurrencyCapabilities capabilities;
+  };
+  static thread_local std::vector<CapabilityAssumption> *capabilityAssumptions;
+  [[nodiscard]] ConcurrencyCapabilities
+  assumedTypeCapabilities(const SemanticType &type,
+                          std::vector<SemanticType> &visiting,
+                          ThreadTransferBoundary boundary) const;
 
   [[nodiscard]] SemanticTypeTraits
   typeTraits(const SemanticType &type,
