@@ -1,0 +1,31 @@
+// An ordinary class erases a reference-result callback through an interface whose region names its arguments.
+//@ run-pass
+import std.memory;
+import std.utility;
+interface Target<R, Args...> {
+  mut R&<a> invoke<lifetime a>(Args<a>... args);
+};
+class Model<F, R, Args...> : public Target<R, Args...> {
+  F call;
+public:
+  Model(F call) : call(std::move(call)) {}
+  mut R&<a> invoke<lifetime a>(Args<a>... args) override { return this.call(args...); }
+};
+class Callback<R(Args...)> {
+public:
+  Callback() = default;
+};
+class Callback<mut R&(Args...)> {
+  std::unique_ptr<Target<R, Args...>> target;
+public:
+  Callback<F>(F call)
+      : target(std::upcast_unique<Target<R, Args...>, Model<F, R, Args...>>(std::make_unique<Model<F, R, Args...>>(std::move(call)))) {}
+  mut R&<a> operator()<lifetime a>(Args<a>... args) { return this.target->invoke(args...); }
+};
+struct Pair { mut int left = 1; mut int right = 2; Pair() = default; };
+int main() {
+  mut Pair pair{};
+  Callback<mut int&(mut Pair&)> find{[](mut Pair& p) -> mut int& { return p.right; }};
+  find(pair) += 3;
+  return pair.right - 5;
+}

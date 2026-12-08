@@ -1,0 +1,12 @@
+// A function returning static storage cannot construct an invocation pointer.
+import std.functional;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+mut Counter shared{};
+Counter&<static> fixed(Page& q) { return shared; }
+mut Counter&<static> fixed_mut(mut Page& q) { return shared; }
+int main() {
+  std::function_ptr<mut Counter&(mut Page&)> write{fixed_mut};  //~ ERROR GTI-S2093
+  std::function_ptr<Counter&(Page&)> read{fixed};  //~ ERROR GTI-S2093
+  return 0;
+}

@@ -1,0 +1,20 @@
+// The argument stays borrowed while a read-only result is live.
+import std.functional;
+import std.utility;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+void use(Counter& c) {}
+void own(Page p) {}
+void write(std::function_ptr<Counter&(Page&)> read) {
+  mut Page page{};
+  Counter& a = read(page);
+  page.counter.n = 2;  //~ ERROR GTI-S2017
+  use(a);
+}
+void move(std::function_ptr<Counter&(Page&)> read) {
+  Page page{};
+  Counter& a = read(page);
+  own(std::move(page));  //~ ERROR GTI-S2017
+  use(a);
+}
+int main() { return 0; }

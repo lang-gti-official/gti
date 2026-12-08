@@ -1,0 +1,9 @@
+// A read-only result does not satisfy a requirement that names the argument.
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+concept Finds<F, T, U> = requires(F& find, mut T&<a> state) { { find(state) } -> mut U&<a>; };
+void find<F>(F f) requires Finds<F, Page, Counter> {}
+int main() {
+  find([](mut Page& q) -> Counter& { return q.counter; });  //~ ERROR GTI-S2029
+  return 0;
+}

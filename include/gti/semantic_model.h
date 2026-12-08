@@ -1696,6 +1696,8 @@ struct DeferredCallableCallInfo {
   // A checked owned-storage projection is re-proved during instantiation.
   bool ownedReceiverProjection = false;
   bool inferResultFromInstantiation = false;
+  // The argument a reference result proved by a requirement borrows.
+  std::optional<std::size_t> borrowArgument;
 };
 
 // A checked tree of string literals and trusted text additions. Keep only

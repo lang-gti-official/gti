@@ -1,0 +1,20 @@
+// Two live mutable results of one argument overlap.
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+concept Finds<F, T, U> = requires(F& find, mut T&<a> state) { { find(state) } -> mut U&<a>; };
+void two(mut Counter& a, mut Counter& b) { a.n = 1; b.n = 2; }
+void twice<F>(F find, mut Page& page) requires Finds<F, Page, Counter> {
+  mut Counter& a = find(page);
+  mut Counter& b = find(page);
+  two(a, b);  //~ ERROR GTI-S2017
+}
+void both<F>(F find, mut Page& page) requires Finds<F, Page, Counter> {
+  two(find(page), find(page));  //~ ERROR GTI-S2017
+}
+int main() {
+  mut Page page{};
+  auto f = [](mut Page& q) -> mut Counter& { return q.counter; };
+  twice(f, page);
+  both(f, page);
+  return 0;
+}

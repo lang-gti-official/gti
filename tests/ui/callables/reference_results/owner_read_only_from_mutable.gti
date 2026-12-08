@@ -1,0 +1,8 @@
+// An owning wrapper has no read-only result over a mutable argument.
+import std.functional;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+int main() {
+  std::move_only_function<Counter&(mut Page&)> owner{[](mut Page& q) -> Counter& { return q.counter; }};  //~ ERROR GTI-S2079
+  return 0;
+}
