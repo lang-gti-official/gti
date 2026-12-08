@@ -8,6 +8,7 @@
 #include "sha256.h"
 #include <algorithm>
 #include <charconv>
+#include <limits>
 
 namespace lang::driver::compiled_module {
 std::string hash(std::string_view bytes) {
@@ -16,8 +17,10 @@ std::string hash(std::string_view bytes) {
   return h.finishHex();
 }
 void field(std::string &out, std::string_view bytes) {
-  out += std::to_string(bytes.size());
-  out += ':';
+  char digits[std::numeric_limits<std::size_t>::digits10 + 2];
+  auto end = std::to_chars(digits, digits + sizeof(digits), bytes.size()).ptr;
+  *end++ = ':';
+  out.append(digits, end);
   out += bytes;
 }
 std::string_view takeField(std::string_view &bytes, std::size_t limit) {
@@ -116,12 +119,20 @@ PackageBodyContext packageBodyContext(const CompilationRequest &request,
     }
     // The loader applies cfg before parsing. Preserve positions and kinds as
     // well as spellings so identical text under different flags cannot alias.
-    if (unit->tokens)
+    if (unit->tokens) {
+      const auto number = [&](std::size_t value) {
+        char digits[std::numeric_limits<std::size_t>::digits10 + 1];
+        const auto end =
+            std::to_chars(digits, digits + sizeof(digits), value).ptr;
+        field(row, {digits, static_cast<std::size_t>(end - digits)});
+      };
+      row.reserve(row.size() + unit->tokens->size() * 24);
       for (const auto &token : *unit->tokens) {
-        field(row, std::to_string(static_cast<unsigned>(token.kind)));
-        field(row, std::to_string(token.position));
+        number(static_cast<unsigned>(token.kind));
+        number(token.position);
         field(row, token.lexeme);
       }
+    }
     for (const auto &edge : graph.dependencyEdges())
       if (edge.source == id) {
         field(row, std::to_string(static_cast<unsigned>(edge.kind)));
@@ -772,8 +783,7 @@ bool checkedFunctionSuffices(const FunctionInfo &fn,
   // contracts, the moved parameter a by-value result returns, and the text
   // contract HIR publishes with its proof. Caller location and foreign
   // linkage keep their ordinary path.
-  return !fn.definition && fn.bodyDeclaration() &&
-         fn.genericParameters.empty() && !fn.parameterPack &&
+  return fn.bodyDeclaration() && fn.genericParameters.empty() && !fn.parameterPack &&
          !fn.virtualMethod && !fn.tracksCaller && !fn.constexprFunction &&
          fn.linkage == LanguageLinkage::Gti && fn.callableParameters.empty() &&
          fn.ownerlessTextParameters.empty() &&
@@ -811,15 +821,31 @@ void collectCheckedFunctions(PackageArchive &archive,
         unit->path.lexically_relative(owner.packageRoot).generic_string();
     for (auto *fn : frontend.semantics.registeredSignatures(id).functions) {
       const auto *body = fn->bodyDeclaration();
-      if (!body || !body->body() || fn->definition || body->name().generated ||
-          body->name().source.text() != unit->path.string() ||
+      if (!body || !body->body() || body->name().generated ||
           !frontend.semantics.hasAnalyzedFunctionBody(*body))
         continue;
-      auto row = checkedFunction(*fn);
-      if (!row || archive.checkedFunctions[path].size() >= 65536)
+      const auto row = checkedFunction(*fn);
+      if (!row)
         continue;
-      archive.checkedFunctions[path].emplace(body->name().position,
-                                             std::move(*row));
+      auto file = path;
+      if (fn->definition) {
+        // Only the definition's file has a row, and the declaration's unit
+        // does not read it.
+        const auto *home = frontend.sourceGraph.findUnit(
+            frontend.sourceGraph.sourceUnitForPath(
+                body->name().source.text()));
+        if (!home || !code.sourceScopes.contains(home->id) ||
+            fn->virtualMethod || row->requiresCThreadRuntime ||
+            !row->ownerlessTextParameters.empty())
+          continue;
+        file = home->path.lexically_relative(owner.packageRoot)
+                   .generic_string();
+      } else if (body->name().source.text() != unit->path.string()) {
+        continue;
+      }
+      auto &rows = archive.checkedFunctions[file];
+      if (rows.size() < 65536)
+        rows.emplace(body->name().position, *row);
     }
   }
 }
@@ -839,8 +865,13 @@ NativeEntryRows nativeEntryCandidates(const PackageArchive &archive,
           !classes.at(*instance.owner - 1).valueArguments.empty())))
       continue;
     const auto *fn = frontend.semantics.findFunction(instance.declaration);
-    const auto *unit = frontend.sourceGraph.findUnit(instance.sourceUnit);
-    if (!fn || !unit || !checkedFunctionSuffices(*fn, instance))
+    if (!fn || !checkedFunctionSuffices(*fn, instance))
+      continue;
+    const auto *unit = frontend.sourceGraph.findUnit(
+        fn->definition ? frontend.sourceGraph.sourceUnitForPath(
+                             fn->definition->name().source.text())
+                       : instance.sourceUnit);
+    if (!unit)
       continue;
     const auto path =
         unit->path.lexically_relative(owner.packageRoot).generic_string();

@@ -87,8 +87,17 @@ InputStamp InputStamp::of(const std::filesystem::path &path) {
 
 void BuildInputs::record() { recording = true; }
 
-BuildInputs::Unnoted::Unnoted() { unnoted = true; }
-BuildInputs::Unnoted::~Unnoted() { unnoted = false; }
+BuildInputs::Unnoted::Unnoted() : outer_(std::exchange(unnoted, true)) {}
+BuildInputs::Unnoted::~Unnoted() { unnoted = outer_; }
+
+BuildInputs::Apart::Apart() {
+  const std::lock_guard lock(inputsMutex);
+  outer_.swap(inputs());
+}
+BuildInputs::Apart::~Apart() {
+  const std::lock_guard lock(inputsMutex);
+  outer_.swap(inputs());
+}
 
 void BuildInputs::noteWritten(const std::filesystem::path &path) {
   if (!recording || unnoted)

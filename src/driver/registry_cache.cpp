@@ -250,8 +250,10 @@ readRegistryCacheFile(const std::filesystem::path &path, std::uintmax_t limit) {
   if (!input) {
     storeFailure();
   }
-  std::string text{std::istreambuf_iterator<char>(input), {}};
-  if (input.bad() || text.size() != size) {
+  std::string text(static_cast<std::size_t>(size), '\0');
+  if ((size != 0 &&
+       !input.read(text.data(), static_cast<std::streamsize>(size))) ||
+      input.peek() != std::char_traits<char>::eof() || input.bad()) {
     storeFailure();
   }
   return text;
@@ -342,6 +344,42 @@ void verifyRegistrySource(const std::filesystem::path &root,
 }
 } // namespace detail
 
+namespace {
+constexpr std::string_view checkedFormat = "gti-checked-package-1";
+
+// The checksum of a package that was found intact, then each of its paths as
+// it was, so that a package is only read again after one of those changes.
+std::string checkedPackage(std::string_view checksum,
+                           const std::filesystem::path &cache) {
+#if defined(_WIN32)
+  return {};
+#endif
+  std::string text;
+  const auto add = [&](const std::filesystem::path &path) {
+    BuildInputs::note(path);
+    const auto stamp = InputStamp::of(path);
+    for (const auto value :
+         {stamp.size, stamp.modifiedNs, stamp.changedNs, stamp.inode})
+      text.append(std::to_string(value)).push_back(' ');
+    text.append(path.lexically_relative(cache).generic_string())
+        .push_back('\n');
+    return stamp != InputStamp{};
+  };
+  bool found = add(cache / "source.gtipkg") && add(cache / "source");
+  std::error_code error;
+  for (std::filesystem::recursive_directory_iterator it(cache / "source",
+                                                        error),
+       end;
+       found && !error && it != end; it.increment(error))
+    found = add(it->path());
+  if (!found || error)
+    return {};
+  return std::string(checkedFormat) + "\n" + std::string(checksum) + "\n" +
+         text;
+}
+
+} // namespace
+
 LockedRegistryPackage materializeRegistryPackage(
     const RegistrySelection &selection, RegistryProvider &registries,
     RegistryCachePolicy policy, const LockedRegistryPackage *locked) {
@@ -356,6 +394,19 @@ LockedRegistryPackage materializeRegistryPackage(
   }
   const auto cache =
       registryPackageCache(meta.key, meta.version, meta.checksum);
+  const LockedRegistryPackage result{.name = meta.name,
+                                     .version = meta.version,
+                                     .registry = meta.key.registry,
+                                     .package = meta.key.package,
+                                     .checksum = meta.checksum,
+                                     .metadataChecksum = metadataHash};
+  safePath(cache / "source", false);
+  const auto found = checkedPackage(meta.checksum, cache);
+  if (!found.empty() && detail::readRegistryCacheFile(
+                            cache / "checked", 64U * 1024U * 1024U) == found) {
+    detail::validateRegistryManifest(cache / "source", meta);
+    return result;
+  }
   auto bytes = detail::readRegistryCacheFile(cache / "source.gtipkg",
                                              256U * 1024U * 1024U);
   if (!bytes) {
@@ -437,11 +488,12 @@ LockedRegistryPackage materializeRegistryPackage(
   }
   detail::verifyRegistrySource(source, entries);
   detail::validateRegistryManifest(source, meta);
-  return {.name = meta.name,
-          .version = meta.version,
-          .registry = meta.key.registry,
-          .package = meta.key.package,
-          .checksum = meta.checksum,
-          .metadataChecksum = metadataHash};
+  if (!found.empty()) {
+    const auto staged = stagedArtifactPath(cache / "checked");
+    TemporaryArtifact cleanup(staged, true);
+    if (writeArtifact(staged, found) == ArtifactWriteStatus::Success)
+      static_cast<void>(publishArtifact(staged, cache / "checked"));
+  }
+  return result;
 }
 } // namespace lang::driver

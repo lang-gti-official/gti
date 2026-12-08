@@ -391,7 +391,7 @@ bool runGuarded(const std::function<void()> &work) {
 
 void beginTimeTrace(std::string_view toolName) {
   if (!llvm::timeTraceProfilerEnabled()) {
-    llvm::timeTraceProfilerInitialize(/*TimeTraceGranularity=*/0,
+    llvm::timeTraceProfilerInitialize(/*TimeTraceGranularity=*/std::getenv("GTI_X_TRACE") ? 2000 : 0,
                                       ref(toolName));
   }
 }

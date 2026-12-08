@@ -33,6 +33,7 @@
 #include <iomanip>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -658,6 +659,24 @@ resolveExecutableForIdentity(std::string_view command) {
   return std::nullopt;
 }
 
+// What a compiler reports as its version, asked once per process.
+std::shared_future<ProcessResult>
+askCompilerVersion(const std::string &compiler) {
+  static std::mutex mutex;
+  static std::map<std::string, std::shared_future<ProcessResult>> reports;
+  const std::lock_guard lock(mutex);
+  auto &report = reports[compiler];
+  if (!report.valid())
+    report =
+        std::async(std::launch::async, [compiler] {
+          return invokeProcess({compiler, "--version"},
+                               {.outputMode = ProcessOutputMode::Capture,
+                                .captureSuccessfulOutput = true,
+                                .description = "compiler identity probe"});
+        }).share();
+  return report;
+}
+
 // Adds a compiler's command, executable content and version report to the
 // identity. `mirror`, when given, receives the same facts, so a second
 // identity (the native discovery memo context) can share one version probe.
@@ -675,11 +694,8 @@ bool addCompilerIdentity(IdentityBuilder &identity, std::string_view label,
   if (!digest) {
     return false;
   }
-  const ProcessResult version =
-      invokeProcess({compiler, "--version"},
-                    {.outputMode = ProcessOutputMode::Capture,
-                     .captureSuccessfulOutput = true,
-                     .description = std::string(label) + " identity probe"});
+  const auto report = askCompilerVersion(compiler);
+  const ProcessResult &version = report.get();
   if (!version.succeeded()) {
     errorMessage = version.driverDiagnostic.value_or(
         "compiler identity probe failed for '" + compiler + "'");
@@ -728,6 +744,18 @@ logicalSourceName(const SourceUnit &unit,
 }
 
 } // namespace
+
+std::future<void> identifyCompilers(std::vector<std::string> compilers) {
+  return std::async(std::launch::async, [compilers = std::move(compilers)] {
+    for (const auto &compiler : compilers)
+      static_cast<void>(askCompilerVersion(compiler));
+    std::string unavailable;
+    if (const auto backend = queryLlvmBackendIdentity(TargetInfo::host(), {},
+                                                      unavailable))
+      static_cast<void>(
+          digestCompilerImage(backend->compilerExecutable, unavailable));
+  });
+}
 
 std::optional<std::string>
 managedExecutableDiagnostic(const ManagedOutputPolicy &policy,
@@ -1135,53 +1163,67 @@ readNativeDiscoveryRecord(const std::filesystem::path &path) {
   if (!text) {
     return std::nullopt;
   }
-  std::istringstream input(*text);
-  std::string line;
-  if (!std::getline(input, line) || line != nativeDiscoverySchema) {
-    return std::nullopt;
-  }
-  const auto validDigest = [](std::string_view hash) {
-    return hash.size() == 64 &&
-           std::all_of(hash.begin(), hash.end(),
+  std::string_view rest = *text;
+  // The text before the next `separator`, which must be there.
+  const auto take = [](std::string_view &from, char separator) {
+    const auto end = from.find(separator);
+    const bool found = end != std::string_view::npos;
+    const auto taken = from.substr(0, found ? end : 0);
+    from.remove_prefix(found ? end + 1 : 0);
+    return taken;
+  };
+  const auto number = [&](std::string_view &from, auto &value,
+                          char separator = ' ') {
+    const auto digits = separator ? take(from, separator) : from;
+    const auto [end, problem] =
+        std::from_chars(digits.data(), digits.data() + digits.size(), value);
+    return problem == std::errc{} && end == digits.data() + digits.size();
+  };
+  const auto digest = [&](std::string_view &from, std::string &value) {
+    value = take(from, ' ');
+    return value.size() == 64 &&
+           std::all_of(value.begin(), value.end(),
                        [](unsigned char c) { return std::isxdigit(c) != 0; });
   };
+  if (take(rest, '\n') != nativeDiscoverySchema) {
+    return std::nullopt;
+  }
   NativeDiscoveryRecord record;
   bool sawWritten = false;
   bool sawPreprocessed = false;
-  while (std::getline(input, line)) {
-    std::istringstream fields(line);
-    std::string kind;
-    fields >> kind;
+  while (!rest.empty()) {
+    std::string_view line = take(rest, '\n');
+    const std::string_view kind = take(line, ' ');
     if (kind == "written") {
-      if (sawWritten || !(fields >> record.writtenNs)) {
+      if (sawWritten || !number(line, record.writtenNs, '\0')) {
         return std::nullopt;
       }
       sawWritten = true;
     } else if (kind == "preprocessed") {
-      if (sawPreprocessed ||
-          !(fields >> record.preprocessed.hash >> record.preprocessed.size) ||
-          !validDigest(record.preprocessed.hash)) {
+      if (sawPreprocessed || !digest(line, record.preprocessed.hash) ||
+          !number(line, record.preprocessed.size, '\0')) {
         return std::nullopt;
       }
       sawPreprocessed = true;
     } else if (kind == "directory") {
-      WatchedDirectory directory;
-      if (!(fields >> directory.namesDigest) || fields.get() != ' ' ||
-          !std::getline(fields, directory.path) || directory.path.empty()) {
+      auto &directory = record.directories.emplace_back();
+      directory.namesDigest = take(line, ' ');
+      directory.path = line;
+      if (directory.namesDigest.empty() || line.empty()) {
         return std::nullopt;
       }
-      record.directories.push_back(std::move(directory));
     } else if (kind == "dependency") {
-      DiscoveredDependency dependency;
-      if (!(fields >> dependency.digest.hash >> dependency.digest.size >>
-            dependency.stamp.modifiedNs >> dependency.stamp.inode >>
-            dependency.stamp.changedNs >> dependency.stamp.device) ||
-          !validDigest(dependency.digest.hash) || fields.get() != ' ' ||
-          !std::getline(fields, dependency.path) || dependency.path.empty()) {
+      auto &dependency = record.dependencies.emplace_back();
+      if (!digest(line, dependency.digest.hash) ||
+          !number(line, dependency.digest.size) ||
+          !number(line, dependency.stamp.modifiedNs) ||
+          !number(line, dependency.stamp.inode) ||
+          !number(line, dependency.stamp.changedNs) ||
+          !number(line, dependency.stamp.device) || line.empty()) {
         return std::nullopt;
       }
+      dependency.path = line;
       dependency.stamp.size = dependency.digest.size;
-      record.dependencies.push_back(std::move(dependency));
     } else {
       return std::nullopt;
     }
@@ -1197,10 +1239,13 @@ readNativeDiscoveryRecord(const std::filesystem::path &path) {
 // content. A stamp equal to the recorded one, settled well before the record
 // was written, vouches for the recorded digest; anything else is rehashed,
 // and equal content repairs the stamp (`repaired`). Returns false when the
-// record no longer describes the inputs.
+// record no longer describes the inputs. `seen` holds the stamps that records
+// checked in the same pass share.
+using SeenStamps =
+    std::unordered_map<std::string, std::optional<NativeFileStamp>>;
 bool nativeDiscoveryRecordHolds(
     NativeDiscoveryRecord &record, bool &repaired,
-    detail::NativeDependencyFingerprints &fingerprints) {
+    detail::NativeDependencyFingerprints &fingerprints, SeenStamps &seen) {
   repaired = false;
   for (const WatchedDirectory &directory : record.directories) {
     if (fingerprints.directory(directory.path) != directory.namesDigest) {
@@ -1208,8 +1253,12 @@ bool nativeDiscoveryRecordHolds(
     }
   }
   for (DiscoveredDependency &dependency : record.dependencies) {
-    BuildInputs::note(dependency.path);
-    const auto stamp = detail::nativeFileStamp(dependency.path);
+    const auto [found, unseen] = seen.try_emplace(dependency.path);
+    auto &stamp = found->second;
+    if (unseen) {
+      BuildInputs::note(dependency.path);
+      stamp = detail::nativeFileStamp(dependency.path);
+    }
     if (!stamp) {
       return false;
     }
@@ -1221,7 +1270,7 @@ bool nativeDiscoveryRecordHolds(
         header->digest != dependency.digest) {
       return false;
     }
-    dependency.stamp = header->stamp;
+    stamp = dependency.stamp = header->stamp;
     repaired = true;
   }
   return true;
@@ -1786,6 +1835,7 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
       }
     }
     std::map<std::vector<std::filesystem::path>, std::string> includeKeys;
+    SeenStamps seen;
     std::error_code temporaryError;
     const std::filesystem::path temporaryRoot =
         std::filesystem::temp_directory_path(temporaryError);
@@ -1905,7 +1955,8 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
           if (memo) {
             if (auto record = readNativeDiscoveryRecord(*memo)) {
               bool repaired = false;
-              if (nativeDiscoveryRecordHolds(*record, repaired, fingerprints)) {
+              if (nativeDiscoveryRecordHolds(*record, repaired, fingerprints,
+                                             seen)) {
                 IdentityBuilder discovered;
                 addNativeDiscoveryIdentity(discovered, label, source, *record);
                 probe.digest = discovered.finish();
@@ -5594,8 +5645,9 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           !managedPathDiagnostic(*request.managedOutput(), job.row, true)) {
         auto record = readNativeDiscoveryRecord(job.input->memo);
         bool repaired = false;
-        if (record &&
-            nativeDiscoveryRecordHolds(*record, repaired, fingerprints)) {
+        SeenStamps seen;
+        if (record && nativeDiscoveryRecordHolds(*record, repaired,
+                                                 fingerprints, seen)) {
           IdentityBuilder current;
           addNativeDiscoveryIdentity(current, job.input->label, job.source,
                                      *record);

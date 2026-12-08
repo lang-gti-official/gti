@@ -1692,7 +1692,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       }
       return std::nullopt;
     }
-    // A procedural closure can reach deferred standard-library definitions
+    // A procedural closure can reach deferred definitions of a library
     // through concrete instances. Resolve this frontier together before
     // lowering an incomplete program. The owning attempt restores its charges
     // and rebuilds HIR with the normal body checks. A worker, a held-back
@@ -1705,8 +1705,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         auto found = pendingMacroDefinitions.find(instance.declaration);
         if (found == pendingMacroDefinitions.end() ||
             bodies->state(found->second) != BodyState::Deferred ||
-            !deferredBodyIndex.contains(found->second) ||
-            !sourceGraph->isCompilerTrusted(instance.sourceUnit))
+            !deferredBodyIndex.contains(found->second))
           continue;
         noteBodyNeed(found->second);
         requested = true;

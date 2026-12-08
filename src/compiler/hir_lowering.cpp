@@ -2741,6 +2741,22 @@ private:
     return true;
   }
 
+  // Whether the package says what callers read from this body, in a row of
+  // the file that holds it.
+  [[nodiscard]] bool checkedInPackage(const SourceUnit &unit,
+                                      const FunctionInfo &function,
+                                      const FunctionDecl *body) const {
+    if (!body)
+      return false;
+    const auto *home =
+        function.definition == body
+            ? packageGraph->findUnit(packageGraph->sourceUnitForPath(
+                  body->name().source.text()))
+            : &unit;
+    return home && home->checkedFunctions &&
+           home->checkedFunctions->contains(body->name().position);
+  }
+
   void processFunction(std::size_t index) {
     countWork(WorkKind::HirFunction);
     const HirFunctionInstance snapshot = output.program.functions[index];
@@ -2766,9 +2782,7 @@ private:
                    !unit->verifiedPackageBodies ||
                    (snapshot.source &&
                     baseModel->hasAnalyzedFunctionBody(*snapshot.source)) ||
-                   (unit->checkedFunctions && snapshot.source &&
-                    unit->checkedFunctions->contains(
-                        snapshot.source->name().position)))) {
+                   checkedInPackage(*unit, *declaration, snapshot.source))) {
         for (const auto &entries : unit->packageEntries) {
           if (!packageKeys)
             packageKeys = std::make_unique<PackageInstanceKeys>(*baseModel,
@@ -2865,6 +2879,16 @@ private:
           return;
         }
       }
+    }
+    if (std::getenv("GTI_X_BODIES")) {
+      const auto *unit = packageGraph ? packageGraph->findUnit(snapshot.sourceUnit) : nullptr;
+      std::string why;
+      if (unit) for (const auto &entries : unit->packageEntries) {
+          if (!packageKeys) packageKeys = std::make_unique<PackageInstanceKeys>(*baseModel, output.program);
+          const auto symbol = entries->application ? applicationContract(*packageKeys, output.program, snapshot) : packageKeys->symbol(entries->scope, snapshot.id);
+          why += std::string(entries->application ? " app:" : entries->toolchain ? " std:" : " pkg:") + (symbol.empty() ? "nokey" : !entries->symbols.contains(symbol) ? "noentry" : "found");
+      }
+      std::fprintf(stderr, "XHIR F trusted=%d verified=%d generic=%d cx=%d virt=%d%s | %s\n", unit && packageGraph->isCompilerTrusted(unit->id), unit && unit->verifiedPackageBodies, !snapshot.typeArguments.empty() || (snapshot.owner && !output.program.classes[*snapshot.owner-1].typeArguments.empty()), snapshot.source && snapshot.source->isConstexpr(), snapshot.virtualMethod||snapshot.overrideMethod, why.c_str(), declaration->qualifiedName.c_str());
     }
     std::vector<SemanticType> classArguments;
     std::vector<CompileTimeValue> classValueArguments;

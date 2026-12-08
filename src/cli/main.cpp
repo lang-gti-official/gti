@@ -3245,6 +3245,10 @@ int buildProjectPlan(
   }
   const std::string cppCompiler =
       lang::driver::discoverNativeCompiler(selectedCxx);
+  std::vector<std::string> compilers{cppCompiler};
+  if (cCompiler)
+    compilers.push_back(*cCompiler);
+  const auto identified = lang::driver::identifyCompilers(std::move(compilers));
   lang::driver::NativeInputs nativeInputs = plan.nativeInputs();
   const unsigned nativeJobs = options.jobs.value_or(
       std::min(4u, std::max(1u, std::thread::hardware_concurrency())));
@@ -5059,6 +5063,12 @@ int main(int argc, char *argv[]) {
     }
     if (options.buildAll) {
       return runProjectBuildAll(options, argv[0]);
+    }
+    if (const char *trace = std::getenv("GTI_X_TRACE")) {
+      lang::beginTimeTrace("gti");
+      const int status = runProject(options, argv[0]);
+      (void)lang::endTimeTrace(trace);
+      return status;
     }
     return runProject(options, argv[0]);
   }

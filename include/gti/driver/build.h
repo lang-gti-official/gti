@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -422,5 +423,10 @@ struct ExecutableBuildResult {
 [[nodiscard]] ExecutableBuildResult
 buildExecutable(const ExecutableBuildRequest &request,
                 ProgressObserver *progress = nullptr);
+
+// Starts learning what every build's identity says about the compilers, so
+// that a build which needs it later does not wait for it.
+[[nodiscard]] std::future<void>
+identifyCompilers(std::vector<std::string> compilers);
 
 } // namespace lang::driver

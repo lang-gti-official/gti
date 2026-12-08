@@ -4450,6 +4450,10 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
     bool declarationErrors, bool constexprDeclarationValid,
     bool explainMissingReturnAfterBody, const BlockStmt *editedBody) -> void {
   countWork(WorkKind::SemanticFunctionBody);
+  static const bool xp = std::getenv("GTI_X_BODIES") != nullptr;
+  const auto xstart = std::chrono::steady_clock::now();
+  struct XPrint { const FunctionDecl &s; const Impl &i; std::chrono::steady_clock::time_point b; bool on; ~XPrint() { if (!on) return; const auto *u = i.sourceGraph ? i.sourceGraph->findUnit(i.currentSourceUnit) : nullptr;
+    std::fprintf(stderr, "XBODY %ld us inst=%d trusted=%d virt=%d cx=%d macro=%d demand=%d owner=%d row=%d %s %s\n", (long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-b).count(), (int)i.instanceAnalysisActive, (int)(i.sourceGraph && i.sourceGraph->isCompilerTrusted(i.currentSourceUnit)), (int)(s.isVirtual()||s.isOverride()||s.isPure()), (int)s.isConstexpr(), (int)s.isMacro(), (int)i.onDemandBodyAnalysis, (int)bool(i.currentClass), u && u->checkedFunctions ? (u->checkedFunctions->contains(s.name().position) ? 2 + u->checkedFunctions->at(s.name().position).nativeEntry : 1) : 0, u ? u->path.c_str() : "?", s.name().lexeme.c_str()); } } xprint{stmt, *this, xstart, xp};
   struct SyntaxTypeScope {
     bool &flag;
     bool saved;
@@ -4693,9 +4697,12 @@ auto SemanticVisitor::Impl::boundPackageBody(
   const FunctionInfo *function = semanticModel.findFunction(declaration);
   if (function == nullptr && instanceBaseModel != nullptr)
     function = instanceBaseModel->findFunction(declaration);
-  const SourceUnit *unit = function == nullptr
-                               ? nullptr
-                               : sourceGraph->findUnit(function->sourceUnit);
+  const SourceUnit *unit =
+      function == nullptr ? nullptr
+      : function->definition == &declaration
+          ? sourceGraph->findUnit(sourceGraph->sourceUnitForPath(
+                declaration.name().source.text()))
+          : sourceGraph->findUnit(function->sourceUnit);
   if (unit == nullptr || sourceGraph->isCompilerTrusted(unit->id) ||
       (!unit->verifiedPackageBodies && !unit->recordedBodies) ||
       !unit->checkedFunctions ||
@@ -4721,8 +4728,7 @@ auto SemanticVisitor::Impl::reachableDeferrable(const FunctionDecl &stmt) const
     // pruning. Package source never acquires compiler privileges.
     if (trustedBodies != TrustedBodyAnalysis::Reachable || buildingPreamble ||
         (!unit->verifiedPackageBodies && !unit->recordedBodies) ||
-        !unit->checkedFunctions || stmt.isConstexpr() || stmt.isMacro() ||
-        stmt.name().generated ||
+        !unit->checkedFunctions || stmt.name().generated ||
         stmt.name().source.text() != unit->path.native() ||
         !unit->checkedFunctions->contains(stmt.name().position))
       return false;
@@ -4741,11 +4747,13 @@ auto SemanticVisitor::Impl::reachableDeferrable(const FunctionDecl &stmt) const
       !stmt.isStatic()) {
     return false;
   }
-  // Procedural expansion requires a checked definition before invocation.
-  // Constexpr calls demand deferred bodies through requireBody/withBodyDemands;
-  // the test-only eager policy keeps their definitions checked in place.
-  if (stmt.isProceduralMacro() ||
-      (stmt.isConstexpr() && !deferConstexprBodies)) {
+  // Constexpr calls and procedural expansions demand deferred bodies through
+  // requireBody/withBodyDemands; the test-only eager policy keeps their
+  // definitions checked in place. A build runs few of a package's procedural
+  // macros again, because it keeps what they expanded to.
+  if (stmt.isProceduralMacro()
+          ? !deferConstexprBodies || sourceGraph->isCompilerTrusted(unit->id)
+          : stmt.isConstexpr() && !deferConstexprBodies) {
     return false;
   }
   return true;
@@ -5357,6 +5365,7 @@ auto SemanticVisitor::Impl::drainDemandedDeferredBodies() -> void {
     for (std::size_t index = 0; index < deferredBodies.size(); ++index) {
       const auto body = deferredBodies[index];
       if (!demandedFunctions.contains(body.function) ||
+          body.declaration->isProceduralMacro() ||
           !processed.insert(body.declaration).second)
         continue;
       progress = true;
