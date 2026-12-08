@@ -1049,6 +1049,7 @@ public:
     keepScoped(ends.switchArmEntry);
     std::erase_if(ends.regionExit,
                   [&](const auto &entry) { return !scoped(entry.first); });
+    ends.rooted = rootedGroups;
     return ends;
   }
 
@@ -10498,6 +10499,8 @@ private:
              SymbolId storedField = 0, MirLoanId parent = 0,
              bool twoPhase = false) {
     const MirLoanId id = output.loans.size() + 1;
+    if (derivedLoanEnds.rooted.contains(id))
+      parent = 0;
     const HirValue *producer =
         producedBy == 0 ? nullptr : findValue(producedBy);
     const HirBinding *carrier = binding == 0 ? nullptr : findBinding(binding);
@@ -15383,7 +15386,8 @@ private:
 
   // A stored shared group outlives the mutable references it was read through.
   // It keeps no reborrow of them: it borrows the storage they name directly,
-  // so a write through any of them conflicts with the group itself.
+  // so a write through any of them conflicts with the group itself. The final
+  // lowering roots it from the start: the references can end before the store.
   void rootSharedGroup(MirLoan &loan) {
     if (loan.parent == 0 || loan.entry || loan.storedDependency ||
         loan.lifecycleBound || loan.twoPhase ||
@@ -15397,6 +15401,7 @@ private:
           parent->twoPhase)
         return;
     loan.parent = 0;
+    rootedGroups.insert(loan.id);
   }
 
   // A committed whole-local store retains a shared value's external group,
@@ -15469,28 +15474,24 @@ private:
         conditionalRetainedLoans.insert(id);
       for (auto &scope : scopes)
         std::erase(scope.loans, id);
-      // The loans this group reborrows stay active for as long as it does,
-      // whatever block the references that took them belong to.
-      std::vector<MirLoanId> ancestors{id};
-      for (std::size_t next = 0; next < ancestors.size(); ++next) {
-        const MirLoan &child = output.loans[ancestors[next] - 1];
-        const auto extend = [&](MirLoanId parent) {
-          if (parent == 0 || containsLoan(ancestors, parent))
-            return;
+      // The references this group reborrows stay active for as long as it
+      // does, whatever block they belong to.
+      std::vector<MirLoanId> references;
+      for (const MirLoan *next = loan; next->parent != 0;) {
+        next = &output.loans[next->parent - 1];
+        references.push_back(next->id);
+        if (next->kind == MirLoanKind::Stored || next->storedDependency != 0 ||
+            next->lifecycleBound) {
+          references.clear();
+          break;
+        }
+      }
+      if (loan->storedDependency == 0 && loan->additionalDependencies.empty())
+        for (const MirLoanId parent : references)
           for (std::size_t index = groupScope + 1; index < scopes.size();
                ++index)
-            if (containsLoan(scopes[index].loans, parent)) {
-              std::erase(scopes[index].loans, parent);
+            if (std::erase(scopes[index].loans, parent) != 0)
               scopes[groupScope].loans.push_back(parent);
-              ancestors.push_back(parent);
-              return;
-            }
-        };
-        extend(child.parent);
-        extend(child.storedDependency);
-        for (const auto &dependency : child.additionalDependencies)
-          extend(dependency.parent);
-      }
       scopes[groupScope].loans.push_back(id);
     }
   }
@@ -22268,6 +22269,7 @@ private:
   std::unordered_map<MirLoanId, HirStatementId> uniqueSemanticLoanEndpoints;
   // Shadow phase: MIR-derived loan end points replace the transported ones.
   MirDerivedLoanEnds derivedLoanEnds;
+  std::unordered_set<MirLoanId> rootedGroups;
   std::unordered_map<HirBindingId, const HirBinding *> bindings;
   std::unordered_map<SymbolId, HirBindingId> localSymbols;
   std::unordered_map<SymbolId, std::size_t> lambdaCaptures;

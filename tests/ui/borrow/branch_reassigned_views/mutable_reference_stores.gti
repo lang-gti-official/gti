@@ -114,6 +114,13 @@ int32_t carrier() {
   }
   return kept.value;
 }
+int32_t copied(mut Box& box) {
+  mut std::string_view view = "";
+  mut Box& reference = box;
+  std::string_view copy = reference.view();
+  view = copy;
+  return int32_t(view.size()) + int32_t(copy.size());
+}
 int32_t released() {
   mut Box box = Box();
   mut Box& reference = box;
@@ -136,7 +143,8 @@ int main() {
     return 4;
   if (parameter_branch(box, true) != 10 || parameter_branch(box, false) != 5)
     return 5;
-  if (parameter_loop(box) != 3 || carrier() != 7 || released() != 5)
+  if (parameter_loop(box) != 3 || carrier() != 7 || released() != 5 ||
+      copied(box) != 10)
     return 6;
   return 0;
 }

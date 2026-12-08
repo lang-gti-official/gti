@@ -73,6 +73,13 @@ int32_t alias(mut Box& box) {
   other.reset();
   return int32_t(view.size());
 }
+int32_t copied(mut Box& box) {
+  mut std::string_view view = "";
+  std::string_view copy = box.view();
+  view = copy;
+  box.reset();  //~ ERROR GTI-S2017
+  return int32_t(view.size());
+}
 int32_t looped() {
   mut Box box = Box();
   mut std::vector<std::string_view> views{};
