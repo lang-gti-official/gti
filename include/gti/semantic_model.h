@@ -1711,6 +1711,8 @@ struct ResolvedOperatorInfo {
   CallReceiverMode receiverMode = CallReceiverMode::None;
   SemanticType returnType = SemanticType::Unknown;
   std::vector<SemanticType> parameterTypes;
+  // The exact instance of a generic operand-argument adapter.
+  std::vector<SemanticType> typeArguments;
   std::vector<std::size_t> ephemeralBorrowArguments;
   BorrowOriginKind borrowOrigin = BorrowOriginKind::None;
   std::size_t borrowArgument = 0;

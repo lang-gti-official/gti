@@ -8047,10 +8047,10 @@ private:
             : receiverType.kind == SemanticType::Class
                 ? receiverType.valueArguments
                 : classValueArguments;
-        value.functionTarget =
-            enqueueFunction(*target, ownerArguments, ownerValueArguments, {},
-                            {}, resolved->returnType, resolved->parameterTypes,
-                            operatorInstantiationSite(raw));
+        value.functionTarget = enqueueFunction(
+            *target, ownerArguments, ownerValueArguments,
+            resolved->typeArguments, {}, resolved->returnType,
+            resolved->parameterTypes, operatorInstantiationSite(raw));
       }
     }
     // The conversion applied to this value is a further call; its dispatch

@@ -10710,6 +10710,24 @@ verifyMirPayloadEnums(const MirProgram &program) {
                                               "moved"});
           continue;
         }
+        // The active case decides which fields are compared, so a comparison
+        // of two payload enums is a call to its adapter, never one operation.
+        if ((instruction.operation == MirOperation::Equal ||
+             instruction.operation == MirOperation::NotEqual) &&
+            std::any_of(instruction.operands.begin(),
+                        instruction.operands.end(),
+                        [&](const MirOperand &operand) {
+                          return operand.type.kind == SemanticType::Enum &&
+                                 program.findPayloadEnum(operand.type);
+                        })) {
+          result.errors.push_back({.bodyKind = address.kind,
+                                   .owner = address.owner,
+                                   .block = block.id,
+                                   .instruction = instruction.id,
+                                   .message = "payload enums are compared as "
+                                              "primitive values"});
+          continue;
+        }
         if (instruction.operation != MirOperation::PayloadConstruct &&
             instruction.operation != MirOperation::PayloadExtract) {
           continue;

@@ -4445,6 +4445,108 @@ auto SemanticVisitor::Impl::reflectedEnumBody(const FunctionDecl &method,
   return finish();
 }
 
+// `==` on a payload enum is one match of both operands: the same case, and
+// every pair of its fields equal by the field type's own `==`. The trusted
+// declaration is written once; each concrete enum supplies this body, which
+// takes the ordinary ownership checks, operator selection and lowering.
+auto SemanticVisitor::Impl::payloadEnumEqualBody(const FunctionDecl &function,
+                                                 const FunctionInfo &info)
+    -> std::shared_ptr<BlockStmt> {
+  const auto *adapter = payloadEnumComparison(TokenKind::EQUAL_EQUAL);
+  if (!adapter || adapter->id != info.id)
+    return nullptr;
+  const auto subject = substituteType(
+      info.parameterTypes.front().arguments.front(),
+      {.types = instanceTypeSubstitution, .values = instanceValueSubstitution});
+  const auto enumeration = enumTypeFor(subject);
+  if (containsOpenTypeParameter(subject) || !concreteReanalysis() ||
+      !enumeration || !enumeration->payload) {
+    bodyFlow.deferredGenericFlow = true;
+    return nullptr;
+  }
+  const auto &anchor = function.name();
+  auto token = [&](TokenKind kind, std::string name) {
+    Token generated(kind, std::move(name), std::monostate{}, anchor.position,
+                    anchor.line, anchor.source, false, true);
+    generated.sourceLength = static_cast<std::uint32_t>(anchor.lexeme.size());
+    generated.expansion = ++nextExpansion;
+    return generated;
+  };
+  const TypeRef subjectType(function.genericParameters().front().name);
+  auto returned = [&](ExprPtr value) {
+    return std::make_shared<ReturnStmt>(token(TokenKind::RETURN, "return"),
+                                        std::move(value));
+  };
+  auto boolean = [&](bool value) {
+    return returned(std::make_unique<LiteralExpr>(Literal{value}));
+  };
+  auto label = [&](ExprPtr pattern) {
+    return SwitchLabel{pattern ? token(TokenKind::CASE, "case")
+                               : token(TokenKind::DEFAULT, "default"),
+                       std::move(pattern), token(TokenKind::COLON, ":")};
+  };
+  auto match = [&](std::size_t operand, std::vector<SwitchArm> arms) {
+    return std::make_shared<SwitchStmt>(
+        token(TokenKind::SWITCH, "switch"),
+        std::make_unique<Variable>(function.parameters()[operand].name),
+        std::move(arms));
+  };
+  std::vector<SwitchArm> arms;
+  for (const auto &variant : enumeration->enumerators) {
+    std::vector<Token> fields[2];
+    auto pattern = [&](std::size_t operand) {
+      ExprPtr name = std::make_unique<QualifiedName>(
+          NamePath(std::vector<Token>{
+              subjectType.name.last(),
+              token(TokenKind::IDENTIFIER, variant.declaration->name.lexeme)}),
+          subjectType);
+      ExprList bindings;
+      for (std::size_t p = 0; p < variant.payloadTypes.size(); ++p) {
+        fields[operand].push_back(
+            token(TokenKind::IDENTIFIER,
+                  (operand ? "right_" : "left_") + std::to_string(p)));
+        bindings.push_back(std::make_unique<Variable>(
+            fields[operand].back(), token(TokenKind::AUTO, "auto"),
+            token(TokenKind::AMPERSAND, "&"), std::nullopt));
+      }
+      if (bindings.empty())
+        return name;
+      return ExprPtr(std::make_unique<Call>(
+          std::move(name), std::vector<TypeRef>{},
+          token(TokenKind::RIGHT_PAREN, ")"), std::move(bindings)));
+    };
+    SwitchArm same, outer;
+    outer.labels.push_back(label(pattern(0)));
+    same.labels.push_back(label(pattern(1)));
+    ExprPtr equal;
+    for (std::size_t p = 0; p < variant.payloadTypes.size(); ++p) {
+      ExprPtr field =
+          std::make_unique<Binary>(std::make_unique<Variable>(fields[0][p]),
+                                   token(TokenKind::EQUAL_EQUAL, "=="),
+                                   std::make_unique<Variable>(fields[1][p]));
+      equal = equal ? std::make_unique<Logical>(std::move(equal),
+                                                token(TokenKind::AND, "&&"),
+                                                std::move(field))
+                    : std::move(field);
+    }
+    same.statements.push_back(equal ? returned(std::move(equal))
+                                    : boolean(true));
+    std::vector<SwitchArm> inner;
+    inner.push_back(std::move(same));
+    if (enumeration->enumerators.size() > 1) {
+      SwitchArm other;
+      other.labels.push_back(label(nullptr));
+      other.statements.push_back(boolean(false));
+      inner.push_back(std::move(other));
+    }
+    outer.statements.push_back(match(1, std::move(inner)));
+    arms.push_back(std::move(outer));
+  }
+  StmtList statements;
+  statements.push_back(match(0, std::move(arms)));
+  return std::make_shared<BlockStmt>(std::move(statements));
+}
+
 auto SemanticVisitor::Impl::analyzeFunctionBody(
     const FunctionDecl &stmt, const FunctionInfo *functionInfo,
     bool declarationErrors, bool constexprDeclarationValid,
@@ -4567,8 +4669,10 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
     }
   }
 
-  if (functionInfo && functionInfo->ownerClass && !editedBody) {
-    if (auto generated = reflectedEnumBody(stmt, *functionInfo)) {
+  if (functionInfo && !editedBody) {
+    if (auto generated = functionInfo->ownerClass
+                             ? reflectedEnumBody(stmt, *functionInfo)
+                             : payloadEnumEqualBody(stmt, *functionInfo)) {
       editedBody = generated.get();
       semanticModel.recordReflectedBody(stmt, std::move(generated));
     }
@@ -8470,6 +8574,9 @@ auto SemanticVisitor::Impl::visitBinaryExpr(const Binary &expr) -> void {
   if (leftType == SemanticType::StringView &&
       rightType != SemanticType::Unknown &&
       analyzeStringViewComparison(expr, rightType))
+    return;
+
+  if (analyzePayloadEnumComparison(expr, leftType, rightType))
     return;
 
   // An existence-only requirement can establish an operand operation without
@@ -15832,6 +15939,7 @@ auto SemanticVisitor::Impl::evaluateConstexprNode(const Expr &source,
                                 .declaration = operation->declaration,
                                 .returnType = operation->returnType,
                                 .parameterTypes = operation->parameterTypes,
+                                .typeArguments = operation->typeArguments,
                                 .dispatch = operation->dispatch,
                                 .dispatchOwner = operation->dispatchOwner,
                                 .receiverMode = operation->receiverMode};

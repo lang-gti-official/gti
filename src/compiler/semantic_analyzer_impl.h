@@ -904,6 +904,8 @@ public:
   [[nodiscard]] bool deferTrustedBody(const FunctionDecl &stmt) const;
   std::shared_ptr<BlockStmt> reflectedEnumBody(const FunctionDecl &method,
                                                const FunctionInfo &function);
+  std::shared_ptr<BlockStmt> payloadEnumEqualBody(const FunctionDecl &function,
+                                                  const FunctionInfo &info);
   void analyzeFunctionBody(const FunctionDecl &stmt,
                            const FunctionInfo *functionInfo,
                            bool declarationErrors,
@@ -4706,6 +4708,25 @@ private:
                                  const SemanticType &rightType);
   bool analyzeStringViewComparison(const Binary &expression,
                                    const SemanticType &rightType);
+  [[nodiscard]] const CallableCandidate *
+  payloadEnumComparison(TokenKind operation) const;
+  bool analyzePayloadEnumComparison(const Binary &expression,
+                                    const SemanticType &leftType,
+                                    const SemanticType &rightType);
+  // The first payload field, if any, whose type has no usable `==`.
+  struct IncomparablePayload {
+    SemanticType enumeration;
+    std::string variant;
+    std::string field;
+    SemanticType type;
+  };
+  [[nodiscard]] std::optional<IncomparablePayload>
+  incomparablePayload(const SemanticType &type, const Token &site) const;
+  [[nodiscard]] bool readOnlyValuesCompare(const SemanticType &type,
+                                           const Token &site) const;
+  // The enums whose fields are being proved comparable, in this analysis and
+  // in the queries that started it. A field can own its enclosing enum.
+  mutable std::vector<SemanticType> activePayloadComparisons;
   void recordLiteralTextConcatenation(const Binary &expression);
 
   void
