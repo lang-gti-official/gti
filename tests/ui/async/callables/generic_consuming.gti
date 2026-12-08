@@ -1,0 +1,13 @@
+// A generic callable that its call consumes cannot lend itself to a task that
+// is kept.
+import std.async;
+
+async int32_t kept<F>(F call) {
+  std::task<int32_t> task = std::move(call)(3);  //~ ERROR GTI-S2046
+  return await task;
+}
+std::task<int32_t> returned<F>(F call) {
+  return std::move(call)(3);  //~ ERROR GTI-S2046
+}
+
+int main() { return 0; }

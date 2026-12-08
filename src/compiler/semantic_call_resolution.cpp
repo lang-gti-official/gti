@@ -522,7 +522,7 @@ auto SemanticVisitor::Impl::analyzeDeferredCallableCall(
   if (requiredResults.size() == 1 &&
       requiredResults.front().kind != SemanticType::Reference &&
       (!containsBorrowedState(requiredResults.front()) ||
-       isAsyncTaskType(requiredResults.front())) &&
+       (isAsyncTaskType(requiredResults.front()) && !consuming)) &&
       !containsLambdaType(requiredResults.front()))
     returnType = requiredResults.front();
   if (contextualCallableResult && contextualCallableResult->call == &call) {
@@ -552,9 +552,10 @@ auto SemanticVisitor::Impl::analyzeDeferredCallableCall(
       // relayed result borrows; each concrete instance verifies that the
       // selected callable's origin reaches exactly that parameter.
     } else if (contextualCallableResult->awaited ||
-               isAsyncTaskType(returnType)) {
+               (isAsyncTaskType(returnType) && !consuming)) {
       // What a task borrows until it is awaited, the callable and its
-      // arguments, is checked in each concrete instance.
+      // arguments, is checked in each concrete instance. A consumed callable
+      // cannot lend itself to a task that outlives the call.
     } else if (returnType.kind == SemanticType::Reference ||
                containsBorrowedState(returnType) ||
                containsLambdaType(returnType)) {
