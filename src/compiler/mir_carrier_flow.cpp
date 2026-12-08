@@ -1270,11 +1270,13 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
     };
     std::optional<InvokeSnapshot> beforeInvoke;
     const MirInstruction *invoked = nullptr;
-    // A value that its producer puts straight into temporary storage fills
-    // that storage without a store of its own.
+    // A task, or the result taken from one, that its producer puts straight
+    // into temporary storage fills that storage without a store of its own.
     const auto materialize = [&](State &into, const MirInstruction &producer,
                                  const std::vector<MirLifecycleEvent> &events) {
-      if (!producer.result)
+      if (!producer.result || !program ||
+          (!mir_detail::taskTake(producer) &&
+           !asyncTaskType(*program, producer.info.type)))
         return;
       for (const MirLifecycleEvent &event : events) {
         const auto *drop = event.kind == MirLifecycleEventKind::Initialize
@@ -2303,7 +2305,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               // A carrier that no input supplies is its own origin.
               if (origin && origin->root == MirPlaceRootKind::Value &&
                   origin->value == *instruction.result &&
-                  origin->projections.empty())
+                  origin->projections.empty() && program &&
+                  asyncTaskType(*program, instruction.info.type))
                 return;
               const SemanticType *contents = origin ? &origin->type : nullptr;
               if (contents && contents->kind == SemanticType::Reference &&
