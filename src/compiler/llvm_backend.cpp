@@ -154,6 +154,12 @@ void verifyCompiledScalarObject(std::string_view bytes,
     }
     if (!(*flags & llvm::object::SymbolRef::SF_Global))
       continue;
+    // Exception tables on ELF find an imported personality through this.
+    if (auto personality = *name;
+        object.isELF() && personality.consume_front("DW.ref.") &&
+        (*flags & llvm::object::SymbolRef::SF_Weak) != 0 &&
+        allowedImports.contains(personality.str()))
+      continue;
     if (!expected.erase(name->str()))
       throw std::invalid_argument(
           "unexpected compiled scalar external definition: " + name->str());

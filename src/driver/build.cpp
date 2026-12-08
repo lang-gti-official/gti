@@ -6176,7 +6176,7 @@ bool compiledPackageMatches(const LocalPackageProof &proof,
 static std::optional<std::filesystem::path>
 packageStamp(const std::string &key) {
   if (auto slot = verifiedFunctionStamp(key))
-    return slot->parent_path() / ("package-" + slot->filename().string());
+    return slot->parent_path() / ("packages-" + slot->filename().string());
   return {};
 }
 
