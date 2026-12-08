@@ -488,10 +488,10 @@ normal full-expression cleanup on success, error, and defined-failure paths;
 a named closure retains its existing lifetime. No type erasure or heap allocation
 is required by mapping itself.
 Passing `std::move(mapper)` explicitly transfers a named closure into the
-surrounding full expression and makes the original binding unavailable. Its
-invocation is still read-only; captures are destroyed after the complete
-expression, not immediately after mapping, including when the success branch
-skips the mapper or a later argument fails.
+surrounding full expression and makes the original binding unavailable.
+Captures are destroyed after the complete expression, not immediately after
+mapping, including when the success branch skips the mapper or a later argument
+fails.
 
 Mapping does not catch defined runtime failures. A failure in the producer,
 mapper, or subsequent expression follows the ordinary MIR cleanup protocol.

@@ -57,9 +57,9 @@ void ThreadLocals::allocate(
     slot.storage = datum(type, initial, "value");
     if (!storage.dataInitializer) {
       slot.state = datum(ir.getInt8Ty(), ir.getInt8(0), "state");
-      slot.registration = datum(registrationType,
-                                llvm::Constant::getNullValue(registrationType),
-                                "registration");
+      slot.registration =
+          datum(registrationType,
+                llvm::Constant::getNullValue(registrationType), "registration");
     }
     globals.emplace(storage.symbol, slot.storage);
     slots.emplace(storage.symbol, slot);

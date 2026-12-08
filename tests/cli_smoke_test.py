@@ -28,7 +28,7 @@ def cpp_std(standard="c++20"):
     return ["--std", standard] if CPP and standard is not None else []
 
 
-def run(arguments, expected=0, cwd=None, input_text=None):
+def run(arguments, expected=0, cwd=None, input_text=None, env=None):
     result = subprocess.run(
         arguments,
         text=True,
@@ -36,6 +36,7 @@ def run(arguments, expected=0, cwd=None, input_text=None):
         check=False,
         cwd=cwd,
         input=input_text,
+        env=env,
     )
     if result.returncode != expected:
         raise AssertionError(
@@ -1974,6 +1975,15 @@ def main():
         post_optimization_mir = root / "optimization-after.mir"
         optimization_report = root / "optimization-report.json"
         observed_cpp = root / "optimization-observed.mir"
+        # The optimizer checks its own work only under GTI_COMPILER_VALIDATION,
+        # and the checks change nothing else. This test runs both from CTest,
+        # which sets it, and on an installed toolchain, which does not.
+        validating = {**os.environ, "GTI_COMPILER_VALIDATION": "1"}
+        ordinary = {
+            name: value
+            for name, value in os.environ.items()
+            if name != "GTI_COMPILER_VALIDATION"
+        }
         observed = run(
             [
                 gti,
@@ -1989,7 +1999,8 @@ def main():
                 str(optimization_report),
                 "-o",
                 str(observed_cpp),
-            ]
+            ],
+            env=validating,
         )
         before_text = pre_optimization_mir.read_text(encoding="utf-8")
         after_text = post_optimization_mir.read_text(encoding="utf-8")
@@ -2046,11 +2057,17 @@ def main():
                 str(repeated_report),
                 "-o",
                 str(repeated_cpp),
-            ]
+            ],
+            env=ordinary,
         )
         assert repeated_before.read_text(encoding="utf-8") == before_text
         assert repeated_after.read_text(encoding="utf-8") == after_text
-        assert repeated_report.read_text(encoding="utf-8") == report_text
+        repeated_text = repeated_report.read_text(encoding="utf-8")
+        repeated = json.loads(repeated_text)
+        assert repeated["verification"]["enabled"] is False, repeated["verification"]
+        assert repeated_text == report_text.replace(
+            '"verification":{"enabled":true', '"verification":{"enabled":false', 1
+        )
 
         o0_before = root / "optimization-o0-before.mir"
         o0_after = root / "optimization-o0-after.mir"

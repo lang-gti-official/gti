@@ -1,5 +1,6 @@
 #include "gti/frontend.h"
 #include "gti/ast_clone.h"
+#include "gti/background_release.h"
 
 #include "diagnostic_registry.h"
 #include "gti/compiled_template_body.h"
@@ -16,6 +17,7 @@
 #include "gti/support.h"
 #include "mir_body_verification_key.h"
 #include "mir_borrow_audit_diagnostics.h"
+#include "mir_carrier_flow.h"
 #include "mir_verification_session.h"
 #include <cstdint>
 #include <cstdlib>
@@ -29,6 +31,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -1590,7 +1593,42 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
     const ProgressScope progress(options.progress, ProgressPhase::Parsing, {},
                                  result.sourceGraph.compilationOrder().size());
     std::size_t completed = 0;
-    for (const SourceUnitId unitId : result.sourceGraph.compilationOrder()) {
+    // What a previous build kept of each unit is read on several threads.
+    struct Kept {
+      std::string sourceKey;
+      std::string bodyKey;
+      std::optional<CachedParsedUnit> parsed;
+    };
+    const auto &order = result.sourceGraph.compilationOrder();
+    std::vector<Kept> kept(order.size());
+    const auto readKept = [&](std::size_t index, MirCarrierAnalysis *) {
+      const SourceUnit *unit =
+          std::as_const(result.sourceGraph).findUnit(order[index]);
+      const auto *source =
+          unit ? result.sources.find(unit->path.string()) : nullptr;
+      if (!source)
+        return;
+      auto &row = kept[index];
+      if (macroStore)
+        row.sourceKey = mir_detail::stagedSourceKey(*unit, *source);
+      if (!options.cache && options.bodyStore && !unit->compiledTemplate &&
+          unit->embeddedFiles.empty() && unit->tokens &&
+          source->size() <= compiledTemplateSyntaxLimit &&
+          !options.completionOffset && result.sourceValid) {
+        row.bodyKey = options.bodyStore->keyFor(*unit, *source);
+        if (!row.bodyKey.empty())
+          if (const auto bytes = options.bodyStore->read(row.bodyKey))
+            row.parsed = readParsedBodies(*bytes, *unit, *source);
+      }
+    };
+    if (macroStore || (options.bodyStore && !options.cache))
+      MirBodyWorkers::run(
+          std::min<unsigned>(
+              {static_cast<unsigned>(std::max<std::size_t>(order.size(), 1)),
+               8u, std::max(1u, std::thread::hardware_concurrency())}),
+          order.size(), nullptr, MirBodyWorkers::Input::Detached, readKept);
+    for (std::size_t at = 0; at < order.size(); ++at) {
+      const SourceUnitId unitId = order[at];
       SourceUnit *unit = result.sourceGraph.findUnit(unitId);
       if (unit == nullptr) {
         continue;
@@ -1613,19 +1651,13 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
       std::string bodyKey;
       const auto *bodySource = result.sources.find(unit->path.string());
       if (macroStore && bodySource)
-        unit->stagedMacroSourceKey =
-            mir_detail::stagedSourceKey(*unit, *bodySource);
-      if (!cached && options.bodyStore && !unit->compiledTemplate &&
-          unit->embeddedFiles.empty() && unit->tokens && bodySource &&
-          bodySource->size() <= compiledTemplateSyntaxLimit &&
-          !options.completionOffset && result.sourceValid) {
-        bodyKey = options.bodyStore->keyFor(*unit, *bodySource);
-        if (!bodyKey.empty())
-          if (auto bytes = options.bodyStore->read(bodyKey))
-            if ((cached = readParsedBodies(*bytes, *unit, *bodySource))) {
-              ++options.bodyStore->reusedUnits;
-              unit->tokens.reset();
-            }
+        unit->stagedMacroSourceKey = std::move(kept[at].sourceKey);
+      if (!cached) {
+        bodyKey = std::move(kept[at].bodyKey);
+        if ((cached = std::move(kept[at].parsed))) {
+          ++options.bodyStore->reusedUnits;
+          unit->tokens.reset();
+        }
       }
       if (cached) {
         unitDeclarations = std::move(cached->declarations);
@@ -2319,6 +2351,9 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
       if (options.retainBodyQueryContext) {
         semantic.detachBodyQueryContext();
         result.bodyQueryContext = std::move(semanticOwner);
+      } else {
+        BackgroundRelease::release(
+            std::shared_ptr<SemanticVisitor>(std::move(semanticOwner)));
       }
       return result;
     }
@@ -2402,6 +2437,7 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
         !options.lowerEntryUnitOnly && bindPackages)
       scope.packageGraph = &result.sourceGraph;
     scope.packageConstructors = options.retainApplicationBodies;
+    scope.executableRootsOnly = options.lowerExecutableRootsOnly;
     return HirLowerer(options.target, scope)
         .lower(result.program, semantic.model(), semantic);
   }();

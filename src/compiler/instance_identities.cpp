@@ -684,14 +684,14 @@ std::string packageBorrowContract(const FunctionInfo &f) {
   }
 }
 
-std::string packageStorageKey(const SourceGraph &graph,
-                              const SymbolRecord &s) {
+std::string packageStorageKey(const SourceGraph &graph, const SymbolRecord &s) {
   // Only named storage can be shared. The application owns the plan that
   // initializes it and cleans it up. Objects that share storage were compiled
   // from the same sources, and so agree on its type.
   const auto *unit = graph.findUnit(s.sourceUnit);
   if (!unit || graph.isCompilerTrusted(s.sourceUnit) ||
-      !unit->packageIdentity || !unit->packageRelativePath || s.kind != SymbolKind::GlobalVariable || s.generated || s.expansion ||
+      !unit->packageIdentity || !unit->packageRelativePath ||
+      s.kind != SymbolKind::GlobalVariable || s.generated || s.expansion ||
       s.internalLinkage || s.staticMember || s.qualifiedName.empty())
     return {};
   try {

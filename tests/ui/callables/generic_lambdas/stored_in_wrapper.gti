@@ -1,0 +1,24 @@
+// A lambda written in one generic function and stored by another keeps its own instance's types.
+import std.functional;
+import std.utility;
+struct P {
+  mut int n = 0;
+  P() = default;
+};
+void sink<T, F>(mut T& t, F f)
+  requires requires(F& c, mut T& s) {
+    { c(s) } -> void;
+  } {
+  std::move_only_function<void(mut T&)> g{std::move(f)};
+  g(t);
+}
+void outer<T>(mut T& t) {
+  sink(t, [](mut T& x) -> void {});
+}
+int main() {
+  mut P p{};
+  outer(p);
+  mut int n = 0;
+  outer(n);
+  return 0;
+}

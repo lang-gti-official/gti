@@ -2600,6 +2600,12 @@ void Placement::collect(const MirProgram *program, const MirBody &body) {
           if (stage.operands[index].kind == MirOperandKind::Value)
             bind(stage.operands[index].value,
                  {.aggregate = *stage.result, .element = index});
+      // A value that a capture's initializer makes is made in its slot.
+      if (stage.operation == MirOperation::Closure && stage.result)
+        for (std::size_t index = 0; index < stage.operands.size(); ++index)
+          if (stage.operands[index].kind == MirOperandKind::Value)
+            bind(stage.operands[index].value,
+                 {.aggregate = *stage.result, .element = index});
       if (stage.operation == MirOperation::PayloadConstruct && stage.result &&
           stage.enumVariant)
         for (std::size_t index = 0; index < stage.operands.size(); ++index)

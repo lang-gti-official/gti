@@ -69,7 +69,10 @@ void reuseCheckedArithmeticResults(llvm::Module &module);
 // Promote only private, direct-call scalar result slots whose publication is
 // immediately followed by a successful return. Open/address-taken signatures
 // and failure publication retain the ordinary private ABI.
-void promotePrivateScalarResults(llvm::Module &module);
+// `replaced` is told of each function that another one takes the place of.
+void promotePrivateScalarResults(
+    llvm::Module &module,
+    llvm::function_ref<void(llvm::Function &, llvm::Function &)> replaced = {});
 
 // A private recursive body may have broader entry inputs than its recursive
 // edges. Clone only when every self edge proves the same bounded scalar domain.

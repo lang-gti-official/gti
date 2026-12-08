@@ -403,7 +403,7 @@ bool nativeCFunctionBorrowInputContract(const MirProgram &program,
       const auto *callee = program.findFunctionInstance(*stage.functionTarget);
       const auto index = instruction.callInputIndex;
       if (!callee || callee->linkage != LanguageLinkage::Gti ||
-          callee->definitionKind != MirDefinitionKind::Source ||
+          !program.definedFunction(*callee) ||
           index >= callee->parameterTypes.size() ||
           index >= stage.operands.size() ||
           stage.parameterTypes != callee->parameterTypes ||
@@ -566,7 +566,7 @@ bool nativeCCallbackContract(const MirProgram &program,
   const auto *function = program.findFunctionInstance(adapter.target);
   if (!canonical || *canonical != adapter || !function || function->owner ||
       function->requiresUnsafe || function->tracksCaller ||
-      function->definitionKind != MirDefinitionKind::Source ||
+      !program.definedFunction(*function) ||
       function->linkage != LanguageLinkage::Gti ||
       !function->typeArguments.empty() || !function->valueArguments.empty() ||
       !nativeCFunctionValueContract(program, target, adapter.type) ||

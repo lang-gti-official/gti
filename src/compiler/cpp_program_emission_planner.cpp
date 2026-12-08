@@ -8033,7 +8033,7 @@ public:
     if (target == nullptr || target->type != adapter.taskType ||
         target->returnType != adapter.resultType ||
         !target->parameterTypes.empty() ||
-        adapter.targetInvocation != CallableInvocationCapability::Read) {
+        adapter.targetInvocation != target->capability) {
       throw std::logic_error(
           "verified thread task adapter lost its exact lambda entry");
     }

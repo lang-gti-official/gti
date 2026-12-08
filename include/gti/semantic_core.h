@@ -917,9 +917,7 @@ inline void SemanticTypeList::reserve(std::size_t count) {
   if (count != 0)
     own().reserve(count);
 }
-inline void SemanticTypeList::resize(std::size_t count) {
-  own().resize(count);
-}
+inline void SemanticTypeList::resize(std::size_t count) { own().resize(count); }
 inline bool operator==(const SemanticTypeList &a, const SemanticTypeList &b) {
   return a.storage == b.storage || a.items() == b.items();
 }

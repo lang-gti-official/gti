@@ -3496,7 +3496,10 @@ std::uint64_t activeMirCarrierSession(const MirProgram &program) {
 }
 
 unsigned MirBodyWorkers::count(std::size_t functions, unsigned jobs) {
-  return functions < 64 ? 1u : std::clamp(jobs, 1u, 4u);
+  // The last groups of a program have few bodies, but its largest.
+  return std::min<unsigned>(
+      std::clamp(jobs, 1u, 8u),
+      static_cast<unsigned>(std::max<std::size_t>(functions / 3, 1)));
 }
 
 void MirBodyWorkers::run(

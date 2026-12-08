@@ -140,6 +140,9 @@ struct FrontendOptions {
   // not be reachable from main, but unrelated trusted declarations must not
   // become imports or native dependencies.
   bool retainApplicationBodies = false;
+  // With `lowerReachableOnly`, see HirLoweringScope::executableRootsOnly. See
+  // Backend::reachedCodeOnly.
+  bool lowerExecutableRootsOnly = false;
   // Lower HIR only for the program roots and the entry source unit's own
   // declarations, discovering everything they reach. Concrete-instance
   // diagnostics are then reported for the entry unit's code and the library
@@ -380,7 +383,8 @@ private:
 
   HirLoweringResult lowerHir(const FrontendResult &result,
                              SemanticVisitor &semantic,
-                             bool includeLibraryBodies, bool bindPackages) const;
+                             bool includeLibraryBodies,
+                             bool bindPackages) const;
   void verifyLowering(const std::filesystem::path &entryPath,
                       FrontendResult &result, HirLoweringResult &hir,
                       const SemanticModel &model) const;

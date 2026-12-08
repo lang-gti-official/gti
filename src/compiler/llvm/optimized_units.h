@@ -66,12 +66,15 @@ public:
     return contents_[unit].application;
   }
 
-  // What LLVM found out about the functions another unit can call, as the
-  // bitcode of their declarations.
-  [[nodiscard]] static std::string facts(const llvm::Module &unit);
-  // Adds to a unit's imports what their own units found out about them.
-  static void addFacts(llvm::Module &unit,
-                       llvm::ArrayRef<llvm::StringRef> facts);
+  [[nodiscard]] bool applications() const { return applications_; }
+
+  // What a library unit tells the application's, as bitcode: what LLVM found
+  // out about each function they can call, and the body of each that is small
+  // once simplified. Called at that point of the library unit's pipeline.
+  [[nodiscard]] std::string shared(llvm::Module &unit, unsigned index) const;
+  // Adds that to an application unit.
+  static void import(llvm::Module &unit,
+                     llvm::ArrayRef<llvm::StringRef> shared);
 
   // About how much there is to compile.
   [[nodiscard]] std::size_t size(unsigned unit) const {
@@ -96,6 +99,9 @@ private:
   std::vector<Contents> contents_;
   // Private definitions, which other units find by a hidden symbol.
   llvm::StringSet<> hidden_;
+  // Functions that have a symbol for other units to call.
+  llvm::StringSet<> callable_;
+  bool applications_ = false;
 };
 
 } // namespace lang::native_llvm

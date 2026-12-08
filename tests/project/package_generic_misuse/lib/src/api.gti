@@ -1,0 +1,10 @@
+export module framework;
+export namespace ui {
+  enum class slot<T> { none, some(T value) };
+  class Holder<T> {
+    slot<T> state = slot<T>::none;
+  public:
+    Holder() {}
+    int size() { return 3; }
+  };
+}

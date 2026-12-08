@@ -2,8 +2,7 @@
 $ cd app
 $ gti run --verbose
 ? 12
-stderr: verified function bodies
-stderr: function borrow checks
+stderr: imported 2 checked package instances
 stderr: Diagnostics: 0 errors, 0 warnings
 $ gti run --no-cache
 ? 12

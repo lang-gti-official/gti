@@ -367,8 +367,8 @@ std::string checkedPackage(std::string_view checksum,
   };
   bool found = add(cache / "source.gtipkg") && add(cache / "source");
   std::error_code error;
-  for (std::filesystem::recursive_directory_iterator it(cache / "source",
-                                                        error),
+  for (std::filesystem::recursive_directory_iterator
+           it(cache / "source", error),
        end;
        found && !error && it != end; it.increment(error))
     found = add(it->path());

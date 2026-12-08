@@ -788,10 +788,10 @@ bool checkedFunctionSuffices(const FunctionInfo &fn,
   // contracts, the moved parameter a by-value result returns, and the text
   // contract HIR publishes with its proof. Caller location and foreign
   // linkage keep their ordinary path.
-  return fn.bodyDeclaration() && fn.genericParameters.empty() && !fn.parameterPack &&
-         !fn.virtualMethod && !fn.tracksCaller && !fn.constexprFunction &&
-         fn.linkage == LanguageLinkage::Gti && fn.callableParameters.empty() &&
-         fn.ownerlessTextParameters.empty() &&
+  return fn.bodyDeclaration() && fn.genericParameters.empty() &&
+         !fn.parameterPack && !fn.virtualMethod && !fn.tracksCaller &&
+         !fn.constexprFunction && fn.linkage == LanguageLinkage::Gti &&
+         fn.callableParameters.empty() && fn.ownerlessTextParameters.empty() &&
          std::ranges::none_of(instance.parameterTypes, text) && !movedResult;
 }
 
@@ -837,14 +837,13 @@ void collectCheckedFunctions(PackageArchive &archive,
         // Only the definition's file has a row, and the declaration's unit
         // does not read it.
         const auto *home = frontend.sourceGraph.findUnit(
-            frontend.sourceGraph.sourceUnitForPath(
-                body->name().source.text()));
+            frontend.sourceGraph.sourceUnitForPath(body->name().source.text()));
         if (!home || !code.sourceScopes.contains(home->id) ||
             fn->virtualMethod || row->requiresCThreadRuntime ||
             !row->ownerlessTextParameters.empty())
           continue;
-        file = home->path.lexically_relative(owner.packageRoot)
-                   .generic_string();
+        file =
+            home->path.lexically_relative(owner.packageRoot).generic_string();
       } else if (body->name().source.text() != unit->path.string()) {
         continue;
       }

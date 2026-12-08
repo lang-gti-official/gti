@@ -16,10 +16,9 @@ struct PackageEntrySymbols {
 // package boundary. Unknown or unbindable storage prevents export.
 [[nodiscard]] PackageEntrySymbols
 projectPackageEntries(const SourceGraph &, const SemanticModel &,
-                      const HirProgram &,
-                      const MirProgram &, std::string_view scope,
-                      PackageStorageEffects &, PackageRetentions &,
-                      std::map<SymbolId, std::string> &);
+                      const HirProgram &, const MirProgram &,
+                      std::string_view scope, PackageStorageEffects &,
+                      PackageRetentions &, std::map<SymbolId, std::string> &);
 // A recipe retains the exact source declaration and its verified body. Its
 // byte offset distinguishes overloads within that immutable module snapshot.
 struct CompiledModuleEntry {

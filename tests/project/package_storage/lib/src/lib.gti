@@ -1,0 +1,43 @@
+export module numbers;
+
+import std.format;
+import std.functional;
+import std.string;
+
+export namespace numbers {
+    class Log {
+        mut std::string text = std::string("log");
+    public:
+        Log() = default;
+        void add(std::string_view word) mut { text.append(word); }
+        ~Log() { std::println("{} closed", text.view()); }
+    };
+
+    mut Log log{};
+    thread_local mut int calls = 0;
+
+    using Callback = (int) -> int;
+
+    int twice(int value) { return 2 * value; }
+
+    void note(std::string_view word) {
+        calls += 1;
+        log.add(word);
+    }
+
+    interface Shape {
+        int sides();
+    };
+
+    int count(Shape& shape) {
+        note(" count");
+        return shape.sides() + calls;
+    }
+
+    void visit(std::function<void(int)>& action) {
+        for (mut int i = 0; i < 3; ++i) {
+            note(" visit");
+            action(i);
+        }
+    }
+}

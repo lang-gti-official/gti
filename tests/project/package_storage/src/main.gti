@@ -1,0 +1,25 @@
+import numbers;
+import std.format;
+import std.functional;
+
+class Square : public numbers::Shape {
+public:
+    Square() = default;
+    int sides() override {
+        numbers::note(" square");
+        return 4;
+    }
+};
+
+int main() {
+    std::function<void(int)> action{[](int i) -> void { numbers::log.add(i == 1 ? " one" : " other"); }};
+    numbers::visit(action);
+    numbers::Callback twice = numbers::twice;
+    unsafe {
+        if (twice(21) != 42) return 1;
+    }
+    Square square{};
+    int sides = numbers::count(square);
+    std::println("{} {}", sides, numbers::calls);
+    return 0;
+}

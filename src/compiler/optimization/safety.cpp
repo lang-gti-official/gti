@@ -14,7 +14,6 @@
 
 #include <algorithm>
 #include <compare>
-#include <deque>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -12092,10 +12091,51 @@ MirClosedCallSafetyAnalysis::find(MirBodyAddress body) const {
   return found == bodies.end() ? nullptr : &*found;
 }
 
+// The longest chain of calls below each body, leaving out calls that close a
+// cycle.
+static std::map<MirBodyAddress, std::size_t, MirBodyAddressLess>
+closedCallHeights(
+    const std::vector<MirBodyAddress> &addresses,
+    const std::map<MirBodyAddress, std::set<MirBodyAddress, MirBodyAddressLess>,
+                   MirBodyAddressLess> &callers) {
+  std::map<MirBodyAddress, std::vector<MirBodyAddress>, MirBodyAddressLess>
+      callees;
+  for (const auto &[callee, rows] : callers)
+    for (const auto caller : rows)
+      callees[caller].push_back(callee);
+  std::map<MirBodyAddress, std::size_t, MirBodyAddressLess> heights;
+  std::set<MirBodyAddress, MirBodyAddressLess> entered;
+  std::vector<std::pair<MirBodyAddress, std::size_t>> stack;
+  for (const auto root : addresses) {
+    if (entered.insert(root).second)
+      stack.emplace_back(root, 0);
+    while (!stack.empty()) {
+      const auto address = stack.back().first;
+      const auto &below = callees[address];
+      if (const auto next = stack.back().second++; next < below.size()) {
+        if (entered.insert(below[next]).second)
+          stack.emplace_back(below[next], 0);
+        continue;
+      }
+      std::size_t height = 0;
+      for (const auto callee : below)
+        if (const auto found = heights.find(callee); found != heights.end())
+          height = std::max(height, found->second + 1);
+      heights.emplace(address, height);
+      stack.pop_back();
+    }
+  }
+  return heights;
+}
+
 MirClosedCallSafetyAnalysis
 analyzeMirClosedCallSafetyChecks(const MirProgram &program) {
   const PhaseTimeScope timeScope("mir-safety-analysis");
   constexpr std::size_t kMaximumBodyAnalyses = 32;
+  // Instructions to analyze before each body has only a share of the work
+  // left. A large program's largest bodies mostly join other bodies' calls.
+  constexpr std::size_t kUnmeteredInstructions = 8 * 1024;
+  constexpr std::size_t kMeteredInstructions = 1024;
   constexpr std::size_t kWidenAfterContextUpdates = 4;
   constexpr std::size_t kMaximumContextUpdates = 8;
 
@@ -12134,15 +12174,17 @@ analyzeMirClosedCallSafetyChecks(const MirProgram &program) {
             .insert(address);
     }
   }
+  const auto heights = closedCallHeights(addresses, dependents);
 
-  std::deque<MirBodyAddress> work;
+  // The waiting bodies, the ones that call nothing else first.
+  std::map<std::size_t, std::vector<MirBodyAddress>> work;
   std::set<MirBodyAddress, MirBodyAddressLess> pending, changedContexts;
   std::map<MirBodyAddress, std::size_t, MirBodyAddressLess> analyses;
   const auto enqueue = [&](MirBodyAddress address) {
     const auto context = contexts.find(address);
     if (!rejected.contains(address) && context != contexts.end() &&
         context->second.reached && pending.insert(address).second)
-      work.push_back(address);
+      work[heights.at(address)].push_back(address);
   };
   for (const auto &[address, context] : contexts) {
     (void)context;
@@ -12181,14 +12223,27 @@ analyzeMirClosedCallSafetyChecks(const MirProgram &program) {
     std::vector<std::pair<MirBodyAddress, ClosedCallContext>> discovered;
     ContextualBodyResult body;
   };
-  // Each round analyzes the waiting bodies against the facts the last one left,
-  // so the bodies of a round are independent and their order does not matter.
-  // What they found is then published in order.
+  // A round analyzes waiting bodies against the facts the last one left, so the
+  // bodies of a round are independent and their order does not matter. What
+  // they found is then published in order. A body waits for the ones below it:
+  // otherwise it is analyzed again as each of their summaries arrives.
+  std::map<MirBodyAddress, std::size_t, MirBodyAddressLess> instructions;
+  for (const auto address : addresses)
+    for (const auto &block : findMirBody(program, address)->blocks)
+      instructions[address] += block.instructions.size() + 1;
+  std::size_t analyzed = 0;
+  const auto maximumAnalyses = [&](MirBodyAddress address) {
+    return analyzed < kUnmeteredInstructions
+               ? kMaximumBodyAnalyses
+               : std::clamp<std::size_t>(
+                     kMeteredInstructions /
+                         std::max<std::size_t>(instructions[address], 1),
+                     2, kMaximumBodyAnalyses);
+  };
   while (!work.empty()) {
     std::vector<Step> steps;
-    for (auto waiting = std::exchange(work, {}); !waiting.empty();
-         waiting.pop_front()) {
-      const auto address = waiting.front();
+    const auto waiting = std::move(work.extract(work.begin()).mapped());
+    for (const auto address : waiting) {
       pending.erase(address);
       if (rejected.contains(address))
         continue;
@@ -12196,7 +12251,7 @@ analyzeMirClosedCallSafetyChecks(const MirProgram &program) {
       // Count coalesced context changes only when the callee consumes them.
       // A growing program must not exhaust a global round budget merely to
       // propagate fixed facts along a longer, otherwise ordinary source chain.
-      if (analyses[address] == kMaximumBodyAnalyses ||
+      if (analyses[address] >= maximumAnalyses(address) ||
           (updatedContext &&
            ++contextUpdates[address] > kMaximumContextUpdates)) {
         rejected.insert(address);
@@ -12220,6 +12275,7 @@ analyzeMirClosedCallSafetyChecks(const MirProgram &program) {
         continue;
       }
       result.iterations = std::max(result.iterations, ++analyses[address]);
+      analyzed += instructions[address];
       steps.push_back({.address = address, .inputs = &bodyInputs[address]});
     }
     std::erase_if(steps, [&](const Step &step) {

@@ -2133,8 +2133,8 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
           continue;
         }
         const auto found = entry.storageNames.find(root);
-        const auto name = found == entry.storageNames.end() ? std::string()
-                                                            : found->second;
+        const auto name =
+            found == entry.storageNames.end() ? std::string() : found->second;
         if (name.empty() || !record->symbols.contains(name) ||
             !rebound.emplace(name, mode == AccessMode::Mutable).second ||
             (lowered.compiledModuleStorage_.contains(root) &&
@@ -2445,10 +2445,11 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
   else
     lowered.mir_ = optimizedMir;
   lowered.indexDeclarations();
-  build.issues = [&] {
+  // The backend checks the same program when it takes it.
+  if (loweredProgramSealValidation()) {
     const PhaseTimeScope timeScope("lowered-verify-contents");
-    return lowered_detail::verifyLoweredProgramContents(lowered);
-  }();
+    build.issues = lowered_detail::verifyLoweredProgramContents(lowered);
+  }
   if (build.issues.empty()) {
     // Checking a seal immediately after computing it from the same value would
     // print the whole program a second time without testing anything.

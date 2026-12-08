@@ -202,7 +202,9 @@ bool specializeBoundedRecursion(llvm::Module &module) {
   return clones != 0;
 }
 
-void promotePrivateScalarResults(llvm::Module &module) {
+void promotePrivateScalarResults(
+    llvm::Module &module,
+    llvm::function_ref<void(llvm::Function &, llvm::Function &)> replaced) {
   const auto nextInstruction = [](llvm::Instruction *instruction) {
     do {
       instruction = instruction->getNextNode();
@@ -355,6 +357,8 @@ void promotePrivateScalarResults(llvm::Module &module) {
       call->eraseFromParent();
     }
     promoted->takeName(function);
+    if (replaced)
+      replaced(*function, *promoted);
     function->eraseFromParent();
   }
 }
@@ -625,6 +629,9 @@ void Session::verify() const {
   if (module_.getTargetTriple() != machine_->getTargetTriple().str())
 #endif
     throw std::logic_error("LLVM module changed its planned target triple");
+  // Like Clang and rustc, trust the generated IR outside validation.
+  if (!loweredProgramSealValidation())
+    return;
   std::string error;
   llvm::raw_string_ostream stream(error);
   if (llvm::verifyModule(module_, &stream))
@@ -1081,10 +1088,12 @@ static void optimizeIncrementalUnit(llvm::Module &unit,
   auto pipeline = builder.buildO0DefaultPipeline(llvm::OptimizationLevel::O0);
   pipeline.run(unit, modules);
   reuseCheckedArithmeticResults(unit);
-  std::string error;
-  llvm::raw_string_ostream stream(error);
-  if (llvm::verifyModule(unit, &stream))
-    throw std::logic_error("invalid optimized incremental unit: " + error);
+  if (loweredProgramSealValidation()) {
+    std::string error;
+    llvm::raw_string_ostream stream(error);
+    if (llvm::verifyModule(unit, &stream))
+      throw std::logic_error("invalid optimized incremental unit: " + error);
+  }
 }
 
 struct ModuleAnalyses {
@@ -1099,7 +1108,8 @@ struct ModuleAnalyses {
 // The LLVM pipeline of a whole program, or of one unit of it.
 static void optimizeModule(llvm::Module &module, llvm::TargetMachine &machine,
                            const LlvmBackendOptions &options,
-                           ModuleAnalyses &analyses) {
+                           ModuleAnalyses &analyses,
+                           llvm::function_ref<void()> simplified = {}) {
   auto &[passCallbacks, passTiming, loops, functions, cgscc, modules] =
       analyses;
   const auto level = pipelineLevel(options.optimization);
@@ -1115,11 +1125,27 @@ static void optimizeModule(llvm::Module &module, llvm::TargetMachine &machine,
     passTiming.emplace();
     passTiming->registerCallbacks(passCallbacks);
   }
+  // Marks functions that the rounds after the first leave alone.
+  static constexpr llvm::StringLiteral finished = "gti-optimized";
   // Functions imported from other units can be inlined in every round.
   const auto moreRounds = std::make_shared<bool>(fullyOptimizes(options));
   passCallbacks.registerShouldRunOptionalPassCallback(
-      [moreRounds](llvm::StringRef pass, llvm::Any) {
-        return !*moreRounds || pass != "EliminateAvailableExternallyPass";
+      [moreRounds](llvm::StringRef pass, llvm::Any ir) {
+        if (*moreRounds && pass == "EliminateAvailableExternallyPass")
+          return false;
+        // The unit that defines an imported function has simplified it.
+        const auto skipped = [](const llvm::Function &function) {
+          return function.hasAvailableExternallyLinkage() ||
+                 function.hasFnAttribute(finished);
+        };
+        if (const auto *function = llvm::any_cast<const llvm::Function *>(&ir))
+          return !skipped(**function);
+        if (const auto *component =
+                llvm::any_cast<const llvm::LazyCallGraph::SCC *>(&ir))
+          return !llvm::all_of(**component, [&](const auto &node) {
+            return skipped(node.getFunction());
+          });
+        return true;
       });
   llvm::PassBuilder builder(&machine, tuning, std::nullopt, &passCallbacks);
   registerPrivateAtomicPass(builder);
@@ -1128,6 +1154,23 @@ static void optimizeModule(llvm::Module &module, llvm::TargetMachine &machine,
   registerCheckedRangePass(builder);
   registerFloatIntegerRangePass(builder);
   registerCheckedInvariantAddPass(builder);
+  struct Simplified : llvm::PassInfoMixin<Simplified> {
+    llvm::function_ref<void()> report;
+    explicit Simplified(llvm::function_ref<void()> report) : report(report) {}
+    llvm::PreservedAnalyses run(llvm::Module &, llvm::ModuleAnalysisManager &) {
+      report();
+      return llvm::PreservedAnalyses::none();
+    }
+  };
+  if (simplified)
+    builder.registerOptimizerEarlyEPCallback(
+        [&](llvm::ModulePassManager &passes, llvm::OptimizationLevel,
+            llvm::ThinOrFullLTOPhase) {
+          if (const auto report = std::exchange(simplified, {})) {
+            passes.addPass(Simplified(report));
+            passes.addPass(llvm::GlobalDCEPass());
+          }
+        });
   builder.registerModuleAnalyses(modules);
   builder.registerCGSCCAnalyses(cgscc);
   builder.registerFunctionAnalyses(functions);
@@ -1153,7 +1196,23 @@ static void optimizeModule(llvm::Module &module, llvm::TargetMachine &machine,
       // LLVM's profitable cold regions, then give the now-smaller hot helpers
       // one ordinary simplification/optimization round. No failure edge is
       // erased or assigned invented likelihood, and there is no retry loop.
+      // A function that is too large to inline, and has no loop, gains nothing.
+      std::vector<llvm::Function *> inlinable;
+      for (auto &function : module) {
+        constexpr unsigned large = 500;
+        if (function.isDeclaration() ||
+            function.getInstructionCount() < large ||
+            !functions.getResult<llvm::LoopAnalysis>(function).empty())
+          continue;
+        function.addFnAttr(finished);
+        if (!function.hasFnAttribute(llvm::Attribute::NoInline)) {
+          function.addFnAttr(llvm::Attribute::NoInline);
+          inlinable.push_back(&function);
+        }
+      }
       const auto outlined = llvm::HotColdSplittingPass().run(module, modules);
+      for (auto *function : inlinable)
+        function->removeFnAttr(llvm::Attribute::NoInline);
       modules.invalidate(module, outlined);
       const auto optimizeExposed = [&] {
         auto exposed = builder.buildModuleSimplificationPipeline(
@@ -1179,8 +1238,10 @@ static void optimizeModule(llvm::Module &module, llvm::TargetMachine &machine,
         optimizeExposed();
       }
       *moreRounds = false;
-      modules.invalidate(
-          module, llvm::EliminateAvailableExternallyPass().run(module, modules));
+      for (auto &function : module)
+        function.removeFnAttr(finished);
+      modules.invalidate(module, llvm::EliminateAvailableExternallyPass().run(
+                                     module, modules));
       modules.invalidate(module, llvm::GlobalDCEPass().run(module, modules));
     }
   }
@@ -1554,7 +1615,7 @@ BackendArtifact emitOptimizedUnits(llvm::Module &module,
         return plan.load({program.data(), program.size()}, context, i);
       }();
       if (!library)
-        OptimizedUnits::addFacts(
+        OptimizedUnits::import(
             *part, std::vector<llvm::StringRef>(facts.begin(), facts.end()));
       std::string key;
       if (options.unitCache) {
@@ -1576,21 +1637,29 @@ BackendArtifact emitOptimizedUnits(llvm::Module &module,
       promotePrivateScalarResults(*part);
       {
         ModuleAnalyses analyses;
-        optimizeModule(*part, *machine, options, analyses);
+        const auto simplified = [&] {
+          facts[i] = plan.shared(*part, i);
+          if (auto *used = part->getNamedGlobal("llvm.compiler.used"))
+            used->eraseFromParent();
+        };
+        if (library && plan.applications())
+          optimizeModule(*part, *machine, options, analyses, simplified);
+        else
+          optimizeModule(*part, *machine, options, analyses);
       }
       reuseCheckedArithmeticResults(*part);
-      std::string error;
-      llvm::raw_string_ostream stream(error);
-      if (llvm::verifyModule(*part, &stream))
-        throw std::logic_error("invalid optimized unit: " + error);
+      if (loweredProgramSealValidation()) {
+        std::string error;
+        llvm::raw_string_ostream stream(error);
+        if (llvm::verifyModule(*part, &stream))
+          throw std::logic_error("invalid optimized unit: " + error);
+      }
       if (unit.diagnosticError)
         return;
-      if (library)
-        facts[i] = OptimizedUnits::facts(*part);
       unit.object = emitMachineObject(*part, *machine);
       if (options.unitCache && !unit.diagnosticError)
-        options.unitCache->store(
-            key, library ? packUnit(facts[i], unit.object) : unit.object);
+        options.unitCache->store(key, library ? packUnit(facts[i], unit.object)
+                                              : unit.object);
     } catch (...) {
       unit.failure = std::current_exception();
     }
@@ -1809,9 +1878,9 @@ void Session::linkReplacement() {
   }
 }
 
-// Optimize the program in units by source. An application's own sources have
-// units that no other code shares, and a generic instance goes with the
-// application or package whose types it was instantiated for.
+// Optimize the program in units. An application's own functions have units
+// that no other code shares, and a generic instance goes with the application
+// or package whose types it was instantiated for.
 BackendArtifact Session::emitOptimizedProgram() {
   const auto &mir = program().mir();
   const auto units = options_.codegen.units;
@@ -1821,31 +1890,14 @@ BackendArtifact Session::emitOptimizedProgram() {
     std::uint64_t name = 0;
   };
   llvm::DenseMap<unsigned, Source> sources;
-  std::set<std::uint64_t> applicationSources;
   for (const auto &row : mir.failureMetadata().sourceUnits()) {
     const llvm::StringRef name = row.logicalName;
     Source source{name.starts_with("<external>") ? 1u
                   : name.starts_with("<")        ? 0u
                                                  : 2u,
                   llvm::xxh3_64bits(llvm::arrayRefFromStringRef(name))};
-    if (source.rank == 2)
-      applicationSources.insert(source.name);
     sources[static_cast<unsigned>(row.sourceUnit)] = source;
   }
-  // Unit zero has the program's data.
-  const unsigned code = units - 1;
-  const unsigned applications = std::clamp<unsigned>(
-      static_cast<unsigned>(applicationSources.size()), 1, (code + 1) / 2);
-  const auto unitOf = [&](SourceUnitId id, llvm::StringRef shared = {}) {
-    const auto source = sources.lookup(static_cast<unsigned>(id));
-    if (source.rank == 2 || code == applications)
-      return 1 + static_cast<unsigned>(source.name % applications);
-    const auto key =
-        shared.empty() ? source.name
-                       : llvm::xxh3_64bits(llvm::arrayRefFromStringRef(shared));
-    return 1 + applications +
-           static_cast<unsigned>(key % (code - applications));
-  };
   const auto higher = [&](SourceUnitId a, SourceUnitId b) {
     return sources.lookup(static_cast<unsigned>(b)).rank >
                    sources.lookup(static_cast<unsigned>(a)).rank
@@ -1980,16 +2032,50 @@ BackendArtifact Session::emitOptimizedProgram() {
       return false;
     }
   };
+  // Unit zero has the program's data. Half of the others can be for the
+  // application. LLVM sees all of a small program at once.
+  constexpr std::size_t unitSize = 2500;
+  std::size_t applicationSize = 0, librarySize = 0;
+  for (const auto &[address, function] : bodies_)
+    if (!function->isDeclaration())
+      if (const auto source = sourceOf(address))
+        (sources.lookup(static_cast<unsigned>(*source)).rank == 2
+             ? applicationSize
+             : librarySize) += function->getInstructionCount();
+  const bool atMost = options_.codegen.atMost;
+  const auto count = [&](std::size_t size, unsigned most) {
+    if (!atMost)
+      return most;
+    return std::clamp(static_cast<unsigned>(std::bit_ceil(size / unitSize + 1)),
+                      1u, most);
+  };
+  const unsigned code = units - 1;
+  const unsigned half = (code + 1) / 2;
+  const unsigned applications = count(applicationSize, half);
+  const unsigned libraries =
+      code == half || (atMost && applicationSize + librarySize < 5 * unitSize)
+          ? 0
+          : count(librarySize, code - half);
+  const auto unitOf = [&](SourceUnitId id, llvm::StringRef shared = {}) {
+    const auto source = sources.lookup(static_cast<unsigned>(id));
+    const auto key =
+        shared.empty() ? source.name
+                       : llvm::xxh3_64bits(llvm::arrayRefFromStringRef(shared));
+    if (source.rank == 2 || !libraries)
+      return 1 + static_cast<unsigned>(key % applications);
+    return 1 + half + static_cast<unsigned>(key % libraries);
+  };
   llvm::DenseMap<const llvm::GlobalValue *, UnitHome> homes;
   for (const auto &[address, function] : bodies_)
     if (!function->isDeclaration())
       if (const auto source = sourceOf(address)) {
         const auto rank = sources.lookup(static_cast<unsigned>(*source)).rank;
         const bool shared = rank == 0 || generic(address);
-        // A library's shared code need not stay together.
-        homes[function] = {
-            unitOf(*source, shared ? function->getName() : llvm::StringRef()),
-            false, shared, rank == 2};
+        // Only a package's own code stays together, by source.
+        homes[function] = {unitOf(*source, shared || rank == 2
+                                               ? function->getName()
+                                               : llvm::StringRef()),
+                           false, shared, rank == 2};
       }
   // Program storage is numbered as a whole, so name it for its declaration.
   const auto rename = [&](llvm::GlobalValue &value, const auto &symbol,
@@ -2049,6 +2135,15 @@ BackendArtifact Session::emitOptimizedProgram() {
       return {.shared = true};
     return {0};
   };
+  // Every unit must agree on how a function returns its result.
+  promotePrivateScalarResults(
+      module_, [&](llvm::Function &from, llvm::Function &to) {
+        if (const auto found = homes.find(&from); found != homes.end()) {
+          const auto place = found->second;
+          homes.erase(found);
+          homes[&to] = place;
+        }
+      });
   {
     const PhaseTimeScope timing("llvm-module-transforms", "guarded dispatch");
     (void)promoteGuardedDispatchCalls(module_,

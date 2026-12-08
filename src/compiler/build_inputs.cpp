@@ -123,6 +123,9 @@ std::string BuildInputs::describe() {
   };
   const std::lock_guard lock(inputsMutex);
   for (const auto &[path, stamp] : inputs()) {
+    // What this process wrote in order to rename it is not there later.
+    if (path.find(".gti-stage-") != std::string::npos)
+      continue;
     const auto [it, unread] = directories().try_emplace(path);
     if (unread)
       it->second = namesIn(path);

@@ -9664,6 +9664,22 @@
             "type": "SEQ",
             "members": [
               {
+                "type": "CHOICE",
+                "members": [
+                  {
+                    "type": "FIELD",
+                    "name": "mutable",
+                    "content": {
+                      "type": "STRING",
+                      "value": "mut"
+                    }
+                  },
+                  {
+                    "type": "BLANK"
+                  }
+                ]
+              },
+              {
                 "type": "FIELD",
                 "name": "name",
                 "content": {

@@ -137,8 +137,8 @@ bool portableConstant(const llvm::Value &v, const Constants &shared,
       return true;
     }
     if ((!global->isConstant() && !callbackOwner(*global)) ||
-        !global->hasInitializer() || !global->hasLocalLinkage() || global->isThreadLocal() ||
-        global->hasSection() || global->hasComdat())
+        !global->hasInitializer() || !global->hasLocalLinkage() ||
+        global->isThreadLocal() || global->hasSection() || global->hasComdat())
       return false;
     return !visiting.insert(global).second ||
            portableConstant(*global->getInitializer(), shared, roots, touched,
@@ -169,8 +169,8 @@ bool portableDefinition(llvm::Function &fn, const Roots &roots,
                         const Constants &shared, Effects &observed) {
   const bool deferred = fn.hasFnAttribute(deferredAdapter);
   if (fn.isDeclaration() || fn.isVarArg() || fn.hasGC() ||
-      (fn.hasPersonalityFn() && !deferred) || fn.hasPrefixData() || fn.hasPrologueData() ||
-      fn.hasComdat() || fn.hasSection() ||
+      (fn.hasPersonalityFn() && !deferred) || fn.hasPrefixData() ||
+      fn.hasPrologueData() || fn.hasComdat() || fn.hasSection() ||
       fn.hasFnAttribute(llvm::Attribute::Naked) ||
       fn.hasFnAttribute(llvm::Attribute::ReturnsTwice) || fn.isConvergent())
     return false;
@@ -205,9 +205,8 @@ bool portableDefinition(llvm::Function &fn, const Roots &roots,
         return false;
       const auto *call = llvm::dyn_cast<llvm::CallBase>(&inst);
       if (call && ((!llvm::isa<llvm::CallInst>(call) && !deferred) ||
-                   call->isInlineAsm() ||
-                   call->hasOperandBundles() || call->isMustTailCall() ||
-                   call->isConvergent() ||
+                   call->isInlineAsm() || call->hasOperandBundles() ||
+                   call->isMustTailCall() || call->isConvergent() ||
                    call->hasFnAttr(llvm::Attribute::ReturnsTwice)))
         return false;
       // A table has the same layout wherever it is compiled.
@@ -437,7 +436,7 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
   // want to inline: a generic instance, or a function that stays small even
   // with everything it calls inlined. But a package keeps the instances of its
   // own generics and over its own types, which its consumers would otherwise
-  // compile again to the same code.
+  // compile again to the same code, and any instance too large to inline.
   constexpr unsigned inlinedSize = 100;
   std::unordered_map<Fn, unsigned> sizes;
   const auto size = [&](const auto &self, Fn fn) -> unsigned {
@@ -454,6 +453,32 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
       total += self(self, callee);
     }
     return sizes[fn] = std::min(total, inlinedSize);
+  };
+  // Optimization shrinks an instance more, as its arguments become constants.
+  constexpr unsigned instanceSize = 400;
+  // The same, with a call to whatever another entry defines.
+  std::unordered_set<Fn> offered;
+  for (auto [address, fn] : definitions) {
+    const auto [entry, owner] = candidate(address, fn);
+    if (!entry.name.empty() && !excluded.contains(fn) &&
+        !hierarchySignature(entry, owner))
+      offered.insert(fn);
+  }
+  std::unordered_map<Fn, unsigned> outlinedSizes;
+  const auto outlinedSize = [&](const auto &self, Fn fn) -> unsigned {
+    if (fn->isDeclaration())
+      return 0;
+    const auto [found, added] = outlinedSizes.try_emplace(fn, instanceSize);
+    if (!added)
+      return found->second;
+    unsigned total = std::min(fn->getInstructionCount(), instanceSize);
+    for (auto *callee : callees[fn]) {
+      if (total >= instanceSize)
+        break;
+      const auto inner = self(self, callee);
+      total += inner >= instanceSize && offered.contains(callee) ? 0 : inner;
+    }
+    return outlinedSizes[fn] = std::min(total, instanceSize);
   };
   std::set<ClassId> ownTypes;
   for (const auto &type : mir.classInstances())
@@ -483,19 +508,15 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
             !(function && !(function->typeArguments.empty() &&
                             function->valueArguments.empty())))
           return false;
-        const auto *declaration =
-            function ? program.findFunctionDeclaration(function->declaration)
-                     : nullptr;
-        if (package.sourceScopes.contains(declaration ? declaration->sourceUnit
-                                          : type      ? type->sourceUnit
-                                                      : SourceUnitId{}))
+        const auto overOwnType = [&](const auto &arguments) {
+          return std::ranges::any_of(arguments, [&](const auto &argument) {
+            return mentionsOwnType(mentionsOwnType, argument);
+          });
+        };
+        if ((type && overOwnType(type->type.arguments)) ||
+            (function && overOwnType(function->typeArguments)))
           return false;
-        return !(type && mentionsOwnType(mentionsOwnType, type->type)) &&
-               !(function &&
-                 std::ranges::any_of(
-                     function->typeArguments, [&](const auto &argument) {
-                       return mentionsOwnType(mentionsOwnType, argument);
-                     }));
+        return outlinedSize(outlinedSize, fn) < instanceSize;
       };
   for (auto [address, fn] : definitions) {
     auto [entry, owner] = candidate(address, fn);

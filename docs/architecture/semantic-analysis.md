@@ -329,6 +329,18 @@ arguments. Growing class recurrence uses the existing structural nominal-growth
 guard; finite decreasing nesting remains traversable. Owning-indirection
 metadata is not a by-value containment edge.
 
+## Payload enum equality
+
+`==` and `!=` on a payload enum resolve to the trusted generic functions
+`gti_internal::payload_enum_equal` and `payload_enum_not_equal` in `std/meta`,
+recorded on the binary expression as an operand-argument operator with the enum
+as its type argument. Each concrete instance's body is a generated match of
+both operands (`payloadEnumEqualBody`), so ownership checks, constant
+evaluation, HIR, MIR and the backend treat it as an ordinary call. The use site
+first proves that every field type compares (`incomparablePayload`). A payload
+enum is never an operand of MIR `Equal` or `NotEqual`; the program verifier
+rejects one.
+
 ## Exact-owner construction
 
 For one completed value of a class's exact owner type, semantic construction
@@ -1101,8 +1113,18 @@ Artifact consumers can defer ordinary package functions when a verified
 source closure and a portable contract match the exact declaration. This
 does not grant compiler trust. Declaration registration, entry-file bodies,
 other application bodies, virtual and interface instance methods, and package
-functions without a matching record stay eager. The complete policy still
-checks every body. Trusted constexpr definitions are deferred
+functions without a matching record stay eager. A package's constexpr functions
+and macros are deferred too; a procedural macro's body is demanded only if its
+expansion was not kept. The complete policy still
+checks every body.
+
+Such a build also does not check the declarations of the toolchain or of a
+checked package again: the types, bounds and placement they name
+(`declarationChecked`). An instance is checked against the arguments this
+program gives it, and what a macro expands to belongs to the code that invoked
+it.
+
+Trusted constexpr definitions are deferred
 like other trusted bodies and are demanded by the compile-time path that needs
 them (see "Compile-Time Body Demand" below). Ordinary static interface
 helpers follow the same demand rules as other static functions. Constructors
@@ -2649,8 +2671,12 @@ The common stored-field path identity includes lambda captures as well as record
 fields. Each dependency preserves its origin place, access and parent loan;
 copy/move captures of borrowed carriers retain their nested dependency paths.
 Multiple independent parents are represented explicitly, rather than collapsing
-all captures onto one parent. Global/field capture spelling and general init
-captures remain rejected; a named local reference may select a field first.
+all captures onto one parent. Global/field capture spelling remains rejected; a
+named local reference may select a field first. A capture with an initializer
+(`analyzeCaptureValue`) has no source binding: its initializer is an ordinary
+expression of the enclosing scope, its mode is `Copy` when that expression is a
+place and `Move` otherwise, and a list that has one is checked for conflicting
+accesses as the arguments of one call are.
 Inside the lambda body a by-reference capture symbol is a flow place rooted at
 the capture, like a reference parameter: its loan places keep their field
 projections, and every access through it is checked against live overlapping

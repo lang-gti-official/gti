@@ -2,6 +2,7 @@
 #include "application_records.h"
 #include "checked_library.h"
 #include "gti/build_inputs.h"
+#include "gti/driver/build_memo.h"
 #include "gti/driver/compiled_scalar_library.h"
 #include "gti/driver/embedding_library.h"
 
@@ -659,21 +660,28 @@ resolveExecutableForIdentity(std::string_view command) {
   return std::nullopt;
 }
 
-// What a compiler reports as its version, asked once per process.
+// What a compiler reports as its version, asked once per process while its
+// file stays the same.
 std::shared_future<ProcessResult>
 askCompilerVersion(const std::string &compiler) {
+  using Written = std::filesystem::file_time_type;
   static std::mutex mutex;
-  static std::map<std::string, std::shared_future<ProcessResult>> reports;
+  static std::map<std::pair<std::string, Written>,
+                  std::shared_future<ProcessResult>>
+      reports;
+  Written written{};
+  std::error_code error;
+  if (const auto executable = resolveExecutableForIdentity(compiler))
+    written = std::filesystem::last_write_time(*executable, error);
   const std::lock_guard lock(mutex);
-  auto &report = reports[compiler];
+  auto &report = reports[{compiler, error ? Written{} : written}];
   if (!report.valid())
-    report =
-        std::async(std::launch::async, [compiler] {
-          return invokeProcess({compiler, "--version"},
-                               {.outputMode = ProcessOutputMode::Capture,
-                                .captureSuccessfulOutput = true,
-                                .description = "compiler identity probe"});
-        }).share();
+    report = std::async(std::launch::async, [compiler] {
+               return invokeProcess({compiler, "--version"},
+                                    {.outputMode = ProcessOutputMode::Capture,
+                                     .captureSuccessfulOutput = true,
+                                     .description = "compiler identity probe"});
+             }).share();
   return report;
 }
 
@@ -750,8 +758,8 @@ std::future<void> identifyCompilers(std::vector<std::string> compilers) {
     for (const auto &compiler : compilers)
       static_cast<void>(askCompilerVersion(compiler));
     std::string unavailable;
-    if (const auto backend = queryLlvmBackendIdentity(TargetInfo::host(), {},
-                                                      unavailable))
+    if (const auto backend =
+            queryLlvmBackendIdentity(TargetInfo::host(), {}, unavailable))
       static_cast<void>(
           digestCompilerImage(backend->compilerExecutable, unavailable));
   });
@@ -3225,6 +3233,57 @@ resolveNativeFrameworks(const ExecutableBuildRequest &request,
     }
   }
 
+  // The answer holds while nothing it was chosen from or by has changed.
+  std::string question = "frameworks " + request.nativeCompiler();
+  {
+    std::vector<std::string> policy;
+    appendNativeTargetPolicy(policy, request.nativeInputs().targetPolicy);
+    policy.insert(policy.end(), uniqueNames.begin(), uniqueNames.end());
+    for (const auto &part : policy)
+      question.append(" ").append(part);
+  }
+  const auto answer = [&](const std::vector<ResolvedNativeFramework> &found) {
+    std::string text;
+    const auto stamp = [&](const std::filesystem::path &path) {
+      const auto seen = InputStamp::of(path);
+      for (const auto value :
+           {seen.size, seen.modifiedNs, seen.changedNs, seen.inode})
+        text.append(std::to_string(value)).push_back(' ');
+    };
+    if (const auto compiler =
+            resolveExecutableForIdentity(request.nativeCompiler()))
+      stamp(*compiler);
+    for (const char *root :
+         {"/var/db/xcode_select_link", "/Library/Frameworks",
+          "/Library/Developer/CommandLineTools",
+          "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"})
+      stamp(root);
+    for (const auto &framework : found) {
+      stamp(framework.file);
+      stamp(framework.file.parent_path().parent_path());
+      text.append("\x1f").append(framework.file.string()).append("\x1e");
+    }
+    return text;
+  };
+  if (const auto known = BuildMemo::find(question)) {
+    std::vector<ResolvedNativeFramework> found;
+    std::string_view rest = *known;
+    for (const auto &name : uniqueNames) {
+      const auto begin = rest.find('\x1f');
+      if (begin == std::string_view::npos)
+        break;
+      rest.remove_prefix(begin + 1);
+      // The stamps of the next framework follow this one's path.
+      const auto next = rest.find('\x1e');
+      found.push_back({.name = name, .file = rest.substr(0, next)});
+      rest.remove_prefix(std::min(rest.size(), next));
+    }
+    if (found.size() == uniqueNames.size() && answer(found) == *known) {
+      plan.frameworks.insert(plan.frameworks.end(), found.begin(), found.end());
+      return std::nullopt;
+    }
+  }
+
   const std::filesystem::path source =
       temporaryArtifactPath(request.output(), ".framework-probe.cpp");
   const std::filesystem::path output =
@@ -3284,6 +3343,10 @@ resolveNativeFrameworks(const ExecutableBuildRequest &request,
     }
     plan.frameworks.push_back({.name = name, .file = *selected});
   }
+  BuildMemo::set(std::move(question),
+                 answer({plan.frameworks.end() -
+                             static_cast<std::ptrdiff_t>(uniqueNames.size()),
+                         plan.frameworks.end()}));
   return std::nullopt;
 #endif
 }
@@ -4857,6 +4920,14 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       return result;
     }
   }
+  if (request.cache() && !compiledLibrary) {
+    auto names = compilationInputs.sources.names();
+    std::ranges::sort(names);
+    std::string loaded;
+    for (const auto &name : names)
+      loaded.append(name).push_back('\x1e');
+    BuildMemo::set("sources " + request.output().string(), std::move(loaded));
+  }
   if (!compilationInputs.succeeded()) {
     result.compilation = compileToSelectedBackend(
         request.compilation(), std::move(compilationInputs), progress);
@@ -5648,8 +5719,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         auto record = readNativeDiscoveryRecord(job.input->memo);
         bool repaired = false;
         SeenStamps seen;
-        if (record && nativeDiscoveryRecordHolds(*record, repaired,
-                                                 fingerprints, seen)) {
+        if (record &&
+            nativeDiscoveryRecordHolds(*record, repaired, fingerprints, seen)) {
           IdentityBuilder current;
           addNativeDiscoveryIdentity(current, job.input->label, job.source,
                                      *record);
@@ -6109,27 +6180,46 @@ packageStamp(const std::string &key) {
   return {};
 }
 
+// A slot holds its newest receipts. With only one, two packages of the same
+// program that share a slot would replace each other's in every build.
+static std::string packageReceipts(const std::filesystem::path &stamp) {
+  constexpr std::size_t receiptBytes = 64, receipts = 16;
+  std::error_code ec;
+  std::string error;
+  if (!std::filesystem::is_regular_file(
+          std::filesystem::symlink_status(stamp, ec)) ||
+      ec)
+    return {};
+  auto text = readTextFile(stamp, error, receiptBytes * receipts);
+  return text && text->size() % receiptBytes == 0 ? std::move(*text)
+                                                  : std::string();
+}
+
 LocalPackageProof findLocalCompiledPackage(std::string_view digest) {
   if (digest.size() != 64)
     return {};
-  auto key = digestText("gti.local-package.1:" + std::string(digest));
-  auto stamp = packageStamp(key);
-  std::error_code ec;
-  if (!stamp ||
-      !std::filesystem::is_regular_file(
-          std::filesystem::symlink_status(*stamp, ec)) ||
-      std::filesystem::file_size(*stamp, ec) != key.size() || ec)
+  const auto key = digestText("gti.local-package.1:" + std::string(digest));
+  const auto stamp = packageStamp(key);
+  if (!stamp)
     return {};
-  std::string error;
-  return readTextFile(*stamp, error) == key
-             ? std::make_shared<CompiledPackageProof>(digest)
-             : nullptr;
+  const auto receipts = packageReceipts(*stamp);
+  for (std::size_t at = 0; at < receipts.size(); at += key.size())
+    if (receipts.compare(at, key.size(), key) == 0)
+      return std::make_shared<CompiledPackageProof>(digest);
+  return {};
 }
 LocalPackageProof recordLocalCompiledPackage(std::string_view digest) {
-  auto key = digestText("gti.local-package.1:" + std::string(digest));
-  if (auto stamp = packageStamp(key)) {
+  const auto key = digestText("gti.local-package.1:" + std::string(digest));
+  if (const auto stamp = packageStamp(key)) {
+    const auto known = packageReceipts(*stamp);
+    auto receipts = key;
+    for (std::size_t at = 0;
+         at < known.size() && receipts.size() < 16 * key.size();
+         at += key.size())
+      if (known.compare(at, key.size(), key) != 0)
+        receipts.append(known, at, key.size());
     std::string error;
-    publishTextAtomically(*stamp, key, error);
+    publishTextAtomically(*stamp, receipts, error);
   }
   // Keep this build's exact admission alive even if a different process
   // replaces the bounded on-disk slot before the consumer runs.

@@ -8722,7 +8722,7 @@ def test_owned_move_capture_tooling(executable, root):
 
         invalid_source = (
             "int main() { int source = 1; "
-            "auto invalid = [owned = source]() -> int { return owned; }; "
+            "auto invalid = [owned = missing]() -> int { return owned; }; "
             "int recovered = 2; return recovered; }\n"
         )
         session.send(
@@ -8744,13 +8744,12 @@ def test_owned_move_capture_tooling(executable, root):
         init_diagnostic = next(
             diagnostic
             for diagnostic in invalid["diagnostics"]
-            if diagnostic.get("code") == "GTI-S2027"
-            and "explicit owned-move form" in diagnostic["message"]
+            if diagnostic.get("code") == "GTI-S2001"
         )
-        equal = invalid_source.index("= source", invalid_source.index("[owned"))
+        missing = invalid_source.index("missing")
         assert init_diagnostic["range"] == {
-            "start": lsp_position(invalid_source, equal),
-            "end": lsp_position(invalid_source, equal + 1),
+            "start": lsp_position(invalid_source, missing),
+            "end": lsp_position(invalid_source, missing + len("missing")),
         }, init_diagnostic
     finally:
         session.close()

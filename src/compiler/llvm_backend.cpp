@@ -224,9 +224,10 @@ queryLlvmBackendIdentity(const TargetInfo &target, LlvmBackendOptions options,
         .codegenOptimization =
             static_cast<std::uint64_t>(machine->getOptLevel()),
         .codegenUnits = options.codegen.units,
-        .partitioner = options.codegen.units == 1    ? "single"
-                       : options.codegen.incremental ? "llvm-incremental-v6"
-                                                     : "llvm-name-hash-v1",
+        .partitioner = options.codegen.units == 1     ? "single"
+                       : !options.codegen.incremental ? "llvm-name-hash-v1"
+                       : options.codegen.atMost ? "llvm-incremental-v7"
+                                                : "llvm-incremental-exact-v7",
         .debugInfo = options.debugInfo,
         .instrumentation =
             std::string(llvmInstrumentationModeName(options.instrumentation)),

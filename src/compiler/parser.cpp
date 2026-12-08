@@ -5049,8 +5049,6 @@ private:
           mutKeyword = previous();
         if (match({TokenKind::AMPERSAND}))
           borrow = previous();
-        else if (mutKeyword)
-          throw error(peek(), "Expect '&' after 'mut' in a borrowing capture.");
         Token name = check(TokenKind::THIS)
                          ? advance()
                          : consume(TokenKind::IDENTIFIER,

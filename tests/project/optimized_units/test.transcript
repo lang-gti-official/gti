@@ -1,5 +1,5 @@
 // A release build optimizes its sources in units: an edit reaches the copies that other units inlined, and the executable is the one a clean build makes.
-$ gti run --profile release --verbose -- one
+$ gti run --profile release --incremental --codegen-units 16 --verbose -- one
 stdout: areas 18 5
 stdout: sum 12
 stdout: apply 9
@@ -8,7 +8,7 @@ stdout: calls 6
 stderr: reused 0/16 LLVM code generation units
 // Inlined into two other sources and a callback.
 $ python3 edit.py numbers.gti "value * 2" "value * 3"
-$ gti run --profile release --verbose --codegen-threads 1 -- one
+$ gti run --profile release --incremental --codegen-units 16 --verbose --codegen-threads 1 -- one
 stdout: areas 27 5
 stdout: sum 18
 stdout: apply 10
@@ -21,7 +21,7 @@ $ python3 edit.py main.gti "return 5;" "return square_side(2);"
 $ python3 edit.py main.gti "class Circle" "int square_side(int side) { return side * side; }  class Circle"
 $ python3 edit.py main.gti "return scaled(value);" "return value + 10;"
 $ python3 edit.py main.gti "value + 7" "value - 7"
-$ gti run --profile release --verbose -- one
+$ gti run --profile release --incremental --codegen-units 16 --verbose -- one
 stdout: areas 27 4
 stdout: sum 46
 stdout: apply -4
@@ -29,12 +29,12 @@ stdout: calls 2
 ? 100
 !stderr: reused 0/16
 // A failure in a function that another unit inlined.
-$ gti run --profile release
+$ gti run --profile release --incremental --codegen-units 16
 ? 70
 stderr: division_by_zero
 stderr: numbers.gti:12
 $ python3 edit.py save
-$ gti run --profile release --codegen-threads 3 -- one
+$ gti run --profile release --incremental --codegen-units 16 --codegen-threads 3 -- one
 stdout: calls 2
 ? 100
 $ python3 edit.py compare

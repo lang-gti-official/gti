@@ -48,6 +48,12 @@ export uint64_t meta_declaration_line<T, uint64_t Kind, uint64_t I>();
 export std::string_view meta_declaration_file<T>();
 export std::string_view meta_type_primary_name<T>();
 export T meta_construct<T, Values...>(Values... values);
+// The meaning of == and != on a payload enum. Concrete analysis supplies the
+// exhaustive match: the same case, and every pair of its fields equal.
+export constexpr bool payload_enum_equal<E>(E& left, E& right) {}
+export constexpr bool payload_enum_not_equal<E>(E& left, E& right) {
+  return !gti_internal::payload_enum_equal<E>(left, right);
+}
 }
 
 namespace std {

@@ -1923,8 +1923,9 @@ changes the module, one further standard LLVM module
 simplification/optimization round can inline the smaller hot helpers and
 optimize their exposed storage. There is no fixed-point retry or forced
 inlining. The pass uses LLVM's existing cost model and cold evidence; it adds
-no failure-likelihood hints or semantic assumptions. O0/O1 retain their
-original pipelines. Cold-path extraction retains failure records, cleanup
+no failure-likelihood hints or semantic assumptions. A finished function of at
+least 500 instructions without a loop is left whole, because nothing would
+inline what remains of it. O0/O1 retain their original pipelines. Cold-path extraction retains failure records, cleanup
 order, side effects and return values. Focused runtime and code-size/build-cost
 measurements remain required before accepting this pipeline change.
 
@@ -2267,7 +2268,10 @@ stable MIR/source identities, proof kinds, transformation records,
 verification, exact safety outcomes and related places, and exact
 source/emitted/statically-discharged counts per safety family. Counts represent
 local defined-failure outcomes rather than whole instructions. It contains no
-timing or pointer data, so identical inputs produce identical output. GTI proof
+timing or pointer data, so identical inputs produce identical output.
+`verification.enabled` says whether the optimizer checked its own work, which it
+does only under `GTI_COMPILER_VALIDATION`. Without it, `inputValid` covers only
+the operation vocabulary and `outputValid` only failures a pass reported. GTI proof
 remarks are labelled separately from native Clang/GCC optimization remarks.
 Version 3 adds the `sparse-constant` proof/provenance vocabulary; it does not
 serialize transient lattice, loop, or alias snapshots.

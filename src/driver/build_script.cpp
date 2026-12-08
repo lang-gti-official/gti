@@ -562,9 +562,8 @@ void appendOutput(NativeInputs &inputs, const BuildScriptPlan &plan,
 
 std::optional<std::vector<std::string>> buildScriptCommand(
     const ProjectBuildPlan &project, const BuildScriptPlan &script,
-    const BuildScriptExecutionOptions &options,
-    const std::string &identity, const std::filesystem::path &output,
-    BuildScriptExecutionResult &result) {
+    const BuildScriptExecutionOptions &options, const std::string &identity,
+    const std::filesystem::path &output, BuildScriptExecutionResult &result) {
   if (!script.source) {
     return script.command;
   }
@@ -603,8 +602,11 @@ std::optional<std::vector<std::string>> buildScriptCommand(
   const std::string inputsHeader =
       identity + ' ' + options.hostToolchain->standardLibrary.root.string() +
       ' ' + options.hostToolchain->runtimeLibrary.string() + '\n';
-  if (const auto last = readFile(inputsFile);
-      last && last->size() > inputsHeader.size() &&
+  const auto last = [&] {
+    const BuildInputs::Unnoted unnoted;
+    return readFile(inputsFile);
+  }();
+  if (last && last->size() > inputsHeader.size() &&
       last->starts_with(inputsHeader) &&
       BuildInputs::unchanged(
           std::string_view(*last).substr(inputsHeader.size()))) {

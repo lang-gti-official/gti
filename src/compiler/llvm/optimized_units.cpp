@@ -14,7 +14,10 @@
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/ProfDataUtils.h>
+#include <llvm/Linker/IRMover.h>
 #include <llvm/Support/xxhash.h>
+#include <llvm/Transforms/Utils/Cloning.h>
+#include <llvm/Transforms/Utils/ModuleUtils.h>
 
 #include <algorithm>
 #include <deque>
@@ -36,7 +39,12 @@ unsigned remainingWork(const llvm::Function &function) {
     if (!seen.insert(block).second)
       continue;
     for (const auto &instruction : *block) {
-      if (llvm::isa<llvm::AllocaInst, llvm::DbgInfoIntrinsic>(instruction))
+      if (llvm::isa<llvm::AllocaInst, llvm::DbgInfoIntrinsic,
+                    llvm::ExtractValueInst, llvm::InsertValueInst>(instruction))
+        continue;
+      // Publishing a result twice checks for a failure once.
+      if (const auto *branch = llvm::dyn_cast<llvm::CondBrInst>(&instruction);
+          branch && llvm::isa<llvm::ExtractValueInst>(branch->getCondition()))
         continue;
       if (const auto *intrinsic =
               llvm::dyn_cast<llvm::IntrinsicInst>(&instruction);
@@ -62,7 +70,7 @@ unsigned remainingWork(const llvm::Function &function) {
 
 // A copy may do this much. A hot loop only keeps a container in registers when
 // LLVM can see all that happens to it, which here includes growing it. Other
-// code gets a quarter, and half as much is copied on its account.
+// code gets half of that, and half as much is copied on its account.
 constexpr unsigned sharedWork = 200;
 
 bool availableValue(const llvm::GlobalVariable &global) {
@@ -235,6 +243,10 @@ OptimizedUnits::OptimizedUnits(llvm::Module &module, unsigned units,
         row.work = ~0u;
       if (function->hasFnAttribute(llvm::Attribute::AlwaysInline))
         row.work = 0;
+      if (function->hasFnAttribute(llvm::Attribute::NoInline)) {
+        row.work = ~0u;
+        row.shared = true;
+      }
     }
     row.references = references(value);
     definitions.insert({&value, std::move(row)});
@@ -266,7 +278,9 @@ OptimizedUnits::OptimizedUnits(llvm::Module &module, unsigned units,
           pending.push_back(next);
       }
     row.owner = best;
-    if (!row.owner && (row.identity || !row.priv))
+    if (!row.owner && (row.identity || !row.priv ||
+                       llvm::cast<llvm::Function>(value)->hasFnAttribute(
+                           llvm::Attribute::NoInline)))
       row.owner = 0;
   }
   std::vector<std::vector<const llvm::GlobalValue *>> owned(units);
@@ -315,15 +329,17 @@ OptimizedUnits::OptimizedUnits(llvm::Module &module, unsigned units,
         const auto &target = found->second;
         if (target.application && !application[unit])
           continue;
+        // What the library's own unit made of it comes later (`import`).
+        if (application[unit] && target.owner && !application[*target.owner] &&
+            llvm::isa<llvm::Function>(next))
+          continue;
         Held add{target.owner && (target.identity || !target.priv ||
-                                  !llvm::isa<llvm::Function>(next) ||
-                                  (application[unit] && !target.application &&
-                                   !application[*target.owner]))
+                                  !llvm::isa<llvm::Function>(next))
                      ? Role::Available
                      : Role::Copied,
                  limit};
         if (llvm::isa<llvm::Function>(next)) {
-          if (target.owner && target.work > limit / (target.shared ? 1 : 4))
+          if (target.owner && target.work > limit / (target.shared ? 1 : 2))
             continue;
           if (!target.shared)
             add.limit = limit / 2;
@@ -356,6 +372,11 @@ OptimizedUnits::OptimizedUnits(llvm::Module &module, unsigned units,
       if (row.owner && row.shared && !application[*row.owner] &&
           llvm::isa<llvm::Function>(value))
         row.exported = true;
+  applications_ = llvm::is_contained(application, 1);
+  for (const auto &[value, row] : definitions)
+    if (row.owner && (row.exported || !row.priv) &&
+        llvm::isa<llvm::Function>(value))
+      callable_.insert(value->getName());
   for (unsigned unit = 0; unit < units; ++unit) {
     auto &output = contents_[unit];
     output.application = application[unit];
@@ -516,9 +537,18 @@ std::unique_ptr<llvm::Module> OptimizedUnits::load(llvm::StringRef bitcode,
     functions.splice(functions.end(), functions, function->getIterator());
   // Numbering that starts over in each unit keeps names the program numbers
   // as a whole out of it.
+  // A copy keeps the ABI of its original where a body that the application
+  // imports may call that instead.
+  llvm::SmallVector<llvm::GlobalValue *, 64> originals;
   for (auto *value : order)
-    if (held.lookup(value)->role == Role::Copied)
+    if (const auto &entry = *held.lookup(value); entry.role == Role::Copied) {
       value->setName("gti.copy." + std::to_string(copies++));
+      if (applications_ && !contents_[unit].application &&
+          callable_.contains(entry.name))
+        originals.push_back(value);
+    }
+  if (!originals.empty())
+    llvm::appendToCompilerUsed(part, originals);
   llvm::SmallVector<llvm::GlobalVariable *, 64> globals;
   for (auto &global : part.globals())
     globals.push_back(&global);
@@ -530,59 +560,233 @@ std::unique_ptr<llvm::Module> OptimizedUnits::load(llvm::StringRef bitcode,
   return std::move(*loaded);
 }
 
-std::string OptimizedUnits::facts(const llvm::Module &unit) {
-  llvm::Module found("facts", unit.getContext());
+// An importing unit can inline a function of this many instructions, or fewer
+// if it was itself imported for one of those. As in LLVM's own ThinLTO.
+constexpr unsigned importedWork = 100;
+constexpr double importedWorkDecay = 0.7;
+
+// A constant that a body takes with it.
+static bool portableConstant(const llvm::GlobalVariable &global) {
+  return global.hasLocalLinkage() && global.hasGlobalUnnamedAddr() &&
+         availableValue(global) &&
+         llvm::all_of(references(global), [](const auto *next) {
+           const auto *constant = llvm::dyn_cast<llvm::GlobalVariable>(next);
+           return !next->hasLocalLinkage() ||
+                  (constant && portableConstant(*constant));
+         });
+}
+
+std::string OptimizedUnits::shared(llvm::Module &unit, unsigned index) const {
+  llvm::StringMap<llvm::StringRef> originals;
+  unsigned copies = 0;
+  for (const auto &entry : contents_[index].entries)
+    if (entry.role == Role::Copied) {
+      auto name = "gti.copy." + std::to_string(copies++);
+      if (callable_.contains(entry.name))
+        originals[name] = entry.name;
+    }
+  const auto called = [](const llvm::Function &function) {
+    return !function.isDeclaration() && !function.hasLocalLinkage() &&
+           !function.hasAvailableExternallyLinkage();
+  };
+  // A body that can leave its unit, with the unit's own code that it needs.
+  llvm::DenseMap<const llvm::Function *, bool> portable;
+  const auto leaves = [&](const auto &self,
+                          const llvm::Function &function) -> bool {
+    const auto [at, added] = portable.try_emplace(&function, false);
+    if (!added)
+      return at->second; // Recursive code stays.
+    if (function.isDeclaration() || function.hasComdat() ||
+        function.hasPersonalityFn() || function.isVarArg() ||
+        function.hasFnAttribute(llvm::Attribute::NoInline) ||
+        (!function.hasFnAttribute(llvm::Attribute::AlwaysInline) &&
+         remainingWork(function) > importedWork))
+      return false;
+    for (const auto &block : function)
+      if (block.hasAddressTaken())
+        return false;
+    for (const auto *next : references(function))
+      if (next->hasLocalLinkage() && !originals.contains(next->getName()) &&
+          !(llvm::isa<llvm::Function>(next)
+                ? self(self, *llvm::cast<llvm::Function>(next))
+                : portableConstant(*llvm::cast<llvm::GlobalVariable>(next))))
+        return false;
+    portable[&function] = true;
+    return true;
+  };
+  llvm::DenseSet<const llvm::GlobalValue *> bodies;
+  const auto take = [&](const auto &self,
+                        const llvm::Function &function) -> void {
+    if (!bodies.insert(&function).second)
+      return;
+    for (const auto *next : references(function))
+      if (const auto *own = llvm::dyn_cast<llvm::Function>(next);
+          own && own->hasLocalLinkage() && !originals.contains(own->getName()))
+        self(self, *own);
+  };
   for (const auto &function : unit)
-    if (!function.isDeclaration() && !function.hasLocalLinkage() &&
-        !function.hasAvailableExternallyLinkage())
-      llvm::Function::Create(function.getFunctionType(),
-                             llvm::GlobalValue::ExternalLinkage,
-                             function.getName(), found)
-          ->setAttributes(function.getAttributes());
+    if (called(function) && leaves(leaves, function))
+      take(take, function);
+  llvm::ValueToValueMapTy values;
+  const auto clone =
+      llvm::CloneModule(unit, values, [&](const llvm::GlobalValue *value) {
+        const auto *global = llvm::dyn_cast<llvm::GlobalVariable>(value);
+        return bodies.contains(value) ||
+               (global &&
+                (portableConstant(*global) ||
+                 (!global->hasLocalLinkage() && availableValue(*global))));
+      });
+  if (auto *used = clone->getNamedGlobal("llvm.compiler.used"))
+    used->eraseFromParent();
+  llvm::StringSet<> found;
+  for (const auto &function : unit)
+    if (called(function))
+      found.insert(function.getName());
+  for (auto &[copy, original] : originals)
+    if (auto *function = clone->getFunction(copy)) {
+      if (auto *known = clone->getFunction(original)) {
+        function->replaceAllUsesWith(known);
+      } else {
+        function->setName(original);
+        if (hidden_.contains(original)) {
+          function->setVisibility(llvm::GlobalValue::HiddenVisibility);
+          function->setDSOLocal(true);
+        }
+      }
+    }
+  llvm::SmallVector<llvm::GlobalValue *, 64> unused;
+  for (bool changed = true; std::exchange(changed, false);) {
+    for (auto &value : clone->global_values()) {
+      value.removeDeadConstantUsers();
+      if (value.use_empty() && !found.contains(value.getName()))
+        unused.push_back(&value);
+    }
+    changed = !unused.empty();
+    for (auto *value : unused)
+      value->eraseFromParent();
+    unused.clear();
+  }
+  for (auto &value : clone->global_values())
+    if (!value.isDeclaration() && !value.hasLocalLinkage())
+      value.setLinkage(llvm::GlobalValue::AvailableExternallyLinkage);
+  clone->setSourceFileName("shared");
   std::string bitcode;
   llvm::raw_string_ostream stream(bitcode);
-  llvm::WriteBitcodeToFile(found, stream);
+  llvm::WriteBitcodeToFile(*clone, stream);
   return bitcode;
 }
 
-void OptimizedUnits::addFacts(llvm::Module &unit,
-                              llvm::ArrayRef<llvm::StringRef> facts) {
+void OptimizedUnits::import(llvm::Module &unit,
+                            llvm::ArrayRef<llvm::StringRef> shared) {
   // Whether and how to inline a function is for the unit that does so.
   const auto add = [&](const auto &apply, llvm::AttributeSet attributes) {
     for (const auto attribute : attributes)
       if (!attribute.isStringAttribute() && !attribute.isTypeAttribute() &&
-          !llvm::is_contained({llvm::Attribute::AlwaysInline,
-                               llvm::Attribute::NoInline,
-                               llvm::Attribute::InlineHint,
-                               llvm::Attribute::OptimizeNone,
-                               llvm::Attribute::OptimizeForSize,
-                               llvm::Attribute::MinSize},
-                              attribute.getKindAsEnum()))
+          !llvm::is_contained(
+              {llvm::Attribute::AlwaysInline, llvm::Attribute::NoInline,
+               llvm::Attribute::InlineHint, llvm::Attribute::OptimizeNone,
+               llvm::Attribute::OptimizeForSize, llvm::Attribute::MinSize},
+              attribute.getKindAsEnum()))
         apply(attribute);
   };
-  for (const auto bitcode : facts) {
+  const auto check = [](llvm::Error error) {
+    if (error)
+      throw std::runtime_error(llvm::toString(std::move(error)));
+  };
+  struct Known {
+    unsigned module;
+    llvm::Function *function;
+    llvm::FunctionType *type;
+    llvm::AttributeList attributes;
+  };
+  std::vector<std::unique_ptr<llvm::Module>> modules;
+  llvm::StringMap<Known> known;
+  for (const auto bitcode : shared) {
     if (bitcode.empty())
       continue; // Another application unit.
-    auto found = llvm::parseBitcodeFile(
-        llvm::MemoryBufferRef(bitcode, "facts"), unit.getContext());
-    if (!found)
-      throw std::runtime_error(llvm::toString(found.takeError()));
-    for (const auto &fact : **found) {
-      auto *function = unit.getFunction(fact.getName());
-      if (!function || function->hasLocalLinkage() ||
-          (!function->isDeclaration() &&
-           !function->hasAvailableExternallyLinkage()) ||
-          function->getFunctionType() != fact.getFunctionType())
-        continue;
-      const auto &attributes = fact.getAttributes();
-      add([&](auto attribute) { function->addFnAttr(attribute); },
-          attributes.getFnAttrs());
-      add([&](auto attribute) { function->addRetAttr(attribute); },
-          attributes.getRetAttrs());
-      for (unsigned i = 0; i < fact.arg_size(); ++i)
-        add([&](auto attribute) { function->addParamAttr(i, attribute); },
-            attributes.getParamAttrs(i));
+    auto loaded = llvm::getLazyBitcodeModule(
+        llvm::MemoryBufferRef(bitcode, "shared"), unit.getContext());
+    check(loaded.takeError());
+    for (auto &function : **loaded) {
+      Known row{static_cast<unsigned>(modules.size()), &function,
+                function.getFunctionType(), function.getAttributes()};
+      const auto [at, added] = known.try_emplace(function.getName(), row);
+      if (!added && at->second.function->isDeclaration() &&
+          !function.isDeclaration())
+        at->second = row;
     }
+    modules.push_back(std::move(*loaded));
+  }
+  struct Wanted {
+    std::string name;
+    double limit;
+  };
+  std::deque<Wanted> wanted;
+  llvm::StringMap<double> tried;
+  const auto want = [&](const llvm::GlobalValue &value, double limit) {
+    if (!llvm::isa<llvm::Function>(value))
+      return;
+    const auto [at, added] = tried.try_emplace(value.getName(), limit);
+    if (!added && at->second >= limit)
+      return;
+    at->second = limit;
+    wanted.push_back({value.getName().str(), limit});
+  };
+  for (const auto &function : unit)
+    if (function.isDeclaration() && !function.isIntrinsic())
+      want(function, importedWork);
+  std::vector<llvm::SetVector<llvm::GlobalValue *>> bodies(modules.size());
+  while (!wanted.empty()) {
+    const auto [name, limit] = wanted.front();
+    wanted.pop_front();
+    const auto found = known.find(name);
+    if (found == known.end() || found->second.function->isDeclaration())
+      continue;
+    if (const auto *own = unit.getFunction(name); own && !own->isDeclaration())
+      continue;
+    auto &function = *found->second.function;
+    check(function.materialize());
+    if (remainingWork(function) > limit &&
+        !function.hasFnAttribute(llvm::Attribute::AlwaysInline))
+      continue;
+    auto &list = bodies[found->second.module];
+    list.insert(&function);
+    for (const auto *next : references(function)) {
+      want(*next, limit * importedWorkDecay);
+      if (auto *global = llvm::dyn_cast<llvm::GlobalVariable>(next);
+          global && global->hasAvailableExternallyLinkage())
+        list.insert(const_cast<llvm::GlobalVariable *>(global));
+    }
+  }
+  llvm::IRMover mover(unit);
+  for (unsigned i = 0; i < modules.size(); ++i)
+    if (!bodies[i].empty()) {
+      llvm::SmallVector<llvm::GlobalValue *, 64> values;
+      for (auto *value : bodies[i]) {
+        const auto *own = unit.getNamedValue(value->getName());
+        if (!own || own->isDeclaration())
+          values.push_back(value);
+      }
+      check(mover.move(
+          std::move(modules[i]), values,
+          [](llvm::GlobalValue &, llvm::IRMover::ValueAdder) {},
+          /*IsPerformingImport=*/true));
+    }
+  for (auto &function : unit) {
+    if (!function.isDeclaration())
+      continue;
+    const auto found = known.find(function.getName());
+    if (found == known.end() ||
+        function.getFunctionType() != found->second.type)
+      continue;
+    const auto &attributes = found->second.attributes;
+    add([&](auto attribute) { function.addFnAttr(attribute); },
+        attributes.getFnAttrs());
+    add([&](auto attribute) { function.addRetAttr(attribute); },
+        attributes.getRetAttrs());
+    for (unsigned i = 0; i < function.arg_size(); ++i)
+      add([&](auto attribute) { function.addParamAttr(i, attribute); },
+          attributes.getParamAttrs(i));
   }
 }
 

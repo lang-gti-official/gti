@@ -17,10 +17,12 @@
 #include <set>
 #include <stdexcept>
 namespace lang {
-PackageEntrySymbols projectPackageEntries(
-    const SourceGraph &graph, const SemanticModel &model, const HirProgram &hir, const MirProgram &mir,
-    std::string_view scope, PackageStorageEffects &storage,
-    PackageRetentions &retentions, std::map<SymbolId, std::string> &roots) {
+PackageEntrySymbols
+projectPackageEntries(const SourceGraph &graph, const SemanticModel &model,
+                      const HirProgram &hir, const MirProgram &mir,
+                      std::string_view scope, PackageStorageEffects &storage,
+                      PackageRetentions &retentions,
+                      std::map<SymbolId, std::string> &roots) {
   PackageInstanceKeys keys(model, hir);
   const auto summaries = packageStorageSummaries(mir);
   const auto &closed = summaries.functions;
@@ -92,12 +94,14 @@ PackageEntrySymbols projectPackageEntries(
         function ? packageRetention(*function, carriers.retainingStores(f.id))
                  : std::nullopt;
     // A caller inspects the body of a function that copies what an argument
-    // holds or reads values that an owner holds.
+    // holds or returns a reference to a value that an owner holds.
     if (!retention || mir_detail::copiedReferenceParameter(*function) ||
-        std::ranges::any_of(function->body.loans, [&](const auto &loan) {
-          return loan.entry &&
-                 mir_detail::ownedContentEntry(function->body, loan, &mir);
-        }))
+        ((function->returnType.kind == SemanticType::Reference ||
+          function->returnBorrowOrigin != BorrowOriginKind::None) &&
+         std::ranges::any_of(function->body.loans, [&](const auto &loan) {
+           return loan.entry &&
+                  mir_detail::ownedContentEntry(function->body, loan, &mir);
+         })))
       continue;
     if (!retention->empty())
       retentions.emplace(name, *retention);

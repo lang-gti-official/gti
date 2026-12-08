@@ -1263,14 +1263,15 @@ lowered_detail::verifyLoweredProgramContents(const LoweredProgram &program) {
   std::unordered_map<SymbolId, std::size_t> symbolIdentities;
   for (std::size_t index = 0; index < program.symbols_.size(); ++index) {
     const LoweredSymbol &symbol = program.symbols_[index];
+    const bool inferredKind = symbol.kind == SymbolKind::LocalVariable ||
+                              symbol.kind == SymbolKind::LambdaCapture;
     const bool unresolvedType =
         symbolRequiresType(symbol.kind) && !resolvedType(symbol.type) &&
-        !(symbol.kind == SymbolKind::LocalVariable &&
-          symbol.instanceDependentType && symbol.type == SemanticType::Unknown);
+        !(inferredKind && symbol.instanceDependentType &&
+          symbol.type == SemanticType::Unknown);
     const bool invalidInstanceDependentType =
         symbol.instanceDependentType &&
-        (symbol.kind != SymbolKind::LocalVariable ||
-         symbol.type != SemanticType::Unknown);
+        (!inferredKind || symbol.type != SemanticType::Unknown);
     if (symbol.id == 0 || symbol.name.empty() || unresolvedType ||
         invalidInstanceDependentType ||
         !symbolIdentities.emplace(symbol.id, index).second) {

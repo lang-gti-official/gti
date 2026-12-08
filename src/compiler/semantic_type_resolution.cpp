@@ -3688,6 +3688,182 @@ auto SemanticVisitor::Impl::analyzeStringViewComparison(
   return true;
 }
 
+auto SemanticVisitor::Impl::payloadEnumComparison(TokenKind operation) const
+    -> const CallableCandidate * {
+  const char *name = operation == TokenKind::EQUAL_EQUAL
+                         ? "gti_internal::payload_enum_equal"
+                     : operation == TokenKind::BANG_EQUAL
+                         ? "gti_internal::payload_enum_not_equal"
+                         : nullptr;
+  if (!name || !sourceGraph)
+    return nullptr;
+  const auto &symbols = activeNamespaceSymbols();
+  const auto found = symbols.find(name);
+  if (found == symbols.end() || found->second.overloads.size() != 1)
+    return nullptr;
+  const auto &candidate = found->second.overloads.front();
+  const auto *unit = sourceGraph->findUnit(candidate.record().sourceUnit);
+  const auto operand = [&](const SemanticType &type) {
+    return type.kind == SemanticType::Reference &&
+           type.referenceAccess == AccessMode::ReadOnly &&
+           type.arguments.size() == 1 &&
+           type.arguments.front().kind == SemanticType::TypeParameter;
+  };
+  return unit && unit->role == SourceUnitRole::StandardLibrary &&
+                 unit->standardLibraryName == "std/meta" &&
+                 candidate.ownerClass == 0 &&
+                 candidate.returnType == SemanticType::Bool &&
+                 candidate.record().genericParameters.size() == 1 &&
+                 candidate.parameterTypes.size() == 2 &&
+                 operand(candidate.parameterTypes[0]) &&
+                 candidate.parameterTypes[0] == candidate.parameterTypes[1]
+             ? &candidate
+             : nullptr;
+}
+
+auto SemanticVisitor::Impl::readOnlyValuesCompare(const SemanticType &type,
+                                                  const Token &site) const
+    -> bool {
+  auto worker = unevaluatedExpressionWorker();
+  const std::vector<std::string> global;
+  worker->prepareRequirementLookup(&global, currentSourceUnit);
+  worker->unsafeDepth = 0;
+  // Asking again whether the enclosing enum is comparable is not a cycle here:
+  // the answer is the one being proved (see activePayloadComparisons).
+  worker->activeRequirementQueries.clear();
+  worker->typeParameterScopes.emplace_back();
+  worker->typePackScopes.emplace_back();
+  worker->beginScope();
+  const auto spell = [&](TokenKind kind, std::string lexeme) {
+    Token token = site;
+    token.kind = kind;
+    token.lexeme = std::move(lexeme);
+    token.generated = true;
+    token.expansion = 0;
+    return token;
+  };
+  const Token operands[] = {spell(TokenKind::IDENTIFIER, "left"),
+                            spell(TokenKind::IDENTIFIER, "right")};
+  for (const auto &operand : operands) {
+    Symbol symbol;
+    symbol.type = SemanticType::referenceTo(type, AccessMode::ReadOnly);
+    symbol.declaration = operand;
+    symbol.sourceUnit = currentSourceUnit;
+    symbol.bindingKind = SemanticBindingKind::Parameter;
+    symbol.toolingSymbol = worker->recordToolingSymbol(
+        operand, SymbolKind::RequirementParameter, operand.lexeme, symbol.type);
+    worker->scopes.back().emplace(operand.lexeme, std::move(symbol));
+  }
+  const Binary comparison(std::make_unique<Variable>(operands[0]),
+                          spell(TokenKind::EQUAL_EQUAL, "=="),
+                          std::make_unique<Variable>(operands[1]));
+  return worker->analyze(comparison) == SemanticType::Bool &&
+         !hasErrorDiagnostics(worker->diagnostics);
+}
+
+auto SemanticVisitor::Impl::incomparablePayload(const SemanticType &type,
+                                                const Token &site) const
+    -> std::optional<IncomparablePayload> {
+  const auto enumeration = enumTypeFor(type);
+  auto &active = activePayloadComparisons;
+  // A recursive query through an owning class ends at the enum being proved.
+  if (!enumeration || !enumeration->payload ||
+      std::find(active.begin(), active.end(), type) != active.end())
+    return std::nullopt;
+  active.push_back(type);
+  struct Pop {
+    std::vector<SemanticType> &active;
+    ~Pop() { active.pop_back(); }
+  } pop{active};
+  for (const auto &variant : enumeration->enumerators)
+    for (std::size_t index = 0; index < variant.payloadTypes.size(); ++index) {
+      SemanticType field = variant.payloadTypes[index];
+      if (field.kind == SemanticType::Reference)
+        field = SemanticType(field.arguments.front());
+      // Each concrete instance checks a field that still has open types.
+      if (containsOpenTypeParameter(field) || isNumeric(field))
+        continue;
+      if (field.kind == SemanticType::Enum) {
+        if (auto nested = incomparablePayload(field, site))
+          return nested;
+        continue;
+      }
+      // A fixed array has no element comparison. Any other field is usable
+      // when two read-only values of it compare as one bool, outside the
+      // scope and access of the code that compares the enum.
+      const bool usable = field.kind != SemanticType::Array &&
+                          constraintQueryAttempts(nullptr, nullptr, [&] {
+                            return readOnlyValuesCompare(field, site);
+                          });
+      if (!usable)
+        return IncomparablePayload{
+            .enumeration = type,
+            .variant = variant.declaration->name.lexeme,
+            .field = variant.declaration->payload[index].name.lexeme,
+            .type = std::move(field)};
+    }
+  return std::nullopt;
+}
+
+auto SemanticVisitor::Impl::analyzePayloadEnumComparison(
+    const Binary &expression, const SemanticType &leftType,
+    const SemanticType &rightType) -> bool {
+  const auto *adapter = payloadEnumComparison(expression.oper().kind);
+  if (!adapter || leftType.kind != SemanticType::Enum || leftType != rightType)
+    return false;
+  const auto enumeration = enumTypeFor(leftType);
+  if (!enumeration || !enumeration->payload)
+    return false;
+  currentType = SemanticType::Bool;
+  if (const auto field = incomparablePayload(leftType, expression.oper())) {
+    Diagnostic diagnostic = makeDiagnostic(
+        "GTI-S2067", DiagnosticPhase::Semantics, expression.oper(),
+        "Values of payload enum '" + typeSpelling(leftType) +
+            "' cannot be compared: field '" + field->field + "' of case '" +
+            typeSpelling(field->enumeration) + "::" + field->variant +
+            "' has type '" + typeSpelling(field->type) +
+            "', which has no usable '=='.");
+    diagnostic.hints.emplace_back(
+        "Test the case with 'switch' or 'if (case ...)' instead, or give the "
+        "field type a public read-only 'bool operator=='.");
+    diagnostics.emplace_back(std::move(diagnostic));
+    return true;
+  }
+  // Concrete reanalysis selects the instance of an enum with open arguments.
+  if (containsOpenTypeParameter(leftType))
+    return true;
+  CallableCandidate selected = *adapter;
+  const auto parameter =
+      SemanticType::referenceTo(leftType, AccessMode::ReadOnly);
+  selected.parameterTypes = {parameter, parameter};
+  std::vector<const ExprPtr *> inputs{&expression.left(), &expression.right()};
+  std::vector<std::size_t> ephemeral;
+  for (std::size_t index = 0; index < inputs.size(); ++index) {
+    const auto match = functionCallArgumentMatch(selected, index, leftType,
+                                                 *inputs[index], false);
+    if (match == CallArgumentMatchKind::EphemeralReadBorrow) {
+      ephemeral.push_back(index);
+    } else if (match != CallArgumentMatchKind::Exact) {
+      reportCallArgumentMismatch(index, parameter, leftType, *inputs[index],
+                                 "Payload enum comparison");
+      return true;
+    }
+  }
+  validateCallPlaceExclusivityImpl(selected.parameterTypes, inputs,
+                                   expression.oper());
+  semanticModel.recordOperator(
+      expression,
+      ResolvedOperatorInfo{.operandArguments = true,
+                           .function = selected.id,
+                           .declaration = selected.declaration,
+                           .kind = *binaryOperator(expression.oper().kind),
+                           .returnType = SemanticType::Bool,
+                           .parameterTypes = std::move(selected.parameterTypes),
+                           .typeArguments = {leftType},
+                           .ephemeralBorrowArguments = std::move(ephemeral)});
+  return true;
+}
+
 auto SemanticVisitor::Impl::recordLiteralTextConcatenation(
     const Binary &expression) -> void {
   const auto *operation = semanticModel.findOperator(expression);
@@ -4504,8 +4680,6 @@ auto SemanticVisitor::Impl::validateTypeAliasAccess(
 
 auto SemanticVisitor::Impl::validateType(const TypeRef &type,
                                          bool allowNativeFunctionType) -> void {
-  if (declarationsChecked())
-    return;
   const std::size_t diagnosticStart = diagnostics.size();
   if (type.referenceMutability && !type.reference) {
     report(*type.referenceMutability,
@@ -8693,6 +8867,7 @@ auto SemanticVisitor::Impl::prepareInstanceAnalysis() -> void {
   instanceAnalysisActive = false;
   instanceBaseModel = nullptr;
   currentFunctionDeclaration = nullptr;
+  currentConstructorDeclaration = nullptr;
   analyzingFieldInitializer = false;
   analyzingConstructorInitializer = false;
   analyzingDefaultArgument = false;
@@ -8728,46 +8903,51 @@ auto SemanticVisitor::Impl::prepareInstanceAnalysis() -> void {
   currentReturnType = SemanticType::Unknown;
 }
 
-auto SemanticVisitor::Impl::seedExternalLambdaTypes(
-    const std::vector<SemanticType> &types, const SemanticModel &sourceModel)
-    -> void {
-  const auto seed = [&](const SemanticType &type, const auto &self) -> void {
-    if (type.kind == SemanticType::Lambda) {
-      const LambdaInfo *lambda = sourceModel.findLambda(type.lambdaId);
-      if (lambda != nullptr && lambda->declaration != nullptr) {
-        LambdaInfo concrete = *lambda;
-        if (const SemanticType *returnType = type.lambdaReturnType();
-            returnType != nullptr &&
-            type.lambdaParameterTypes().size() ==
-                concrete.parameterTypes.size() &&
-            type.lambdaCaptureTypes().size() == concrete.captures.size()) {
-          concrete.returnType = *returnType;
-          concrete.parameterTypes.assign(type.lambdaParameterTypes().begin(),
-                                         type.lambdaParameterTypes().end());
-          for (std::size_t index = 0; index < concrete.captures.size();
-               ++index) {
-            concrete.captures[index].type = type.lambdaCaptureTypes()[index];
-            concrete.captures[index].traits =
-                typeTraits(concrete.captures[index].type);
-          }
-          concrete.traits = lambdaTraitsForCaptures(type.lambdaCaptureTypes());
-        }
-        semanticModel.record(*concrete.declaration, std::move(concrete));
-      }
-    }
-    for (const SemanticType &argument : type.arguments) {
-      self(argument, self);
-    }
-    for (const SemanticType &argument : type.lambdaClassTypeArguments()) {
-      self(argument, self);
-    }
-    for (const SemanticType &argument : type.lambdaFunctionTypeArguments()) {
-      self(argument, self);
-    }
-  };
-  for (const SemanticType &type : types) {
-    seed(type, seed);
+auto SemanticVisitor::Impl::lambdaInfoFor(const SemanticType &type) const
+    -> std::optional<LambdaInfo> {
+  const LambdaInfo *written = semanticModel.findLambda(type.lambdaId);
+  if (written == nullptr && instanceBaseModel != nullptr)
+    written = instanceBaseModel->findLambda(type.lambdaId);
+  if (written == nullptr)
+    return std::nullopt;
+  LambdaInfo result = *written;
+  if (!type.hasLambdaShape() || written->type == type)
+    return result;
+  // Another instance's type: the record holds what does not depend on the
+  // enclosing arguments, and everything else follows from the type.
+  result.type = type;
+  result.returnType = *type.lambdaReturnType();
+  result.parameterTypes.assign(type.lambdaParameterTypes().begin(),
+                               type.lambdaParameterTypes().end());
+  const auto captures = type.lambdaCaptureTypes();
+  bool capturesText = false;
+  for (std::size_t index = 0;
+       index < std::min(result.captures.size(), captures.size()); ++index) {
+    LambdaCaptureInfo &capture = result.captures[index];
+    capture.type = captures[index];
+    capture.traits = typeTraits(capture.type);
+    capturesText |= capture.type.kind == SemanticType::StringView ||
+                    capture.type.kind == SemanticType::CString;
   }
+  result.traits = lambdaTraitsForCaptures(captures);
+  result.returnBorrowOrigin = BorrowOriginKind::None;
+  result.returnBorrowParameter = 0;
+  result.returnBorrowAccess = AccessMode::ReadOnly;
+  if (result.returnType.kind == SemanticType::Reference &&
+      result.declaration != nullptr) {
+    const LambdaReturnBorrow borrow =
+        lambdaReturnBorrow(*result.declaration, result.returnType,
+                           result.parameterTypes, result.ownerClass);
+    result.returnBorrowOrigin = borrow.origin;
+    result.returnBorrowParameter = borrow.parameter;
+    result.returnBorrowAccess = borrow.access;
+  }
+  // Only the instance that wrote the lambda knows whether its text result is
+  // text it captured; assume so elsewhere (L-OWN-02).
+  result.capturedTextResult =
+      capturesText && (result.returnType.kind == SemanticType::StringView ||
+                       result.returnType.kind == SemanticType::CString);
+  return result;
 }
 
 auto SemanticVisitor::Impl::prepareClassInstanceContext(
