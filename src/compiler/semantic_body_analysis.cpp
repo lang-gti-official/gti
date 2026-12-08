@@ -229,6 +229,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   currentStaticMemberFunction = false;
   allowPackTypeReference = false;
   deferringTypeAliasConstraints = false;
+  deferringNominalDefaultConstraints = false;
   loanFlow = {};
   bodyFlow = {};
   instanceClassContextActive = false;
@@ -1093,9 +1094,14 @@ auto SemanticVisitor::Impl::visitAccessSpecifierDecl(
     const AccessSpecifierDecl &) -> void {}
 
 auto SemanticVisitor::Impl::visitEnumDecl(const EnumDecl &stmt) -> void {
+  const DeclarationOrderScope declarationOrder{*this, stmt};
   const EnumTypeInfo *info = semanticModel.findEnumType(stmt);
   if (info != nullptr) {
     beginTypeParameterScope(info->genericParameters);
+    const EnumInfo &registered = enums[info->id - 1];
+    if (registered.defaultsState == EnumInfo::DefaultsState::Resolved)
+      validateNominalGenericDefaults(stmt.genericParameters(),
+                                     registered.genericParameters);
   }
   const SemanticType type = info == nullptr ? SemanticType::Unknown
                                             : SemanticType::enumType(info->id);
@@ -1241,6 +1247,9 @@ auto SemanticVisitor::Impl::beginClassBody(const ClassDecl &stmt,
                                   .classType = &stmt});
   currentNamespace = info.namespaceScope;
   beginTypeParameterScope(info.genericParameters);
+  if (info.defaultsState == ClassInfo::DefaultsState::Resolved)
+    validateNominalGenericDefaults(stmt.genericParameters(),
+                                   info.genericParameters);
   for (const BaseSpecifier &base : stmt.bases()) {
     validateType(base.type);
     validateReferencePlacement(base.type, false, "base type");

@@ -1436,7 +1436,7 @@ auto SemanticVisitor::Impl::firstConstraintFailure(
     const std::vector<GenericParameterInfo> &parameters,
     const std::vector<SemanticType> &arguments) const
     -> std::optional<ConstraintFailure> {
-  if (deferringTypeAliasConstraints) {
+  if (deferringTypeAliasConstraints || deferringNominalDefaultConstraints) {
     return std::nullopt;
   }
   std::size_t argumentIndex = 0;
@@ -3065,11 +3065,12 @@ auto SemanticVisitor::Impl::inferTypeArguments(
     const SemanticType &pattern, const SemanticType &argument,
     const std::vector<GenericParameterInfo> &parameters,
     GenericSubstitution &substitution, const Token &argumentToken,
-    const ExprPtr *expression) -> bool {
+    const ExprPtr *expression, const GenericSubstitution *prescribed) -> bool {
   GenericParameterId conflict = 0;
   bool valueConflict = false;
   if (tryInferTypeArguments(pattern, argument, parameters, substitution,
-                            expression, &conflict, &valueConflict)) {
+                            expression, &conflict, &valueConflict,
+                            prescribed)) {
     return true;
   }
   const GenericParameterInfo *parameter =
@@ -3177,13 +3178,12 @@ auto SemanticVisitor::Impl::applyFunctionTypeArguments(
         implicitArgumentNonDeduced(function.parameterTypes[index],
                                    argumentTypes[index]))
       continue;
-    valid = inferTypeArguments(substituteType(function.parameterTypes[index],
-                                              explicitSubstitution),
-                               argumentTypes[index],
-                               function.record().genericParameters,
-                               substitution, expressionToken(arguments[index]),
-                               &arguments[index]) &&
-            valid;
+    valid =
+        inferTypeArguments(function.parameterTypes[index], argumentTypes[index],
+                           function.record().genericParameters, substitution,
+                           expressionToken(arguments[index]), &arguments[index],
+                           &explicitSubstitution) &&
+        valid;
   }
 
   valid = applyGenericDefaults(function.record().genericParameters,
@@ -3257,8 +3257,14 @@ auto SemanticVisitor::Impl::tryInferTypeArguments(
     const SemanticType &pattern, const SemanticType &argument,
     const std::vector<GenericParameterInfo> &parameters,
     GenericSubstitution &substitution, const ExprPtr *expression,
-    GenericParameterId *conflictingParameter,
-    bool *conflictingValueParameter) const -> bool {
+    GenericParameterId *conflictingParameter, bool *conflictingValueParameter,
+    const GenericSubstitution *prescribed) const -> bool {
+  const auto prescribedType = [&](GenericParameterId id) {
+    return prescribed != nullptr && prescribed->types.contains(id);
+  };
+  const auto prescribedValue = [&](GenericParameterId id) {
+    return prescribed != nullptr && prescribed->values.contains(id);
+  };
   if (pattern.kind == SemanticType::Reference &&
       pattern.arguments.size() == 1) {
     const SemanticType &referent = argument.kind == SemanticType::Reference &&
@@ -3267,7 +3273,7 @@ auto SemanticVisitor::Impl::tryInferTypeArguments(
                                        : argument;
     return tryInferTypeArguments(pattern.arguments[0], referent, parameters,
                                  substitution, expression, conflictingParameter,
-                                 conflictingValueParameter);
+                                 conflictingValueParameter, prescribed);
   }
   const GenericParameterInfo *typeParameter =
       pattern.kind == SemanticType::TypeParameter
@@ -3282,7 +3288,8 @@ auto SemanticVisitor::Impl::tryInferTypeArguments(
       substitution.types.emplace(pattern.genericParameterId, argument);
       return true;
     }
-    if (found->second != argument) {
+    if (found->second != argument &&
+        !prescribedType(pattern.genericParameterId)) {
       if (conflictingParameter != nullptr) {
         *conflictingParameter = pattern.genericParameterId;
       }
@@ -3319,7 +3326,8 @@ auto SemanticVisitor::Impl::tryInferTypeArguments(
             substitution.values.find(pattern.arrayLengthParameterId);
         if (found == substitution.values.end()) {
           substitution.values.emplace(pattern.arrayLengthParameterId, value);
-        } else if (found->second != value) {
+        } else if (found->second != value &&
+                   !prescribedValue(pattern.arrayLengthParameterId)) {
           if (conflictingParameter != nullptr) {
             *conflictingParameter = pattern.arrayLengthParameterId;
           }
@@ -3335,7 +3343,7 @@ auto SemanticVisitor::Impl::tryInferTypeArguments(
       return tryInferTypeArguments(pattern.arguments.front(),
                                    argument.arguments.front(), parameters,
                                    substitution, nullptr, conflictingParameter,
-                                   conflictingValueParameter);
+                                   conflictingValueParameter, prescribed);
     }
     return true;
   }
@@ -3375,7 +3383,8 @@ auto SemanticVisitor::Impl::tryInferTypeArguments(
       continue;
     const auto [found, inserted] =
         substitution.values.emplace(parameter->id, actual);
-    if (!inserted && found->second != actual) {
+    if (!inserted && found->second != actual &&
+        !prescribedValue(parameter->id)) {
       if (conflictingParameter)
         *conflictingParameter = parameter->id;
       if (conflictingValueParameter)
@@ -3406,7 +3415,7 @@ auto SemanticVisitor::Impl::tryInferTypeArguments(
     if (!tryInferTypeArguments(pattern.arguments[index],
                                argument.arguments[index], parameters,
                                substitution, nullptr, conflictingParameter,
-                               conflictingValueParameter)) {
+                               conflictingValueParameter, prescribed)) {
       return false;
     }
   }
@@ -3597,6 +3606,7 @@ auto SemanticVisitor::Impl::tryInstantiateFunction(
       }
     }
   }
+  const GenericSubstitution explicitSubstitution = substitution;
   const std::size_t count =
       std::min(fixedParameterCount(candidate), argumentTypes.size());
   for (std::size_t index = 0; index < count; ++index) {
@@ -3608,7 +3618,8 @@ auto SemanticVisitor::Impl::tryInstantiateFunction(
         index < expressions.size() ? &expressions[index] : nullptr;
     if (!tryInferTypeArguments(
             candidate.parameterTypes[index], argumentTypes[index],
-            candidate.record().genericParameters, substitution, expression)) {
+            candidate.record().genericParameters, substitution, expression,
+            nullptr, nullptr, &explicitSubstitution)) {
       return false;
     }
   }

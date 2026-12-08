@@ -4151,7 +4151,8 @@ private:
                           const std::vector<GenericParameterInfo> &parameters,
                           GenericSubstitution &substitution,
                           const Token &argumentToken,
-                          const ExprPtr *expression = nullptr);
+                          const ExprPtr *expression = nullptr,
+                          const GenericSubstitution *prescribed = nullptr);
 
   bool applyFunctionTypeArguments(
       CallableCandidate &function,
@@ -4160,12 +4161,17 @@ private:
       const std::vector<SemanticType> &argumentTypes, const ExprList &arguments,
       const Token &paren, bool checkedArguments = false);
 
+  // `prescribed` holds the arguments the call writes explicitly. They are not
+  // deduced: an argument of another type is a conversion for the later
+  // argument match to accept or reject, not a deduction conflict. A written
+  // trailing pack must still equal the pack an argument spells.
   [[nodiscard]] bool tryInferTypeArguments(
       const SemanticType &pattern, const SemanticType &argument,
       const std::vector<GenericParameterInfo> &parameters,
       GenericSubstitution &substitution, const ExprPtr *expression = nullptr,
       GenericParameterId *conflictingParameter = nullptr,
-      bool *conflictingValueParameter = nullptr) const;
+      bool *conflictingValueParameter = nullptr,
+      const GenericSubstitution *prescribed = nullptr) const;
 
   [[nodiscard]] bool tryInstantiateFunction(
       const CallableCandidate &candidate,
@@ -5399,6 +5405,11 @@ private:
   [[nodiscard]] bool validateClassPathAliases(const NamePath &path,
                                               const Token &use);
   void resolveClassGenericDefaults(ClassId id);
+  // Checks the constraints that class and enum default resolution deferred,
+  // at the declaration's lexical position.
+  void validateNominalGenericDefaults(
+      const std::vector<GenericParameter> &parameters,
+      const std::vector<GenericParameterInfo> &resolved);
 
   [[nodiscard]] std::vector<GenericParameterInfo>
   makeClassPatternParameters(const ClassDecl &declaration,
@@ -8053,6 +8064,7 @@ private:
     bool allowPackTypeReference = false;
     bool resolvingGenericTypeDefault = false;
     bool deferringTypeAliasConstraints = false;
+    bool deferringNominalDefaultConstraints = false;
     std::vector<DeferredInlineConceptConstraint>
         deferredInlineConceptConstraints;
     LoanFlowState loanFlow;
@@ -8686,6 +8698,8 @@ private:
       requestSession.resolvingGenericTypeDefault;
   bool &deferringTypeAliasConstraints =
       requestSession.deferringTypeAliasConstraints;
+  bool &deferringNominalDefaultConstraints =
+      requestSession.deferringNominalDefaultConstraints;
   std::vector<DeferredInlineConceptConstraint>
       &deferredInlineConceptConstraints =
           requestSession.deferredInlineConceptConstraints;

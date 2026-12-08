@@ -345,6 +345,7 @@ auto SemanticVisitor::Impl::contextualizeFunctionItemArguments(
                                      explicitTypeArguments[explicitType++]);
     }
   }
+  const GenericSubstitution explicitSubstitution = baseSubstitution;
   if (target.ownerClass != 0 &&
       target.dispatchOwner.kind == SemanticType::Class) {
     const GenericSubstitution owner = classSubstitution(target.dispatchOwner);
@@ -384,7 +385,8 @@ auto SemanticVisitor::Impl::contextualizeFunctionItemArguments(
         substitution.types.emplace(pattern.genericParameterId, argument);
         return true;
       }
-      return found->second == argument;
+      return found->second == argument ||
+             explicitSubstitution.types.contains(pattern.genericParameterId);
     }
     if (pattern.kind == SemanticType::Array &&
         pattern.arrayLengthParameterId != 0 &&
@@ -397,7 +399,9 @@ auto SemanticVisitor::Impl::contextualizeFunctionItemArguments(
           substitution.values.find(pattern.arrayLengthParameterId);
       if (found == substitution.values.end()) {
         substitution.values.emplace(pattern.arrayLengthParameterId, length);
-      } else if (found->second != length) {
+      } else if (found->second != length &&
+                 !explicitSubstitution.values.contains(
+                     pattern.arrayLengthParameterId)) {
         return false;
       }
     }
@@ -7914,6 +7918,30 @@ auto SemanticVisitor::Impl::resolveDeferredInlineConceptConstraints() -> void {
     update(info.genericParameters);
   for (EnumInfo &info : registering(enums, registrationFloor.enums))
     update(info.genericParameters);
+}
+
+auto SemanticVisitor::Impl::validateNominalGenericDefaults(
+    const std::vector<GenericParameter> &parameters,
+    const std::vector<GenericParameterInfo> &resolved) -> void {
+  for (const GenericParameter &parameter : parameters) {
+    if (!parameter.defaultType)
+      continue;
+    const auto found =
+        std::find_if(resolved.begin(), resolved.end(),
+                     [&](const GenericParameterInfo &info) {
+                       return info.name.lexeme == parameter.name.lexeme;
+                     });
+    if (found == resolved.end() || !found->defaultType)
+      continue;
+    // Only closed components have an answer here. applyGenericDefaults checks
+    // the rest when a use selects the default.
+    const SemanticType &type = *found->defaultType;
+    auto failure = firstNestedTypeConstraintFailure(type);
+    if (!failure && !containsOpenTypeParameter(type))
+      failure = firstConstraintFailure({*found}, {type});
+    if (failure)
+      reportConstraintFailure(parameter.defaultType->name.last(), *failure);
+  }
 }
 
 auto SemanticVisitor::Impl::resolveGenericParameterDefaults(

@@ -914,7 +914,9 @@ trailing parameters; there is no result-context inference. A written suffix
 must supply every non-defaulted type parameter; once it supplies a value, it
 must also supply every non-defaulted value parameter. An omitted value may
 still be inferred from a fixed-array argument when the suffix writes only type
-arguments. The full concrete values are retained by semantic selection,
+arguments. A written argument is not inferred again: a call argument of another
+type converts to the resulting parameter as it would for a function that is not
+generic, so `same<int64_t>(4)` passes an `int64_t`. The full concrete values are retained by semantic selection,
 concrete reanalysis, HIR, MIR, and the detached lowered instance inventory.
 Constructor-local value parameters remain inference-only, cannot declare a
 default, and cannot shadow an enclosing class or struct generic parameter.

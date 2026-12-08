@@ -1,0 +1,1 @@
+Calls that write their type arguments, such as `convert<int64_t>(4)`, now convert an integer literal or other argument to the parameter type instead of failing with an internal compiler error or finding no overload.
