@@ -434,6 +434,10 @@ private:
                                *stage) != FreshObjectStorage::Element)
           throw BackendUnsupportedError(
               "LLVM nested hierarchy destination is not admitted");
+      }
+      if (hierarchy ||
+          containsHierarchyStorage(session.program().mir(), type)) {
+        // The aggregate's own storage is its producer's destination.
         const MirInstruction *outer = nullptr;
         for (const auto &block : input.blocks)
           for (const auto &candidate : block.instructions)

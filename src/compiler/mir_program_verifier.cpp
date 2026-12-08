@@ -3913,10 +3913,30 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
                   body.findValue(operand.value) == nullptr)
                 return false;
               const auto *producer = linearDefinition(body, operand.value);
-              if (producer != nullptr &&
-                  producer->kind == MirInstructionKind::Move)
+              // The value a conditional initializer chose leaves the temporary
+              // that joined its arms.
+              const auto *joined =
+                  producer != nullptr &&
+                          producer->kind == MirInstructionKind::Move &&
+                          producer->operands.size() == 1
+                      ? body.findPlace(producer->operands.front().place)
+                      : nullptr;
+              const bool moved = producer != nullptr &&
+                                 producer->kind == MirInstructionKind::Move;
+              if (moved &&
+                  (producer->operands.front().kind != MirOperandKind::Move ||
+                   (producer->ownership
+                        ? producer->ownership->kind !=
+                                  OwnershipEventKind::Move ||
+                              producer->ownership->before !=
+                                  OwnershipStateSet::Available ||
+                              producer->ownership->after !=
+                                  OwnershipStateSet::Moved
+                        : joined == nullptr ||
+                              joined->root != MirPlaceRootKind::Temporary ||
+                              !joined->projections.empty())))
                 return false;
-              if (copyable)
+              if (copyable && !moved)
                 return true;
               if (producer != nullptr &&
                   producer->kind == MirInstructionKind::Load)

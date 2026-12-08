@@ -15224,8 +15224,7 @@ auto SemanticVisitor::Impl::analyzeMoveCall(
       containsBorrowedState(symbol->type)) {
     report(variable->name(),
            "std::move cannot consume lambda capture '" +
-               variable->name().lexeme +
-               "', whose type holds a reference.",
+               variable->name().lexeme + "', whose type holds a reference.",
            "GTI-S2018");
     currentType = SemanticType::Unknown;
     return;

@@ -2861,11 +2861,11 @@ verifyHirProgramPlans(const SemanticModel &semantics,
     }
     if (lambdaEntry) {
       const HirLambda *target = program.findLambda(*adapter.lambdaTarget);
-      exactEntry =
-          exactEntry && target != nullptr && target->type == adapter.taskType &&
-          target->returnType == threadTaskResults[index] &&
-          target->parameterTypes.empty() &&
-          adapter.targetInvocation == target->capability;
+      exactEntry = exactEntry && target != nullptr &&
+                   target->type == adapter.taskType &&
+                   target->returnType == threadTaskResults[index] &&
+                   target->parameterTypes.empty() &&
+                   adapter.targetInvocation == target->capability;
     }
     if (adapter.id != index + 1 || adapter.spawnValue == 0 ||
         adapter.taskType == SemanticType::Unknown ||

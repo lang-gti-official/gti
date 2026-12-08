@@ -2578,11 +2578,9 @@ private:
   // Whether a value of `type` can hold a reference or a view of text, judged
   // from its structure alone.
   [[nodiscard]] bool mayCarryBorrow(const SemanticType &type) const;
-  [[nodiscard]] bool
-  borrowCapacity(const SemanticType &current,
-                 std::vector<SemanticType> &capacityVisiting,
-                 std::vector<std::pair<SemanticType, bool>> &capacityResults)
-      const;
+  [[nodiscard]] bool borrowCapacity(
+      const SemanticType &current, std::vector<SemanticType> &capacityVisiting,
+      std::vector<std::pair<SemanticType, bool>> &capacityResults) const;
   // A readonly iterator can yield an independent ordinary value instead of
   // lending an element. Shared by operator and structural range contracts.
   [[nodiscard]] bool readableIteratorValue(const SemanticType &type) const;
