@@ -155,7 +155,8 @@ conservativeMirRetentions(const MirCarrierFlow &flow);
 
 // Storage only this body keeps alive or unchanged: a place it owns, or one
 // it borrows for the call. Text a formal brought in outlives the call.
-[[nodiscard]] bool mirBodyDependency(const MirBody &body, MirLoanId id);
+[[nodiscard]] bool mirBodyDependency(const MirBody &body, MirLoanId id,
+                                     bool writable = false);
 // Storage that outlives this body: the caller's, or a capture's.
 [[nodiscard]] bool mirCallerStorage(const MirBody &body,
                                     const MirCarrierRoot &root);
@@ -214,6 +215,10 @@ public:
                                     bool includeBlockEntries = false);
   [[nodiscard]] MirRetainingStoreEffects
   retainingStores(HirFunctionInstanceId function);
+  // The constructor's parameters whose contents the new object keeps. Those
+  // of an incomplete summary only add obligations.
+  [[nodiscard]] std::vector<std::size_t>
+  constructedFrom(HirConstructorInstanceId constructor);
   [[nodiscard]] MirOuterStores
   outerStores(const MirBody &body,
               const std::vector<SemanticType> &parameterTypes,

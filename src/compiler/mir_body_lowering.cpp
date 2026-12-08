@@ -11947,6 +11947,28 @@ private:
         }
       }
     }
+    // So can an object whose constructor keeps an input in opaque storage.
+    if (construction && retainingAnalysis && value.constructorTarget &&
+        value.borrowOrigin == BorrowOriginKind::None &&
+        mirTypeMayHoldDependencies(value.info.type, value.info.traits) &&
+        hasRetainedCallInput()) {
+      BindingLoanSet contents;
+      for (const auto index :
+           retainingAnalysis->constructedFrom(*value.constructorTarget))
+        // Text arguments have their own ownerless contract.
+        if (index < arguments.size() && index < value.parameterTypes.size() &&
+            value.parameterTypes[index].kind != SemanticType::StringView &&
+            value.parameterTypes[index].kind != SemanticType::CString)
+          contents.groups.merge(loansForValue(arguments[index]).groups);
+      if (!contents.groups.empty() &&
+          std::all_of(contents.groups.begin(), contents.groups.end(),
+                      [&](auto id) {
+                        const auto *held = output.findLoan(id);
+                        return held && held->kind == MirLoanKind::Stored &&
+                               !held->lifecycleBound;
+                      }))
+        copiedCallContents.insert_or_assign(value.id, std::move(contents));
+    }
     if (!copiesReferenceContents &&
         value.borrowOrigin != BorrowOriginKind::None && origin != 0 &&
         (!textFieldResult || heldTextField)) {

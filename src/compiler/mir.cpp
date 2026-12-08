@@ -958,11 +958,12 @@ bool mirLoanRetainsDependency(const MirBody &body, MirLoanId loan,
 
 // Storage only this body keeps alive or unchanged: a place it owns, or one
 // it borrows for the call. Text a formal brought in outlives the call.
-bool mirBodyDependency(const MirBody &body, MirLoanId id) {
+bool mirBodyDependency(const MirBody &body, MirLoanId id, bool writable) {
   const auto *loan = body.findLoan(id);
   if (!loan || loan->kind != MirLoanKind::Stored ||
-      loan->access != AccessMode::ReadOnly || loan->entry || loan->escapes ||
-      loan->storedDependency || loan->lifecycleBound || loan->twoPhase)
+      (loan->access != AccessMode::ReadOnly && !writable) || loan->entry ||
+      loan->escapes || loan->storedDependency || loan->lifecycleBound ||
+      loan->twoPhase)
     return false;
   // Parents precede their children.
   for (const auto *parent = body.findLoan(loan->parent); parent;
@@ -3432,6 +3433,26 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                                 textType(value.info.type);
                        });
   };
+  // An object holding a reference this body took, such as `View(formal)`,
+  // kept where only the caller could protect the referent. A constructor can
+  // set its own fields: its caller sees what they borrow.
+  const auto bodyReference = [&](const MirInstruction &instruction,
+                                 const MirCarrierRoot &target, MirLoanId id) {
+    if (!mirCallerStorage(body, target) || !mirBodyDependency(body, id, true) ||
+        (body.kind != MirBodyKind::Function &&
+         body.kind != MirBodyKind::Destructor &&
+         (body.kind != MirBodyKind::Constructor ||
+          (target.kind == MirPlaceRootKind::This &&
+           instruction.kind != MirInstructionKind::Call))))
+      return false;
+    const auto *loan = body.findLoan(id);
+    return loan->producedBy != 0 &&
+           std::any_of(body.values.begin(), body.values.end(),
+                       [&](const MirValue &value) {
+                         return value.sourceValue == loan->producedBy &&
+                                value.info.type.kind == SemanticType::Class;
+                       });
+  };
   std::unordered_map<MirInstructionId,
                      std::vector<const MirPersistentStorageAccess *>>
       ambient;
@@ -5423,17 +5444,20 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
         for (const auto &[target, held] : stored->second)
           if (held &&
               (mirCallerStorage(body, target) || mirMovedFormal(body, target)))
-            for (const auto loan : *held)
-              if (bodyText(loan)) {
-                auto rejected = failure(body, owner,
-                                        "caller storage keeps text of loan " +
-                                            std::to_string(loan),
-                                        block.id, instruction.id);
-                rejected.errors.back().borrow = {
-                    .kind = MirBorrowRejectionKind::CallerRetention,
-                    .loan = loan};
-                return rejected;
-              }
+            for (const auto loan : *held) {
+              const bool text = bodyText(loan);
+              if (!text && !bodyReference(instruction, target, loan))
+                continue;
+              auto rejected =
+                  failure(body, owner,
+                          "caller storage keeps loan " + std::to_string(loan),
+                          block.id, instruction.id);
+              rejected.errors.back().borrow = {
+                  .kind = text ? MirBorrowRejectionKind::CallerRetention
+                               : MirBorrowRejectionKind::CallerReference,
+                  .loan = loan};
+              return rejected;
+            }
       if (const auto found = ambient.find(instruction.id);
           found != ambient.end()) {
         std::vector<MirPersistentStorageAccess> queried;
