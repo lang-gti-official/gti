@@ -1,5 +1,4 @@
-// A task returned by a call must not be discarded (GTI-S2136); an async
-// function is called, never formed into a function value (GTI-S2139).
+// A task returned by a call must not be discarded (GTI-S2136).
 struct Reply {
   int32_t code;
 };
@@ -11,7 +10,4 @@ async int32_t caller() {
   answer();  //~ ERROR GTI-S2136
   return 0;
 }
-int main() {
-  auto start = answer;  //~ ERROR GTI-S2139
-  return 0;
-}
+int main() { return 0; }

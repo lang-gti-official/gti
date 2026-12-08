@@ -341,6 +341,18 @@ auto SemanticVisitor::Impl::validateAsyncLambdaCallee(const Call &call)
   return false;
 }
 
+// The same holds for an async function value whose task borrows an argument.
+auto SemanticVisitor::Impl::validateGenericTaskCall(const Call &call) -> bool {
+  if (immediateTaskCalls.contains(&call) || !callableSignatureRequirement(call))
+    return true;
+  diagnostics.push_back(makeDiagnostic(
+      DiagnosticId::AsyncFormNotSupported, expressionToken(call.callee()),
+      {"A generic callable that is an async function with borrowed parameters "
+       "must be awaited where it is called: its task borrows its arguments, "
+       "so it cannot be kept, returned or erased into a function wrapper."}));
+  return false;
+}
+
 // The call's loan contract is an async member's: the task borrows the
 // receiver, here the closure, and every borrowing argument. Loan analysis
 // reads the equivalent call of a function whose first parameter is a

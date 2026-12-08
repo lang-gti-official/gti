@@ -1,0 +1,122 @@
+// A task's result may be, or hold, an object with virtual functions, such as
+// a function wrapper. What it owns is destroyed exactly once.
+//@ run-pass
+import std.async;
+import std.format;
+import std.functional;
+import std.io;
+import std.memory;
+import std.optional;
+import std.utility;
+
+class Noisy {
+  mut int32_t id;
+
+public:
+  Noisy(int32_t id) : id(id) {}
+  Noisy(Noisy& other) = delete;
+  Noisy(Noisy&& other) = default;
+  int32_t get() { return this.id; }
+  ~Noisy() { std::println("drop {}", this.id); }
+};
+
+using job = std::move_only_function<int32_t()>;
+
+async job named(int32_t id) {
+  await std::async::yield_now();
+  Noisy noisy{id};
+  job f{[noisy = std::move(noisy)]() -> int32_t { return noisy.get(); }};
+  return std::move(f);
+}
+
+async job passed(job f) {
+  await std::async::yield_now();
+  return std::move(f);
+}
+
+async job chained(int32_t id) { return await named(id); }
+
+async std::optional<job> maybe(bool yes) {
+  await std::async::yield_now();
+  if (!yes) {
+    return std::nullopt;
+  }
+  return std::optional<job>(await named(40));
+}
+
+async expected<job, int32_t> fallible(bool ok) {
+  if (!ok) {
+    return unexpected(-1);
+  }
+  return await named(50);
+}
+
+async expected<int32_t, int32_t> through(bool ok) {
+  auto f = ?await fallible(ok);
+  return f();
+}
+
+class Shape {
+public:
+  Shape() = default;
+  virtual int32_t area() { return 0; }
+};
+
+class Square : public Shape {
+  int32_t side;
+  std::unique_ptr<Noisy> noisy;
+
+public:
+  Square(int32_t side) : side(side), noisy(std::make_unique<Noisy>(side)) {}
+  Square(Square& other) = delete;
+  Square(Square&& other) = default;
+  int32_t area() override { return this.side * this.side; }
+};
+
+int32_t measure(Shape& shape) { return shape.area(); }
+
+async Square square(int32_t side) {
+  await std::async::yield_now();
+  Square made{side};
+  return std::move(made);
+}
+
+async std::transfer_function<int32_t(int32_t)> scaled(int32_t by) {
+  std::transfer_function<int32_t(int32_t)> f{[by](int32_t n) -> int32_t { return n * by; }};
+  return std::move(f);
+}
+
+async int main() {
+  {
+    auto f = await named(1);
+    std::println("call {}", f());
+    auto g = await passed(std::move(f));
+    std::println("passed {}", g());
+  }
+  std::println("chained {}", (await chained(2))());
+  [[discard]] await named(3);
+  {
+    auto task = named(4);
+    await std::async::yield_now();
+    std::println("kept {}", (await std::move(task))());
+  }
+  std::println("cancelled {}", (await std::async::cancel(named(5)))());
+  {
+    auto some = await maybe(true);
+    auto none = await maybe(false);
+    std::println("optional {} {}", some.value()(), none.has_value());
+  }
+  auto good = await through(true);
+  auto bad = await through(false);
+  std::println("expected {} {}", good.value(), bad.error());
+  {
+    auto shape = await square(6);
+    std::println("square {}", measure(shape));
+  }
+  std::println("temporary {}", (await square(7)).area());
+  auto scale = await scaled(3);
+  std::println("scaled {}", scale(8));
+  auto lambda = async [](int32_t id) -> job { return await named(id); };
+  std::println("lambda {}", (await lambda(10))());
+  return 0;
+}

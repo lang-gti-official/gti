@@ -88,7 +88,6 @@ Misplaced `async` and `await` used as a name are parser diagnostics
   the call ends, so a task it may still own is `GTI-S2137` at the call, with
   the moved binding as related information. A combinator's task (`all`,
   `race`, `timeout`) is an ordinary task for both codes.
-- `GTI-S2139` rejects an async function used as a function value.
 - `GTI-S2140` rejects an argument that may carry a borrow for a parameter
   that requires one that borrows nothing (`[[unborrowed(parameter)]]`, a
   standard-library-only attribute; `spawn` of a task group is the one use).

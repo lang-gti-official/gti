@@ -5459,6 +5459,7 @@ private:
   asyncBorrowingParameters(std::span<const SemanticType> parameterTypes) const;
   // The closure of an async lambda's call must outlive the task.
   [[nodiscard]] bool validateAsyncLambdaCallee(const Call &call);
+  [[nodiscard]] bool validateGenericTaskCall(const Call &call);
   void recordAsyncLambdaCall(const Call &call, const SemanticType &closureType,
                              AccessMode access,
                              ResolvedLambdaCallInfo &resolved) const;

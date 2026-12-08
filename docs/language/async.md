@@ -45,9 +45,10 @@ destructors, operators, conversions and repeated or
 reference or hold borrowed state, a task included (`GTI-S2133`): the result
 outlives the call.
 
-An async function is called to start a task; it cannot be used as a function
-value, function pointer or callable (`GTI-S2139`). An
-[async lambda](#async-lambdas) can be passed to a generic function instead.
+Calling an async function starts a task. A namespace-scope one that is not
+generic can also be used as a value, like other functions, such as a pool's
+job: `workers.spawn(handle, std::move(connection))`. A call through the value
+starts the task and borrows what a direct call would.
 
 ### The entry point
 

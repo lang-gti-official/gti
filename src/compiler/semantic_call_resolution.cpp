@@ -1087,6 +1087,9 @@ auto SemanticVisitor::Impl::analyzeFunctionItemCall(
       valid = false;
     }
   }
+  if (target->declaration->isAsync() &&
+      !asyncBorrowingParameters(target->parameterTypes).empty())
+    valid = validateGenericTaskCall(call) && valid;
   valid = validateCallableReturn(call, target->returnType) && valid;
   valid =
       validateCallableCapability(call, CallableInvocationCapability::Read) &&
@@ -1105,6 +1108,7 @@ auto SemanticVisitor::Impl::analyzeFunctionItemCall(
                             .borrowOrigin = target->returnBorrowOrigin,
                             .borrowArgument = target->returnBorrowParameter,
                             .borrowAccess = target->returnBorrowAccess,
+                            .borrowArguments = target->returnBorrowParameters,
                             .borrowPlace = target->returnBorrowPlace,
                             .dispatch = CallDispatch::Static,
                             .receiverMode = CallReceiverMode::None};

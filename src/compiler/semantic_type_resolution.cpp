@@ -277,17 +277,6 @@ auto SemanticVisitor::Impl::analyzeFunctionItem(
     diagnostics.emplace_back(std::move(diagnostic));
     return SemanticType::Unknown;
   }
-  // Draft RFC 0015: a callable value's signature cannot say that calling it
-  // starts a task, so an async function is only ever called directly.
-  if (selected->declaration != nullptr && selected->declaration->isAsync()) {
-    Diagnostic diagnostic =
-        makeDiagnostic(DiagnosticId::AsyncFunctionValue, location,
-                       {selected->declaration->name().lexeme});
-    diagnostic.related.push_back({tokenSpan(selected->declaration->name()),
-                                  "Async function declared here."});
-    diagnostics.emplace_back(std::move(diagnostic));
-    return SemanticType::Unknown;
-  }
   const SemanticType itemType = SemanticType::functionItemType(
       selected->id, selected->returnType, selected->parameterTypes);
   semanticModel.recordFunctionItemSelection(

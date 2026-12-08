@@ -1,0 +1,61 @@
+// A pool's job may be an async function.
+//@ run-pass
+//@ execution-profile: concurrent
+import std.async;
+import std.async.pool;
+import std.atomic;
+import std.memory;
+import std.format;
+import std.string;
+
+async int64_t triangle(int64_t n) {
+  mut int64_t total = 0;
+  for (mut int64_t i = 0; i <= n; i++) {
+    total += i;
+    if (i % 100 == 0) {
+      await std::async::yield_now();
+    }
+  }
+  return total;
+}
+
+async int32_t seven() { return 7; }
+
+async std::string shout(std::string text) {
+  await std::async::yield_now();
+  return std::format("{}!", text);
+}
+
+async void count(std::shared_ptr<std::atomic<int32_t>> total) {
+  await std::async::yield_now();
+  [[discard]] total->fetch_add_wrapping(int32_t(1));
+}
+
+async int main() {
+  auto started = std::async::pool::start(2);
+  if (!started) {
+    return 1;
+  }
+  auto workers = std::move(started).value();
+  auto first = workers.run(triangle, int64_t(1000));
+  auto second = workers.run(triangle, int64_t(2000));
+  auto third = workers.run(seven);
+  auto a = await std::move(first);
+  auto b = await std::move(second);
+  auto c = await std::move(third);
+  if (!a || !b || !c || a.value() + b.value() != int64_t(2501500) || c.value() != 7) {
+    return 2;
+  }
+  auto text = await workers.run(shout, std::string("hey"));
+  if (!text || text.value() != "hey!") {
+    return 3;
+  }
+  auto total = std::make_shared<std::atomic<int32_t>>(int32_t(0));
+  for (mut int32_t i = 0; i < 10; i++) {
+    if (!workers.spawn(count, total.clone())) {
+      return 4;
+    }
+  }
+  await std::async::pool::close(std::move(workers));
+  return total->load() == 10 ? 0 : 5;
+}

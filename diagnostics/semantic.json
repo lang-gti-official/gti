@@ -279,15 +279,6 @@
     "arguments": 0
   },
   {
-    "id": "AsyncFunctionValue",
-    "code": "GTI-S2139",
-    "phase": "Semantics",
-    "severity": "Error",
-    "group": "async",
-    "format": "Async function '{0}' cannot be used as a function value; call it to start a task.",
-    "arguments": 1
-  },
-  {
     "id": "UnborrowedArgumentBorrows",
     "code": "GTI-S2140",
     "phase": "Semantics",
