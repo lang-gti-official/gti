@@ -2267,7 +2267,10 @@ stable MIR/source identities, proof kinds, transformation records,
 verification, exact safety outcomes and related places, and exact
 source/emitted/statically-discharged counts per safety family. Counts represent
 local defined-failure outcomes rather than whole instructions. It contains no
-timing or pointer data, so identical inputs produce identical output. GTI proof
+timing or pointer data, so identical inputs produce identical output.
+`verification.enabled` says whether the optimizer checked its own work, which it
+does only under `GTI_COMPILER_VALIDATION`. Without it, `inputValid` covers only
+the operation vocabulary and `outputValid` only failures a pass reported. GTI proof
 remarks are labelled separately from native Clang/GCC optimization remarks.
 Version 3 adds the `sparse-constant` proof/provenance vocabulary; it does not
 serialize transient lattice, loop, or alias snapshots.
