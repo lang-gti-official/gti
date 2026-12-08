@@ -1,0 +1,34 @@
+// A temporary's `operator->` result cannot escape, be assigned through, or alias what the temporary borrows.
+struct Counter {
+  mut int value = 0;
+
+public:
+  Counter() = default;
+  void add(int amount) mut { this.value += amount; }
+  mut int& slot() mut { return this.value; }
+  int& read() { return this.value; }
+};
+
+class Writer {
+  mut Counter& counter;
+
+public:
+  Writer(mut Counter& counter) : counter(counter) {}
+  Writer(Writer& other) = delete;
+  Writer(Writer&& other) = default;
+  Counter&<this> operator->() { return this.counter; }
+  mut Counter&<this> operator->() mut { return this.counter; }
+  ~Writer() {}
+};
+
+Writer write(mut Counter& counter) { return Writer(counter); }
+
+int main() {
+  mut Counter counter{};
+  mut int& field = write(counter)->value;  //~ ERROR GTI-S2017
+  mut int& slot = write(counter)->slot();  //~ ERROR GTI-S2081 //~ ERROR GTI-S2017
+  int value = write(counter)->read();  //~ ERROR GTI-S2081
+  write(counter)->value = 1;  //~ ERROR GTI-S2081
+  write(counter)->add(counter.value);  //~ ERROR GTI-S2017
+  return field + slot + value;
+}

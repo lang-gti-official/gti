@@ -1,0 +1,13 @@
+// Using the empty guard of a refused try_borrow_mut fails.
+//@ run-fail
+//@ exit-code: 70
+//@ stderr-contains: empty_owner_access
+import std.ref_cell;
+
+int main() {
+  std::ref_cell<int> cell{1};
+  auto reader = cell.borrow();
+  mut auto writer = cell.try_borrow_mut();
+  *writer = 2;
+  return *reader;
+}

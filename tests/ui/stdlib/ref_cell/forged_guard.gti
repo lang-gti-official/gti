@@ -1,0 +1,11 @@
+// Applications cannot build a guard without borrowing.
+import std.memory;
+import std.ref_cell;
+import std.string;
+
+int main() {
+  std::ref_cell<int> cell{1};
+  std::ref_cell_mut_guard<int> guard{cell, nullptr};  //~ ERROR GTI-S2058
+  gti_internal::ref_cell_node<int>* node = nullptr;  //~ ERROR GTI-S2058
+  return 0;
+}

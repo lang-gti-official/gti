@@ -42,6 +42,7 @@
     "process": "std/process.gti",
     "queue": "std/queue.gti",
     "random": "std/random.gti",
+    "ref_cell": "std/ref_cell.gti",
     "regex": "std/regex.gti",
     "resource": "std/resource.gti",
     "resource_vector": "std/resource_vector.gti",

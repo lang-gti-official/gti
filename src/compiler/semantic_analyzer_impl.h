@@ -6959,6 +6959,13 @@ private:
 
   [[nodiscard]] bool
   freshTemporaryMethodSupported(const CallableCandidate &function) const;
+
+  [[nodiscard]] bool
+  freshTemporaryMutableArrow(const CallableCandidate &function) const;
+
+  // `temporary->`, where `operator->` borrows a temporary that itself stores
+  // a reference.
+  [[nodiscard]] bool temporaryCarrierArrow(const Get &member) const;
   // A read-only method that returns one direct text field of its receiver
   // (L-OWN-02).
   [[nodiscard]] bool

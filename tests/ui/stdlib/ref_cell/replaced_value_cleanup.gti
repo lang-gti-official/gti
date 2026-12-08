@@ -1,0 +1,42 @@
+// A value's destructor that reaches its own cell sees the live borrow, or no cell at all.
+//@ run-pass
+//@ stdout: busy
+//@ stdout: free
+//@ stdout: gone
+import std.io;
+import std.memory;
+import std.ref_cell;
+
+struct Value {
+  mut std::weak_ptr<std::ref_cell<Value>> self{};
+
+public:
+  Value() = default;
+  Value(Value& other) = delete;
+  Value(Value&& other) = default;
+  void attach(std::weak_ptr<std::ref_cell<Value>> self) mut { this.self = std::move(self); }
+  ~Value() {
+    auto cell = this.self.lock();
+    if (cell == nullptr) {
+      std::println("gone");
+    } else if (cell->try_borrow()) {
+      std::println("free");
+    } else {
+      std::println("busy");
+    }
+  }
+};
+
+int main() {
+  auto cell = std::make_shared<std::ref_cell<Value>>(Value());
+  cell->borrow_mut()->attach(cell.downgrade());
+  {
+    // The old value is destroyed in place, under the write guard.
+    mut auto guard = cell->borrow_mut();
+    *guard = Value();
+  }
+  cell->borrow_mut()->attach(cell.downgrade());
+  { Value old = cell->replace(Value()); }
+  cell->borrow_mut()->attach(cell.downgrade());
+  return 0;
+}

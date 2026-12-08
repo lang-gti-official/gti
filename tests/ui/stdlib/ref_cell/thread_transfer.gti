@@ -1,0 +1,31 @@
+// A cell moves into a worker when its value can; only the worker then reaches it.
+//@ run-pass
+//@ execution-profile: concurrent
+import std.memory;
+import std.ref_cell;
+import std.thread;
+
+static_assert(std::transferable<std::ref_cell<int>>);
+static_assert(!std::shareable<std::ref_cell<int>>);
+static_assert(!std::transferable<std::shared_ptr<std::ref_cell<int>>>);
+static_assert(!std::shareable<std::shared_ptr<std::ref_cell<int>>>);
+static_assert(!std::transferable<std::weak_ptr<std::ref_cell<int>>>);
+static_assert(!std::transferable<std::ref_cell<std::shared_ptr<std::ref_cell<int>>>>);
+static_assert(!std::transferable<std::ref_cell_guard<int>>);
+static_assert(!std::shareable<std::ref_cell_guard<int>>);
+static_assert(!std::transferable<std::ref_cell_mut_guard<int>>);
+static_assert(!std::shareable<std::ref_cell_mut_guard<int>>);
+
+int main() {
+  std::ref_cell<int> cell{4};
+  { mut auto guard = cell.borrow_mut(); *guard += 1; }
+  mut std::thread_result<int> result{};
+  auto started = result.start([owned = std::move(cell)]() -> int {
+    { mut auto guard = owned.borrow_mut(); *guard += 1; }
+    return *owned.borrow();
+  });
+  if (!started) { return 1; }
+  auto joined = result.join();
+  if (!joined || joined.value() != 6) { return 2; }
+  return 0;
+}
