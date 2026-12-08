@@ -224,7 +224,9 @@ them. A public wrapper name or emitted C++ type never grants either fact.
 
 Ordinary classes and aggregates derive both facts structurally through every
 state-bearing base, field, active alternative, capture, and lifecycle rule.
-Recursive nominal values use a cycle-aware fixed point. Interface-erased
+Recursive nominal values use a cycle-aware greatest fixed point: a type on a
+cycle has a capability only if every assumption made to close the cycle then
+holds for the type it was made about. Interface-erased
 values require an explicit interface capability and proof by every
 implementation. Thread affinity is not visible in an integer or opaque-pointer
 representation, so a nominal type may safely opt out. Declaring a cleanup body
@@ -583,7 +585,11 @@ borrowing lane of `values` may supply its result. Its symbolic body may
 relay a generic callable's reference result there, as in
 `return callable(values...);`; each concrete instance checks that the
 relayed borrow reaches only those lanes. A call through such a method or
-operator binds every lane its instance expands, not only the first.
+operator binds every lane its instance expands, not only the first. A method's
+own region over a pack, `mut R&<a> invoke<lifetime a>(Args<a>... values)`,
+relays the same way, including as an interface requirement: an override may
+not add a supplier its base does not name (`GTI-S2042`). Because such a result
+never comes from the receiver, a mutable one does not need a `mut` receiver.
 
 A type alias may name a reference only when the reference's region is one of
 the alias's own lifetime parameters, as in
@@ -773,7 +779,9 @@ use, such as `read(make_owner().get())` or `parse(make_text().view())`.
 The returned loan ends before the temporary is destroyed, including when a
 later argument or the consuming call fails. Binding that result beyond the
 full expression or returning it remains rejected; no temporary lifetime is
-extended. Mutable borrowed results remain outside this capability.
+extended. One mutable borrowed result is part of this capability: a mutable
+`operator->` on a fresh temporary reaches the member it names, as in
+`cell.borrow_mut()->add(1)`. Other mutable borrowed results remain outside it.
 
 A fresh class or struct containing a statically proven set of stored owner
 dependencies may also supply one immediate ordinary read-only or mutable method
@@ -794,6 +802,13 @@ errors. Consequently, a later argument or operand cannot read an exclusively
 borrowed owner merely because the immediate service method already returned.
 A mutable method on a carrier with a shared owner dependency may mutate its
 own fields; it does not upgrade that shared dependency to exclusive access.
+
+The same rule covers a member that such a carrier's `operator->` reaches. The
+method it calls must also return `void`, a scalar or an owned value, and the
+member cannot be assigned: `make_guard(owner)->view()` and
+`make_guard(owner)->field = value` are `GTI-S2081`. Name the guard first. A
+carrier whose `operator->` returns one of its class regions supplies its
+owner's storage instead and is not limited this way.
 
 This permission does not allow retaining a reference or address to the
 temporary, exporting a borrowed result from its method, moving its owner while
@@ -1577,7 +1592,9 @@ read-only declaration records a shared range loan and a loop-bounded read-only
 element loan. A `mut T&` or `mut auto&` declaration records one exclusive range
 loan plus one mutable child element loan per iteration. The child ends before
 increment or every loop exit; while the parent remains active it rejects every
-overlapping owner read, mutation, move, drop, or second traversal. Both
+overlapping owner read, mutation, move, drop, or second traversal. A shared
+value borrowed from one element [can be kept](ranges.md#keeping-a-view-of-an-element)
+while the loop changes later ones. Both
 self-contained iterators and confined owner-tied iterators are supported.
 Fixed arrays use an indexed place rather than a pointer; an owned nominal
 temporary is transferred into loop storage and destroyed once after all range
@@ -1586,6 +1603,23 @@ a raw pointer or public intrinsic for iteration; see [`ranges.md`](ranges.md).
 For exact `named_expected.value()` read-only sources, the shared range loan is
 instead rooted in the complete named `expected` and begins only after the
 checked extraction succeeds.
+
+### Disjoint cursor elements
+
+`[[unsafe_disjoint]]` on a class or struct asserts, for its use as the cursor of
+a [mutable range loop](ranges.md#keeping-a-view-of-an-element), that:
+
+- each `operator*() mut` after an `operator++()` returns an element that does
+  not overlap, own or belong to any element returned earlier in the traversal;
+- `operator++()`, the comparison and the cursor's destructor do not change
+  elements already returned; and
+- the elements live in the range's storage, not in the cursor.
+
+The loop may then keep a shared borrow of an earlier element while it changes a
+later one. It is an unsafe obligation of the cursor's author, like Rust's
+`unsafe` mutable slice iterator: a false assertion can make safe callers
+unsound. It grants nothing outside range loops, takes no arguments, may occur
+only once, and applies to classes and structs, not interfaces (`GTI-S2059`).
 
 ## Raw Pointers And Ownership
 
@@ -2099,18 +2133,22 @@ mutable view binding for invocation. Neither construction allocates or copies
 the callable. There is no empty/null/default view. The callable and everything
 it borrows must remain valid for all uses of the view.
 
-A signature whose result is a read-only reference carries a result-origin
-contract inferred like a free function's: exactly one read-only reference
-parameter of the signature owns the result, and a reference to an erased
-object is never an origin (a typed referent is reached through it only by
-exact restoration). The callable a view or invocation pointer is built from
-must publish the same origin, and each invocation's result borrows the
-argument at that position:
+A signature whose result is a reference carries a result-origin contract
+inferred like a free function's: exactly one reference parameter of the
+result's own access owns the result (a read-only reference for `R&`, a mutable
+one for `mut R&`), and a reference to an erased object is never an origin (a
+typed referent is reached through it only by exact restoration). The callable a
+view or invocation pointer is built from must publish the same origin, and each
+invocation's result borrows the argument at that position, never the view:
 
 ```gti
 int& head(std::vector<int>& values) { return values[0u]; }
 std::function_ptr<int&(std::vector<int>&)> first{head};
 int& front = first(values);   // borrows `values`, not the pointer
+
+auto middle = [](mut std::vector<int>& values) -> mut int& { return values[1u]; };
+std::function_ref<mut int&(mut std::vector<int>&)> pick{middle};
+pick(values) = 4;             // exclusively borrows `values` for the statement
 ```
 
 Under RFC 0004 signature contracts, a signature whose eligible read-only
@@ -2119,8 +2157,20 @@ reference parameters share the result's region, as in
 invocation keeps every such argument borrowed, and the target the pointer is
 built from may borrow any subset of them. (Signature types erase regions, so
 two eligible parameters always form this union.) Without signature contracts
-two eligible parameters are ambiguous. A mutable reference result and a
-borrowed-state class result are rejected before the view exists.
+two eligible parameters are ambiguous. A mutable reference result names one
+exclusive owner, so a signature with no mutable reference parameter or several
+is always rejected (`GTI-S2093`), as are a read-only result over a mutable
+parameter and a borrowed-state class result.
+
+The owning `std::move_only_function` has the same reference-result forms,
+`R&(Args...)` and `mut R&(Args...)`, each also with the `mut` receiver. Its
+result's region is one that the invocation binds and that only the arguments
+supply, so the result outlives the wrapper but not the argument. A signature
+type names no regions: `R&` needs exactly one reference parameter, read-only,
+and `mut R&` exactly one mutable reference parameter. Constructing or replacing
+the target of any other signature is `GTI-S2079`. A target whose result comes
+from a capture, its own storage, static storage or another argument is rejected
+where the wrapper is constructed.
 
 A signature whose result is `std::string_view` or `c_string` names no origin,
 so an invocation through the pointer or view returns ownerless text and keeps
@@ -2192,12 +2242,34 @@ an ordinary value or raw pointer. A captureless lambda does not require a
 mutable closure binding merely because it modifies an explicit argument.
 These contracts require no runtime borrow bookkeeping or heap allocation.
 
-Signature-erased `std::function_ref` and `std::function_ptr` retain their
-existing read-only result contract derived from a read-only signature
-parameter. The new mutable-result and read-only-from-mutable forms apply to
-direct and concrete generic invocation; unsupported erased conversions are
-diagnosed before code generation. Named functions retain their existing
-inference and explicit result-region rules.
+Signature-erased `std::function_ref`, `std::function_ptr` and
+`std::move_only_function` carry a read-only result derived from a read-only
+signature parameter or a mutable one derived from a mutable parameter. The
+read-only-from-mutable form applies to direct invocation only; unsupported
+erased conversions are diagnosed before code generation. Named functions retain
+their existing inference and explicit result-region rules.
+
+A generic body may use a callable's reference result in any expression when a
+requirement states it. The requirement's region names the argument the result
+borrows, so the body is checked against that argument at its definition and
+again in each instance:
+
+```gti
+concept finds<F, T, U> = requires(F& find, mut T&<a> state) {
+  { find(state) } -> mut U&<a>;
+};
+void reset<F>(F find, mut Page& page) requires finds<F, Page, Counter> {
+  find(page).n = 0;
+  mut Counter& counter = find(page);  // exclusively borrows `page`
+  counter.n += 1;
+}
+```
+
+The requirement is exact, including its access: a read-only result over a
+mutable argument (`{ find(state) } -> U&<a>` with `mut T&<a> state`) proves
+nothing in a generic body, and neither does a mutable argument the body can
+only read. The callable may be a parameter, a local, a field or a closure
+capture.
 
 A generic callable invoked where its body requires a copyable value without
 borrowed state, as in `int observe<F>(F& callback) { return callback(0); }`,
@@ -2207,8 +2279,8 @@ type, such as `int&<static> fixed(int)` or
 region (fresh per invocation, an elided input region, or `static`) governs
 the reference, and the caller reads one value through it within the
 invocation's full-expression; no borrow outlives the call. Binding that
-result to a reference inside the generic body still requires a declared
-result relationship.
+result to a reference inside the generic body requires the result relationship
+to be stated, by a requirement as above or by the body's own result region.
 
 A generic relay names the parameter its result borrows with a result region; each concrete instance
 verifies that the selected callable's own origin reaches exactly that
@@ -2426,6 +2498,55 @@ payload's storage, until the final weak credit is released. The current source
 weak handle, like the source strong handle, occupies 16 bytes on supported
 64-bit native targets under the same general null-state proof; this remains
 an implementation detail, not a frozen ABI.
+
+### Shared Mutation On One Thread
+
+`std::ref_cell<T>` in `std.ref_cell` owns one value that shared owners can
+change. It checks the borrow rules while the program runs, in every execution
+profile:
+
+```gti
+auto favorites = std::make_shared<std::ref_cell<Favorites>>(Favorites());
+auto other = favorites.clone();
+favorites->borrow_mut()->add(42);
+int n = other->borrow()->size();
+```
+
+| Operation | Receiver | Result |
+| --- | --- | --- |
+| `borrow()` | read-only | a `ref_cell_guard<T>`; fails while a write guard is live |
+| `borrow_mut()` | read-only | a `ref_cell_mut_guard<T>`; fails while any guard is live |
+| `try_borrow()`, `try_borrow_mut()` | read-only | the same guard, or an empty one on a conflict |
+| `replace(value)`, `take()`, `swap(other)` | read-only | exchange whole values under write borrows |
+| `get_mut()` | `mut` | `mut T&` without a run-time check |
+| `into_inner()` | consumed | the value |
+
+A refused borrow is a `GTI-R0017` panic that reports the caller's location and
+which kind of borrow was live. An empty guard converts to `false`, and using
+it raises `empty_owner_access`.
+
+Guards are move-only. A guard borrows its cell, and through it the handle that
+supplied the cell; a reference obtained from a guard borrows the guard. All of
+these are ordinary checked borrows. Destroying the guard ends its borrow, on
+every exit including a defined failure. A guard that is a temporary lasts until
+the end of its full expression, so `cell.borrow_mut()->add(cell.borrow()->size())`
+is a conflict. There is no poisoning: after a failure unwinds a write guard,
+the cell can be borrowed again and holds whatever the failing code left.
+
+A cell never becomes shared between threads: it is not share-capable, so a
+`std::shared_ptr` to one is neither share- nor transfer-capable, and no
+program-wide cell exists under the concurrent profile. The cell itself is
+transfer-capable when `T` is. Guards are neither. Use `std::mutex<T>` for
+state that several threads change.
+
+`T` must be movable and contain no checked borrow, so a cell cannot be used to
+keep a short borrow in a longer-lived value. The value lives in its own
+allocation, which is the one that raw-pointer writes change; the cell's fields
+stay constant, and read-only references keep their ordinary meaning.
+
+Two strong owners that reach each other through cells are never destroyed.
+This leak is defined behaviour, as with any `std::shared_ptr` cycle: make the
+back reference a `std::weak_ptr<std::ref_cell<T>>`.
 
 ## Nullability And Allocation Failure
 

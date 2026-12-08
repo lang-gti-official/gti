@@ -3312,8 +3312,10 @@ auto SemanticVisitor::Impl::classifyExpression(const Expr &expr,
       if (resolved->borrowOrigin == BorrowOriginKind::Argument &&
           resolved->borrowArgument <
               resolvedCallArgumentCount(call, resolved)) {
-        const ExpressionInfo *sourceInfo = semanticModel.findExpression(
-            **resolvedCallArgument(call, resolved, resolved->borrowArgument));
+        const ExprPtr *argument =
+            resolvedCallArgument(call, resolved, resolved->borrowArgument);
+        const ExpressionInfo *sourceInfo =
+            semanticModel.findExpression(**argument);
         const bool ownerlessCStringSource =
             type.kind == SemanticType::CString && sourceInfo != nullptr &&
             (sourceInfo->type.kind == SemanticType::CString ||
@@ -3321,7 +3323,8 @@ auto SemanticVisitor::Impl::classifyExpression(const Expr &expr,
              sourceInfo->type.kind == SemanticType::NullPtr);
         if (sourceInfo != nullptr &&
             (sourceInfo->type.kind == type.kind || ownerlessCStringSource) &&
-            !sourceInfo->traits.containsBorrowedState) {
+            !sourceInfo->traits.containsBorrowedState &&
+            !viewsOwnerText(argument->get())) {
           return expressionInfo(std::move(type));
         }
       }
@@ -9146,10 +9149,50 @@ auto SemanticVisitor::Impl::freshTemporaryMethodSupported(
        (function.returnType.kind == SemanticType::Reference &&
         function.returnType.referenceAccess == AccessMode::ReadOnly &&
         !textReference));
-  return readObservation || receiverClassRegionRelay(function) ||
+  return readObservation || freshTemporaryMutableArrow(function) ||
+         receiverClassRegionRelay(function) ||
          (function.returnType.kind != SemanticType::Reference &&
           function.returnBorrowOrigin == BorrowOriginKind::None &&
           !containsBorrowedState(function.returnType));
+}
+
+auto SemanticVisitor::Impl::freshTemporaryMutableArrow(
+    const CallableCandidate &function) const -> bool {
+  // `temporary->member` uses an exclusive receiver-tied result for that one
+  // member step, as a read observation does. Other mutable accessors, whose
+  // result could be assigned, bound or passed on, stay unsupported.
+  return function.declaration != nullptr &&
+         function.declaration->operatorName() &&
+         function.declaration->operatorName()->kind ==
+             OverloadedOperator::Arrow &&
+         function.receiverMutability == ReceiverMutability::Mutable &&
+         function.returnBorrowOrigin == BorrowOriginKind::Receiver &&
+         function.returnBorrowAccess == AccessMode::Mutable &&
+         function.returnType.kind == SemanticType::Reference &&
+         function.returnType.referenceAccess == AccessMode::Mutable;
+}
+
+auto SemanticVisitor::Impl::temporaryCarrierArrow(const Get &member) const
+    -> bool {
+  const ExpressionInfo *object = semanticModel.findExpression(*member.object());
+  if (object == nullptr || object->category != ValueCategory::Value ||
+      object->type.kind != SemanticType::Class ||
+      !object->traits.containsBorrowedState)
+    return false;
+  const ResolvedOperatorInfo *arrow =
+      semanticModel.findProjectionOperator(member);
+  if (arrow == nullptr || arrow->kind != OverloadedOperator::Arrow)
+    arrow = semanticModel.findOperator(member);
+  if (arrow == nullptr || arrow->kind != OverloadedOperator::Arrow ||
+      arrow->declaration == nullptr ||
+      arrow->borrowOrigin != BorrowOriginKind::Receiver)
+    return false;
+  // A result written in a class region is what the carrier stores: its
+  // external owner's storage, which outlives the temporary.
+  const auto lifetime =
+      explicitLifetimeResult(*arrow->declaration, {}, object->type.classId);
+  return !(lifetime.kind == ExplicitLifetimeResult::Kind::Region &&
+           lifetime.classBinder);
 }
 
 auto SemanticVisitor::Impl::receiverClassRegionRelay(
@@ -9252,7 +9295,8 @@ auto SemanticVisitor::Impl::receiverModeForObject(
       (info == nullptr || !info->traits.containsBorrowedState ||
        ephemeralBorrowResultSupported(function) ||
        (isTextDependentValue(*info) && receiverTextFieldRelay(function)) ||
-       receiverClassRegionRelay(function)) &&
+       receiverClassRegionRelay(function) ||
+       freshTemporaryMutableArrow(function)) &&
       (freshTemporaryReceiverValue(receiver).eligible ||
        (consumingReceiverValue(receiver) && !virtualCarrierProducer()))) {
     return function.receiverMutability == ReceiverMutability::Mutable

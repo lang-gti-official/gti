@@ -2598,8 +2598,8 @@ const SemanticType *functionPointerSignature(const MirProgram &program,
              : nullptr;
 }
 
-// A signature whose result is a read-only reference carries a result-origin
-// contract: exactly one read-only reference parameter owns the result. A
+// A signature whose result is a reference carries a result-origin contract:
+// exactly one reference parameter of the result's access owns the result. A
 // reference to an erased object is a weak candidate, considered only when no
 // typed reference parameter is eligible (semantics applies the same rule).
 std::optional<std::size_t>
@@ -2607,9 +2607,9 @@ functionPointerSignatureOrigin(const MirProgram &program,
                                const SemanticType &signature) {
   if (signature.kind != SemanticType::FunctionSignature ||
       signature.arguments.empty() ||
-      signature.arguments.front().kind != SemanticType::Reference ||
-      signature.arguments.front().referenceAccess != AccessMode::ReadOnly)
+      signature.arguments.front().kind != SemanticType::Reference)
     return std::nullopt;
+  const AccessMode access = signature.arguments.front().referenceAccess;
   std::vector<SemanticType> parameters;
   for (const auto &parameter : std::span(signature.arguments).subspan(1))
     SemanticType::appendExpandedArgument(parameters, parameter);
@@ -2622,18 +2622,18 @@ functionPointerSignatureOrigin(const MirProgram &program,
                                     CompilerCapabilityTypeKind::ErasedObject;
                        });
   };
-  const auto readOnlyReference = [&](const SemanticType &parameter) {
+  const auto eligible = [&](const SemanticType &parameter) {
     return parameter.kind == SemanticType::Reference &&
-           parameter.referenceAccess == AccessMode::ReadOnly;
+           parameter.referenceAccess == access;
   };
   const bool typedCandidate = std::any_of(
       parameters.begin(), parameters.end(), [&](const SemanticType &parameter) {
-        return readOnlyReference(parameter) && !erased(parameter);
+        return eligible(parameter) && !erased(parameter);
       });
   std::optional<std::size_t> origin;
   for (std::size_t index = 0; index < parameters.size(); ++index) {
     const SemanticType &parameter = parameters[index];
-    if (!readOnlyReference(parameter) || (typedCandidate && erased(parameter)))
+    if (!eligible(parameter) || (typedCandidate && erased(parameter)))
       continue;
     if (origin)
       return std::nullopt;
@@ -2789,7 +2789,7 @@ bool functionPointerOperation(const MirProgram &program,
           instruction.info.type != result.arguments.front() ||
           instruction.borrowOrigin != BorrowOriginKind::Argument ||
           instruction.borrowArgument != *origin + 1 ||
-          instruction.borrowAccess != AccessMode::ReadOnly)
+          instruction.borrowAccess != result.referenceAccess)
         return false;
     } else if (instruction.info.type != result ||
                instruction.borrowOrigin != BorrowOriginKind::None ||
@@ -2809,10 +2809,13 @@ bool functionPointerOperation(const MirProgram &program,
         if (!origin)
           return targetOrigin == BorrowOriginKind::None;
         if (targetOrigin != BorrowOriginKind::Argument ||
-            targetAccess != AccessMode::ReadOnly)
+            targetAccess != result.referenceAccess)
           return false;
         if (origins.empty())
-          return targetParameter == *origin;
+          return targetParameter == *origin &&
+                 std::all_of(
+                     targetSeveral.begin(), targetSeveral.end(),
+                     [&](std::size_t supplier) { return supplier == *origin; });
         // Under the union contract the target borrows any subset of them.
         const auto eligible = [&](std::size_t supplier) {
           return std::find(origins.begin(), origins.end(), supplier) !=

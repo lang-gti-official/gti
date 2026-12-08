@@ -1,0 +1,17 @@
+// A shared_ptr to a cell cannot reach another thread.
+//@ execution-profile: concurrent
+import std.memory;
+import std.ref_cell;
+import std.thread;
+
+int main() {
+  auto cell = std::make_shared<std::ref_cell<int>>(1);
+  auto weak = cell.downgrade();
+  auto other = cell.clone();
+  auto first = std::thread::start([owned = std::move(other)]() -> void {});  //~ ERROR GTI-S2084
+  auto second = std::thread::start([owned = std::move(weak)]() -> void {});  //~ ERROR GTI-S2084
+  // The inner handle may still be shared with this thread.
+  std::ref_cell<std::shared_ptr<std::ref_cell<int>>> nested{cell.clone()};
+  auto third = std::thread::start([owned = std::move(nested)]() -> void {});  //~ ERROR GTI-S2084
+  return 0;
+}

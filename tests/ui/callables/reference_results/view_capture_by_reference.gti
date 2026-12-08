@@ -1,0 +1,15 @@
+// A result from a reference capture cannot construct a view or invocation pointer.
+import std.functional;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+int main() {
+  mut Counter saved{};
+  auto target = [mut &saved](mut Page& q) -> mut Counter& { return saved; };  //~ ERROR GTI-S2017
+  std::function_ref<mut Counter&(mut Page&)> write{target};
+  {
+    Counter saved{};
+    auto source = [&saved](Page& q) -> Counter& { return saved; };  //~ ERROR GTI-S2017
+    std::function_ref<Counter&(Page&)> read{source};
+  }
+  return 0;
+}

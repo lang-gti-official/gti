@@ -85,7 +85,7 @@ namespace std {
       }
     };
 
-    class forward_list_mut_iterator<T> {
+    [[unsafe_disjoint]] class forward_list_mut_iterator<T> {
       mut std::unique_ptr<forward_list_node<T>>& root;
       mut forward_list_node<T>* current = nullptr;
 

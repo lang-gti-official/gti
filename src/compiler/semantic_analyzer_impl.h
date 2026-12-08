@@ -1621,6 +1621,10 @@ private:
     // This binding holds a borrowed dependency (a reference's referent or a
     // borrowed-state value's owner), whatever loan records that dependency.
     bool retainsDependency = false;
+    // This local text view holds an owner's text, though MIR alone records its
+    // loan: a view made through a mutable reference. A call that relays it
+    // yields that owner's text.
+    bool viewsOwnerText = false;
     // This reference binding designates a reference stored in an enum
     // payload, selected by a switch pattern or reborrowed at that same
     // referent. A binding fact, independent of any loan record.
@@ -1896,6 +1900,7 @@ private:
     std::optional<CapabilityCondition> transferCondition;
     std::optional<CapabilityCondition> shareCondition;
     bool unsafeOwned = false;
+    bool unsafeDisjoint = false;
     bool compilerPrivate = false;
     CompilerCapabilityTypeKind compilerCapability =
         CompilerCapabilityTypeKind::None;
@@ -1918,6 +1923,7 @@ private:
 
   struct CapabilityPolicyRegistration {
     std::optional<Token> unsafeOwnedSource;
+    std::optional<Token> unsafeDisjointSource;
     ConcurrencyCapabilityPolicy transfer =
         ConcurrencyCapabilityPolicy::Structural;
     ConcurrencyCapabilityPolicy share = ConcurrencyCapabilityPolicy::Structural;
@@ -2712,6 +2718,8 @@ private:
     std::vector<SymbolId> locals;
   };
   [[nodiscard]] TextValueSources textValueSources(const Expr *expression) const;
+  // Names a local that holds an owner's text, as Symbol::viewsOwnerText says.
+  [[nodiscard]] bool viewsOwnerText(const Expr *expression) const;
   // A local view (a by-value text local or parameter of a body) and whether
   // it holds text a lambda capture provided.
   [[nodiscard]] std::optional<SymbolId>
@@ -3285,6 +3293,10 @@ private:
   // A result written with a region.
   [[nodiscard]] static bool
   hasExplicitBorrowContract(const FunctionDecl &syntax);
+  // Whether a region the function binds names its still-symbolic pack as a
+  // supplier of the result, as in `R&<a> invoke<lifetime a>(Args<a>... args)`.
+  [[nodiscard]] bool
+  packSuppliesResultRegion(const FunctionInfo &function) const;
   // Whether a callable pattern method's result, as this instance types it,
   // borrows from its invocation lanes (see callablePatternResultPack).
   [[nodiscard]] bool
@@ -4385,9 +4397,16 @@ private:
   symbolicRangeMemberReturnType(const SemanticType &rangeType,
                                 std::string_view member) const;
 
-  [[nodiscard]] std::vector<SemanticType>
-  symbolicCallableResultTypes(const SemanticType &receiver,
-                              std::span<const SemanticType> arguments) const;
+  // The result a structural invocation requirement states. A reference result
+  // also states the invocation argument its region names.
+  struct SymbolicCallableResult {
+    SemanticType type = SemanticType::Unknown;
+    std::optional<std::size_t> borrowArgument;
+    bool operator==(const SymbolicCallableResult &) const = default;
+  };
+  [[nodiscard]] std::vector<SymbolicCallableResult>
+  symbolicCallableResults(const Call &call, const SemanticType &receiver,
+                          std::span<const SemanticType> arguments) const;
   [[nodiscard]] std::vector<CallableCandidate> symbolicOperatorRequirements(
       OverloadedOperator kind, const SemanticType &receiverType,
       std::span<const SemanticType> argumentTypes) const;
@@ -6959,6 +6978,13 @@ private:
 
   [[nodiscard]] bool
   freshTemporaryMethodSupported(const CallableCandidate &function) const;
+
+  [[nodiscard]] bool
+  freshTemporaryMutableArrow(const CallableCandidate &function) const;
+
+  // `temporary->`, where `operator->` borrows a temporary that itself stores
+  // a reference.
+  [[nodiscard]] bool temporaryCarrierArrow(const Get &member) const;
   // A read-only method that returns one direct text field of its receiver
   // (L-OWN-02).
   [[nodiscard]] bool

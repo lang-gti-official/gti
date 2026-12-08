@@ -33,11 +33,12 @@ signatureClassReceiver(const ClassDecl &owner) {
 }
 
 // A signature family distinguishes its members by the receiver qualifier and
-// by whether the pattern's result is a checked reference (`R&(Args...)`), so
-// a reference-result specialization can spell its result declarator exactly.
+// by whether the pattern's result is a checked reference (`R&(Args...)` or
+// `mut R&(Args...)`), so a reference-result specialization can spell its
+// result declarator exactly.
 struct SignatureClassKey {
   ReceiverMutability receiver = ReceiverMutability::ReadOnly;
-  bool referenceResult = false;
+  std::optional<AccessMode> referenceResult;
   friend bool operator==(const SignatureClassKey &,
                          const SignatureClassKey &) = default;
 };
@@ -48,10 +49,12 @@ signatureClassKey(const ClassDecl &owner) {
     return std::nullopt;
   }
   const auto &pattern = owner.genericArgumentPatterns().front();
-  return SignatureClassKey{.receiver = *receiver,
-                           .referenceResult =
-                               !pattern.arguments.empty() &&
-                               pattern.arguments.back().reference.has_value()};
+  SignatureClassKey key{.receiver = *receiver};
+  if (!pattern.arguments.empty() && pattern.arguments.back().reference)
+    key.referenceResult = pattern.arguments.back().referenceMutability
+                              ? AccessMode::Mutable
+                              : AccessMode::ReadOnly;
+  return key;
 }
 
 // An argument-profile family has an ordinary type-parameter fallback and
@@ -2594,7 +2597,8 @@ auto SemanticVisitor::Impl::registerClassAttributes(
                     "requirements."
                   : "Classes and structs may use [[no_transfer]], "
                     "[[no_share]], "
-                    "[[unsafe_owned]], [[unsafe_transfer]], and "
+                    "[[unsafe_owned]], [[unsafe_disjoint]], "
+                    "[[unsafe_transfer]], and "
                     "[[unsafe_share]], optionally "
                     "conditioning an unsafe assertion on a type parameter "
                     "with [[unsafe_transfer(T)]] or [[unsafe_share(T)]]; a "
@@ -2813,20 +2817,28 @@ auto SemanticVisitor::Impl::registerClassAttributes(
       } else {
         setPolicy(attribute, false, ConcurrencyCapabilityPolicy::Denied);
       }
-    } else if (attribute.lexeme == "unsafe_owned") {
+    } else if (attribute.lexeme == "unsafe_owned" ||
+               attribute.lexeme == "unsafe_disjoint") {
+      const bool owned = attribute.lexeme == "unsafe_owned";
+      std::optional<Token> &source =
+          owned ? result.unsafeOwnedSource : result.unsafeDisjointSource;
       if (interface) {
         reportInvalid(
             attribute,
-            "An unsafe ownership assertion belongs on a class or struct.");
-      } else if (result.unsafeOwnedSource) {
-        Diagnostic diagnostic =
-            makeDiagnostic("GTI-S2059", DiagnosticPhase::Semantics, attribute,
-                           "Unsafe ownership is declared more than once.");
-        diagnostic.related.push_back({tokenSpan(*result.unsafeOwnedSource),
-                                      "The first assertion is here."});
+            owned ? "An unsafe ownership assertion belongs on a class or "
+                    "struct."
+                  : "An unsafe disjoint-elements assertion belongs on a "
+                    "cursor class or struct.");
+      } else if (source) {
+        Diagnostic diagnostic = makeDiagnostic(
+            "GTI-S2059", DiagnosticPhase::Semantics, attribute,
+            owned ? "Unsafe ownership is declared more than once."
+                  : "Unsafe disjoint elements are declared more than once.");
+        diagnostic.related.push_back(
+            {tokenSpan(*source), "The first assertion is here."});
         diagnostics.emplace_back(std::move(diagnostic));
       } else {
-        result.unsafeOwnedSource = attribute;
+        source = attribute;
       }
     } else if (attribute.lexeme == "unsafe_transfer") {
       if (interface) {
@@ -3350,6 +3362,7 @@ auto SemanticVisitor::Impl::registerClasses(const StmtList &statements,
           .transferCondition = capabilityPolicies.transferCondition,
           .shareCondition = capabilityPolicies.shareCondition,
           .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value(),
+          .unsafeDisjoint = capabilityPolicies.unsafeDisjointSource.has_value(),
           .compilerPrivate =
               compilerPrivateDeclaration(currentSourceUnit, scope),
           .compilerCapability = compilerCapability,
@@ -3527,11 +3540,11 @@ auto SemanticVisitor::Impl::selectClassDefinition(
   if (arguments.size() != 1 ||
       arguments.front().kind != SemanticType::FunctionSignature)
     return id;
-  const SignatureClassKey requested{
-      .receiver = arguments.front().signatureReceiver,
-      .referenceResult =
-          !arguments.front().arguments.empty() &&
-          arguments.front().arguments.front().kind == SemanticType::Reference};
+  const SemanticType &signature = arguments.front();
+  SignatureClassKey requested{.receiver = signature.signatureReceiver};
+  if (!signature.arguments.empty() &&
+      signature.arguments.front().kind == SemanticType::Reference)
+    requested.referenceResult = signature.arguments.front().referenceAccess;
   for (ClassId member : family.definitionFamilyMembers) {
     const auto &candidate = classInfo(member);
     if (signatureClassKey(*candidate.declaration) == requested) {
@@ -5015,7 +5028,8 @@ auto SemanticVisitor::Impl::registerClassSpecializations(
         .sharePolicy = capabilityPolicies.share,
         .transferPolicySource = capabilityPolicies.transferSource,
         .sharePolicySource = capabilityPolicies.shareSource,
-        .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value()});
+        .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value(),
+        .unsafeDisjoint = capabilityPolicies.unsafeDisjointSource.has_value()});
     classInfo(*primaryId).hasExactSpecializations = true;
     exactClassSpecializations.push_back(
         {.primary = *primaryId,
@@ -6231,11 +6245,23 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
         diagnostics.emplace_back(std::move(diagnostic));
         validOverride = false;
       }
+      // A call through the base keeps only the base's suppliers borrowed, so
+      // an override cannot also return what another parameter lends it.
+      const bool widensSuppliers = std::any_of(
+          candidate.returnBorrowParameters.begin(),
+          candidate.returnBorrowParameters.end(), [&](std::size_t supplier) {
+            const auto &admitted = base.returnBorrowParameters;
+            return std::find(admitted.begin(), admitted.end(), supplier) ==
+                       admitted.end() &&
+                   (base.returnBorrowOrigin != BorrowOriginKind::Argument ||
+                    supplier != base.returnBorrowParameter);
+          });
       if (candidate.returnType.kind == SemanticType::Reference &&
           (candidate.returnBorrowOrigin != base.returnBorrowOrigin ||
            candidate.returnBorrowAccess != base.returnBorrowAccess ||
            (candidate.returnBorrowOrigin == BorrowOriginKind::Argument &&
-            candidate.returnBorrowParameter != base.returnBorrowParameter))) {
+            candidate.returnBorrowParameter != base.returnBorrowParameter) ||
+           widensSuppliers)) {
         Diagnostic diagnostic =
             makeDiagnostic("GTI-S2042", DiagnosticPhase::Semantics,
                            candidate.declaration->name(),
@@ -11293,6 +11319,7 @@ auto SemanticVisitor::Impl::recordClassTypes() -> void {
             .transferCondition = owner.transferCondition,
             .shareCondition = owner.shareCondition,
             .unsafeOwned = owner.unsafeOwned,
+            .unsafeDisjoint = owner.unsafeDisjoint,
             .compilerPrivate = owner.compilerPrivate,
             .reflectPrivate = owner.reflectPrivate,
             .computedTypeProjection =

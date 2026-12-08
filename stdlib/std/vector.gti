@@ -141,7 +141,7 @@ public:
 // and by-value algorithm transport keep that same checked loan; copying or
 // overlapping owner access is rejected. Range-for adds its traversal loans.
 // Movement, including reverse movement, never creates independent access.
-class vector_mut_iterator<std::layout_queryable T, uint64_t Reverse = 0> {
+[[unsafe_disjoint]] class vector_mut_iterator<std::layout_queryable T, uint64_t Reverse = 0> {
   // Element writes do not change the loan-protected owner length. Capturing
   // it before retaining the exclusive owner avoids reloading it per step.
   size_t final_position;

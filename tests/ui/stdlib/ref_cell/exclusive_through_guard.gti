@@ -1,0 +1,14 @@
+// A write guard supplies one exclusive reference at a time.
+import std.memory;
+import std.ref_cell;
+import std.string;
+
+int main() {
+  std::ref_cell<int> cell{1};
+  mut auto guard = cell.borrow_mut();
+  mut int& first = *guard;
+  mut int& second = *guard;  //~ ERROR GTI-S2017
+  first = 2;
+  second = 3;
+  return 0;
+}

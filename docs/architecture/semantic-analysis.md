@@ -17,6 +17,11 @@ capture inspection keys cycles by concrete type rather than class declaration.
 The accepted call still lowers through existing exact callable identities,
 consumption and cleanup in HIR/MIR; no backend ownership-name rule is added.
 
+`[[unsafe_disjoint]]` is likewise class-declaration metadata. The range plan
+records it as `disjointElements` when the selected mutable cursor's class
+carries it, or when the range is a fixed array. HIR preserves the fact and MIR
+loan verification is its only consumer.
+
 ## Typed statement macro expansion
 
 Procedural declarations are a distinct `FunctionDecl` mode. `name!({...})`

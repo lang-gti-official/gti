@@ -1,0 +1,25 @@
+// A result cannot escape a local argument or an unnamed one.
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+concept Finds<F, T, U> = requires(F& find, mut T&<a> state) { { find(state) } -> mut U&<a>; };
+mut Counter&<a> local<F, lifetime a>(F find, mut Page&<a> outer) requires Finds<F, Page, Counter> {
+  mut Page page{};
+  return find(page);  //~ ERROR GTI-S2017
+}
+mut Counter&<a> alias<F, lifetime a>(F find, mut Page&<a> outer) requires Finds<F, Page, Counter> {
+  mut Page page{};
+  mut Counter& found = find(page);
+  return found;  //~ ERROR GTI-S2017
+}
+mut Counter&<a> other<F, lifetime a>(F find, mut Page&<a> outer, mut Page& page) requires Finds<F, Page, Counter> {
+  return find(page);  //~ ERROR GTI-S2017
+}
+int main() {
+  mut Page page{};
+  mut Page outer{};
+  auto f = [](mut Page& q) -> mut Counter& { return q.counter; };
+  local(f, outer).n = 1;
+  alias(f, outer).n = 1;
+  other(f, outer, page).n = 1;
+  return 0;
+}

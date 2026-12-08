@@ -1,0 +1,12 @@
+// An invocation pointer rejects several mutable references that could supply a mutable result.
+import std.functional;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+mut Counter&<b> second<lifetime b>(mut Page& p, mut Page&<b> q) { return q.counter; }
+mut Counter&<b> either<lifetime b>(mut Page&<b> p, mut Page&<b> q) { return q.counter; }
+mut Counter&<a> first<lifetime a>(mut Page&<a> p, mut Page& q) { return p.counter; }
+int main() {
+  std::function_ptr<mut Counter&(mut Page&, mut Page&)> a{first};  //~ ERROR GTI-S2093
+  std::function_ptr<mut Counter&(mut Page&, mut Page&)> b{second};  //~ ERROR GTI-S2093
+  return 0;
+}

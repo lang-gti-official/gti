@@ -1076,6 +1076,7 @@ consumers = [
 area = "stdlib-memory-resources"
 paths = [
   "stdlib/std/memory.gti",
+  "stdlib/std/ref_cell.gti",
   "stdlib/std/resource.gti",
   "stdlib/std/resource_vector.gti",
   "stdlib/std/polymorphic.gti",

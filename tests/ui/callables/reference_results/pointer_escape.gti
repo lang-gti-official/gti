@@ -1,0 +1,17 @@
+// A result cannot escape a local argument or an unnamed one.
+import std.functional;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+mut Counter&<a> local<lifetime a>(std::function_ptr<mut Counter&(mut Page&)> find, mut Page&<a> outer) {
+  mut Page page{};
+  return find(page);  //~ ERROR GTI-S2017
+}
+mut Counter&<a> alias<lifetime a>(std::function_ptr<mut Counter&(mut Page&)> find, mut Page&<a> outer) {
+  mut Page page{};
+  mut Counter& found = find(page);
+  return found;  //~ ERROR GTI-S2017
+}
+mut Counter&<a> other<lifetime a>(std::function_ptr<mut Counter&(mut Page&)> find, mut Page&<a> outer, mut Page& page) {
+  return find(page);  //~ ERROR GTI-S2017
+}
+int main() { return 0; }
