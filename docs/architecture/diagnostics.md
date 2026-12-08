@@ -59,9 +59,11 @@ Misplaced `async` and `await` used as a name are parser diagnostics
   completion hook.
 - `GTI-S2132` marks an `await` that is not directly inside an async function
   or async lambda.
-- `GTI-S2133` rejects an async result that is a reference or text, or holds
-  borrows, a task among them. A generic function's text result is reported at
-  the call whose type arguments make it text.
+- `GTI-S2133` rejects an async function's result that is or holds a task, and
+  an async lambda's result that is a reference or text or holds a borrow. A
+  generic function's result is reported at the call whose type arguments make
+  it one. An awaited result whose borrows the body's carrier flow cannot name
+  is `GTI-S2017` at the `await`.
 - `GTI-S2134` rejects an operand that does not satisfy `std::awaitable`, an
   `await` in a unit that does not import `std.async` (which declares the
   concept; the hint names the import), an async `main` in such a unit, and an

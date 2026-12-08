@@ -5701,6 +5701,16 @@ it to `async_task_take`) or by `std::async::run`. So the caller cannot use a
 borrowed owner in a conflicting way while the task lives, and the frame's own
 uses of the parameter, across its suspensions, need no rule of their own: the
 referent is unavailable to everyone else until the frame has completed.
+Every `await` of a task resumes through `async_task_take`. A result that can
+lend (a reference, text, or a type with `containsBorrowedState`) gets a loan of
+its own from that call, which holds each place the task's loans hold:
+`verifyMirTaskTakes` compares the two sets, with carrier flow naming the task's
+loans, and rejects an unknown set as `AwaitedBorrow`. An owned result that may
+keep text (`mir_detail::textReach`) has no loan; carrier flow gives it the text
+operands' loans instead. In the callee, `verifyMirAsyncReturn` proves that each
+loan a returned value carries, with everything it depends on, is of a supplier
+or of static storage, and that an owned result stores only text of the text
+parameters.
 A reference parameter is kept by the frame itself, so when its referent is a
 borrow carrier (a task, or any type with `containsBorrowedState`) the task
 lends the carrier's own storage too, not only what the carrier references:

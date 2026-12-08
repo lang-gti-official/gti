@@ -41,10 +41,10 @@ forms are rejected with `GTI-S2131` ("not supported yet"): a virtual or
 consuming (`&&`) member, parameter packs, macros and test functions,
 native linkage, and native callbacks. Constructors,
 destructors, operators, conversions and repeated or
-`constexpr`-combined `async` are syntax errors. The result type cannot be a
-reference, text (`std::string_view` or `c_string`) or hold borrowed state, a
-task included (`GTI-S2133`): what the task borrowed ends when it is awaited,
-so the result cannot keep it yet.
+`constexpr`-combined `async` are syntax errors. The result may be a reference,
+text (`std::string_view` or `c_string`) or a class that holds a borrow (section
+11, "Results that borrow"), but it cannot be or hold a task, and an async
+lambda's result cannot borrow yet (`GTI-S2133`).
 
 Calling an async function starts a task. A namespace-scope one that is not
 generic can also be used as a value, like other functions, such as a pool's
@@ -1074,6 +1074,52 @@ task borrows every borrowing input:
 Text counts as a borrow of its owner, so `return length(local.view());` is
 `GTI-S2017`, while the text of a `std::string_view` parameter is the caller's.
 
+### Results that borrow
+
+An async function may return a reference, text, or a class that holds either.
+The awaited result then keeps borrowed everything that the task borrowed, until
+the result's last use:
+
+```gti
+import std.async;
+import std.string;
+
+class Account {
+  mut std::string name;
+public:
+  Account(std::string name) : name(std::move(name)) {}
+  void rename(std::string name) mut { this.name = std::move(name); }
+  async std::string_view label() {
+    await std::async::yield_now();
+    return this.name.view();
+  }
+};
+
+async std::size_t width(mut Account& account) {
+  auto label = await account.label();
+  // account.rename(std::string("new"));  // GTI-S2017: label still borrows it
+  std::size_t size = label.size();
+  account.rename(std::string("new"));      // accepted: label is not used again
+  return size;
+}
+```
+
+The result may come from any input, so a call with two reference arguments
+keeps both borrowed, whichever one it returns. Text literals and other static
+storage are borrowed from nobody. Returning a borrow of what the function owns,
+a local or a by-value parameter, is `GTI-S2017`. A `std::vector` of text, or
+another class that stores it, follows the same rule: its text must come from
+the function's text parameters.
+
+When the compiler cannot tell what an awaited result borrows, as for a method
+reached through a reference field whose object holds references of its own, the
+`await` is `GTI-S2017`.
+
+A task group, `std::async::run`, `all`, `race` and `timeout` keep their tasks'
+results and so take only results that own what they hold (`GTI-S2079`); await
+the task itself instead. A pool job's result must be movable between threads,
+which no borrow is.
+
 ## 12. Values not held across `await`
 
 Some values must not outlive the code that runs without a suspension. A lock
@@ -1340,6 +1386,8 @@ These parts of RFC 0015 are future work:
   where the callable is called;
 - combinators over more than two tasks or over `void` tasks (use a task
   group), which wait for tuple and pack-alternative facilities;
+- async lambdas whose results borrow, and combinators, groups and
+  `std::async::run` over such results;
 - group members that borrow: a group cannot yet carry its members' loans
   (RFC 0004), and the `[[unborrowed]]` rule is reserved to the standard
   library;
