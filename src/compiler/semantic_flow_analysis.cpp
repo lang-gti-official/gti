@@ -9217,7 +9217,11 @@ auto SemanticVisitor::Impl::freshTemporaryMethodSupported(
        (function.returnType.kind == SemanticType::Reference &&
         function.returnType.referenceAccess == AccessMode::ReadOnly &&
         !textReference));
-  return readObservation || receiverClassRegionRelay(function) ||
+  // A task reads the receiver it borrows until it finishes. One awaited in
+  // the receiver's own full expression finishes before the temporary ends;
+  // the borrow-origin checks reject one that is kept.
+  return readObservation || isAsyncTaskType(function.returnType) ||
+         receiverClassRegionRelay(function) ||
          (function.returnType.kind != SemanticType::Reference &&
           function.returnBorrowOrigin == BorrowOriginKind::None &&
           !containsBorrowedState(function.returnType));

@@ -929,8 +929,9 @@ findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place) {
       const auto closure =
           findMirTemporaryMaterialization(body, *owner, owner->sourceValue);
       if (closure && closure.value->id == owner->value &&
-          closure.producer->kind == MirInstructionKind::Compute &&
-          closure.producer->operation == MirOperation::Closure)
+          (closure.producer->kind == MirInstructionKind::Call ||
+           (closure.producer->kind == MirInstructionKind::Compute &&
+            closure.producer->operation == MirOperation::Closure)))
         return true;
       // Nor does one moved out of its binding for this call.
       const auto moved = findMirMovedTemporaryMaterialization(

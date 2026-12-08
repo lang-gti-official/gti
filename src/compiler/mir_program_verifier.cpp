@@ -2352,6 +2352,27 @@ mirFieldTypeThroughBases(const MirProgram &program,
             functionTarget->returnType.kind != SemanticType::Reference &&
             functionTarget->returnBorrowOrigin == BorrowOriginKind::None &&
             !instruction.info.traits.containsBorrowedState;
+        // A task reads the temporary until it finishes. Its Stored loan must
+        // name the temporary's own place, so loan flow rejects a task that
+        // the end of the full expression would leave without its receiver. A
+        // call whose task is narrowed to other suppliers is proven below.
+        const bool taskObservation = [&] {
+          if (functionTarget == nullptr || receiverPlace == nullptr ||
+              !exactMirCapabilityClass(program, functionTarget->returnType,
+                                       CompilerCapabilityTypeKind::AsyncTask))
+            return false;
+          if (instruction.borrowOrigin != BorrowOriginKind::Receiver)
+            return true;
+          const MirLoan *loan =
+              instruction.loan ? body.findLoan(*instruction.loan) : nullptr;
+          return loan != nullptr && loan->kind == MirLoanKind::Stored &&
+                 (loan->source == receiverPlace->id ||
+                  std::any_of(loan->additionalDependencies.begin(),
+                              loan->additionalDependencies.end(),
+                              [&](const MirLoanDependency &dependency) {
+                                return dependency.source == receiverPlace->id;
+                              }));
+        }();
         // A call that publishes one by-value text argument into a field of
         // its fresh result (L-OWN-02) borrows that argument's owner, never
         // the temporary receiver: the result is owned with respect to the
@@ -2421,7 +2442,8 @@ mirFieldTypeThroughBases(const MirProgram &program,
             !exactReceiverQualifier || !exactProducer ||
             receiverObligations != 1 ||
             (!readObservation && !ownedResult && !externalConsumingReference &&
-             !argumentTextPublication && !classRegionRelay) ||
+             !argumentTextPublication && !classRegionRelay &&
+             !taskObservation) ||
             (borrowedCarrier && !externalConsumingReference &&
              !textFieldRelay && !classRegionRelay &&
              !supportsEphemeralBorrowResult(functionTarget,
