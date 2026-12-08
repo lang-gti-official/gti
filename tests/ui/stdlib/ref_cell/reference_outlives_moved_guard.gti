@@ -1,0 +1,13 @@
+// Moving or destroying a guard ends every reference it supplied.
+import std.memory;
+import std.ref_cell;
+import std.string;
+
+int main() {
+  std::ref_cell<int> cell{1};
+  mut auto guard = cell.borrow_mut();
+  mut int& value = *guard;
+  auto moved = std::move(guard);  //~ ERROR GTI-S2017
+  value = 2;
+  return 0;
+}

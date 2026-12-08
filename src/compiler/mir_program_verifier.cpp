@@ -2255,6 +2255,16 @@ mirFieldTypeThroughBases(const MirProgram &program,
              (functionTarget->returnType.kind == SemanticType::Reference &&
               functionTarget->returnType.referenceAccess ==
                   AccessMode::ReadOnly));
+        // An exclusive receiver-tied result (`temporary->member`). Its result
+        // loan is a child of the temporary's exclusive receiver borrow, so the
+        // ordinary loan checks end it before the temporary is dropped.
+        const bool mutableObservation =
+            functionTarget != nullptr && mutableInput &&
+            functionTarget->receiverMutability == ReceiverMutability::Mutable &&
+            functionTarget->returnBorrowOrigin == BorrowOriginKind::Receiver &&
+            functionTarget->returnBorrowAccess == AccessMode::Mutable &&
+            functionTarget->returnType.kind == SemanticType::Reference &&
+            functionTarget->returnType.referenceAccess == AccessMode::Mutable;
         // A read-only reference, or (RFC 0004) a carrier, whose complete
         // contract reaches only referents the consumed temporary's stored
         // references designate, never the temporary itself.
@@ -2365,10 +2375,12 @@ mirFieldTypeThroughBases(const MirProgram &program,
             !inheritsOwner(inheritsOwner, *receiverClass, 0) ||
             !exactReceiverQualifier || !exactProducer ||
             receiverObligations != 1 ||
-            (!readObservation && !ownedResult && !externalConsumingReference &&
-             !argumentTextPublication && !classRegionRelay) ||
-            (borrowedCarrier && !externalConsumingReference &&
-             !textFieldRelay && !classRegionRelay &&
+            (!readObservation && !mutableObservation && !ownedResult &&
+             !externalConsumingReference && !argumentTextPublication &&
+             !classRegionRelay) ||
+            (borrowedCarrier && !mutableObservation &&
+             !externalConsumingReference && !textFieldRelay &&
+             !classRegionRelay &&
              !supportsEphemeralBorrowResult(functionTarget,
                                             instruction.info))) {
           return verificationFailure(

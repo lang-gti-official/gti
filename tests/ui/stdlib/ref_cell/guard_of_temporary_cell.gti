@@ -1,0 +1,7 @@
+// A guard cannot outlive a temporary cell.
+import std.ref_cell;
+
+int main() {
+  auto guard = std::ref_cell<int>(1).borrow();  //~ ERROR GTI-S2045
+  return *guard;
+}

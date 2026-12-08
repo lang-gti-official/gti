@@ -1,0 +1,10 @@
+// A program-wide cell is rejected when threads exist.
+//@ execution-profile: concurrent
+import std.memory;
+import std.ref_cell;
+import std.thread;
+
+std::ref_cell<int> cell{1};  //~ ERROR GTI-S2060
+std::shared_ptr<std::ref_cell<int>> shared = std::make_shared<std::ref_cell<int>>(1);  //~ ERROR GTI-S2060
+
+int main() { return 0; }

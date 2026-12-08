@@ -1,0 +1,15 @@
+// A guard cannot reach another thread.
+//@ execution-profile: concurrent
+import std.memory;
+import std.ref_cell;
+import std.thread;
+
+int main() {
+  std::ref_cell<int> cell{1};
+  auto reader = cell.borrow();
+  auto first = std::thread::start([owned = std::move(reader)]() -> void {});  //~ ERROR GTI-S2084
+  std::ref_cell<int> other{1};
+  auto writer = other.borrow_mut();
+  auto second = std::thread::start([owned = std::move(writer)]() -> void {});  //~ ERROR GTI-S2084
+  return 0;
+}

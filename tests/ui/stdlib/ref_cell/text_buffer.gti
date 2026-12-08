@@ -1,0 +1,85 @@
+// Text fields share one buffer through shared cells; a weak back reference breaks the owner cycle.
+//@ run-pass
+//@ stdout: 2
+import std.io;
+import std.memory;
+import std.ref_cell;
+import std.string;
+
+thread_local mut int destroyed = 0;
+
+class Data {
+  mut std::string text{};
+  mut uint64_t caret = 0;
+
+public:
+  // The field that shows this buffer, which owns the buffer in turn.
+  mut std::weak_ptr<std::ref_cell<Field>> field{};
+
+  Data() = default;
+  Data(Data& other) = delete;
+  Data(Data&& other) = default;
+  void insert(std::string_view value) mut {
+    this.text.append(value);
+    this.caret = uint64_t(this.text.size());
+  }
+  std::string_view value() { return this.text.view(); }
+  uint64_t position() { return this.caret; }
+  void attach(std::weak_ptr<std::ref_cell<Field>> field) mut { this.field = std::move(field); }
+  ~Data() { destroyed += 1; }
+};
+
+class TextBuffer {
+  std::shared_ptr<std::ref_cell<Data>> data;
+
+public:
+  TextBuffer() : data(std::make_shared<std::ref_cell<Data>>(Data())) {}
+  TextBuffer(std::shared_ptr<std::ref_cell<Data>> data) : data(std::move(data)) {}
+  TextBuffer(TextBuffer& other) = delete;
+  TextBuffer(TextBuffer&& other) = default;
+  TextBuffer clone() { return TextBuffer(this.data.clone()); }
+  // Handles are read-only, as copies passed to event handlers are.
+  void insert(std::string_view value) { this.data->borrow_mut()->insert(value); }
+  std::string text() {
+    auto data = this.data->borrow();
+    return std::string(data->value());
+  }
+  uint64_t caret() { return this.data->borrow()->position(); }
+  void attach(std::weak_ptr<std::ref_cell<Field>> field) {
+    this.data->borrow_mut()->attach(std::move(field));
+  }
+  bool attached() {
+    auto data = this.data->borrow();
+    auto field = data->field.lock();
+    return field != nullptr;
+  }
+};
+
+class Field {
+  TextBuffer buffer;
+
+public:
+  Field(TextBuffer buffer) : buffer(std::move(buffer)) {}
+  Field(Field& other) = delete;
+  Field(Field&& other) = default;
+  void type(std::string_view value) { this.buffer.insert(value); }
+  ~Field() { destroyed += 1; }
+};
+
+int main() {
+  mut int result = 0;
+  {
+    TextBuffer buffer{};
+    {
+      auto field = std::make_shared<std::ref_cell<Field>>(Field(buffer.clone()));
+      buffer.attach(field.downgrade());
+      field->borrow()->type("hel");
+      buffer.insert("lo");
+      if (!buffer.attached()) { result = 1; }
+    }
+    if (buffer.attached()) { result = 2; }
+    if (buffer.text().view() != "hello" || buffer.caret() != uint64_t(5)) { result = 3; }
+  }
+  std::println(destroyed);
+  return result;
+}
