@@ -345,6 +345,7 @@ auto SemanticVisitor::Impl::contextualizeFunctionItemArguments(
                                      explicitTypeArguments[explicitType++]);
     }
   }
+  const GenericSubstitution explicitSubstitution = baseSubstitution;
   if (target.ownerClass != 0 &&
       target.dispatchOwner.kind == SemanticType::Class) {
     const GenericSubstitution owner = classSubstitution(target.dispatchOwner);
@@ -384,7 +385,8 @@ auto SemanticVisitor::Impl::contextualizeFunctionItemArguments(
         substitution.types.emplace(pattern.genericParameterId, argument);
         return true;
       }
-      return found->second == argument;
+      return found->second == argument ||
+             explicitSubstitution.types.contains(pattern.genericParameterId);
     }
     if (pattern.kind == SemanticType::Array &&
         pattern.arrayLengthParameterId != 0 &&
@@ -397,7 +399,9 @@ auto SemanticVisitor::Impl::contextualizeFunctionItemArguments(
           substitution.values.find(pattern.arrayLengthParameterId);
       if (found == substitution.values.end()) {
         substitution.values.emplace(pattern.arrayLengthParameterId, length);
-      } else if (found->second != length) {
+      } else if (found->second != length &&
+                 !explicitSubstitution.values.contains(
+                     pattern.arrayLengthParameterId)) {
         return false;
       }
     }
