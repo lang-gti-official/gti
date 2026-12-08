@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -180,6 +181,7 @@ private:
   std::size_t closedCallSafetyRevision = 0;
   std::optional<MirClosedCallSafetyAnalysis> closedCallSafetyCache;
   std::deque<Entry> entries;
+  std::map<std::pair<MirBodyKind, std::size_t>, std::size_t> entryIndex;
 };
 
 struct MirPassContext {

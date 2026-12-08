@@ -11452,7 +11452,7 @@ auto SemanticVisitor::Impl::rawResultQuery(const ResolvedCallInfo &resolved,
     requestSession.rawResultQueries = std::make_shared<RawResultQueryState>();
   auto state = requestSession.rawResultQueries;
   const auto ownerTypes = owner.kind == SemanticType::Class
-                              ? owner.arguments
+                              ? owner.arguments.items()
                               : std::vector<SemanticType>{};
   const auto ownerValues = owner.kind == SemanticType::Class
                                ? owner.valueArguments

@@ -12,6 +12,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
@@ -353,6 +355,65 @@ public:
 
 private:
   std::shared_ptr<const LambdaEnclosingArguments> storage;
+};
+
+// The argument types of one type. Copies share one immutable list, so copying a
+// type or comparing two copies costs the same however deep it is. A list that
+// handed out mutable access to its elements is copied instead.
+class SemanticTypeList {
+public:
+  using Items = std::vector<SemanticType>;
+  using value_type = SemanticType;
+  using size_type = std::size_t;
+  using iterator = Items::iterator;
+  using const_iterator = Items::const_iterator;
+
+  SemanticTypeList() = default;
+  SemanticTypeList(Items items);
+  SemanticTypeList(std::initializer_list<SemanticType> items);
+  template <class Iterator> SemanticTypeList(Iterator first, Iterator last);
+  SemanticTypeList(const SemanticTypeList &other);
+  SemanticTypeList(SemanticTypeList &&other) noexcept = default;
+  SemanticTypeList &operator=(const SemanticTypeList &other);
+  SemanticTypeList &operator=(SemanticTypeList &&other) noexcept;
+
+  operator const Items &() const { return items(); }
+  [[nodiscard]] const Items &items() const;
+  [[nodiscard]] bool empty() const;
+  [[nodiscard]] std::size_t size() const;
+  [[nodiscard]] const_iterator begin() const;
+  [[nodiscard]] const_iterator end() const;
+  [[nodiscard]] const SemanticType &operator[](std::size_t index) const;
+  [[nodiscard]] const SemanticType &at(std::size_t index) const;
+  [[nodiscard]] const SemanticType &front() const;
+  [[nodiscard]] const SemanticType &back() const;
+  [[nodiscard]] const SemanticType *data() const;
+
+  [[nodiscard]] iterator begin();
+  [[nodiscard]] iterator end();
+  [[nodiscard]] SemanticType &operator[](std::size_t index);
+  [[nodiscard]] SemanticType &at(std::size_t index);
+  [[nodiscard]] SemanticType &front();
+  [[nodiscard]] SemanticType &back();
+  [[nodiscard]] SemanticType *data();
+
+  void push_back(SemanticType type);
+  SemanticType &emplace_back(SemanticType type);
+  template <class Iterator>
+  void insert(const_iterator where, Iterator first, Iterator last);
+  template <class Iterator> void assign(Iterator first, Iterator last);
+  void reserve(std::size_t count);
+  void resize(std::size_t count);
+  void clear() { storage.reset(); }
+
+  friend bool operator==(const SemanticTypeList &a, const SemanticTypeList &b);
+
+private:
+  struct Storage;
+  // The elements, unshared.
+  Items &own();
+  Items &expose();
+  std::shared_ptr<Storage> storage;
 };
 
 struct SemanticType {
@@ -715,10 +776,9 @@ struct SemanticType {
 
   friend bool operator==(const SemanticType &, const SemanticType &) = default;
 
+  // Equality compares the members in this order, so the cheap ones come first.
   Kind kind;
   NativeCScalarKind nativeCScalar = NativeCScalarKind::None;
-  std::vector<SemanticType> arguments;
-  std::vector<CompileTimeValue> valueArguments;
   ClassId classId = 0;
   EnumId enumId = 0;
   GenericParameterId genericParameterId = 0;
@@ -726,7 +786,6 @@ struct SemanticType {
   LambdaId lambdaId = 0;
   std::uint64_t lambdaParameterCount = 0;
   std::uint64_t lambdaCaptureCount = 0;
-  LambdaTypeContext lambdaContext;
   std::uint64_t arrayLength = 0;
   GenericParameterId arrayLengthParameterId = 0;
   AccessMode referenceAccess = AccessMode::ReadOnly;
@@ -739,11 +798,131 @@ struct SemanticType {
   // reduced to the conformance block's type once X becomes concrete.
   ConceptId projectionConcept = 0;
   std::uint32_t projectionMember = 0;
+  SemanticTypeList arguments;
+  std::vector<CompileTimeValue> valueArguments;
+  LambdaTypeContext lambdaContext;
 
   [[nodiscard]] bool isAssociatedTypeProjection() const {
     return kind == TypeParameter && projectionConcept != 0;
   }
 };
+
+struct SemanticTypeList::Storage {
+  Items items;
+  // Someone may still hold mutable access to an element.
+  bool exposed = false;
+};
+
+inline SemanticTypeList::SemanticTypeList(Items items) {
+  if (!items.empty())
+    storage = std::make_shared<Storage>(std::move(items));
+}
+inline SemanticTypeList::SemanticTypeList(
+    std::initializer_list<SemanticType> items)
+    : SemanticTypeList(Items(items)) {}
+template <class Iterator>
+SemanticTypeList::SemanticTypeList(Iterator first, Iterator last)
+    : SemanticTypeList(Items(first, last)) {}
+inline SemanticTypeList::SemanticTypeList(const SemanticTypeList &other)
+    : storage(other.storage && other.storage->exposed
+                  ? std::make_shared<Storage>(other.storage->items)
+                  : other.storage) {}
+inline SemanticTypeList &
+SemanticTypeList::operator=(const SemanticTypeList &other) {
+  return *this = SemanticTypeList(other);
+}
+inline SemanticTypeList &
+SemanticTypeList::operator=(SemanticTypeList &&other) noexcept {
+  // The old list may own `other`, so it goes last.
+  const auto old = std::exchange(storage, std::move(other.storage));
+  return *this;
+}
+inline const SemanticTypeList::Items &SemanticTypeList::items() const {
+  static const Items none;
+  return storage ? storage->items : none;
+}
+inline bool SemanticTypeList::empty() const { return items().empty(); }
+inline std::size_t SemanticTypeList::size() const { return items().size(); }
+inline SemanticTypeList::const_iterator SemanticTypeList::begin() const {
+  return items().begin();
+}
+inline SemanticTypeList::const_iterator SemanticTypeList::end() const {
+  return items().end();
+}
+inline const SemanticType &
+SemanticTypeList::operator[](std::size_t index) const {
+  return items()[index];
+}
+inline const SemanticType &SemanticTypeList::at(std::size_t index) const {
+  return items().at(index);
+}
+inline const SemanticType &SemanticTypeList::front() const {
+  return items().front();
+}
+inline const SemanticType &SemanticTypeList::back() const {
+  return items().back();
+}
+inline const SemanticType *SemanticTypeList::data() const {
+  return items().data();
+}
+inline SemanticTypeList::Items &SemanticTypeList::own() {
+  if (!storage)
+    storage = std::make_shared<Storage>();
+  else if (storage.use_count() != 1)
+    storage = std::make_shared<Storage>(storage->items);
+  return storage->items;
+}
+inline SemanticTypeList::Items &SemanticTypeList::expose() {
+  auto &result = own();
+  storage->exposed = true;
+  return result;
+}
+inline SemanticTypeList::iterator SemanticTypeList::begin() {
+  return expose().begin();
+}
+inline SemanticTypeList::iterator SemanticTypeList::end() {
+  return expose().end();
+}
+inline SemanticType &SemanticTypeList::operator[](std::size_t index) {
+  return expose()[index];
+}
+inline SemanticType &SemanticTypeList::at(std::size_t index) {
+  return expose().at(index);
+}
+inline SemanticType &SemanticTypeList::front() { return expose().front(); }
+inline SemanticType &SemanticTypeList::back() { return expose().back(); }
+inline SemanticType *SemanticTypeList::data() { return expose().data(); }
+inline void SemanticTypeList::push_back(SemanticType type) {
+  own().push_back(std::move(type));
+}
+inline SemanticType &SemanticTypeList::emplace_back(SemanticType type) {
+  return expose().emplace_back(std::move(type));
+}
+template <class Iterator>
+void SemanticTypeList::insert(const_iterator where, Iterator first,
+                              Iterator last) {
+  const auto offset = where - items().begin();
+  Items added(first, last);
+  auto &target = own();
+  target.insert(target.begin() + offset, std::make_move_iterator(added.begin()),
+                std::make_move_iterator(added.end()));
+  if (target.empty())
+    storage.reset();
+}
+template <class Iterator>
+void SemanticTypeList::assign(Iterator first, Iterator last) {
+  *this = SemanticTypeList(first, last);
+}
+inline void SemanticTypeList::reserve(std::size_t count) {
+  if (count != 0)
+    own().reserve(count);
+}
+inline void SemanticTypeList::resize(std::size_t count) {
+  own().resize(count);
+}
+inline bool operator==(const SemanticTypeList &a, const SemanticTypeList &b) {
+  return a.storage == b.storage || a.items() == b.items();
+}
 
 inline bool operator==(const LambdaEnclosingArguments &,
                        const LambdaEnclosingArguments &) = default;

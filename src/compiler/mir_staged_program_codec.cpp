@@ -205,6 +205,13 @@ public:
         value = UpdateArithmeticDomain::from(std::move(t));
       } else
         field(value.type());
+    } else if constexpr (std::same_as<T, SemanticTypeList>) {
+      if constexpr (Read) {
+        SemanticTypeList::Items items;
+        field(items);
+        value = std::move(items);
+      } else
+        field(value.items());
     } else if constexpr (std::same_as<T, PlaceDomain>) {
       auto &[domain, body, revision] = value;
       bool exists = domain != 0;

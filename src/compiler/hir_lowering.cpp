@@ -5452,7 +5452,7 @@ private:
       }
       value.functionTarget = enqueueFunction(
           *target,
-          ownerType.kind == SemanticType::Class ? ownerType.arguments
+          ownerType.kind == SemanticType::Class ? ownerType.arguments.items()
                                                 : std::vector<SemanticType>{},
           ownerType.kind == SemanticType::Class
               ? ownerType.valueArguments
@@ -5865,7 +5865,7 @@ private:
         receiverType.classId != target->ownerClass)
       receiverType = model.typeOf(source);
     const auto &ownerArguments = receiverType.kind == SemanticType::Class
-                                     ? receiverType.arguments
+                                     ? receiverType.arguments.items()
                                      : classArguments;
     const auto &ownerValueArguments = receiverType.kind == SemanticType::Class
                                           ? receiverType.valueArguments
@@ -6903,7 +6903,7 @@ private:
           if (auto lowered = lowerDefaultArgument(
                   argument,
                   declarationDefault && defaults ? defaults->model : model,
-                  declarationDefault ? target.arguments : classArguments,
+                  declarationDefault ? target.arguments.items() : classArguments,
                   declarationDefault ? target.valueArguments
                                      : classValueArguments,
                   body)) {
@@ -7549,7 +7549,7 @@ private:
                 const auto instance =
                     enqueueFunction(*target,
                                     taskType.kind == SemanticType::Class
-                                        ? taskType.arguments
+                                        ? taskType.arguments.items()
                                         : std::vector<SemanticType>{},
                                     taskType.kind == SemanticType::Class
                                         ? taskType.valueArguments
@@ -7613,7 +7613,7 @@ private:
               const HirFunctionInstanceId instance =
                   enqueueFunction(*target,
                                   taskType.kind == SemanticType::Class
-                                      ? taskType.arguments
+                                      ? taskType.arguments.items()
                                       : std::vector<SemanticType>{},
                                   taskType.kind == SemanticType::Class
                                       ? taskType.valueArguments
@@ -8063,7 +8063,7 @@ private:
         }
         const std::vector<SemanticType> ownerArguments =
             resolved->operandArguments ? std::vector<SemanticType>{}
-            : receiverType.kind == SemanticType::Class ? receiverType.arguments
+            : receiverType.kind == SemanticType::Class ? receiverType.arguments.items()
                                                        : classArguments;
         const std::vector<CompileTimeValue> ownerValueArguments =
             resolved->operandArguments ? std::vector<CompileTimeValue>{}
