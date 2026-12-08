@@ -1,0 +1,33 @@
+// A task that a synchronous method returns cannot outlive the temporary it
+// borrows.
+import std.async;
+
+class Name {
+  mut int32_t size;
+public:
+  Name(int32_t size) : size(size) {}
+  ~Name() { this.size = -1; }
+  int32_t length() { return this.size; }
+};
+Name make() { return Name(5); }
+
+async int32_t length(Name& name) {
+  await std::async::yield_now();
+  return name.length();
+}
+class Reader {
+  int32_t base = 0;
+public:
+  Reader() = default;
+  std::task<int32_t> one(Name& name) { return length(name); }
+};
+
+async int32_t kept(Reader& reader) {
+  auto task = reader.one(make());  //~ ERROR GTI-S2045
+  return await task;
+}
+std::task<int32_t> returned(Reader& reader) {
+  return reader.one(make());  //~ ERROR GTI-S2045
+}
+
+int main() { return 0; }

@@ -2722,6 +2722,24 @@ mirFieldTypeThroughBases(const MirProgram &program,
         const bool independentTextPublication =
             functionTarget && instruction.borrowArgument != index &&
             dependentTextCallPublication(instruction, *functionTarget);
+        // A task reads the temporary until it finishes. Its Stored loan names
+        // the temporary's own place, so loan flow rejects a task that the end
+        // of the full expression would leave without its argument.
+        const MirLoan *task = functionTarget && instruction.loan &&
+                                      argumentPlace &&
+                                      exactMirCapabilityClass(
+                                          program, functionTarget->returnType,
+                                          CompilerCapabilityTypeKind::AsyncTask)
+                                  ? body.findLoan(*instruction.loan)
+                                  : nullptr;
+        const bool taskObservation =
+            task != nullptr && task->kind == MirLoanKind::Stored &&
+            (task->source == argumentPlace->id ||
+             std::any_of(task->additionalDependencies.begin(),
+                         task->additionalDependencies.end(),
+                         [&](const MirLoanDependency &dependency) {
+                           return dependency.source == argumentPlace->id;
+                         }));
         const bool supportedResult =
             temporaryConstruction
                 ? constructorTarget && constructorOwner &&
@@ -2730,7 +2748,7 @@ mirFieldTypeThroughBases(const MirProgram &program,
                       constructorOwner->type == instruction.info.type &&
                       !constructorOwner->traits.containsBorrowedState &&
                       !instruction.info.traits.containsBorrowedState
-                : independentTextPublication ||
+                : independentTextPublication || taskObservation ||
                       supportsEphemeralBorrowResult(functionTarget,
                                                     instruction.info, index);
         const bool exactTarget =
