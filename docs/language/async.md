@@ -13,7 +13,8 @@ task until a deadline (section 5), ask a task to stop early (section 6), run
 a set of tasks as a group (section 7), wait for two tasks at once
 (section 8), suspend a task until a TCP socket is ready (section 9), and
 wait for blocking work, child processes and HTTP requests on worker threads
-(section 10).
+(section 10). Programs that need more than one processor run tasks on several
+threads, each with a scheduler of its own (section 14).
 
 ## 1. Declaring an async function
 
@@ -1063,7 +1064,141 @@ failing process ends: heap memory outlives a managed worker thread, so a
 worker's failure, which re-raises when the worker is joined, does not reclaim
 it.
 
-## 14. Not yet supported
+## 14. Several threads: `std.async.channel` and `std.async.pool`
+
+Each thread that calls `std::async::run` has its own scheduler, and a task
+stays on the thread where it was started. Two modules connect the schedulers
+of several threads. Both require the concurrent execution profile, and neither
+changes how a task runs: an `await` never moves to another thread.
+
+### Channels
+
+A channel carries values, in order, from any number of threads to one task
+that awaits them:
+
+```gti
+import std.async;
+import std.async.channel;
+import std.thread;
+
+async int32_t total(std::async::receiver<int32_t> inbox) {
+  mut auto rx = std::move(inbox);
+  mut int32_t sum = 0;
+  while (true) {
+    auto got = await rx.receive();
+    if (!got) {
+      return sum;  // every sender is gone
+    }
+    sum += got.value();
+  }
+}
+
+int main() {
+  mut auto ends = std::async::make_channel<int32_t>();
+  auto tx = std::move(ends.tx);
+  auto started = std::thread::start([tx = std::move(tx)]() -> void {
+    for (mut int32_t i = 1; i <= 10; i++) {
+      [[discard]] tx.send(i);
+    }
+  });
+  return std::async::run(total(std::move(ends.rx))) == 55 ? 0 : 1;
+}
+```
+
+- `std::async::make_channel<T>()` returns the two ends, `tx` and `rx`, to be
+  moved to where they are used. Either may move to another thread when `T` is
+  transferable ([capabilities](ownership-and-lifetimes.md)). `T` must be
+  relocatable; it may be move-only.
+- `sender<T>::send(value)` adds a value and never waits: the queue has no
+  limit. It may be called from synchronous code. Once the receiver is gone it
+  destroys the value and returns `channel_errc::closed`.
+  `clone()` makes another sender, and `is_open()` says whether the receiver
+  still exists.
+- `receiver<T>::receive()` is an async member that returns the next value as
+  `expected<T, channel_errc>`, suspending while the queue is empty. The error
+  is `closed` once every sender is gone and every value has been received, or
+  `cancelled` when the task was asked to cancel while it waited; a cancelled
+  wait loses no value. After 64 values without a wait, it lets other tasks run.
+  There is one receiver, which cannot be cloned.
+
+Values from one sender arrive in the order sent. What a thread did before a
+`send` happens before the `receive` that returns the value. A `send` makes a
+host call only when the receiving thread is asleep.
+
+### Pools
+
+`std::async::pool` owns worker threads, each with a scheduler, and runs async
+jobs on them:
+
+```gti
+import std.async;
+import std.async.pool;
+
+async int64_t triangle(int64_t n) {
+  mut int64_t total = 0;
+  for (mut int64_t i = 0; i <= n; i++) {
+    total += i;
+  }
+  return total;
+}
+
+async int main() {
+  auto started = std::async::pool::start();
+  if (!started) {
+    return 1;
+  }
+  auto workers = std::move(started).value();
+  auto first = workers.run(async [](int64_t n) -> int64_t { return await triangle(n); }, int64_t(1000));
+  auto second = workers.run(async [](int64_t n) -> int64_t { return await triangle(n); }, int64_t(2000));
+  auto a = await first;
+  auto b = await second;
+  return a && b && a.value() + b.value() == int64_t(2501500) ? 0 : 2;
+}
+```
+
+- `pool::start()` starts a worker for each processor, and `pool::start(n)`
+  starts `n`, at least one. The error is `std::thread_errc`.
+- `spawn(job)` starts a job without a result and returns at once. `run(job)`
+  starts one when it is called, like any async call, and its task returns the
+  job's result.
+- A job is an async callable, such as an async lambda. `spawn(job, argument)`
+  and `run(job, argument)` pass it one argument, which it then owns: a
+  lambda cannot move its captures out or change them, so this is how a job
+  receives a connection. The callable, the argument and the result must be
+  transferable; the job may then start any tasks it likes on its worker.
+- A job goes to the worker with the fewest unfinished jobs, counting those
+  that are waiting. It stays there until it ends: a pool does not move work
+  from a busy worker to an idle one.
+- Cancelling a `run` task asks the job to cancel and still waits for its
+  result. `cancel()` asks every job, including later ones.
+- `await pool::close(std::move(workers))` waits for every job and ends the
+  workers; a request to cancel it passes on to the jobs. Destroying a pool
+  waits for every job too, but blocks the thread, and with it every task there.
+- A pool is used by the thread that started it. `run`'s task borrows the
+  pool, so it cannot join a task group; to collect the results of many jobs,
+  give each a `sender`.
+
+A failure in a job ends its worker and the other jobs there. The tasks that
+await those jobs get `pool_errc::failed`, as do all later calls of `spawn` and
+`run`; jobs on other workers go on. The failure is raised again where the pool
+is destroyed or `close` awaited, like that of a joined thread (section 13).
+
+Most programs need neither module. One scheduler is enough for tasks that
+mostly wait; a pool helps when the tasks together need more processor time
+than one thread has, as when a server computes each reply:
+
+```gti
+async expected<void, std::tcp::errc> serve(mut std::async::tcp::listener& server, std::async::pool& workers) {
+  while (true) {
+    std::async::tcp::stream client = ?await server.accept();
+    if (!workers.spawn(async [](std::async::tcp::stream client) -> void { await handle(std::move(client)); }, std::move(client))) {
+      return;
+    }
+  }
+}
+```
+
+## 15. Not yet supported
 
 These parts of RFC 0015 are future work:
 
@@ -1084,7 +1219,9 @@ These parts of RFC 0015 are future work:
 - HTTP connection reuse, streaming responses and HTTP/2 for the async client,
   and readiness-driven transfers that need no worker thread; child processes
   with piped standard input or incremental output;
-- multi-threaded scheduling, and sending tasks between threads;
+- in a pool, moving work from a busy worker to an idle one, jobs with more
+  than one argument, and starting a job from another thread;
+- channels with a limited queue, or that synchronous code can wait on;
 - user-defined awaitable types;
 - the C++ backend, which rejects async functions; they require the LLVM
   backend.

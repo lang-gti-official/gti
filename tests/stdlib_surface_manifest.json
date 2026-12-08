@@ -3961,6 +3961,39 @@
       ]
     },
     {
+      "id": "async.channel",
+      "source": "stdlib/std/async/channel.gti",
+      "status": "executable",
+      "operations": [
+        "std::async::channel",
+        "std::async::make_channel",
+        "std::async::receiver::receive",
+        "std::async::sender::clone",
+        "std::async::sender::is_open",
+        "std::async::sender::send"
+      ],
+      "test_paths": [
+        "tests/slow/async/channel_cancelled.gti",
+        "tests/ui/async/channel/across_threads.gti",
+        "tests/ui/async/channel/between_schedulers.gti",
+        "tests/ui/async/channel/closing.gti",
+        "tests/ui/async/channel/fairness.gti"
+      ],
+      "required_instantiations": [
+        "move-only values from several threads to one task",
+        "two schedulers waking each other",
+        "either end closing, with values left in the queue",
+        "a wait cancelled by a timeout",
+        "rejection without the concurrent profile and of a thread-bound value"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "stdlib/std/async/channel.gti",
+        "tests/ui/async/channel/not_transferable_rejected.gti",
+        "tests/ui/async/channel/profile_rejected.gti"
+      ]
+    },
+    {
       "id": "async.combinators",
       "source": "stdlib/std/async.gti",
       "status": "executable",
@@ -4040,6 +4073,42 @@
         "docs/language/async.md",
         "docs/language/http.md",
         "stdlib/std/async/http.gti"
+      ]
+    },
+    {
+      "id": "async.pool",
+      "source": "stdlib/std/async/pool.gti",
+      "status": "executable",
+      "operations": [
+        "std::async::detail::pool_worker",
+        "std::async::pool::cancel",
+        "std::async::pool::close",
+        "std::async::pool::run",
+        "std::async::pool::size",
+        "std::async::pool::spawn",
+        "std::async::pool::start"
+      ],
+      "test_paths": [
+        "tests/slow/async/pool_cancel_and_close.gti",
+        "tests/slow/async/pool_least_busy.gti",
+        "tests/slow/async/pool_results.gti",
+        "tests/slow/async/pool_serve_connections.gti",
+        "tests/slow/async/pool_worker_failure.gti",
+        "tests/ui/async/pool/runs_on_workers.gti"
+      ],
+      "required_instantiations": [
+        "jobs with and without an argument, returning nothing, an integer and an owned string",
+        "a job cancelled through the task that awaits it, and every job at once",
+        "a worker ended by a failure while jobs on it are awaited",
+        "rejection of borrowed captures and of thread-bound arguments and results"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "runtime/src/thread.cpp",
+        "stdlib/std/async/pool.gti",
+        "tests/ui/async/pool/profile_rejected.gti",
+        "tests/ui/async/pool/spawn_result_rejected.gti",
+        "tests/ui/async/pool/unusable_jobs_rejected.gti"
       ]
     },
     {
@@ -9307,6 +9376,10 @@
         "gti_internal::runtime::gti_rt_tcp_job_stop_requested_v1",
         "gti_internal::runtime::gti_rt_tcp_poll_v1",
         "gti_internal::runtime::gti_rt_tcp_reactor_cancel_v1",
+        "gti_internal::runtime::gti_rt_tcp_reactor_signal_create_v1",
+        "gti_internal::runtime::gti_rt_tcp_reactor_signal_drop_v1",
+        "gti_internal::runtime::gti_rt_tcp_reactor_signal_post_v1",
+        "gti_internal::runtime::gti_rt_tcp_reactor_signal_watch_v1",
         "gti_internal::runtime::gti_rt_tcp_reactor_wait_v1",
         "gti_internal::runtime::gti_rt_tcp_reactor_watch_v1"
       ],
@@ -9319,6 +9392,7 @@
       "required_instantiations": [
         "the poller's host readiness wait",
         "the reactor's watches, their cancellation and its host wait",
+        "signals posted by another thread, before and after their watch",
         "the blocking-job channel and its thread-local stop descriptor"
       ],
       "evidence": [

@@ -316,6 +316,14 @@ closes; `gti_rt_tcp_reactor_wait_v1` returns the tokens whose descriptors are
 ready or have closed, and `gti_rt_tcp_reactor_cancel_v1` ends a watch. A wait
 costs time in the sockets that became ready, not in every socket watched.
 
+A signal is a watch that another thread finishes.
+`gti_rt_tcp_reactor_signal_create_v1` makes one, `..._signal_watch_v1` watches
+it under a token, and `..._signal_post_v1`, from any thread and before or after
+the watch, finishes that watch. A post wakes the host wait, with a kqueue user
+event or an eventfd, only when the watching thread is in it. Each signal is
+used once and ends when its watch finishes, is cancelled, or
+`..._signal_drop_v1` drops it.
+
 `std::async::blocking` uses the same boundary for its job channel:
 `gti_rt_tcp_job_pair_v1` creates a connected, nonblocking descriptor pair with
 recorded identities, `gti_rt_tcp_job_signal_v1` writes one byte to an end,
