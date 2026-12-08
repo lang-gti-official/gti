@@ -1931,6 +1931,43 @@ private:
     return bindings;
   }
 
+  // A store in a loop also outlives the snapshot of the scopes before it.
+  void restoreRetainedLoans() {
+    for (const auto id : conditionalRetainedLoans) {
+      const auto *loan = output.findLoan(id);
+      if (!loan || loanIsActive(scopes, id))
+        continue;
+      const auto held =
+          std::find_if(scopes.begin(), scopes.end(), [&](const Scope &scope) {
+            return std::any_of(
+                loan->carriers.begin(), loan->carriers.end(),
+                [&](HirBindingId carrier) {
+                  return std::find(scope.bindings.begin(), scope.bindings.end(),
+                                   carrier) != scope.bindings.end();
+                });
+          });
+      const auto owners = retainedLocalOwners(*loan);
+      if (held == scopes.end() ||
+          !std::all_of(owners.begin(), owners.end(), [&](HirBindingId owner) {
+            return std::any_of(
+                scopes.begin(), scopes.end(), [&](const Scope &scope) {
+                  return std::find(scope.bindings.begin(), scope.bindings.end(),
+                                   owner) != scope.bindings.end();
+                });
+          }))
+        continue;
+      auto scope = held;
+      for (auto candidate = held; candidate != scopes.end(); ++candidate)
+        if (std::any_of(owners.begin(), owners.end(), [&](HirBindingId owner) {
+              return std::find(candidate->bindings.begin(),
+                               candidate->bindings.end(),
+                               owner) != candidate->bindings.end();
+            }))
+          scope = candidate;
+      scope->loans.push_back(id);
+    }
+  }
+
   // Recover a completed loop's value dependencies from the same forward
   // flow used by verification. A traversal snapshot predates backedge stores.
   // Seal only the analysis copy's unfinished frontiers; these prefix facts
@@ -1938,6 +1975,7 @@ private:
   void refreshRetainedBindingsAtLoopExit(MirBlockId firstLoopBlock) {
     if (conditionalRetainedLoans.empty())
       return;
+    restoreRetainedLoans();
     const auto flow = deriveMirPrefixCarrierFlow(
         output, current, retainingProgram, retainingAnalysis);
     const auto entry = flow.entryRoots.find(current);

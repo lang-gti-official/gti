@@ -4164,8 +4164,26 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                 .conflictingLoan = child != body.loans.end() ? child->id : 0};
           return rejected;
         }
+        // A store on one path leaves the dependency active on that path
+        // only. Flow tracks the carried contents themselves: here it proves
+        // that no path reaches this use with an ended dependency.
+        const auto available = [&](const auto &unavailable) {
+          const auto found = unavailable.find(instruction);
+          return found != unavailable.end() && found->second &&
+                 std::find(found->second->begin(), found->second->end(),
+                           dependency) == found->second->end();
+        };
+        const bool conditionalStore =
+            (active[dependency - 1] == MirLoanFlowState::Inactive ||
+             active[dependency - 1] == MirLoanFlowState::MaybeActive) &&
+            replacedDependencies.contains(dependency) &&
+            available(carried.unavailableReads) &&
+            (carried.resultSourceContents.find(instruction) ==
+                 carried.resultSourceContents.end() ||
+             available(carried.unavailableResultSourceContents));
         if (active[dependency - 1] != MirLoanFlowState::Active &&
-            !reborrowedRestoreWitness && !sharedReadDependency) {
+            !reborrowedRestoreWitness && !sharedReadDependency &&
+            !conditionalStore) {
           return failure(body, owner,
                          "carrier-shell loan " + std::to_string(loan) +
                              " requires active stored dependency loan " +

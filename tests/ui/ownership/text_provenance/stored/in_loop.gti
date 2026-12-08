@@ -1,0 +1,41 @@
+// Text stored on only some paths, in a loop or a branch, can be used afterwards.
+//@ run-pass
+import std.span;
+import std.string;
+import std.string_view;
+import std.vector;
+
+void add(mut std::vector<std::string_view>& list, std::string_view text) { list.push_back(text); }
+
+void add_all(mut std::vector<std::string_view>& list, std::span<std::string_view> texts) {
+  for (auto& text : texts) list.push_back(text);
+}
+
+int main() {
+  std::string owner{"text"};
+  mut uint64_t total = 0;
+
+  mut std::vector<std::string_view> looped{};
+  for (mut int i = 0; i < 5; i++) {
+    if (i == 1) continue;
+    if (i == 4) break;
+    add(looped, owner.view());
+  }
+  total += looped[2].size();
+  for (auto& text : looped) total += text.size();
+
+  mut std::vector<std::string_view> whiled{};
+  while (whiled.size() < uint64_t(2)) whiled.push_back(owner.view());
+  do add_all(whiled, looped.as_span()); while (whiled.size() < uint64_t(8));
+  total += whiled[7].size();
+
+  mut std::vector<std::string_view> branched{};
+  if (total > uint64_t(0)) add(branched, owner.view());
+  total += branched[0].size();
+
+  mut std::string_view last = "";
+  for (mut int i = 0; i < 2; i++) last = owner.view();
+  total += last.size();
+
+  return int(total) - 28;
+}
