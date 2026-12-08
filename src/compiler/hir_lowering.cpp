@@ -6996,13 +6996,14 @@ private:
       }
     } else if (const auto *lambda = exprAs<Lambda>(raw)) {
       kind = HirValueKind::Lambda;
+      // The body may call a lambda that a capture's initializer writes.
+      for (const LambdaCapture &capture : lambda->captures()) {
+        lowerOperand(capture.initializer);
+      }
       const HirLambdaId target =
           lowerLambda(*lambda, model, classArguments, classValueArguments);
       if (target != 0) {
         lambdaTarget = target;
-      }
-      for (const LambdaCapture &capture : lambda->captures()) {
-        lowerOperand(capture.initializer);
       }
     } else if (exprAs<MemberRequirement>(raw) != nullptr ||
                exprAs<ConceptTest>(raw) != nullptr) {

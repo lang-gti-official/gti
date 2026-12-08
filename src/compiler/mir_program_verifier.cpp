@@ -3903,11 +3903,92 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
                  (capture.kind == MirOperandKind::Loan && loan &&
                   (access == AccessMode::ReadOnly ||
                    loan->access == AccessMode::Mutable)));
+            const auto captureTraits =
+                concreteMirTypeTraits(program, lambda->captureTypes[index]);
+            const bool copyable = captureTraits && captureTraits->copyable;
+            // A capture's own initializer makes its value: a copy, or a value
+            // that only this closure takes.
+            const auto ownedValue = [&](const MirOperand &operand) {
+              if (operand.kind != MirOperandKind::Value ||
+                  body.findValue(operand.value) == nullptr)
+                return false;
+              const auto *producer = linearDefinition(body, operand.value);
+              // The value a conditional initializer chose leaves the temporary
+              // that joined its arms.
+              const auto *joined =
+                  producer != nullptr &&
+                          producer->kind == MirInstructionKind::Move &&
+                          producer->operands.size() == 1
+                      ? body.findPlace(producer->operands.front().place)
+                      : nullptr;
+              const bool moved = producer != nullptr &&
+                                 producer->kind == MirInstructionKind::Move;
+              if (moved &&
+                  (producer->operands.front().kind != MirOperandKind::Move ||
+                   (producer->ownership
+                        ? producer->ownership->kind !=
+                                  OwnershipEventKind::Move ||
+                              producer->ownership->before !=
+                                  OwnershipStateSet::Available ||
+                              producer->ownership->after !=
+                                  OwnershipStateSet::Moved
+                        : joined == nullptr ||
+                              joined->root != MirPlaceRootKind::Temporary ||
+                              !joined->projections.empty())))
+                return false;
+              if (copyable && !moved)
+                return true;
+              if (producer != nullptr &&
+                  producer->kind == MirInstructionKind::Load)
+                return false;
+              MirPlaceId root = 0;
+              for (const MirValueUse &use : body.usesOf(operand.value)) {
+                if (use.kind == MirValueUseKind::InstructionOperand &&
+                    use.instruction == instruction.id &&
+                    use.operandIndex == index)
+                  continue;
+                const auto *place = use.kind == MirValueUseKind::PlaceRoot
+                                        ? body.findPlace(use.place)
+                                        : nullptr;
+                if (place == nullptr || root != 0 ||
+                    !place->projections.empty())
+                  return false;
+                root = place->id;
+              }
+              // The value's own place is there to drop it if a later
+              // initializer leaves.
+              return root == 0 ||
+                     std::all_of(
+                         body.blocks.begin(), body.blocks.end(),
+                         [&](const MirBlock &other) {
+                           const auto &left = other.terminator.value;
+                           return !(left && left->place == root) &&
+                                  std::none_of(
+                                      other.instructions.begin(),
+                                      other.instructions.end(),
+                                      [&](const MirInstruction &user) {
+                                        return (user.kind !=
+                                                    MirInstructionKind::Drop &&
+                                                user.destination == root) ||
+                                               (user.receiver &&
+                                                user.receiver->place == root) ||
+                                               std::any_of(
+                                                   user.operands.begin(),
+                                                   user.operands.end(),
+                                                   [&](const auto &input) {
+                                                     return input.place == root;
+                                                   });
+                                      });
+                         });
+            };
             const bool exactMode =
                 borrowed ? exactBorrow
                 : mode == LambdaCaptureMode::Copy
-                    ? capture.kind == MirOperandKind::Copy && capture.place != 0
-                    : movedValueInto(body, capture, instruction.id, index);
+                    ? (capture.kind == MirOperandKind::Copy &&
+                       capture.place != 0) ||
+                          (copyable && ownedValue(capture))
+                    : movedValueInto(body, capture, instruction.id, index) ||
+                          ownedValue(capture);
             if (!exactType || !exactMode) {
               return verificationFailure(
                   body, owner,
@@ -21947,11 +22028,11 @@ verifyMirProgramContracts(const MirProgram &program,
     if (lambdaEntry) {
       const MirLambdaInstance *target =
           program.findLambda(*adapter.lambdaTarget);
-      exactEntry =
-          exactEntry && target != nullptr && target->type == adapter.taskType &&
-          target->returnType == adapter.resultType &&
-          target->parameterTypes.empty() &&
-          adapter.targetInvocation == CallableInvocationCapability::Read;
+      exactEntry = exactEntry && target != nullptr &&
+                   target->type == adapter.taskType &&
+                   target->returnType == adapter.resultType &&
+                   target->parameterTypes.empty() &&
+                   adapter.targetInvocation == target->capability;
     }
     const bool exactSpawn =
         spawn != nullptr &&
@@ -24901,12 +24982,34 @@ verifyMirProgramContracts(const MirProgram &program,
            .message = "lambda capture ownership metadata has the wrong size"});
     } else {
       std::unordered_set<SymbolId> exactCaptureSymbols;
-      const auto expectedCapability =
+      // A body that moves out of an owned capture leaves its environment
+      // without it, so nothing may invoke that closure again.
+      const auto consumes = [&](const MirOperand &operand) {
+        const MirPlace *place = operand.kind == MirOperandKind::Move
+                                    ? instance.body.findPlace(operand.place)
+                                    : nullptr;
+        return place != nullptr && place->capture != 0;
+      };
+      const bool consumesCapture = std::any_of(
+          instance.body.blocks.begin(), instance.body.blocks.end(),
+          [&](const MirBlock &block) {
+            return std::any_of(
+                block.instructions.begin(), block.instructions.end(),
+                [&](const MirInstruction &instruction) {
+                  return std::any_of(instruction.operands.begin(),
+                                     instruction.operands.end(), consumes) ||
+                         (instruction.receiver &&
+                          consumes(*instruction.receiver));
+                });
+          });
+      const bool borrowsMutably =
           std::find(instance.captureModes.begin(), instance.captureModes.end(),
-                    LambdaCaptureMode::BorrowMut) != instance.captureModes.end()
-              ? CallableInvocationCapability::Mutable
-              : CallableInvocationCapability::Read;
-      if (instance.capability != expectedCapability)
+                    LambdaCaptureMode::BorrowMut) !=
+          instance.captureModes.end();
+      if ((consumesCapture &&
+           instance.capability != CallableInvocationCapability::Once) ||
+          (borrowsMutably &&
+           instance.capability == CallableInvocationCapability::Read))
         result.errors.push_back(
             {.bodyKind = MirBodyKind::Lambda,
              .owner = instance.id,
@@ -24973,8 +25076,10 @@ verifyMirProgramContracts(const MirProgram &program,
              (place.root != MirPlaceRootKind::Symbol || !exactPlaceType ||
               place.type != *exactPlaceType ||
               (place.access == AccessMode::Mutable &&
-               instance.captureModes[exactCapture - 1] !=
-                   LambdaCaptureMode::BorrowMut)))) {
+               instance.capability == CallableInvocationCapability::Read) ||
+              (place.access == AccessMode::Mutable &&
+               instance.captureModes[exactCapture - 1] ==
+                   LambdaCaptureMode::BorrowRead)))) {
           result.errors.push_back(
               {.bodyKind = MirBodyKind::Lambda,
                .owner = instance.id,

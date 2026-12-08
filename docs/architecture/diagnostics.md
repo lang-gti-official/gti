@@ -1724,11 +1724,11 @@ reports the unsupported boundary at the argument and suggests a visible
 by-value generic or owning-carrier parameter. It must not claim that all owning
 type erasure is unavailable. No automatic fix changes the ownership contract.
 
-`GTI-S2027` owns lambda capture-shape and ownership failures. The parser keeps
-`[target = expression]` recoverable; semantics accepts only
-`[target = std::move(local)]`, rejects non-local or stored-borrowed-state
-sources, and points at the capture target or `=` token. A bare noncopyable
-capture suggests the exact owned spelling. The ordinary `GTI-S2018` move-state
+`GTI-S2027` owns lambda capture-shape and ownership failures. A capture
+initializer is checked as the initializer of an `auto` local: `GTI-S2027`
+reports one with no value type at the capture's name, and `GTI-S2003` one that
+would copy a move-only place or hold a value that cannot move. A bare
+noncopyable capture suggests the exact owned spelling. The ordinary `GTI-S2018` move-state
 diagnostic owns an unavailable move-capture source and later source use, so a
 correctly spelled second move does not receive a misleading init-capture error.
 

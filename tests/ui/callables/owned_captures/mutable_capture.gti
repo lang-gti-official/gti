@@ -1,0 +1,75 @@
+// Owned captures: a `mut` capture is the lambda's own variable, which its body
+// changes from call to call; a copy of the lambda has its own.
+//@ run-pass
+//@ stdout: 6 7 8 9 5
+//@ stdout: 102 1
+//@ stdout: 203 4
+//@ stdout: 506
+//@ stdout: 10 4
+//@ stdout: 7 1
+//@ stdout: 3 2
+import std.format;
+import std.memory;
+import std.utility;
+
+int twice<F>(mut F f) {
+  int a = f();
+  int b = f();
+  return a * 100 + b;
+}
+int twice_through<F>(mut F& f) {
+  int a = f();
+  int b = f();
+  return a * 100 + b;
+}
+struct Point {
+  mut int x;
+  mut int y;
+};
+
+int main() {
+  int start = 5;
+  mut auto next = [mut start]() -> int {
+    start += 1;
+    return start;
+  };
+  int a = next();
+  int b = next();
+  mut auto copy = next;
+  int c = copy();
+  [[discard]] next();
+  int d = next();
+  std::println("{} {} {} {} {}", a, b, c, d, start);
+
+  // A by-value argument is a copy; a reference is the caller's lambda.
+  int zero = 0;
+  mut auto count = [mut zero]() -> int {
+    zero += 1;
+    return zero;
+  };
+  std::println("{} {}", twice(count), count());
+  std::println("{} {}", twice_through(count), count());
+  std::println("{}", twice(std::move(count)));
+
+  // A temporary lambda belongs to the expression that calls it.
+  mut int total = 0;
+  [mut &total](int amount) -> void { total += amount; }(4);
+  std::println("{} {}", [mut zero]() -> int { zero += 10; return zero; }(), total);
+
+  auto owner = std::make_unique<int>(7);
+  mut auto replace = [mut owner = std::move(owner)](int value) -> int {
+    auto previous = std::exchange(owner, std::make_unique<int>(value));
+    return *previous;
+  };
+  int first = replace(1);
+  int second = replace(2);
+  std::println("{} {}", first, second);
+
+  Point point{.x = 1, .y = 2};
+  mut auto walk = [mut point]() -> int {
+    point.x += 2;
+    return point.x;
+  };
+  std::println("{} {}", walk(), point.y);
+  return 0;
+}

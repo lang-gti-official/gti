@@ -7410,6 +7410,48 @@ private:
     bindStaticConstantLoan(value, place);
   }
 
+  // A copied capture reads its place when the closure is made, unless that
+  // place takes evaluation of its own or a later initializer may change it:
+  // such a copy is made in its turn.
+  [[nodiscard]] bool copiesCaptureEarly(const HirValue &closure,
+                                        std::size_t index) const {
+    const auto *lambda = exprAs<Lambda>(closure.source);
+    if (lambda == nullptr ||
+        lambda->captures().size() != closure.operands.size())
+      return false;
+    const auto namedPlace = [&](HirValueId id) {
+      const HirValue *value = findValue(id);
+      while (value != nullptr && value->kind == HirValueKind::MemberAccess &&
+             !value->functionTarget && value->operands.size() == 1)
+        value = findValue(value->operands.front());
+      return value != nullptr && (value->kind == HirValueKind::Variable ||
+                                  value->kind == HirValueKind::This);
+    };
+    if (lambda->captures()[index].explicitInitializer() &&
+        !namedPlace(closure.operands[index]))
+      return true;
+    const HirValue *copied = findValue(closure.operands[index]);
+    for (std::size_t later = index + 1; later < closure.operands.size();
+         ++later) {
+      const HirValueId id = closure.operands[later];
+      const HirValue *initializer = findValue(id);
+      if (!lambda->captures()[later].explicitInitializer() || namedPlace(id) ||
+          (initializer != nullptr &&
+           initializer->kind == HirValueKind::Literal))
+        continue;
+      const HirValue *moved = initializer != nullptr &&
+                                      initializer->kind == HirValueKind::Move &&
+                                      initializer->operands.size() == 1
+                                  ? findValue(initializer->operands.front())
+                                  : nullptr;
+      if (moved == nullptr || moved->kind != HirValueKind::Variable ||
+          copied == nullptr || copied->kind != HirValueKind::Variable ||
+          moved->symbol == copied->symbol)
+        return true;
+    }
+    return false;
+  }
+
   [[nodiscard]] MirOperand valueOperand(HirValueId id) {
     if (terminated()) {
       return {};
@@ -16113,7 +16155,8 @@ private:
       } else if (instruction.operation == MirOperation::Closure &&
                  index < instruction.closureCaptureModes.size() &&
                  instruction.closureCaptureModes[index] ==
-                     LambdaCaptureMode::Copy) {
+                     LambdaCaptureMode::Copy &&
+                 !copiesCaptureEarly(*value, index)) {
         emitPlaceDependencies(operand);
         const HirValue *sourceValue = findValue(operand);
         instruction.operands.push_back({.kind = MirOperandKind::Copy,

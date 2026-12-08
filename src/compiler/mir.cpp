@@ -8776,6 +8776,17 @@ namespace {
   if (definition == nullptr) {
     return false;
   }
+  // A closure formed or returned in this expression belongs to it alone, so
+  // its one receiver stage consumes it.
+  const auto freshClosure = [](const MirInstruction &producer) {
+    return producer.info.type.kind == SemanticType::Lambda &&
+           producer.info.category == ValueCategory::Value &&
+           ((producer.kind == MirInstructionKind::Compute &&
+             producer.operation == MirOperation::Closure) ||
+            producer.kind == MirInstructionKind::Call);
+  };
+  if (depth != 0 && freshClosure(*definition))
+    return true;
   if (definition->operands.size() != 1)
     return false;
   // Fresh owned receivers already have a full-expression materialization.
@@ -8830,8 +8841,9 @@ namespace {
   }
   // A cleanup-free moved environment has no full-expression obligation to
   // retain, so its receiver stage is an ordinary value alias rather than a
-  // MoveValue. The stage transfers nothing; its source must still be the
-  // exact ownership Move that consumed the closure.
+  // MoveValue, as is a fresh environment's. The stage transfers nothing; its
+  // source must still be the exact ownership Move that consumed the closure
+  // or the instruction that produced it.
   if (definition->kind == MirInstructionKind::CallInput &&
       definition->callInputRole == MirCallInputRole::Receiver &&
       definition->callInputKind == HirCallInputKind::Value &&
@@ -8843,7 +8855,8 @@ namespace {
     const MirInstruction *move =
         linearValueDefinition(body, definition->operands.front().value);
     return expectedUseKind == MirValueUseKind::InstructionReceiver &&
-           move != nullptr && move->kind == MirInstructionKind::Move &&
+           move != nullptr &&
+           (move->kind == MirInstructionKind::Move || freshClosure(*move)) &&
            consumedCallableReceiver(body, definition->operands.front(),
                                     MirValueUseKind::InstructionOperand,
                                     definition->id, 0, depth + 1);
@@ -8853,6 +8866,22 @@ namespace {
          consumedCallableReceiver(body, definition->operands.front(),
                                   MirValueUseKind::InstructionOperand,
                                   definition->id, 0, depth + 1);
+}
+
+// The cleanup of a prepared argument when a later argument fails. Only the
+// failure edge runs it, instead of the call, so it is not a second use.
+[[nodiscard]] bool failureCleanupOf(const MirBody &body,
+                                    const MirInstruction &instruction,
+                                    MirPlaceId place) {
+  return instruction.kind == MirInstructionKind::Drop &&
+         instruction.destination == place && !instruction.receiver &&
+         instruction.operands.empty() && instruction.lifecycle.size() == 1 &&
+         instruction.lifecycle.front().kind == MirLifecycleEventKind::Drop &&
+         instruction.lifecycle.front().failureCleanup && [&] {
+           const auto *drop =
+               body.findDropObligation(instruction.lifecycle.front().source);
+           return drop != nullptr && drop->place == place;
+         }();
 }
 
 [[nodiscard]] bool
@@ -8919,6 +8948,7 @@ movedValueIntoInstruction(const MirBody &body, const MirOperand &operand,
   for (const MirBlock &block : body.blocks) {
     for (const MirInstruction &instruction : block.instructions) {
       if (bookkeepingPlace &&
+          !failureCleanupOf(body, instruction, *bookkeepingPlace) &&
           ((instruction.destination &&
             *instruction.destination == *bookkeepingPlace) ||
            (instruction.receiver &&
@@ -17738,7 +17768,9 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
     const bool exactMovedReceiver =
         ((receiver.callInputKind == HirCallInputKind::MutableTemporaryBorrow ||
           receiver.callInputKind == HirCallInputKind::RetainedReceiver ||
-          receiver.callInputKind == HirCallInputKind::MoveValue) &&
+          receiver.callInputKind == HirCallInputKind::MoveValue ||
+          (receiver.callInputKind == HirCallInputKind::Value &&
+           receiver.info.type.kind == SemanticType::Lambda)) &&
          invocation.receiver &&
          consumedCallableReceiver(body, *invocation.receiver,
                                   MirValueUseKind::InstructionReceiver,

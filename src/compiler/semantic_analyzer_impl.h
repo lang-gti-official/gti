@@ -2567,12 +2567,22 @@ private:
 
   void analyzeInferredVariable(const VariableDecl &declaration);
 
+  // The type of a capture that its own initializer makes, as `auto` infers
+  // it; Unknown after a diagnostic.
+  SemanticType analyzeCaptureValue(const LambdaCapture &capture);
+
   bool reportMissingLambdaCapture(const Token &use);
 
   [[nodiscard]] const SemanticTypeTraits *
   checkedPackageTraits(const SemanticType &) const;
   [[nodiscard]] SemanticTypeTraits typeTraits(const SemanticType &type) const;
   [[nodiscard]] bool containsBorrowedState(const SemanticType &type) const;
+  // Whether a value of `type` can hold a reference or a view of text, judged
+  // from its structure alone.
+  [[nodiscard]] bool mayCarryBorrow(const SemanticType &type) const;
+  [[nodiscard]] bool borrowCapacity(
+      const SemanticType &current, std::vector<SemanticType> &capacityVisiting,
+      std::vector<std::pair<SemanticType, bool>> &capacityResults) const;
   // A readonly iterator can yield an independent ordinary value instead of
   // lending an element. Shared by operator and structural range contracts.
   [[nodiscard]] bool readableIteratorValue(const SemanticType &type) const;
@@ -3689,6 +3699,7 @@ private:
 
   void analyzeIntrinsicCall(const Call &expr,
                             const CallableCandidate &declaration);
+  void noteCaptureConsumption(const Symbol &symbol);
   void analyzeMoveCall(const Call &expr,
                        const CallableCandidate *declaration = nullptr,
                        bool immediateReceiver = false);
@@ -3796,6 +3807,8 @@ private:
     bool deferred = false;
     // Some return yields text a capture provided (`capturedTextResult`).
     bool capturedText = false;
+    // The body moves out of an owned capture, so it can run only once.
+    bool consumesCapture = false;
   };
   // Set while a lambda body is analyzed, even when the lambda returns an
   // owned value, so returns inside it never read the enclosing function.

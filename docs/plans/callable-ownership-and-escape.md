@@ -173,8 +173,8 @@ implemented:
   `operator()` targets and explicit confined argument/invocation boundaries;
 - an immutable confined parameter requires read-callable invocation, while a
   `mut` confined parameter provides exclusive local access and accepts either
-  a read-callable or mut-callable target; current lambdas are read-callable and
-  a nominal `operator() mut` supplies the implemented mut-callable form;
+  a read-callable or mut-callable target; a lambda with a `mut` capture
+  and a nominal `operator() mut` are mut-callable;
 - a direct `std::move(operation)()` requires once-callable use, consumes the
   generic parameter under ordinary path-sensitive move rules, and accepts an
   exact reusable target or nominal `operator() &&`; confined forwarding

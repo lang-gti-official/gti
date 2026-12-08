@@ -248,7 +248,7 @@ bool nativeThreadTaskAdapter(const MirProgram &program,
     if (!target || target->type != adapter.taskType ||
         target->returnType != adapter.resultType ||
         !target->parameterTypes.empty() ||
-        adapter.targetInvocation != CallableInvocationCapability::Read)
+        adapter.targetInvocation != target->capability)
       return false;
   }
   if (adapter.scoped)

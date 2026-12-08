@@ -2661,8 +2661,12 @@ The common stored-field path identity includes lambda captures as well as record
 fields. Each dependency preserves its origin place, access and parent loan;
 copy/move captures of borrowed carriers retain their nested dependency paths.
 Multiple independent parents are represented explicitly, rather than collapsing
-all captures onto one parent. Global/field capture spelling and general init
-captures remain rejected; a named local reference may select a field first.
+all captures onto one parent. Global/field capture spelling remains rejected; a
+named local reference may select a field first. A capture with an initializer
+(`analyzeCaptureValue`) has no source binding: its initializer is an ordinary
+expression of the enclosing scope, its mode is `Copy` when that expression is a
+place and `Move` otherwise, and a list that has one is checked for conflicting
+accesses as the arguments of one call are.
 Inside the lambda body a by-reference capture symbol is a flow place rooted at
 the capture, like a reference parameter: its loan places keep their field
 projections, and every access through it is checked against live overlapping
