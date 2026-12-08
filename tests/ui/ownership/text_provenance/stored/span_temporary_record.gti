@@ -1,0 +1,31 @@
+// A record's text cannot be stored from a span, whether the span is a temporary or a local.
+import std.span;
+import std.string_view;
+import std.vector;
+
+enum class Value { Plain(int number), Text(std::string_view text), };
+
+struct Rule {
+  Value value;
+  Rule(Value value) : value(value) {}
+};
+
+class Rules {
+  mut std::vector<Rule> list{};
+
+public:
+  Rules() = default;
+  void add(std::span<Rule> rules) mut {
+    for (auto& rule : rules) this.list.insert(uint64_t(0), rule);  //~ ERROR GTI-S2045
+  }
+};
+
+int main() {
+  mut std::vector<Rule> source{};
+  source.push_back(Rule(Value::Text("text")));
+  mut Rules rules{};
+  rules.add(source.as_span());  //~ ERROR GTI-S2045
+  std::span<Rule> local = source.as_span();
+  rules.add(local);  //~ ERROR GTI-S2045
+  return 0;
+}

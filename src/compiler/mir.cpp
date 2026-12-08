@@ -13702,11 +13702,15 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
               producer->loan ? body.findLoan(*producer->loan) : nullptr;
           const MirPlace *loanSource =
               retained == nullptr ? nullptr : body.findPlace(retained->source);
+          // The call may store the temporary's shared group in a caller's
+          // local, which then carries the group and keeps it active longer.
+          // A local that carries an exclusive group would alias this input.
           if (!copiedContents &&
               (retained == nullptr || loanSource == nullptr ||
                retained->kind != MirLoanKind::Stored || retained->entry ||
                retained->escapes || retained->storedField != 0 ||
-               !retained->carriers.empty() ||
+               (!retained->carriers.empty() &&
+                retained->access != AccessMode::ReadOnly) ||
                retained->producedBy != input.hirValue)) {
             return false;
           }
