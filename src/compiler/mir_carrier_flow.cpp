@@ -995,6 +995,160 @@ bool hasScalarLayout(AnalysisContext &context, const SemanticType &type) {
   return false;
 }
 
+// Whether code given a value of `root` could store a checked borrow where the
+// giver can still read it. `writable` says whether it may write the value
+// itself; a reference, pointer or owner inside it states its own permission.
+// Follows the finite graph of represented types and answers yes for any type
+// whose contents are not represented: captures, polymorphic objects, native
+// handles and untyped memory.
+bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
+                    bool writable) {
+  std::vector<std::pair<const SemanticType *, bool>> pending{{&root, writable}};
+  std::set<std::pair<const SemanticType *, bool>> visited;
+  while (!pending.empty()) {
+    const auto [type, write] = pending.back();
+    pending.pop_back();
+    if (isPassiveScalarValueType(*type) || !visited.emplace(type, write).second)
+      continue;
+    switch (type->kind) {
+    case SemanticType::Void:
+    case SemanticType::NullPtr:
+    case SemanticType::FunctionItem:
+    case SemanticType::NativeFunction:
+      continue;
+    case SemanticType::StringView:
+    case SemanticType::CString:
+      if (write)
+        return true;
+      continue;
+    case SemanticType::Lambda:
+      if (!type->hasLambdaShape() || type->lambdaCaptureCount != 0)
+        return true;
+      continue;
+    case SemanticType::Array:
+      if (type->arguments.size() != 1)
+        return true;
+      pending.emplace_back(&type->arguments.front(), write);
+      continue;
+    case SemanticType::Reference:
+      // A writable reference slot can itself receive another borrow.
+      if (write || type->arguments.size() != 1)
+        return true;
+      pending.emplace_back(&type->arguments.front(),
+                           type->referenceAccess == AccessMode::Mutable);
+      continue;
+    case SemanticType::RawPointer:
+    case SemanticType::UniqueOwner:
+    case SemanticType::SharedPointer:
+      if (type->arguments.size() != 1 ||
+          type->arguments.front().kind == SemanticType::Void)
+        return true;
+      pending.emplace_back(&type->arguments.front(), true);
+      continue;
+    case SemanticType::Enum: {
+      if (program.findIntegralEnum(*type))
+        continue;
+      const auto *record = program.findPayloadEnum(*type);
+      if (!record)
+        return true;
+      for (const auto &argument : type->arguments)
+        pending.emplace_back(&argument, true);
+      for (const auto &variant : record->variants)
+        for (const auto &payload : variant.payloadTypes)
+          pending.emplace_back(&payload, write);
+      continue;
+    }
+    case SemanticType::Class: {
+      const auto *record =
+          findMirClassByType(program, *type, MirClassTypeMatch::First);
+      if (!record || record->polymorphic || record->abstract ||
+          record->cOpaqueHandle || record->unionLayout ||
+          record->lifecycleBoundBorrowCarrier ||
+          record->mutexGuardBorrowCarrier || !record->virtualDispatch.empty() ||
+          !record->structuralBases.empty())
+        return true;
+      switch (record->compilerCapability) {
+      case CompilerCapabilityTypeKind::None:
+      case CompilerCapabilityTypeKind::UniqueOwner:
+      case CompilerCapabilityTypeKind::OptionalStorage:
+      case CompilerCapabilityTypeKind::AtomicStorage:
+      case CompilerCapabilityTypeKind::MutexStorage:
+      case CompilerCapabilityTypeKind::SharedOwner:
+      case CompilerCapabilityTypeKind::UninitializedStorage:
+      case CompilerCapabilityTypeKind::NativeCScalar:
+        break;
+      default:
+        return true;
+      }
+      // A class can keep its generic arguments in storage whose declared type
+      // does not name them, and can write there through a shared reference.
+      for (const auto &argument : type->arguments)
+        pending.emplace_back(&argument, true);
+      // So a field addressing untyped memory adds no contents of its own.
+      for (const auto &field : record->declaredFields)
+        if (field.type.kind != SemanticType::RawPointer ||
+            field.type.arguments.size() != 1 ||
+            field.type.arguments.front().kind != SemanticType::Void)
+          pending.emplace_back(&field.type, write);
+      for (const auto &base : record->bases) {
+        const auto *parent = program.findClassInstance(base.instance);
+        if (!parent)
+          return true;
+        pending.emplace_back(&parent->type, write);
+      }
+      continue;
+    }
+    default:
+      return true;
+    }
+  }
+  return false;
+}
+
+// A call or construction whose body is unknown, or too complex to summarize,
+// still cannot store a borrow unless an input gives it somewhere to put one.
+bool hasNoStoreDestination(const MirProgram &program,
+                           const MirInstruction &instruction) {
+  if ((instruction.kind != MirInstructionKind::Call &&
+       instruction.kind != MirInstructionKind::Construct) ||
+      instruction.intrinsic != IntrinsicKind::None ||
+      instruction.rawMemoryAccess ||
+      instruction.operands.size() != instruction.parameterTypes.size())
+    return false;
+  if (instruction.receiver) {
+    const auto *target =
+        instruction.functionTarget
+            ? program.findFunctionInstance(*instruction.functionTarget)
+            : nullptr;
+    const SemanticType *receiver = &instruction.receiver->type;
+    if (receiver->kind == SemanticType::Reference &&
+        receiver->arguments.size() == 1)
+      receiver = &receiver->arguments.front();
+    if (mayStoreBorrow(program, *receiver,
+                       !target ||
+                           receiverAllowsMutation(target->receiverMutability)))
+      return false;
+  }
+  return std::none_of(
+      instruction.parameterTypes.begin(), instruction.parameterTypes.end(),
+      [&](const auto &type) { return mayStoreBorrow(program, type, false); });
+}
+
+// Likewise for cleanup: the object's destructor receives only the object.
+bool dropsNoStoreDestination(const MirProgram &program, const MirBody &body,
+                             const MirInstruction &instruction) {
+  return instruction.kind == MirInstructionKind::Drop &&
+         !instruction.lifecycle.empty() &&
+         std::all_of(
+             instruction.lifecycle.begin(), instruction.lifecycle.end(),
+             [&](const auto &event) {
+               const auto *obligation = body.findDropObligation(event.source);
+               return event.kind == MirLifecycleEventKind::Drop && obligation &&
+                      instruction.destination == obligation->place &&
+                      !mayStoreBorrow(program, obligation->dropType.type, true);
+             });
+}
+
 MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                           bool symbolicSummary, EntrySelection entries) {
   const auto *program = context.program;
@@ -1646,7 +1800,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           }
           // Known writes remain retention obligations even when another
           // effect is unknown. They cannot certify the call or its result.
-          if (!mappedWrites)
+          if (!mappedWrites && !hasNoStoreDestination(*program, instruction))
             incompleteEffects();
           for (const auto &[destination, held, expired] : writes) {
             record(result.storeInputs, instruction.id, held);
@@ -1667,6 +1821,13 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           }
         }
       }
+      // Its result stays unknown unless a summary above models it.
+      const bool noStoreDestination =
+          program && ((!checkedCallEffects &&
+                       hasNoStoreDestination(*program, instruction)) ||
+                      dropsNoStoreDestination(*program, body, instruction));
+      if (noStoreDestination && instruction.kind == MirInstructionKind::Call)
+        checkedCallEffects = true;
       if (instruction.destination &&
           (instruction.kind == MirInstructionKind::Assign ||
            instruction.kind == MirInstructionKind::Initialize)) {
@@ -1915,9 +2076,9 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       if ((instruction.kind == MirInstructionKind::Call &&
            !checkedCallEffects) ||
           (instruction.kind == MirInstructionKind::Construct &&
-           !localConstruction) ||
+           !localConstruction && !noStoreDestination) ||
           (instruction.kind == MirInstructionKind::Drop &&
-           !nonRetainingCleanup) ||
+           !nonRetainingCleanup && !noStoreDestination) ||
           (instruction.kind == MirInstructionKind::CleanupBeforeAssign &&
            !nonRetainingReplacement) ||
           instruction.kind == MirInstructionKind::Count ||
@@ -1926,7 +2087,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
            !nonRetainingReferenceBookkeeping && !nonRetainingCheckedLoad &&
            !(instruction.kind == MirInstructionKind::Call &&
              checkedCallEffects) &&
-           !localConstruction && !nonRetainingCleanup &&
+           !localConstruction && !nonRetainingCleanup && !noStoreDestination &&
            !nonRetainingReplacement && !scalarMemoryAccess &&
            instruction.kind != MirInstructionKind::Lifecycle &&
            !ownedInitialization && !ownedRelocation))
