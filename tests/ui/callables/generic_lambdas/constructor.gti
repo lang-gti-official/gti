@@ -1,0 +1,38 @@
+// Each instance of a generic constructor writes its own lambda.
+//@ run-pass
+import std.utility;
+struct Small {
+  int a = 1;
+  Small() = default;
+};
+struct Big {
+  int a = 1;
+  int b = 2;
+  int c = 3;
+  Big() = default;
+};
+uint64_t call<F>(F f)
+  requires requires(F& c) {
+    { c() } -> uint64_t;
+  } {
+  return f();
+}
+class K {
+  mut uint64_t size = 0;
+public:
+  K<T>(T& t) {
+    this.size = call([]() -> uint64_t {
+      return sizeof(T);
+    });
+  }
+  uint64_t get() {
+    return this.size;
+  }
+};
+int main() {
+  Small small{};
+  Big big{};
+  K a{small};
+  K b{big};
+  return a.get() == sizeof(Small) && b.get() == sizeof(Big) ? 0 : 1;
+}

@@ -383,6 +383,7 @@ auto SemanticVisitor::Impl::prepareRequirementLookup(
     contextualCallableResult.reset();
     contextualResultUse.reset();
     currentFunctionDeclaration = nullptr;
+    currentConstructorDeclaration = nullptr;
     currentReturnType = SemanticType::Unknown;
     currentNamespace = *lookupScope;
     currentClass.reset();

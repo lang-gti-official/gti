@@ -1933,7 +1933,7 @@ auto SemanticVisitor::Impl::recordProgramCallEffectTargets(
     recordProgramArgumentBoundaryEffects(lambda->parameterTypes,
                                          call->arguments());
     addProgramEffectEdge(
-        {.kind = ProgramEffectOwnerKind::Lambda, .id = lambda->lambda},
+        {.kind = ProgramEffectOwnerKind::Lambda, .id = lambda->type.lambdaId},
         expression);
     return;
   }
@@ -13782,7 +13782,7 @@ auto SemanticVisitor::Impl::validateRawCallAccesses(
     }
   }
   if (lambda)
-    if (const auto *info = semanticModel.findLambda(lambda->lambda);
+    if (const auto *info = semanticModel.findLambda(lambda->type.lambdaId);
         info && info->rawAccessFreeType != SemanticType::Unknown &&
         info->rawAccessFreeType == semanticModel.typeOf(*call->callee()))
       return;
