@@ -1,0 +1,67 @@
+// A task holds the owner of the text it is given, by value or in a class, as
+// it holds what a reference argument borrows. Literal text has no owner.
+import std.async;
+import std.string;
+
+async int32_t length(std::string_view text) {
+  await std::async::yield_now();
+  return int32_t(text.size());
+}
+async int32_t both(std::string_view first, std::string_view second) {
+  await std::async::yield_now();
+  return int32_t(first.size() + second.size());
+}
+class Line {
+public:
+  std::string_view text;
+  Line(std::string_view text) : text(text) {}
+};
+async int32_t measure(Line line) {
+  await std::async::yield_now();
+  return int32_t(line.text.size());
+}
+
+async int32_t accepted(std::string_view given) {
+  std::string text{"text"};
+  auto view = text.view();
+  auto a = length(view);
+  auto b = both("literal", text.view());
+  auto c = measure(Line(view));
+  auto d = length(given);
+  mut std::async::task_group<int32_t> group{};
+  group.spawn(length("literal"));
+  await group;
+  mut int32_t total = await a;
+  total += await b;
+  total += await c;
+  return total + await d;
+}
+
+async int32_t direct() {
+  mut std::string text{"text"};
+  auto task = length(text.view());
+  text = std::string("other");  //~ ERROR GTI-S2017
+  return await task;
+}
+async int32_t named() {
+  mut std::string text{"text"};
+  auto view = text.view();
+  auto task = length(view);
+  text = std::string("other");  //~ ERROR GTI-S2017
+  return await task;
+}
+async int32_t second() {
+  mut std::string text{"text"};
+  auto task = both("literal", text.view());
+  text = std::string("other");  //~ ERROR GTI-S2017
+  return await task;
+}
+async int32_t held() {
+  mut std::string text{"text"};
+  Line line = Line(text.view());
+  auto task = measure(line);
+  text = std::string("other");  //~ ERROR GTI-S2017
+  return await task;
+}
+
+int main() { return std::async::run(accepted("given")) + std::async::run(direct()) + std::async::run(named()) + std::async::run(second()) + std::async::run(held()); }

@@ -1060,6 +1060,58 @@ exactReturnedDefinition(const MirFunctionInstance &instance,
                              true);
 }
 
+// A call's task need not hold an input that this call gives text without an
+// owner: it keeps the target's other suppliers, in their order.
+[[nodiscard]] bool narrowedTaskSuppliers(const MirProgram &program,
+                                         const MirBody &body,
+                                         const MirInstruction &call,
+                                         const MirFunctionInstance &target) {
+  const auto list = [](BorrowOriginKind origin, std::size_t primary,
+                       const std::vector<std::size_t> &parameters) {
+    return origin == BorrowOriginKind::Argument && parameters.empty()
+               ? std::vector{primary}
+               : parameters;
+  };
+  const bool receiver = target.returnBorrowOrigin == BorrowOriginKind::Receiver;
+  if (call.kind != MirInstructionKind::Call ||
+      !exactMirCapabilityClass(program, target.returnType,
+                               CompilerCapabilityTypeKind::AsyncTask) ||
+      (!receiver && target.returnBorrowOrigin != BorrowOriginKind::Argument) ||
+      (receiver
+           ? call.borrowOrigin != BorrowOriginKind::Receiver ||
+                 call.borrowArgument != 0
+           : call.borrowOrigin != BorrowOriginKind::Argument &&
+                 (call.borrowOrigin != BorrowOriginKind::Global ||
+                  call.borrowArgument != 0 || !call.borrowArguments.empty())))
+    return false;
+  const auto kept =
+      list(call.borrowOrigin, call.borrowArgument, call.borrowArguments);
+  if (call.borrowOrigin == BorrowOriginKind::Argument &&
+      (kept.front() != call.borrowArgument || call.borrowArguments.size() == 1))
+    return false;
+  auto next = kept.begin();
+  for (const std::size_t parameter :
+       list(target.returnBorrowOrigin, target.returnBorrowParameter,
+            target.returnBorrowParameters)) {
+    if (next != kept.end() && *next == parameter) {
+      ++next;
+      continue;
+    }
+    if (parameter >= target.parameterTypes.size() ||
+        parameter >= call.operands.size() ||
+        !mir_detail::mayHoldText(program, target.parameterTypes[parameter]))
+      return false;
+    const MirOperand &operand = call.operands[parameter];
+    const MirValue *value = body.findValue(operand.value);
+    const MirPlace *place = body.findPlace(operand.place);
+    if (value != nullptr
+            ? value->info.traits.containsBorrowedState
+            : place == nullptr || place->traits.containsBorrowedState)
+      return false;
+  }
+  return next == kept.end();
+}
+
 [[nodiscard]] std::optional<SemanticTypeTraits>
 concreteMirTypeTraits(const MirProgram &program, const SemanticType &type,
                       std::size_t depth = 0) {
@@ -4377,10 +4429,13 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
         // borrows the whole origin, a coarser bound.
         const bool coarserSignatureFields = instruction.borrowFields.empty() &&
                                             !target->returnBorrowFields.empty();
+        const bool sameSuppliers =
+            (instruction.borrowOrigin == target->returnBorrowOrigin &&
+             instruction.borrowArgument == target->returnBorrowParameter &&
+             instruction.borrowArguments == target->returnBorrowParameters) ||
+            narrowedTaskSuppliers(program, body, instruction, *target);
         if (!dependentTextCallPublication(instruction, *target) &&
-            (instruction.borrowOrigin != target->returnBorrowOrigin ||
-             instruction.borrowArgument != target->returnBorrowParameter ||
-             instruction.borrowArguments != target->returnBorrowParameters ||
+            (!sameSuppliers ||
              (instruction.borrowFields != target->returnBorrowFields &&
               !coarserSignatureFields) ||
              instruction.borrowAccess != target->returnBorrowAccess ||
@@ -5771,7 +5826,8 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
                 ? MirLoanKind::Stored
                 : MirLoanKind::CallResult;
         if (callee == nullptr ||
-            callee->returnBorrowOrigin != BorrowOriginKind::Global ||
+            (callee->returnBorrowOrigin != BorrowOriginKind::Global &&
+             !narrowedTaskSuppliers(program, body, instruction, *callee)) ||
             callee->returnBorrowPlace || !instruction.result ||
             loan->kind != expectedKind || loan->entry || loan->parent != 0 ||
             loan->storedDependency != 0 ||
@@ -8531,8 +8587,8 @@ staticStorageLoan(const MirProgram &program, const MirBody &body,
   return true;
 }
 
-// The parameters an async callable's task borrows: every reference and
-// borrowed-state parameter.
+// The parameters an async callable's task borrows: every reference,
+// borrowed-state and text parameter.
 [[nodiscard]] std::optional<std::vector<std::size_t>>
 asyncTaskSuppliers(const MirProgram &program,
                    const std::vector<SemanticType> &parameterTypes) {
@@ -8542,7 +8598,8 @@ asyncTaskSuppliers(const MirProgram &program,
     if (!traits)
       return std::nullopt;
     if (parameterTypes[index].kind == SemanticType::Reference ||
-        traits->containsBorrowedState)
+        traits->containsBorrowedState ||
+        mir_detail::mayHoldText(program, parameterTypes[index]))
       suppliers.push_back(index);
   }
   return suppliers;
@@ -8675,7 +8732,9 @@ verifyMirTaskReturn(const MirProgram &program,
               ? program.findFunctionInstance(*producer->functionTarget)
               : nullptr;
       return callee != nullptr && callee->returnType == producer->info.type &&
-                     callee->returnBorrowOrigin == BorrowOriginKind::Global &&
+                     (callee->returnBorrowOrigin == BorrowOriginKind::Global ||
+                      narrowedTaskSuppliers(program, body, *producer,
+                                            *callee)) &&
                      !callee->returnBorrowPlace
                  ? Origin::Supplied
                  : Origin::Local;

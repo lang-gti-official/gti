@@ -1,0 +1,42 @@
+// Text cannot leave with a task: not into a group, not in a lambda that a
+// kept task would own, and not as a result.
+import std.async;
+import std.string;
+
+async int32_t length(std::string_view text) {
+  await std::async::yield_now();
+  return int32_t(text.size());
+}
+void local(mut std::async::task_group<int32_t>& group) {
+  std::string text{"text"};
+  auto view = text.view();
+  group.spawn(length(view));  //~ ERROR GTI-S2140
+}
+void given(mut std::async::task_group<int32_t>& group, std::string_view text) {
+  group.spawn(length(text));  //~ ERROR GTI-S2140
+}
+
+async int32_t hold<F>(F action) {
+  await std::async::yield_now();
+  return action();
+}
+async int32_t lambdas() {
+  std::string text{"text"};
+  auto view = text.view();
+  auto size = [view]() -> int32_t { return int32_t(view.size()); };
+  int32_t now = await hold(size);
+  auto later = hold(size);  //~ ERROR GTI-S2045
+  auto job = async [view]() -> int32_t { return int32_t(view.size()); };
+  auto owned = std::move(job)();  //~ ERROR GTI-S2045
+  return now + await later + await owned;
+}
+
+async std::string_view literal() { return "text"; }  //~ ERROR GTI-S2133
+async T same<T>(T value) { return value; }
+async int32_t generic() {
+  std::string_view literal = "text";
+  auto text = await same(literal);  //~ ERROR GTI-S2133
+  return int32_t(text.size());
+}
+
+int main() { return 0; }

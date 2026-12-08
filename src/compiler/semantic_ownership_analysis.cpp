@@ -7388,9 +7388,7 @@ auto SemanticVisitor::Impl::genericReturnBorrowContract(
       SemanticType::appendExpandedArgument(expanded, type);
     std::vector<std::size_t> suppliers;
     for (std::size_t position = 0; position < expanded.size(); ++position)
-      if (tied(position) &&
-          (expanded[position].kind == SemanticType::Reference ||
-           containsBorrowedState(expanded[position]))) {
+      if (tied(position) && suppliesTask(expanded[position])) {
         suppliers.push_back(position);
         if (borrowAccess(expanded[position]) == AccessMode::Mutable)
           contract.access = AccessMode::Mutable;

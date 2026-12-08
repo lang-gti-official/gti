@@ -1352,7 +1352,6 @@ private:
     std::unordered_set<SymbolId> capturedTextLocals;
     std::vector<std::pair<SymbolId, SymbolId>> localTextFlows;
     std::vector<LocalTextEscape> localTextEscapes;
-    std::vector<const Call *> calls; // of a function that returns a task
     // A symbolic constexpr branch has unknown control/ownership effects.
     // Name/type checking continues, but this body's flow is not a proof until
     // concrete instance analysis selects every branch and reruns the checks.
@@ -5515,6 +5514,11 @@ private:
   [[nodiscard]] bool insideAsyncBody() const;
   // Async lambdas (RFC 0015 question 12).
   void checkAsyncLambda(const Lambda &lambda, const SemanticType &result);
+  [[nodiscard]] bool borrowedAsyncResult(const SemanticType &result) const;
+  [[nodiscard]] bool suppliesTask(const SemanticType &type) const;
+  void narrowTaskSuppliers(const Call &call, ResolvedCallInfo &resolved) const;
+  void checkTaskLambdaArguments(const Call &call);
+  [[nodiscard]] bool lambdaHoldsText(const SemanticType &capture) const;
   // The parameters whose arguments a task of this signature borrows.
   [[nodiscard]] std::vector<std::size_t>
   asyncBorrowingParameters(std::span<const SemanticType> parameterTypes) const;
@@ -5528,10 +5532,6 @@ private:
   [[nodiscard]] FunctionInfo::TaskInputs
   returnedTaskInputs(const FunctionInfo &function) const;
   void recordTaskInputs(const FunctionDecl &syntax);
-  // Text this argument gives a task by value, whose owner no loan names.
-  [[nodiscard]] bool untiedTaskText(const Expr &argument) const;
-  // Reports text of a local owner that such a function's task could keep.
-  void checkRelayedTaskText(const FunctionInfo &function);
   // The closure of an async lambda's call must outlive the task.
   [[nodiscard]] bool validateAsyncLambdaCallee(const Call &call);
   [[nodiscard]] bool validateGenericTaskCall(const Call &call);

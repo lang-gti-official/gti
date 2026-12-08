@@ -4719,7 +4719,6 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
   finalizeLoanFlow();
   if (functionInfo != nullptr && !functionErrors()) {
     recordRestoredReferenceResult(*functionInfo);
-    checkRelayedTaskText(*functionInfo);
     recordTaskInputs(stmt);
     if (stmt.receiverMutability() == ReceiverMutability::Consuming &&
         currentReturnType.kind == SemanticType::Reference &&
@@ -8863,9 +8862,6 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
   noteImmediateTaskArguments(expr);
   if (analyzeOwnedAsyncCall(expr))
     return;
-  if (const FunctionInfo *function = currentFunctionInfo();
-      function != nullptr && relaysTask(*function))
-    bodyFlow.calls.push_back(&expr);
   // How this call's result is used decides an accessor pair below; read it
   // before any child analysis supplies its own contexts.
   const std::optional<ResultUse> callUse = resultUseFor(expr);
@@ -12618,15 +12614,6 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   const bool capturedTextResult =
       lambdaCapturedText && (returnType.kind == SemanticType::StringView ||
                              returnType.kind == SemanticType::CString);
-  // The closure owns that text, and an async result outlives the task's loan
-  // of the closure.
-  if (capturedTextResult && expr.isAsync()) {
-    Diagnostic diagnostic =
-        makeDiagnostic(DiagnosticId::AsyncResultBorrowed, *expr.asyncKeyword(),
-                       {typeSpelling(returnType)});
-    diagnostic.hints.emplace_back("Return an owned value.");
-    diagnostics.emplace_back(std::move(diagnostic));
-  }
   semanticModel.record(
       expr,
       LambdaInfo{.id = id,

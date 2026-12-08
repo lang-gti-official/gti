@@ -42,8 +42,9 @@ consuming (`&&`) member, parameter packs, macros and test functions,
 native linkage, and native callbacks. Constructors,
 destructors, operators, conversions and repeated or
 `constexpr`-combined `async` are syntax errors. The result type cannot be a
-reference or hold borrowed state, a task included (`GTI-S2133`): the result
-outlives the call.
+reference, text (`std::string_view` or `c_string`) or hold borrowed state, a
+task included (`GTI-S2133`): what the task borrowed ends when it is awaited,
+so the result cannot keep it yet.
 
 Calling an async function starts a task. A namespace-scope one that is not
 generic can also be used as a value, like other functions, such as a pool's
@@ -853,7 +854,10 @@ An async function may take reference parameters and by-value parameters that
 hold borrowed state, any number of each. The task holds the loans of those
 arguments until it is consumed, so the caller cannot use a borrowed owner in a
 conflicting way while the task lives; such a use is the ordinary borrow error
-`GTI-S2017`:
+`GTI-S2017`. Text is borrowed state here: a task given `name.view()` holds
+`name`, while a string literal has no owner to hold. A task that is kept cannot
+be given a lambda that captures text (`GTI-S2045`); await it in the same
+expression, or let the lambda own a `std::string`.
 
 ```gti
 import std.async;
@@ -1020,8 +1024,8 @@ differ. The compiler also assumes that the task borrows every borrowing input:
 - of a returned call's arguments whose type is a type parameter, since that
   type may hold a borrow.
 
-Text that a task is given by value must outlive the function, so it must come
-from the function's caller: `return length(local.view());` is `GTI-S2045`.
+Text counts as a borrow of its owner, so `return length(local.view());` is
+`GTI-S2017`.
 
 ## 12. Values not held across `await`
 

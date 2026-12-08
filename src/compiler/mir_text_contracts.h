@@ -23,6 +23,9 @@ verifyOwnerlessTextContracts(const MirProgram &program);
 isOwnerlessTextStorageProjection(const MirProgram &program, const MirBody &body,
                                  const MirPlace &place,
                                  const MirCarrierFlow *flow = nullptr);
+// Text, or a class that may hold text with an owner.
+[[nodiscard]] bool mayHoldText(const MirProgram &program,
+                               const SemanticType &type);
 // A direct text field of a class whose type has no borrowed state. A value of
 // that class may still carry the field's read-only text owner dependency in a
 // Stored loan designating the field (L-OWN-02).

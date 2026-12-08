@@ -5750,10 +5750,17 @@ loan the returned task carries or depends on must be of an input the contract
 names, of a call whose task no input supplies, or of read-only static storage.
 Semantics therefore only has to cover what the body does, and a missing input
 rejects the body (`GTI-S2017`, or `GTI-S2045` for an input) instead of freeing
-the caller's owner. No loan names the owner of text that a task is given by
-value, so semantics ties the task to the text's owner when that is an input and
-rejects any other owner (`checkRelayedTaskText`). Virtual members, operators
+the caller's owner. Virtual members, operators
 and functions with a written region keep an ordinary carrier result's contract.
+
+A parameter that may hold text (`mayHoldText`: a `std::string_view`, a
+`c_string`, or a type that contains one) is a supplier too, although its type
+holds no borrowed state: the task keeps the text, so it holds the loan of the
+text's owner. Text with no local owner, such as a literal, has no loan to hold,
+so one call's contract may name fewer suppliers than its target's.
+`narrowTaskSuppliers` drops those inputs from the call and
+`narrowedTaskSuppliers` derives the same set again when the verifier compares
+the call with its target.
 
 The task-consumption audit sees a task that any owner holds: a drop obligation
 whose type owns a task through a field, base, payload, capture, array element

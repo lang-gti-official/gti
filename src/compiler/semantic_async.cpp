@@ -257,12 +257,20 @@ auto SemanticVisitor::Impl::checkAsyncDeclaration(
     return;
   }
   const SemanticType result = functionInfo->asyncResultType();
-  if (result.kind == SemanticType::Reference || containsBorrowedState(result)) {
+  if (borrowedAsyncResult(result)) {
     Diagnostic diagnostic = makeDiagnostic(DiagnosticId::AsyncResultBorrowed,
                                            site, {typeSpelling(result)});
     diagnostic.hints.emplace_back("Return an owned value.");
     diagnostics.emplace_back(std::move(diagnostic));
   }
+}
+
+// A result outlives everything its call borrowed, the owner of text too.
+auto SemanticVisitor::Impl::borrowedAsyncResult(
+    const SemanticType &result) const -> bool {
+  return result.kind == SemanticType::Reference ||
+         result.kind == SemanticType::StringView ||
+         result.kind == SemanticType::CString || containsBorrowedState(result);
 }
 
 auto SemanticVisitor::Impl::insideAsyncBody() const -> bool {
@@ -277,7 +285,7 @@ auto SemanticVisitor::Impl::checkAsyncLambda(const Lambda &lambda,
                                              const SemanticType &result)
     -> void {
   const Token &site = *lambda.asyncKeyword();
-  if (result.kind == SemanticType::Reference || containsBorrowedState(result)) {
+  if (borrowedAsyncResult(result)) {
     Diagnostic diagnostic = makeDiagnostic(DiagnosticId::AsyncResultBorrowed,
                                            site, {typeSpelling(result)});
     diagnostic.hints.emplace_back("Return an owned value.");
@@ -295,13 +303,85 @@ auto SemanticVisitor::Impl::checkAsyncLambda(const Lambda &lambda,
     unsupported("Async lambdas need the prelude's 'std::task'.");
 }
 
+// Whether a task may borrow what an argument of this type borrows. Text by
+// value may have an owner that its type does not show.
+auto SemanticVisitor::Impl::suppliesTask(const SemanticType &type) const
+    -> bool {
+  return type.kind == SemanticType::Reference || containsBorrowedState(type) ||
+         holdsText(type);
+}
+
+// A call's task holds only what this call's arguments lend: text that nobody
+// owns, such as a literal, lends nothing.
+auto SemanticVisitor::Impl::narrowTaskSuppliers(
+    const Call &call, ResolvedCallInfo &resolved) const -> void {
+  const std::size_t count = resolvedCallArgumentCount(call, &resolved);
+  const auto lends = [&](std::size_t position) {
+    const ExprPtr *argument =
+        position < count ? resolvedCallArgument(call, &resolved, position)
+                         : nullptr;
+    const SemanticType &type = resolved.parameterTypes[position];
+    if (argument == nullptr || *argument == nullptr ||
+        type.kind == SemanticType::Reference || containsBorrowedState(type))
+      return true;
+    if (type.kind != SemanticType::Class)
+      return !ownerlessTextOrigin(argument->get());
+    const ExpressionInfo *info = semanticModel.findExpression(**argument);
+    return info == nullptr || info->traits.containsBorrowedState;
+  };
+  std::vector<std::size_t> suppliers = resolved.borrowArguments;
+  if (resolved.borrowOrigin == BorrowOriginKind::Argument && suppliers.empty())
+    suppliers.push_back(resolved.borrowArgument);
+  std::erase_if(suppliers,
+                [&](std::size_t position) { return !lends(position); });
+  if (resolved.borrowOrigin == BorrowOriginKind::Argument) {
+    resolved.borrowArgument = suppliers.empty() ? 0 : suppliers.front();
+    if (suppliers.empty())
+      resolved.borrowOrigin = BorrowOriginKind::Global;
+    if (suppliers.size() < 2)
+      suppliers.clear();
+  }
+  resolved.borrowArguments = std::move(suppliers);
+}
+
+// A lambda that captured text by value keeps no trace of the text's owner, so
+// no task that outlives the statement may own it.
+auto SemanticVisitor::Impl::checkTaskLambdaArguments(const Call &call) -> void {
+  if (immediateTaskCalls.contains(&call))
+    return;
+  for (const ExprPtr &argument : call.arguments()) {
+    const SemanticType type = semanticModel.typeOf(*argument);
+    const auto captures = type.lambdaCaptureTypes();
+    if (std::none_of(captures.begin(), captures.end(),
+                     [&](const SemanticType &capture) {
+                       return lambdaHoldsText(capture);
+                     }))
+      continue;
+    report(expressionToken(argument),
+           "A task that is kept cannot hold this lambda, which captures text "
+           "that it may not own.",
+           "GTI-S2045");
+    diagnostics.back().hints.emplace_back(
+        "Capture an owning std::string, or await the call where it is "
+        "written.");
+  }
+}
+
+auto SemanticVisitor::Impl::lambdaHoldsText(const SemanticType &capture) const
+    -> bool {
+  const auto captures = capture.lambdaCaptureTypes();
+  return holdsText(capture) || std::any_of(captures.begin(), captures.end(),
+                                           [&](const SemanticType &nested) {
+                                             return lambdaHoldsText(nested);
+                                           });
+}
+
 auto SemanticVisitor::Impl::asyncBorrowingParameters(
     std::span<const SemanticType> parameterTypes) const
     -> std::vector<std::size_t> {
   std::vector<std::size_t> suppliers;
   for (std::size_t index = 0; index < parameterTypes.size(); ++index)
-    if (parameterTypes[index].kind == SemanticType::Reference ||
-        containsBorrowedState(parameterTypes[index]))
+    if (suppliesTask(parameterTypes[index]))
       suppliers.push_back(index);
   return suppliers;
 }
@@ -569,13 +649,6 @@ auto SemanticVisitor::Impl::returnedTaskInputs(
               (index >= resolved->parameterTypes.size() ||
                containsOpenTypeParameter(resolved->parameterTypes[index])))
             suppliers.push_back(index);
-        // No loan ties a task to the owner of text it is given by value.
-        for (std::size_t index = 0; index < count; ++index)
-          if (const ExprPtr *argument =
-                  resolvedCallArgument(*call, resolved, index);
-              argument != nullptr && *argument != nullptr &&
-              untiedTaskText(**argument))
-            pending.push_back(argument->get());
         for (const std::size_t supplier : suppliers)
           pending.push_back(
               supplier < count
@@ -604,67 +677,6 @@ auto SemanticVisitor::Impl::returnedTaskInputs(
   inputs.parameters.assign(reached.begin(), reached.end());
   std::sort(inputs.parameters.begin(), inputs.parameters.end());
   return inputs;
-}
-
-auto SemanticVisitor::Impl::untiedTaskText(const Expr &argument) const -> bool {
-  const ExpressionInfo *info = semanticModel.findExpression(argument);
-  return info != nullptr && info->traits.containsBorrowedState &&
-         (info->type.kind == SemanticType::StringView ||
-          info->type.kind == SemanticType::CString ||
-          isTextDependentValue(*info));
-}
-
-// A task that outlives the function may keep text that its caller passed by
-// value, or text of an input the contract ties it to (`returnedTaskInputs`
-// reaches it through this argument). Any other owner may be a local.
-auto SemanticVisitor::Impl::checkRelayedTaskText(const FunctionInfo &function)
-    -> void {
-  if (!relaysTask(function))
-    return;
-  const auto &parameters = function.bodyDeclaration()->parameters();
-  const auto outlives = [&](const Expr *owner) {
-    for (bool text = true; owner != nullptr; text = false) {
-      if (const auto *group = exprAs<Grouping>(owner)) {
-        owner = group->expression().get();
-        continue;
-      }
-      if (exprAs<This>(owner) != nullptr)
-        return true;
-      if (const auto *field = exprAs<Get>(owner)) {
-        owner = field->object().get();
-      } else if (const auto *call = exprAs<Call>(owner)) {
-        const auto *member = exprAs<Get>(call->callee().get());
-        owner = member == nullptr ? nullptr : member->object().get();
-      } else {
-        const SymbolId symbol = semanticModel.findResolvedSymbol(*owner);
-        const SymbolRecord *record =
-            symbol == 0 ? nullptr : semanticModel.database().findSymbol(symbol);
-        if (record != nullptr && record->kind == SymbolKind::Field)
-          return true;
-        return symbol != 0 &&
-               std::any_of(parameters.begin(), parameters.end(),
-                           [&](const Parameter &parameter) {
-                             const BindingInfo *binding =
-                                 semanticModel.findBinding(parameter);
-                             return binding != nullptr &&
-                                    binding->symbol == symbol &&
-                                    (text || binding->type.kind ==
-                                                 SemanticType::Reference);
-                           });
-      }
-    }
-    return false;
-  };
-  for (const Call *call : bodyFlow.calls) {
-    const ExpressionInfo *task = semanticModel.findExpression(*call);
-    if (task == nullptr || !isAsyncTaskType(task->type) ||
-        immediateTaskCalls.contains(call))
-      continue;
-    for (const ExprPtr &argument : call->arguments())
-      if (untiedTaskText(*argument) && !outlives(argument.get()))
-        reportOwnerDependentTextStorage(
-            argument, "passed to a task this function may return");
-  }
 }
 
 auto SemanticVisitor::Impl::recordTaskInputs(const FunctionDecl &syntax)

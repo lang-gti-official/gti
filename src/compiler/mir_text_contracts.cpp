@@ -4409,6 +4409,10 @@ bool isOwnerlessTextStorageProjection(const MirProgram &program,
   return *current == place.type;
 }
 
+bool mayHoldText(const MirProgram &program, const SemanticType &type) {
+  return textType(type) || nestedTextClass(program, type);
+}
+
 bool directTextField(const MirProgram &program, const SemanticType &type,
                      SymbolId field) {
   if (type.kind != SemanticType::Class || field == 0)

@@ -8592,6 +8592,24 @@ auto SemanticVisitor::Impl::recordResolvedCall(
         construction->declaration->isConsteval())
       resolved.checkedArguments.emplace_back(index, *construction);
   }
+  if (declarationInfo != nullptr &&
+      (declarationInfo->isAsync || relaysTask(*declarationInfo))) {
+    narrowTaskSuppliers(call, resolved);
+    checkTaskLambdaArguments(call);
+    // Type arguments can make the result text. Every other borrowed result is
+    // refused where the instance is checked.
+    if (containsOpenTypeParameter(declarationInfo->returnType) &&
+        isAsyncTaskType(resolved.returnType) &&
+        resolved.returnType.arguments.size() == 1 &&
+        (resolved.returnType.arguments.front().kind ==
+             SemanticType::StringView ||
+         resolved.returnType.arguments.front().kind == SemanticType::CString)) {
+      diagnostics.push_back(makeDiagnostic(
+          DiagnosticId::AsyncResultBorrowed, expressionToken(call.callee()),
+          {typeSpelling(resolved.returnType.arguments.front())}));
+      diagnostics.back().hints.emplace_back("Return an owned value.");
+    }
+  }
   semanticModel.record(call, resolved);
   // A callee that returns an argument in a text field of its fresh result
   // publishes that argument's owner at this call (L-OWN-02). Its relays are

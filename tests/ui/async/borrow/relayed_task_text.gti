@@ -14,16 +14,16 @@ std::task<int32_t> owned(std::string& text) { return length(text.view()); }
 
 std::task<int32_t> local() {
   std::string text{"local"};
-  return length(text.view());  //~ ERROR GTI-S2045
+  return length(text.view());  //~ ERROR GTI-S2017
 }
 std::task<int32_t> parameter(std::string text) {
-  return length(text.view());  //~ ERROR GTI-S2045
+  return length(text.view());  //~ ERROR GTI-S2017
 }
 std::task<int32_t> named() {
   std::string text{"local"};
   std::string_view view = text.view();
-  mut auto task = length(view);  //~ ERROR GTI-S2045
-  return task;
+  mut auto task = length(view);
+  return task;  //~ ERROR GTI-S2017
 }
 
 struct Line {
@@ -36,7 +36,7 @@ async int32_t measure(Line line) {
 std::task<int32_t> field() {
   std::string text{"local"};
   Line line{.text = text.view()};
-  return measure(line);  //~ ERROR GTI-S2045
+  return measure(line);  //~ ERROR GTI-S2017
 }
 
 int main() { return 0; }
