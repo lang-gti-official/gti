@@ -103,7 +103,7 @@ async member's task borrows its receiver (section 11). Any number of tasks may
 share a closure that only reads; one that changes a capture (`[mut n]`,
 `[mut &x]`) is held exclusively. While a task lives, the closure cannot be
 moved, nor can what it borrows. The task cannot be returned from the function
-that owns the closure (`GTI-S2045`), or join a task group (`GTI-S2140`).
+that owns the closure (`GTI-S2017`), or join a task group (`GTI-S2140`).
 
 A call that consumes the lambda, `std::move(f)()` or a call where the lambda is
 written, starts a task that owns the closure instead. It borrows only what the
@@ -601,7 +601,10 @@ end of every loan the caller could check, so the task must not hold one. A
 task whose call received a reference, or a value of a type that holds
 borrowed state, is rejected with `GTI-S2140`, directly, through a local, or
 in a generic instance whose type argument borrows. A member that only needs a
-value read from borrowed storage receives the value. Await a borrowing task
+value read from borrowed storage receives the value. An async member's task
+borrows its object, so to start a member from an object, let a synchronous
+function read the object and return a task that borrows nothing
+([section 11](#11-borrowing)). Await a borrowing task
 directly instead of spawning it. The compiler checks this from the
 argument's complete borrow dependency set and re-checks it on MIR loan
 liveness. The rule is written on `spawn`'s parameter as
@@ -972,6 +975,54 @@ async int32_t bump_through() {
 }
 ```
 
+A synchronous function may return a task, and that task borrows only what the
+function's body ties it to: the receiver or parameters that the returned task
+was made from. The rest are free as soon as the call returns. A member can
+therefore read or change its object, start work that needs nothing more of it,
+and return the task, where an async member would hold the object until the end:
+
+```gti
+import std.async;
+
+async int32_t send(int32_t ticket) {
+  await std::async::yield_now();
+  return ticket;
+}
+
+class Desk {
+  mut int32_t next = 0;
+public:
+  Desk() = default;
+  std::task<int32_t> take() mut {
+    this.next += 1;
+    return send(this.next);  // a copy: the task does not borrow the desk
+  }
+};
+
+async void queue() {
+  mut Desk desk{};
+  mut std::async::task_group<int32_t> group{};
+  group.spawn(desk.take());
+  group.spawn(desk.take());  // accepted: the first task does not hold the desk
+  await std::move(group);
+}
+```
+
+The compiler infers this from the body, for callers in other modules and
+packages too, and checks every returned task against it: changing the body so
+that the task reads the object makes the calls above errors. What a returned
+task borrows from a local is `GTI-S2017`. The rule leaves out a virtual
+function, whose task borrows as its signature allows, since an override may
+differ. The compiler also assumes that the task borrows every borrowing input:
+
+- of a function whose body it has not finished when it meets the call, as in a
+  recursive call or a call of a function that needs this one;
+- of a returned call's arguments whose type is a type parameter, since that
+  type may hold a borrow.
+
+Text that a task is given by value must outlive the function, so it must come
+from the function's caller: `return length(local.view());` is `GTI-S2045`.
+
 ## 12. Values not held across `await`
 
 Some values must not outlive the code that runs without a suspension. A lock
@@ -1201,9 +1252,9 @@ async int main() {
 - `await pool::close(std::move(workers))` waits for every job and ends the
   workers; a request to cancel it passes on to the jobs. Destroying a pool
   waits for every job too, but blocks the thread, and with it every task there.
-- A pool is used by the thread that started it. `run`'s task borrows the
-  pool, so it cannot join a task group; to collect the results of many jobs,
-  give each a `sender`.
+- A pool is used by the thread that started it. `run`'s task does not borrow
+  the pool, so it can join a task group, which collects the results of many
+  jobs.
 
 A failure in a job ends its worker and the other jobs there. The tasks that
 await those jobs get `pool_errc::failed`, as do all later calls of `spawn` and

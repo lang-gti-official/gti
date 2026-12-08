@@ -8410,6 +8410,12 @@ auto SemanticVisitor::Impl::recordResolvedCall(
   if (restoreDeclaration != nullptr && !function.virtualMethod)
     checkBodyFactRead(restoreDeclaration->bodyDeclaration(), function.id,
                       "a call record");
+  // So is what the task of a synchronous function borrows. A call that cannot
+  // wait for the body takes the signature's contract, which then stays it.
+  if (restoreDeclaration != nullptr && relaysTask(*restoreDeclaration) &&
+      !restoreDeclaration->taskInputs && !instanceAnalysisActive)
+    requestSession.pinnedTaskContracts.insert(
+        restoreDeclaration->bodyDeclaration());
   bool restoresReferenceResult = false;
   std::vector<RestoredBorrowField> restoredFields;
   if (!function.virtualMethod && restoreDeclaration != nullptr &&
@@ -8434,8 +8440,9 @@ auto SemanticVisitor::Impl::recordResolvedCall(
   if (declarationInfo != nullptr && declarationInfo->declaration != nullptr &&
       declarationInfo->bodyDeclaration() != nullptr &&
       (containsOpenTypeParameter(declarationInfo->returnType) ||
-       declarationInfo->isAsync) &&
+       declarationInfo->isAsync || relaysTask(*declarationInfo)) &&
       (hasExplicitBorrowContract(*declarationInfo->bodyDeclaration()) ||
+       relaysTask(*declarationInfo) ||
        patternResultContract(*declarationInfo->bodyDeclaration(),
                              function.returnType))) {
     const GenericReturnBorrowContract contract = genericReturnBorrowContract(

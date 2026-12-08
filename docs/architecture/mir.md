@@ -5740,6 +5740,21 @@ suppliers to one path. `verifyMirFunctionBorrowSummary` checks an async
 instance's contract against its parameter types instead of its returns, which
 produce `T`, not the task.
 
+A synchronous function that returns a task has the same form of contract, over
+the inputs its body ties the task to. Once its body is checked, semantics
+records the inputs its returned expressions may reach (`FunctionInfo::taskInputs`,
+`returnedTaskInputs`); until then, and for good once a call has read the
+contract before the body was complete, the contract names every input an async
+function's would. `verifyMirTaskReturn` then checks each reachable return: every
+loan the returned task carries or depends on must be of an input the contract
+names, of a call whose task no input supplies, or of read-only static storage.
+Semantics therefore only has to cover what the body does, and a missing input
+rejects the body (`GTI-S2017`, or `GTI-S2045` for an input) instead of freeing
+the caller's owner. No loan names the owner of text that a task is given by
+value, so semantics ties the task to the text's owner when that is an input and
+rejects any other owner (`checkRelayedTaskText`). Virtual members, operators
+and functions with a written region keep an ordinary carrier result's contract.
+
 The task-consumption audit sees a task that any owner holds: a drop obligation
 whose type owns a task through a field, base, payload, capture, array element
 or type argument (an owning pointer, a library container) counts as a task, so

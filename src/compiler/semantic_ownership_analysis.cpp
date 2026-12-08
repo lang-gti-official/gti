@@ -7369,15 +7369,28 @@ auto SemanticVisitor::Impl::genericReturnBorrowContract(
   // Draft RFC 0015: an async call's task holds the loans of every reference
   // and borrowed-state argument until it is consumed, as a carrier result
   // whose region every parameter is written in. Each supplier keeps its own
-  // access in MIR.
-  if (syntax.isAsync()) {
+  // access in MIR. A synchronous function's task is held to the same
+  // contract, over the inputs its checked body may tie the task to.
+  const FunctionInfo *relay = syntax.isAsync() ? nullptr : taskRelay(syntax);
+  if (syntax.isAsync() || relay != nullptr) {
+    const FunctionInfo::TaskInputs *inputs =
+        relay != nullptr && relay->taskInputs ? &*relay->taskInputs : nullptr;
+    const auto tied = [&](std::size_t position) {
+      // A pack's expanded elements all belong to the last declared parameter.
+      const std::size_t declared =
+          std::min(position, syntax.parameters().size() - 1);
+      return inputs == nullptr ||
+             std::find(inputs->parameters.begin(), inputs->parameters.end(),
+                       declared) != inputs->parameters.end();
+    };
     std::vector<SemanticType> expanded;
     for (const SemanticType &type : parameterTypes)
       SemanticType::appendExpandedArgument(expanded, type);
     std::vector<std::size_t> suppliers;
     for (std::size_t position = 0; position < expanded.size(); ++position)
-      if (expanded[position].kind == SemanticType::Reference ||
-          containsBorrowedState(expanded[position])) {
+      if (tied(position) &&
+          (expanded[position].kind == SemanticType::Reference ||
+           containsBorrowedState(expanded[position]))) {
         suppliers.push_back(position);
         if (borrowAccess(expanded[position]) == AccessMode::Mutable)
           contract.access = AccessMode::Mutable;
@@ -7387,6 +7400,7 @@ auto SemanticVisitor::Impl::genericReturnBorrowContract(
     // the union a class region names (`Receiver` with parameter suppliers).
     // A consuming member is rejected where it is declared (GTI-S2131).
     if (ownerClass != 0 && !staticMember &&
+        (inputs == nullptr || inputs->receiver) &&
         syntax.receiverMutability() != ReceiverMutability::Consuming) {
       contract.origin = BorrowOriginKind::Receiver;
       contract.access = receiverAllowsMutation(syntax.receiverMutability())

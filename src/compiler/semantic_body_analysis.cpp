@@ -752,6 +752,7 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
   // async task's suppliers are the parameters this instance makes borrowing.
   if (concreteFunction.explicitReturnBorrowOrigin &&
       (containsOpenTypeParameter(function->returnType) || function->isAsync ||
+       relaysTask(*function) ||
        std::any_of(
            concreteFunction.parameterTypes.begin(),
            concreteFunction.parameterTypes.end(), [](const SemanticType &type) {
@@ -4718,6 +4719,8 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
   finalizeLoanFlow();
   if (functionInfo != nullptr && !functionErrors()) {
     recordRestoredReferenceResult(*functionInfo);
+    checkRelayedTaskText(*functionInfo);
+    recordTaskInputs(stmt);
     if (stmt.receiverMutability() == ReceiverMutability::Consuming &&
         currentReturnType.kind == SemanticType::Reference &&
         !bodyFlow.deferredGenericFlow &&
@@ -8860,6 +8863,9 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
   noteImmediateTaskArguments(expr);
   if (analyzeOwnedAsyncCall(expr))
     return;
+  if (const FunctionInfo *function = currentFunctionInfo();
+      function != nullptr && relaysTask(*function))
+    bodyFlow.calls.push_back(&expr);
   // How this call's result is used decides an accessor pair below; read it
   // before any child analysis supplies its own contexts.
   const std::optional<ResultUse> callUse = resultUseFor(expr);

@@ -12015,6 +12015,15 @@ private:
               isLifecycleBoundBorrowCarrier(value.info.type) &&
               value.borrowArguments.empty() && value.borrowFields.size() <= 1 &&
               value.borrowAccess == AccessMode::ReadOnly) ||
+             // A move-only carrier whose call read a reference-formal carrier
+             // without storing the reference in a field of its own (a task)
+             // keeps the formal's shared borrow as its parent.
+             (output.loans[originLoan - 1].kind == MirLoanKind::Parameter &&
+              output.loans[originLoan - 1].storedDependency != 0 &&
+              value.info.type.kind == SemanticType::Class &&
+              !value.info.traits.copyable && !storesCarrierReference(value) &&
+              value.borrowOrigin == BorrowOriginKind::Argument &&
+              value.borrowAccess == AccessMode::ReadOnly) ||
              // A checked text result tied to a reference-formal carrier
              // retains that physical borrow as well as its external owners.
              (output.loans[originLoan - 1].kind == MirLoanKind::Parameter &&

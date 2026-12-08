@@ -276,6 +276,16 @@ namespace gti_internal {
     }
   };
 
+  // Waits for a job on a worker to leave its result.
+  export async expected<R, std::async::pool_errc> async_pool_waited<R>(
+      gti_internal::async_pool_result<R> result, uint64_t done, uint64_t stop)
+    requires std::relocatable<std::optional<expected<R, std::async::pool_errc>>> {
+    gti_internal::async_job_started();
+    [[discard]] await gti_internal::async_signal_wait(done, stop);
+    gti_internal::async_job_finished();
+    return result.take();
+  }
+
   // A job whose result is awaited, on its worker. This frame holds the
   // callable while its task runs.
   async R async_pool_call<F, R>(F job) { return await std::move(job)(); }
@@ -500,8 +510,9 @@ export namespace std::async {
     }
 
     /// Starts `job`, an async callable, on a worker, and returns a task that
-    /// waits for its result.
-    async expected<std::awaitable<std::meta::callable_return_type<F>>::result_type, pool_errc> run<std::transferable F>(F job)
+    /// waits for its result. The task owns what it waits for, so it can join a
+    /// task group.
+    std::task<expected<std::awaitable<std::meta::callable_return_type<F>>::result_type, pool_errc>> run<std::transferable F>(F job)
       requires std::awaitable<std::meta::callable_return_type<F>> &&
                std::transferable<gti_internal::async_pool_result<std::awaitable<std::meta::callable_return_type<F>>::result_type>> &&
                std::relocatable<std::optional<expected<std::awaitable<std::meta::callable_return_type<F>>::result_type, pool_errc>>> {
@@ -511,14 +522,11 @@ export namespace std::async {
       [[discard]] this.send(gti_internal::async_pool_start::of(gti_internal::async_pool_run<
           F, std::awaitable<std::meta::callable_return_type<F>>::result_type>(
           std::move(job), result.clone(), gti_internal::async_pool_ticket(done, stop))));
-      gti_internal::async_job_started();
-      [[discard]] await gti_internal::async_signal_wait(done, stop);
-      gti_internal::async_job_finished();
-      return result.take();
+      return gti_internal::async_pool_waited(std::move(result), done, stop);
     }
 
     /// `run` of a job that is given `argument`.
-    async expected<std::awaitable<std::meta::callable_return_type<F>>::result_type, pool_errc> run<std::transferable F, std::transferable A>(F job, A argument)
+    std::task<expected<std::awaitable<std::meta::callable_return_type<F>>::result_type, pool_errc>> run<std::transferable F, std::transferable A>(F job, A argument)
       requires std::awaitable<std::meta::callable_return_type<F>> &&
                std::transferable<gti_internal::async_pool_result<std::awaitable<std::meta::callable_return_type<F>>::result_type>> &&
                std::relocatable<std::optional<expected<std::awaitable<std::meta::callable_return_type<F>>::result_type, pool_errc>>> {
@@ -529,10 +537,7 @@ export namespace std::async {
           F, A, std::awaitable<std::meta::callable_return_type<F>>::result_type>(
           std::move(job), std::move(argument), result.clone(),
           gti_internal::async_pool_ticket(done, stop))));
-      gti_internal::async_job_started();
-      [[discard]] await gti_internal::async_signal_wait(done, stop);
-      gti_internal::async_job_finished();
-      return result.take();
+      return gti_internal::async_pool_waited(std::move(result), done, stop);
     }
 
     /// Asks every unfinished job to cancel, and every later one as it starts.

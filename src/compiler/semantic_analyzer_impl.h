@@ -1352,6 +1352,7 @@ private:
     std::unordered_set<SymbolId> capturedTextLocals;
     std::vector<std::pair<SymbolId, SymbolId>> localTextFlows;
     std::vector<LocalTextEscape> localTextEscapes;
+    std::vector<const Call *> calls; // of a function that returns a task
     // A symbolic constexpr branch has unknown control/ownership effects.
     // Name/type checking continues, but this body's flow is not a proof until
     // concrete instance analysis selects every branch and reruns the checks.
@@ -5520,6 +5521,17 @@ private:
   [[nodiscard]] std::optional<std::span<const Parameter>>
   consumedAsyncLambda(const ExprPtr &callee) const;
   [[nodiscard]] bool analyzeOwnedAsyncCall(const Call &expr);
+  // A synchronous function whose signature returns a task: its contract is
+  // an async call's, over the inputs its body may tie the task to.
+  [[nodiscard]] bool relaysTask(const FunctionInfo &function) const;
+  [[nodiscard]] const FunctionInfo *taskRelay(const FunctionDecl &syntax) const;
+  [[nodiscard]] FunctionInfo::TaskInputs
+  returnedTaskInputs(const FunctionInfo &function) const;
+  void recordTaskInputs(const FunctionDecl &syntax);
+  // Text this argument gives a task by value, whose owner no loan names.
+  [[nodiscard]] bool untiedTaskText(const Expr &argument) const;
+  // Reports text of a local owner that such a function's task could keep.
+  void checkRelayedTaskText(const FunctionInfo &function);
   // The closure of an async lambda's call must outlive the task.
   [[nodiscard]] bool validateAsyncLambdaCallee(const Call &call);
   [[nodiscard]] bool validateGenericTaskCall(const Call &call);
@@ -8016,6 +8028,9 @@ private:
     std::unordered_set<const FunctionDecl *> visitedFunctionDeclarations;
     std::unordered_set<const FunctionDecl *> analyzedBodies;
     std::unordered_set<const FunctionDecl *> bodiesInProgress;
+    // Functions whose task contract a call read before their bodies were
+    // complete: that contract, every borrowing input, stays theirs.
+    std::unordered_set<const FunctionDecl *> pinnedTaskContracts;
     bool bodyPhaseActive = false;
     bool onDemandBodyAnalysis = false;
     // Lexical order of every declaration-level statement the body pass has

@@ -26,9 +26,4 @@ async int32_t reference_result(int32_t n) {
   return n;
 }
 
-std::task<int32_t> escapes(int32_t n) {  //~ ERROR GTI-S2045
-  auto f = async [n]() -> int32_t { return n; };
-  return f();
-}
-
 int main() { return 0; }

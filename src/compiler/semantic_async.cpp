@@ -416,6 +416,281 @@ auto SemanticVisitor::Impl::analyzeOwnedAsyncCall(const Call &expr) -> bool {
   return true;
 }
 
+// A virtual function's overrides, and a function without a GTI body, keep the
+// contract of an ordinary borrowing result; so does an operator, and a result
+// written with a region.
+auto SemanticVisitor::Impl::relaysTask(const FunctionInfo &function) const
+    -> bool {
+  const FunctionDecl *syntax = function.declaration;
+  const FunctionDecl *body = function.bodyDeclaration();
+  return syntax != nullptr && body != nullptr && body->body() != nullptr &&
+         !function.isAsync && isAsyncTaskType(function.returnType) &&
+         !function.virtualMethod && !function.overrideMethod &&
+         !function.pureVirtual && function.intrinsic == IntrinsicKind::None &&
+         function.linkage == LanguageLinkage::Gti &&
+         function.externalSymbol.empty() && !function.macroExpansion &&
+         !syntax->isMacro() && !syntax->operatorName() &&
+         !hasExplicitBorrowContract(*syntax) &&
+         !syntax->returnType().reference &&
+         syntax->returnType().lifetimeArguments.empty();
+}
+
+auto SemanticVisitor::Impl::taskRelay(const FunctionDecl &syntax) const
+    -> const FunctionInfo * {
+  const FunctionInfo *function = semanticModel.findFunction(syntax);
+  if (function == nullptr && instanceBaseModel != nullptr)
+    function = instanceBaseModel->findFunction(syntax);
+  return function != nullptr && relaysTask(*function) ? function : nullptr;
+}
+
+// Which inputs the task of a synchronous function may borrow: those its
+// returned expressions reach. It only has to cover them. MIR checks every
+// returned task's loans against the contract made of these inputs, so a
+// missing one rejects the body rather than releasing the input.
+auto SemanticVisitor::Impl::returnedTaskInputs(
+    const FunctionInfo &function) const -> FunctionInfo::TaskInputs {
+  FunctionInfo::TaskInputs inputs;
+  const FunctionDecl &body = *function.bodyDeclaration();
+  std::vector<const ExprPtr *> returns;
+  std::vector<const VariableDecl *> locals;
+  collectBorrowReturnExpressions(body.body().get(), returns, &locals);
+  std::unordered_map<SymbolId, std::size_t> parameters;
+  for (std::size_t index = 0; index < body.parameters().size(); ++index)
+    if (const BindingInfo *binding =
+            semanticModel.findBinding(body.parameters()[index]))
+      parameters.emplace(binding->symbol, index);
+  std::unordered_map<SymbolId, const VariableDecl *> variables;
+  for (const VariableDecl *local : locals)
+    if (const BindingInfo *binding = semanticModel.findBinding(*local))
+      variables.emplace(binding->symbol, local);
+
+  std::unordered_set<std::size_t> reached;
+  const auto everything = [&] {
+    inputs.receiver = true;
+    for (std::size_t index = 0; index < body.parameters().size(); ++index)
+      reached.insert(index);
+  };
+  std::unordered_set<const Expr *> visited;
+  std::vector<const Expr *> pending;
+  for (const ExprPtr *returned : returns)
+    pending.push_back(returned == nullptr ? nullptr : returned->get());
+  while (!pending.empty()) {
+    const Expr *expression = pending.back();
+    pending.pop_back();
+    if (expression == nullptr) {
+      everything();
+      break;
+    }
+    if (!visited.insert(expression).second)
+      continue;
+    if (const Expr *alias = semanticModel.findExpressionAlias(*expression)) {
+      pending.push_back(alias);
+      continue;
+    }
+    if (const auto *group = exprAs<Grouping>(expression)) {
+      pending.push_back(group->expression().get());
+    } else if (const auto *index = exprAs<Index>(expression)) {
+      pending.push_back(index->object().get());
+    } else if (const auto *field = exprAs<Get>(expression)) {
+      pending.push_back(field->object().get());
+    } else if (const auto *choice = exprAs<ConditionalExpr>(expression)) {
+      pending.push_back(choice->thenExpression().get());
+      pending.push_back(choice->elseExpression().get());
+    } else if (const auto *list = exprAs<DirectInitializer>(expression)) {
+      for (const ExprPtr &argument : list->arguments())
+        pending.push_back(argument.get());
+    } else if (exprAs<This>(expression) != nullptr) {
+      inputs.receiver = true;
+    } else if (exprAs<LiteralExpr>(expression) != nullptr) {
+      continue;
+    } else if (exprAs<Variable>(expression) != nullptr ||
+               exprAs<QualifiedName>(expression) != nullptr) {
+      const SymbolId symbol = semanticModel.findResolvedSymbol(*expression);
+      if (const auto parameter = parameters.find(symbol);
+          parameter != parameters.end()) {
+        reached.insert(parameter->second);
+        continue;
+      }
+      if (const auto local = variables.find(symbol); local != variables.end()) {
+        const BindingInfo *binding = semanticModel.findBinding(*local->second);
+        // An immutable local holds what initialized it. One that can be
+        // replaced may hold a loan of anything in scope, unless its type
+        // holds none.
+        if (local->second->initializer() && !local->second->isMutable())
+          pending.push_back(local->second->initializer().get());
+        else if (binding == nullptr ||
+                 binding->type.kind == SemanticType::Reference ||
+                 containsOpenTypeParameter(binding->type) ||
+                 containsBorrowedState(binding->type))
+          everything();
+        continue;
+      }
+      const SymbolRecord *record =
+          symbol == 0 ? nullptr : semanticModel.database().findSymbol(symbol);
+      if (record != nullptr && record->kind == SymbolKind::Field &&
+          !record->staticMember)
+        inputs.receiver = true;
+      else if (record == nullptr ||
+               (record->kind != SymbolKind::GlobalVariable &&
+                record->kind != SymbolKind::Field &&
+                record->kind != SymbolKind::Function &&
+                record->kind != SymbolKind::Enumerator))
+        everything();
+    } else if (const auto *call = exprAs<Call>(expression)) {
+      const ResolvedCallInfo *resolved = borrowingCall(*call);
+      const auto receiver = [&]() -> const Expr * {
+        const auto *member = exprAs<Get>(call->callee().get());
+        return member == nullptr ? nullptr : member->object().get();
+      };
+      if (resolved != nullptr && resolved->intrinsic == IntrinsicKind::Move &&
+          call->arguments().size() == 1) {
+        pending.push_back(call->arguments().front().get());
+        continue;
+      }
+      const std::size_t count =
+          resolved == nullptr ? 0 : resolvedCallArgumentCount(*call, resolved);
+      if (resolved != nullptr && !resolved->provisionalRequirement &&
+          resolved->borrowFields.empty() &&
+          resolved->borrowOrigin != BorrowOriginKind::None) {
+        std::vector<std::size_t> suppliers = resolved->borrowArguments;
+        if (resolved->borrowOrigin == BorrowOriginKind::Receiver) {
+          if (receiver() != nullptr)
+            pending.push_back(receiver());
+          else // `f(x)` for `this.f(x)`, or a call operator's object.
+            everything();
+        } else if (resolved->borrowOrigin == BorrowOriginKind::Argument &&
+                   suppliers.empty()) {
+          suppliers.push_back(resolved->borrowArgument);
+        }
+        // An open argument may become a borrow in an instance.
+        for (std::size_t index = 0; index < count; ++index)
+          if (std::find(suppliers.begin(), suppliers.end(), index) ==
+                  suppliers.end() &&
+              (index >= resolved->parameterTypes.size() ||
+               containsOpenTypeParameter(resolved->parameterTypes[index])))
+            suppliers.push_back(index);
+        // No loan ties a task to the owner of text it is given by value.
+        for (std::size_t index = 0; index < count; ++index)
+          if (const ExprPtr *argument =
+                  resolvedCallArgument(*call, resolved, index);
+              argument != nullptr && *argument != nullptr &&
+              untiedTaskText(**argument))
+            pending.push_back(argument->get());
+        for (const std::size_t supplier : suppliers)
+          pending.push_back(
+              supplier < count
+                  ? resolvedCallArgument(*call, resolved, supplier)->get()
+                  : nullptr);
+        continue;
+      }
+      // A construction, a generic callable or another call without a
+      // contract: whatever it is given.
+      if (const ExpressionInfo *info = semanticModel.findExpression(*call);
+          info != nullptr && info->type.kind != SemanticType::Reference &&
+          info->type != SemanticType::Unknown &&
+          info->category != ValueCategory::Place &&
+          !containsOpenTypeParameter(info->type) &&
+          !info->traits.containsBorrowedState &&
+          !containsBorrowedState(info->type))
+        continue;
+      for (const ExprPtr &argument : call->arguments())
+        pending.push_back(argument.get());
+      pending.push_back(receiver() != nullptr ? receiver()
+                                              : call->callee().get());
+    } else {
+      everything();
+    }
+  }
+  inputs.parameters.assign(reached.begin(), reached.end());
+  std::sort(inputs.parameters.begin(), inputs.parameters.end());
+  return inputs;
+}
+
+auto SemanticVisitor::Impl::untiedTaskText(const Expr &argument) const -> bool {
+  const ExpressionInfo *info = semanticModel.findExpression(argument);
+  return info != nullptr && info->traits.containsBorrowedState &&
+         (info->type.kind == SemanticType::StringView ||
+          info->type.kind == SemanticType::CString ||
+          isTextDependentValue(*info));
+}
+
+// A task that outlives the function may keep text that its caller passed by
+// value, or text of an input the contract ties it to (`returnedTaskInputs`
+// reaches it through this argument). Any other owner may be a local.
+auto SemanticVisitor::Impl::checkRelayedTaskText(const FunctionInfo &function)
+    -> void {
+  if (!relaysTask(function))
+    return;
+  const auto &parameters = function.bodyDeclaration()->parameters();
+  const auto outlives = [&](const Expr *owner) {
+    for (bool text = true; owner != nullptr; text = false) {
+      if (const auto *group = exprAs<Grouping>(owner)) {
+        owner = group->expression().get();
+        continue;
+      }
+      if (exprAs<This>(owner) != nullptr)
+        return true;
+      if (const auto *field = exprAs<Get>(owner)) {
+        owner = field->object().get();
+      } else if (const auto *call = exprAs<Call>(owner)) {
+        const auto *member = exprAs<Get>(call->callee().get());
+        owner = member == nullptr ? nullptr : member->object().get();
+      } else {
+        const SymbolId symbol = semanticModel.findResolvedSymbol(*owner);
+        const SymbolRecord *record =
+            symbol == 0 ? nullptr : semanticModel.database().findSymbol(symbol);
+        if (record != nullptr && record->kind == SymbolKind::Field)
+          return true;
+        return symbol != 0 &&
+               std::any_of(parameters.begin(), parameters.end(),
+                           [&](const Parameter &parameter) {
+                             const BindingInfo *binding =
+                                 semanticModel.findBinding(parameter);
+                             return binding != nullptr &&
+                                    binding->symbol == symbol &&
+                                    (text || binding->type.kind ==
+                                                 SemanticType::Reference);
+                           });
+      }
+    }
+    return false;
+  };
+  for (const Call *call : bodyFlow.calls) {
+    const ExpressionInfo *task = semanticModel.findExpression(*call);
+    if (task == nullptr || !isAsyncTaskType(task->type) ||
+        immediateTaskCalls.contains(call))
+      continue;
+    for (const ExprPtr &argument : call->arguments())
+      if (untiedTaskText(*argument) && !outlives(argument.get()))
+        reportOwnerDependentTextStorage(
+            argument, "passed to a task this function may return");
+  }
+}
+
+auto SemanticVisitor::Impl::recordTaskInputs(const FunctionDecl &syntax)
+    -> void {
+  if (instanceAnalysisActive)
+    return;
+  const FunctionInfo *function = semanticModel.findFunction(syntax);
+  if (function == nullptr || !relaysTask(*function))
+    return;
+  if (requestSession.pinnedTaskContracts.contains(&syntax))
+    return;
+  FunctionInfo updated = *function;
+  updated.taskInputs = returnedTaskInputs(*function);
+  const FunctionDecl &declaration = *updated.declaration;
+  semanticModel.record(declaration, updated);
+  const GenericReturnBorrowContract contract = genericReturnBorrowContract(
+      declaration, updated.returnType, updated.parameterTypes,
+      updated.ownerClass, updated.staticMember);
+  updated.explicitReturnBorrowOrigin = true;
+  updated.returnBorrowOrigin = contract.origin;
+  updated.returnBorrowParameter = contract.parameter;
+  updated.returnBorrowAccess = contract.access;
+  updated.returnBorrowParameters = contract.parameters;
+  semanticModel.record(declaration, std::move(updated));
+}
+
 // A task borrows the closure it runs until it finishes. A closure that only
 // this full expression owns, a temporary or a moved-from value, must
 // therefore be awaited (or run) in it.

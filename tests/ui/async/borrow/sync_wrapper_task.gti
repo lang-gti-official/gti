@@ -1,7 +1,6 @@
 // A synchronous function may return the task of an async call that borrows
-// through its reference parameter. A task's stored reference is mutable, so
-// the wrapper's elided contract borrows that parameter mutably; a task that
-// only reads it is weaker than the contract, which callers still honor.
+// through its reference parameter. Its callers hold that parameter at its own
+// access, even where the task only reads it.
 //@ run-pass
 //@ stdout: 2
 //@ stdout: 5

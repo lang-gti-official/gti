@@ -415,8 +415,9 @@ auto SemanticVisitor::Impl::validateSignatureRegions(
   const bool separateDefinition =
       function.declaration != nullptr && function.declaration != &syntax;
   // An async call's task is supplied by every borrowing parameter (draft RFC
-  // 0015): its region is their union, never an elision among them.
-  if (!separateDefinition && !syntax.isAsync() &&
+  // 0015): its region is their union, never an elision among them. So is the
+  // task a synchronous function relays.
+  if (!separateDefinition && !syntax.isAsync() && !relaysTask(function) &&
       (function.ownerClass == 0 || function.staticMember) &&
       (elidedReference || elidedCarrier) &&
       std::none_of(syntax.parameters().begin(), syntax.parameters().end(),

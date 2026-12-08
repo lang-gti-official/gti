@@ -476,12 +476,13 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       }
     return false;
   };
-  // RFC 0004: a carrier result no input supplies is implicitly `static`.
+  // RFC 0004: a carrier result no input supplies is implicitly `static`. A
+  // task's contract comes from the body instead.
   const auto implicitStaticResult = [&](MirBodyKind kind, std::size_t owner) {
     if (kind != MirBodyKind::Function)
       return false;
     const auto *function = program.findFunctionInstance(owner);
-    return function != nullptr &&
+    return function != nullptr && !function->explicitReturnBorrowOrigin &&
            function->returnBorrowOrigin == BorrowOriginKind::Global &&
            !function->returnBorrowPlace &&
            function->returnType.kind != SemanticType::Reference;

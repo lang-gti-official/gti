@@ -6323,7 +6323,7 @@ auto SemanticVisitor::Impl::validateCurrentReturnBorrowSource(
       // external dependency cannot authorize returning its own local shell.
       // Check physical storage before the ordinary external-owner relay.
       const bool implicitStatic =
-          argumentShell && function &&
+          argumentShell && function && !function->explicitReturnBorrowOrigin &&
           contract->origin == BorrowOriginKind::Global && !contract->place &&
           function->returnType.kind != SemanticType::Reference;
       // GTI-S2127 states the RFC 0004 implicit 'static' result, in the same

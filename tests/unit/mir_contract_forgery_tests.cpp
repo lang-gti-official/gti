@@ -5757,6 +5757,189 @@ GTI_UNIT_TEST(async_member_task_loans) {
   return async_member_loans::failures == 0 ? 0 : 1;
 }
 
+// A synchronous function's task contract names the inputs its body ties the
+// task to; MIR checks the returned task's loans against it.
+namespace task_relay_loans {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+// One relay per arity, which is how the forgeries find them.
+constexpr std::string_view source = R"(
+import std.async;
+async int32_t done(int32_t n) { return n; }
+async int32_t look(int32_t& n) {
+  await std::async::yield_now();
+  return n;
+}
+async int32_t grow(int32_t& by, mut int32_t& n) {
+  await std::async::yield_now();
+  n += by;
+  return n;
+}
+class Counter {
+  mut int32_t value = 1;
+public:
+  Counter() = default;
+  std::task<int32_t> start(int32_t a, int32_t b, int32_t c, int32_t d,
+                           int32_t e) {
+    return done(this.value + a + b + c + d + e);
+  }
+  std::task<int32_t> read(int32_t a, int32_t b, int32_t c, int32_t d,
+                          int32_t e, int32_t f) {
+    return look(this.value);
+  }
+};
+std::task<int32_t> second(int32_t& a, int32_t& b, int32_t c, int32_t d,
+                          int32_t e, int32_t f, int32_t g) {
+  return look(b);
+}
+std::task<int32_t> both(int32_t& a, mut int32_t& b, int32_t c, int32_t d,
+                        int32_t e, int32_t f, int32_t g, int32_t h) {
+  return grow(a, b);
+}
+async int32_t caller() {
+  mut Counter counter{};
+  mut int32_t n = 1;
+  int32_t m = 2;
+  auto started = counter.start(1, 2, 3, 4, 5);
+  auto reading = counter.read(1, 2, 3, 4, 5, 6);
+  int32_t first = await started + await reading;
+  auto looking = second(n, m, 3, 4, 5, 6, 7);
+  int32_t next = await looking;
+  auto growing = both(m, n, 3, 4, 5, 6, 7, 8);
+  return first + next + await growing;
+}
+int main() { return 0; }
+)";
+
+lang::MirFunctionInstance *relay(lang::MirProgram &program, std::size_t arity) {
+  for (auto &candidate : lang::MirProgramTestAccess::functions(program))
+    if (candidate.explicitReturnBorrowOrigin &&
+        candidate.returnType.kind == lang::SemanticType::Class &&
+        candidate.parameterTypes.size() == arity)
+      return &candidate;
+  return nullptr;
+}
+
+void contracts() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  const lang::FrontendResult frontend = lang::Frontend().analyze(
+      "/tmp/gti-task-relay-loans/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(), "the task relay fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
+         "the unmodified task relay program verifies");
+  {
+    lang::MirProgram program = frontend.mir;
+    const auto *start = relay(program, 5);
+    const auto *read = relay(program, 6);
+    const auto *second = relay(program, 7);
+    const auto *both = relay(program, 8);
+    expect(start != nullptr &&
+               start->returnBorrowOrigin == lang::BorrowOriginKind::Global,
+           "a task given only copies borrows no input");
+    expect(read != nullptr &&
+               read->returnBorrowOrigin == lang::BorrowOriginKind::Receiver &&
+               read->returnBorrowAccess == lang::AccessMode::ReadOnly,
+           "a task of the object's field reads the object");
+    expect(second != nullptr &&
+               second->returnBorrowOrigin == lang::BorrowOriginKind::Argument &&
+               second->returnBorrowParameter == 1 &&
+               second->returnBorrowParameters.empty(),
+           "a task borrows only the parameter its body ties it to");
+    expect(both != nullptr && both->returnBorrowParameters.size() == 2 &&
+               both->returnBorrowAccess == lang::AccessMode::Mutable,
+           "a task borrows each parameter its body ties it to");
+  }
+  const auto forged = [&](const char *message, std::size_t arity,
+                          auto &&mutate) {
+    lang::MirProgram program = frontend.mir;
+    auto *found = relay(program, arity);
+    expect(found != nullptr, "the fixture has what the forgery changes");
+    if (found == nullptr)
+      return;
+    mutate(*found);
+    expect(!lang::verifyMirProgram(program).valid(), message);
+  };
+  forged("MIR rejects a relayed task that does not hold its object", 6,
+         [](auto &found) {
+           found.returnBorrowOrigin = lang::BorrowOriginKind::Global;
+         });
+  forged("MIR rejects a relayed task at another receiver access", 6,
+         [](auto &found) {
+           found.returnBorrowAccess = lang::AccessMode::Mutable;
+         });
+  forged("MIR rejects a relayed task that does not hold its parameter", 7,
+         [](auto &found) {
+           found.returnBorrowOrigin = lang::BorrowOriginKind::Global;
+           found.returnBorrowParameter = 0;
+         });
+  forged("MIR rejects a relayed task tied to another parameter", 7,
+         [](auto &found) { found.returnBorrowParameter = 0; });
+  forged("MIR rejects a relayed task tied to a parameter that lends nothing", 7,
+         [](auto &found) { found.returnBorrowParameter = 2; });
+  forged("MIR rejects a relayed task tied to a missing parameter", 7,
+         [](auto &found) { found.returnBorrowParameter = 70; });
+  forged("MIR rejects a relayed task that drops a parameter", 8,
+         [](auto &found) {
+           found.returnBorrowParameters.clear();
+           found.returnBorrowParameter = 1;
+         });
+  forged("MIR rejects a relayed task that only reads what it writes", 8,
+         [](auto &found) {
+           found.returnBorrowAccess = lang::AccessMode::ReadOnly;
+         });
+  forged("MIR rejects a free function whose task holds a receiver", 8,
+         [](auto &found) {
+           found.returnBorrowOrigin = lang::BorrowOriginKind::Receiver;
+           found.returnBorrowParameter = 0;
+         });
+  // Each call of a relay whose task borrows holds what the contract names.
+  for (const std::size_t arity :
+       {std::size_t{6}, std::size_t{7}, std::size_t{8}}) {
+    lang::MirProgram program = frontend.mir;
+    const auto *callee = relay(program, arity);
+    lang::MirInstruction *call = nullptr;
+    if (callee != nullptr)
+      for (auto &function : lang::MirProgramTestAccess::functions(program))
+        for (auto &block : function.body.blocks)
+          for (auto &instruction : block.instructions)
+            if (instruction.kind == lang::MirInstructionKind::Call &&
+                instruction.functionTarget == callee->id && instruction.loan)
+              call = &instruction;
+    expect(call != nullptr, "a relay's call publishes a task loan");
+    if (call == nullptr)
+      continue;
+    call->loan.reset();
+    expect(!lang::verifyMirProgram(program).valid(),
+           "MIR rejects a relay's call without its loan");
+  }
+}
+
+} // namespace
+} // namespace task_relay_loans
+
+GTI_UNIT_TEST(task_relay_loans) {
+  task_relay_loans::contracts();
+  return task_relay_loans::failures == 0 ? 0 : 1;
+}
+
 // Async slice 6c: an async lambda's task holds its closure, at the access the
 // body needs, and every borrowing parameter, as an async member's does.
 namespace async_lambda_loans {

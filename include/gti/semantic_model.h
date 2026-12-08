@@ -1036,6 +1036,13 @@ struct FunctionInfo {
   // return-borrow argument. Never inferred from a signature or public name.
   bool restoresReferenceResult = false;
   std::vector<RestoredBorrowField> restoredBorrowFields;
+  // The inputs that the task a synchronous function returns may borrow, by
+  // declared parameter: a body fact. Without it every borrowing input may.
+  struct TaskInputs {
+    bool receiver = false;
+    std::vector<std::size_t> parameters;
+  };
+  std::optional<TaskInputs> taskInputs;
   std::optional<OwnedPointeeProjection> ownedPointeeProjection;
   std::vector<FunctionId> virtualRoots;
   std::vector<CallableParameterContract> callableParameters;
