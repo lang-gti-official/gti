@@ -585,7 +585,11 @@ borrowing lane of `values` may supply its result. Its symbolic body may
 relay a generic callable's reference result there, as in
 `return callable(values...);`; each concrete instance checks that the
 relayed borrow reaches only those lanes. A call through such a method or
-operator binds every lane its instance expands, not only the first.
+operator binds every lane its instance expands, not only the first. A method's
+own region over a pack, `mut R&<a> invoke<lifetime a>(Args<a>... values)`,
+relays the same way, including as an interface requirement: an override may
+not add a supplier its base does not name (`GTI-S2042`). Because such a result
+never comes from the receiver, a mutable one does not need a `mut` receiver.
 
 A type alias may name a reference only when the reference's region is one of
 the alias's own lifetime parameters, as in
@@ -2110,18 +2114,22 @@ mutable view binding for invocation. Neither construction allocates or copies
 the callable. There is no empty/null/default view. The callable and everything
 it borrows must remain valid for all uses of the view.
 
-A signature whose result is a read-only reference carries a result-origin
-contract inferred like a free function's: exactly one read-only reference
-parameter of the signature owns the result, and a reference to an erased
-object is never an origin (a typed referent is reached through it only by
-exact restoration). The callable a view or invocation pointer is built from
-must publish the same origin, and each invocation's result borrows the
-argument at that position:
+A signature whose result is a reference carries a result-origin contract
+inferred like a free function's: exactly one reference parameter of the
+result's own access owns the result (a read-only reference for `R&`, a mutable
+one for `mut R&`), and a reference to an erased object is never an origin (a
+typed referent is reached through it only by exact restoration). The callable a
+view or invocation pointer is built from must publish the same origin, and each
+invocation's result borrows the argument at that position, never the view:
 
 ```gti
 int& head(std::vector<int>& values) { return values[0u]; }
 std::function_ptr<int&(std::vector<int>&)> first{head};
 int& front = first(values);   // borrows `values`, not the pointer
+
+auto middle = [](mut std::vector<int>& values) -> mut int& { return values[1u]; };
+std::function_ref<mut int&(mut std::vector<int>&)> pick{middle};
+pick(values) = 4;             // exclusively borrows `values` for the statement
 ```
 
 Under RFC 0004 signature contracts, a signature whose eligible read-only
@@ -2130,8 +2138,20 @@ reference parameters share the result's region, as in
 invocation keeps every such argument borrowed, and the target the pointer is
 built from may borrow any subset of them. (Signature types erase regions, so
 two eligible parameters always form this union.) Without signature contracts
-two eligible parameters are ambiguous. A mutable reference result and a
-borrowed-state class result are rejected before the view exists.
+two eligible parameters are ambiguous. A mutable reference result names one
+exclusive owner, so a signature with no mutable reference parameter or several
+is always rejected (`GTI-S2093`), as are a read-only result over a mutable
+parameter and a borrowed-state class result.
+
+The owning `std::move_only_function` has the same reference-result forms,
+`R&(Args...)` and `mut R&(Args...)`, each also with the `mut` receiver. Its
+result's region is one that the invocation binds and that only the arguments
+supply, so the result outlives the wrapper but not the argument. A signature
+type names no regions: `R&` needs exactly one reference parameter, read-only,
+and `mut R&` exactly one mutable reference parameter. Constructing or replacing
+the target of any other signature is `GTI-S2079`. A target whose result comes
+from a capture, its own storage, static storage or another argument is rejected
+where the wrapper is constructed.
 
 A signature whose result is `std::string_view` or `c_string` names no origin,
 so an invocation through the pointer or view returns ownerless text and keeps
@@ -2203,12 +2223,34 @@ an ordinary value or raw pointer. A captureless lambda does not require a
 mutable closure binding merely because it modifies an explicit argument.
 These contracts require no runtime borrow bookkeeping or heap allocation.
 
-Signature-erased `std::function_ref` and `std::function_ptr` retain their
-existing read-only result contract derived from a read-only signature
-parameter. The new mutable-result and read-only-from-mutable forms apply to
-direct and concrete generic invocation; unsupported erased conversions are
-diagnosed before code generation. Named functions retain their existing
-inference and explicit result-region rules.
+Signature-erased `std::function_ref`, `std::function_ptr` and
+`std::move_only_function` carry a read-only result derived from a read-only
+signature parameter or a mutable one derived from a mutable parameter. The
+read-only-from-mutable form applies to direct invocation only; unsupported
+erased conversions are diagnosed before code generation. Named functions retain
+their existing inference and explicit result-region rules.
+
+A generic body may use a callable's reference result in any expression when a
+requirement states it. The requirement's region names the argument the result
+borrows, so the body is checked against that argument at its definition and
+again in each instance:
+
+```gti
+concept finds<F, T, U> = requires(F& find, mut T&<a> state) {
+  { find(state) } -> mut U&<a>;
+};
+void reset<F>(F find, mut Page& page) requires finds<F, Page, Counter> {
+  find(page).n = 0;
+  mut Counter& counter = find(page);  // exclusively borrows `page`
+  counter.n += 1;
+}
+```
+
+The requirement is exact, including its access: a read-only result over a
+mutable argument (`{ find(state) } -> U&<a>` with `mut T&<a> state`) proves
+nothing in a generic body, and neither does a mutable argument the body can
+only read. The callable may be a parameter, a local, a field or a closure
+capture.
 
 A generic callable invoked where its body requires a copyable value without
 borrowed state, as in `int observe<F>(F& callback) { return callback(0); }`,
@@ -2218,8 +2260,8 @@ type, such as `int&<static> fixed(int)` or
 region (fresh per invocation, an elided input region, or `static`) governs
 the reference, and the caller reads one value through it within the
 invocation's full-expression; no borrow outlives the call. Binding that
-result to a reference inside the generic body still requires a declared
-result relationship.
+result to a reference inside the generic body requires the result relationship
+to be stated, by a requirement as above or by the body's own result region.
 
 A generic relay names the parameter its result borrows with a result region; each concrete instance
 verifies that the selected callable's own origin reaches exactly that
@@ -3294,9 +3336,11 @@ independence is required. Within a function, text may be stored in a container
 the caller owns only if the caller passed that text in, or a part of it, as a
 view: each call then accounts for the text it passes. Text the function
 borrows from another argument or from its own locals has no owner the caller
-can see there and is rejected (`GTI-S2045`); so is storing text in a global or
-through a lambda's capture, passing owned text to a constructor whose body
-stores it, and moving a container that holds borrowed text into another. A
+can see there and is rejected (`GTI-S2045`), including when the function makes
+a span of that argument and a helper stores what the span reaches; so is
+storing text in a global or through a lambda's capture, passing owned text, or a
+span that reaches it, to a constructor whose body stores it, and moving a
+container that holds borrowed text into another. A
 returned container may not hold text of a `mut` reference parameter
 (`GTI-S2017`). Also, a class with a user-defined destructor cannot
 receive dynamic borrowed text in a by-value text field through constructor

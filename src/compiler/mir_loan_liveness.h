@@ -8,6 +8,7 @@
 #include <map>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -29,6 +30,8 @@ struct MirDerivedLoanEnds {
   // Development: loans left to their region's exit, with the statement whose
   // completion would otherwise have ended them.
   std::unordered_map<MirLoanId, HirStatementId> regionExit;
+  // Stored groups that the first lowering rooted at the storage they borrow.
+  std::unordered_set<MirLoanId> rooted;
 
   [[nodiscard]] bool empty() const {
     return after.empty() && thenEntry.empty() && elseEntry.empty() &&

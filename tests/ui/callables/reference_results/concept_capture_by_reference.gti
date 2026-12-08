@@ -1,0 +1,16 @@
+// A result from a reference capture does not satisfy a requirement that names the argument.
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+concept Finds<F, T, U> = requires(F& find, mut T&<a> state) { { find(state) } -> mut U&<a>; };
+concept Reads<F, T, U> = requires(F& find, T&<a> state) { { find(state) } -> U&<a>; };
+void find<F>(F f) requires Finds<F, Page, Counter> {}
+void read<F>(F f) requires Reads<F, Page, Counter> {}
+int main() {
+  mut Counter saved{};
+  find([mut &saved](mut Page& q) -> mut Counter& { return saved; });  //~ ERROR GTI-S2017 //~ ERROR GTI-S2029
+  {
+    Counter saved{};
+    read([&saved](Page& q) -> Counter& { return saved; });  //~ ERROR GTI-S2017 //~ ERROR GTI-S2046
+  }
+  return 0;
+}
