@@ -1981,6 +1981,9 @@ private:
       }
       if ((instruction.operation == MirOperation::Equal ||
            instruction.operation == MirOperation::NotEqual) &&
+          // An object's SSA value is its address, which is not its identity.
+          !addressValue(session.program().mir(),
+                        instruction.operands.at(0).type) &&
           session.layouts()
               .get(instruction.operands.at(0).type)
               .value->isPointerTy()) {

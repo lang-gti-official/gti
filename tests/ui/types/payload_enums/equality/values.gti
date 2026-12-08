@@ -1,0 +1,71 @@
+// == and != on a payload enum compare the case and then its fields, by each field type's own ==.
+//@ run-pass
+import std.string;
+
+enum class Shape { none, circle(int radius), box(int width, int height), dot };
+enum class One { only(int value) };
+
+enum class Unit { metre, inch };
+enum class Inner { empty, value(int number) };
+enum class Outer { a, inner(Inner inner, Unit unit), text(std::string text), view(std::string_view view), real(double real) };
+
+// Equal by number only, and it counts its calls.
+mut int calls = 0;
+struct Tag {
+  int number;
+  int note;
+  Tag(int number, int note) : number(number), note(note) {}
+  bool operator==(Tag& other) { calls = calls + 1; return this.number == other.number; }
+};
+enum class Tagged { none, tag(int first, Tag tag) };
+
+bool same(Shape left, Shape right) { return left == right; }
+bool same_borrowed(Shape& left, Shape& right) { return left == right; }
+bool differ(Shape& left, Shape& right) { return left != right; }
+std::string to_text(std::string_view text) { mut std::string result{}; result += text; return result; }
+Shape make(int radius) { return Shape::circle(radius); }
+
+int main() {
+  Shape none = Shape::none;
+  Shape four = Shape::circle(4);
+  Shape five = Shape::circle(5);
+  if (!(none == Shape::none) || none != Shape::none) { return 1; }
+  if (none == Shape::dot || !(none != Shape::dot)) { return 2; }
+  if (!(four == Shape::circle(4)) || four != Shape::circle(4)) { return 3; }
+  if (four == five || !(four != five)) { return 4; }
+  if (four == none || none == four) { return 5; }
+  if (!(four == four) || !(Shape::none == Shape::none)) { return 6; }
+  if (!same(four, four) || !same(Shape::none, none) || same(four, five)) { return 7; }
+  if (!same_borrowed(four, four) || differ(four, four) || !differ(four, none)) { return 8; }
+  if (!(make(4) == make(4)) || make(4) == make(5) || !(four == make(4))) { return 9; }
+  // Fields that agree are not enough; every field must.
+  if (!(Shape::box(2, 3) == Shape::box(2, 3)) || Shape::box(2, 3) == Shape::box(2, 4) ||
+      Shape::box(2, 3) == Shape::box(3, 3)) { return 10; }
+  if (!(One::only(1) == One::only(1)) || One::only(1) == One::only(2)) { return 11; }
+
+  // Nested payload and integral enums.
+  if (!(Outer::inner(Inner::value(1), Unit::inch) == Outer::inner(Inner::value(1), Unit::inch))) { return 20; }
+  if (Outer::inner(Inner::value(1), Unit::inch) == Outer::inner(Inner::value(2), Unit::inch)) { return 21; }
+  if (Outer::inner(Inner::value(1), Unit::inch) == Outer::inner(Inner::value(1), Unit::metre)) { return 22; }
+  if (Outer::inner(Inner::empty, Unit::inch) == Outer::inner(Inner::value(0), Unit::inch)) { return 23; }
+
+  // Owned text compares its characters, not its storage.
+  std::string_view long_text = "a string that does not fit in place, so it is allocated";
+  Outer text = Outer::text(to_text(long_text));
+  if (!(text == Outer::text(to_text(long_text)))) { return 30; }
+  if (text == Outer::text(to_text("another")) || text == Outer::a || Outer::a == text) { return 31; }
+  if (!(Outer::view("one") == Outer::view("one")) || Outer::view("one") == Outer::view("two")) { return 32; }
+
+  // Floating point keeps its own rules.
+  double zero = 0.0d;
+  Outer nan = Outer::real(zero / zero);
+  if (nan == nan || !(nan != nan)) { return 40; }
+  if (!(Outer::real(0.0d) == Outer::real(-0.0d))) { return 41; }
+
+  // A class field uses the class's operator, and only when it is reached.
+  Tagged left = Tagged::tag(1, Tag(7, 1));
+  if (!(left == Tagged::tag(1, Tag(7, 2))) || calls != 1) { return 50; }
+  if (left == Tagged::tag(2, Tag(7, 1)) || left == Tagged::none || calls != 1) { return 51; }
+  if (left == Tagged::tag(1, Tag(8, 1)) || calls != 2) { return 52; }
+  return 0;
+}

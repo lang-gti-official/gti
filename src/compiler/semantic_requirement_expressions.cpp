@@ -352,6 +352,7 @@ auto SemanticVisitor::Impl::unevaluatedExpressionWorker(
   worker->expressionRequirementDepth = expressionRequirementDepth;
   worker->requirementQueryWork = requirementQueryWork;
   worker->activeRequirementQueries = activeRequirementQueries;
+  worker->activePayloadComparisons = activePayloadComparisons;
   worker->requestSession.trackAssertionDiagnostics = false;
   worker->requestSession.trackedAssertionFailed = false;
   worker->requestSession.assertionDiagnostics.clear();
