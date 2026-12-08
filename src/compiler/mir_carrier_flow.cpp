@@ -1642,7 +1642,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                 if (aliased && !aliased->roots.empty() &&
                     std::all_of(aliased->roots.begin(), aliased->roots.end(),
                                 [](const auto &root) {
-                                  return root.kind == MirPlaceRootKind::This;
+                                  return root.kind == MirPlaceRootKind::This ||
+                                         root.kind == MirPlaceRootKind::Binding;
                                 }) &&
                     holdsNoBorrow(*program, *type))
                   continue;
@@ -2381,11 +2382,13 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               for (const auto &root : source->roots) {
                 const auto held = state.roots.find(root);
                 const auto expired = state.expiredRoots.find(root);
-                // Part of the receiver that has no room for a borrow.
-                const bool owned = held == state.roots.end() &&
-                                   root.kind == MirPlaceRootKind::This &&
-                                   program && contents &&
-                                   holdsNoBorrow(*program, *contents);
+                // Nothing is known of what the owner holds, but the part
+                // read has no room for a borrow.
+                const bool owned =
+                    (held == state.roots.end() || !held->second) &&
+                    (root.kind == MirPlaceRootKind::This ||
+                     root.kind == MirPlaceRootKind::Binding) &&
+                    program && contents && holdsNoBorrow(*program, *contents);
                 join(produced, owned                       ? empty()
                                : held == state.roots.end() ? Fact{}
                                                            : held->second);

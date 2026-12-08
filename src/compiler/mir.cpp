@@ -4944,12 +4944,28 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
         // shared group read through it is not its child, so it does not
         // suspend it.
         const MirLoan &lent = body.loans[resolved.loan - 1];
+        // A read-only reference binding can only be read through.
+        const auto bindsShared = [&] {
+          return std::any_of(
+              block.instructions.begin(), block.instructions.end(),
+              [&](const MirInstruction &item) {
+                const MirPlace *bound =
+                    item.id == instruction &&
+                            item.kind == MirInstructionKind::Initialize &&
+                            item.destination
+                        ? body.findPlace(*item.destination)
+                        : nullptr;
+                return bound && bound->type.kind == SemanticType::Reference &&
+                       bound->type.referenceAccess == AccessMode::ReadOnly;
+              });
+        };
         if (lent.access == AccessMode::Mutable &&
             (lent.kind == MirLoanKind::Local ||
              lent.kind == MirLoanKind::Parameter ||
              lent.kind == MirLoanKind::CallResult) &&
             (resolved.type.kind != SemanticType::Reference ||
-             resolved.type.referenceAccess == AccessMode::Mutable)) {
+             resolved.type.referenceAccess == AccessMode::Mutable) &&
+            !bindsShared()) {
           const auto named =
               canonicalPlace(body, lent.source, bindingLoans, active);
           for (const auto id : liveLoanIds()) {
