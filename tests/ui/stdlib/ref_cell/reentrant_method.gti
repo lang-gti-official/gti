@@ -1,7 +1,7 @@
 // A method that reaches its own cell while a write guard lives fails.
 //@ run-fail
 //@ exit-code: 70
-//@ stderr-contains: main.gti:19: 
+//@ stderr-contains: main.gti:19:
 //@ stderr-contains: std::ref_cell::borrow conflicts with a live write borrow
 import std.memory;
 import std.ref_cell;

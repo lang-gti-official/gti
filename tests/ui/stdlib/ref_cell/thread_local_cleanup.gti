@@ -1,7 +1,7 @@
 // A thread-local cell whose value reaches it during cleanup is a defined failure.
 //@ run-fail
 //@ exit-code: 70
-//@ stderr-contains: main.gti:17: 
+//@ stderr-contains: main.gti:17:
 //@ stderr-contains: GTI-R0013
 import std.ref_cell;
 

@@ -1,7 +1,7 @@
 // Swapping a cell with itself is a conflict.
 //@ run-fail
 //@ exit-code: 70
-//@ stderr-contains: main.gti:10: 
+//@ stderr-contains: main.gti:10:
 //@ stderr-contains: std::ref_cell::borrow_mut conflicts with a live write borrow
 import std.ref_cell;
 

@@ -1,7 +1,7 @@
 // A read borrow fails while a write guard lives, and reports the caller.
 //@ run-fail
 //@ exit-code: 70
-//@ stderr-contains: main.gti:13: 
+//@ stderr-contains: main.gti:13:
 //@ stderr-contains: std::ref_cell::borrow conflicts with a live write borrow
 import std.memory;
 import std.ref_cell;
