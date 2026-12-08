@@ -910,9 +910,10 @@ each optimizer pass (`mir-pass` with the pass name as detail, plus
 `mir-verify-output-coherence`), the lowered-program builder's verification
 and collection steps (`lowered-verify-*`, `lowered-collect`), the LLVM backend
 (`llvm-admission`, `llvm-admission-inventory`, `llvm-lower`,
-`llvm-module-transforms`, `llvm-optimize`, `llvm-codegen`, and
-`llvm-codegen-unit`, with LLVM pass events inside optimization), HIR's concrete instance analyses (`hir-instance-analysis`
-with the declaration as detail, `hir-verify-plans`), staged constant
+`llvm-module-transforms`, `llvm-optimize`, `llvm-codegen`,
+`llvm-partition`, `llvm-unit-load` and `llvm-codegen-unit`, with LLVM pass
+events inside optimization), HIR's concrete instance analyses
+(`hir-instance-analysis` with the declaration as detail, `hir-verify-plans`), staged constant
 evaluation (`constexpr-staged-*`, `constexpr-for`), the safety analysis
 (`mir-safety-analysis`) and the optimization coherence verifier's replays
 (`coherence-*`). Regions nest, so a viewer's self time, not the sum of
@@ -955,8 +956,8 @@ the unit count and available hardware threads. `gti build --all` caps each
 child's workers by the hardware budget divided by concurrent target builds.
 
 Hosted LLVM project executable and test builds default to incremental compilation
-with eight code generation units. Use `--no-incremental` to select whole-target
-code generation. An explicit `--codegen-units N` selects the specified existing
+with eight code generation units, or 16 at `-O2` and `-O3`. Use
+`--no-incremental` to select whole-target code generation. An explicit `--codegen-units N` selects the specified existing
 partition policy, and combining it with `--incremental` selects incremental
 partitioning with that count. Library producers, compiled imports and build
 reports retain their existing artifact modes by default. On an eligible
@@ -1069,9 +1070,10 @@ The table keeps at most 8,192 entries and 8 MiB of keys and values from the
 current build. It contains no borrow proofs for the caller.
 
 GTI generates initial LLVM IR on a target miss, except for the functions that
-[an edit leaves alone](#rebuilding-edited-functions). Optimized builds, debug
-information and LLVM constructs requiring whole-module treatment keep the
-whole-module pipeline, followed by machine-code unit reuse where supported.
+[an edit leaves alone](#rebuilding-edited-functions). Debug information and
+LLVM constructs requiring whole-module treatment keep the whole-module
+pipeline, followed by machine-code unit reuse where supported. Optimized
+builds are [divided differently](#optimizing-in-units).
 
 Eligible native C, C++, Objective-C and Objective-C++ inputs, including those
 from dependency packages, also reuse individual objects. Each key includes
@@ -1099,6 +1101,52 @@ the Mach-O debug map's temporary object paths from the staged executable.
 LLDB finds the dSYM by UUID, and worker-count changes leave the executable
 bytes stable. The cache fingerprints both symbol collection and stripping tools.
 
+#### Optimizing in units
+
+At `-O2` and `-O3` an incremental executable or test build divides the program
+before LLVM optimizes it, as rustc does. Each unit then goes through the whole
+LLVM pipeline and machine-code generation on a worker of its own.
+
+- Unit zero has the program's data. Half of the others at most are for the
+  application's sources, as many as it has, and the rest for packages and the
+  standard library. A hash of the source's name places its functions. The
+  standard library and the generic instances of packages go by the function's
+  name instead. A generic instance or closure belongs to the application if any
+  of its type arguments does, so editing a callback leaves the library that
+  calls it alone.
+- A unit also holds an internal copy of each small function it can reach in
+  other units, and the value of each small constant, so that LLVM can inline
+  them and see what they do with a pointer. Size is the work left once locals
+  are in registers, not counting paths that only a failure takes. Standard
+  library code, generic instances and generated code have the larger limit.
+  Only a unit with application code copies application functions.
+- Anything else a unit refers to is declared, with the ABI it would have
+  between two object files. The scalar-result rewrite and other changes of a
+  function's signature only happen to functions that are internal to the unit.
+
+The bitcode of a unit is the only input of its worker and the key of its
+object in the cache. `src/compiler/llvm/optimized_units.h` states what it may
+contain. An edit therefore rebuilds the units that define the function or hold
+a copy of it. It can also rebuild a unit that gained or lost a private function
+that others refer to. Names that the program numbers as a whole are replaced by
+a digest of the source declaration or of the generated code. Copies and the
+source locations of failures are numbered within the unit; unit zero has a table
+of locations for each. Declaring something new does not disturb the rest.
+
+Two differences from rustc follow from GTI's lowering. rustc makes its copies
+from MIR that it already optimized, or as ThinLTO imports whose summaries come
+from optimized bitcode. GTI has the complete module in memory, so it chooses the
+copies from that and writes it to bitcode once; each worker loads the bodies
+that its unit holds. And the copies are internal where ThinLTO's are
+`available_externally`, because LLVM neither infers attributes from the latter
+nor keeps them for the second optimization round.
+
+Virtual calls get their guarded direct calls before the division, with a limit
+on the number in each unit. Each unit has its own copy of a dispatch table.
+The address of an adapter, callback or text literal is the same in all units.
+
+Debug information, instrumentation, emitted LLVM IR, libraries and explicit
+`--codegen-units` without `--incremental` keep the whole-module pipeline.
 
 ### Rebuilding edited functions
 
