@@ -10017,6 +10017,36 @@ auto SemanticVisitor::Impl::reportUnavailablePlace(
   appendMoveContext(diagnostics.back(), state.moveOrigins);
 }
 
+auto SemanticVisitor::Impl::validateCallReceiverAvailable(
+    const SemanticPlace &place, const Token &use, const Token &location)
+    -> bool {
+  if (place.root == nullptr || bodyFlow.deferredGenericFlow)
+    return true;
+  const bool whole = place.root->valueState != ValueState::Available;
+  const ProjectedValueState *part =
+      whole ? nullptr : unavailableProjectedState(place);
+  if (!whole && part == nullptr)
+    return true;
+  // A value moved before the call was already reported where it was read.
+  const SemanticMoveOrigins &moves =
+      whole ? place.root->moveOrigins : part->moveOrigins;
+  const SourceSpan call = tokenSpan(location);
+  const bool movedByArgument = std::any_of(
+      moves.sites.begin(), moves.sites.end(), [&](const SourceSpan &site) {
+        return site.source != call.source || site.start > call.start;
+      });
+  if (!movedByArgument && std::any_of(diagnostics.begin(), diagnostics.end(),
+                                      [](const Diagnostic &diagnostic) {
+                                        return diagnostic.code == "GTI-S2018";
+                                      }))
+    return false;
+  if (whole)
+    reportUnavailableValue(use, *place.root, place.root->declaration.lexeme);
+  else
+    reportUnavailablePlace(use, *part, &place);
+  return false;
+}
+
 auto SemanticVisitor::Impl::validateProjectedPlaceRead(const Expr &expression)
     -> void {
   if (std::find(suppressedProjectedPlaceReads.begin(),
@@ -10085,15 +10115,17 @@ auto SemanticVisitor::Impl::packRequiresMove(const SemanticType &type) const
 }
 
 auto SemanticVisitor::Impl::reportUnavailableValue(const Token &use,
-                                                   const Symbol &symbol)
+                                                   const Symbol &symbol,
+                                                   std::string_view name)
     -> void {
   if (bodyFlow.deferredGenericFlow) {
     return;
   }
+  const std::string value(name.empty() ? std::string_view(use.lexeme) : name);
   report(use,
          symbol.valueState == ValueState::Moved
-             ? "Value '" + use.lexeme + "' has already been moved."
-             : "Value '" + use.lexeme +
+             ? "Value '" + value + "' has already been moved."
+             : "Value '" + value +
                    "' may have been moved on another control-flow path.",
          "GTI-S2018");
   appendMoveContext(diagnostics.back(), symbol.moveOrigins);

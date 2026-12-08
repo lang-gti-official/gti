@@ -7102,13 +7102,20 @@ private:
 
   void validateProjectedPlaceRead(const Expr &expression);
 
+  // The receiver is read before the arguments, but used after them: an
+  // argument must not have moved it.
+  [[nodiscard]] bool validateCallReceiverAvailable(const SemanticPlace &place,
+                                                   const Token &use,
+                                                   const Token &location);
+
   SemanticType analyzeProjectionBase(const ExprPtr &expression);
 
   void requireInitializedReceiver(const Token &location);
 
   [[nodiscard]] bool packRequiresMove(const SemanticType &type) const;
 
-  void reportUnavailableValue(const Token &use, const Symbol &symbol);
+  void reportUnavailableValue(const Token &use, const Symbol &symbol,
+                              std::string_view name = {});
 
   [[nodiscard]] static ValueState mergedValueState(ValueState left,
                                                    ValueState right);

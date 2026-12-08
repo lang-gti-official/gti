@@ -41,6 +41,8 @@ enum class MirBorrowRejectionKind {
   ErasedRetention,
   // A stored value has an external owner where a boundary requires none.
   OwnerlessRequirement,
+  // Storage that outlives a body keeps text borrowed within it.
+  CallerRetention,
 };
 
 struct MirBorrowRejection {
