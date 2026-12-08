@@ -374,6 +374,20 @@ bool SemanticVisitor::Impl::reportAmbiguousName(const Token &use,
   return true;
 }
 
+bool SemanticVisitor::Impl::declarationVisibleTo(SourceUnitId requester,
+                                                 SourceUnitId declaration,
+                                                 std::size_t nameOffset) const {
+  if (visibleUnits.size() <= requester)
+    visibleUnits.resize(requester + 1);
+  auto &row = visibleUnits[requester];
+  if (row.size() <= declaration)
+    row.resize(declaration + 1);
+  if (row[declaration] == 0)
+    row[declaration] = sourceGraph->isVisible(requester, declaration) ? 2 : 1;
+  return row[declaration] == 2 &&
+         sourceGraph->isDeclarationOffered(requester, declaration, nameOffset);
+}
+
 bool SemanticVisitor::Impl::declarationVisible(SourceUnitId declaration,
                                                const Token &name) const {
   if (sourceGraph == nullptr ||
@@ -688,7 +702,7 @@ auto SemanticVisitor::Impl::publishNamespaceSymbol(const std::string &name,
           std::erase_if(published.overloads.edit(),
                         [&](const CallableCandidate &overload) {
                           return overload.declaration != nullptr &&
-                                 !sourceGraph->isDeclarationVisible(
+                                 !declarationVisibleTo(
                                      consumer, overload.record().sourceUnit,
                                      overload.declaration->name().position);
                         });

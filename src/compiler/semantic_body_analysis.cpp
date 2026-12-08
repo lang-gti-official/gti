@@ -290,6 +290,9 @@ auto SemanticVisitor::Impl::check(const Program &program) -> bool {
 
   const auto registrationStart = std::chrono::steady_clock::now();
   registerDeclarations(program.declarations());
+  // Registration may have asked for an enum before its payloads were complete.
+  for (const SemanticType &type : semanticModel.recordedEnumInstances())
+    (void)enumTypeFor(type);
   catalog.seal();
   registrationSymbolCeiling = semanticModel.database().symbolIdentityCeiling();
   valueFlow.beginBody(catalog);
@@ -400,7 +403,15 @@ auto SemanticVisitor::Impl::registerDeclarations(const StmtList &declarations)
   registerFunctionGenericParameters(declarations, {}, false);
   throwIfCancelled();
   genericDefaultConstants.clear();
+  // Neither this nor the steps after the classes' members are known change what
+  // a type is.
+  const auto rememberTypes = [&] {
+    catalog.typeFacts =
+        std::make_shared<typename decltype(catalog.typeFacts)::element_type>();
+  };
+  rememberTypes();
   registerNamespaceSymbols(declarations, {});
+  catalog.typeFacts.reset();
   throwIfCancelled();
   bindConformanceOperations();
   throwIfCancelled();
@@ -433,11 +444,13 @@ auto SemanticVisitor::Impl::registerDeclarations(const StmtList &declarations)
   validateNativeRecords();
   validateNativeFacingNamespaces(declarations);
   validateStoredReferenceContracts();
+  rememberTypes();
   resolveFunctionBorrowSummaries();
   throwIfCancelled();
   validateInterfaceCapabilities();
   recordClassTypes();
   throwIfCancelled();
+  rememberTypes();
   recordClassLifecycles();
   throwIfCancelled();
   registerDesignatedConstructors();
@@ -2385,7 +2398,8 @@ auto SemanticVisitor::Impl::visitConstructorDecl(const ConstructorDecl &stmt)
   }
 
   const ClassInfo &owner = classInfo(*currentClass);
-  if (owner.declaration != nullptr && !instanceAnalysisActive)
+  const bool checked = declarationsChecked();
+  if (owner.declaration != nullptr && !instanceAnalysisActive && !checked)
     validateConstructorFieldRegions(stmt, *owner.declaration);
   const ConstructorInfo *constructorInfo = semanticModel.findConstructor(stmt);
   const bool directOwningPayloadTransport =
@@ -2426,20 +2440,23 @@ auto SemanticVisitor::Impl::visitConstructorDecl(const ConstructorDecl &stmt)
         parameter.pack && declaredType.kind == SemanticType::TypeParameter
             ? SemanticType::typePack(declaredType.genericParameterId)
             : declaredType;
-    validateOwningPayloadEnumByValueBoundary(
-        parameterType, parameter.type.name.last(), "constructor parameter",
-        directOwningPayloadTransport);
-    validateReferencePlacement(parameter.type, true, "constructor parameter",
-                               constructorInfo != nullptr &&
-                                   constructorInfo->kind ==
-                                       ConstructorKind::Move,
-                               false);
+    if (!checked) {
+      validateOwningPayloadEnumByValueBoundary(
+          parameterType, parameter.type.name.last(), "constructor parameter",
+          directOwningPayloadTransport);
+      validateReferencePlacement(parameter.type, true, "constructor parameter",
+                                 constructorInfo != nullptr &&
+                                     constructorInfo->kind ==
+                                         ConstructorKind::Move,
+                                 false);
+    }
     const bool trustedGuardSpecialMember =
         isDefaultLibraryMutexGuardCarrier(owner) &&
         constructorInfo != nullptr &&
         (constructorInfo->kind == ConstructorKind::Copy ||
          constructorInfo->kind == ConstructorKind::Move);
-    if (nestsBorrowedState(parameterType) && !trustedGuardSpecialMember &&
+    if (!checked && nestsBorrowedState(parameterType) &&
+        !trustedGuardSpecialMember &&
         !isBorrowedCarrierReference(parameterType)) {
       report(parameter.sourceAnchor(),
              "Constructor parameters cannot nest borrowed state in the "
@@ -3947,13 +3964,16 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
              "GTI-S2049");
     }
   }
-  validateFunctionPacks(stmt, genericParameters);
-  validateOperatorDeclaration(stmt, methodDeclaration);
-  if (functionInfo != nullptr && !instanceAnalysisActive)
-    validateSignatureRegions(stmt, *functionInfo);
+  const bool checked = declarationsChecked();
+  if (!checked) {
+    validateFunctionPacks(stmt, genericParameters);
+    validateOperatorDeclaration(stmt, methodDeclaration);
+    if (functionInfo != nullptr && !instanceAnalysisActive)
+      validateSignatureRegions(stmt, *functionInfo);
+  }
   // RFC 0004: a signature whose elision yields a complete contract has one.
   const bool hasReturnBorrowSummary =
-      functionInfo != nullptr &&
+      !checked && functionInfo != nullptr &&
       (functionInfo->returnBorrowOrigin != BorrowOriginKind::None ||
        signatureCompleteReturnBorrow(*functionInfo, stmt.receiverMutability())
            .has_value());
@@ -3966,7 +3986,7 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
   // A class whose stored references are guarded by a payload field is such a
   // conditional carrier too.
   const bool completeConditionalReturn =
-      stmt.body() &&
+      !checked && stmt.body() &&
       (declaredReturnType.kind == SemanticType::Enum ||
        declaredReturnType.kind == SemanticType::Class) &&
       [&] {
@@ -3976,21 +3996,24 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
                                           return !path.conditions.empty();
                                         });
       }();
-  validateOwningPayloadEnumByValueBoundary(
-      declaredReturnType, stmt.returnType().name.last(), "function return",
-      directOwningPayloadTransport);
-  validateReferencePlacement(
-      stmt.returnType(),
-      methodDeclaration || intrinsicDeclaration || hasReturnBorrowSummary ||
-          isBorrowReturningType(declaredReturnType),
-      methodDeclaration ? "method return type" : "function return type", false,
-      false,
-      hasReturnBorrowSummary &&
-          (hasExplicitBorrowContract(stmt) ||
-           patternResultContract(stmt, declaredReturnType)));
+  if (!checked)
+    validateOwningPayloadEnumByValueBoundary(
+        declaredReturnType, stmt.returnType().name.last(), "function return",
+        directOwningPayloadTransport);
+  if (!checked)
+    validateReferencePlacement(
+        stmt.returnType(),
+        methodDeclaration || intrinsicDeclaration || hasReturnBorrowSummary ||
+            isBorrowReturningType(declaredReturnType),
+        methodDeclaration ? "method return type" : "function return type",
+        false, false,
+        hasReturnBorrowSummary &&
+            (hasExplicitBorrowContract(stmt) ||
+             patternResultContract(stmt, declaredReturnType)));
   bool explainMissingReturnAfterBody = false;
-  if (nestsBorrowedState(declaredReturnType) &&
-      !isBorrowedCarrierReference(declaredReturnType)) {
+  if (checked) {
+  } else if (nestsBorrowedState(declaredReturnType) &&
+             !isBorrowedCarrierReference(declaredReturnType)) {
     report(stmt.name(),
            "Borrowed state cannot be nested in a function return type in "
            "the current lifetime model.",
@@ -4035,7 +4058,7 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
     validateType(parameter.type);
     allowProceduralSyntaxType = false;
     allowPackTypeReference = enclosingParameterPackTypeReference;
-    if (!intrinsicDeclaration) {
+    if (!intrinsicDeclaration && !checked) {
       validateReferencePlacement(parameter.type, true, "function parameter");
     }
     const SemanticType declaredType = parameterBindingType(parameter);
@@ -4043,10 +4066,11 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
         parameter.pack && declaredType.kind == SemanticType::TypeParameter
             ? SemanticType::typePack(declaredType.genericParameterId)
             : declaredType;
-    validateOwningPayloadEnumByValueBoundary(
-        parameterType, parameter.type.name.last(), "function parameter",
-        directOwningPayloadTransport);
-    if (nestsBorrowedState(parameterType) &&
+    if (!checked)
+      validateOwningPayloadEnumByValueBoundary(
+          parameterType, parameter.type.name.last(), "function parameter",
+          directOwningPayloadTransport);
+    if (!checked && nestsBorrowedState(parameterType) &&
         !isBorrowedCarrierReference(parameterType)) {
       report(parameter.sourceAnchor(),
              "Function parameters cannot nest borrowed state in the "
@@ -4157,7 +4181,7 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
     return lifetime.classBinder ||
            lifetime.kind == ExplicitLifetimeResult::Kind::Static;
   };
-  if (stmt.receiverMutability() == ReceiverMutability::Consuming &&
+  if (!checked && stmt.receiverMutability() == ReceiverMutability::Consuming &&
       !consumedStoredResult()) {
     const SemanticType result =
         typeOf(stmt.returnType(), stmt.returnMutability());
@@ -4182,7 +4206,7 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
   // carrier), an exclusive one cannot also lend its referent to the result:
   // the cleanup could write it while the shared result is live. Rust
   // likewise forbids moving a field out of a `Drop` type.
-  if (stmt.receiverMutability() == ReceiverMutability::Consuming &&
+  if (!checked && stmt.receiverMutability() == ReceiverMutability::Consuming &&
       functionInfo != nullptr && functionInfo->ownerClass != 0 &&
       lifecycleBoundBorrowCarrierFor(openClassType(functionInfo->ownerClass)))
     if (const auto lifetime = explicitLifetimeResult(
@@ -4712,6 +4736,20 @@ auto SemanticVisitor::Impl::boundPackageBody(
   return row != unit->checkedFunctions->end() && row->second.nativeEntry &&
          (row->second.borrowContract.empty() ||
           packageBorrowContract(*function) == row->second.borrowContract);
+}
+
+// A build need not check a declaration again that the toolchain or the
+// package's own build checked: its types, bounds and placement depend only on
+// sources that have not changed since. A generic's instances still are, against
+// the arguments this program gives them.
+auto SemanticVisitor::Impl::declarationsChecked() const -> bool {
+  if (trustedBodies != TrustedBodyAnalysis::Reachable || toolingOccurrences ||
+      instanceAnalysisActive || buildingPreamble || sourceGraph == nullptr ||
+      analyzingDependentConstantCondition)
+    return false;
+  const SourceUnit *unit = sourceGraph->findUnit(currentSourceUnit);
+  return unit != nullptr && (unit->verifiedPackageBodies ||
+                             sourceGraph->isCompilerTrusted(unit->id));
 }
 
 auto SemanticVisitor::Impl::reachableDeferrable(const FunctionDecl &stmt) const

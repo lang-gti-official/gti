@@ -3243,6 +3243,7 @@ private:
   void recordEnumType(const EnumDecl &declaration, EnumTypeInfo info);
 
   void recordEnumInstanceType(SemanticType type, EnumTypeInfo info);
+  [[nodiscard]] std::vector<SemanticType> recordedEnumInstances() const;
 
   void record(const QualifiedName &expression, ResolvedEnumeratorInfo info);
 

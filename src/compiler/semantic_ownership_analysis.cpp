@@ -114,24 +114,84 @@ auto SemanticVisitor::Impl::checkedPackageTraits(const SemanticType &type) const
   return &row->second;
 }
 
+namespace {
+
+// Whether only the sealed declarations decide what a type is: nothing in it
+// depends on the generic scope, or on a lambda its body has yet to finish.
+bool closedType(const SemanticType &type) {
+  switch (type.kind) {
+  case SemanticType::Unknown:
+  case SemanticType::TypeParameter:
+  case SemanticType::TypePack:
+  case SemanticType::TypeName:
+  case SemanticType::Function:
+  case SemanticType::Lambda:
+    return false;
+  default:
+    return type.arrayLengthParameterId == 0 &&
+           std::ranges::all_of(type.arguments, closedType) &&
+           std::ranges::all_of(type.valueArguments, [](const auto &value) {
+             return value.kind == CompileTimeValue::UInt64;
+           });
+  }
+}
+
+} // namespace
+
+template <typename Fact, typename Query>
+auto SemanticVisitor::Impl::typeFact(const SemanticType &type, Fact fact,
+                                     Query query) const {
+  if (!catalog.typeFacts ||
+      (type.kind != SemanticType::Class && type.kind != SemanticType::Enum) ||
+      !closedType(type))
+    return query();
+  const auto record = [&](const SemanticType &enumeration) {
+    if (enumsAsked &&
+        std::ranges::find(*enumsAsked, enumeration) == enumsAsked->end())
+      enumsAsked->push_back(enumeration);
+  };
+  if (const auto found = catalog.typeFacts->find(type);
+      found != catalog.typeFacts->end() && found->second.*fact) {
+    for (const SemanticType &enumeration : found->second.enums)
+      (void)enumTypeFor(enumeration);
+    return *(found->second.*fact);
+  }
+  std::vector<SemanticType> asked;
+  auto *enclosing = std::exchange(enumsAsked, &asked);
+  auto result = query();
+  enumsAsked = enclosing;
+  auto &row = (*catalog.typeFacts)[type];
+  row.*fact = result;
+  for (auto &enumeration : asked) {
+    record(enumeration);
+    if (std::ranges::find(row.enums, enumeration) == row.enums.end())
+      row.enums.push_back(std::move(enumeration));
+  }
+  return result;
+}
+
 auto SemanticVisitor::Impl::typeTraits(const SemanticType &type) const
     -> SemanticTypeTraits {
   if (auto *checked = checkedPackageTraits(type))
     return *checked;
-  std::vector<SemanticType> visiting;
-  SemanticTypeTraits traits = typeTraits(type, visiting);
-  std::vector<SemanticType> capabilityVisiting;
-  const ConcurrencyCapabilities capabilities =
-      typeCapabilities(type, capabilityVisiting);
-  traits.transferCapable = capabilities.transferCapable;
-  traits.shareCapable = capabilities.shareCapable;
-  return traits;
+  return typeFact(type, &SemanticCatalog::TypeFacts::traits, [&] {
+    std::vector<SemanticType> visiting;
+    SemanticTypeTraits traits = typeTraits(type, visiting);
+    std::vector<SemanticType> capabilityVisiting;
+    const ConcurrencyCapabilities capabilities =
+        typeCapabilities(type, capabilityVisiting);
+    traits.transferCapable = capabilities.transferCapable;
+    traits.shareCapable = capabilities.shareCapable;
+    return traits;
+  });
 }
 
 auto SemanticVisitor::Impl::containsBorrowedState(
     const SemanticType &type) const -> bool {
   if (auto *checked = checkedPackageTraits(type))
     return checked->containsBorrowedState;
+  if (type.kind == SemanticType::Class || type.kind == SemanticType::Enum)
+    return typeTraits(type).containsBorrowedState;
   // Ownership classification is complete before typeTraits adds concurrency
   // transfer and sharing capabilities.
   std::vector<SemanticType> visiting;
@@ -5174,8 +5234,10 @@ auto SemanticVisitor::Impl::collectStoredReferencePaths(
 
 auto SemanticVisitor::Impl::storedReferenceInventory(const SemanticType &type)
     const -> std::optional<std::vector<StoredReferencePath>> {
-  return collectStoredReferencePaths(type,
-                                     StoredReferenceQuery::CompleteInventory);
+  return typeFact(type, &SemanticCatalog::TypeFacts::inventory, [&] {
+    return collectStoredReferencePaths(type,
+                                       StoredReferenceQuery::CompleteInventory);
+  });
 }
 
 auto SemanticVisitor::Impl::storedBorrowAlternativeInventory(
@@ -5287,8 +5349,10 @@ auto SemanticVisitor::Impl::storedBorrowAlternativeInventory(
 
 auto SemanticVisitor::Impl::storedReferencePaths(const SemanticType &type) const
     -> std::vector<StoredReferencePath> {
-  auto symbolic =
-      collectStoredReferencePaths(type, StoredReferenceQuery::SymbolicPaths);
+  auto symbolic = typeFact(type, &SemanticCatalog::TypeFacts::paths, [&] {
+    return collectStoredReferencePaths(type,
+                                       StoredReferenceQuery::SymbolicPaths);
+  });
   return symbolic ? std::move(*symbolic) : std::vector<StoredReferencePath>{};
 }
 
@@ -7046,7 +7110,7 @@ auto SemanticVisitor::Impl::functionReturnBorrowSummary(
     std::optional<std::size_t> exactReturnParameter,
     bool allowReadOnlyReferenceReborrow) const -> FunctionReturnBorrowSummary {
   FunctionReturnBorrowSummary summary;
-  if (!isBorrowReturningType(returnType) || intrinsic != IntrinsicKind::None) {
+  if (intrinsic != IntrinsicKind::None || !isBorrowReturningType(returnType)) {
     return summary;
   }
 
@@ -7238,9 +7302,8 @@ auto SemanticVisitor::Impl::isConditionalBorrowResult(
 
 auto SemanticVisitor::Impl::patternResultContract(
     const FunctionDecl &syntax, const SemanticType &returnType) const -> bool {
-  return (returnType.kind == SemanticType::Reference ||
-          isBorrowReturningType(returnType)) &&
-         callablePatternResultPack(syntax).has_value();
+  return callablePatternResultPack(syntax).has_value() &&
+         isBorrowReturningType(returnType);
 }
 
 auto SemanticVisitor::Impl::callablePatternResultPack(

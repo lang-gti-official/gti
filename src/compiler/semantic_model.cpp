@@ -3127,6 +3127,13 @@ void SemanticModel::recordEnumInstanceType(SemanticType type,
     found->second = std::move(info);
 }
 
+std::vector<SemanticType> SemanticModel::recordedEnumInstances() const {
+  std::vector<SemanticType> result;
+  for (const auto &[type, info] : enumInstanceTypes)
+    result.push_back(type);
+  return result;
+}
+
 void SemanticModel::record(const QualifiedName &expression,
                            ResolvedEnumeratorInfo info) {
   enumerators.insert_or_assign(&expression, std::move(info));

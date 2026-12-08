@@ -254,6 +254,10 @@ public:
   [[nodiscard]] bool isDeclarationVisible(SourceUnitId requester,
                                           SourceUnitId declaration,
                                           std::size_t nameOffset) const;
+  // The same, given that the requester sees the declaring unit.
+  [[nodiscard]] bool isDeclarationOffered(SourceUnitId requester,
+                                          SourceUnitId declaration,
+                                          std::size_t nameOffset) const;
   [[nodiscard]] bool isExported(SourceUnitId declaration,
                                 std::size_t nameOffset) const;
   [[nodiscard]] std::vector<SourceUnitId> compilationOrder() const;

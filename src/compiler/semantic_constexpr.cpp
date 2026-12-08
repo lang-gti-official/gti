@@ -542,6 +542,13 @@ void SemanticVisitor::Impl::SemanticCatalog::forEachSymbol(Visit visit) {
       visit(enumerator.symbol);
 }
 
+std::size_t SemanticVisitor::Impl::SemanticCatalog::TypeHash::operator()(
+    const SemanticType &type) const {
+  StagedHash hash;
+  hash.type(type);
+  return hash.value;
+}
+
 void SemanticVisitor::Impl::SemanticCatalog::seal() {
   assert(!sealed);
   forEachSymbol([](Symbol &symbol) { symbol.overloads.freeze(); });
@@ -552,6 +559,7 @@ void SemanticVisitor::Impl::SemanticCatalog::seal() {
         return owner.requiresConcurrentProfile();
       });
   sealedShape = std::make_shared<const std::vector<std::size_t>>(shape());
+  typeFacts = std::make_shared<typename decltype(typeFacts)::element_type>();
   sealed = true;
 }
 
@@ -660,6 +668,8 @@ auto SemanticVisitor::Impl::SemanticCatalog::clone(CallableCopy mode) const
     copy.sealedShape =
         share ? sealedShape
               : std::make_shared<const std::vector<std::size_t>>(*sealedShape);
+  if (share)
+    copy.typeFacts = typeFacts;
   if (!share)
     copy.rebindCallables();
   return copy;
