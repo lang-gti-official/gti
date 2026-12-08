@@ -1,0 +1,13 @@
+// A stored function item keeps every argument its region names borrowed.
+int&<r> pick<lifetime r>(int&<r> x, int&<r> y, bool first) {
+  if (first) { return x; }
+  return y;
+}
+int main() {
+  int x = 1;
+  mut int y = 2;
+  auto f = pick;
+  int& chosen = f(x, y, false);
+  y = 5;  //~ ERROR GTI-S2017
+  return chosen;
+}

@@ -1,0 +1,18 @@
+// A cell whose value can reach it through a shared owner stays on its thread.
+//@ execution-profile: concurrent
+import std.memory;
+import std.ref_cell;
+import std.thread;
+
+struct Node {
+  mut std::weak_ptr<std::ref_cell<Node>> self{};
+
+public:
+  Node() = default;
+};
+
+int main() {
+  std::ref_cell<Node> cell{Node()};
+  auto started = std::thread::start([owned = std::move(cell)]() -> void {});  //~ ERROR GTI-S2084
+  return started ? 0 : 1;
+}

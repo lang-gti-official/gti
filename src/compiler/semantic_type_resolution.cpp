@@ -6301,8 +6301,9 @@ auto SemanticVisitor::Impl::validateCurrentReturnBorrowSource(
   if (valueInfo == nullptr || valueInfo->type == SemanticType::Unknown) {
     return;
   }
-  // A generic callable's reference result has no source until a concrete
-  // instance selects the callable; that reanalysis proves the relay.
+  // Unless a requirement names the argument it borrows, a generic callable's
+  // reference result has no source until a concrete instance selects the
+  // callable; that reanalysis proves the relay.
   {
     const Expr *candidate = value.get();
     while (const auto *group = exprAs<Grouping>(candidate))
@@ -6310,9 +6311,12 @@ auto SemanticVisitor::Impl::validateCurrentReturnBorrowSource(
     if (const auto *call = exprAs<Call>(candidate);
         call != nullptr && semanticModel.findCall(*call) == nullptr &&
         semanticModel.findLambdaCall(*call) == nullptr &&
-        (semanticModel.findDeferredCallableCall(*call) != nullptr ||
-         requestSession.deferredPackCallResults.contains(call)))
-      return;
+        semanticModel.findOperator(*call) == nullptr) {
+      const auto *deferred = semanticModel.findDeferredCallableCall(*call);
+      if ((deferred != nullptr && !deferred->borrowArgument) ||
+          requestSession.deferredPackCallResults.contains(call))
+        return;
+    }
   }
   // Every supplier the returned value carries must be one the contract
   // admits, not only the one its primary path names: a reference bound to a

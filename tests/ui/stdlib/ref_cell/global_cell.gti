@@ -1,0 +1,18 @@
+// An immutable program-wide cell still changes: its value is not constant data.
+//@ run-pass
+import std.ref_cell;
+
+std::ref_cell<int> counter{3};
+thread_local std::ref_cell<int> local{4};
+
+int bump(std::ref_cell<int>& cell) {
+  mut auto guard = cell.borrow_mut();
+  *guard += 1;
+  return *guard;
+}
+
+int main() {
+  if (bump(counter) != 4 || bump(counter) != 5 || *counter.borrow() != 5) { return 1; }
+  if (bump(local) != 5 || *local.borrow() != 5) { return 2; }
+  return 0;
+}

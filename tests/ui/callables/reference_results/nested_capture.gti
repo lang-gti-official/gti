@@ -1,0 +1,32 @@
+// A lambda captures a generic callable and returns or uses its reference result.
+//@ run-pass
+import std.utility;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+concept Finds<F, T, U> = requires(F& find, mut T&<a> state) { { find(state) } -> mut U&<a>; };
+
+int run<F>(F find, mut Page& page) requires Finds<F, Page, Counter> {
+  auto bump = [find](mut Page& q) -> int {
+    find(q).n += 1;
+    return find(q).n;
+  };
+  auto relay = [find](mut Page& q) -> mut Counter& { return find(q); };
+  relay(page).n += 10;
+  return bump(page);
+}
+int moved<F>(F find, mut Page& page) requires Finds<F, Page, Counter> {
+  auto inner = [find = std::move(find)](mut Page& q) -> mut Counter& { return find(q); };
+  auto outer = [inner = std::move(inner)](mut Page& q) -> mut int& { return inner(q).n; };
+  outer(page) += 100;
+  return outer(page);
+}
+int value<F>(F call, int x) {
+  auto again = [call](int y) -> int { return call(y); };
+  return again(x);
+}
+int main() {
+  mut Page page{};
+  if (run([](mut Page& q) -> mut Counter& { return q.counter; }, page) != 11) { return 1; }
+  if (moved([](mut Page& q) -> mut Counter& { return q.counter; }, page) != 111) { return 2; }
+  return value([](int x) -> int { return x - 3; }, 3);
+}

@@ -1,0 +1,30 @@
+// A cycle of strong owners is never destroyed: it leaks, with defined behaviour.
+//@ run-pass
+//@ stdout: 0
+import std.io;
+import std.memory;
+import std.ref_cell;
+
+thread_local mut int destroyed = 0;
+
+struct Node {
+  mut std::shared_ptr<std::ref_cell<Node>> next{};
+
+public:
+  Node() = default;
+  Node(Node& other) = delete;
+  Node(Node&& other) = default;
+  void link(std::shared_ptr<std::ref_cell<Node>> next) mut { this.next = std::move(next); }
+  ~Node() { destroyed += 1; }
+};
+
+int main() {
+  {
+    auto a = std::make_shared<std::ref_cell<Node>>(Node());
+    auto b = std::make_shared<std::ref_cell<Node>>(Node());
+    a->borrow_mut()->link(b.clone());
+    b->borrow_mut()->link(a.clone());
+  }
+  std::println(destroyed);
+  return 0;
+}

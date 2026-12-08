@@ -1,0 +1,25 @@
+// A result from the callable object cannot construct a view or invocation pointer.
+import std.functional;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+class Keeps {
+  mut Counter saved{};
+public:
+  Keeps() = default;
+  mut Counter&<this> operator()(mut Page& q) mut { return this.saved; }
+};
+class KeepsRead {
+  Counter saved{};
+public:
+  KeepsRead() = default;
+  Counter&<this> operator()(Page& q) { return this.saved; }
+};
+int main() {
+  mut auto target = Keeps();
+  std::function_ref<mut Counter&(mut Page&) mut> write{target};  //~ ERROR GTI-S2017
+  {
+    auto source = KeepsRead();
+    std::function_ref<Counter&(Page&)> read{source};  //~ ERROR GTI-S2017
+  }
+  return 0;
+}

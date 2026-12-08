@@ -1,0 +1,29 @@
+// replace, take, swap, get_mut and into_inner, and moving a cell with its value.
+//@ run-pass
+import std.ref_cell;
+import std.string;
+
+struct Owner {
+  mut std::ref_cell<std::string> text;
+  Owner(std::ref_cell<std::string> text) : text(std::move(text)) {}
+  std::string release() && { return std::move(this.text).into_inner(); }
+};
+
+int main() {
+  std::ref_cell<std::string> a{std::string("a")};
+  std::ref_cell<std::string> b{std::string("bb")};
+  a.swap(b);
+  std::string old = a.replace(std::string("ccc"));
+  if (old.view() != "bb" || a.borrow()->size() != 3 || b.borrow()->size() != 1) { return 1; }
+  std::string taken = b.take();
+  if (taken.view() != "a" || b.borrow()->size() != 0) { return 3; }
+  mut Owner owner{std::move(a)};
+  owner.text.get_mut().push_back('!');
+  {
+    auto guard = owner.text.borrow();
+    if (guard->view() != "ccc!") { return 2; }
+  }
+  std::string inner = std::move(owner).release();
+  if (inner.view() != "ccc!") { return 4; }
+  return 0;
+}

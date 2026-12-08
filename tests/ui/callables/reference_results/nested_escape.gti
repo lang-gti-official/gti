@@ -1,0 +1,17 @@
+// A lambda cannot return a captured callable's borrow of its own local.
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+concept Finds<F, T, U> = requires(F& find, mut T&<a> state) { { find(state) } -> mut U&<a>; };
+
+void local<F>(F find, mut Page& page) requires Finds<F, Page, Counter> {
+  auto run = [find](mut Page& q) -> mut Counter& {
+    mut Page made{};
+    return find(made);  //~ ERROR GTI-S2017
+  };
+  run(page).n = 1;
+}
+int main() {
+  mut Page page{};
+  local([](mut Page& q) -> mut Counter& { return q.counter; }, page);
+  return 0;
+}

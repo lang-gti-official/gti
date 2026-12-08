@@ -1,0 +1,18 @@
+// A view of text inside a cell cannot outlive the temporary guard it came through.
+import std.ref_cell;
+import std.string;
+
+struct Pair {
+  mut std::string text{};
+
+public:
+  Pair() = default;
+};
+
+std::string_view same(std::string_view view) { return view; }
+
+int main() {
+  std::ref_cell<Pair> cell{Pair()};
+  std::string_view view = cell.borrow()->text.view();  //~ ERROR GTI-S2045
+  return int(view.size());
+}

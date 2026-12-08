@@ -32,6 +32,18 @@ public:
   }
 };
 
+/// An invocation pointer whose result is a mutable reference. The result
+/// exclusively borrows the signature's one mutable reference argument.
+export class function_ptr<mut R&(Args...)> {
+  gti_internal::function_pointer<mut R&(Args...)> target;
+public:
+  function_ptr<F>(F target)
+      : target(gti_internal::function_pointer_from_item<mut R&(Args...)>(target)) {}
+  mut R&<a> operator()<lifetime a>(Args<a>... args) {
+    return gti_internal::function_pointer_invoke(this.target, args...);
+  }
+};
+
 }
 
 // Callable relationships and source-defined owning callback policy.
@@ -158,6 +170,93 @@ public:
   mut_move_function_model(Callable callable) : callable(std::move(callable)) {}
   R invoke(Args... args) mut override { return this.callable(args...); }
 };
+
+// Which reference, if any, a signature passes in one parameter.
+export class signature_lane<T> {
+public:
+  constexpr signature_lane() {}
+  constexpr uint64_t read_only() { return 0; }
+  constexpr uint64_t exclusive() { return 0; }
+};
+export class signature_lane<T&> {
+public:
+  constexpr signature_lane() {}
+  constexpr uint64_t read_only() { return 1; }
+  constexpr uint64_t exclusive() { return 0; }
+};
+export class signature_lane<mut T&> {
+public:
+  constexpr signature_lane() {}
+  constexpr uint64_t read_only() { return 0; }
+  constexpr uint64_t exclusive() { return 1; }
+};
+
+constexpr uint64_t read_only_lanes<Parameters>() {
+  if constexpr (std::meta::is_same<Parameters, std::meta::list<>>()) {
+    return 0;
+  } else {
+    return signature_lane<std::meta::list_first<Parameters>>().read_only() + read_only_lanes<std::meta::list_rest<Parameters>>();
+  }
+}
+constexpr uint64_t exclusive_lanes<Parameters>() {
+  if constexpr (std::meta::is_same<Parameters, std::meta::list<>>()) {
+    return 0;
+  } else {
+    return signature_lane<std::meta::list_first<Parameters>>().exclusive() + exclusive_lanes<std::meta::list_rest<Parameters>>();
+  }
+}
+// A signature type names no regions, so an owning wrapper's reference result
+// has exactly one parameter it can borrow.
+export constexpr bool one_read_only_lane<Parameters>() {
+  return read_only_lanes<Parameters>() == uint64_t(1) && exclusive_lanes<Parameters>() == uint64_t(0);
+}
+export constexpr bool one_exclusive_lane<Parameters>() { return exclusive_lanes<Parameters>() == uint64_t(1); }
+
+// A reference result borrows the invocation's argument, never the target: its
+// region is one that the invocation binds and only the arguments supply.
+export interface move_reference_target<R, Args...> {
+  R&<a> invoke<lifetime a>(Args<a>... args);
+};
+
+export class move_reference_model<Callable, R, Args...> : public move_reference_target<R, Args...> {
+  Callable callable;
+public:
+  move_reference_model(Callable callable) : callable(std::move(callable)) {}
+  R&<a> invoke<lifetime a>(Args<a>... args) override { return this.callable(args...); }
+};
+
+export interface move_mut_reference_target<R, Args...> {
+  mut R&<a> invoke<lifetime a>(Args<a>... args);
+};
+
+export class move_mut_reference_model<Callable, R, Args...> : public move_mut_reference_target<R, Args...> {
+  Callable callable;
+public:
+  move_mut_reference_model(Callable callable) : callable(std::move(callable)) {}
+  mut R&<a> invoke<lifetime a>(Args<a>... args) override { return this.callable(args...); }
+};
+
+export interface mut_move_reference_target<R, Args...> {
+  R&<a> invoke<lifetime a>(Args<a>... args) mut;
+};
+
+export class mut_move_reference_model<Callable, R, Args...> : public mut_move_reference_target<R, Args...> {
+  mut Callable callable;
+public:
+  mut_move_reference_model(Callable callable) : callable(std::move(callable)) {}
+  R&<a> invoke<lifetime a>(Args<a>... args) mut override { return this.callable(args...); }
+};
+
+export interface mut_move_mut_reference_target<R, Args...> {
+  mut R&<a> invoke<lifetime a>(Args<a>... args) mut;
+};
+
+export class mut_move_mut_reference_model<Callable, R, Args...> : public mut_move_mut_reference_target<R, Args...> {
+  mut Callable callable;
+public:
+  mut_move_mut_reference_model(Callable callable) : callable(std::move(callable)) {}
+  mut R&<a> invoke<lifetime a>(Args<a>... args) mut override { return this.callable(args...); }
+};
 }
 
 namespace std {
@@ -227,6 +326,40 @@ public:
           }
         })) {}
   R&<a> operator()<lifetime a>(Args<a>... args) mut { return gti_internal::function_pointer_invoke(this.invoke, this.object, args...); }
+};
+
+/// A read-only view whose result is a mutable reference that exclusively
+/// borrows the signature's one mutable reference argument, never the view.
+export class function_ref<mut R&(Args...)> {
+  std::erased_object& object;
+  gti_internal::function_pointer<mut R&(std::erased_object&, Args...)> invoke;
+public:
+  function_ref<F>(F& target)
+      : object(std::erase_ref(target)),
+        invoke(gti_internal::function_pointer_from_item<mut R&(std::erased_object&, Args...)>([](std::erased_object& object, Args... args) -> mut R& {
+          unsafe {
+            F& callable = std::restore_ref<F>(object);
+            return callable(args...);
+          }
+        })) {}
+  mut R&<a> operator()<lifetime a>(Args<a>... args) { return gti_internal::function_pointer_invoke(this.invoke, this.object, args...); }
+};
+
+/// An exclusive view whose result is a mutable reference borrowing the
+/// signature's one mutable reference argument.
+export class function_ref<mut R&(Args...) mut> {
+  mut std::erased_object& object;
+  gti_internal::function_pointer<mut R&(mut std::erased_object&, Args...)> invoke;
+public:
+  function_ref<F>(mut F& target)
+      : object(std::erase_mut(target)),
+        invoke(gti_internal::function_pointer_from_item<mut R&(mut std::erased_object&, Args...)>([](mut std::erased_object& object, Args... args) -> mut R& {
+          unsafe {
+            mut F& callable = std::restore_mut<F>(object);
+            return callable(args...);
+          }
+        })) {}
+  mut R&<a> operator()<lifetime a>(Args<a>... args) mut { return gti_internal::function_pointer_invoke(this.invoke, this.object, args...); }
 };
 
   /// A move-only owned callback whose erased target remains transferable.
@@ -395,6 +528,106 @@ public:
       this.target.replace(gti_internal::move_function_model<Callable, R, Args...>(std::move(callable)));
     }
     R operator()(Args... args) { return this.target.get().invoke(args...); }
+  };
+
+  /// Own a read-only callback whose result is a read-only reference borrowing the
+  /// signature's one reference argument, never the wrapper or its captures.
+  export class move_only_function<R&(Args...)> {
+    mut std::inline_polymorphic<gti_internal::move_reference_target<R, Args...>, 32, 8> target{};
+  public:
+    move_only_function() {}
+    move_only_function<Callable>(Callable callable) {
+      if constexpr (gti_internal::one_read_only_lane<std::meta::list<Args...>>()) {
+        this.target.replace(gti_internal::move_reference_model<Callable, R, Args...>(std::move(callable)));
+      } else {
+        static_assert(false, "A callback returning 'R&' borrows its one reference parameter: the signature must pass exactly one read-only reference and every other argument by value.");
+      }
+    }
+    bool empty() { return !this.target.has_value(); }
+    void reset() mut { this.target.reset(); }
+    void replace<Callable>(Callable callable) mut {
+      if constexpr (gti_internal::one_read_only_lane<std::meta::list<Args...>>()) {
+        this.target.replace(gti_internal::move_reference_model<Callable, R, Args...>(std::move(callable)));
+      } else {
+        static_assert(false, "A callback returning 'R&' borrows its one reference parameter: the signature must pass exactly one read-only reference and every other argument by value.");
+      }
+    }
+    R&<a> operator()<lifetime a>(Args<a>... args) { return this.target.get().invoke(args...); }
+  };
+
+  /// Own a read-only callback whose result is a mutable reference exclusively
+  /// borrowing the signature's one mutable reference argument.
+  export class move_only_function<mut R&(Args...)> {
+    mut std::inline_polymorphic<gti_internal::move_mut_reference_target<R, Args...>, 32, 8> target{};
+  public:
+    move_only_function() {}
+    move_only_function<Callable>(Callable callable) {
+      if constexpr (gti_internal::one_exclusive_lane<std::meta::list<Args...>>()) {
+        this.target.replace(gti_internal::move_mut_reference_model<Callable, R, Args...>(std::move(callable)));
+      } else {
+        static_assert(false, "A callback returning 'mut R&' borrows its one mutable reference parameter: the signature must pass exactly one mutable reference.");
+      }
+    }
+    bool empty() { return !this.target.has_value(); }
+    void reset() mut { this.target.reset(); }
+    void replace<Callable>(Callable callable) mut {
+      if constexpr (gti_internal::one_exclusive_lane<std::meta::list<Args...>>()) {
+        this.target.replace(gti_internal::move_mut_reference_model<Callable, R, Args...>(std::move(callable)));
+      } else {
+        static_assert(false, "A callback returning 'mut R&' borrows its one mutable reference parameter: the signature must pass exactly one mutable reference.");
+      }
+    }
+    mut R&<a> operator()<lifetime a>(Args<a>... args) { return this.target.get().invoke(args...); }
+  };
+
+  /// Own a mutable callback whose result is a read-only reference borrowing the
+  /// signature's one reference argument.
+  export class move_only_function<R&(Args...) mut> {
+    mut std::inline_polymorphic<gti_internal::mut_move_reference_target<R, Args...>, 32, 8> target{};
+  public:
+    move_only_function() {}
+    move_only_function<Callable>(Callable callable) {
+      if constexpr (gti_internal::one_read_only_lane<std::meta::list<Args...>>()) {
+        this.target.replace(gti_internal::mut_move_reference_model<Callable, R, Args...>(std::move(callable)));
+      } else {
+        static_assert(false, "A callback returning 'R&' borrows its one reference parameter: the signature must pass exactly one read-only reference and every other argument by value.");
+      }
+    }
+    bool empty() { return !this.target.has_value(); }
+    void reset() mut { this.target.reset(); }
+    void replace<Callable>(Callable callable) mut {
+      if constexpr (gti_internal::one_read_only_lane<std::meta::list<Args...>>()) {
+        this.target.replace(gti_internal::mut_move_reference_model<Callable, R, Args...>(std::move(callable)));
+      } else {
+        static_assert(false, "A callback returning 'R&' borrows its one reference parameter: the signature must pass exactly one read-only reference and every other argument by value.");
+      }
+    }
+    R&<a> operator()<lifetime a>(Args<a>... args) mut { return this.target.get().invoke(args...); }
+  };
+
+  /// Own a mutable callback whose result is a mutable reference exclusively
+  /// borrowing the signature's one mutable reference argument.
+  export class move_only_function<mut R&(Args...) mut> {
+    mut std::inline_polymorphic<gti_internal::mut_move_mut_reference_target<R, Args...>, 32, 8> target{};
+  public:
+    move_only_function() {}
+    move_only_function<Callable>(Callable callable) {
+      if constexpr (gti_internal::one_exclusive_lane<std::meta::list<Args...>>()) {
+        this.target.replace(gti_internal::mut_move_mut_reference_model<Callable, R, Args...>(std::move(callable)));
+      } else {
+        static_assert(false, "A callback returning 'mut R&' borrows its one mutable reference parameter: the signature must pass exactly one mutable reference.");
+      }
+    }
+    bool empty() { return !this.target.has_value(); }
+    void reset() mut { this.target.reset(); }
+    void replace<Callable>(Callable callable) mut {
+      if constexpr (gti_internal::one_exclusive_lane<std::meta::list<Args...>>()) {
+        this.target.replace(gti_internal::mut_move_mut_reference_model<Callable, R, Args...>(std::move(callable)));
+      } else {
+        static_assert(false, "A callback returning 'mut R&' borrows its one mutable reference parameter: the signature must pass exactly one mutable reference.");
+      }
+    }
+    mut R&<a> operator()<lifetime a>(Args<a>... args) mut { return this.target.get().invoke(args...); }
   };
 
   /// Exact confined-call relationships. `read_callable` requires a public

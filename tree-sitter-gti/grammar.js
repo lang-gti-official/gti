@@ -814,6 +814,7 @@ module.exports = grammar({
     generic_signature_pattern_clause: ($) =>
       seq(
         "<",
+        optional("mut"),
         field("pattern", $.function_signature),
         repeat(seq(",", field("pattern", $.type))),
         repeat(seq(",", field("lifetime_parameter", $.lifetime_parameter))),
@@ -1027,7 +1028,7 @@ module.exports = grammar({
         optional(
           commaSep1(
             choice(
-              seq($.type, optional("...")),
+              seq(optional("mut"), $.type, optional("...")),
               $.lifetime_constant,
               $.integer_literal,
               $.array_extent_parenthesized_expression,
