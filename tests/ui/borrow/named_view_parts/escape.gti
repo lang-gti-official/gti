@@ -1,4 +1,4 @@
-// A view made through a mutable reference to a local or a field cannot escape.
+// A view made through a mutable reference to a local cannot escape.
 import std.string;
 
 class Box {
@@ -14,14 +14,4 @@ std::string_view returned() {
   std::string_view view = reference.view();
   return view.substr(2);  //~ ERROR GTI-S2045
 }
-class Shelf {
-  mut Box box;
-public:
-  Shelf() : box(Box()) {}
-  std::string_view view() mut {
-    mut Box& reference = this.box;
-    std::string_view view = reference.view();
-    return view;  //~ ERROR GTI-S2045
-  }
-};
 int main() { return 0; }

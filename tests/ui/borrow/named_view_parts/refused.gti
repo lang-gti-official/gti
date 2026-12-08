@@ -25,6 +25,13 @@ int32_t changed_by_reference(mut Box& box) {
   box.text.push_back('x');  //~ ERROR GTI-S2017
   return int32_t(part.size());
 }
+int32_t copied(mut Box& box) {
+  std::string_view view = box.view();
+  std::string_view copy = view;
+  std::string_view part = copy.substr(0, 6);
+  box.text.push_back('x');  //~ ERROR GTI-S2017
+  return int32_t(part.size());
+}
 int32_t owner_gone() {
   mut std::string_view kept = "";
   {

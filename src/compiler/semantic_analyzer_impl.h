@@ -1621,6 +1621,10 @@ private:
     // This binding holds a borrowed dependency (a reference's referent or a
     // borrowed-state value's owner), whatever loan records that dependency.
     bool retainsDependency = false;
+    // This local text view holds an owner's text, though MIR alone records its
+    // loan: a view made through a mutable reference. A call that relays it
+    // yields that owner's text.
+    bool viewsOwnerText = false;
     // This reference binding designates a reference stored in an enum
     // payload, selected by a switch pattern or reborrowed at that same
     // referent. A binding fact, independent of any loan record.
@@ -2714,6 +2718,8 @@ private:
     std::vector<SymbolId> locals;
   };
   [[nodiscard]] TextValueSources textValueSources(const Expr *expression) const;
+  // Names a local that holds an owner's text, as Symbol::viewsOwnerText says.
+  [[nodiscard]] bool viewsOwnerText(const Expr *expression) const;
   // A local view (a by-value text local or parameter of a body) and whether
   // it holds text a lambda capture provided.
   [[nodiscard]] std::optional<SymbolId>

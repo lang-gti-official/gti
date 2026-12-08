@@ -7943,12 +7943,12 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
          ownerDependentValue)) {
       validateStoredBorrowInitialization(declaredType, initializer);
       recordRetainedBorrow(stmt, initializer);
-      // As when assigned, text keeps its provenance even where MIR alone
-      // tracks the loan.
-      if (ownerDependentText && !globalStorage)
-        if (Symbol *declared = resolveMutable(stmt.name()))
-          declared->retainsDependency = true;
     }
+    if (!globalStorage &&
+        (ownerDependentText || viewsOwnerText(initializer.get())))
+      if (Symbol *declared = resolveMutable(stmt.name());
+          declared != nullptr && localTextView(*declared))
+        declared->viewsOwnerText = !declared->retainsDependency;
     if (!initializerAssignable && declaredType != SemanticType::Unknown &&
         initializerType != SemanticType::Unknown) {
       report(expressionToken(initializer),
@@ -8393,6 +8393,8 @@ auto SemanticVisitor::Impl::visitAssignExpr(const Assign &expr) -> void {
           const auto *source = semanticModel.findExpression(*expr.value());
           target->retainsDependency =
               source && source->traits.containsBorrowedState;
+          // MIR keeps an earlier value's loan on this binding.
+          target->viewsOwnerText |= viewsOwnerText(expr.value().get());
         }
         if (tracksValueState(*target)) {
           const ValueState reinitializeStateBefore =
@@ -18347,10 +18349,12 @@ auto SemanticVisitor::Impl::analyzeInferredVariable(
       (retainedReference || retainedStoredValue ||
        retainedSymbolicRangeIterator)) {
     recordRetainedBorrow(declaration, declaration.initializer());
-    if (ownerDependentText && !type.reference)
-      if (Symbol *declared = resolveMutable(declaration.name()))
-        declared->retainsDependency = true;
   }
+  if (local &&
+      (ownerDependentText || viewsOwnerText(declaration.initializer().get())))
+    if (Symbol *declared = resolveMutable(declaration.name());
+        declared != nullptr && localTextView(*declared))
+      declared->viewsOwnerText = !declared->retainsDependency;
   if (local && !declaration.isThreadLocal())
     recordCapturedTextCarriers(declaration);
 }

@@ -3312,8 +3312,10 @@ auto SemanticVisitor::Impl::classifyExpression(const Expr &expr,
       if (resolved->borrowOrigin == BorrowOriginKind::Argument &&
           resolved->borrowArgument <
               resolvedCallArgumentCount(call, resolved)) {
-        const ExpressionInfo *sourceInfo = semanticModel.findExpression(
-            **resolvedCallArgument(call, resolved, resolved->borrowArgument));
+        const ExprPtr *argument =
+            resolvedCallArgument(call, resolved, resolved->borrowArgument);
+        const ExpressionInfo *sourceInfo =
+            semanticModel.findExpression(**argument);
         const bool ownerlessCStringSource =
             type.kind == SemanticType::CString && sourceInfo != nullptr &&
             (sourceInfo->type.kind == SemanticType::CString ||
@@ -3321,7 +3323,8 @@ auto SemanticVisitor::Impl::classifyExpression(const Expr &expr,
              sourceInfo->type.kind == SemanticType::NullPtr);
         if (sourceInfo != nullptr &&
             (sourceInfo->type.kind == type.kind || ownerlessCStringSource) &&
-            !sourceInfo->traits.containsBorrowedState) {
+            !sourceInfo->traits.containsBorrowedState &&
+            !viewsOwnerText(argument->get())) {
           return expressionInfo(std::move(type));
         }
       }

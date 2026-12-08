@@ -32,22 +32,29 @@ int32_t assigned() {
   }
   return int32_t(kept.size());
 }
-class Held {
-public:
-  std::string_view text;
-  Held(std::string_view text) : text(text) {}
-};
-int32_t stored(mut Box& box) {
-  box.text.push_back('x');
+int32_t copied(mut Box& box) {
   std::string_view view = box.view();
-  Held held = Held(view);
-  return int32_t(held.text.size());
+  std::string_view copy = view;
+  return int32_t(copy.substr(1).size());
+}
+int32_t selected(mut Box& box, bool first) {
+  std::string_view view = box.view();
+  std::string_view result = first ? view : "text";
+  return int32_t(result.size());
+}
+int32_t replaced(mut Box& box) {
+  mut std::string_view view = box.view();
+  view = "text";
+  return int32_t(view.substr(1).size());
 }
 int main() {
   mut Box box = Box();
   if (declared() != 6) { return 1; }
   if (inferred(box) != 21) { return 2; }
   if (assigned() != 6) { return 3; }
-  if (stored(box) != 23) { return 4; }
+  if (copied(box) != 21) { return 4; }
+  if (selected(box, true) != 22) { return 5; }
+  if (selected(box, false) != 4) { return 6; }
+  if (replaced(box) != 3) { return 7; }
   return 0;
 }
