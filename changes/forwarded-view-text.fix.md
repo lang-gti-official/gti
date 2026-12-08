@@ -1,0 +1,1 @@
+Storing text reached through a span that a function makes of one of its arguments, as in `add(list, source.as_span())`, is now an error where nothing keeps the text's owner unchanged. It compiled before and could read freed memory.

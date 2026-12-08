@@ -2834,10 +2834,12 @@ conservativeMirRetentions(const MirCarrierFlow &flow) {
 }
 
 namespace {
-MirRetainingStoreEffects deriveSourceEffects(
-    const MirBody &input, const std::vector<SemanticType> &parameterTypes,
-    const std::vector<HirBindingId> &parameterBindings,
-    std::optional<HirClassInstanceId> ownerId, AnalysisContext &context) {
+MirRetainingStoreEffects
+deriveSourceEffects(const MirBody &input,
+                    const std::vector<SemanticType> &parameterTypes,
+                    const std::vector<HirBindingId> &parameterBindings,
+                    std::optional<HirClassInstanceId> ownerId,
+                    AnalysisContext &context, MirOuterStores *outer = nullptr) {
   MirRetainingStoreEffects result;
   // Derive a symbolic relation between formals, independently of whether a
   // particular source type exposes borrowed fields. Opaque storage owners
@@ -2985,6 +2987,48 @@ MirRetainingStoreEffects deriveSourceEffects(
     visiting.pop_back();
     return valid;
   };
+  if (outer)
+    for (const auto &block : input.blocks) {
+      for (const auto &instruction : block.instructions) {
+        if (!instruction.tombstone &&
+            instruction.kind == MirInstructionKind::Call &&
+            flow.retainingInputs.contains(instruction.id) &&
+            std::find(flow.incompleteEffectInstructions.begin(),
+                      flow.incompleteEffectInstructions.end(),
+                      instruction.id) !=
+                flow.incompleteEffectInstructions.end())
+          outer->unknownCalls.emplace_back(block.id, instruction.id);
+        const auto writes = flow.storeInputsByTarget.find(instruction.id);
+        if (instruction.tombstone || writes == flow.storeInputsByTarget.end())
+          continue;
+        for (const auto &[target, held] : writes->second) {
+          if (!held || (!mirCallerStorage(input, target) &&
+                        !mirMovedFormal(input, target)))
+            continue;
+          for (const auto id : *held) {
+            MirOuterStore store{.block = block.id,
+                                .instruction = instruction.id,
+                                .target = target,
+                                .loan = id};
+            std::vector<Root> owners;
+            if (origins(origins, id, owners) && owners.size() == 1)
+              store.formal = mirRetainingParameterIndex(
+                  body, parameterTypes, parameterBindings, owners.front());
+            outer->stores.push_back(std::move(store));
+          }
+        }
+      }
+      const auto returned = flow.returned.find(block.id);
+      if (block.terminator.kind != MirTerminatorKind::Return ||
+          block.terminator.returnLoan || returned == flow.returned.end() ||
+          !returned->second || input.returnType.kind != SemanticType::Class)
+        continue;
+      for (const auto id : *returned->second) {
+        std::vector<Root> owners;
+        if (!origins(origins, id, owners))
+          outer->returns.emplace_back(block.id, id);
+      }
+    }
   result.returnedOrigins = std::vector<Root>{};
   for (const auto &[block, returned] : flow.returned) {
     (void)block;
@@ -3622,6 +3666,19 @@ MirCarrierAnalysis::retainingStores(HirFunctionInstanceId id) {
     return {};
   solveCallEffects(function->body, context, function);
   return context.callEffects.at(id);
+}
+
+MirOuterStores
+MirCarrierAnalysis::outerStores(const MirBody &body,
+                                const std::vector<SemanticType> &parameterTypes,
+                                const std::vector<HirBindingId> &bindings,
+                                std::optional<HirClassInstanceId> owner) {
+  auto &context = implementation->context;
+  solveCallEffects(body, context);
+  MirOuterStores result;
+  (void)deriveSourceEffects(body, parameterTypes, bindings, owner, context,
+                            &result);
+  return result;
 }
 
 std::optional<std::string>
