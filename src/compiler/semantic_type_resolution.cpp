@@ -8432,6 +8432,15 @@ auto SemanticVisitor::Impl::enumTypeFor(const SemanticType &type) const
   const auto *primary = semanticModel.findEnumType(type.enumId);
   if (primary == nullptr)
     return std::nullopt;
+  if (primary->genericParameters.empty())
+    return type.arguments.empty() && type.valueArguments.empty()
+               ? std::optional(*primary)
+               : std::nullopt;
+  if (enumsAsked && std::ranges::find(*enumsAsked, type) == enumsAsked->end())
+    enumsAsked->push_back(type);
+  if (catalog.sealed)
+    if (auto known = semanticModel.enumTypeFor(type))
+      return known;
   const auto count = genericTypeParameterCount(primary->genericParameters);
   const bool pack = !primary->genericParameters.empty() &&
                     primary->genericParameters.back().pack;

@@ -19004,6 +19004,8 @@ void MirInvokeContinuations::record(const MirBlock &block) {
     }
     const std::size_t index = successor - 1;
     const bool invoke = block.terminator.kind == MirTerminatorKind::Invoke;
+    if (block.terminator.kind == MirTerminatorKind::ContinueFailure)
+      continuing[successor].push_back(block.id);
     if (++incomingEdges[index] == 1 && invoke) {
       invoker[index] = block.id;
       successEdge[index] = block.terminator.target == successor;
@@ -19033,36 +19035,66 @@ bool mirDropFollowsDefiniteMove(const MirBody &body,
   if (obligation == 0) {
     return false;
   }
-  MirDefiniteMoveState state =
+  const MirDefiniteMoveState here =
       blockDefiniteMove(block, obligation, beforeInstruction);
-  std::unordered_set<MirBlockId> visited{block.id};
-  const MirBlock *current = &block;
+  if (here != MirDefiniteMoveState::Untouched)
+    return here == MirDefiniteMoveState::Moved;
   // An untouched invoke continuation inherits the state at the end of its
   // invoke. Lowering creates each continuation with that single edge, so the
   // answer is the same on a partial and a complete CFG. Any other block may
   // still become a merge or loop header and ends the proof. Instructions
   // apply on both edges; an invoke's success lifecycle applies only on its
   // success edge, as in lifecycle verification.
-  while (state == MirDefiniteMoveState::Untouched) {
+  //
+  // Lowering joins the cleanup of several failures once the rest of the body
+  // is complete. The entry of their shared cleanup has no other edges, and
+  // inherits a state that they all have.
+  std::unordered_set<MirBlockId> visited{block.id};
+  std::vector<const MirBlock *> untouched{&block};
+  bool moved = false;
+  while (!untouched.empty()) {
+    const MirBlock *current = untouched.back();
+    untouched.pop_back();
     const std::size_t index = current->id - 1;
-    if (current->id == body.entry || index >= continuations.invoker.size() ||
-        continuations.invoker[index] == 0) {
+    if (current->id == body.entry || index >= continuations.invoker.size()) {
       return false;
     }
-    const MirBlock *predecessor = body.findBlock(continuations.invoker[index]);
-    if (predecessor == nullptr || !visited.insert(predecessor->id).second) {
-      return false;
-    }
-    state = blockDefiniteMove(*predecessor, obligation, 0);
-    if (continuations.successEdge[index]) {
-      for (const MirLifecycleEvent &event :
-           predecessor->terminator.successLifecycle) {
-        applyDefiniteMoveEvent(event, obligation, state);
+    const auto inherits = [&](MirBlockId id, bool success) {
+      const MirBlock *predecessor = body.findBlock(id);
+      if (predecessor == nullptr) {
+        return false;
       }
+      MirDefiniteMoveState state =
+          blockDefiniteMove(*predecessor, obligation, 0);
+      if (success) {
+        for (const MirLifecycleEvent &event :
+             predecessor->terminator.successLifecycle) {
+          applyDefiniteMoveEvent(event, obligation, state);
+        }
+      }
+      if (state == MirDefiniteMoveState::Untouched) {
+        if (visited.insert(id).second)
+          untouched.push_back(predecessor);
+        return true;
+      }
+      moved = true;
+      return state == MirDefiniteMoveState::Moved;
+    };
+    if (const MirBlockId invoker = continuations.invoker[index]) {
+      if (!inherits(invoker, continuations.successEdge[index]))
+        return false;
+      continue;
     }
-    current = predecessor;
+    const auto joined = continuations.continuing.find(current->id);
+    if (joined == continuations.continuing.end() ||
+        joined->second.size() != continuations.incomingEdges[index] ||
+        !std::ranges::all_of(joined->second, [&](MirBlockId id) {
+          return inherits(id, false);
+        })) {
+      return false;
+    }
   }
-  return state == MirDefiniteMoveState::Moved;
+  return moved;
 }
 
 bool isMirDeclarationOnlyFieldInitialization(

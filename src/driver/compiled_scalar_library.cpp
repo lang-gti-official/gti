@@ -581,6 +581,7 @@ public:
     return signatures;
   }
   std::string_view name() const override { return "llvm-compiled-scalar"; }
+  bool reachedCodeOnly() const override { return backend.reachedCodeOnly(); }
   BackendArtifact generate(LoweredProgram program) override {
     std::optional<LoweredProgram> bound;
     try {
@@ -1172,13 +1173,12 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
       if (code.allowBindings && !nativeClosure.digest.empty()) {
         archive.nativeClosure = nativeClosure.digest;
         auto entries = projectPackageEntries(
-            frontend.semantics, frontend.hir, frontend.mir,
-            id.library + nativeClosure.digest, code.storageEffects,
-            code.retentions, code.storageSymbols);
+            frontend.sourceGraph, frontend.semantics, frontend.hir,
+            frontend.mir, id.library + nativeClosure.digest,
+            code.storageEffects, code.retentions, code.storageSymbols);
         std::erase_if(code.storageSymbols, [&](const auto &item) {
           const auto *s = frontend.semantics.database().findSymbol(item.first);
-          return !s || !code.sourceScopes.contains(s->sourceUnit) ||
-                 !nativeClosure.closure.contains(s->sourceUnit);
+          return !s || !nativeClosure.closure.contains(s->sourceUnit);
         });
         const auto owned = [&](const auto &instances, auto rows) {
           std::erase_if(rows, [&](const auto &row) {

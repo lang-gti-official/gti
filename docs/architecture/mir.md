@@ -4643,10 +4643,9 @@ activated by the producer's parameter block spans the shared suffix.
 
 **Lowering rules.** A step is shared only when its meaning does not depend on
 the path that reaches it:
-- A drop's failure propagation must equal its destructor's own summary. A
-  drop proved to retire a moved-from shell has no destructor on that path,
-  but the proof walks back to its producer, so the drop stays in its edge's
-  private prefix.
+- A drop proved to retire a moved-from shell has no destructor on that path.
+  It is shared only between failure edges that all have the proof, which walks
+  back through every edge into the shared cleanup.
 - A fallible call ends its temporary argument loans in reverse order in its
   own failure successor, after any provisional result loan. This prefix stays
   private so the following cleanup can join a shared continuation.

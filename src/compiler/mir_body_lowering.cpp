@@ -3023,7 +3023,8 @@ private:
     if (PlannedFailureCleanup *plan = planningCleanup()) {
       // Decided here, where the drop's block still leads back to its
       // producer: a moved-from shell needs no destructor only on paths the
-      // move proof can see.
+      // move proof can see. Cleanup that retires a shell is only shared with
+      // cleanup that does too.
       const FailurePropagationKind propagation =
           normalizedDestructorPropagation(obligation);
       // A prepared call argument's drop is counted along its own producer's
@@ -3041,11 +3042,7 @@ private:
            .propagation = propagation,
            .fallible = propagation == FailurePropagationKind::Destructor &&
                        routeFailureEdgesHere(),
-           .contextFree =
-               !prepared &&
-               propagation == (destructorMayRaise(obligation)
-                                   ? FailurePropagationKind::Destructor
-                                   : FailurePropagationKind::None)});
+           .contextFree = !prepared});
       return 0;
     }
     MirInstruction drop{.kind = MirInstructionKind::Drop,

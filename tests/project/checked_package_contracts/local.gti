@@ -1,0 +1,6 @@
+import ui;
+import std.string;
+int main() {
+    std::string local = std::string("test");
+    return ui::width(local.view()) == 4 ? 0 : 1;
+}

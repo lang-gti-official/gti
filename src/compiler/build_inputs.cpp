@@ -87,8 +87,17 @@ InputStamp InputStamp::of(const std::filesystem::path &path) {
 
 void BuildInputs::record() { recording = true; }
 
-BuildInputs::Unnoted::Unnoted() { unnoted = true; }
-BuildInputs::Unnoted::~Unnoted() { unnoted = false; }
+BuildInputs::Unnoted::Unnoted() : outer_(std::exchange(unnoted, true)) {}
+BuildInputs::Unnoted::~Unnoted() { unnoted = outer_; }
+
+BuildInputs::Apart::Apart() {
+  const std::lock_guard lock(inputsMutex);
+  outer_.swap(inputs());
+}
+BuildInputs::Apart::~Apart() {
+  const std::lock_guard lock(inputsMutex);
+  outer_.swap(inputs());
+}
 
 void BuildInputs::noteWritten(const std::filesystem::path &path) {
   if (!recording || unnoted)
@@ -114,6 +123,9 @@ std::string BuildInputs::describe() {
   };
   const std::lock_guard lock(inputsMutex);
   for (const auto &[path, stamp] : inputs()) {
+    // What this process wrote in order to rename it is not there later.
+    if (path.find(".gti-stage-") != std::string::npos)
+      continue;
     const auto [it, unread] = directories().try_emplace(path);
     if (unread)
       it->second = namesIn(path);

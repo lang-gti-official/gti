@@ -3986,7 +3986,7 @@ auto SemanticVisitor::Impl::containsDisallowedCallableCaptureState(
       // when this class itself is nested inside another reviewed wrapper.
       const auto &arguments = owner.exactSpecializationPrimary != 0
                                   ? owner.exactTypeArguments
-                                  : type.arguments;
+                                  : type.arguments.items();
       for (const SemanticType &argument : arguments) {
         if (containsDisallowedCallableCaptureState(argument, visiting, false,
                                                    false)) {

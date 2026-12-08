@@ -21919,8 +21919,7 @@ verifyMirProgramContracts(const MirProgram &program,
     const std::span<const SemanticType> parameters =
         adapter.type.nativeFunctionParameterTypes();
     if (adapter.id != index + 1 || target == nullptr || target->owner ||
-        target->requiresUnsafe ||
-        target->definitionKind != MirDefinitionKind::Source ||
+        target->requiresUnsafe || !program.definedFunction(*target) ||
         target->linkage != LanguageLinkage::Gti || returnType == nullptr ||
         target->returnType != *returnType ||
         target->parameterTypes.size() != parameters.size() ||
@@ -22009,7 +22008,7 @@ verifyMirProgramContracts(const MirProgram &program,
       const bool functionItemEntry = adapter.taskType.hasFunctionItemShape();
       exactEntry =
           exactEntry && target != nullptr && !target->requiresUnsafe &&
-          target->definitionKind == MirDefinitionKind::Source &&
+          program.definedFunction(*target) &&
           target->linkage == LanguageLinkage::Gti &&
           target->returnType == adapter.resultType &&
           target->parameterTypes.empty() && !target->pureVirtual &&

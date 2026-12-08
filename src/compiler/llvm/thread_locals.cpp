@@ -1,4 +1,5 @@
 #include "thread_locals.h"
+#include "package_code.h"
 #include "runtime_abi.h"
 
 namespace lang::native_llvm {
@@ -26,14 +27,22 @@ void ThreadLocals::allocate(
             "LLVM passive TLS cannot perform runtime checking");
       },
       globals);
+  const auto &shared = session.program().compiledModuleStorage();
   for (const auto &storage : session.program().mir().threadLocalStorage()) {
+    const auto name = shared.find(storage.symbol);
     const auto datum = [&](llvm::Type *type, llvm::Constant *initial,
-                           const char *suffix) {
-      return new llvm::GlobalVariable(
+                           const char *part) {
+      auto *global = new llvm::GlobalVariable(
           session.module(), type, false, llvm::GlobalValue::InternalLinkage,
-          initial,
-          "__gti_native_tls_" + std::to_string(storage.symbol) + suffix,
-          nullptr, llvm::GlobalVariable::GeneralDynamicTLSModel);
+          initial, threadLocalSymbol(storage.symbol, part), nullptr,
+          llvm::GlobalVariable::GeneralDynamicTLSModel);
+      // A package object defines the same storage.
+      if (name != shared.end()) {
+        global->setName(sharedThreadLocalSymbol(name->second, part));
+        global->setLinkage(llvm::GlobalValue::WeakODRLinkage);
+        global->setVisibility(llvm::GlobalValue::HiddenVisibility);
+      }
+      return global;
     };
     auto *type = session.layouts().get(storage.type).storage;
     Slot slot;
@@ -45,12 +54,12 @@ void ThreadLocals::allocate(
         initial = llvm::ConstantInt::get(
             type, llvm::cast<llvm::ConstantInt>(initial)->getZExtValue());
     }
-    slot.storage = datum(type, initial, "_value");
+    slot.storage = datum(type, initial, "value");
     if (!storage.dataInitializer) {
-      slot.state = datum(ir.getInt8Ty(), ir.getInt8(0), "_state");
-      slot.registration = datum(registrationType,
-                                llvm::Constant::getNullValue(registrationType),
-                                "_registration");
+      slot.state = datum(ir.getInt8Ty(), ir.getInt8(0), "state");
+      slot.registration =
+          datum(registrationType,
+                llvm::Constant::getNullValue(registrationType), "registration");
     }
     globals.emplace(storage.symbol, slot.storage);
     slots.emplace(storage.symbol, slot);
@@ -69,6 +78,7 @@ llvm::Function *ThreadLocals::cleanup(const MirThreadLocalStorage &storage,
       "__gti_native_tls_cleanup_" + std::to_string(storage.symbol),
       session.module());
   function->addRetAttr(llvm::Attribute::ZExt);
+  markDeferredAdapter(*function);
   slot.cleanup = function;
   llvm::IRBuilder<> ir(
       llvm::BasicBlock::Create(session.context(), "entry", function));
