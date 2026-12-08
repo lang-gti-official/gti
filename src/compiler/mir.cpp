@@ -9,6 +9,7 @@
 #include "gti/work_census.h"
 #include "mir_body_verification_key.h"
 #include "mir_carrier_flow.h"
+#include "mir_flow_array.h"
 #include "mir_source_debug.h"
 #include "mir_storage_effects.h"
 #include "mir_verification_queries.h"
@@ -2122,6 +2123,9 @@ ownershipSuccessors(const MirBody &body, const MirTerminator &terminator) {
   return left.binding != 0 && left.binding == right.binding;
 }
 
+// One ownership state per drop obligation, kept per block.
+using MirLifecycleState = mir_flow::SharedArray<OwnershipStateSet>;
+
 struct MirPlaceObservationSink {
   using Point = mir_detail::MirDebugPoint;
   using Query = mir_detail::MirExistingPlaceQuery;
@@ -2255,7 +2259,7 @@ struct MirPlaceObservationSink {
           stops.push_back({place, point});
   }
 
-  void lifecycle(Point point, std::span<const OwnershipStateSet> state,
+  void lifecycle(Point point, const MirLifecycleState &state,
                  bool cut = false) {
     at(point, [&](std::size_t index, MirPlaceId) {
       if (!lifetimes[index].empty())
@@ -7473,40 +7477,28 @@ verifyMirLoanFlow(const MirBody &body, std::size_t owner,
   return result;
 }
 
-using MirLifecycleState = std::vector<OwnershipStateSet>;
-
-[[nodiscard]] MirLifecycleState
-joinLifecycleState(const MirLifecycleState &left,
-                   const MirLifecycleState &right) {
-  MirLifecycleState result = left;
-  for (std::size_t index = 0; index < result.size(); ++index) {
-    result[index] = result[index] | right[index];
-  }
-  return result;
-}
-
 void advanceLifecycleState(MirLifecycleState &state,
                            const MirLifecycleEvent &event) {
   switch (event.kind) {
   case MirLifecycleEventKind::Initialize:
-    state[event.target - 1] = OwnershipStateSet::Available;
+    state.set(event.target - 1, OwnershipStateSet::Available);
     break;
   case MirLifecycleEventKind::Move:
-    state[event.source - 1] = OwnershipStateSet::Moved;
-    state[event.target - 1] = OwnershipStateSet::Available;
+    state.set(event.source - 1, OwnershipStateSet::Moved);
+    state.set(event.target - 1, OwnershipStateSet::Available);
     break;
   case MirLifecycleEventKind::Reparent:
-    state[event.source - 1] = OwnershipStateSet::Uninitialized;
-    state[event.target - 1] = OwnershipStateSet::Available;
+    state.set(event.source - 1, OwnershipStateSet::Uninitialized);
+    state.set(event.target - 1, OwnershipStateSet::Available);
     break;
   case MirLifecycleEventKind::Replace:
-    state[event.source - 1] = OwnershipStateSet::Moved;
+    state.set(event.source - 1, OwnershipStateSet::Moved);
     if (event.target != 0)
-      state[event.target - 1] = OwnershipStateSet::Available;
+      state.set(event.target - 1, OwnershipStateSet::Available);
     break;
   case MirLifecycleEventKind::TransferOut:
   case MirLifecycleEventKind::Drop:
-    state[event.source - 1] = OwnershipStateSet::Uninitialized;
+    state.set(event.source - 1, OwnershipStateSet::Uninitialized);
     break;
   }
 }
@@ -7605,7 +7597,7 @@ verifyMirLifecycleFlow(const MirBody &body, std::size_t owner,
                             OwnershipStateSet::Uninitialized);
   for (const MirDropObligation &obligation : body.dropObligations) {
     if (obligation.initiallyActive) {
-      initial[obligation.id - 1] = OwnershipStateSet::Available;
+      initial.set(obligation.id - 1, OwnershipStateSet::Available);
     }
   }
   std::vector<std::optional<MirLifecycleState>> entries(body.blocks.size());
@@ -7810,7 +7802,7 @@ verifyMirLifecycleFlow(const MirBody &body, std::size_t owner,
                        block.id, block.terminator.invokeInstruction);
       }
       if (event.target != 0 && event.target <= state.size()) {
-        state[event.target - 1] = OwnershipStateSet::Available;
+        state.set(event.target - 1, OwnershipStateSet::Available);
       }
     }
     return std::nullopt;
@@ -7840,10 +7832,10 @@ verifyMirLifecycleFlow(const MirBody &body, std::size_t owner,
           (void)applyInvokeSuccess(block, outgoing, false);
         }
         std::optional<MirLifecycleState> &entry = states[successor - 1];
-        const MirLifecycleState merged =
-            entry ? joinLifecycleState(*entry, outgoing) : outgoing;
-        if (!entry || *entry != merged) {
-          entry = merged;
+        if (!entry) {
+          entry = std::move(outgoing);
+          pending.push(successor);
+        } else if (entry->join(outgoing, std::bit_or<>{})) {
           pending.push(successor);
         }
       }
@@ -7937,17 +7929,12 @@ verifyMirLifecycleFlow(const MirBody &body, std::size_t owner,
         block.terminator.kind == MirTerminatorKind::PropagateFailure ||
         block.terminator.kind == MirTerminatorKind::ContainFailure ||
         block.terminator.kind == MirTerminatorKind::Exit) {
-      const auto live = std::find_if(
-          state.begin(), state.end(), [](OwnershipStateSet candidate) {
-            return !candidate.definitely(OwnershipState::Uninitialized);
-          });
-      if (live != state.end()) {
-        return failure(
-            body, owner,
-            "body exit retains active drop obligation " +
-                std::to_string(std::distance(state.begin(), live) + 1),
-            block.id);
-      }
+      for (std::size_t index = 0; index < state.size(); ++index)
+        if (!state[index].definitely(OwnershipState::Uninitialized))
+          return failure(body, owner,
+                         "body exit retains active drop obligation " +
+                             std::to_string(index + 1),
+                         block.id);
     }
 
     if (block.terminator.kind == MirTerminatorKind::Invoke) {
