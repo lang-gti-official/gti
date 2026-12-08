@@ -6364,6 +6364,23 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
         if (instruction.borrowOrigin == BorrowOriginKind::Receiver &&
             instruction.receiver) {
           appendSources(*instruction.receiver);
+          // A task that reads its receiver holds a referent that a call
+          // returned for writing at the read access the callee declares, as a
+          // reference argument's does. The returned reference stays the
+          // task's parent.
+          if (const MirLoan *lent =
+                  loan->parent != 0 ? body.findLoan(loan->parent) : nullptr;
+              lent != nullptr && loan->kind == MirLoanKind::Stored &&
+              instruction.borrowAccess == AccessMode::ReadOnly &&
+              lent->kind == MirLoanKind::CallResult &&
+              lent->access == AccessMode::Mutable &&
+              lent->storedDependency == 0 && loan->storedDependency == 0 &&
+              lent->additionalDependencies.empty() &&
+              expectedSources.size() == 1 &&
+              expectedSources.front().source == lent->source &&
+              exactMirCapabilityClass(program, instruction.info.type,
+                                      CompilerCapabilityTypeKind::AsyncTask))
+            expectedSources.front().access = AccessMode::ReadOnly;
           // A task keeps its receiver's address too, so a carrier receiver
           // lends its own storage at the access the callee's body needs.
           const auto *place =
@@ -8688,6 +8705,98 @@ verifyMirTaskReturn(const MirProgram &program,
   for (const MirLoan &loan : body.loans)
     for (const HirBindingId carrier : loan.carriers)
       bindingLoans[carrier].push_back(loan.id);
+  // The parameter that a place of it is rooted at.
+  const auto parameterOf =
+      [&](const CanonicalPlace &place) -> std::optional<std::size_t> {
+    if (place.ambiguous || place.root != MirPlaceRootKind::Binding)
+      return std::nullopt;
+    std::optional<std::size_t> element;
+    if (!place.projections.empty() &&
+        place.projections.front().kind == MirProjectionKind::PackElement)
+      element = place.projections.front().constantIndex;
+    return mirRetainingParameterIndex(body, instance.parameterTypes,
+                                      instance.parameterBindings,
+                                      {.kind = MirPlaceRootKind::Binding,
+                                       .identity = place.binding,
+                                       .packElement = element});
+  };
+  // Whether a call's task holds only text of a by-value parameter: the call
+  // takes the parameter, or fields of it, by value alone.
+  const auto holdsTextOf = [&](const MirLoan &loan, std::size_t parameter) {
+    if (loan.kind != MirLoanKind::Stored || loan.entry ||
+        !mir_detail::mayHoldText(program, instance.parameterTypes[parameter]))
+      return false;
+    const MirInstruction *call = nullptr;
+    for (const MirBlock &block : body.blocks)
+      for (const MirInstruction &instruction : block.instructions)
+        if (!instruction.tombstone && instruction.loan == loan.id &&
+            instruction.kind == MirInstructionKind::Call)
+          call = &instruction;
+    if (call == nullptr || call->hirValue != loan.producedBy ||
+        call->operands.size() != call->parameterTypes.size() ||
+        !exactMirCapabilityClass(program, call->info.type,
+                                 CompilerCapabilityTypeKind::AsyncTask))
+      return false;
+    // The place an input names, through what prepared it.
+    const auto named = [&](const MirOperand &input) -> const MirPlace * {
+      const MirOperand *operand = &input;
+      for (std::size_t depth = 0; depth < 4; ++depth) {
+        if (operand->kind == MirOperandKind::Loan) {
+          const MirLoan *lent = body.findLoan(operand->loan);
+          return lent == nullptr ? nullptr : body.findPlace(lent->source);
+        }
+        if (operand->kind != MirOperandKind::Value)
+          return body.findPlace(operand->place);
+        const MirInstruction *definition =
+            linearDefinition(body, operand->value);
+        if (definition == nullptr || definition->operands.size() != 1 ||
+            (definition->kind != MirInstructionKind::Load &&
+             definition->kind != MirInstructionKind::Move &&
+             definition->kind != MirInstructionKind::CallInput))
+          return nullptr;
+        operand = &definition->operands.front();
+      }
+      return nullptr;
+    };
+    const auto elsewhere = [&](const MirOperand &input) {
+      const MirPlace *place = named(input);
+      if (place == nullptr)
+        return false;
+      const CanonicalPlace origin =
+          mir_detail::canonicalBorrowOrigin(body, place->id, bindingLoans);
+      return !origin.ambiguous && parameterOf(origin) != parameter;
+    };
+    if (call->borrowOrigin == BorrowOriginKind::Receiver
+            ? !call->receiver || !elsewhere(*call->receiver)
+            : call->borrowOrigin != BorrowOriginKind::Argument)
+      return false;
+    std::vector<std::size_t> inputs = call->borrowArguments;
+    if (call->borrowOrigin == BorrowOriginKind::Argument && inputs.empty())
+      inputs.push_back(call->borrowArgument);
+    bool text = false;
+    for (const std::size_t input : inputs) {
+      if (input >= call->operands.size())
+        return false;
+      const MirOperand &operand = call->operands[input];
+      if (elsewhere(operand))
+        continue;
+      const MirPlace *place = named(operand);
+      const bool copied =
+          place != nullptr && place->root == MirPlaceRootKind::Binding &&
+          call->parameterTypes[input] == place->type &&
+          mir_detail::mayHoldText(program, place->type) &&
+          std::all_of(place->projections.begin(), place->projections.end(),
+                      [](const MirPlaceProjection &projection) {
+                        return projection.kind == MirProjectionKind::Field ||
+                               projection.kind ==
+                                   MirProjectionKind::PackElement;
+                      });
+      if (!copied)
+        return false;
+      text = true;
+    }
+    return text;
+  };
   enum class Origin { Supplied, OtherInput, Local };
   const auto origin = [&](const MirLoan &loan, MirPlaceId id) {
     const CanonicalPlace place =
@@ -8701,20 +8810,13 @@ verifyMirTaskReturn(const MirProgram &program,
              : receiver ? Origin::Supplied
                         : Origin::OtherInput;
     if (place.root == MirPlaceRootKind::Binding) {
-      std::optional<std::size_t> element;
-      if (!place.projections.empty() &&
-          place.projections.front().kind == MirProjectionKind::PackElement)
-        element = place.projections.front().constantIndex;
-      const auto parameter = mirRetainingParameterIndex(
-          body, instance.parameterTypes, instance.parameterBindings,
-          {.kind = MirPlaceRootKind::Binding,
-           .identity = place.binding,
-           .packElement = element});
+      const auto parameter = parameterOf(place);
       // What a by-value parameter holds belongs to the caller; the parameter
       // itself ends with this call.
       if (!parameter || (instance.parameterTypes[*parameter].kind !=
                              SemanticType::Reference &&
-                         !(loan.entry && loan.kind == MirLoanKind::Stored)))
+                         !(loan.entry && loan.kind == MirLoanKind::Stored) &&
+                         !holdsTextOf(loan, *parameter)))
         return Origin::Local;
       return std::find(suppliers.begin(), suppliers.end(), *parameter) !=
                      suppliers.end()

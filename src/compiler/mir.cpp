@@ -3594,14 +3594,21 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
       // A reference binding, formal or local, names its referent, and a
       // by-value borrow-carrier formal stands for the caller-owned referents
       // its stored references designate. Any other object, a scalar or
-      // owned by-value formal included, dies with the body.
+      // owned by-value formal included, dies with the body. One element of a
+      // formal pack is a formal.
+      const bool packCarrier =
+          place->projections.size() == 1 &&
+          place->projections.front().kind == MirProjectionKind::PackElement &&
+          (place->traits.containsBorrowedState ||
+           place->type.kind == SemanticType::StringView ||
+           place->type.kind == SemanticType::CString);
       const bool reference = std::any_of(
           body.places.begin(), body.places.end(), [&](const MirPlace &base) {
             return base.root == MirPlaceRootKind::Binding &&
                    base.binding == place->binding && base.projections.empty() &&
                    (base.type.kind == SemanticType::Reference ||
                     (base.initiallyAvailable &&
-                     base.traits.containsBorrowedState));
+                     (base.traits.containsBorrowedState || packCarrier)));
           });
       // A reference element of a reference pack is a reference slot too.
       if (!throughReference && !reference &&

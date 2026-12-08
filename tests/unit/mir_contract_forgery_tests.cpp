@@ -6071,12 +6071,138 @@ void dispatched() {
   }
 }
 
+// A by-value text parameter's text is the caller's, so a relayed task may hold
+// it. A task that only reads an object which a call returned for writing holds
+// that object for reading.
+constexpr std::string_view textSource = R"(
+import std.async;
+async int32_t length(std::string_view text) {
+  await std::async::yield_now();
+  return int32_t(text.size());
+}
+std::task<int32_t> given(std::string_view a, std::string_view b, int32_t c) {
+  return length(a);
+}
+class Counter {
+  int32_t value = 1;
+public:
+  Counter() = default;
+  async int32_t add(int32_t& n) {
+    await std::async::yield_now();
+    return this.value + n;
+  }
+};
+class Slot {
+  mut Counter counter{};
+public:
+  Slot() = default;
+  mut Counter& at() mut { return this.counter; }
+};
+async int32_t caller(std::string_view text) {
+  mut Slot slot{};
+  int32_t n = 1;
+  auto measured = given(text, text, 3);
+  int32_t first = await measured;
+  auto adding = slot.at().add(n);
+  return first + await adding;
+}
+int main() { return 0; }
+)";
+
+void text() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  const lang::FrontendResult frontend = lang::Frontend().analyze(
+      "/tmp/gti-text-task-loans/main.gti", std::string(textSource),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(), "the text task fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
+         "the unmodified text task program verifies");
+  const auto forged = [&](const char *message, auto &&mutate) {
+    lang::MirProgram program = frontend.mir;
+    expect(mutate(program), "the fixture has what the forgery changes");
+    expect(!lang::verifyMirProgram(program).valid(), message);
+  };
+  // The loan of the one call in `given`, which takes `a`.
+  const auto given = [](lang::MirProgram &program, bool second) {
+    auto *found = relay(program, 3);
+    if (found == nullptr)
+      return false;
+    lang::MirPlaceId other = 0;
+    for (const auto &place : found->body.places)
+      if (place.root == lang::MirPlaceRootKind::Binding &&
+          place.projections.empty() &&
+          place.binding == found->parameterBindings[second ? 1 : 2])
+        other = place.id;
+    bool changed = false;
+    for (auto &loan : found->body.loans)
+      if (!loan.entry && loan.producedBy != 0 && other != 0) {
+        loan.source = other;
+        changed = true;
+      }
+    return changed;
+  };
+  forged("MIR rejects a relayed task that does not hold its text",
+         [](auto &program) {
+           auto *found = relay(program, 3);
+           if (found == nullptr)
+             return false;
+           found->returnBorrowOrigin = lang::BorrowOriginKind::Global;
+           return true;
+         });
+  forged("MIR rejects a relayed task tied to another text", [](auto &program) {
+    auto *found = relay(program, 3);
+    if (found == nullptr)
+      return false;
+    found->returnBorrowParameter = 1;
+    return true;
+  });
+  forged("MIR rejects a relayed task whose loan names another text",
+         [&](auto &program) { return given(program, true); });
+  forged("MIR rejects a relayed task whose loan names a copy",
+         [&](auto &program) { return given(program, false); });
+  // The task's loan of the counter is a child of the reference `at` returned.
+  const auto adding = [](lang::MirProgram &program) {
+    lang::MirLoan *found = nullptr;
+    for (auto &function : lang::MirProgramTestAccess::functions(program))
+      for (auto &loan : function.body.loans)
+        if (loan.kind == lang::MirLoanKind::Stored && loan.parent != 0 &&
+            !loan.additionalDependencies.empty())
+          found = &loan;
+    return found;
+  };
+  forged("MIR rejects a task that does not keep the reference it came through",
+         [&](auto &program) {
+           auto *loan = adding(program);
+           if (loan == nullptr)
+             return false;
+           loan->parent = 0;
+           return true;
+         });
+  forged("MIR rejects a task of a returned reference that drops its argument",
+         [&](auto &program) {
+           auto *loan = adding(program);
+           if (loan == nullptr)
+             return false;
+           loan->additionalDependencies.clear();
+           return true;
+         });
+}
+
 } // namespace
 } // namespace task_relay_loans
 
 GTI_UNIT_TEST(task_relay_loans) {
   task_relay_loans::contracts();
   task_relay_loans::dispatched();
+  task_relay_loans::text();
   return task_relay_loans::failures == 0 ? 0 : 1;
 }
 

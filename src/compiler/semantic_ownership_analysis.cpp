@@ -3022,21 +3022,21 @@ auto SemanticVisitor::Impl::recordTextFieldCall(const Call &call,
   if (const auto *member = exprAs<Get>(call.callee().get());
       member != nullptr && member->access().kind != TokenKind::ARROW)
     receiver = &member->object();
-  recordTextFieldUses(receiver,
-                      exprAs<Variable>(call.callee().get()) != nullptr,
-                      call.arguments(), target);
+  recordTextFieldUses(
+      receiver, exprAs<Variable>(call.callee().get()) != nullptr,
+      call.arguments(), target, !immediateTaskCalls.contains(&call));
 }
 
 auto SemanticVisitor::Impl::recordTextFieldOperator(
     const ExprPtr &receiver, std::span<const ExprPtr> arguments,
     const CallableCandidate &target) -> void {
-  recordTextFieldUses(&receiver, false, arguments, target);
+  recordTextFieldUses(&receiver, false, arguments, target, true);
 }
 
 auto SemanticVisitor::Impl::recordTextFieldUses(
     const ExprPtr *receiver, bool implicitReceiver,
-    std::span<const ExprPtr> arguments, const CallableCandidate &target)
-    -> void {
+    std::span<const ExprPtr> arguments, const CallableCandidate &target,
+    bool keepsTask) -> void {
   // An instance analysis records no relay or forward: its formals carry no
   // contract, and a relay from a generic body is decided by the body's open
   // analysis, or not at all.
@@ -3083,7 +3083,12 @@ auto SemanticVisitor::Impl::recordTextFieldUses(
     // reference the callee returns may view any of its text fields, so the
     // use stays a whole use.
     const auto caller = textFieldContractFormal(*argument);
-    if (!caller ||
+    // A kept task holds its copy of the formal, whose text's owner this call
+    // does not see.
+    const bool copied =
+        keepsTask && !formal.receiver && isAsyncTaskType(target.returnType) &&
+        target.parameterTypes[formal.parameter].kind != SemanticType::Reference;
+    if (!caller || copied ||
         (textReference && !(formal.receiver && target.returnedTextReference)))
       return;
     requestSession.textFieldForwardUses.push_back(
@@ -15628,6 +15633,18 @@ auto SemanticVisitor::Impl::analyzeUniqueOwnerIntrinsicCall(
           "Keep the borrowing value in tracked local storage, or store owned "
           "state instead.");
       diagnostics.push_back(std::move(diagnostic));
+      currentType = SemanticType::Unknown;
+      return;
+    }
+    if (!containsOpenTypeParameter(pointeeType) &&
+        storesTextLambda(pointeeType)) {
+      report(expr.paren(),
+             "Unique allocation cannot hold a lambda that captures text, "
+             "because the owner does not track the storage that the text "
+             "names.",
+             "GTI-S2018");
+      diagnostics.back().hints.emplace_back(
+          "Capture a value that owns its text, such as a std::string.");
       currentType = SemanticType::Unknown;
       return;
     }

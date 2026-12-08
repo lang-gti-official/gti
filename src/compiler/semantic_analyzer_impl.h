@@ -2913,7 +2913,7 @@ private:
   // receiver call) and arguments.
   void recordTextFieldUses(const ExprPtr *receiver, bool implicitReceiver,
                            std::span<const ExprPtr> arguments,
-                           const CallableCandidate &target);
+                           const CallableCandidate &target, bool keepsTask);
   bool requireOwnerlessTextField(const FunctionDecl *function,
                                  OwnerlessTextField field);
   void finalizeTextFieldContracts();
@@ -5519,6 +5519,8 @@ private:
   void narrowTaskSuppliers(const Call &call, ResolvedCallInfo &resolved) const;
   void checkTaskLambdaArguments(const Call &call);
   [[nodiscard]] bool lambdaHoldsText(const SemanticType &capture) const;
+  [[nodiscard]] bool storesTextLambda(const SemanticType &type,
+                                      std::size_t depth = 0) const;
   // The parameters whose arguments a task of this signature borrows.
   [[nodiscard]] std::vector<std::size_t>
   asyncBorrowingParameters(std::span<const SemanticType> parameterTypes) const;

@@ -5769,6 +5769,20 @@ so one call's contract may name fewer suppliers than its target's.
 `narrowTaskSuppliers` drops those inputs from the call and
 `narrowedTaskSuppliers` derives the same set again when the verifier compares
 the call with its target.
+A relay's own text parameter is the caller's text, so a relayed task may hold
+it: `verifyMirTaskReturn` accepts a `Stored` loan of a by-value text parameter
+where a task-returning call took that parameter, or fields of it, by value and
+took everything else from elsewhere. A text element of a parameter pack has an
+entry loan of its own, which the expanding call's task loan names. What a class
+parameter holds has no loan, so semantics treats a kept task's copy of one as a
+use that stores its text (`recordTextFieldUses`), and refuses callers whose text
+has an owner. A lambda keeps no trace of captured text either, so
+`storesTextLambda` refuses it to a unique allocation, which is how the erased
+callables own their models.
+
+A task that reads a receiver which a call returned for writing (an element of
+a mutable container) holds the receiver for reading, as a reference argument's
+does, with the returned reference as its parent.
 
 The task-consumption audit sees a task that any owner holds: a drop obligation
 whose type owns a task through a field, base, payload, capture, array element

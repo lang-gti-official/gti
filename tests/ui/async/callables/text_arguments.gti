@@ -1,0 +1,134 @@
+// A callable's task holds the owner of the text that the call gives it, and no
+// more: through an erased wrapper, a pack, a virtual member, an operator, a
+// function value and a relay.
+//@ run-pass
+import std.async;
+import std.functional;
+import std.io;
+import std.string;
+import std.vector;
+
+async int32_t length(std::string_view text) {
+  await std::async::yield_now();
+  return int32_t(text.size());
+}
+
+async int32_t both(std::string_view left, int32_t between, std::string_view right) {
+  await std::async::yield_now();
+  return int32_t(left.size()) * 10000 + between * 100 + int32_t(right.size());
+}
+
+using handler = std::function<std::task<int32_t>(std::string_view)>;
+using joiner = std::function<std::task<int32_t>(std::string_view, int32_t, std::string_view)>;
+
+std::task<int32_t> relayed(std::string_view text) { return length(text); }
+std::task<int32_t> through(handler& call, std::string_view text) { return call(text); }
+std::task<int32_t> started<F>(F call, std::string_view text) { return call(text); }
+std::task<int32_t> beside(joiner& call, std::string_view text) { return call("ab", 7, text); }
+
+class forwarder<F, Args...> {
+  F call;
+public:
+  forwarder(F call) : call(std::move(call)) {}
+  std::task<int32_t> run(Args... args) { return this.call(args...); }
+};
+
+forwarder<F, std::string_view, int32_t, std::string_view> forward<F>(F call) {
+  return forwarder<F, std::string_view, int32_t, std::string_view>(std::move(call));
+}
+
+interface measure {
+  std::task<int32_t> size(std::string_view text);
+};
+
+class twice : public measure {
+public:
+  twice() = default;
+  std::task<int32_t> size(std::string_view text) override { return both(text, 2, text); }
+};
+
+class counter {
+  int32_t base;
+public:
+  counter(int32_t base) : base(base) {}
+  async int32_t add(int32_t& amount) {
+    await std::async::yield_now();
+    return this.base + amount;
+  }
+};
+
+async int32_t use_measure(measure& unit, std::string_view text) {
+  auto pending = unit.size(text);
+  return await pending;
+}
+
+async int main() {
+  mut std::string owner{"a text that is long enough to allocate"};
+  mut std::string other{"another text that is long enough to allocate"};
+
+  // The owner is free again once the task has ended.
+  handler call{length};
+  auto kept = call(owner.view());
+  std::println(await kept);
+  owner = std::string("another text, which the wrapper is given next");
+  std::println(await call(owner.view()));
+
+  // Literals lend nothing, so nothing that is free is held.
+  joiner join{both};
+  auto left = join("abc", 4, other.view());
+  owner = std::string("a third text that is long enough to allocate");
+  std::println(await left);
+  auto right = join(owner.view(), 5, "abcd");
+  other = std::string("a fourth text");
+  std::println(await right);
+
+  joiner lambda{async [](std::string_view first, int32_t between, std::string_view last) -> int32_t {
+    await std::async::yield_now();
+    return int32_t(first.size()) + between + int32_t(last.size());
+  }};
+  std::println(await lambda(owner.view(), 1000, other.view()));
+
+  auto packed = forward(both);
+  auto sent = packed.run(owner.view(), 6, other.view());
+  std::println(await sent);
+
+  auto relay = relayed(owner.view());
+  std::println(await relay);
+  auto outer = through(call, other.view());
+  std::println(await outer);
+  auto generic = started(length, other.view());
+  std::println(await generic);
+  auto literal = started(length, "literal");
+  other = std::string("a fifth text");
+  std::println(await literal);
+  auto next = beside(join, other.view());
+  std::println(await next);
+
+  twice unit{};
+  std::println(await use_measure(unit, owner.view()));
+
+  // Handlers in a container, one of which takes the text in a lambda.
+  mut std::vector<handler> handlers{};
+  handlers.push_back(handler(length));
+  handlers.push_back(handler(async [](std::string_view text) -> int32_t {
+    await std::async::yield_now();
+    return int32_t(text.size()) * 2;
+  }));
+  for (mut uint64_t index = 0; index < handlers.size(); index++) {
+    std::println(await handlers[index](owner.view()));
+    std::println(await handlers[index]("literal"));
+  }
+
+  // The same holds for a member of an element that takes a reference.
+  mut std::vector<counter> counters{};
+  counters.push_back(counter(40));
+  int32_t amount = 2;
+  auto added = counters[uint64_t(0)].add(amount);
+  std::println(await added);
+  counters.push_back(counter(50));
+  std::println(await counters[uint64_t(1)].add(amount));
+
+  owner = std::string("free");
+  other = std::string("free");
+  return 0;
+}

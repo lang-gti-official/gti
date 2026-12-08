@@ -1130,6 +1130,10 @@ auto SemanticVisitor::Impl::analyzeFunctionItemCall(
                             .borrowPlace = target->returnBorrowPlace,
                             .dispatch = CallDispatch::Static,
                             .receiverMode = CallReceiverMode::None};
+  if (isAsyncTaskType(target->returnType)) {
+    narrowTaskSuppliers(call, resolved);
+    checkTaskLambdaArguments(call);
+  }
   for (std::size_t index = 0; index < call.arguments().size(); ++index) {
     const auto *construction =
         semanticModel.findContextualConstruction(*call.arguments()[index]);
@@ -7526,6 +7530,22 @@ auto SemanticVisitor::Impl::resolveOperator(
                                   ? AccessMode::Mutable
                                   : AccessMode::ReadOnly);
       }()};
+  if (const Call *call =
+          kind == OverloadedOperator::Call ? exprAs<Call>(&site) : nullptr;
+      call != nullptr && isAsyncTaskType(selected.returnType)) {
+    ResolvedCallInfo task{.function = selected.id,
+                          .declaration = selected.declaration,
+                          .returnType = selected.returnType,
+                          .parameterTypes = selected.parameterTypes,
+                          .borrowOrigin = resolved.borrowOrigin,
+                          .borrowArgument = resolved.borrowArgument,
+                          .borrowArguments = resolved.borrowArguments};
+    narrowTaskSuppliers(*call, task);
+    resolved.borrowOrigin = task.borrowOrigin;
+    resolved.borrowArgument = task.borrowArgument;
+    resolved.borrowArguments = std::move(task.borrowArguments);
+    checkTaskLambdaArguments(*call);
+  }
   RawInvocation rawInvocation{
       .resolved = {.function = selected.id,
                    .declaration = selected.declaration,

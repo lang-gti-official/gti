@@ -897,6 +897,12 @@ conflicting way while the task lives; such a use is the ordinary borrow error
 `name`, while a string literal has no owner to hold. A task that is kept cannot
 be given a lambda that captures text (`GTI-S2045`); await it in the same
 expression, or let the lambda own a `std::string`.
+Callables follow the same rule: the task of `handler(name.view())` holds
+`name`, whether `handler` is a function, a generic parameter or a type-erased
+callable. A type-erased callable cannot own a lambda that captures text
+(`GTI-S2018`), nor a field one (`GTI-S2046`). A class that holds text gives its
+text away where a function keeps or returns a task that takes the class by
+value, so a caller whose text has an owner is refused (`GTI-S2045`).
 
 ```gti
 import std.async;
@@ -1066,7 +1072,7 @@ task borrows every borrowing input:
   type may hold a borrow.
 
 Text counts as a borrow of its owner, so `return length(local.view());` is
-`GTI-S2017`.
+`GTI-S2017`, while the text of a `std::string_view` parameter is the caller's.
 
 ## 12. Values not held across `await`
 

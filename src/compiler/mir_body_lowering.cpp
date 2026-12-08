@@ -11600,8 +11600,29 @@ private:
     if (!sourceArguments.empty()) {
       originCall.operands = sourceArguments;
     }
-    MirPlaceId origin =
-        call.noNormalBorrowResult ? 0 : borrowOriginPlace(value, originCall);
+    // A text element that a pack expansion passes by value is no separate HIR
+    // argument. It holds the caller's text through the element's entry loan.
+    const auto expandedTextSource = [&](std::size_t index) -> MirPlaceId {
+      if (index >= argumentDependencies.size() ||
+          index >= call.parameterTypes.size() ||
+          (call.parameterTypes[index].kind != SemanticType::StringView &&
+           call.parameterTypes[index].kind != SemanticType::CString))
+        return 0;
+      const MirLoan *lane = output.findLoan(argumentDependencies[index]);
+      if (lane == nullptr || !lane->entry || lane->kind != MirLoanKind::Stored)
+        return 0;
+      const auto found = packEntryLoans.find(lane->source);
+      return found != packEntryLoans.end() && found->second == lane->id
+                 ? lane->source
+                 : 0;
+    };
+    MirPlaceId origin = 0;
+    if (!call.noNormalBorrowResult) {
+      if (value.borrowOrigin == BorrowOriginKind::Argument)
+        origin = expandedTextSource(value.borrowArgument);
+      if (origin == 0)
+        origin = borrowOriginPlace(value, originCall);
+    }
     // Inline text values carry external owners, not their array storage.
     // Preserve every declared supplier's actual group, including when the
     // primary supplier is a literal or one argument carries several owners.
@@ -12537,13 +12558,16 @@ private:
                                  mapping.parameter != parameter;
                         });
         }
-        const MirPlaceId source = borrowOriginPlace(dependency, originCall);
+        const MirPlaceId expanded = expandedTextSource(parameter);
+        const MirPlaceId source =
+            expanded != 0 ? expanded
+                          : borrowOriginPlace(dependency, originCall);
         // A by-value carrier argument that is a temporary or a moved binding
         // has no place of its own. It lends the loans its value retains, as
         // the primary supplier above relays a moved binding's loan; without
         // them its permission would be lost, not merely its ancestry.
         MirLoanId inherited = operandLoan(originCall.operands[parameter]);
-        if (inherited == 0 && parameter < arguments.size() &&
+        if (inherited == 0 && expanded == 0 && parameter < arguments.size() &&
             parameter < value.parameterTypes.size() &&
             value.parameterTypes[parameter].kind != SemanticType::Reference) {
           const HirBindingId transferred =
@@ -18510,6 +18534,13 @@ private:
       if (existing != packEntryLoans.end()) {
         const MirLoanId entry = existing->second;
         const auto *loan = output.findLoan(entry);
+        // A by-value element lends the owners it holds, which its own entry
+        // loan names; it has no shell in the caller.
+        if (loan && loan->entry && loan->kind == MirLoanKind::Stored &&
+            loan->source == sourcePlace) {
+          seedAdditionalPackReturnBorrows(*summarized);
+          return;
+        }
         if (!loan || !loan->entry || loan->kind != MirLoanKind::Parameter ||
             loan->source != sourcePlace ||
             loan->access != bodyReturnBorrowAccess()) {
