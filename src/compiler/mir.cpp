@@ -4899,6 +4899,39 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                              " is used as a mutable reference in " + context,
                          block.id, instruction);
         }
+        // Handing out a mutable reference hands out all it names. A stored
+        // shared group read through it is not its child, so it does not
+        // suspend it.
+        const MirLoan &lent = body.loans[resolved.loan - 1];
+        if (lent.access == AccessMode::Mutable &&
+            (lent.kind == MirLoanKind::Local ||
+             lent.kind == MirLoanKind::Parameter) &&
+            (resolved.type.kind != SemanticType::Reference ||
+             resolved.type.referenceAccess == AccessMode::Mutable)) {
+          const auto named =
+              canonicalPlace(body, lent.source, bindingLoans, active);
+          for (const auto id : liveLoanIds()) {
+            if (active[id - 1] == MirLoanFlowState::Inactive ||
+                id == resolved.loan || !plainStoredDependency(id) ||
+                !canonicalPlacesOverlap(
+                    named, canonicalPlace(body, body.loans[id - 1].source,
+                                          bindingLoans, active)))
+              continue;
+            MirVerificationResult rejected =
+                failure(body, owner,
+                        "mutable loan " + std::to_string(resolved.loan) +
+                            " is lent while stored loan " + std::to_string(id) +
+                            " is active in " + context,
+                        block.id, instruction);
+            rejected.errors.back().borrow = {
+                .kind = MirBorrowRejectionKind::Conflict,
+                .write = true,
+                .loanAccess = AccessMode::ReadOnly,
+                .loan = id,
+                .instruction = MirInstructionKind::CallInput};
+            return rejected;
+          }
+        }
         return std::nullopt;
       }
       case MirOperandKind::BorrowRead:

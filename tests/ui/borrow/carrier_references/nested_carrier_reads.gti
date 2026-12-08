@@ -1,0 +1,109 @@
+// An object that holds references can be read and copied through the object
+// that refers to it, owns it, or reaches it through another one.
+//@ run-pass
+import std.string;
+
+class View {
+  std::string& owner;
+public:
+  View(std::string& owner) : owner(owner) {}
+  int32_t size() { return int32_t(this.owner.size()); }
+};
+
+class Inner {
+public:
+  std::string& owner;
+  Inner(std::string& owner) : owner(owner) {}
+  std::string_view text() { return this.owner.view(); }
+  std::string& str() { return this.owner; }
+  View view() { return View(this.owner); }
+  int32_t size() { return int32_t(this.owner.size()); }
+};
+
+class Outer {
+public:
+  Inner& inner;
+  Outer(Inner& inner) : inner(inner) {}
+  std::string_view text() { return this.inner.text(); }
+  Inner copy() { return this.inner; }
+  int32_t member() {
+    std::string_view text = this.inner.text();
+    Inner& alias = this.inner;
+    std::string_view aliased = alias.text();
+    Inner copied = this.inner;
+    Inner again = alias;
+    return int32_t(text.size()) + int32_t(aliased.size()) + copied.size() +
+           again.size();
+  }
+};
+
+class Owning {
+public:
+  Inner inner;
+  Owning(Inner inner) : inner(inner) {}
+};
+
+class Outermost {
+public:
+  Outer& outer;
+  Outermost(Outer& outer) : outer(outer) {}
+};
+
+int32_t from_reference(Outer& outer) {
+  std::string_view text = outer.inner.text();
+  std::string& field = outer.inner.owner;
+  View view = outer.inner.view();
+  Inner copied = outer.inner;
+  Inner& alias = outer.inner;
+  Inner again = alias;
+  return int32_t(text.size()) + int32_t(field.size()) + view.size() +
+         copied.size() + again.size();
+}
+int32_t from_value(Outer outer) {
+  std::string_view text = outer.inner.text();
+  std::string& str = outer.inner.str();
+  return int32_t(text.size()) + int32_t(str.size());
+}
+int32_t from_owner(Owning& owning) {
+  std::string_view text = owning.inner.text();
+  View view = owning.inner.view();
+  Inner copied = owning.inner;
+  return int32_t(text.size()) + view.size() + copied.size() +
+         int32_t(owning.inner.text().size());
+}
+int32_t from_outermost(Outermost& outermost) {
+  std::string_view text = outermost.outer.inner.text();
+  Inner& alias = outermost.outer.inner;
+  std::string_view aliased = alias.text();
+  Inner copied = outermost.outer.inner;
+  return int32_t(text.size()) + int32_t(aliased.size()) + copied.size();
+}
+
+int main() {
+  std::string owner = "hello";
+  Inner inner{owner};
+  Outer outer{inner};
+  Owning owning{inner};
+  Outermost outermost{outer};
+
+  std::string_view local = outer.inner.text();
+  std::string& field = outer.inner.owner;
+  Inner& alias = outer.inner;
+  std::string_view aliased = alias.text();
+  Inner copied = outer.copy();
+  if (int32_t(local.size()) + int32_t(field.size()) + int32_t(aliased.size()) +
+          copied.size() + int32_t(outer.text().size()) !=
+      25)
+    return 1;
+  if (outer.member() != 20)
+    return 2;
+  if (from_reference(outer) != 25)
+    return 3;
+  if (from_value(outer) != 10)
+    return 4;
+  if (from_owner(owning) != 20)
+    return 5;
+  if (from_outermost(outermost) != 15)
+    return 6;
+  return 0;
+}

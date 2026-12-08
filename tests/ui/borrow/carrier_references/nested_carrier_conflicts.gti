@@ -1,0 +1,53 @@
+// What is read or copied through nested references still borrows the original
+// owner.
+import std.string;
+
+class Inner {
+public:
+  std::string& owner;
+  Inner(std::string& owner) : owner(owner) {}
+  std::string_view text() { return this.owner.view(); }
+  int32_t size() { return int32_t(this.owner.size()); }
+};
+class Outer {
+public:
+  Inner& inner;
+  Outer(Inner& inner) : inner(inner) {}
+  Inner copy() { return this.inner; }
+};
+
+int32_t text_local() {
+  mut std::string owner = "hello";
+  Inner inner{owner};
+  Outer outer{inner};
+  std::string_view text = outer.inner.text();
+  owner.clear();  //~ ERROR GTI-S2017
+  return int32_t(text.size());
+}
+int32_t text_alias() {
+  mut std::string owner = "hello";
+  Inner inner{owner};
+  Outer outer{inner};
+  Inner& alias = outer.inner;
+  std::string_view text = alias.text();
+  owner.clear();  //~ ERROR GTI-S2017
+  return int32_t(text.size());
+}
+int32_t field() {
+  mut std::string owner = "hello";
+  Inner inner{owner};
+  Outer outer{inner};
+  std::string& field = outer.inner.owner;
+  owner.clear();  //~ ERROR GTI-S2017
+  return int32_t(field.size());
+}
+int32_t copied() {
+  mut std::string owner = "hello";
+  Inner inner{owner};
+  Outer outer{inner};
+  Inner copy = outer.copy();
+  owner.clear();  //~ ERROR GTI-S2017
+  return copy.size();
+}
+
+int main() { return 0; }
