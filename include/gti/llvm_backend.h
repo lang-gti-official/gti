@@ -66,6 +66,9 @@ struct LlvmPackageCode {
   LlvmPackageRoots roots = LlvmPackageRoots::Concrete;
   bool producer = false;
   bool allowBindings = false;
+  // Leaves generic instances and small functions for each consumer to compile,
+  // so that they can be inlined there.
+  bool inlineInConsumer = false;
   std::set<std::string> runtimeSymbols;
   std::map<unsigned, std::string> sourceScopes;
   std::set<std::string> symbols;

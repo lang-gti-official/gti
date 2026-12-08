@@ -1,0 +1,25 @@
+export module numbers;
+export namespace numbers {
+    class Row {
+    public:
+        Row(int value) : value(value) {}
+        int get() { return value; }
+    private:
+        int value;
+    };
+    T same<T>(T value) { return value; }
+    // Small, even with everything it calls inlined.
+    int twice(int value) { return value + value; }
+    // Large.
+    int mix(int value) {
+        mut int total = value;
+        for (mut int i = 0; i < 4; ++i) {
+            total += (value * i) % 7;
+            total -= (value / (i + 1)) % 5;
+            if (total > 100) total -= twice(value) % 11;
+            if (total < -100) total += twice(value) % 13;
+        }
+        return total;
+    }
+    Row row(int value) { return same(Row(mix(value))); }
+}

@@ -392,10 +392,75 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
     }
     return row;
   };
+  // As in rustc, a consumer of optimized code compiles for itself what it may
+  // want to inline: a generic instance, or a function that stays small even
+  // with everything it calls inlined. But a package keeps the instances of its
+  // own generics and over its own types, which its consumers would otherwise
+  // compile again to the same code.
+  constexpr unsigned inlinedSize = 100;
+  std::unordered_map<Fn, unsigned> sizes;
+  const auto size = [&](const auto &self, Fn fn) -> unsigned {
+    if (fn->isDeclaration())
+      return 0;
+    // Recursion is never inlined whole.
+    const auto [found, added] = sizes.try_emplace(fn, inlinedSize);
+    if (!added)
+      return found->second;
+    unsigned total = std::min(fn->getInstructionCount(), inlinedSize);
+    for (auto *callee : callees[fn]) {
+      if (total >= inlinedSize)
+        break;
+      total += self(self, callee);
+    }
+    return sizes[fn] = std::min(total, inlinedSize);
+  };
+  std::set<ClassId> ownTypes;
+  for (const auto &type : mir.classInstances())
+    if (package.sourceScopes.contains(type.sourceUnit))
+      ownTypes.insert(type.declaration);
+  const auto mentionsOwnType = [&](const auto &self,
+                                   const SemanticType &type) -> bool {
+    return (type.kind == SemanticType::Class &&
+            ownTypes.contains(type.classId)) ||
+           std::ranges::any_of(type.arguments, [&](const auto &argument) {
+             return self(self, argument);
+           });
+  };
+  const auto compiledByConsumers =
+      [&](MirBodyAddress address, Fn fn,
+          std::optional<HirClassInstanceId> owner) {
+        if (!package.inlineInConsumer)
+          return false;
+        if (size(size, fn) < inlinedSize)
+          return true;
+        const auto *type = owner ? mir.findClassInstance(*owner) : nullptr;
+        const auto *function =
+            address.kind == MirBodyKind::Function
+                ? &mir.functionInstances().at(address.owner - 1)
+                : nullptr;
+        if (!(type && !type->type.arguments.empty()) &&
+            !(function && !(function->typeArguments.empty() &&
+                            function->valueArguments.empty())))
+          return false;
+        const auto *declaration =
+            function ? program.findFunctionDeclaration(function->declaration)
+                     : nullptr;
+        if (package.sourceScopes.contains(declaration ? declaration->sourceUnit
+                                          : type      ? type->sourceUnit
+                                                      : SourceUnitId{}))
+          return false;
+        return !(type && mentionsOwnType(mentionsOwnType, type->type)) &&
+               !(function &&
+                 std::ranges::any_of(
+                     function->typeArguments, [&](const auto &argument) {
+                       return mentionsOwnType(mentionsOwnType, argument);
+                     }));
+      };
   for (auto [address, fn] : definitions) {
     auto [entry, owner] = candidate(address, fn);
     if (entry.name.empty() || excluded.contains(fn) ||
-        hierarchySignature(entry, owner))
+        hierarchySignature(entry, owner) ||
+        compiledByConsumers(address, fn, owner))
       continue;
     const auto &name = entry.name;
     const auto &actual = accessed.at(fn);
