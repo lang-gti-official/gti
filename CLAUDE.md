@@ -21,6 +21,7 @@ does not restate it. Put durable rules in `AGENTS.md`, not here.
 - `AGENTS.md` sections that older Claude guidance did not reflect:
   **Language Direction**, **Feature Proposals And Planning**, **Implementation Task Lifecycle**,
   **Writing Tests** (the only place that says how to write a test),
+  **Memory Safety Proofs**,
   **Release Channels And VERSION**,
   **Precompiled Libraries And Build Speed**,
   **General Semantics Before Client Exceptions**, and **Constexpr Evolution**.
