@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/llvm_admission.h"
+#include "optimized_units.h"
 
 #include <llvm/ADT/STLFunctionalExtras.h>
 #include <llvm/ADT/StringMap.h>
@@ -36,6 +37,10 @@ makeMachine(const TargetInfo &target, LlvmBackendOptions options);
     llvm::function_ref<void(unsigned, llvm::LLVMContext &)> testProbe = {},
     llvm::function_ref<unsigned(const llvm::Function &)> sourcePartition = {});
 
+[[nodiscard]] BackendArtifact
+emitOptimizedUnits(llvm::Module &module, const TargetInfo &target,
+                   const LlvmBackendOptions &options, UnitHomes home);
+
 // Drop unused declarations from a source-partition clone before writing it.
 // Keep definitions and references from either IR or metadata.
 void prunePartitionDeclarations(llvm::Module &unit);
@@ -64,7 +69,10 @@ void reuseCheckedArithmeticResults(llvm::Module &module);
 // Promote only private, direct-call scalar result slots whose publication is
 // immediately followed by a successful return. Open/address-taken signatures
 // and failure publication retain the ordinary private ABI.
-void promotePrivateScalarResults(llvm::Module &module);
+// `replaced` is told of each function that another one takes the place of.
+void promotePrivateScalarResults(
+    llvm::Module &module,
+    llvm::function_ref<void(llvm::Function &, llvm::Function &)> replaced = {});
 
 // A private recursive body may have broader entry inputs than its recursive
 // edges. Clone only when every self edge proves the same bounded scalar domain.
@@ -136,9 +144,11 @@ private:
   std::vector<std::pair<HirFunctionInstanceId, llvm::Function *>>
       sourceDefinitions_;
   std::vector<std::pair<MirBodyAddress, llvm::Function *>> bodies_;
+  void reportSourceCompiledPackageBodies();
   std::map<std::string, llvm::GlobalVariable *> textLiterals_;
   void publishBaseDefinitions();
   void linkReplacement();
+  BackendArtifact emitOptimizedProgram();
 };
 
 [[nodiscard]] std::string emitMachineObject(llvm::Module &module,

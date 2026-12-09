@@ -1,5 +1,6 @@
 // A value whose text field holds a view of a local owner carries that owner's
 //@ run-pass
+//@ package-fails: as a library, a view result loses its text owner, so the client is rejected (GTI-S2045)
 // read-only dependency (L-OWN-02). A constructor that stores a text parameter
 // and a designated list publish it; copies alias it, a move transfers it, and
 // a field read yields a view of the same owner, and functions and methods

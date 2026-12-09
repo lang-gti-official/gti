@@ -135,6 +135,25 @@ jobs:
           -DGTI_ENABLE_THREAD_SANITIZER_TESTS=OFF
           -DGTI_TEST_TIMEOUT_SCALE=3
           -DGTI_TEST_REPORT_DIRECTORY="${RUNNER_TEMP}/shard/gti-test"
+      - name: Fetch the last passing run's package report
+        # gti_test_package fails a test whose client compiles more of its
+        # library from source than in the last slow tier that passed: a change
+        # since then stopped precompiling that code. Without a report (the
+        # first run, or expired artifacts) it compares with nothing.
+        if: matrix.set == 'slow'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GTI_REPOSITORY: ${{ github.repository }}
+        run: |
+          run=$(gh run list --repo "${GTI_REPOSITORY}" --workflow slow.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+          if [ -n "${run}" ]; then
+            gh run download "${run}" --repo "${GTI_REPOSITORY}" --pattern 'slow-shard-linux-slow-*' --dir "${RUNNER_TEMP}/package-baseline" || true
+            report=$(find "${RUNNER_TEMP}/package-baseline" -name gti_test_package.json -print -quit)
+            if [ -n "${report}" ]; then
+              echo "GTI_TEST_PACKAGE_COMPARE=${report}" >> "${GITHUB_ENV}"
+            fi
+          fi
       - name: Run this shard of the slow tier
         # The shard runner sets GTI_TEST_LLVM_LEVELS for its test set:
         # O0,O3 for the slow sets and O3 for the re-run sets.
@@ -174,6 +193,7 @@ jobs:
             ${{ runner.temp }}/shard/*.json
             ${{ runner.temp }}/shard/*.xml
             ${{ runner.temp }}/shard/gti-test/*.xml
+            ${{ runner.temp }}/shard/gti-test/*.json
           retention-days: 30
           if-no-files-found: ignore
 

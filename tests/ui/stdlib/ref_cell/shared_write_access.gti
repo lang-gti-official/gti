@@ -1,0 +1,19 @@
+// Cells and guards cannot be copied, and a read-only guard or handle grants no write.
+import std.memory;
+import std.ref_cell;
+import std.string;
+
+int main() {
+  std::ref_cell<int> cell{1};
+  auto copy = cell;  //~ ERROR GTI-S2003
+  auto reader = cell.borrow();
+  auto second_reader = reader;  //~ ERROR GTI-S2003
+  *reader = 2;  //~ ERROR GTI-S2002
+  auto writer = cell.borrow_mut();
+  auto second_writer = writer;  //~ ERROR GTI-S2003
+  *writer = 2;  //~ ERROR GTI-S2002
+  auto shared = std::make_shared<std::ref_cell<int>>(1);
+  shared->get_mut() = 2;  //~ ERROR GTI-S2000
+  *shared = std::ref_cell<int>(2);  //~ ERROR GTI-S2002
+  return 0;
+}

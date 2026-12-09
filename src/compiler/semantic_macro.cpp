@@ -106,12 +106,20 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     currentType = SemanticType::Unknown;
   };
   noteConstexprAvailabilityObserved();
-  (void)requireBody(&definition);
-  if (!function || !constexprDefinitionsAnalyzed.contains(&definition)) {
+  const auto complete = [&] {
+    (void)requireBody(&definition);
+    if (function && constexprDefinitionsAnalyzed.contains(&definition))
+      return true;
     reject("The procedural definition must complete semantic analysis before "
            "expansion.");
+    return false;
+  };
+  // The body of a deferred definition is only needed to run it.
+  const auto &bodies = requestSession.bodyContext;
+  const bool deferred =
+      function && bodies && bodies->state(&definition) == BodyState::Deferred;
+  if (!deferred && !complete())
     return true;
-  }
   if (macroExpansionDepth == 0) {
     macroExpandedBodies = 0;
     proceduralSyntaxBudget = std::make_shared<SyntaxBudget>();
@@ -476,6 +484,8 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
           relocateSpan(fix.span);
       }
     } else {
+      if (deferred && !complete())
+        return true;
       const auto stepsBefore = proceduralWork->steps;
       const auto storageBefore = *proceduralSyntaxBudget;
       const auto warningsBefore = diagnostics.size();

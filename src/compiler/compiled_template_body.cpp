@@ -507,9 +507,11 @@ void writeExpr(Output &out, const Expr &e) {
   }
   case ExprKind::LiteralExpr:
     return put(out, static_cast<const LiteralExpr &>(e).token());
-  default:
-    invalid("unsupported expression in compiled body");
+    // No default: a new expression kind must be encoded here (and in
+    // compiled_template_nodes.def or readExpr), or a package that uses it
+    // silently falls back to source. -Wswitch makes the omission an error.
   }
+  invalid("unsupported expression in compiled body");
 }
 ExprPtr readExpr(Input &in) {
   Input::Level level(in);
@@ -690,6 +692,46 @@ CompileCondition readCondition(Input &in) {
   }
 }
 void writeStmt(Output &out, const Stmt &s) {
+  // No default: a new statement kind is either encoded below or named here
+  // as one a compiled body never holds. -Wswitch makes the omission an error,
+  // instead of a package that silently falls back to source.
+  switch (s.stmtKind()) {
+  case StmtKind::BlockStmt:
+  case StmtKind::ConditionalStmt:
+  case StmtKind::ConstexprForStmt:
+  case StmtKind::DoWhileStmt:
+  case StmtKind::EmptyStmt:
+  case StmtKind::ExpressionStmt:
+  case StmtKind::ForStmt:
+  case StmtKind::IfStmt:
+  case StmtKind::LoopControlStmt:
+  case StmtKind::RangeForStmt:
+  case StmtKind::ReturnStmt:
+  case StmtKind::StaticAssertDecl:
+  case StmtKind::SwitchStmt:
+  case StmtKind::UsingDecl:
+  case StmtKind::VariableDecl:
+  case StmtKind::WhileStmt:
+    break;
+  case StmtKind::StructuredBindingDecl:
+    invalid("unsupported structured binding in compiled body");
+  case StmtKind::CompileErrorDirective:
+    invalid("unsupported #error directive in compiled body");
+  case StmtKind::AccessSpecifierDecl:
+  case StmtKind::ClassDecl:
+  case StmtKind::ConceptDecl:
+  case StmtKind::ConformanceDecl:
+  case StmtKind::ConstructorDecl:
+  case StmtKind::DestructorDecl:
+  case StmtKind::EnumDecl:
+  case StmtKind::ExternCDecl:
+  case StmtKind::FunctionDecl:
+  case StmtKind::MutableFieldGroupDecl:
+  case StmtKind::NamespaceAliasDecl:
+  case StmtKind::NamespaceDecl:
+  case StmtKind::TypeAliasDecl:
+    invalid("unsupported declaration inside compiled body");
+  }
   out.number(static_cast<unsigned>(s.stmtKind()));
   writeOrigin(out, s.extent() ? &*s.extent() : nullptr);
   if (auto *b = stmtAs<BlockStmt>(&s)) {
@@ -803,11 +845,7 @@ void writeStmt(Output &out, const Stmt &s) {
            assertion->rightParen(), assertion->semicolon());
     return;
   }
-  if (stmtAs<StructuredBindingDecl>(&s))
-    invalid("unsupported structured binding in compiled body");
-  if (stmtAs<CompileErrorDirective>(&s))
-    invalid("unsupported #error directive in compiled body");
-  invalid("unsupported declaration inside compiled body");
+  invalid("unsupported statement inside compiled body");
 }
 StmtPtr readStmt(Input &in) {
   Input::Level level(in);
@@ -1015,7 +1053,9 @@ struct InterfaceLambdas {
     case ExprKind::MemberRequirement:
       scan(static_cast<const MemberRequirement &>(*expression).expression());
       break;
-    default:
+    case ExprKind::ConceptTest:
+    case ExprKind::LiteralExpr:
+    case ExprKind::Variable:
       break;
     }
   }
@@ -1077,16 +1117,47 @@ void walkDeclarations(std::span<const StmtPtr> declarations, Visit &visit,
     else if (auto *var = stmtAs<VariableDecl>(decl.get())) {
       if (lambdas)
         lambdas->scan(var->initializer());
-    } else if (!stmtAs<TypeAliasDecl>(decl.get()) &&
-               !stmtAs<AccessSpecifierDecl>(decl.get()) &&
-               !stmtAs<EnumDecl>(decl.get()) &&
-               !stmtAs<ConceptDecl>(decl.get()) &&
-               !stmtAs<NamespaceAliasDecl>(decl.get()) &&
-               !stmtAs<UsingDecl>(decl.get()) &&
-               !stmtAs<StaticAssertDecl>(decl.get()) &&
-               !stmtAs<CompileErrorDirective>(decl.get()) &&
-               !stmtAs<EmptyStmt>(decl.get()))
-      invalid("unsupported declaration in module interface");
+    } else {
+      // No default: a new declaration kind must say whether it holds a body
+      // (walked above) or has none to compile. -Wswitch enforces the choice.
+      switch (decl->stmtKind()) {
+      case StmtKind::AccessSpecifierDecl:
+      case StmtKind::CompileErrorDirective:
+      case StmtKind::ConceptDecl:
+      case StmtKind::EmptyStmt:
+      case StmtKind::EnumDecl:
+      case StmtKind::NamespaceAliasDecl:
+      case StmtKind::StaticAssertDecl:
+      case StmtKind::TypeAliasDecl:
+      case StmtKind::UsingDecl:
+        break;
+      case StmtKind::ClassDecl:
+      case StmtKind::ConditionalStmt:
+      case StmtKind::ConformanceDecl:
+      case StmtKind::ConstructorDecl:
+      case StmtKind::DestructorDecl:
+      case StmtKind::ExternCDecl:
+      case StmtKind::FunctionDecl:
+      case StmtKind::MutableFieldGroupDecl:
+      case StmtKind::NamespaceDecl:
+      case StmtKind::VariableDecl:
+        // Walked above.
+        break;
+      case StmtKind::BlockStmt:
+      case StmtKind::ConstexprForStmt:
+      case StmtKind::DoWhileStmt:
+      case StmtKind::ExpressionStmt:
+      case StmtKind::ForStmt:
+      case StmtKind::IfStmt:
+      case StmtKind::LoopControlStmt:
+      case StmtKind::RangeForStmt:
+      case StmtKind::ReturnStmt:
+      case StmtKind::StructuredBindingDecl:
+      case StmtKind::SwitchStmt:
+      case StmtKind::WhileStmt:
+        invalid("unsupported declaration in module interface");
+      }
+    }
   }
 }
 template <class Visit>

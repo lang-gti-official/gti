@@ -1,0 +1,20 @@
+// Text stays borrowed when the object that holds it would be moved into another.
+import std.string;
+import std.vector;
+class Note {
+public:
+  mut std::string body;
+  Note() : body("a text long enough to be on the heap") {}
+  std::string_view text() { return this.body.view(); }
+  std::string_view edited() mut { this.body = std::string("another text that is on the heap"); return this.body.view(); }
+};
+int main() {
+  mut std::vector<std::vector<std::string_view>> all{};
+  {
+    Note note{};
+    mut std::vector<std::string_view> one{};
+    one.push_back(note.text());
+    all.push_back(std::move(one)); //~ ERROR GTI-S2045
+  }
+  return int32_t(all[0][0].size());
+}

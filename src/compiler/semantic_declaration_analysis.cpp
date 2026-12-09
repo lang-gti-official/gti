@@ -33,11 +33,12 @@ signatureClassReceiver(const ClassDecl &owner) {
 }
 
 // A signature family distinguishes its members by the receiver qualifier and
-// by whether the pattern's result is a checked reference (`R&(Args...)`), so
-// a reference-result specialization can spell its result declarator exactly.
+// by whether the pattern's result is a checked reference (`R&(Args...)` or
+// `mut R&(Args...)`), so a reference-result specialization can spell its
+// result declarator exactly.
 struct SignatureClassKey {
   ReceiverMutability receiver = ReceiverMutability::ReadOnly;
-  bool referenceResult = false;
+  std::optional<AccessMode> referenceResult;
   friend bool operator==(const SignatureClassKey &,
                          const SignatureClassKey &) = default;
 };
@@ -48,10 +49,12 @@ signatureClassKey(const ClassDecl &owner) {
     return std::nullopt;
   }
   const auto &pattern = owner.genericArgumentPatterns().front();
-  return SignatureClassKey{.receiver = *receiver,
-                           .referenceResult =
-                               !pattern.arguments.empty() &&
-                               pattern.arguments.back().reference.has_value()};
+  SignatureClassKey key{.receiver = *receiver};
+  if (!pattern.arguments.empty() && pattern.arguments.back().reference)
+    key.referenceResult = pattern.arguments.back().referenceMutability
+                              ? AccessMode::Mutable
+                              : AccessMode::ReadOnly;
+  return key;
 }
 
 // An argument-profile family has an ordinary type-parameter fallback and
@@ -374,6 +377,20 @@ bool SemanticVisitor::Impl::reportAmbiguousName(const Token &use,
   return true;
 }
 
+bool SemanticVisitor::Impl::declarationVisibleTo(SourceUnitId requester,
+                                                 SourceUnitId declaration,
+                                                 std::size_t nameOffset) const {
+  if (visibleUnits.size() <= requester)
+    visibleUnits.resize(requester + 1);
+  auto &row = visibleUnits[requester];
+  if (row.size() <= declaration)
+    row.resize(declaration + 1);
+  if (row[declaration] == 0)
+    row[declaration] = sourceGraph->isVisible(requester, declaration) ? 2 : 1;
+  return row[declaration] == 2 &&
+         sourceGraph->isDeclarationOffered(requester, declaration, nameOffset);
+}
+
 bool SemanticVisitor::Impl::declarationVisible(SourceUnitId declaration,
                                                const Token &name) const {
   if (sourceGraph == nullptr ||
@@ -688,7 +705,7 @@ auto SemanticVisitor::Impl::publishNamespaceSymbol(const std::string &name,
           std::erase_if(published.overloads.edit(),
                         [&](const CallableCandidate &overload) {
                           return overload.declaration != nullptr &&
-                                 !sourceGraph->isDeclarationVisible(
+                                 !declarationVisibleTo(
                                      consumer, overload.record().sourceUnit,
                                      overload.declaration->name().position);
                         });
@@ -2251,8 +2268,13 @@ auto SemanticVisitor::Impl::resolveEnumGenericDefaults(EnumId id) -> void {
   currentNamespace = info.namespaceScope;
   currentSourceUnit = info.sourceUnit;
   const auto before = diagnostics.size();
+  // Concepts and class members register later, so a constraint checked here
+  // would pass or fail by accident; see validateNominalGenericDefaults.
+  const bool enclosingDeferral = deferringNominalDefaultConstraints;
+  deferringNominalDefaultConstraints = true;
   resolveGenericParameterDefaults(info.declaration->genericParameters(),
                                   info.genericParameters, info.namespaceScope);
+  deferringNominalDefaultConstraints = enclosingDeferral;
   info.defaultsState = diagnostics.size() == before
                            ? EnumInfo::DefaultsState::Resolved
                            : EnumInfo::DefaultsState::Invalid;
@@ -2575,7 +2597,8 @@ auto SemanticVisitor::Impl::registerClassAttributes(
                     "requirements."
                   : "Classes and structs may use [[no_transfer]], "
                     "[[no_share]], "
-                    "[[unsafe_owned]], [[unsafe_transfer]], and "
+                    "[[unsafe_owned]], [[unsafe_disjoint]], "
+                    "[[unsafe_transfer]], and "
                     "[[unsafe_share]], optionally "
                     "conditioning an unsafe assertion on a type parameter "
                     "with [[unsafe_transfer(T)]] or [[unsafe_share(T)]]; a "
@@ -2810,20 +2833,28 @@ auto SemanticVisitor::Impl::registerClassAttributes(
       } else {
         setPolicy(attribute, false, ConcurrencyCapabilityPolicy::Denied);
       }
-    } else if (attribute.lexeme == "unsafe_owned") {
+    } else if (attribute.lexeme == "unsafe_owned" ||
+               attribute.lexeme == "unsafe_disjoint") {
+      const bool owned = attribute.lexeme == "unsafe_owned";
+      std::optional<Token> &source =
+          owned ? result.unsafeOwnedSource : result.unsafeDisjointSource;
       if (interface) {
         reportInvalid(
             attribute,
-            "An unsafe ownership assertion belongs on a class or struct.");
-      } else if (result.unsafeOwnedSource) {
-        Diagnostic diagnostic =
-            makeDiagnostic("GTI-S2059", DiagnosticPhase::Semantics, attribute,
-                           "Unsafe ownership is declared more than once.");
-        diagnostic.related.push_back({tokenSpan(*result.unsafeOwnedSource),
-                                      "The first assertion is here."});
+            owned ? "An unsafe ownership assertion belongs on a class or "
+                    "struct."
+                  : "An unsafe disjoint-elements assertion belongs on a "
+                    "cursor class or struct.");
+      } else if (source) {
+        Diagnostic diagnostic = makeDiagnostic(
+            "GTI-S2059", DiagnosticPhase::Semantics, attribute,
+            owned ? "Unsafe ownership is declared more than once."
+                  : "Unsafe disjoint elements are declared more than once.");
+        diagnostic.related.push_back(
+            {tokenSpan(*source), "The first assertion is here."});
         diagnostics.emplace_back(std::move(diagnostic));
       } else {
-        result.unsafeOwnedSource = attribute;
+        source = attribute;
       }
     } else if (attribute.lexeme == "unsafe_transfer") {
       if (interface) {
@@ -3376,6 +3407,7 @@ auto SemanticVisitor::Impl::registerClasses(const StmtList &statements,
           .shareCondition = capabilityPolicies.shareCondition,
           .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value(),
           .notAcrossAwait = capabilityPolicies.notAcrossAwaitSource.has_value(),
+          .unsafeDisjoint = capabilityPolicies.unsafeDisjointSource.has_value(),
           .compilerPrivate =
               compilerPrivateDeclaration(currentSourceUnit, scope),
           .compilerCapability = compilerCapability,
@@ -3464,8 +3496,13 @@ auto SemanticVisitor::Impl::resolveClassGenericDefaults(ClassId id) -> void {
   currentNamespace = info.namespaceScope;
   currentSourceUnit = info.sourceUnit;
   const auto before = diagnostics.size();
+  // Concepts and class members register later, so a constraint checked here
+  // would pass or fail by accident; see validateNominalGenericDefaults.
+  const bool enclosingDeferral = deferringNominalDefaultConstraints;
+  deferringNominalDefaultConstraints = true;
   resolveGenericParameterDefaults(info.declaration->genericParameters(),
                                   info.genericParameters, info.namespaceScope);
+  deferringNominalDefaultConstraints = enclosingDeferral;
   info.defaultsState = diagnostics.size() == before
                            ? ClassInfo::DefaultsState::Resolved
                            : ClassInfo::DefaultsState::Invalid;
@@ -3548,11 +3585,11 @@ auto SemanticVisitor::Impl::selectClassDefinition(
   if (arguments.size() != 1 ||
       arguments.front().kind != SemanticType::FunctionSignature)
     return id;
-  const SignatureClassKey requested{
-      .receiver = arguments.front().signatureReceiver,
-      .referenceResult =
-          !arguments.front().arguments.empty() &&
-          arguments.front().arguments.front().kind == SemanticType::Reference};
+  const SemanticType &signature = arguments.front();
+  SignatureClassKey requested{.receiver = signature.signatureReceiver};
+  if (!signature.arguments.empty() &&
+      signature.arguments.front().kind == SemanticType::Reference)
+    requested.referenceResult = signature.arguments.front().referenceAccess;
   for (ClassId member : family.definitionFamilyMembers) {
     const auto &candidate = classInfo(member);
     if (signatureClassKey(*candidate.declaration) == requested) {
@@ -5037,7 +5074,8 @@ auto SemanticVisitor::Impl::registerClassSpecializations(
         .transferPolicySource = capabilityPolicies.transferSource,
         .sharePolicySource = capabilityPolicies.shareSource,
         .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value(),
-        .notAcrossAwait = capabilityPolicies.notAcrossAwaitSource.has_value()});
+        .notAcrossAwait = capabilityPolicies.notAcrossAwaitSource.has_value(),
+        .unsafeDisjoint = capabilityPolicies.unsafeDisjointSource.has_value()});
     classInfo(*primaryId).hasExactSpecializations = true;
     exactClassSpecializations.push_back(
         {.primary = *primaryId,
@@ -6268,6 +6306,17 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
         diagnostics.emplace_back(std::move(diagnostic));
         validOverride = false;
       }
+      // A call through the base keeps only the base's suppliers borrowed, so
+      // an override cannot also return what another parameter lends it.
+      const bool widensSuppliers = std::any_of(
+          candidate.returnBorrowParameters.begin(),
+          candidate.returnBorrowParameters.end(), [&](std::size_t supplier) {
+            const auto &admitted = base.returnBorrowParameters;
+            return std::find(admitted.begin(), admitted.end(), supplier) ==
+                       admitted.end() &&
+                   (base.returnBorrowOrigin != BorrowOriginKind::Argument ||
+                    supplier != base.returnBorrowParameter);
+          });
       if ((candidate.returnType.kind == SemanticType::Reference ||
            (isAsyncTaskType(candidate.returnType) &&
             (hasExplicitBorrowContract(*candidate.declaration) ||
@@ -6275,7 +6324,8 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
           (candidate.returnBorrowOrigin != base.returnBorrowOrigin ||
            candidate.returnBorrowAccess != base.returnBorrowAccess ||
            (candidate.returnBorrowOrigin == BorrowOriginKind::Argument &&
-            candidate.returnBorrowParameter != base.returnBorrowParameter))) {
+            candidate.returnBorrowParameter != base.returnBorrowParameter) ||
+           widensSuppliers)) {
         Diagnostic diagnostic =
             makeDiagnostic("GTI-S2042", DiagnosticPhase::Semantics,
                            candidate.declaration->name(),
@@ -11321,6 +11371,7 @@ auto SemanticVisitor::Impl::recordClassTypes() -> void {
             .shareCondition = owner.shareCondition,
             .unsafeOwned = owner.unsafeOwned,
             .notAcrossAwait = owner.notAcrossAwait,
+            .unsafeDisjoint = owner.unsafeDisjoint,
             .compilerPrivate = owner.compilerPrivate,
             .reflectPrivate = owner.reflectPrivate,
             .computedTypeProjection =

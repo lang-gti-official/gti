@@ -229,6 +229,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   currentStaticMemberFunction = false;
   allowPackTypeReference = false;
   deferringTypeAliasConstraints = false;
+  deferringNominalDefaultConstraints = false;
   loanFlow = {};
   bodyFlow = {};
   instanceClassContextActive = false;
@@ -291,6 +292,9 @@ auto SemanticVisitor::Impl::check(const Program &program) -> bool {
 
   const auto registrationStart = std::chrono::steady_clock::now();
   registerDeclarations(program.declarations());
+  // Registration may have asked for an enum before its payloads were complete.
+  for (const SemanticType &type : semanticModel.recordedEnumInstances())
+    (void)enumTypeFor(type);
   catalog.seal();
   registrationSymbolCeiling = semanticModel.database().symbolIdentityCeiling();
   valueFlow.beginBody(catalog);
@@ -401,7 +405,15 @@ auto SemanticVisitor::Impl::registerDeclarations(const StmtList &declarations)
   registerFunctionGenericParameters(declarations, {}, false);
   throwIfCancelled();
   genericDefaultConstants.clear();
+  // Neither this nor the steps after the classes' members are known change what
+  // a type is.
+  const auto rememberTypes = [&] {
+    catalog.typeFacts =
+        std::make_shared<typename decltype(catalog.typeFacts)::element_type>();
+  };
+  rememberTypes();
   registerNamespaceSymbols(declarations, {});
+  catalog.typeFacts.reset();
   throwIfCancelled();
   bindConformanceOperations();
   throwIfCancelled();
@@ -434,11 +446,13 @@ auto SemanticVisitor::Impl::registerDeclarations(const StmtList &declarations)
   validateNativeRecords();
   validateNativeFacingNamespaces(declarations);
   validateStoredReferenceContracts();
+  rememberTypes();
   resolveFunctionBorrowSummaries();
   throwIfCancelled();
   validateInterfaceCapabilities();
   recordClassTypes();
   throwIfCancelled();
+  rememberTypes();
   recordClassLifecycles();
   throwIfCancelled();
   registerDesignatedConstructors();
@@ -1095,9 +1109,14 @@ auto SemanticVisitor::Impl::visitAccessSpecifierDecl(
     const AccessSpecifierDecl &) -> void {}
 
 auto SemanticVisitor::Impl::visitEnumDecl(const EnumDecl &stmt) -> void {
+  const DeclarationOrderScope declarationOrder{*this, stmt};
   const EnumTypeInfo *info = semanticModel.findEnumType(stmt);
   if (info != nullptr) {
     beginTypeParameterScope(info->genericParameters);
+    const EnumInfo &registered = enums[info->id - 1];
+    if (registered.defaultsState == EnumInfo::DefaultsState::Resolved)
+      validateNominalGenericDefaults(stmt.genericParameters(),
+                                     registered.genericParameters);
   }
   const SemanticType type = info == nullptr ? SemanticType::Unknown
                                             : SemanticType::enumType(info->id);
@@ -1243,7 +1262,12 @@ auto SemanticVisitor::Impl::beginClassBody(const ClassDecl &stmt,
                                   .classType = &stmt});
   currentNamespace = info.namespaceScope;
   beginTypeParameterScope(info.genericParameters);
+  if (info.defaultsState == ClassInfo::DefaultsState::Resolved)
+    validateNominalGenericDefaults(stmt.genericParameters(),
+                                   info.genericParameters);
   for (const BaseSpecifier &base : stmt.bases()) {
+    if (declarationChecked(stmt.name()))
+      break;
     validateType(base.type);
     validateReferencePlacement(base.type, false, "base type");
   }
@@ -2386,7 +2410,8 @@ auto SemanticVisitor::Impl::visitConstructorDecl(const ConstructorDecl &stmt)
   }
 
   const ClassInfo &owner = classInfo(*currentClass);
-  if (owner.declaration != nullptr && !instanceAnalysisActive)
+  const bool checked = declarationChecked(stmt.name());
+  if (owner.declaration != nullptr && !instanceAnalysisActive && !checked)
     validateConstructorFieldRegions(stmt, *owner.declaration);
   const ConstructorInfo *constructorInfo = semanticModel.findConstructor(stmt);
   const bool directOwningPayloadTransport =
@@ -2420,27 +2445,31 @@ auto SemanticVisitor::Impl::visitConstructorDecl(const ConstructorDecl &stmt)
   for (const Parameter &parameter : stmt.parameters()) {
     const bool previousAllowPack = allowPackTypeReference;
     allowPackTypeReference = true;
-    validateType(parameter.type);
+    if (!checked)
+      validateType(parameter.type);
     allowPackTypeReference = previousAllowPack;
     const SemanticType declaredType = parameterBindingType(parameter);
     const SemanticType parameterType =
         parameter.pack && declaredType.kind == SemanticType::TypeParameter
             ? SemanticType::typePack(declaredType.genericParameterId)
             : declaredType;
-    validateOwningPayloadEnumByValueBoundary(
-        parameterType, parameter.type.name.last(), "constructor parameter",
-        directOwningPayloadTransport);
-    validateReferencePlacement(parameter.type, true, "constructor parameter",
-                               constructorInfo != nullptr &&
-                                   constructorInfo->kind ==
-                                       ConstructorKind::Move,
-                               false);
+    if (!checked) {
+      validateOwningPayloadEnumByValueBoundary(
+          parameterType, parameter.type.name.last(), "constructor parameter",
+          directOwningPayloadTransport);
+      validateReferencePlacement(parameter.type, true, "constructor parameter",
+                                 constructorInfo != nullptr &&
+                                     constructorInfo->kind ==
+                                         ConstructorKind::Move,
+                                 false);
+    }
     const bool trustedGuardSpecialMember =
         isDefaultLibraryMutexGuardCarrier(owner) &&
         constructorInfo != nullptr &&
         (constructorInfo->kind == ConstructorKind::Copy ||
          constructorInfo->kind == ConstructorKind::Move);
-    if (nestsBorrowedState(parameterType) && !trustedGuardSpecialMember &&
+    if (!checked && nestsBorrowedState(parameterType) &&
+        !trustedGuardSpecialMember &&
         !isBorrowedCarrierReference(parameterType)) {
       report(parameter.sourceAnchor(),
              "Constructor parameters cannot nest borrowed state in the "
@@ -3625,6 +3654,12 @@ auto SemanticVisitor::Impl::analyzeRangeForStatement(const RangeForStmt &stmt)
       elementAccess == AccessMode::ReadOnly && elementValue != nullptr &&
       elementValue->category == ValueCategory::Value &&
       cursorRegionDereference(dereference, elementValue->type);
+  const ClassInfo *cursor =
+      iterator == nullptr ? nullptr : classInfo(iterator->type);
+  const bool disjointElements = mutableElementRequested &&
+                                elementAccess == AccessMode::Mutable &&
+                                (rangeType.kind == SemanticType::Array ||
+                                 (cursor != nullptr && cursor->unsafeDisjoint));
   semanticModel.record(
       stmt, {.strategy = rangeType.kind == SemanticType::Array
                              ? RangeIterationStrategy::FixedArray
@@ -3657,7 +3692,8 @@ auto SemanticVisitor::Impl::analyzeRangeForStatement(const RangeForStmt &stmt)
              .materializesElementValue =
                  elementOwner != nullptr &&
                  elementOwner->type.kind != SemanticType::Reference,
-             .elementBorrowsCursorRegions = elementBorrowsCursorRegions});
+             .elementBorrowsCursorRegions = elementBorrowsCursorRegions,
+             .disjointElements = disjointElements});
 }
 
 auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
@@ -4010,7 +4046,9 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
   allowProceduralSyntaxType =
       stmt.isProceduralMacro() || stmt.isConstexpr() ||
       (functionInfo && syntaxIntrinsic(functionInfo->intrinsic));
-  validateType(stmt.returnType());
+  const bool checked = declarationChecked(stmt.name());
+  if (!checked)
+    validateType(stmt.returnType());
   allowProceduralSyntaxType = false;
   allowPackTypeReference = enclosingPackTypeReference;
   const bool methodDeclaration = currentClass && functionDepth == 0;
@@ -4048,13 +4086,15 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
              "GTI-S2049");
     }
   }
-  validateFunctionPacks(stmt, genericParameters);
-  validateOperatorDeclaration(stmt, methodDeclaration);
-  if (functionInfo != nullptr && !instanceAnalysisActive)
-    validateSignatureRegions(stmt, *functionInfo);
+  if (!checked) {
+    validateFunctionPacks(stmt, genericParameters);
+    validateOperatorDeclaration(stmt, methodDeclaration);
+    if (functionInfo != nullptr && !instanceAnalysisActive)
+      validateSignatureRegions(stmt, *functionInfo);
+  }
   // RFC 0004: a signature whose elision yields a complete contract has one.
   const bool hasReturnBorrowSummary =
-      functionInfo != nullptr &&
+      !checked && functionInfo != nullptr &&
       (functionInfo->returnBorrowOrigin != BorrowOriginKind::None ||
        signatureCompleteReturnBorrow(*functionInfo, stmt.receiverMutability())
            .has_value());
@@ -4067,7 +4107,7 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
   // A class whose stored references are guarded by a payload field is such a
   // conditional carrier too.
   const bool completeConditionalReturn =
-      stmt.body() &&
+      !checked && stmt.body() &&
       (declaredReturnType.kind == SemanticType::Enum ||
        declaredReturnType.kind == SemanticType::Class) &&
       [&] {
@@ -4077,21 +4117,25 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
                                           return !path.conditions.empty();
                                         });
       }();
-  validateOwningPayloadEnumByValueBoundary(
-      declaredReturnType, stmt.returnType().name.last(), "function return",
-      directOwningPayloadTransport);
-  validateReferencePlacement(
-      stmt.returnType(),
-      methodDeclaration || intrinsicDeclaration || hasReturnBorrowSummary ||
-          isBorrowReturningType(declaredReturnType),
-      methodDeclaration ? "method return type" : "function return type", false,
-      false,
-      hasReturnBorrowSummary &&
-          (hasExplicitBorrowContract(stmt) ||
-           patternResultContract(stmt, declaredReturnType)));
+  if (!checked)
+    validateOwningPayloadEnumByValueBoundary(
+        declaredReturnType, stmt.returnType().name.last(), "function return",
+        directOwningPayloadTransport);
+  if (!checked)
+    validateReferencePlacement(
+        stmt.returnType(),
+        methodDeclaration || intrinsicDeclaration || hasReturnBorrowSummary ||
+            isBorrowReturningType(declaredReturnType),
+        methodDeclaration ? "method return type" : "function return type",
+        false, false,
+        hasReturnBorrowSummary &&
+            (hasExplicitBorrowContract(stmt) ||
+             patternResultContract(stmt, declaredReturnType)));
   bool explainMissingReturnAfterBody = false;
-  if (nestsBorrowedState(declaredReturnType) &&
-      !isBorrowedCarrierReference(declaredReturnType)) {
+  if (checked) {
+    // The package's own compilation has reported on this declaration.
+  } else if (nestsBorrowedState(declaredReturnType) &&
+             !isBorrowedCarrierReference(declaredReturnType)) {
     report(stmt.name(),
            "Borrowed state cannot be nested in a function return type in "
            "the current lifetime model.",
@@ -4117,11 +4161,22 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
       reportMissingFunctionReturnBorrowSummary(stmt, *functionInfo);
   }
   if (stmt.returnMutability() == Mutability::Mutable) {
+    // A result in a region the method itself binds comes from the parameters
+    // written in that region, so the receiver's access does not limit it.
+    const auto borrowsOnlyParameters = [&] {
+      if (functionInfo == nullptr)
+        return false;
+      const auto lifetime = explicitLifetimeResult(
+          stmt, functionInfo->parameterTypes, functionInfo->ownerClass);
+      return lifetime.kind == ExplicitLifetimeResult::Kind::Region &&
+             !lifetime.classBinder && !lifetime.parameters.empty();
+    };
     if (!stmt.returnType().reference) {
       report(stmt.name(), "A mutable function return must be a reference type.",
              "GTI-S2017");
     } else if (methodDeclaration && !staticMethod &&
-               stmt.receiverMutability() != ReceiverMutability::Mutable) {
+               stmt.receiverMutability() != ReceiverMutability::Mutable &&
+               !borrowsOnlyParameters()) {
       report(stmt.name(),
              "A mutable reference return requires a mutable receiver.",
              "GTI-S2017");
@@ -4133,10 +4188,11 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
     allowProceduralSyntaxType =
         stmt.isProceduralMacro() || stmt.isConstexpr() ||
         (functionInfo && syntaxIntrinsic(functionInfo->intrinsic));
-    validateType(parameter.type);
+    if (!checked)
+      validateType(parameter.type);
     allowProceduralSyntaxType = false;
     allowPackTypeReference = enclosingParameterPackTypeReference;
-    if (!intrinsicDeclaration) {
+    if (!intrinsicDeclaration && !checked) {
       validateReferencePlacement(parameter.type, true, "function parameter");
     }
     const SemanticType declaredType = parameterBindingType(parameter);
@@ -4144,10 +4200,11 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
         parameter.pack && declaredType.kind == SemanticType::TypeParameter
             ? SemanticType::typePack(declaredType.genericParameterId)
             : declaredType;
-    validateOwningPayloadEnumByValueBoundary(
-        parameterType, parameter.type.name.last(), "function parameter",
-        directOwningPayloadTransport);
-    if (nestsBorrowedState(parameterType) &&
+    if (!checked)
+      validateOwningPayloadEnumByValueBoundary(
+          parameterType, parameter.type.name.last(), "function parameter",
+          directOwningPayloadTransport);
+    if (!checked && nestsBorrowedState(parameterType) &&
         !isBorrowedCarrierReference(parameterType)) {
       report(parameter.sourceAnchor(),
              "Function parameters cannot nest borrowed state in the "
@@ -4268,7 +4325,7 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
     return lifetime.classBinder ||
            lifetime.kind == ExplicitLifetimeResult::Kind::Static;
   };
-  if (stmt.receiverMutability() == ReceiverMutability::Consuming &&
+  if (!checked && stmt.receiverMutability() == ReceiverMutability::Consuming &&
       !consumedStoredResult()) {
     const SemanticType result =
         typeOf(stmt.returnType(), stmt.returnMutability());
@@ -4293,7 +4350,7 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
   // carrier), an exclusive one cannot also lend its referent to the result:
   // the cleanup could write it while the shared result is live. Rust
   // likewise forbids moving a field out of a `Drop` type.
-  if (stmt.receiverMutability() == ReceiverMutability::Consuming &&
+  if (!checked && stmt.receiverMutability() == ReceiverMutability::Consuming &&
       functionInfo != nullptr && functionInfo->ownerClass != 0 &&
       lifecycleBoundBorrowCarrierFor(openClassType(functionInfo->ownerClass)))
     if (const auto lifetime = explicitLifetimeResult(
@@ -4909,9 +4966,12 @@ auto SemanticVisitor::Impl::boundPackageBody(
   const FunctionInfo *function = semanticModel.findFunction(declaration);
   if (function == nullptr && instanceBaseModel != nullptr)
     function = instanceBaseModel->findFunction(declaration);
-  const SourceUnit *unit = function == nullptr
-                               ? nullptr
-                               : sourceGraph->findUnit(function->sourceUnit);
+  const SourceUnit *unit =
+      function == nullptr ? nullptr
+      : function->definition == &declaration
+          ? sourceGraph->findUnit(sourceGraph->sourceUnitForPath(
+                declaration.name().source.text()))
+          : sourceGraph->findUnit(function->sourceUnit);
   if (unit == nullptr || sourceGraph->isCompilerTrusted(unit->id) ||
       (!unit->verifiedPackageBodies && !unit->recordedBodies) ||
       !unit->checkedFunctions ||
@@ -4921,6 +4981,27 @@ auto SemanticVisitor::Impl::boundPackageBody(
   return row != unit->checkedFunctions->end() && row->second.nativeEntry &&
          (row->second.borrowContract.empty() ||
           packageBorrowContract(*function) == row->second.borrowContract);
+}
+
+// A build need not check a declaration again that the toolchain or the
+// package's own build checked: its types, bounds and placement depend only on
+// sources that have not changed since. A generic's instances still are, against
+// the arguments this program gives them.
+auto SemanticVisitor::Impl::declarationChecked(const Token &name) const
+    -> bool {
+  // What a macro expands to belongs to the code that invoked it.
+  return !concreteReanalysis() && !name.generated && name.expansion == 0 &&
+         !analyzingDependentConstantCondition &&
+         unitChecked(sourceUnitFor(name));
+}
+
+auto SemanticVisitor::Impl::unitChecked(SourceUnitId id) const -> bool {
+  if (trustedBodies != TrustedBodyAnalysis::Reachable || toolingOccurrences ||
+      buildingPreamble || sourceGraph == nullptr)
+    return false;
+  const SourceUnit *unit = std::as_const(*sourceGraph).findUnit(id);
+  return unit != nullptr && (unit->verifiedPackageBodies ||
+                             sourceGraph->isCompilerTrusted(unit->id));
 }
 
 auto SemanticVisitor::Impl::reachableDeferrable(const FunctionDecl &stmt) const
@@ -4937,8 +5018,7 @@ auto SemanticVisitor::Impl::reachableDeferrable(const FunctionDecl &stmt) const
     // pruning. Package source never acquires compiler privileges.
     if (trustedBodies != TrustedBodyAnalysis::Reachable || buildingPreamble ||
         (!unit->verifiedPackageBodies && !unit->recordedBodies) ||
-        !unit->checkedFunctions || stmt.isConstexpr() || stmt.isMacro() ||
-        stmt.name().generated ||
+        !unit->checkedFunctions || stmt.name().generated ||
         stmt.name().source.text() != unit->path.native() ||
         !unit->checkedFunctions->contains(stmt.name().position))
       return false;
@@ -4957,11 +5037,13 @@ auto SemanticVisitor::Impl::reachableDeferrable(const FunctionDecl &stmt) const
       !stmt.isStatic()) {
     return false;
   }
-  // Procedural expansion requires a checked definition before invocation.
-  // Constexpr calls demand deferred bodies through requireBody/withBodyDemands;
-  // the test-only eager policy keeps their definitions checked in place.
-  if (stmt.isProceduralMacro() ||
-      (stmt.isConstexpr() && !deferConstexprBodies)) {
+  // Constexpr calls and procedural expansions demand deferred bodies through
+  // requireBody/withBodyDemands; the test-only eager policy keeps their
+  // definitions checked in place. A build runs few of a package's procedural
+  // macros again, because it keeps what they expanded to.
+  if (stmt.isProceduralMacro()
+          ? !deferConstexprBodies || sourceGraph->isCompilerTrusted(unit->id)
+          : stmt.isConstexpr() && !deferConstexprBodies) {
     return false;
   }
   return true;
@@ -5576,6 +5658,7 @@ auto SemanticVisitor::Impl::drainDemandedDeferredBodies() -> void {
     for (std::size_t index = 0; index < deferredBodies.size(); ++index) {
       const auto body = deferredBodies[index];
       if (!demandedFunctions.contains(body.function) ||
+          body.declaration->isProceduralMacro() ||
           !processed.insert(body.declaration).second)
         continue;
       progress = true;
@@ -7573,7 +7656,8 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
       recordThreadLocalDeclaration(stmt);
     return;
   }
-  validateType(stmt.type());
+  if (!declarationChecked(stmt.name()))
+    validateType(stmt.type());
   const bool localReference = functionDepth > 0 && !localStatic;
   const bool instanceField =
       currentClass && functionDepth == 0 && !stmt.isStatic();
@@ -7981,6 +8065,11 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
       validateStoredBorrowInitialization(declaredType, initializer);
       recordRetainedBorrow(stmt, initializer);
     }
+    if (!globalStorage &&
+        (ownerDependentText || viewsOwnerText(initializer.get())))
+      if (Symbol *declared = resolveMutable(stmt.name());
+          declared != nullptr && localTextView(*declared))
+        declared->viewsOwnerText = !declared->retainsDependency;
     if (!initializerAssignable && declaredType != SemanticType::Unknown &&
         initializerType != SemanticType::Unknown) {
       report(expressionToken(initializer),
@@ -8425,6 +8514,8 @@ auto SemanticVisitor::Impl::visitAssignExpr(const Assign &expr) -> void {
           const auto *source = semanticModel.findExpression(*expr.value());
           target->retainsDependency =
               source && source->traits.containsBorrowedState;
+          // MIR keeps an earlier value's loan on this binding.
+          target->viewsOwnerText |= viewsOwnerText(expr.value().get());
         }
         if (tracksValueState(*target)) {
           const ValueState reinitializeStateBefore =
@@ -14190,6 +14281,38 @@ auto SemanticVisitor::Impl::visitSetExpr(const Set &expr) -> void {
     }
   }
 
+  // `temporary->field = value` has no full-expression cleanup schedule for a
+  // temporary that stores a reference; a method call on the field has one.
+  if (simpleAssignment) {
+    const ExprPtr *object = &expr.object();
+    const ResolvedOperatorInfo *arrow = expr.access().kind == TokenKind::ARROW
+                                            ? semanticModel.findOperator(expr)
+                                            : nullptr;
+    while (expr.access().kind != TokenKind::ARROW && arrow == nullptr) {
+      const auto *field = exprAs<Get>(object->get());
+      if (field == nullptr)
+        break;
+      if (field->access().kind == TokenKind::ARROW)
+        arrow = semanticModel.findOperator(*field);
+      object = &field->object();
+    }
+    const ExpressionInfo *temporary =
+        arrow == nullptr ? nullptr : semanticModel.findExpression(**object);
+    if (temporary != nullptr && temporary->traits.containsBorrowedState &&
+        arrow->receiverMode == CallReceiverMode::FreshTemporaryMutable) {
+      Diagnostic diagnostic = makeDiagnostic(
+          "GTI-S2081", DiagnosticPhase::Semantics, expr.name(),
+          "Cannot assign to a field through a temporary that holds a borrow.");
+      diagnostic.hints.emplace_back(
+          "Bind the temporary to a 'mut' local first, or call a mutable "
+          "method.");
+      diagnostics.emplace_back(std::move(diagnostic));
+      analyze(expr.value());
+      currentType = SemanticType::Unknown;
+      return;
+    }
+  }
+
   const MemberInfo *member = resolveMember(
       objectType, expr.name(),
       mutableReceiver ? std::optional{AccessMode::Mutable} : std::nullopt);
@@ -18430,6 +18553,11 @@ auto SemanticVisitor::Impl::analyzeInferredVariable(
        retainedSymbolicRangeIterator)) {
     recordRetainedBorrow(declaration, declaration.initializer());
   }
+  if (local &&
+      (ownerDependentText || viewsOwnerText(declaration.initializer().get())))
+    if (Symbol *declared = resolveMutable(declaration.name());
+        declared != nullptr && localTextView(*declared))
+      declared->viewsOwnerText = !declared->retainsDependency;
   if (local && !declaration.isThreadLocal())
     recordCapturedTextCarriers(declaration);
 }

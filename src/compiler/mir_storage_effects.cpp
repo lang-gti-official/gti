@@ -390,6 +390,11 @@ MirVerificationResult analyzePersistentStorageEffects(
           program.module(), 0, "invalid package storage definition");
     Node leaf{.address = address, .body = &fn->body};
     for (auto [symbol, access] : effects) {
+      if (!symbol) {
+        leaf.unknown = true;
+        leaf.invocations.push_back({.unknown = true});
+        continue;
+      }
       if (!isPersistent(symbol))
         return mir_detail::verificationFailure(program.module(), 0,
                                                "absent imported storage root");

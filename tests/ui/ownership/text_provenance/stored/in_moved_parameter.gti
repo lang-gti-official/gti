@@ -1,0 +1,20 @@
+// Text of a local cannot be left in a parameter that is returned.
+import std.string;
+import std.vector;
+class Note {
+public:
+  mut std::string body;
+  Note() : body("a text long enough to be on the heap") {}
+  std::string_view text() { return this.body.view(); }
+  std::string_view edited() mut { this.body = std::string("another text that is on the heap"); return this.body.view(); }
+};
+std::vector<std::string_view> add(mut std::vector<std::string_view> out) {
+  Note note{};
+  out.push_back(note.text()); //~ ERROR GTI-S2045
+  return out;
+}
+int main() {
+  std::vector<std::string_view> out{};
+  auto all = add(std::move(out));
+  return int32_t(all.size());
+}

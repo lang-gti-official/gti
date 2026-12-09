@@ -3333,7 +3333,9 @@ verifyHirProgramPlans(const SemanticModel &semantics,
            (genericSemantic || range->materializesElementValue ==
                                    semantic->materializesElementValue) &&
            (genericSemantic || range->elementBorrowsCursorRegions ==
-                                   semantic->elementBorrowsCursorRegions));
+                                   semantic->elementBorrowsCursorRegions) &&
+           (genericSemantic ||
+            range->disjointElements == semantic->disjointElements));
       const bool exactStructure =
           source != nullptr && range != nullptr && statement.body &&
           body.findStatement(*statement.body) != nullptr &&

@@ -1786,6 +1786,10 @@ public:
                                     "no thread capability granted");
         if (type->notAcrossAwait)
           result.notes.emplace_back("values may not be held across an await");
+        if (type->unsafeDisjoint)
+          result.notes.emplace_back(
+              "unsafe cursor assertion: a mutable range loop lends each "
+              "element at most once");
         if (type->cOpaqueHandle) {
           result.notes.emplace_back(
               "opaque C handle: address-only through raw pointers");

@@ -1,0 +1,20 @@
+// An owning wrapper rejects a signature in which several references could supply the result, or none.
+import std.functional;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+mut Counter&<b> second<lifetime b>(mut Page& p, mut Page&<b> q) { return q.counter; }
+mut Counter&<b> either<lifetime b>(mut Page&<b> p, mut Page&<b> q) { return q.counter; }
+mut Counter&<a> first<lifetime a>(mut Page&<a> p, mut Page& q) { return p.counter; }
+Counter&<a> read_first<lifetime a>(Page&<a> p, Page& q) { return p.counter; }
+Counter&<a> read_mixed<lifetime a>(Page&<a> p, mut Page& q) { return p.counter; }
+Counter& read_one(Page& p) { return p.counter; }
+int main() {
+  std::move_only_function<mut Counter&(mut Page&, mut Page&)> a{first};  //~ ERROR GTI-S2079
+  std::move_only_function<mut Counter&(mut Page&, mut Page&)> b{second};  //~ ERROR GTI-S2079
+  std::move_only_function<Counter&(Page&, Page&)> c{read_first};  //~ ERROR GTI-S2079
+  std::move_only_function<Counter&(Page&, mut Page&)> d{read_mixed};  //~ ERROR GTI-S2079
+  std::move_only_function<mut Counter&(Page&)> e{read_one};  //~ ERROR GTI-S2079 //~ ERROR GTI-S2017
+  mut std::move_only_function<mut Counter&(mut Page&, mut Page&)> f{};
+  f.replace(first);  //~ ERROR GTI-S2079
+  return 0;
+}

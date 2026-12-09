@@ -64,7 +64,7 @@ bool orderedErrors(const lang::MirProgram &valid,
   session.bodyJobs = jobs;
   const auto parallel = mir_detail::verifyMirProgramWithVerifiedBodies(
       changed, nullptr, &session);
-  return metrics.mirVerificationWorkers == std::min(jobs, 4u) &&
+  return metrics.mirVerificationWorkers == std::min(jobs, 8u) &&
          std::ranges::equal(
              serial.errors, parallel.errors, [](const auto &a, const auto &b) {
                return a.bodyKind == b.bodyKind && a.owner == b.owner &&
@@ -100,8 +100,8 @@ GTI_UNIT_TEST(parallel_mir_lowering) {
       const auto result =
           Frontend(options).analyze("parallel.gti", source(fallible, false));
       if (!result.mirValid || !result.diagnostics.empty() ||
-          work.mirLoweringWorkers != std::min(4u, jobs) ||
-          work.mirVerificationWorkers != std::min(4u, jobs) ||
+          work.mirLoweringWorkers != std::min(8u, jobs) ||
+          work.mirVerificationWorkers != std::min(8u, jobs) ||
           !work.mirRoundBodyLowerings || !work.mirEndpointBodyReuses) {
         for (const auto &error : result.diagnostics)
           std::cerr << error.message << '\n';
@@ -139,7 +139,7 @@ GTI_UNIT_TEST(parallel_mir_lowering) {
         bad.diagnostics[0].code != "GTI-S2017" ||
         bad.diagnostics[1].code != "GTI-S2017" ||
         bad.diagnostics[0].primary.start >= bad.diagnostics[1].primary.start ||
-        work.mirLoweringWorkers != std::min(4u, jobs)) {
+        work.mirLoweringWorkers != std::min(8u, jobs)) {
       for (const auto &error : bad.diagnostics)
         std::cerr << error.code << ' ' << error.message << '\n';
       std::cerr << "Expected both borrow rejections in source order\n";

@@ -1,0 +1,293 @@
+// A view of one element of a mutable range loop can be kept past that step.
+//@ run-pass
+import std.array;
+import std.deque;
+import std.forward_list;
+import std.list;
+import std.string;
+import std.vector;
+
+class Box {
+public:
+  mut std::string text;
+  mut int32_t steps;
+  Box(int32_t steps) : text("a heap allocated text"), steps(steps) {}
+  std::string_view view() { return this.text.view(); }
+  void add() mut { this.text.push_back('x'); }
+};
+std::string_view view_of(Box& box) { return box.view(); }
+int32_t total(std::vector<std::string_view>& views) {
+  mut int32_t result = 0;
+  for (std::string_view view : views) { result += int32_t(view.size()); }
+  return result;
+}
+
+// A user-defined range, with an ordinary cursor over user-defined storage.
+class PairEnd {
+public:
+  PairEnd() {}
+};
+[[unsafe_disjoint]] class PairCursor {
+  mut Box& first;
+  mut Box& second;
+  mut int32_t position = 0;
+public:
+  PairCursor(mut Box& first, mut Box& second) : first(first), second(second) {}
+  Box& operator*() {
+    if (this.position == 0) { return this.first; }
+    return this.second;
+  }
+  mut Box& operator*() mut {
+    if (this.position == 0) { return this.first; }
+    return this.second;
+  }
+  void operator++() mut { this.position += 1; }
+  bool operator!=(PairEnd end) { return this.position != 2; }
+};
+class Pair {
+  mut Box first;
+  mut Box second;
+public:
+  Pair() : first(Box(1)), second(Box(2)) {}
+  PairCursor begin_mut() mut { return PairCursor(this.first, this.second); }
+  PairEnd end() { return PairEnd(); }
+};
+int32_t user_range() {
+  mut Pair pair = Pair();
+  mut std::string_view last = "";
+  for (mut Box& box : pair) {
+    box.add();
+    last = box.view();
+  }
+  return int32_t(last.size());
+}
+
+std::vector<Box> make() {
+  mut std::vector<Box> boxes{};
+  boxes.push_back(Box(1));
+  boxes.push_back(Box(2));
+  return std::move(boxes);
+}
+int32_t changed_first() {
+  mut std::vector<Box> boxes{};
+  boxes.push_back(Box(1));
+  boxes.push_back(Box(2));
+  mut std::vector<std::string_view> views{};
+  for (mut Box& box : boxes) {
+    box.add();
+    views.push_back(box.view());
+  }
+  return total(views);
+}
+int32_t through_calls() {
+  mut std::vector<Box> boxes{};
+  boxes.push_back(Box(1));
+  boxes.push_back(Box(2));
+  mut std::vector<std::string_view> views{};
+  for (mut Box& box : boxes) {
+    mut Box& alias = box;
+    alias.add();
+    if (alias.steps == 1) { continue; }
+    std::string_view view = view_of(alias);
+    views.push_back(view);
+  }
+  return total(views);
+}
+int32_t field() {
+  mut std::vector<Box> boxes{};
+  boxes.push_back(Box(1));
+  boxes.push_back(Box(2));
+  mut std::vector<std::string_view> views{};
+  for (mut Box& box : boxes) { views.push_back(box.text.view()); }
+  return total(views);
+}
+// Part of a view names the same element.
+int32_t part() {
+  mut std::vector<Box> boxes{};
+  boxes.push_back(Box(1));
+  boxes.push_back(Box(2));
+  mut std::vector<std::string_view> views{};
+  for (mut Box& box : boxes) {
+    box.add();
+    views.push_back(box.view().substr(0, 6));
+  }
+  return total(views);
+}
+int32_t part_of_named_view() {
+  mut std::vector<Box> boxes{};
+  boxes.push_back(Box(1));
+  boxes.push_back(Box(2));
+  mut std::string_view last = "";
+  for (mut Box& box : boxes) {
+    box.add();
+    std::string_view view = box.view();
+    last = view.substr(0, 6);
+    last = last.substr(1);
+  }
+  return int32_t(last.size());
+}
+// An object that borrows the element.
+class BoxRef {
+public:
+  Box& box;
+  BoxRef(Box& box) : box(box) {}
+};
+int32_t total_steps(std::vector<BoxRef>& refs) {
+  mut int32_t result = 0;
+  for (mut std::size_t i = 0; i < refs.size(); i++) { result += refs[i].box.steps; }
+  return result;
+}
+int32_t references() {
+  mut std::vector<Box> boxes{};
+  boxes.push_back(Box(1));
+  boxes.push_back(Box(2));
+  mut std::vector<BoxRef> refs{};
+  for (mut Box& box : boxes) {
+    box.steps += 1;
+    refs.push_back(BoxRef(box));
+  }
+  return total_steps(refs);
+}
+int32_t field_reference() {
+  mut std::vector<Box> boxes{};
+  boxes.push_back(Box(1));
+  boxes.push_back(Box(2));
+  mut std::string_view last = "";
+  for (mut Box& box : boxes) {
+    mut std::string& text = box.text;
+    text.push_back('x');
+    last = text.view();
+  }
+  return int32_t(last.size());
+}
+class Shelf {
+public:
+  mut std::vector<std::string> names;
+  Shelf() : names(std::vector<std::string>()) {
+    this.names.push_back(std::string("one long heap allocated name"));
+    this.names.push_back(std::string("another heap allocated name"));
+  }
+};
+int32_t nested_field() {
+  mut std::vector<Shelf> shelves{};
+  shelves.push_back(Shelf());
+  shelves.push_back(Shelf());
+  mut std::vector<std::string_view> views{};
+  for (mut Shelf& shelf : shelves) {
+    for (mut std::string& name : shelf.names) {
+      name.push_back('x');
+      views.push_back(name.view());
+    }
+  }
+  return total(views);
+}
+class Two {
+public:
+  mut std::string first;
+  mut std::string second;
+  Two() : first("first long heap text"), second("b") {}
+};
+int32_t bound_fields() {
+  mut std::vector<Two> pairs{};
+  pairs.push_back(Two());
+  mut std::string_view last = "";
+  for (mut auto& [first, second] : pairs) {
+    second.push_back('x');
+    last = first.view();
+  }
+  return int32_t(last.size());
+}
+int32_t used_in_loop() {
+  mut std::vector<Box> boxes{};
+  boxes.push_back(Box(1));
+  boxes.push_back(Box(2));
+  mut std::vector<std::string_view> views{};
+  mut int32_t seen = 0;
+  for (mut Box& box : boxes) {
+    box.add();
+    seen += total(views);
+    views.push_back(box.view());
+  }
+  return seen + total(views);
+}
+int32_t nested() {
+  mut std::vector<std::vector<Box>> groups{};
+  groups.push_back(make());
+  groups.push_back(make());
+  mut std::vector<std::string_view> views{};
+  for (mut std::vector<Box>& boxes : groups) {
+    boxes.push_back(Box(3));
+    for (mut Box& box : boxes) {
+      box.add();
+      views.push_back(box.view());
+    }
+  }
+  return total(views);
+}
+int32_t array() {
+  mut Box boxes[2] = {Box(1), Box(2)};
+  mut std::string_view last = "";
+  for (mut Box& box : boxes) {
+    box.add();
+    last = box.view();
+  }
+  return int32_t(last.size());
+}
+int32_t parameter(mut std::vector<Box>& boxes) {
+  mut std::vector<std::string_view> views{};
+  for (mut Box& box : boxes) {
+    box.add();
+    views.push_back(box.view());
+  }
+  return total(views);
+}
+int32_t other_containers() {
+  mut std::deque<Box> queue{};
+  queue.push_back(Box(1));
+  queue.push_back(Box(2));
+  mut std::list<Box> list{};
+  list.push_back(Box(1));
+  mut std::forward_list<Box> chain{};
+  chain.push_front(Box(1));
+  mut std::vector<std::string_view> views{};
+  for (mut Box& box : queue) { box.add(); views.push_back(box.view()); }
+  for (mut Box& box : list) { box.add(); views.push_back(box.view()); }
+  for (mut Box& box : chain) { box.add(); views.push_back(box.view()); }
+  return total(views);
+}
+// Once the views are no longer used, the range is free again.
+int32_t changed_after_use() {
+  mut std::vector<Box> boxes{};
+  boxes.push_back(Box(1));
+  boxes.push_back(Box(2));
+  mut int32_t result = 0;
+  {
+    mut std::vector<std::string_view> views{};
+    for (mut Box& box : boxes) { views.push_back(box.view()); }
+    result = total(views);
+  }
+  boxes.clear();
+  return result + int32_t(boxes.size());
+}
+int main() {
+  mut std::vector<Box> boxes{};
+  boxes.push_back(Box(1));
+  boxes.push_back(Box(2));
+  if (user_range() != 22) { return 1; }
+  if (changed_first() != 44) { return 2; }
+  if (through_calls() != 22) { return 3; }
+  if (field() != 42) { return 4; }
+  if (used_in_loop() != 66) { return 5; }
+  if (nested() != 132) { return 6; }
+  if (array() != 22) { return 7; }
+  if (parameter(boxes) != 44) { return 8; }
+  if (other_containers() != 88) { return 9; }
+  if (changed_after_use() != 42) { return 10; }
+  if (part() != 12) { return 11; }
+  if (field_reference() != 22) { return 12; }
+  if (nested_field() != 114) { return 13; }
+  if (bound_fields() != 20) { return 14; }
+  if (part_of_named_view() != 5) { return 15; }
+  if (references() != 5) { return 16; }
+  return 0;
+}

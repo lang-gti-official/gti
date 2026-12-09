@@ -176,6 +176,7 @@ build-release/gti-test --tidy                   # validate directives/layout
 build-release/gti-test --filter 'borrow/.*move' # paths matching a regex
 build-release/gti-test --opt O3 --slowest 10    # optimized run tests, costs
 build-release/gti-test --isolate                # each case in a fresh gti
+build-release/gti-test --package                # run cases as a library + client
 build-release/gti-test --json r.json --junit r.xml  # reports
 ```
 
@@ -188,6 +189,28 @@ the author to make it cheaper or move it to `tests/slow/`. Without `--changed`
 older tests keep their full limit. `--failed` re-runs the failures recorded by
 the last run (`gti-test.last-run` beside the runner; `GTI_TEST_LAST_RUN`
 names another file).
+
+### Package form
+
+Every feature must work, and stay precompiled, when its code is in a package
+that another package calls. `--package` checks that without a new test: it
+builds each single-file run case as a precompiled library holding everything
+but `main` (every namespace-scope declaration exported, `static` dropped) and
+a client package holding `main`, with `gti build`, and holds the client to the
+case's run expectations. Lines and the file name `main.gti` stay the same, so
+located run-time messages still match. Cases with sections, overlays, native
+arguments, other targets, defines, compile limits or audits, and every other
+mode, are skipped. The JSON report's `sourceBodies` counts the library's
+non-generic bodies the client compiled from source because the package did
+not precompile them (`gti build --verbose` names them); `--package-compare
+REPORT` (or `GTI_TEST_PACKAGE_COMPARE`) fails a case whose count grew since
+that earlier report. A library that falls back to source-only reuse fails.
+
+A case that cannot work as a package yet carries
+`//@ package-fails: <reason>`, naming the bug or why it cannot be split; once
+it passes as a package the marker is reported, so it goes. New and modified
+cases run this way in pull-request CI; the daily slow tier runs them all
+(`gti_test_package`), compared with its last passing run.
 
 Editor behaviour is tested in [tests/lsp](../lsp/README.md), with markers
 and request expectations against `gti_lsp` (skipped, with a note, when the

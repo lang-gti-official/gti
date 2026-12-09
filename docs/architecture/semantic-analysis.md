@@ -17,6 +17,11 @@ capture inspection keys cycles by concrete type rather than class declaration.
 The accepted call still lowers through existing exact callable identities,
 consumption and cleanup in HIR/MIR; no backend ownership-name rule is added.
 
+`[[unsafe_disjoint]]` is likewise class-declaration metadata. The range plan
+records it as `disjointElements` when the selected mutable cursor's class
+carries it, or when the range is a fixed array. HIR preserves the fact and MIR
+loan verification is its only consumer.
+
 ## Typed statement macro expansion
 
 Procedural declarations are a distinct `FunctionDecl` mode. `name!({...})`
@@ -994,7 +999,9 @@ on declaration-wide registration. It currently:
    inheritance. A class or enum generic parameter's inline concept constraint
    is recorded in step 1 but resolved only after every concept resolves,
    because the concept's requirement types may name aliases or classes that
-   step 1 has not reached;
+   step 1 has not reached. Class and enum type defaults resolve in step 1 with
+   their constraints deferred for the same reason; step 8 checks each default's
+   closed components at its declaration, whether or not a use selects it;
 3. registers function generic parameters and namespace symbols;
 4. collects root native-storage symbols, class members, and summary-only
    namespace-global storage identities;
@@ -1113,8 +1120,18 @@ Artifact consumers can defer ordinary package functions when a verified
 source closure and a portable contract match the exact declaration. This
 does not grant compiler trust. Declaration registration, entry-file bodies,
 other application bodies, virtual and interface instance methods, and package
-functions without a matching record stay eager. The complete policy still
-checks every body. Trusted constexpr definitions are deferred
+functions without a matching record stay eager. A package's constexpr functions
+and macros are deferred too; a procedural macro's body is demanded only if its
+expansion was not kept. The complete policy still
+checks every body.
+
+Such a build also does not check the declarations of the toolchain or of a
+checked package again: the types, bounds and placement they name
+(`declarationChecked`). An instance is checked against the arguments this
+program gives it, and what a macro expands to belongs to the code that invoked
+it.
+
+Trusted constexpr definitions are deferred
 like other trusted bodies and are demanded by the compile-time path that needs
 them (see "Compile-Time Body Demand" below). Ordinary static interface
 helpers follow the same demand rules as other static functions. Constructors

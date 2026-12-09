@@ -1,0 +1,36 @@
+// A written type argument admits no conversion that a function that is not
+// generic refuses.
+import std.memory;
+
+class A {
+public:
+  A() = default;
+};
+class B {
+public:
+  B() = default;
+};
+
+int32_t use<T>(T value) { return 1; }
+int32_t chosen<T>(T value) { return 1; }
+int32_t chosen<T>(T first, T value) { return 2; }
+int32_t change<T>(mut T& value) { return 1; }
+int32_t count<T, uint64_t N>(T[N] values) { return 1; }
+
+int main() {
+  int32_t number = 4;
+  mut int32_t changed = 4;
+  A a{};
+  int32_t[2] values = {1, 2};
+  auto owner = std::make_unique<int32_t>(1);
+  use<int64_t>(number);                  //~ ERROR GTI-S2003
+  use<int8_t>(128);                      //~ ERROR GTI-S2003
+  use<bool>(4);                          //~ ERROR GTI-S2003
+  use<B>(a);                             //~ ERROR GTI-S2003
+  use<std::unique_ptr<int32_t>>(owner);  //~ ERROR GTI-S2018
+  chosen<bool>(4);                       //~ ERROR GTI-S2012
+  change<int64_t>(changed);              //~ ERROR GTI-S2003
+  count<int32_t, 3>(values);             //~ ERROR GTI-S2003
+  count<int64_t>(values);                //~ ERROR GTI-S2003
+  return 0;
+}

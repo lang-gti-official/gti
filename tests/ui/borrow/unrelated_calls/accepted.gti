@@ -1,0 +1,83 @@
+// A call that cannot store a borrow leaves known borrowed contents known.
+//@ run-pass
+import std.io;
+import std.utility;
+import std.vector;
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+// None of these can keep a borrow of their caller's objects.
+class Counter {
+  mut int count = 0;
+
+public:
+  Counter() {}
+  ~Counter() {
+    if (this.count > 100) { std::println("large"); }
+  }
+  void add(int amount) mut {
+    if (amount > 100) { std::println("large"); }
+    this.count += amount;
+  }
+  int total() { return this.count; }
+};
+
+int report(int value) {
+  if (value > 100) { std::println("large"); }
+  return value;
+}
+
+int lambda_between(int& first, int& second) {
+  mut std::vector<Reading> values{};
+  values.push_back(Reading(first));
+  auto twice = [](int value) -> int { return report(value) * 2; };
+  int doubled = twice(2);
+  values.push_back(Reading(second));
+  return values[0].read() + values[1].read() + doubled;
+}
+
+int object_between(int& first, int& second) {
+  mut std::vector<Reading> values{};
+  values.push_back(Reading(first));
+  mut int total = 0;
+  {
+    mut Counter counter = Counter();
+    counter.add(3);
+    total = counter.total();
+  }
+  values.push_back(Reading(second));
+  return values[0].read() + values[1].read() + total;
+}
+
+int container_between(int& first, int& second) {
+  mut std::vector<Reading> values{};
+  values.push_back(Reading(first));
+  mut std::vector<int16_t> numbers{};
+  numbers.push_back(int16_t(4));
+  values.push_back(Reading(second));
+  auto position = values.begin();
+  auto selected = *position;
+  return selected.read() + int(numbers[0]);
+}
+
+int empty_contents(bool index) {
+  std::vector<Reading> values{};
+  auto copy = values.clone();
+  return index ? copy[0].read() : 5;
+}
+
+int main() {
+  int first = 10;
+  int second = 20;
+  if (lambda_between(first, second) != 34) { return 1; }
+  if (object_between(first, second) != 33) { return 2; }
+  if (container_between(first, second) != 14) { return 3; }
+  if (empty_contents(false) != 5) { return 4; }
+  return 0;
+}

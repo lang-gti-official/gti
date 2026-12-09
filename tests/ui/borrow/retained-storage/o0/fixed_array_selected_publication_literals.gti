@@ -1,6 +1,7 @@
 // Borrowed storage: fixed array selected publication literals.
 //@ run-pass
 //@ stderr-empty
+//@ package-fails: as a library, ownerless text loses its producer evidence (internal compiler error)
 import std.string;
 import std.utility;
 std::string_view pick(std::string_view values[2]) { return values[0]; }

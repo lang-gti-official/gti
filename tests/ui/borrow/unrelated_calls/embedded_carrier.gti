@@ -1,0 +1,36 @@
+// A lambda call or a construction between two stores leaves a carrier readable.
+//@ run-pass
+//@ package-fails: as a library, a carrier reference result loses its stored dependency (internal compiler error)
+class ReadView {
+  int& item;
+
+public:
+  ReadView(int& item) : item(item) {}
+  int& read() { return this.item; }
+};
+
+struct Pair {
+  mut ReadView first;
+  Pair(ReadView view) : first(view) {}
+};
+
+class Tally {
+  mut int count = 0;
+
+public:
+  Tally(int start) {
+    auto add = [](int value) -> int { return value + 1; };
+    this.count = add(start);
+  }
+  int total() { return this.count; }
+};
+
+int main() {
+  int a = 1;
+  int b = 2;
+  mut auto result = Pair(ReadView(a));
+  auto same = [](int value) -> int { return value; };
+  Tally tally = Tally(same(3));
+  result.first = ReadView(b);
+  return result.first.read() + tally.total() - 6;
+}

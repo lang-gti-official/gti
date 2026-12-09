@@ -26,6 +26,7 @@ public:
         expressionCache(scope.expressionCache),
         packageGraph(scope.packageGraph),
         packageConstructors(scope.packageConstructors),
+        executableRootsOnly(scope.executableRootsOnly),
         omitLibraryOnlyBodies(scope.omitLibraryOnlyBodies),
         trustedUnits(scope.trustedUnits.begin(), scope.trustedUnits.end()),
         trustedSources(scope.trustedSources.begin(),
@@ -318,7 +319,7 @@ private:
                   SemanticInstanceProvider &provider) {
     instanceProvider = &provider;
     packageKeys.reset();
-    packageRoots.clear();
+    packageRoots.reset();
     baseModel = &semantics;
     editedDeclaration = nullptr;
     replacementBody = nullptr;
@@ -1331,6 +1332,9 @@ private:
         seedRootDeclarations(space->declarations(), roots, templateContext);
       } else if (const auto *externC = stmtAs<ExternCDecl>(statement.get())) {
         seedRootDeclarations(externC->declarations(), roots, templateContext);
+      } else if (executableRootsOnly &&
+                 !stmtAs<FunctionDecl>(statement.get())) {
+        continue;
       } else if (const auto *alias = stmtAs<TypeAliasDecl>(statement.get())) {
         if (const TypeAliasInfo *info = baseModel->findTypeAlias(*alias))
           seedEnumIdentities(info->type);
@@ -1378,12 +1382,17 @@ private:
         if (templateContext || !info->genericParameters.empty()) {
           // A compiler intrinsic is never emitted as a template, so its
           // signature requests no class layout of its own.
-          if (info->intrinsic == IntrinsicKind::None)
+          if (!executableRootsOnly && info->intrinsic == IntrinsicKind::None)
             seedTemplateSignature(info->returnType, info->parameterTypes);
           continue;
         }
-        if (info->ownerClass != 0 || (!roots.contains(info->id) &&
-                                      info->linkage != LanguageLinkage::C)) {
+        if (info->ownerClass != 0 ||
+            (!roots.contains(info->id) &&
+             (info->linkage != LanguageLinkage::C ||
+              // Program start and exit call these with no call in the source.
+              (executableRootsOnly && !function->body() &&
+               info->cThreadOperation != CThreadRuntimeOperation::Begin &&
+               info->cThreadOperation != CThreadRuntimeOperation::End)))) {
           continue;
         }
         (void)enqueueFunction(*info, {}, {}, {}, {}, info->returnType,
@@ -2193,6 +2202,14 @@ private:
       seedEnumIdentities(alias->type);
     }
     output.program.classes[index].typeAliases = std::move(aliases);
+    const auto *home = packageGraph
+                           ? packageGraph->findUnit(declaration->sourceUnit)
+                           : nullptr;
+    const bool checkedLibrary =
+        home && baseModel->sourceDebugProfile() == SourceDebugProfile::None &&
+        (home->verifiedPackageBodies ||
+         packageGraph->isCompilerTrusted(home->id)) &&
+        executableRootsOnly;
     std::vector<HirClassField> fields;
     HirBody fieldInitializers;
     std::unordered_set<HirBindingId> fieldBindings;
@@ -2222,8 +2239,10 @@ private:
               ? 0
               : lowerBinding(*field.declaration, info, fieldInitializers);
       fieldBindings.insert(binding);
+      // Each constructor runs its own copy of a default initializer. The
+      // class's copy is only checked, and a library's has been.
       const std::optional<HirValueId> initializer =
-          field.declaration == nullptr
+          field.declaration == nullptr || checkedLibrary
               ? std::nullopt
               : lowerExpression(
                     model->resolvedFieldInitializer(*field.declaration), *model,
@@ -2248,7 +2267,8 @@ private:
                                      fieldInitializers, {*initializer});
     }
     output.program.classes[index].fields = std::move(fields);
-    finalizeLifetimes(fieldInitializers, *model, fieldBindings);
+    if (!checkedLibrary)
+      finalizeLifetimes(fieldInitializers, *model, fieldBindings);
     ensurePlaceDomain(fieldInitializers);
     finishInitializerSourceDebug(fieldInitializers);
     output.program.classes[index].fieldInitializers =
@@ -2758,6 +2778,22 @@ private:
     return true;
   }
 
+  // Whether the package says what callers read from this body, in a row of
+  // the file that holds it.
+  [[nodiscard]] bool checkedInPackage(const SourceUnit &unit,
+                                      const FunctionInfo &function,
+                                      const FunctionDecl *body) const {
+    if (!body)
+      return false;
+    const auto *home =
+        function.definition == body
+            ? packageGraph->findUnit(
+                  packageGraph->sourceUnitForPath(body->name().source.text()))
+            : &unit;
+    return home && home->checkedFunctions &&
+           home->checkedFunctions->contains(body->name().position);
+  }
+
   void processFunction(std::size_t index) {
     countWork(WorkKind::HirFunction);
     const HirFunctionInstance snapshot = output.program.functions[index];
@@ -2783,9 +2819,7 @@ private:
                    !unit->verifiedPackageBodies ||
                    (snapshot.source &&
                     baseModel->hasAnalyzedFunctionBody(*snapshot.source)) ||
-                   (unit->checkedFunctions && snapshot.source &&
-                    unit->checkedFunctions->contains(
-                        snapshot.source->name().position)))) {
+                   checkedInPackage(*unit, *declaration, snapshot.source))) {
         for (const auto &entries : unit->packageEntries) {
           if (!packageKeys)
             packageKeys = std::make_unique<PackageInstanceKeys>(*baseModel,
@@ -2836,31 +2870,30 @@ private:
             if (entry.storage.size() != effects->second.size())
               continue;
           } else if (effects != entries->storage.end()) {
-            // Rebind only within this authenticated source closure. A missing
-            // or ambiguous storage root requires the original source body.
-            auto &roots = packageRoots[entries.get()];
-            if (roots.empty()) {
+            // A missing or ambiguous storage root requires the original source
+            // body.
+            if (!packageRoots) {
+              packageRoots.emplace();
               for (const auto &s : baseModel->database().symbols()) {
                 if (s.kind != SymbolKind::GlobalVariable)
                   continue;
-                auto *sourceUnit = packageGraph->findUnit(s.sourceUnit);
-                if (!sourceUnit ||
-                    packageGraph->isCompilerTrusted(s.sourceUnit) ||
-                    std::ranges::find(sourceUnit->packageEntries, entries) ==
-                        sourceUnit->packageEntries.end())
+                auto name = packageStorageKey(*packageGraph, s);
+                if (name.empty())
                   continue;
-                auto name = packageStorageKey(entries->scope, s);
-                if (!name.empty()) {
-                  auto [it, inserted] = roots.emplace(name, s.id);
-                  if (!inserted)
-                    it->second = 0;
-                }
+                auto [it, inserted] = packageRoots->emplace(name, s.id);
+                if (!inserted)
+                  it->second = 0;
               }
             }
             for (const auto &[key, write] : effects->second) {
-              auto found = roots.find(key);
-              if (found == roots.end() || !found->second)
+              if (key == packageAnyStorage) {
+                entry.storage.emplace(SymbolId{}, AccessMode::Mutable);
+                continue;
+              }
+              auto found = packageRoots->find(key);
+              if (found == packageRoots->end() || !found->second)
                 break;
+              entry.storageNames.emplace(found->second, key);
               entry.storage.emplace(found->second, write
                                                        ? AccessMode::Mutable
                                                        : AccessMode::ReadOnly);
@@ -4626,6 +4659,7 @@ private:
         range.materializesElementValue = resolved->materializesElementValue;
         range.elementBorrowsCursorRegions =
             resolved->elementBorrowsCursorRegions;
+        range.disjointElements = resolved->disjointElements;
       }
       range.owner = bindingFor(rangeFor->ownerBinding());
       range.rangeCarrier = bindingFor(rangeFor->rangeBinding());
@@ -5491,7 +5525,7 @@ private:
       }
       value.functionTarget = enqueueFunction(
           *target,
-          ownerType.kind == SemanticType::Class ? ownerType.arguments
+          ownerType.kind == SemanticType::Class ? ownerType.arguments.items()
                                                 : std::vector<SemanticType>{},
           ownerType.kind == SemanticType::Class
               ? ownerType.valueArguments
@@ -5904,7 +5938,7 @@ private:
         receiverType.classId != target->ownerClass)
       receiverType = model.typeOf(source);
     const auto &ownerArguments = receiverType.kind == SemanticType::Class
-                                     ? receiverType.arguments
+                                     ? receiverType.arguments.items()
                                      : classArguments;
     const auto &ownerValueArguments = receiverType.kind == SemanticType::Class
                                           ? receiverType.valueArguments
@@ -7315,7 +7349,8 @@ private:
           if (auto lowered = lowerDefaultArgument(
                   argument,
                   declarationDefault && defaults ? defaults->model : model,
-                  declarationDefault ? target.arguments : classArguments,
+                  declarationDefault ? target.arguments.items()
+                                     : classArguments,
                   declarationDefault ? target.valueArguments
                                      : classValueArguments,
                   body)) {
@@ -7961,7 +7996,7 @@ private:
                 const auto instance =
                     enqueueFunction(*target,
                                     taskType.kind == SemanticType::Class
-                                        ? taskType.arguments
+                                        ? taskType.arguments.items()
                                         : std::vector<SemanticType>{},
                                     taskType.kind == SemanticType::Class
                                         ? taskType.valueArguments
@@ -8023,7 +8058,7 @@ private:
               const HirFunctionInstanceId instance =
                   enqueueFunction(*target,
                                   taskType.kind == SemanticType::Class
-                                      ? taskType.arguments
+                                      ? taskType.arguments.items()
                                       : std::vector<SemanticType>{},
                                   taskType.kind == SemanticType::Class
                                       ? taskType.valueArguments
@@ -8456,8 +8491,9 @@ private:
         }
         const std::vector<SemanticType> ownerArguments =
             resolved->operandArguments ? std::vector<SemanticType>{}
-            : receiverType.kind == SemanticType::Class ? receiverType.arguments
-                                                       : classArguments;
+            : receiverType.kind == SemanticType::Class
+                ? receiverType.arguments.items()
+                : classArguments;
         const std::vector<CompileTimeValue> ownerValueArguments =
             resolved->operandArguments ? std::vector<CompileTimeValue>{}
             : receiverType.kind == SemanticType::Class
@@ -8848,9 +8884,9 @@ private:
   HirExpressionCache *expressionCache = nullptr;
   const SourceGraph *packageGraph;
   bool packageConstructors = false;
+  bool executableRootsOnly = false;
   std::unique_ptr<PackageInstanceKeys> packageKeys;
-  std::map<const CheckedPackageEntries *, std::map<std::string, SymbolId>>
-      packageRoots;
+  std::optional<std::map<std::string, SymbolId>> packageRoots;
   std::optional<std::map<std::string, SymbolId>> applicationRoots;
   bool omitLibraryOnlyBodies = false;
   std::unordered_set<SourceUnitId> trustedUnits;

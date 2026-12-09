@@ -791,7 +791,9 @@ llvm::Value *Dispatch::directReceiver(llvm::IRBuilder<> &ir,
 // Promote before ordinary LLVM inlining, retaining a real indirect fallback.
 // No vptr invariance, family completeness, memory effects or branch weights
 // are inferred. Even an unlisted phase/view continues through the old call.
-std::size_t promoteGuardedDispatchCalls(llvm::Module &module) {
+std::size_t promoteGuardedDispatchCalls(
+    llvm::Module &module,
+    llvm::function_ref<unsigned(const llvm::Function &)> budget) {
   // Compare exact emitted adapter pointers, including distinct receiver
   // adjustments. Canonical identical adapters need only one guard.
   constexpr std::size_t maxCandidates = 4;
@@ -825,8 +827,10 @@ std::size_t promoteGuardedDispatchCalls(llvm::Module &module) {
     std::vector<llvm::Function *> targets;
   };
   std::vector<Site> sites;
+  std::map<unsigned, std::size_t> budgets;
   for (auto &function : module) {
     std::size_t selected = 0;
+    auto &spent = budgets[budget ? budget(function) : 0];
     if (function.hasPersonalityFn())
       continue;
     for (auto &block : function) {
@@ -836,8 +840,7 @@ std::size_t promoteGuardedDispatchCalls(llvm::Module &module) {
             call->isConvergent() || call->cannotDuplicate() ||
             call->hasFnAttr(llvm::Attribute::ReturnsTwice) ||
             call->getNumOperandBundles() != 0 ||
-            selected == maxSitesPerFunction ||
-            sites.size() == maxSitesPerModule)
+            selected == maxSitesPerFunction || spent == maxSitesPerModule)
           continue;
         const auto *load =
             llvm::dyn_cast<llvm::LoadInst>(call->getCalledOperand());
@@ -887,6 +890,7 @@ std::size_t promoteGuardedDispatchCalls(llvm::Module &module) {
         if (eligible) {
           sites.push_back({call, found->second});
           ++selected;
+          ++spent;
         }
       }
     }

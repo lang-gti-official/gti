@@ -1,0 +1,8 @@
+// A read-only result cannot construct an owning wrapper.
+import std.functional;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+int main() {
+  std::move_only_function<mut Counter&(mut Page&)> write{[](mut Page& q) -> Counter& { return q.counter; }};  //~ ERROR GTI-S2046
+  return 0;
+}

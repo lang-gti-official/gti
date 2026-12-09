@@ -1,0 +1,28 @@
+// A method cannot leave text of an argument, or of its own storage, in its object.
+import std.string;
+import std.vector;
+class Note {
+public:
+  mut std::string body;
+  Note() : body("a text long enough to be on the heap") {}
+  std::string_view text() { return this.body.view(); }
+  std::string_view edited() mut { this.body = std::string("another text that is on the heap"); return this.body.view(); }
+};
+class List {
+public:
+  mut std::vector<std::string_view> items{};
+  List() {}
+  void note(Note& note) mut { this.items.push_back(note.text()); } //~ ERROR GTI-S2045
+  void local() mut {
+    Note note{};
+    this.items.push_back(note.text()); //~ ERROR GTI-S2045
+  }
+  void add(std::string_view item) mut { this.items.push_back(item); }
+};
+int main() {
+  mut List list{};
+  Note note{};
+  list.note(note);
+  list.local();
+  return 0;
+}

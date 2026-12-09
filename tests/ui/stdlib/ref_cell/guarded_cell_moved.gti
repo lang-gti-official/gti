@@ -1,0 +1,9 @@
+// A cell with a live guard cannot be moved.
+import std.ref_cell;
+
+int main() {
+  std::ref_cell<int> cell{1};
+  auto guard = cell.borrow_mut();
+  auto other = std::move(cell);  //~ ERROR GTI-S2017
+  return *guard;
+}

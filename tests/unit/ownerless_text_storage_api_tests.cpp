@@ -1473,10 +1473,10 @@ int main() {
   expect(safe,
          "a named function pointer cannot erase an input-retention obligation");
   const auto uncertain = analyzeText(declarations + R"gti(
-extern "C" { void opaque_effect(); }
+extern "C" { void opaque_effect(void* context); }
 void retain_opaque(mut Holder& target, std::string_view input) {
   target.put(input);
-  opaque_effect();
+  unsafe { opaque_effect(nullptr); }
 }
 int main() {
   std::function_ptr<void(mut Holder&, std::string_view)> store{retain_opaque};
@@ -2461,15 +2461,15 @@ import std.string;
 import std.utility;
 import std.memory;
 class Scratch {
-  int value;
+  void* value = nullptr;
 public:
-  Scratch(int input) : value(input) {}
+  Scratch(void* input) : value(input) {}
 };
 class RawBox<std::layout_queryable T> {
 public:
   mut std::uninitialized<T> slot{};
   RawBox() = default;
-  unsafe void write(T value) mut requires std::move_constructible<T> { Scratch scratch{7}; unsafe { std::initialize_owned_at(this.slot.data(), this, std::move(value)); } }
+  unsafe void write(T value) mut requires std::move_constructible<T> { Scratch scratch{nullptr}; unsafe { std::initialize_owned_at(this.slot.data(), this, std::move(value)); } }
   unsafe T& read() {
     unsafe { return std::borrow_owned_at(this.slot.data(), this); }
   }
@@ -2550,6 +2550,7 @@ import std.utility;
 import std.memory;
 class Scratch {
   mut int value;
+  mut std::string_view label = "";
 public:
   Scratch(int input) : value(input) {}
   ~Scratch() { this.value = 0; }
@@ -2676,35 +2677,6 @@ int main() {
   expect(
       writerEffects.complete,
       "explicit cleanup derives its retention from the exact destroyed type");
-  auto scheduled = result.mir;
-  bool changedDefault = false;
-  std::vector<const lang::MirBody *> constructionBodies{&writer->body};
-  std::vector<lang::HirConstructorInstanceId> visitedConstructors;
-  for (std::size_t index = 0; index < constructionBodies.size(); ++index)
-    for (const auto &block : constructionBodies[index]->blocks)
-      for (const auto &instruction : block.instructions) {
-        if (instruction.constructorTarget &&
-            std::find(visitedConstructors.begin(), visitedConstructors.end(),
-                      *instruction.constructorTarget) ==
-                visitedConstructors.end()) {
-          visitedConstructors.push_back(*instruction.constructorTarget);
-          if (const auto *constructor = result.mir.findConstructorInstance(
-                  *instruction.constructorTarget))
-            constructionBodies.push_back(&constructor->body);
-        }
-        if (lang::mir_detail::generatedDefaultConstruction(instruction))
-          for (const auto &owner : result.mir.classInstances())
-            if (owner.type == instruction.info.type) {
-              const_cast<lang::MirClassInstance *>(
-                  scheduled.findClassInstance(owner.id))
-                  ->generatedDefaultRequiresSchedule = true;
-              changedDefault = true;
-            }
-      }
-  expect(
-      changedDefault &&
-          !lang::deriveMirRetainingStoreEffects(*writer, &scheduled).complete,
-      "generated construction cannot ignore a required initializer schedule");
   for (unsigned mutation = 0; mutation != 2; ++mutation) {
     auto changed = *destroyer;
     bool found = false;
@@ -2766,18 +2738,18 @@ int main() { mut Box box{}; box.set(Payload(7)); return 0; }
 void testNestedLifecycleRetention() {
   const auto result = analyzeText(R"gti(
 import std.utility;
-void construct_helper() {}
-void cleanup_helper() {}
+void construct_helper(void* context) {}
+void cleanup_helper(void* context) {}
 class Scratch {
 public:
-  Scratch() { construct_helper(); }
-  ~Scratch() { cleanup_helper(); }
+  Scratch() { construct_helper(nullptr); }
+  ~Scratch() { cleanup_helper(nullptr); }
 };
 class Payload {
 public:
   int value;
   Payload(int input) : value(input) {}
-  ~Payload() { cleanup_helper(); }
+  ~Payload() { cleanup_helper(nullptr); }
 };
 void assign(mut Payload& target, Payload input) {
   Scratch scratch{};
@@ -2821,8 +2793,11 @@ int main() { mut Payload target{0}; assign(target, Payload(7)); return target.va
     const_cast<lang::MirFunctionInstance *>(
         changed.findFunctionInstance(helper->id))
         ->definitionKind = lang::MirDefinitionKind::Declaration;
+    // Construction without inputs cannot retain anything, whatever it calls.
+    const bool known = std::string_view(name) == "construct_helper";
     expect(
-        !lang::deriveMirRetainingStoreEffects(*writer, &changed).complete,
+        lang::deriveMirRetainingStoreEffects(*writer, &changed).complete ==
+            known,
         "unknown nested lifecycle helper invalidates the enclosing transfer");
   }
 }

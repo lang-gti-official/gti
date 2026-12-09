@@ -4643,10 +4643,9 @@ activated by the producer's parameter block spans the shared suffix.
 
 **Lowering rules.** A step is shared only when its meaning does not depend on
 the path that reaches it:
-- A drop's failure propagation must equal its destructor's own summary. A
-  drop proved to retire a moved-from shell has no destructor on that path,
-  but the proof walks back to its producer, so the drop stays in its edge's
-  private prefix.
+- A drop proved to retire a moved-from shell has no destructor on that path.
+  It is shared only between failure edges that all have the proof, which walks
+  back through every edge into the shared cleanup.
 - A fallible call ends its temporary argument loans in reverse order in its
   own failure successor, after any provisional result loan. This prefix stays
   private so the following cleanup can join a shared continuation.
@@ -6731,6 +6730,17 @@ loan, and the element-owner and element loans may name that loan directly
 instead of a read-only child. Verification still requires the declared
 element access to be read-only in that case, and a mutable element access
 requires a mutable range loan.
+
+A mutable plan whose `disjointElements` holds lends elements that never
+overlap. Loan verification uses this for a parentless shared Stored group that
+a call or construction borrows from that plan's element, from a reborrow of it,
+or from a value holding only such borrows: once the traversal
+has entered its increment block, the group no longer conflicts with accesses
+and reborrows made through the plan's own range loan. From the group's producer
+until that edge it conflicts as usual, on any path. Only the traversal's hidden
+bindings may carry the range loan, so every access that does not go through it
+conflicts throughout: one to the owner after the loop, or the borrow that
+starts another traversal.
 
 Verification requires semantic, HIR, and MIR access modes to agree; a mutable
 element loan must be a non-escaping child of the exact mutable range parent.

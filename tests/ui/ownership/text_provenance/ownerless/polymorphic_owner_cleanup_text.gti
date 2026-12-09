@@ -1,9 +1,10 @@
-// A polymorphic owner's cleanup is resolved only when every complete object
-// the program can put in it cleans up privately. One implementation whose
-// cleanup has unresolved effects leaves every owner of its interface
-// unresolved, even in a callee that never receives that implementation.
+// An owner's cleanup may have unresolved effects, but not on text that it never
+// receives: passing borrowed text beside such an owner is accepted.
+//@ check-pass
 import std.memory;
 import std.string;
+
+extern "C" { void opaque_effect(void* context); }
 
 struct Registry {
   mut std::string_view title = "";
@@ -19,7 +20,7 @@ public:
 class Logged : public Shape {
 public:
   Logged() = default;
-  ~Logged() { std::println("dropped"); }
+  ~Logged() { unsafe { opaque_effect(nullptr); } }
   int32_t sides() override { return 0; }
 };
 
@@ -42,13 +43,13 @@ void launch<Start>(Start& start) {
 }
 
 int main() {
-  // A captured view of a local owner needs the callee's effects resolved.
+  // A captured view of a local owner.
   std::string owner = std::string("Agency");
   std::string_view name = owner.view();
   launch([name](mut Context& cx) -> void {
-    cx.open(name, triangle());  //~ ERROR GTI-S2045
+    cx.open(name, triangle());
   });
-  // A captured view of literal text is ownerless, so it needs no resolution.
+  // A captured view of literal text.
   std::string_view literal = "Agency";
   launch([literal](mut Context& cx) -> void {
     cx.open(literal, triangle());

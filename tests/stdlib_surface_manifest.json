@@ -8233,6 +8233,48 @@
       ]
     },
     {
+      "id": "ref-cell.executable",
+      "source": "stdlib/std/ref_cell.gti",
+      "status": "executable",
+      "operations": [
+        "std::ref_cell::borrow",
+        "std::ref_cell::borrow_mut",
+        "std::ref_cell::get_mut",
+        "std::ref_cell::into_inner",
+        "std::ref_cell::ref_cell",
+        "std::ref_cell::replace",
+        "std::ref_cell::swap",
+        "std::ref_cell::take",
+        "std::ref_cell::try_borrow",
+        "std::ref_cell::try_borrow_mut",
+        "std::ref_cell_guard::operator bool",
+        "std::ref_cell_mut_guard::operator bool"
+      ],
+      "test_paths": [
+        "tests/ui/stdlib/ref_cell/borrow_rules.gti",
+        "tests/ui/stdlib/ref_cell/failure_release.gti",
+        "tests/ui/stdlib/ref_cell/read_while_write.gti",
+        "tests/ui/stdlib/ref_cell/shared_mutation.gti",
+        "tests/ui/stdlib/ref_cell/text_buffer.gti",
+        "tests/ui/stdlib/ref_cell/thread_transfer.gti",
+        "tests/ui/stdlib/ref_cell/whole_value.gti",
+        "tests/ui/stdlib/ref_cell/write_while_read.gti",
+        "tests/ui/stdlib/ref_cell/write_while_write.gti"
+      ],
+      "required_instantiations": [
+        "default execution profile",
+        "shared_ptr and weak_ptr owners",
+        "moved guards",
+        "conflicts reported at the caller",
+        "release during failure unwinding"
+      ],
+      "evidence": [
+        "docs/language/ownership-and-lifetimes.md",
+        "stdlib/std/ref_cell.gti",
+        "tests/ui/stdlib/ref_cell"
+      ]
+    },
+    {
       "id": "regex.dangling-results",
       "source": "stdlib/std/regex.gti",
       "status": "unsupported",

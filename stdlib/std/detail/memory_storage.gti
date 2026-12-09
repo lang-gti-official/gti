@@ -971,7 +971,7 @@ public:
   bool operator==(sparse_iterator<T, Reverse>& other) { return this.position == other.position; }
 };
 
-export class sparse_mut_iterator<std::storage_element T, uint64_t Reverse = 0> {
+export [[unsafe_disjoint]] class sparse_mut_iterator<std::storage_element T, uint64_t Reverse = 0> {
   mut gti_internal::sparse_slots<T>& slots;
   mut size_t position;
 public:

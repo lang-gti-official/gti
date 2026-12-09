@@ -114,6 +114,12 @@ worklist:
   and bases, because templates are emitted whether or not they are
   instantiated.
 
+Machine code holds only what the program reaches. A backend that says so
+(`Backend::reachedCodeOnly`) gets `HirLoweringScope::executableRootsOnly`, which
+seeds the hosted entry, the exports, the C functions with a body, and the C
+functions that attach and detach a thread. A class of the standard library or of
+a checked package then also has no separate copy of its field initializers.
+
 It then seeds every other declaration exactly as complete lowering does, and
 drains the worklist again. `HirLoweringScope::completeDeclarations` narrows
 that second seeding to the given top-level declaration ranges. Artifact builds

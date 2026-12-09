@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -129,6 +130,9 @@ struct BuildCacheResult {
   std::size_t checkedPackageFunctions = 0;
   std::size_t importedPackageInstances = 0;
   std::size_t toolchainFunctions = 0;
+  // Dependency package bodies compiled from source (LlvmPackageCode's
+  // sourceCompiled).
+  std::vector<std::string> sourceCompiledPackageBodies;
   // How a rebuild after an edit went.
   std::string edit;
   // Why a precompiled standard library that is present was not used.
@@ -422,5 +426,10 @@ struct ExecutableBuildResult {
 [[nodiscard]] ExecutableBuildResult
 buildExecutable(const ExecutableBuildRequest &request,
                 ProgressObserver *progress = nullptr);
+
+// Starts learning what every build's identity says about the compilers, so
+// that a build which needs it later does not wait for it.
+[[nodiscard]] std::future<void>
+identifyCompilers(std::vector<std::string> compilers);
 
 } // namespace lang::driver

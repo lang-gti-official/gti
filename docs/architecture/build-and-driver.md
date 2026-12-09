@@ -910,9 +910,10 @@ each optimizer pass (`mir-pass` with the pass name as detail, plus
 `mir-verify-output-coherence`), the lowered-program builder's verification
 and collection steps (`lowered-verify-*`, `lowered-collect`), the LLVM backend
 (`llvm-admission`, `llvm-admission-inventory`, `llvm-lower`,
-`llvm-module-transforms`, `llvm-optimize`, `llvm-codegen`, and
-`llvm-codegen-unit`, with LLVM pass events inside optimization), HIR's concrete instance analyses (`hir-instance-analysis`
-with the declaration as detail, `hir-verify-plans`), staged constant
+`llvm-module-transforms`, `llvm-optimize`, `llvm-codegen`,
+`llvm-partition`, `llvm-unit-load` and `llvm-codegen-unit`, with LLVM pass
+events inside optimization), HIR's concrete instance analyses
+(`hir-instance-analysis` with the declaration as detail, `hir-verify-plans`), staged constant
 evaluation (`constexpr-staged-*`, `constexpr-for`), the safety analysis
 (`mir-safety-analysis`) and the optimization coherence verifier's replays
 (`coherence-*`). Regions nest, so a viewer's self time, not the sum of
@@ -945,6 +946,15 @@ the edit can affect and not the size of the program.
 that may only be lowered. The counts on an example are an illustration; the
 bounds in that test are the record.
 
+A consumer of compiled packages compiles their generic instances itself, as
+rustc does. Its cache line also reports `compiled N non-generic package bodies
+from source (file:line, ...)`: the functions, constructors and destructors of
+dependency packages that it defined from source because the package did not
+precompile them (the LLVM session counts them from the bodies it emits).
+`gti-test --package` records that count per test and compares it between runs
+([tests/ui/README.md](../../tests/ui/README.md#package-form)), so a change
+that keeps more library code out of packages fails the daily slow tier.
+
 ### LLVM code generation units
 
 `gti app.gti --codegen-units 8 --codegen-threads 4` splits machine-code
@@ -955,8 +965,8 @@ the unit count and available hardware threads. `gti build --all` caps each
 child's workers by the hardware budget divided by concurrent target builds.
 
 Hosted LLVM project executable and test builds default to incremental compilation
-with eight code generation units. Use `--no-incremental` to select whole-target
-code generation. An explicit `--codegen-units N` selects the specified existing
+with eight code generation units, or 16 at `-O2` and `-O3`. Use
+`--no-incremental` to select whole-target code generation. An explicit `--codegen-units N` selects the specified existing
 partition policy, and combining it with `--incremental` selects incremental
 partitioning with that count. Library producers, compiled imports and build
 reports retain their existing artifact modes by default. On an eligible
@@ -1069,9 +1079,10 @@ The table keeps at most 8,192 entries and 8 MiB of keys and values from the
 current build. It contains no borrow proofs for the caller.
 
 GTI generates initial LLVM IR on a target miss, except for the functions that
-[an edit leaves alone](#rebuilding-edited-functions). Optimized builds, debug
-information and LLVM constructs requiring whole-module treatment keep the
-whole-module pipeline, followed by machine-code unit reuse where supported.
+[an edit leaves alone](#rebuilding-edited-functions). Debug information and
+LLVM constructs requiring whole-module treatment keep the whole-module
+pipeline, followed by machine-code unit reuse where supported. Optimized
+builds are [divided differently](#optimizing-in-units).
 
 Eligible native C, C++, Objective-C and Objective-C++ inputs, including those
 from dependency packages, also reuse individual objects. Each key includes
@@ -1099,6 +1110,57 @@ the Mach-O debug map's temporary object paths from the staged executable.
 LLDB finds the dSYM by UUID, and worker-count changes leave the executable
 bytes stable. The cache fingerprints both symbol collection and stripping tools.
 
+#### Optimizing in units
+
+At `-O2` and `-O3` an incremental executable or test build divides the program
+before LLVM optimizes it, as rustc does. Each unit then goes through the whole
+LLVM pipeline and machine-code generation on a worker of its own.
+
+- Unit zero has the program's data. Half of the others are for the application
+  and the rest for packages and the standard library. Each half uses only as many
+  as its size asks for, and a small program is all in one, so that LLVM sees
+  everything. A hash of a function's
+  name places it. A package's own functions go by the name of their source
+  instead. A generic instance or closure belongs to the application if any
+  of its type arguments does, so editing a callback leaves the library that
+  calls it alone.
+- A unit also holds a copy of each small function it can reach in
+  other units, and the value of each small constant, so that LLVM can inline
+  them and see what they do with a pointer. Size is the work left once locals
+  are in registers, not counting paths that only a failure takes. Standard
+  library code, generic instances and generated code have the larger limit.
+  Only a unit with application code copies application functions.
+- Anything else a unit refers to is declared, with the ABI it would have
+  between two object files. The scalar-result rewrite happens before the
+  division. Other changes of a function's signature only happen to functions that
+  are internal to the unit.
+
+The bitcode of a unit is the only input of its worker and the key of its
+object in the cache. `src/compiler/llvm/optimized_units.h` states what it may
+contain. An edit therefore rebuilds the units that define the function or hold
+a copy of it. It can also rebuild a unit that gained or lost a private function
+that others refer to. Names that the program numbers as a whole are replaced by
+a digest of the source declaration or of the generated code. Copies and the
+source locations of failures are numbered within the unit; unit zero has a table
+of locations for each. Declaring something new does not disturb the rest.
+
+An application unit imports library functions, as ThinLTO does: LLVM can inline
+the copy, and otherwise calls the one in the library unit. The library unit says
+what LLVM found out about each function and shares the body of each that is
+small once simplified, so application units wait for that. The cache keeps it
+with the unit's object. Copies in a library unit, and of application functions,
+are internal. LLVM infers attributes for those, which the same unit needs.
+
+rustc makes its copies from MIR that it already optimized. GTI has the complete
+module in memory, so it chooses the copies from that and writes it to bitcode
+once; each worker loads the bodies that its unit holds.
+
+Virtual calls get their guarded direct calls before the division, with a limit
+on the number in each unit. Each unit has its own copy of a dispatch table.
+The address of an adapter, callback or text literal is the same in all units.
+
+Debug information, instrumentation, emitted LLVM IR, libraries and explicit
+`--codegen-units` without `--incremental` keep the whole-module pipeline.
 
 ### Rebuilding edited functions
 
@@ -4064,21 +4126,25 @@ Version 9 also records which inputs a function's result may hold, which inputs
 hold another after the call, and whether the producer could determine all of
 them. A caller's borrow checking combines these facts for the functions it
 reaches through any number of calls, so a bound function must answer as its
-body would. A function that reads values held by one of its inputs' storage has
-no native entry, because callers also inspect that body. An archive of an older
+body would. A function that returns a reference or other borrow and reads values
+held by one of its inputs' storage has no native entry, because callers also
+inspect that body. An archive of an older
 version binds no entries.
 
-A native entry can also name scalar globals owned by its package. MIR
-computes the transitive read and write set. It is the summary a consumer
+A native entry can also name globals and thread-local variables of a package.
+MIR computes the transitive read and write set. It is the summary a consumer
 derives when it checks the same source body, so binding the entry admits the
 same programs as compiling it. Raw dereferences and native callees keep their
 explicit unsafe obligations in both forms. LLVM independently follows direct
-calls and scalar loads and stores, including cycles, and requires exact
-agreement before emitting the entry. The application retains its
-initialization plan. Matching weak definitions coalesce into one storage
+calls and accesses, including cycles, and emits an entry only if the summary
+covers what the code can reach. A summary may say that the function can access
+any storage, as one that calls unknown code does; the caller then assumes so.
+If a summary makes borrow checking reject the caller, the program is judged by
+the package's sources instead, which say which part of the storage is used. The
+application retains its initialization plan, including cleanup. Matching weak definitions coalesce into one storage
 location, so writes from either side are visible to the other. A missing
-or ambiguous root, address escape, thread-local storage or an unknown
-summary prevents reuse of the affected closure.
+or ambiguous root, or storage without a name of its own, such as a static member
+or an internal global, prevents reuse of the affected closure.
 
 Before demanding a body, HIR discovery looks up the resolved instance. A hit
 installs a signature, including its parameter bindings, and leaves MIR to
@@ -4092,8 +4158,8 @@ object share private definitions. Exclusions propagate backwards through the
 call graph, including cycles. References to unbound storage, virtual dispatch
 and nonportable operations keep their callers on the ordinary path. A call
 through a function pointer and the adapters that turn a function into one are
-portable, as are the bodies of unsafe functions, whose obligations stay with
-their callers. A call to an extern C function declared in the package's source
+portable, as are C callbacks and the bodies of unsafe functions, whose
+obligations stay with their callers. A call to an extern C function declared in the package's source
 closure is portable too: the object imports that symbol by name, the archive
 lists those imports, and every verification of the object admits exactly them.
 The application's native link supplies them as it does for the same calls
@@ -4107,12 +4173,12 @@ requires ordinary checking.
 An optimized producer leaves some definitions without an entry, so that its
 consumers compile and can inline them. The rule is rustc's: a function that
 stays under 100 LLVM instructions with everything it calls inlined, and every
-generic instance. Unlike rustc, a package keeps entries for the instances of
-its own generics and over its own types, such as a `std::vector` of one of its
-classes: a consumer would compile the same code again. Instances of the
-standard library over other types always compile in the consumer, so the speed
-of a loop over a `std::vector<int>` does not depend on which packages also use
-one. A development producer has an entry for every definition that can have
+generic instance. Unlike rustc, a package keeps entries for instances over its
+own types, such as a `std::vector` of one of its classes, and for instances of at
+least 400 instructions. A consumer would compile the same code again, and inline
+neither. Other instances always compile in the consumer, so the speed of a loop
+over a `std::vector<int>` does not depend on which packages also use one. A
+development producer has an entry for every definition that can have
 one.
 
 A consumer never generates LLVM text to decide whether an entry matches. In

@@ -1,0 +1,9 @@
+// A guard cannot leave the function that owns its cell.
+import std.ref_cell;
+
+std::ref_cell_guard<int> escape() {
+  std::ref_cell<int> cell{1};
+  return cell.borrow();  //~ ERROR GTI-S2127
+}
+
+int main() { return *escape(); }

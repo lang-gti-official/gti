@@ -1,0 +1,44 @@
+// Views and invocation pointers carry mutable and read-only reference results.
+//@ run-pass
+//@ package-fails: as a library, an invocation pointer loses its safe signature (internal compiler error)
+import std.functional;
+struct Counter { mut int n = 0; Counter() = default; };
+struct Page { mut Counter counter{}; mut Counter other{}; Page() = default; };
+
+class Counting {
+  mut int calls = 0;
+public:
+  Counting() = default;
+  mut Counter&<a> operator()<lifetime a>(mut Page&<a> page) mut {
+    this.calls++;
+    page.other.n = this.calls;
+    return page.counter;
+  }
+};
+mut Counter& other(mut Page& page) { return page.other; }
+void write(std::function_ref<mut Counter&(mut Page&)> f, mut Page& page) { f(page).n += 1; }
+mut Counter&<a> relay<lifetime a>(std::function_ref<mut Counter&(mut Page&)> f, mut Page&<a> page) { return f(page); }
+int main() {
+  mut Page page{};
+  int amount = 2;
+  auto find = [&amount](mut Page& q) -> mut Counter& {
+    q.counter.n += amount;
+    return q.counter;
+  };
+  std::function_ref<mut Counter&(mut Page&)> view{find};
+  write(view, page);
+  relay(view, page).n += 1;
+  if (page.counter.n != 6) { return 1; }
+  mut Counting counting{};
+  {
+    mut std::function_ref<mut Counter&(mut Page&) mut> exclusive{counting};
+    exclusive(page).n = 0;
+    exclusive(page).n = 3;
+  }
+  if (page.counter.n != 3 || page.other.n != 2) { return 2; }
+  std::function_ptr<mut Counter&(mut Page&)> pointer{other};
+  pointer(page).n = 9;
+  std::function_ptr<mut Counter&(mut Page&)> captureless{[](mut Page& q) -> mut Counter& { return q.counter; }};
+  captureless(page).n = 9;
+  return page.counter.n - page.other.n;
+}

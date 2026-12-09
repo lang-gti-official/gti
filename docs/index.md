@@ -201,6 +201,7 @@ while canonical language documents continue to describe actual support.
   — implemented container/envelope foundation and the separate-compilation design boundary.
 
 - [033: Checked immediate arguments](decisions/033-checked-immediate-arguments.md)
+- [034: Single-thread ref_cell](decisions/034-single-thread-ref-cell.md)
   — final-tier constant construction and explicit runtime formatting.
 
 Decision records explain why a significant rule exists. They are not a second

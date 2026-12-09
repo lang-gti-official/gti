@@ -1,0 +1,3 @@
+// A disjoint-elements assertion occurs once.
+[[unsafe_disjoint, unsafe_disjoint]] struct Invalid {};  //~ ERROR GTI-S2059
+int main() { return 0; }

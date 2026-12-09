@@ -1,0 +1,6 @@
+import framework;
+using Signature = void();
+int main() {
+  ui::Holder<Signature> holder{};
+  return holder.size() - 3;
+}

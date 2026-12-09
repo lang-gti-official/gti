@@ -1,0 +1,40 @@
+// Text a caller passes, and any part of it, can be stored where the caller can account for it.
+//@ run-pass
+import std.string;
+import std.vector;
+class Note {
+public:
+  mut std::string body;
+  Note() : body("a text long enough to be on the heap") {}
+  std::string_view text() { return this.body.view(); }
+  std::string_view edited() mut { this.body = std::string("another text that is on the heap"); return this.body.view(); }
+};
+class List {
+public:
+  mut std::vector<std::string_view> items{};
+  List() {}
+  void add(std::string_view item) mut { this.items.push_back(item); }
+};
+void add(mut std::vector<std::string_view>& out, std::string_view text) {
+  out.push_back(text);
+}
+void addPart(mut std::vector<std::string_view>& out, std::string_view text) { out.push_back(text.substr(1)); }
+void addKept(mut std::vector<std::string_view>& out, std::string_view text) {
+  std::string_view kept = text.substr(2);
+  out.push_back(kept.substr(1));
+}
+int main() {
+  mut std::vector<std::string_view> out{};
+  add(out, "literal");
+  addPart(out, "literal");
+  addKept(out, "literal");
+  mut List list{};
+  list.add("literal");
+  if (!(out[2] == "eral")) { return 6; }
+  if (!(list.items[0] == "literal")) { return 7; }
+  Note note{};
+  mut std::vector<std::string_view> local{};
+  local.push_back(note.text());
+  if (!(local[0].size() == 36)) { return 8; }
+  return 0;
+}

@@ -1,0 +1,21 @@
+// Text stored from a span of a container that borrows its own text can be read back.
+//@ run-pass
+import std.span;
+import std.string;
+import std.string_view;
+import std.vector;
+
+void add(mut std::vector<std::string_view>& list, std::span<std::string_view> texts) {
+  for (auto text : texts) list.push_back(text);
+}
+
+int main() {
+  std::string owner{"hello"};
+  mut std::vector<std::string_view> source{};
+  source.push_back(owner.view());
+  mut std::vector<std::string_view> list{};
+  add(list, source.as_span());
+  std::span<std::string_view> named = source.as_span();
+  add(list, named);
+  return int(list[0].size() + list[1].size()) - 10;
+}

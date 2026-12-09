@@ -531,10 +531,17 @@ public:
   bool lateDemandReady = false;
   // Needs left for the request (see SemanticVisitor::unmetBodyDemands).
   [[nodiscard]] std::vector<const FunctionDecl *> unmetBodyDemandList() const {
-    return requestSession.bodyContext == nullptr
-               ? std::vector<const FunctionDecl *>{}
-               : requestSession.bodyContext->outstandingNeeds();
+    auto needs = requestSession.bodyContext == nullptr
+                     ? std::vector<const FunctionDecl *>{}
+                     : requestSession.bodyContext->outstandingNeeds();
+    needs.insert(needs.end(), initializerBodyNeeds.begin(),
+                 initializerBodyNeeds.end());
+    return needs;
   }
+  // Bound package functions that may access storage, and that code outside
+  // main reaches.
+  std::vector<const FunctionDecl *> initializerBodyNeeds;
+  void needInitializerBody(ProgramEffectOwner owner);
   // A late batch broke an equivalence condition after analysing; the
   // analysis must be repeated with lateDemandedBodies required.
   bool lateDemandFailed = false;
@@ -585,6 +592,11 @@ public:
   // A deferred checked package definition the application binds to its
   // native entry: reaching it is no reason to analyse it or its callees.
   [[nodiscard]] bool boundPackageBody(const FunctionDecl &declaration) const;
+  // Whether the toolchain or a package's own build checked the declaration
+  // `name` names.
+  [[nodiscard]] bool declarationChecked(const Token &name) const;
+  // The same, of a whole unit.
+  [[nodiscard]] bool unitChecked(SourceUnitId id) const;
   // check() for an adopted preamble.
   [[nodiscard]] bool checkResumed(const Program &program);
   // The registration passes over `declarations`, honouring registrationFloor
@@ -716,7 +728,8 @@ public:
       std::vector<const FunctionDecl *> demanded;
       for (const FunctionId id : consulted) {
         const FunctionInfo *function = semanticModel.findFunction(id);
-        if (function != nullptr && pendingDeferredBody(function->declaration))
+        if (function != nullptr && pendingDeferredBody(function->declaration) &&
+            !boundPackageBody(*function->declaration))
           demanded.push_back(function->declaration);
       }
       std::vector<const FunctionDecl *> heldBack;
@@ -1613,6 +1626,10 @@ private:
     // This binding holds a borrowed dependency (a reference's referent or a
     // borrowed-state value's owner), whatever loan records that dependency.
     bool retainsDependency = false;
+    // This local text view holds an owner's text, though MIR alone records its
+    // loan: a view made through a mutable reference. A call that relays it
+    // yields that owner's text.
+    bool viewsOwnerText = false;
     // This reference binding designates a reference stored in an enum
     // payload, selected by a switch pattern or reborrowed at that same
     // referent. A binding fact, independent of any loan record.
@@ -1890,6 +1907,7 @@ private:
     bool unsafeOwned = false;
     // `[[not_across_await]]`: values may not be live across a suspension.
     bool notAcrossAwait = false;
+    bool unsafeDisjoint = false;
     bool compilerPrivate = false;
     CompilerCapabilityTypeKind compilerCapability =
         CompilerCapabilityTypeKind::None;
@@ -1913,6 +1931,7 @@ private:
   struct CapabilityPolicyRegistration {
     std::optional<Token> unsafeOwnedSource;
     std::optional<Token> notAcrossAwaitSource;
+    std::optional<Token> unsafeDisjointSource;
     ConcurrencyCapabilityPolicy transfer =
         ConcurrencyCapabilityPolicy::Structural;
     ConcurrencyCapabilityPolicy share = ConcurrencyCapabilityPolicy::Structural;
@@ -2707,6 +2726,8 @@ private:
     std::vector<SymbolId> locals;
   };
   [[nodiscard]] TextValueSources textValueSources(const Expr *expression) const;
+  // Names a local that holds an owner's text, as Symbol::viewsOwnerText says.
+  [[nodiscard]] bool viewsOwnerText(const Expr *expression) const;
   // A local view (a by-value text local or parameter of a body) and whether
   // it holds text a lambda capture provided.
   [[nodiscard]] std::optional<SymbolId>
@@ -3179,6 +3200,11 @@ private:
   [[nodiscard]] std::optional<std::vector<BorrowAlternativePath>>
   storedBorrowAlternativeInventory(const SemanticType &type);
 
+  // Answers `query` for `type` from the sealed catalog's `fact`, asking once.
+  template <typename Fact, typename Query>
+  [[nodiscard]] auto typeFact(const SemanticType &type, Fact fact,
+                              Query query) const;
+
   enum class StoredReferenceQuery { SymbolicPaths, CompleteInventory };
   [[nodiscard]] std::optional<std::vector<StoredReferencePath>>
   collectStoredReferencePaths(const SemanticType &type,
@@ -3275,6 +3301,10 @@ private:
   // A result written with a region.
   [[nodiscard]] static bool
   hasExplicitBorrowContract(const FunctionDecl &syntax);
+  // Whether a region the function binds names its still-symbolic pack as a
+  // supplier of the result, as in `R&<a> invoke<lifetime a>(Args<a>... args)`.
+  [[nodiscard]] bool
+  packSuppliesResultRegion(const FunctionInfo &function) const;
   // Whether a callable pattern method's result, as this instance types it,
   // borrows from its invocation lanes (see callablePatternResultPack).
   [[nodiscard]] bool
@@ -4161,7 +4191,8 @@ private:
                           const std::vector<GenericParameterInfo> &parameters,
                           GenericSubstitution &substitution,
                           const Token &argumentToken,
-                          const ExprPtr *expression = nullptr);
+                          const ExprPtr *expression = nullptr,
+                          const GenericSubstitution *prescribed = nullptr);
 
   bool applyFunctionTypeArguments(
       CallableCandidate &function,
@@ -4170,12 +4201,17 @@ private:
       const std::vector<SemanticType> &argumentTypes, const ExprList &arguments,
       const Token &paren, bool checkedArguments = false);
 
+  // `prescribed` holds the arguments the call writes explicitly. They are not
+  // deduced: an argument of another type is a conversion for the later
+  // argument match to accept or reject, not a deduction conflict. A written
+  // trailing pack must still equal the pack an argument spells.
   [[nodiscard]] bool tryInferTypeArguments(
       const SemanticType &pattern, const SemanticType &argument,
       const std::vector<GenericParameterInfo> &parameters,
       GenericSubstitution &substitution, const ExprPtr *expression = nullptr,
       GenericParameterId *conflictingParameter = nullptr,
-      bool *conflictingValueParameter = nullptr) const;
+      bool *conflictingValueParameter = nullptr,
+      const GenericSubstitution *prescribed = nullptr) const;
 
   [[nodiscard]] bool tryInstantiateFunction(
       const CallableCandidate &candidate,
@@ -4371,9 +4407,16 @@ private:
   symbolicRangeMemberReturnType(const SemanticType &rangeType,
                                 std::string_view member) const;
 
-  [[nodiscard]] std::vector<SemanticType>
-  symbolicCallableResultTypes(const SemanticType &receiver,
-                              std::span<const SemanticType> arguments) const;
+  // The result a structural invocation requirement states. A reference result
+  // also states the invocation argument its region names.
+  struct SymbolicCallableResult {
+    SemanticType type = SemanticType::Unknown;
+    std::optional<std::size_t> borrowArgument;
+    bool operator==(const SymbolicCallableResult &) const = default;
+  };
+  [[nodiscard]] std::vector<SymbolicCallableResult>
+  symbolicCallableResults(const Call &call, const SemanticType &receiver,
+                          std::span<const SemanticType> arguments) const;
   [[nodiscard]] std::vector<CallableCandidate> symbolicOperatorRequirements(
       OverloadedOperator kind, const SemanticType &receiverType,
       std::span<const SemanticType> argumentTypes) const;
@@ -5224,6 +5267,12 @@ private:
 
   void reportCompilerPrivateDeclaration(const Token &name);
 
+  // SourceGraph::isDeclarationVisible, which every declaration asks of every
+  // unit, searching for the units a unit sees only once.
+  [[nodiscard]] bool declarationVisibleTo(SourceUnitId requester,
+                                          SourceUnitId declaration,
+                                          std::size_t nameOffset) const;
+
   template <typename Callback>
   void forEachSourceConsumer(SourceUnitId declaration, bool compilerPrivate,
                              std::size_t nameOffset, Callback callback) {
@@ -5234,7 +5283,7 @@ private:
       return;
     }
     for (const SourceUnit &unit : sourceGraph->sourceUnits()) {
-      if (sourceGraph->isDeclarationVisible(unit.id, declaration, nameOffset) &&
+      if (declarationVisibleTo(unit.id, declaration, nameOffset) &&
           (!compilerPrivate || isCompilerTrustedUnit(unit.id))) {
         callback(unit.id);
       }
@@ -5409,6 +5458,11 @@ private:
   [[nodiscard]] bool validateClassPathAliases(const NamePath &path,
                                               const Token &use);
   void resolveClassGenericDefaults(ClassId id);
+  // Checks the constraints that class and enum default resolution deferred,
+  // at the declaration's lexical position.
+  void validateNominalGenericDefaults(
+      const std::vector<GenericParameter> &parameters,
+      const std::vector<GenericParameterInfo> &resolved);
 
   [[nodiscard]] std::vector<GenericParameterInfo>
   makeClassPatternParameters(const ClassDecl &declaration,
@@ -7012,6 +7066,13 @@ private:
 
   [[nodiscard]] bool
   freshTemporaryMethodSupported(const CallableCandidate &function) const;
+
+  [[nodiscard]] bool
+  freshTemporaryMutableArrow(const CallableCandidate &function) const;
+
+  // `temporary->`, where `operator->` borrows a temporary that itself stores
+  // a reference.
+  [[nodiscard]] bool temporaryCarrierArrow(const Get &member) const;
   // A read-only method that returns one direct text field of its receiver
   // (L-OWN-02).
   [[nodiscard]] bool
@@ -7190,13 +7251,20 @@ private:
 
   void validateProjectedPlaceRead(const Expr &expression);
 
+  // The receiver is read before the arguments, but used after them: an
+  // argument must not have moved it.
+  [[nodiscard]] bool validateCallReceiverAvailable(const SemanticPlace &place,
+                                                   const Token &use,
+                                                   const Token &location);
+
   SemanticType analyzeProjectionBase(const ExprPtr &expression);
 
   void requireInitializedReceiver(const Token &location);
 
   [[nodiscard]] bool packRequiresMove(const SemanticType &type) const;
 
-  void reportUnavailableValue(const Token &use, const Symbol &symbol);
+  void reportUnavailableValue(const Token &use, const Symbol &symbol,
+                              std::string_view name = {});
 
   [[nodiscard]] static ValueState mergedValueState(ValueState left,
                                                    ValueState right);
@@ -7639,6 +7707,20 @@ private:
     // or independently rebound registry receives a new one.
     using Seal = std::shared_ptr<const std::vector<std::size_t>>;
     Seal sealedShape;
+    // What these declarations say of a type with no parameter or lambda in it,
+    // once asked. Shared with the forks that share the declarations.
+    struct TypeFacts {
+      std::optional<SemanticTypeTraits> traits;
+      std::optional<std::optional<std::vector<StoredReferencePath>>> paths;
+      std::optional<std::optional<std::vector<StoredReferencePath>>> inventory;
+      // Generic enums among its parts, which each model asked must record.
+      std::vector<SemanticType> enums;
+    };
+    struct TypeHash {
+      std::size_t operator()(const SemanticType &type) const;
+    };
+    std::shared_ptr<std::unordered_map<SemanticType, TypeFacts, TypeHash>>
+        typeFacts;
 
     SemanticCatalog() = default;
     SemanticCatalog(SemanticCatalog &&) noexcept = default;
@@ -8144,6 +8226,7 @@ private:
     bool allowPackTypeReference = false;
     bool resolvingGenericTypeDefault = false;
     bool deferringTypeAliasConstraints = false;
+    bool deferringNominalDefaultConstraints = false;
     std::vector<DeferredInlineConceptConstraint>
         deferredInlineConceptConstraints;
     LoanFlowState loanFlow;
@@ -8777,6 +8860,8 @@ private:
       requestSession.resolvingGenericTypeDefault;
   bool &deferringTypeAliasConstraints =
       requestSession.deferringTypeAliasConstraints;
+  bool &deferringNominalDefaultConstraints =
+      requestSession.deferringNominalDefaultConstraints;
   std::vector<DeferredInlineConceptConstraint>
       &deferredInlineConceptConstraints =
           requestSession.deferredInlineConceptConstraints;
@@ -8838,6 +8923,10 @@ private:
 
   TargetInfo target;
   const SourceGraph *sourceGraph = nullptr;
+  // By requester and declaring unit: 0 until asked, else 1 or 2 if visible.
+  mutable std::vector<std::vector<std::uint8_t>> visibleUnits;
+  // Collects the generic enums the type query in progress asks for.
+  mutable std::vector<SemanticType> *enumsAsked = nullptr;
   const SourceManager *sources = nullptr;
   // The written `async int main` can be the body of its generated entry.
   bool asyncProgramEntryBound = false;

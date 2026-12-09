@@ -1,0 +1,46 @@
+// Text stored through a reference to a temporary span cannot be used after its source or owner changes.
+import std.span;
+import std.string;
+import std.string_view;
+import std.vector;
+
+class Names {
+public:
+  mut std::vector<std::string_view> list{};
+  Names() = default;
+  void add(std::span<std::string_view>& texts) mut {
+    for (auto& text : texts) this.list.push_back(text);
+  }
+};
+
+uint64_t grown() {
+  mut std::vector<std::string_view> source{};
+  source.push_back("literal");
+  mut Names names{};
+  names.add(source.as_span());
+  source.push_back("another"); //~ ERROR GTI-S2017
+  return names.list[0].size();
+}
+
+uint64_t changed(bool store) {
+  mut std::string owner{"text"};
+  mut std::vector<std::string_view> source{};
+  source.push_back(owner.view());
+  mut Names names{};
+  if (store) names.add(source.as_span());
+  owner.clear(); //~ ERROR GTI-S2017
+  return names.list[0].size();
+}
+
+uint64_t ended() {
+  mut Names names{};
+  {
+    std::string owner{"text"};
+    mut std::vector<std::string_view> source{};
+    source.push_back(owner.view());
+    names.add(source.as_span());
+  }
+  return names.list[0].size(); //~ ERROR GTI-S2017
+}
+
+int main() { return int(grown() + changed(true) + ended()); }

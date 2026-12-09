@@ -114,6 +114,7 @@ SourceGraph SourceLoader::load(
     bool includePackageInterfaces) {
   diagnostics.clear();
   states.clear();
+  loadedPaths.clear();
   flagIndependentUnits.clear();
   packageMetadataSources.clear();
   graph.clear();
@@ -733,6 +734,14 @@ SourceLoader::canonicalPath(const std::filesystem::path &path) {
   return error ? absolute.lexically_normal() : canonical;
 }
 
+const std::filesystem::path &
+SourceLoader::loadedPath(const std::filesystem::path &path) const {
+  const auto [found, missing] = loadedPaths.try_emplace(path.string());
+  if (missing)
+    found->second = canonicalPath(path);
+  return found->second;
+}
+
 bool SourceLoader::isImportPathSegment(std::string_view segment) {
   if (segment.empty()) {
     return false;
@@ -838,7 +847,7 @@ std::optional<std::string> SourceLoader::standardLibraryNameForExistingPath(
 std::optional<std::string> SourceLoader::standardModuleNameForExistingPath(
     const std::filesystem::path &path) const {
   for (const std::filesystem::path &root : standardLibraryRoots) {
-    if (path == canonicalPath(root / "std.gti"))
+    if (path == loadedPath(root / "std.gti"))
       return "std";
   }
   // Interfaces retain their established standard-library source identities;
@@ -1501,7 +1510,7 @@ SourceLoader::resolveImport(const std::vector<Token> &tokens, std::size_t index,
       return reject("A quoted module import must name a relative .gti file.");
     sourceImport.authoredLookupPath =
         authoredPath(includingFile.parent_path() / relative);
-    path = canonicalPath(*sourceImport.authoredLookupPath);
+    path = loadedPath(*sourceImport.authoredLookupPath);
     const auto *targetOwner = packageForPath(path);
     if (owner == nullptr || targetOwner == nullptr ||
         owner->identity != targetOwner->identity)
@@ -1556,13 +1565,13 @@ SourceLoader::resolveImport(const std::vector<Token> &tokens, std::size_t index,
     if (hasLocal) {
       target = owner;
       name = localName;
-      path = canonicalPath(local->second);
+      path = loadedPath(local->second);
     } else if (target) {
       name = dependencyName;
       if (!dependencyModule)
         return reject("Source owner '" + target->name +
                       "' does not declare public module '" + name + "'.");
-      path = canonicalPath(dependencyModule->second);
+      path = loadedPath(dependencyModule->second);
     } else {
       if (!owner || owner->kind == SourceOwnerKind::Direct)
         return reject("Named module imports require a registered source owner; "
@@ -1576,7 +1585,7 @@ SourceLoader::resolveImport(const std::vector<Token> &tokens, std::size_t index,
         [&](const auto &entry) { return entry.first == name; });
     sourceImport.authoredLookupPath =
         authored != target->moduleLookupPaths.end() ? authored->second : path;
-    if (canonicalPath(*sourceImport.authoredLookupPath) != path)
+    if (loadedPath(*sourceImport.authoredLookupPath) != path)
       return reject("Module lookup changed after its registration was "
                     "resolved; retry with current metadata.");
     const auto *resolvedOwner = packageForPath(path);

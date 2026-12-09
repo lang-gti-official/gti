@@ -6825,7 +6825,9 @@ metadata references and attached metadata survive this early pruning. The
 ordinary worker cleanup and linkage restoration still run. Bounded workers parse
 one unit at a time into their own LLVM contexts and create their own target
 machines. They run machine-code generation without a second IR optimization
-pipeline. The driver links and caches the resulting objects in unit order.
+pipeline. An incremental `-O2` or `-O3` executable instead
+[optimizes each unit separately](build-and-driver.md#optimizing-in-units).
+The driver links and caches the resulting objects in unit order.
 Failures are reported in unit order after joining all workers, with no
 partial backend artifact returned. Compiler validation checks definition
 coverage, linkage and the LLVM verifier for each partition.

@@ -151,6 +151,9 @@ struct ResolvedRangeIterationInfo {
   // parameters (or `static`): the element borrows what the cursor stores,
   // never the cursor or the range shell, so it survives advancement.
   bool elementBorrowsCursorRegions = false;
+  // Each step of a mutable traversal lends a different element: a fixed
+  // array's do, and a cursor class asserts it with [[unsafe_disjoint]].
+  bool disjointElements = false;
 };
 
 enum class StructuredBindingProjectionKind {
@@ -1246,6 +1249,7 @@ struct ClassTypeInfo {
   // `[[not_across_await]]`: no value of this class, or of a type that owns
   // one, may be live where an async function suspends.
   bool notAcrossAwait = false;
+  bool unsafeDisjoint = false;
   bool compilerPrivate = false;
   // `[[reflect_private]]`: reflected access reaches private instance fields
   // from anywhere, so the representation must not hide them either.
@@ -1816,6 +1820,8 @@ struct DeferredCallableCallInfo {
   // A checked owned-storage projection is re-proved during instantiation.
   bool ownedReceiverProjection = false;
   bool inferResultFromInstantiation = false;
+  // The argument a reference result proved by a requirement borrows.
+  std::optional<std::size_t> borrowArgument;
 };
 
 // A checked tree of string literals and trusted text additions. Keep only
@@ -3390,6 +3396,7 @@ private:
   void recordEnumType(const EnumDecl &declaration, EnumTypeInfo info);
 
   void recordEnumInstanceType(SemanticType type, EnumTypeInfo info);
+  [[nodiscard]] std::vector<SemanticType> recordedEnumInstances() const;
 
   void record(const QualifiedName &expression, ResolvedEnumeratorInfo info);
 

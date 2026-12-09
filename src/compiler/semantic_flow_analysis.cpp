@@ -847,7 +847,8 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
     }
   };
   for (const auto &step : plan.steps) {
-    if (step.role != ProgramInitializationStepRole::Initializer)
+    if (step.role != ProgramInitializationStepRole::Initializer ||
+        unitChecked(step.sourceUnit))
       continue;
     const auto *binding = step.declaration
                               ? semanticModel.findBinding(*step.declaration)
@@ -862,7 +863,7 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
           {.kind = ProgramEffectOwnerKind::Initializer, .id = step.symbol}, 0);
   }
   for (const auto &step : plan.steps)
-    if (step.requiresSourceCleanup)
+    if (step.requiresSourceCleanup && !unitChecked(step.sourceUnit))
       visit(visit,
             {.kind = ProgramEffectOwnerKind::ProgramCleanup, .id = step.symbol},
             0);
@@ -2327,6 +2328,21 @@ auto SemanticVisitor::Impl::reportProgramInitializationAccess(
   diagnostics.push_back(std::move(diagnostic));
 }
 
+// A package's native code does not say which storage it reaches through which
+// call, as these checks report it. Analyse such a body from its source.
+void SemanticVisitor::Impl::needInitializerBody(ProgramEffectOwner owner) {
+  if (owner.kind != ProgramEffectOwnerKind::Function)
+    return;
+  const auto *function = semanticModel.findFunction(owner.id);
+  const auto *body = function ? function->bodyDeclaration() : nullptr;
+  if (!body || !boundPackageBody(*body))
+    return;
+  const auto *unit = sourceGraph->findUnit(
+      sourceGraph->sourceUnitForPath(body->name().source.text()));
+  if (unit && unit->checkedFunctions->at(body->name().position).accessesStorage)
+    initializerBodyNeeds.push_back(body);
+}
+
 auto SemanticVisitor::Impl::validateProgramInitializationEffects(
     const ProgramInitializationPlan &plan) -> void {
   std::unordered_map<SymbolId, ProgramInitializationStepId> stepForSymbol;
@@ -2336,7 +2352,8 @@ auto SemanticVisitor::Impl::validateProgramInitializationEffects(
   }
   for (const ProgramInitializationStep &initializer : plan.steps) {
     if (initializer.threadLocal ||
-        initializer.role == ProgramInitializationStepRole::DataOnly) {
+        initializer.role == ProgramInitializationStepRole::DataOnly ||
+        unitChecked(initializer.sourceUnit)) {
       continue;
     }
     if (initializer.declaration->isConstexpr()) {
@@ -2357,6 +2374,7 @@ auto SemanticVisitor::Impl::validateProgramInitializationEffects(
           }
           // Late demand must not analyse a body this validation relied on.
           initializerEffectOwners.insert(owner);
+          needInitializerBody(owner);
           const auto found = programEffects.find(owner);
           if (found != programEffects.end()) {
             const ProgramEffectSummary &summary = found->second;
@@ -2404,7 +2422,7 @@ void SemanticVisitor::Impl::validateProgramCleanupEffects(
   for (const auto &step : plan.steps)
     stepForSymbol.emplace(step.symbol, step.id);
   for (const auto &step : plan.steps) {
-    if (!step.requiresSourceCleanup)
+    if (!step.requiresSourceCleanup || unitChecked(step.sourceUnit))
       continue;
     std::unordered_set<ProgramEffectOwner, ProgramEffectOwnerHash> visited;
     const auto report = [&](SourceSpan span, const std::string &reason,
@@ -2429,6 +2447,7 @@ void SemanticVisitor::Impl::validateProgramCleanupEffects(
       if (!visited.insert(owner).second)
         return false;
       initializerEffectOwners.insert(owner);
+      needInitializerBody(owner);
       const auto found = programEffects.find(owner);
       if (found == programEffects.end())
         return false;
@@ -2556,7 +2575,7 @@ auto SemanticVisitor::Impl::finalizeProgramInitialization(
   }
   const auto savedEffectOwner = currentProgramEffectOwner;
   for (const auto &step : plan.steps) {
-    if (!step.requiresSourceCleanup)
+    if (!step.requiresSourceCleanup || unitChecked(step.sourceUnit))
       continue;
     const auto *binding = semanticModel.findBinding(*step.declaration);
     if (!binding)
@@ -3312,8 +3331,10 @@ auto SemanticVisitor::Impl::classifyExpression(const Expr &expr,
       if (resolved->borrowOrigin == BorrowOriginKind::Argument &&
           resolved->borrowArgument <
               resolvedCallArgumentCount(call, resolved)) {
-        const ExpressionInfo *sourceInfo = semanticModel.findExpression(
-            **resolvedCallArgument(call, resolved, resolved->borrowArgument));
+        const ExprPtr *argument =
+            resolvedCallArgument(call, resolved, resolved->borrowArgument);
+        const ExpressionInfo *sourceInfo =
+            semanticModel.findExpression(**argument);
         const bool ownerlessCStringSource =
             type.kind == SemanticType::CString && sourceInfo != nullptr &&
             (sourceInfo->type.kind == SemanticType::CString ||
@@ -3321,7 +3342,8 @@ auto SemanticVisitor::Impl::classifyExpression(const Expr &expr,
              sourceInfo->type.kind == SemanticType::NullPtr);
         if (sourceInfo != nullptr &&
             (sourceInfo->type.kind == type.kind || ownerlessCStringSource) &&
-            !sourceInfo->traits.containsBorrowedState) {
+            !sourceInfo->traits.containsBorrowedState &&
+            !viewsOwnerText(argument->get())) {
           return expressionInfo(std::move(type));
         }
       }
@@ -9223,11 +9245,51 @@ auto SemanticVisitor::Impl::freshTemporaryMethodSupported(
   // A task reads the receiver it borrows until it finishes. One awaited in
   // the receiver's own full expression finishes before the temporary ends;
   // the borrow-origin checks reject one that is kept.
-  return readObservation || isAsyncTaskType(function.returnType) ||
+  return readObservation || freshTemporaryMutableArrow(function) ||
+         isAsyncTaskType(function.returnType) ||
          receiverClassRegionRelay(function) ||
          (function.returnType.kind != SemanticType::Reference &&
           function.returnBorrowOrigin == BorrowOriginKind::None &&
           !containsBorrowedState(function.returnType));
+}
+
+auto SemanticVisitor::Impl::freshTemporaryMutableArrow(
+    const CallableCandidate &function) const -> bool {
+  // `temporary->member` uses an exclusive receiver-tied result for that one
+  // member step, as a read observation does. Other mutable accessors, whose
+  // result could be assigned, bound or passed on, stay unsupported.
+  return function.declaration != nullptr &&
+         function.declaration->operatorName() &&
+         function.declaration->operatorName()->kind ==
+             OverloadedOperator::Arrow &&
+         function.receiverMutability == ReceiverMutability::Mutable &&
+         function.returnBorrowOrigin == BorrowOriginKind::Receiver &&
+         function.returnBorrowAccess == AccessMode::Mutable &&
+         function.returnType.kind == SemanticType::Reference &&
+         function.returnType.referenceAccess == AccessMode::Mutable;
+}
+
+auto SemanticVisitor::Impl::temporaryCarrierArrow(const Get &member) const
+    -> bool {
+  const ExpressionInfo *object = semanticModel.findExpression(*member.object());
+  if (object == nullptr || object->category != ValueCategory::Value ||
+      object->type.kind != SemanticType::Class ||
+      !object->traits.containsBorrowedState)
+    return false;
+  const ResolvedOperatorInfo *arrow =
+      semanticModel.findProjectionOperator(member);
+  if (arrow == nullptr || arrow->kind != OverloadedOperator::Arrow)
+    arrow = semanticModel.findOperator(member);
+  if (arrow == nullptr || arrow->kind != OverloadedOperator::Arrow ||
+      arrow->declaration == nullptr ||
+      arrow->borrowOrigin != BorrowOriginKind::Receiver)
+    return false;
+  // A result written in a class region is what the carrier stores: its
+  // external owner's storage, which outlives the temporary.
+  const auto lifetime =
+      explicitLifetimeResult(*arrow->declaration, {}, object->type.classId);
+  return !(lifetime.kind == ExplicitLifetimeResult::Kind::Region &&
+           lifetime.classBinder);
 }
 
 auto SemanticVisitor::Impl::receiverClassRegionRelay(
@@ -9330,7 +9392,8 @@ auto SemanticVisitor::Impl::receiverModeForObject(
       (info == nullptr || !info->traits.containsBorrowedState ||
        ephemeralBorrowResultSupported(function) ||
        (isTextDependentValue(*info) && receiverTextFieldRelay(function)) ||
-       receiverClassRegionRelay(function)) &&
+       receiverClassRegionRelay(function) ||
+       freshTemporaryMutableArrow(function)) &&
       (freshTemporaryReceiverValue(receiver).eligible ||
        (consumingReceiverValue(receiver) && !virtualCarrierProducer()))) {
     return function.receiverMutability == ReceiverMutability::Mutable
@@ -10114,6 +10177,33 @@ auto SemanticVisitor::Impl::reportUnavailablePlace(
   appendMoveContext(diagnostics.back(), state.moveOrigins);
 }
 
+auto SemanticVisitor::Impl::validateCallReceiverAvailable(
+    const SemanticPlace &place, const Token &use, const Token &location)
+    -> bool {
+  if (place.root == nullptr || bodyFlow.deferredGenericFlow)
+    return true;
+  const bool whole = place.root->valueState != ValueState::Available;
+  const ProjectedValueState *part =
+      whole ? nullptr : unavailableProjectedState(place);
+  if (!whole && part == nullptr)
+    return true;
+  // A value moved before the call was already reported where it was read.
+  const SemanticMoveOrigins &moves =
+      whole ? place.root->moveOrigins : part->moveOrigins;
+  const SourceSpan call = tokenSpan(location);
+  const bool movedByArgument = std::any_of(
+      moves.sites.begin(), moves.sites.end(), [&](const SourceSpan &site) {
+        return site.source == call.source && site.start > call.start;
+      });
+  if (!movedByArgument)
+    return true;
+  if (whole)
+    reportUnavailableValue(use, *place.root, place.root->declaration.lexeme);
+  else
+    reportUnavailablePlace(use, *part, &place);
+  return false;
+}
+
 auto SemanticVisitor::Impl::validateProjectedPlaceRead(const Expr &expression)
     -> void {
   if (std::find(suppressedProjectedPlaceReads.begin(),
@@ -10182,15 +10272,17 @@ auto SemanticVisitor::Impl::packRequiresMove(const SemanticType &type) const
 }
 
 auto SemanticVisitor::Impl::reportUnavailableValue(const Token &use,
-                                                   const Symbol &symbol)
+                                                   const Symbol &symbol,
+                                                   std::string_view name)
     -> void {
   if (bodyFlow.deferredGenericFlow) {
     return;
   }
+  const std::string value(name.empty() ? std::string_view(use.lexeme) : name);
   report(use,
          symbol.valueState == ValueState::Moved
-             ? "Value '" + use.lexeme + "' has already been moved."
-             : "Value '" + use.lexeme +
+             ? "Value '" + value + "' has already been moved."
+             : "Value '" + value +
                    "' may have been moved on another control-flow path.",
          "GTI-S2018");
   appendMoveContext(diagnostics.back(), symbol.moveOrigins);
@@ -11537,7 +11629,7 @@ auto SemanticVisitor::Impl::rawResultQuery(const ResolvedCallInfo &resolved,
     requestSession.rawResultQueries = std::make_shared<RawResultQueryState>();
   auto state = requestSession.rawResultQueries;
   const auto ownerTypes = owner.kind == SemanticType::Class
-                              ? owner.arguments
+                              ? owner.arguments.items()
                               : std::vector<SemanticType>{};
   const auto ownerValues = owner.kind == SemanticType::Class
                                ? owner.valueArguments

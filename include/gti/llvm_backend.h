@@ -45,6 +45,8 @@ struct LlvmCodegenUnits {
   unsigned units = 1;
   unsigned threads = 0; // Resolve from hardware concurrency when unspecified.
   bool incremental = false;
+  // Use fewer units to optimize a small program.
+  bool atMost = false;
 };
 
 // A managed project may cache independent machine-code inputs. Calls can
@@ -99,6 +101,10 @@ struct LlvmPackageCode {
   std::size_t toolchainFunctions = 0;
   std::size_t verifiedUnits = 0;
   std::size_t checkedFunctions = 0;
+  // A consumer: the non-generic functions, constructors and destructors of
+  // its dependency packages that it compiled from source, as `file:line`.
+  // Each is one that its package did not precompile.
+  std::vector<std::string> sourceCompiled;
 };
 
 // The native definitions of a finished build, which a later edit of a few
@@ -197,6 +203,7 @@ public:
   explicit LlvmBackend(LlvmBackendOptions options = {});
 
   [[nodiscard]] std::string_view name() const override;
+  [[nodiscard]] bool reachedCodeOnly() const override { return true; }
   [[nodiscard]] BackendArtifact generate(LoweredProgram program) override;
 
 private:

@@ -17,9 +17,9 @@ report, which the case run also reads to print its progress.
 The self-test drives gti-test over tests/runner/fixtures and checks every
 outcome class it reports: pass, wrong/missing/unmatched annotations, stdout
 mismatch, internal compiler error, crash, CPU and wall-clock limits, bless
-(including its refusals), tidy, sharding, JSON and --isolate; and the other
-test kinds: parse-only modes, analysis options, and the mir, llvm-ir,
-diagnostics and format snapshots with their failure and bless paths.
+(including its refusals), tidy, sharding, JSON, --isolate and --package;
+and the other test kinds: parse-only modes, analysis options, and the mir,
+llvm-ir, diagnostics and format snapshots with their failure and bless paths.
 """
 
 import json
@@ -495,6 +495,43 @@ def retained_assertion_test(runner):
                             "\nint main() { return 0; }\n")
             code, out = run(runner, case, fixtures=False)
             expect(code == 1 and "invalid test" in out, "invalid assertion fails", out)
+
+
+def package_self_test(runner):
+    """--package: a run test as a precompiled library and a client."""
+    package = FIXTURES / "package"
+    with tempfile.TemporaryDirectory() as directory:
+        report = Path(directory) / "report.jsonl"
+        code, out = run(runner, package / "ok", "--package", "--json", report)
+        expect(code == 0 and "1 passed, 0 failed" in out and "1 skipped" in out,
+               "--package splits a run test, keeps its lines and file name, "
+               "and skips a check", out)
+        rows = {row["path"]: row for row in map(json.loads,
+                                               report.read_text().splitlines())}
+        bodies = rows["tests/runner/fixtures/package/ok/split.gti"].get(
+            "sourceBodies")
+        expect(isinstance(bodies, int) and bodies > 0,
+               "the report counts the library bodies the client compiled",
+               report.read_text())
+        code, out = run(runner, package / "ok", "--package",
+                        "--package-compare", report)
+        expect(code == 0, "the same count passes --package-compare", out)
+        fewer = Path(directory) / "fewer.jsonl"
+        fewer.write_text(report.read_text().replace(
+            f'"sourceBodies":{bodies}', '"sourceBodies":0'))
+        code, out = run(runner, package / "ok", "--package",
+                        "--package-compare", fewer)
+        expect(code == 1 and f"compiles {bodies} of the library's bodies from "
+               "source, 0 in the compared run" in block(out, "FAIL", "split.gti"),
+               "--package-compare fails a test that lost precompiled code", out)
+    code, out = run(runner, package / "fail", "--package")
+    expect(code == 1 and "0 passed, 2 failed" in out and
+           "passes as a package now: remove `//@ package-fails:" in
+           block(out, "FAIL", "known.gti") and
+           "+from the library" in block(out, "FAIL", "runtime.gti"),
+           "a stale package-fails marker and a wrong package run fail", out)
+    code, out = run(runner, package / "fail" / "known.gti")
+    expect(code == 0, "package-fails does not apply without --package", out)
 
 
 def single_use_preamble_test(runner):
@@ -1014,6 +1051,7 @@ def main():
     if shard is None:
         self_test(runner)
         retained_assertion_test(runner)
+        package_self_test(runner)
         print("gti-test self-test: ok", flush=True)
         for root in roots:
             code, out = run(runner, "--tidy", "--root", ROOT / root,

@@ -1165,11 +1165,31 @@ deriveLoanEnds(const HirBody &body, const std::vector<LoanFacts> &loans,
         own.begin(), own.end(), [&](HirStatementId left, HirStatementId right) {
           return tree.orderOf(left) < tree.orderOf(right);
         });
-    const RegionKey region =
-        created[loan.id] ? tree.regionOf(*created[loan.id]) : RegionKey{0, 0};
-    HirStatementId end = last;
-    while (end != 0 && !(tree.regionOf(end) == region))
-      end = tree.parentOf(end);
+    const auto enclosingIn = [&](const RegionKey &region) {
+      HirStatementId end = last;
+      while (end != 0 && !(tree.regionOf(end) == region))
+        end = tree.parentOf(end);
+      return end;
+    };
+    HirStatementId end = enclosingIn(
+        created[loan.id] ? tree.regionOf(*created[loan.id]) : RegionKey{0, 0});
+    // An assignment to an outer carrier, inside a branch or loop, creates a
+    // loan that can be used after that branch or in the loop's next iteration.
+    // It then ends where the carrier's own loans do.
+    if (created[loan.id] &&
+        (end == 0 ||
+         std::any_of(own.begin(), own.end(), [&](HirStatementId use) {
+           return tree.orderOf(use) < tree.orderOf(*created[loan.id]);
+         }))) {
+      std::optional<HirStatementId> outer;
+      for (const HirBindingId carrier : loan.carriers)
+        if (const auto declared = declaringStatement.find(carrier);
+            declared != declaringStatement.end() &&
+            (!outer || tree.orderOf(declared->second) < tree.orderOf(*outer)))
+          outer = declared->second;
+      if (outer)
+        end = enclosingIn(tree.regionOf(*outer));
+    }
     if (end == 0)
       continue;
     const HirStatement *ending = indexedStatement(body, end);

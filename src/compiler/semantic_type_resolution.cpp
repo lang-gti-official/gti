@@ -345,6 +345,7 @@ auto SemanticVisitor::Impl::contextualizeFunctionItemArguments(
                                      explicitTypeArguments[explicitType++]);
     }
   }
+  const GenericSubstitution explicitSubstitution = baseSubstitution;
   if (target.ownerClass != 0 &&
       target.dispatchOwner.kind == SemanticType::Class) {
     const GenericSubstitution owner = classSubstitution(target.dispatchOwner);
@@ -384,7 +385,8 @@ auto SemanticVisitor::Impl::contextualizeFunctionItemArguments(
         substitution.types.emplace(pattern.genericParameterId, argument);
         return true;
       }
-      return found->second == argument;
+      return found->second == argument ||
+             explicitSubstitution.types.contains(pattern.genericParameterId);
     }
     if (pattern.kind == SemanticType::Array &&
         pattern.arrayLengthParameterId != 0 &&
@@ -397,7 +399,9 @@ auto SemanticVisitor::Impl::contextualizeFunctionItemArguments(
           substitution.values.find(pattern.arrayLengthParameterId);
       if (found == substitution.values.end()) {
         substitution.values.emplace(pattern.arrayLengthParameterId, length);
-      } else if (found->second != length) {
+      } else if (found->second != length &&
+                 !explicitSubstitution.values.contains(
+                     pattern.arrayLengthParameterId)) {
         return false;
       }
     }
@@ -6297,8 +6301,9 @@ auto SemanticVisitor::Impl::validateCurrentReturnBorrowSource(
   if (valueInfo == nullptr || valueInfo->type == SemanticType::Unknown) {
     return;
   }
-  // A generic callable's reference result has no source until a concrete
-  // instance selects the callable; that reanalysis proves the relay.
+  // Unless a requirement names the argument it borrows, a generic callable's
+  // reference result has no source until a concrete instance selects the
+  // callable; that reanalysis proves the relay.
   {
     const Expr *candidate = value.get();
     while (const auto *group = exprAs<Grouping>(candidate))
@@ -6306,9 +6311,12 @@ auto SemanticVisitor::Impl::validateCurrentReturnBorrowSource(
     if (const auto *call = exprAs<Call>(candidate);
         call != nullptr && semanticModel.findCall(*call) == nullptr &&
         semanticModel.findLambdaCall(*call) == nullptr &&
-        (semanticModel.findDeferredCallableCall(*call) != nullptr ||
-         requestSession.deferredPackCallResults.contains(call)))
-      return;
+        semanticModel.findOperator(*call) == nullptr) {
+      const auto *deferred = semanticModel.findDeferredCallableCall(*call);
+      if ((deferred != nullptr && !deferred->borrowArgument) ||
+          requestSession.deferredPackCallResults.contains(call))
+        return;
+    }
   }
   // Every supplier the returned value carries must be one the contract
   // admits, not only the one its primary path names: a reference bound to a
@@ -7916,6 +7924,30 @@ auto SemanticVisitor::Impl::resolveDeferredInlineConceptConstraints() -> void {
     update(info.genericParameters);
 }
 
+auto SemanticVisitor::Impl::validateNominalGenericDefaults(
+    const std::vector<GenericParameter> &parameters,
+    const std::vector<GenericParameterInfo> &resolved) -> void {
+  for (const GenericParameter &parameter : parameters) {
+    if (!parameter.defaultType)
+      continue;
+    const auto found =
+        std::find_if(resolved.begin(), resolved.end(),
+                     [&](const GenericParameterInfo &info) {
+                       return info.name.lexeme == parameter.name.lexeme;
+                     });
+    if (found == resolved.end() || !found->defaultType)
+      continue;
+    // Only closed components have an answer here. applyGenericDefaults checks
+    // the rest when a use selects the default.
+    const SemanticType &type = *found->defaultType;
+    auto failure = firstNestedTypeConstraintFailure(type);
+    if (!failure && !containsOpenTypeParameter(type))
+      failure = firstConstraintFailure({*found}, {type});
+    if (failure)
+      reportConstraintFailure(parameter.defaultType->name.last(), *failure);
+  }
+}
+
 auto SemanticVisitor::Impl::resolveGenericParameterDefaults(
     const std::vector<GenericParameter> &parameters,
     std::vector<GenericParameterInfo> &result,
@@ -8404,6 +8436,15 @@ auto SemanticVisitor::Impl::enumTypeFor(const SemanticType &type) const
   const auto *primary = semanticModel.findEnumType(type.enumId);
   if (primary == nullptr)
     return std::nullopt;
+  if (primary->genericParameters.empty())
+    return type.arguments.empty() && type.valueArguments.empty()
+               ? std::optional(*primary)
+               : std::nullopt;
+  if (enumsAsked && std::ranges::find(*enumsAsked, type) == enumsAsked->end())
+    enumsAsked->push_back(type);
+  if (catalog.sealed)
+    if (auto known = semanticModel.enumTypeFor(type))
+      return known;
   const auto count = genericTypeParameterCount(primary->genericParameters);
   const bool pack = !primary->genericParameters.empty() &&
                     primary->genericParameters.back().pack;
