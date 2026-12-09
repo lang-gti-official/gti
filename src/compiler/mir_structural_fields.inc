@@ -11,7 +11,8 @@ MIR_RECEIPT_FIELDS(MirCarrierFlow, entryRoots, reads, unavailableReads,
                    stores, storeInputs, storeTargets, storeInputsByTarget,
                    hiddenStores, unknownResults, retainingInputs, returned, copiedCallResults,
                    unavailableCopiedCallResults, exits, unavailableExits,
-                   complete, effectsComplete, incompleteEffectInstructions)
+                   complete, effectsComplete, incompleteEffectInstructions,
+                   unknownReadTypes, unknownReadExpired, unresolvedCallLoans)
 MIR_RECEIPT_FIELDS(BinaryFloat, bits, format)
 MIR_RECEIPT_FIELDS(BorrowAlternativePath, conditions)
 #define BORROW_DEPENDENCY_CONDITION_MEMBERS(idOf)                              \

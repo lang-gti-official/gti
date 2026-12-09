@@ -1397,6 +1397,13 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       Fact expiredInputs = empty();
       Fact expiredRead = empty();
       Fact read = empty();
+      const auto unknownOperand = [&](const MirOperand &operand) {
+        const auto *place = body.findPlace(operand.place);
+        auto &types = result.unknownReadTypes[instruction.id];
+        const SemanticType &type = place ? place->type : operand.type;
+        if (std::find(types.begin(), types.end(), type) == types.end())
+          types.push_back(type);
+      };
       for (const auto &operand : instruction.operands) {
         const Fact held = operandFact(body, state, operand);
         join(producedInputs, held);
@@ -1422,11 +1429,16 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           }
         }
         join(expiredRead, operandRead(body, state, operand, true));
-        join(read, operandRead(body, state, operand));
+        const Fact operandUse = operandRead(body, state, operand);
+        if (!operandUse)
+          unknownOperand(operand);
+        join(read, operandUse);
       }
       if (instruction.receiver) {
         const auto receiverRead =
             operandRead(body, state, *instruction.receiver);
+        if (!receiverRead)
+          unknownOperand(*instruction.receiver);
         const auto expiredReceiverRead =
             operandRead(body, state, *instruction.receiver, true);
         record(result.receiverReads, instruction.id, receiverRead);
@@ -1975,6 +1987,32 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                {.kind = MirOperandKind::Loan,
                                 .loan = *instruction.loan}));
       record(result.reads, instruction.id, read);
+      const auto local = [&](const MirLoan &loan) {
+        return !loan.entry && loan.kind != MirLoanKind::Parameter;
+      };
+      if (!read) {
+        auto &expired = result.unknownReadExpired[instruction.id];
+        for (const auto &loan : body.loans)
+          if (local(loan) && state.unavailable.contains(loan.id) &&
+              std::find(expired.begin(), expired.end(), loan.id) ==
+                  expired.end())
+            expired.push_back(loan.id);
+      }
+      if (!result.incompleteEffectInstructions.empty() &&
+          result.incompleteEffectInstructions.back() == instruction.id) {
+        auto &passed = result.unresolvedCallLoans[instruction.id];
+        if (!producedInputs) {
+          passed.reset();
+        } else {
+          if (!passed)
+            passed.emplace();
+          for (const auto id : *producedInputs)
+            if (const auto *loan = body.findLoan(id);
+                loan && local(*loan) &&
+                std::find(passed->begin(), passed->end(), id) == passed->end())
+              passed->push_back(id);
+        }
+      }
       record(result.unavailableReads, instruction.id, expiredRead);
       result.complete = result.complete && read.has_value();
       Fact produced = producedInputs;

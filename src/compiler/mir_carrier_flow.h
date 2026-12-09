@@ -112,6 +112,16 @@ struct MirCarrierFlow {
   // Operations whose retaining effects could not be reconstructed. Structural
   // control-flow failures can also make effects incomplete without an entry.
   std::vector<MirInstructionId> incompleteEffectInstructions;
+  // For each instruction, the types of the operands whose read could not be
+  // reconstructed. Only measurement reads this; it grants nothing.
+  std::map<MirInstructionId, std::vector<SemanticType>> unknownReadTypes;
+  // Loans of this body that had ended where a read could not be resolved:
+  // those it could be reading. Also measurement only.
+  std::map<MirInstructionId, std::vector<MirLoanId>> unknownReadExpired;
+  // Loans of this body passed to a call whose stores are unknown. A missing
+  // entry for an unresolved call means its inputs were unknown too.
+  std::map<MirInstructionId, std::optional<std::vector<MirLoanId>>>
+      unresolvedCallLoans;
 };
 
 struct MirRetainingStoreEffect {
