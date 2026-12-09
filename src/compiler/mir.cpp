@@ -1386,6 +1386,9 @@ struct MirCanonicalPlace {
   MirValueId value = 0;
   std::vector<MirPlaceProjection> projections;
   std::vector<MirCanonicalPayloadSelection> payloadSelections;
+  // Where the path continues from what an accessor call returned: that lies
+  // somewhere in the storage named so far, at no known field or element of it.
+  std::vector<std::pair<std::size_t, MirLoanId>> accessors;
   MirLoanId throughLoan = 0;
   bool ambiguous = false;
 };
@@ -1612,6 +1615,8 @@ canonicalPlace(const MirBody &body, MirPlaceId placeId,
       }
       MirCanonicalPlace result = self(self, loan->source, depth + 1);
       result.throughLoan = throughLoan;
+      if (loan->kind == MirLoanKind::CallResult)
+        result.accessors.emplace_back(result.projections.size(), loan->id);
       result.projections.insert(
           result.projections.end(),
           place->projections.begin() +
@@ -1830,8 +1835,21 @@ canonicalPlace(const MirBody &body, MirPlaceId placeId,
   };
   const std::size_t common =
       std::min(protectedPrefix(left), protectedPrefix(right));
+  // Paths that continue from different accessor results are not comparable.
+  const auto sameAccessorsAt = [&](std::size_t index) {
+    const auto at = [&](const MirCanonicalPlace &place) {
+      std::vector<MirLoanId> loans;
+      for (const auto &[offset, loan] : place.accessors)
+        if (offset == index)
+          loans.push_back(loan);
+      return loans;
+    };
+    return at(left) == at(right);
+  };
 
   for (std::size_t index = 0; index < common; ++index) {
+    if (!sameAccessorsAt(index))
+      return true;
     const MirPlaceProjection &lhs = left.projections[index];
     const MirPlaceProjection &rhs = right.projections[index];
     if (lhs.kind == MirProjectionKind::Field &&
@@ -1851,7 +1869,8 @@ canonicalPlace(const MirBody &body, MirPlaceId placeId,
   }
   // Two payload fields of one selected alternative are disjoint storage,
   // like two fields of a struct. Different alternatives stay conservative.
-  if (!left.payloadSelections.empty() && !right.payloadSelections.empty()) {
+  if (!left.payloadSelections.empty() && !right.payloadSelections.empty() &&
+      sameAccessorsAt(common)) {
     const MirCanonicalPayloadSelection &lhs = left.payloadSelections.front();
     const MirCanonicalPayloadSelection &rhs = right.payloadSelections.front();
     if (lhs.projectionOffset == rhs.projectionOffset &&
@@ -3026,7 +3045,10 @@ additionalLoanAuthorities(const MirBody &body, const MirLoan &loan) {
     const auto authority = dependency.parent != 0
                                ? dependency.parent
                                : dependencyAuthority(body, dependency.source);
+    // A group with no parent borrows the storage its references name.
     if (authority != 0 && authority != loan.parent &&
+        (loan.referenceSelection || loan.parent || dependency.parent ||
+         !mirRootedGroup(body, loan, authority)) &&
         std::find(result.begin(), result.end(), authority) == result.end())
       result.push_back(authority);
   }
@@ -3404,18 +3426,13 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
       for (const auto &instruction : block.instructions)
         if (publishesForwardedBaseCarrier(body, block, instruction))
           baseCarrierLoans.insert(*instruction.loan);
+  const auto plainSharedDependency = [&](MirLoanId id) {
+    return mirPlainSharedDependency(body.findLoan(id));
+  };
+  // An exclusive group follows the same flow: every access to what it borrows
+  // conflicts while it may be live, including the one that would repeat it.
   const auto plainStoredDependency = [&](MirLoanId id) {
-    const auto *loan = body.findLoan(id);
-    return loan && loan->kind == MirLoanKind::Stored &&
-           loan->access == AccessMode::ReadOnly && !loan->entry &&
-           !loan->escapes && !loan->parent && !loan->storedDependency &&
-           !loan->lifecycleBound && !loan->twoPhase &&
-           std::all_of(loan->additionalDependencies.begin(),
-                       loan->additionalDependencies.end(),
-                       [](const auto &dependency) {
-                         return dependency.parent == 0 &&
-                                dependency.access == AccessMode::ReadOnly;
-                       });
+    return mirPlainStoredDependency(body.findLoan(id));
   };
   std::unordered_set<MirLoanId> replacedDependencies;
   std::unordered_set<MirLoanId> directSubviewStores;
@@ -3442,7 +3459,7 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
               input.type == target->type) {
             const auto *producer = mir_detail::definitionFor(body, input.value);
             if (producer && producer->kind == MirInstructionKind::Call &&
-                producer->loan && plainStoredDependency(*producer->loan))
+                producer->loan && plainSharedDependency(*producer->loan))
               directSubviewStores.insert(*producer->loan);
           }
         }
@@ -3725,7 +3742,7 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
     }
   }
   // A mutable range whose cursor yields each element once lends elements that
-  // do not overlap. A shared group borrowed from one element therefore does not
+  // do not overlap. A group borrowed from one element therefore does not
   // conflict with the traversal after the cursor moves on: not with advancing
   // it, and not with any element it yields later. Until then, the group still
   // names storage the traversal can reach. Every access that is not made
@@ -3804,6 +3821,8 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
       if (operand->kind == MirOperandKind::Loan)
         return namesElement(operand->loan);
       const auto *place = body.findPlace(operand->place);
+      if (place && place->root == MirPlaceRootKind::Loan)
+        return namesElement(place->loan);
       if (!place || place->root != MirPlaceRootKind::Binding)
         return false;
       const auto carried = bindingLoans.find(place->binding);
@@ -4489,21 +4508,36 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
         }
         // A store on one path leaves the dependency active on that path
         // only. Flow tracks the carried contents themselves: here it proves
-        // that no path reaches this use with an ended dependency.
+        // that no path reaches this use with an ended dependency. Once the
+        // loan that needs it is live, ending it is an error of its own.
         const auto available = [&](const auto &unavailable) {
           const auto found = unavailable.find(instruction);
           return found != unavailable.end() && found->second &&
                  std::find(found->second->begin(), found->second->end(),
                            dependency) == found->second->end();
         };
+        const auto reads = carried.reads.find(instruction);
+        const bool readsGroup =
+            reads != carried.reads.end() && reads->second &&
+            std::find(reads->second->begin(), reads->second->end(),
+                      dependency) != reads->second->end();
         const bool conditionalStore =
             (active[dependency - 1] == MirLoanFlowState::Inactive ||
              active[dependency - 1] == MirLoanFlowState::MaybeActive) &&
             replacedDependencies.contains(dependency) &&
-            available(carried.unavailableReads) &&
-            (carried.resultSourceContents.find(instruction) ==
-                 carried.resultSourceContents.end() ||
-             available(carried.unavailableResultSourceContents));
+            (active[loan - 1] == MirLoanFlowState::Active ||
+             active[loan - 1] == MirLoanFlowState::Reserved ||
+             // So is one that a live parent already needs.
+             (body.loans[loan - 1].parent != 0 &&
+              active[body.loans[loan - 1].parent - 1] ==
+                  MirLoanFlowState::Active &&
+              body.loans[body.loans[loan - 1].parent - 1].storedDependency ==
+                  dependency) ||
+             (available(carried.unavailableReads) &&
+              (readsGroup ||
+               carried.resultSourceContents.find(instruction) ==
+                   carried.resultSourceContents.end() ||
+               available(carried.unavailableResultSourceContents))));
         if (active[dependency - 1] != MirLoanFlowState::Active &&
             !reborrowedRestoreWitness && !sharedReadDependency &&
             !conditionalStore) {
@@ -5244,23 +5278,62 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                          block.id, instruction);
         }
         // Handing out a mutable reference hands out all it names. A stored
-        // shared group read through it is not its child, so it does not
-        // suspend it.
+        // group made through it is not its child, so it does not suspend it.
         const MirLoan &lent = body.loans[resolved.loan - 1];
+        // A read-only reference binding can only be read through.
+        const auto bindsShared = [&] {
+          return std::any_of(
+              block.instructions.begin(), block.instructions.end(),
+              [&](const MirInstruction &item) {
+                const MirPlace *bound =
+                    item.id == instruction &&
+                            item.kind == MirInstructionKind::Initialize &&
+                            item.destination
+                        ? body.findPlace(*item.destination)
+                        : nullptr;
+                return bound && bound->type.kind == SemanticType::Reference &&
+                       bound->type.referenceAccess == AccessMode::ReadOnly;
+              });
+        };
         if (lent.access == AccessMode::Mutable &&
             (lent.kind == MirLoanKind::Local ||
-             lent.kind == MirLoanKind::Parameter) &&
-            (resolved.type.kind != SemanticType::Reference ||
-             resolved.type.referenceAccess == AccessMode::Mutable)) {
-          const auto named =
-              canonicalPlace(body, lent.source, bindingLoans, active);
+             lent.kind == MirLoanKind::Parameter ||
+             lent.kind == MirLoanKind::CallResult)) {
+          const bool writes =
+              (resolved.type.kind != SemanticType::Reference ||
+               resolved.type.referenceAccess == AccessMode::Mutable) &&
+              !bindsShared();
+          std::vector<MirCanonicalPlace> named{
+              canonicalPlace(body, lent.source, bindingLoans, active)};
+          for (const auto &dependency : lent.additionalDependencies)
+            named.push_back(
+                canonicalPlace(body, dependency.source, bindingLoans, active));
           for (const auto id : liveLoanIds()) {
+            const MirLoan &group = body.loans[id - 1];
             if (active[id - 1] == MirLoanFlowState::Inactive ||
                 id == resolved.loan || !plainStoredDependency(id) ||
-                passedElement(id, resolved.loan, instruction) ||
-                !canonicalPlacesOverlap(
-                    named, canonicalPlace(body, body.loans[id - 1].source,
-                                          bindingLoans, active)))
+                passedElement(id, resolved.loan, instruction))
+              continue;
+            // What an exclusive group lends is reached through it.
+            const auto held = [&](MirPlaceId source, AccessMode access) {
+              if (access == AccessMode::Mutable
+                      ? mirLoanRetainsDependency(body, resolved.loan, id)
+                      : !writes)
+                return false;
+              const auto place =
+                  canonicalPlace(body, source, bindingLoans, active);
+              return std::any_of(
+                  named.begin(), named.end(), [&](const auto &lentPlace) {
+                    return canonicalPlacesOverlap(lentPlace, place);
+                  });
+            };
+            const auto also = std::find_if(
+                group.additionalDependencies.begin(),
+                group.additionalDependencies.end(), [&](const auto &part) {
+                  return held(part.source, part.access);
+                });
+            const bool primary = held(group.source, group.access);
+            if (!primary && also == group.additionalDependencies.end())
               continue;
             MirVerificationResult rejected =
                 failure(body, owner,
@@ -5270,8 +5343,8 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                         block.id, instruction);
             rejected.errors.back().borrow = {
                 .kind = MirBorrowRejectionKind::Conflict,
-                .write = true,
-                .loanAccess = AccessMode::ReadOnly,
+                .write = writes,
+                .loanAccess = primary ? group.access : also->access,
                 .loan = id,
                 .instruction = MirInstructionKind::CallInput};
             return rejected;
@@ -7041,6 +7114,35 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                   return true;
               }
             }
+            // A shared result read through references to the carrier that
+            // holds the parent. Program verification replays the exact field
+            // path.
+            const auto *path = body.findPlace(resolved->place);
+            if (body.loans[loan - 1].access == AccessMode::ReadOnly &&
+                (resolved->kind == MirOperandKind::BorrowRead ||
+                 resolved->kind == MirOperandKind::Loan) &&
+                path && path->root == MirPlaceRootKind::Binding &&
+                mirPlainStoredDependency(body.findLoan(parent))) {
+              std::vector<HirBindingId> pending{path->binding};
+              std::set<HirBindingId> reached;
+              while (!pending.empty()) {
+                const auto local = pending.back();
+                pending.pop_back();
+                const auto held = bindingLoans.find(local);
+                if (!reached.insert(local).second || held == bindingLoans.end())
+                  continue;
+                for (const auto id : held->second) {
+                  if (active[id - 1] == MirLoanFlowState::Inactive)
+                    continue;
+                  if (id == parent)
+                    return true;
+                  const auto *source =
+                      body.findPlace(body.loans[id - 1].source);
+                  if (source && source->root == MirPlaceRootKind::Binding)
+                    pending.push_back(source->binding);
+                }
+              }
+            }
             if (resolved->kind == MirOperandKind::Loan) {
               return resolved->loan == parent ||
                      mappedAliasDependency(resolved->loan) ||
@@ -7588,6 +7690,28 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
             producerCounts[loan - 1] == 1 &&
             (active[loan - 1] == MirLoanFlowState::Active ||
              active[loan - 1] == MirLoanFlowState::MaybeActive);
+        // Storing an exclusive borrow twice would leave two of them, unless
+        // the second is of a later element.
+        if (repeatedSharedStore && !plainSharedDependency(loan) &&
+            std::none_of(yieldedBorrows.begin(), yieldedBorrows.end(),
+                         [&](const YieldedBorrow &yielded) {
+                           return yielded.group == loan &&
+                                  passedElement(loan,
+                                                yielded.range->elementLoan,
+                                                instruction.id);
+                         })) {
+          auto rejected = failure(body, owner,
+                                  "exclusive loan " + std::to_string(loan) +
+                                      " is stored while it may be live",
+                                  block.id, instruction.id);
+          rejected.errors.back().borrow = {.kind =
+                                               MirBorrowRejectionKind::Conflict,
+                                           .write = true,
+                                           .loanAccess = AccessMode::Mutable,
+                                           .loan = loan,
+                                           .instruction = instruction.kind};
+          return rejected;
+        }
         if (active[loan - 1] != MirLoanFlowState::Inactive &&
             !repeatedSharedStore) {
           return failure(body, owner,
@@ -7646,7 +7770,8 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
           continue;
         if (block.terminator.kind == MirTerminatorKind::Return &&
             !block.terminator.returnLoan &&
-            (plainStoredDependency(loan) || mirBodyDependency(body, loan))) {
+            (plainStoredDependency(loan) ||
+             mirBodyDependency(body, loan, true))) {
           auto rejected =
               failure(body, owner,
                       "returned value carries unavailable dependency loan " +
@@ -14093,15 +14218,12 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
               producer->loan ? body.findLoan(*producer->loan) : nullptr;
           const MirPlace *loanSource =
               retained == nullptr ? nullptr : body.findPlace(retained->source);
-          // The call may store the temporary's shared group in a caller's
-          // local, which then carries the group and keeps it active longer.
-          // A local that carries an exclusive group would alias this input.
+          // The call may store the temporary's group in a caller's local,
+          // which then carries the group and keeps it active longer.
           if (!copiedContents &&
               (retained == nullptr || loanSource == nullptr ||
                retained->kind != MirLoanKind::Stored || retained->entry ||
                retained->escapes || retained->storedField != 0 ||
-               (!retained->carriers.empty() &&
-                retained->access != AccessMode::ReadOnly) ||
                retained->producedBy != input.hirValue)) {
             return false;
           }
@@ -16589,6 +16711,48 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
               entry->entry && !entry->designatedFields.empty() &&
               entry->source == produced.source)
             retained = entry;
+          // A returned borrowed-carrier referent reached through a reference
+          // formal's stored reference is read through that formal's entry
+          // Parameter loan, whose stored dependency is the formal's entry
+          // group; the Return loan keeps that group.
+          else if (const MirLoan *group =
+                       retained != nullptr &&
+                               retained->kind == MirLoanKind::Parameter &&
+                               retained->entry && !retained->escapes &&
+                               retained->parent == 0 &&
+                               retained->producedBy == 0 &&
+                               produced.kind == MirLoanKind::Return &&
+                               produced.storedDependency != 0 &&
+                               retained->storedDependency ==
+                                   produced.storedDependency &&
+                               retained->source == produced.source &&
+                               instruction.info.traits.containsBorrowedState
+                           ? body.findLoan(retained->storedDependency)
+                           : nullptr;
+                   group != nullptr && group->kind == MirLoanKind::Stored &&
+                   group->entry && !group->designatedFields.empty() &&
+                   group->source == produced.source) {
+            const MirPlace *formal = body.findPlace(retained->source);
+            const MirPlace *runtime = body.findPlace(source.place);
+            // The address must be read through the formal itself, past one
+            // of the stored references its entry group designates.
+            if (formal != nullptr &&
+                formal->root == MirPlaceRootKind::Binding &&
+                formal->projections.empty() &&
+                formal->type.kind == SemanticType::Reference &&
+                std::find(retained->carriers.begin(), retained->carriers.end(),
+                          formal->binding) != retained->carriers.end() &&
+                runtime != nullptr &&
+                runtime->root == MirPlaceRootKind::Binding &&
+                runtime->binding == formal->binding &&
+                runtime->symbol == formal->symbol &&
+                !runtime->projections.empty() &&
+                runtime->projections.back().kind ==
+                    MirProjectionKind::Dereference &&
+                mir_detail::storedGroupReachesProjections(*group,
+                                                          runtime->projections))
+              retained = group;
+          }
           // A reference read out of one field of a local composed carrier
           // publishes that field's own dependency (designated by the exact
           // field path the runtime place reads), not the carrier's group.

@@ -6,7 +6,7 @@ MIR_RECEIPT_FIELDS(SourceDebugRecord<MirSourceDebugTables>, collection, tables)
 MIR_LABELED_RECORD(MirCarrierRoot, MIR_CARRIER_ROOT_MEMBERS)
 #undef MIR_CARRIER_ROOT_MEMBERS
 MIR_RECEIPT_FIELDS(MirCarrierFlow, entryRoots, reads, unavailableReads,
-                   receiverReads, unavailableReceiverReads,
+                   receiverReads, unavailableReceiverReads, referencePaths,
                    resultSourceContents, unavailableResultSourceContents, resultOwnContents,
                    stores, storeInputs, storeTargets, storeInputsByTarget,
                    hiddenStores, unknownResults, retainingInputs, returned, copiedCallResults,

@@ -1,0 +1,36 @@
+// The view keeps the writer's owner borrowed, and cannot be of a local.
+struct Pair {
+  mut int32_t first;
+  mut int32_t second;
+};
+class Reader {
+public:
+  Pair& pair;
+  Reader(Pair& pair) : pair(pair) {}
+  int32_t& first() { return this.pair.first; }
+};
+class Writer {
+public:
+  mut Pair& pair;
+  Writer(mut Pair& pair) : pair(pair) {}
+};
+Reader finish(Writer writer) { return Reader(writer.pair); }
+
+Reader local(Writer writer) {
+  Pair pair{.first = writer.pair.first, .second = 1};
+  return Reader(pair);  //~ ERROR GTI-S2017
+}
+int32_t written() {
+  mut Pair pair{.first = 4, .second = 1};
+  Reader reader = finish(Writer(pair));
+  pair.first = 9;  //~ ERROR GTI-S2017
+  return reader.first();
+}
+int32_t reborrowed() {
+  mut Pair pair{.first = 4, .second = 1};
+  Reader reader = finish(Writer(pair));
+  Reader other = finish(Writer(pair));  //~ ERROR GTI-S2017
+  return reader.first() + other.first();
+}
+
+int main() { return 0; }
