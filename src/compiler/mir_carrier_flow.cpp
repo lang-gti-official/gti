@@ -4143,7 +4143,9 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       // A constructor publishes a field's staged dependency as the escaping
       // field loan the caller keeps, which never retires on a successful
       // construction. The receiver now holds that loan in place of the staged
-      // one, which protects the same source with the same access.
+      // one, which protects the same source with the same access. The
+      // published loan names its target by storedField, so the fields the
+      // staged loan designates inside the carried value are not compared.
       if (!symbolicSummary && body.kind == MirBodyKind::Constructor &&
           instruction.kind == MirInstructionKind::Borrow && instruction.loan &&
           instruction.operands.size() == 1 &&
@@ -4157,21 +4159,23 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               staged && staged->id != published->id &&
               staged->source == published->source &&
               staged->access == published->access &&
+              staged->kind == MirLoanKind::Stored && !staged->escapes &&
+              instruction.hirValue &&
+              published->producedBy == instruction.hirValue &&
+              staged->storedDependency == published->storedDependency &&
+              staged->conditions == published->conditions &&
               staged->additionalDependencies ==
                   published->additionalDependencies &&
               !state.unavailable.contains(staged->id)) {
             const Root receiver{MirPlaceRootKind::This, 0};
-            for (auto *roots : {&state.roots, &state.expiredRoots}) {
-              const auto held = roots->find(receiver);
-              if (held == roots->end() || !held->second ||
-                  std::find(held->second->begin(), held->second->end(),
-                            staged->id) == held->second->end())
-                continue;
-              Fact &renamed = roots->edit(receiver)->second;
+            if (const auto held = state.roots.find(receiver);
+                held != state.roots.end() && held->second &&
+                std::find(held->second->begin(), held->second->end(),
+                          staged->id) != held->second->end()) {
+              Fact &renamed = state.roots.edit(receiver)->second;
               renamed->erase(
                   std::find(renamed->begin(), renamed->end(), staged->id));
-              if (roots == &state.roots)
-                join(renamed, Fact{std::vector<MirLoanId>{published->id}});
+              join(renamed, Fact{std::vector<MirLoanId>{published->id}});
             }
           }
       // Ownership transfer empties the source storage after its operands and
