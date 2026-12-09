@@ -1,7 +1,7 @@
 export module async.tcp;
 
 // <std/async/tcp> -- TCP streams and listeners whose waits suspend the
-// calling task instead of blocking the thread (draft RFC 0015, async slice
+// calling task instead of blocking the thread (RFC 0015, async slice
 // 4). They share std.tcp's `errc`, `socket_address` and `shutdown_mode`, and
 // have their own owner types: a blocking socket and one whose waits go to
 // the scheduler are different states, so a value converts between the two

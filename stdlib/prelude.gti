@@ -26,10 +26,10 @@ namespace gti_internal {
   class c_ptrdiff_t {};
   class c_intptr_t {};
   class c_uintptr_t {};
-  // The wake handle of a suspended async frame (draft RFC 0015): a copyable,
+  // The wake handle of a suspended async frame (RFC 0015): a copyable,
   // possibly empty reference to the frame header. Bound like the types above.
   class async_waker {};
-  // What a task's borrows designate (draft RFC 0015): the referents of its
+  // What a task's borrows designate (RFC 0015): the referents of its
   // call's reference and borrowed-state arguments. Never constructed.
   class async_borrows {};
   // The must-finish token of a task group (async slice 3): one slot of the
@@ -274,7 +274,7 @@ namespace std {
   };
 
   /// The running or finished body of a call to an `async` function returning
-  /// `T` (draft RFC 0015). A task is move-only and stays on the thread that
+  /// `T` (RFC 0015). A task is move-only and stays on the thread that
   /// started it; it must be awaited before its scope ends. Its representation
   /// is the compiler-owned frame. The task holds the borrows of its call's
   /// reference and borrowed-state arguments until it is consumed; the one
@@ -403,7 +403,7 @@ namespace std {
   }
 }
 
-// Async frames (draft RFC 0015). The intrinsics operate on compiler-owned
+// Async frames (RFC 0015). The intrinsics operate on compiler-owned
 // frames: each is a fixed-offset read or write of the frame header and
 // cannot fail. Every scheduling policy (the run queue, who is woken and
 // when) is ordinary `std.async` source over these fields; the compiler only

@@ -7617,7 +7617,8 @@
         "tests/fixtures/mutex_move_only.gti",
         "tests/ui/stdlib/mutex",
         "tests/ui/concurrency/mutex",
-        "tests/mutex_tsan_test.py"
+        "tests/mutex_tsan_test.py",
+        "tests/ui/async/not_across_await/mutex_guard.gti"
       ]
     },
     {
@@ -7920,6 +7921,26 @@
       ]
     },
     {
+      "id": "prelude.async-task",
+      "source": "stdlib/prelude.gti",
+      "status": "executable",
+      "operations": [
+        "std::task"
+      ],
+      "test_paths": [
+        "tests/ui/async/runtime/await_finished_task.gti",
+        "tests/ui/async/runtime/await_order.gti"
+      ],
+      "required_instantiations": [
+        "a task of an async function returning an integer, awaited after it finished",
+        "tasks awaited in an order other than the one they were started in"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "stdlib/prelude.gti"
+      ]
+    },
+    {
       "id": "prelude.c-scalars",
       "source": "stdlib/prelude.gti",
       "status": "executable",
@@ -8172,7 +8193,8 @@
         "tests/fixtures/stdlib_surface_process.gti",
         "tests/process_runtime_test.py",
         "tests/unit/runtime_process_tests.cpp",
-        "tests/unit/runtime_capture.cpp"
+        "tests/unit/runtime_capture.cpp",
+        "tests/ui/async/process/output_and_cancel.gti"
       ],
       "test_paths": [
         "tests/slow/testing/subprocess_capture.gti",
@@ -9402,7 +9424,8 @@
         "tests/slow/project/http_server_event_loop/test.transcript",
         "tests/slow/stdlib/tcp/poller_drop_safety.gti",
         "tests/ui/stdlib/tcp/poller/readiness.gti",
-        "tests/ui/stdlib/tcp/poller/rejections.gti"
+        "tests/ui/stdlib/tcp/poller/rejections.gti",
+        "tests/ui/async/tcp/cancel_fill.gti"
       ]
     },
     {

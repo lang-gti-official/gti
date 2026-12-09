@@ -1,6 +1,6 @@
 export module async;
 
-// The deterministic single-thread scheduler of draft RFC 0015: the run queue
+// The deterministic single-thread scheduler of RFC 0015: the run queue
 // and yield point of async slice 1 and the timer queue of slice 2.
 //
 // `async` is a keyword, but a path segment after the first (`std.async`,
@@ -872,7 +872,7 @@ namespace gti_internal {
 }
 
 export namespace std {
-  /// The protocol of prefix `await` (draft RFC 0015). `await operand`
+  /// The protocol of prefix `await` (RFC 0015). `await operand`
   /// evaluates the operand once and owns it. `await_suspend` borrows it with
   /// the current frame's waker: it returns false when the result is already
   /// available, or true after it arranged for the waker to be queued once the
