@@ -606,12 +606,14 @@ std::optional<Storage> storage(const MirBody &body, const State &state,
                    place->projections.empty()};
   if (place->root == MirPlaceRootKind::This)
     return Storage{{{place->root, 0}}, false};
-  // A payload extracted by reference lives inside the enum it came from.
+  // A payload borrowed in place lives inside the enum it came from.
   if (place->root == MirPlaceRootKind::Value)
     if (const auto *extract = mir_detail::definitionFor(body, place->value);
         extract && !extract->tombstone &&
         extract->kind == MirInstructionKind::Compute &&
         extract->operation == MirOperation::PayloadExtract &&
+        // Only a borrow of the payload in place names the enum's storage.
+        extract->payloadExtractionKind == PayloadExtractionKind::BorrowValue &&
         extract->operands.size() == 1 && extract->operands.front().place)
       if (auto enclosing = storage(
               body, state, body.findPlace(extract->operands.front().place),
