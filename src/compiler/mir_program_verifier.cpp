@@ -5033,7 +5033,7 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
             return false;
           const auto *target =
               program.findFunctionInstance(*instruction.functionTarget);
-          if (!target || target->definitionKind != MirDefinitionKind::Source)
+          if (!target || !program.definedFunction(*target))
             return false;
           const SemanticType *leaf = &instruction.info.type;
           while (leaf->kind == SemanticType::Array &&
@@ -6127,7 +6127,7 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
               source->type.kind != SemanticType::Reference &&
               instruction.kind == MirInstructionKind::Call &&
               instruction.dispatch == CallDispatch::Static && target &&
-              target->definitionKind == MirDefinitionKind::Source &&
+              program.definedFunction(*target) &&
               instruction.borrowOrigin == BorrowOriginKind::Receiver &&
               target->returnBorrowFields == instruction.borrowFields &&
               loan->kind == MirLoanKind::CallResult &&
@@ -6199,7 +6199,9 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
             return false;
           const auto *callee =
               program.findFunctionInstance(*instruction.functionTarget);
-          if (!callee || callee->definitionKind != MirDefinitionKind::Source ||
+          // A package exports no function whose returned reference reads
+          // content an owner holds, so its body has no such entry loan.
+          if (!callee || !program.definedFunction(*callee) ||
               (!receiverOrigin &&
                instruction.borrowArgument >= callee->parameterBindings.size()))
             return false;
@@ -23855,7 +23857,10 @@ verifyMirProgramContracts(const MirProgram &program,
     }
     const MirClassInstance *constructorOwner =
         program.findClassInstance(instance.owner);
-    if (instance.generatedDefault) {
+    // A package that defines a generated constructor checked its schedule.
+    if (instance.generatedDefault &&
+        !(instance.definitionKind == MirDefinitionKind::Declaration &&
+          program.packageConstructor(instance.id))) {
       bool exact = constructorOwner != nullptr &&
                    constructorOwner->generatedDefaultRequiresSchedule &&
                    constructorOwner->defaultConstructor ==
@@ -23900,7 +23905,8 @@ verifyMirProgramContracts(const MirProgram &program,
           if (target != nullptr)
             exact &= expectedBase != nullptr &&
                      target->owner == expectedBase->instance &&
-                     target->definitionKind == MirDefinitionKind::Source &&
+                     (target->definitionKind == MirDefinitionKind::Source ||
+                      program.packageConstructor(target->id)) &&
                      target->generatedDefault == initializer.generatedDefault;
           else
             exact &= !initializer.constructorTarget &&

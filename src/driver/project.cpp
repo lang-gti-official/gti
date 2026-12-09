@@ -480,8 +480,10 @@ composeBuildScriptPlans(const ProjectWorkspace &workspace,
       const auto request = lockedBuildScriptRequest(workspace, dependency);
       if (!request)
         continue;
-      if (std::find(approvals.begin(), approvals.end(), request->approval) !=
-          approvals.end()) {
+      if (std::any_of(
+              approvals.begin(), approvals.end(), [&](const auto &approval) {
+                return buildScriptApprovalCovers(approval, request->approval);
+              })) {
         delegated.insert(request->scriptPackages.begin(),
                          request->scriptPackages.end());
       } else {
@@ -522,8 +524,9 @@ composeBuildScriptPlans(const ProjectWorkspace &workspace,
         if (declared != selected.manifest.dependencies().end() &&
             declared->registry)
           diagnostic.hints.push_back(
-              "In a terminal, rerun `gti add " + declared->registry->package +
-              " --registry " + declared->registry->registry +
+              "In a terminal, run `gti fetch` or `gti add " +
+              declared->registry->package + " --registry " +
+              declared->registry->registry +
               "` to review the currently resolved scripts requested through '" +
               review->second + "'.");
       }

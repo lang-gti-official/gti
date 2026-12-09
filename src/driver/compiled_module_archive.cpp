@@ -785,13 +785,16 @@ bool checkedFunctionSuffices(const FunctionInfo &fn,
                 p.arguments.front() == instance.returnType);
       });
   // Body facts a caller reads that the row does not carry: callable
-  // contracts, the moved parameter a by-value result returns, and the text
-  // contract HIR publishes with its proof. Caller location and foreign
-  // linkage keep their ordinary path.
+  // contracts, the moved parameter a by-value result returns, the text
+  // contract HIR publishes with its proof, and the text field contracts a
+  // caller relays a value through. Caller location and foreign linkage keep
+  // their ordinary path.
   return fn.bodyDeclaration() && fn.genericParameters.empty() &&
          !fn.parameterPack && !fn.virtualMethod && !fn.tracksCaller &&
          !fn.constexprFunction && fn.linkage == LanguageLinkage::Gti &&
          fn.callableParameters.empty() && fn.ownerlessTextParameters.empty() &&
+         fn.ownerlessTextFields.empty() && fn.publishedTextFields.empty() &&
+         !fn.dependentTextReturn &&
          std::ranges::none_of(instance.parameterTypes, text) && !movedResult;
 }
 

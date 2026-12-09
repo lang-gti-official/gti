@@ -185,6 +185,15 @@ lockedBuildScriptRequest(const ProjectWorkspace &workspace,
   return request;
 }
 
+bool buildScriptApprovalCovers(const TransitiveBuildScriptApproval &approval,
+                               const TransitiveBuildScriptApproval &request) {
+  return approval.dependency == request.dependency &&
+         !approval.resolved.empty() && !request.resolved.empty() &&
+         std::equal(
+             std::next(approval.resolved.begin()), approval.resolved.end(),
+             std::next(request.resolved.begin()), request.resolved.end());
+}
+
 std::vector<PackageSourceRoot> ProjectWorkspace::packageSourceRoots() const {
   std::vector<PackageSourceRoot> roots;
   roots.reserve(resolvedPackages.size());

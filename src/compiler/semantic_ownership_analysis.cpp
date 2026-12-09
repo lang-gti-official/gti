@@ -1899,9 +1899,12 @@ auto SemanticVisitor::Impl::finalizeTextDependentValues() -> void {
     relay.decided = true;
     found->second.relayed = false;
     const FunctionInfo *callee = semanticModel.findFunction(relay.callee);
+    // A natively bound package definition has no field contract: its
+    // package binds only a definition whose text contracts are empty.
     if (found->second.consumed || found->second.diagnosed ||
         callee == nullptr || relay.paths.empty() ||
-        !semanticModel.hasAnalyzedFunctionBody(*callee->bodyDeclaration()))
+        (!semanticModel.hasAnalyzedFunctionBody(*callee->bodyDeclaration()) &&
+         !boundPackageBody(*callee->bodyDeclaration())))
       continue;
     // A contract names a text field or a payload-enum field's text payload;
     // a path through a nested class field has none, so it may escape.
@@ -3138,6 +3141,12 @@ auto SemanticVisitor::Impl::recordTextFieldUses(
           (textReference && !(formal.receiver && target.returnedTextReference)))
         return;
       found->second.relayed = true;
+      // The callee's field contracts are body-derived: ask for its body
+      // before finalization reads them, as a call asks for its target's.
+      if (const FunctionInfo *callee = semanticModel.findFunction(target.id)) {
+        ensureBodyAnalyzed(*callee);
+        (void)requireBody(callee->bodyDeclaration());
+      }
       requestSession.textDependentRelays.push_back(
           {.argument = argument.get(),
            .callee = target.id,
