@@ -1,0 +1,5 @@
+// A known package failure that passes now is reported, so its marker goes.
+//@ run-pass
+//@ package-fails: as a library, nothing (the marker is stale)
+int value() { return 0; }
+int main() { return value(); }

@@ -121,6 +121,11 @@ struct Options {
   bool tidy = false;
   bool bless = false;
   bool isolate = false;
+  bool package = false;
+  // `--package-compare FILE`: an earlier --package run's --json report. A
+  // test whose client compiles more of its library from source than it did
+  // then fails: some change stopped precompiling that code.
+  std::optional<fs::path> packageCompare;
   unsigned jobs = 0;
   unsigned shardIndex = 0;
   unsigned shardCount = 0;
@@ -145,7 +150,8 @@ void usage(std::ostream &out) {
   out << "usage: gti-test [paths or substrings...] [--root DIR] [--jobs N]\n"
          "                [--filter REGEX] [--changed [BASE]] [--failed]\n"
          "                [--shard I/N] [--bless [--bless-directives]]\n"
-         "                [--opt O0|O3] [--isolate] [--gti PATH] [--lsp PATH]\n"
+         "                [--opt O0|O3] [--isolate | --package] [--gti PATH]\n"
+         "                [--package-compare JSON] [--lsp PATH]\n"
          "                [--json FILE] [--junit FILE] [--slowest N]\n"
          "                [--cpu-budget SECONDS] [--list | --list-evidence] "
          "[--tidy]\n"
@@ -160,7 +166,12 @@ void usage(std::ostream &out) {
          "limit. --failed: the failures of the last run. --opt O3 (or\n"
          "GTI_TEST_OPT=O3): run tests without `//@ opt:` build optimized.\n"
          "--cpu-budget (or GTI_TEST_CPU_BUDGET): fail when the tests' CPU\n"
-         "together exceeds it. See tests/ui/README.md.\n";
+         "together exceeds it. --package: run each single-file run test as a\n"
+         "precompiled library and a client that calls it, built with gti;\n"
+         "--package-compare JSON fails a test whose client compiles more of\n"
+         "its library from source than in that earlier --json report (or\n"
+         "GTI_TEST_PACKAGE_COMPARE).\n"
+         "See tests/ui/README.md.\n";
 }
 
 // A command's standard output, or nullopt when it fails.
@@ -482,8 +493,8 @@ int tidy(const fs::path &root) {
 
 // -- Worker protocol ----------------------------------------------------
 // Parent -> worker: "<index>\n". Worker -> parent: "<length>\n<payload>",
-// payload = "<status> <cpu> <wall> <cold> <in-process>\n<n blessed>\n
-// <blessed>...\n<detail>".
+// payload = "<status> <cpu> <wall> <cold> <in-process> <source bodies>\n
+// <n blessed>\n<blessed>...\n<detail>".
 
 bool writeAll(int fd, const std::string &text) {
   std::size_t written = 0;
@@ -503,7 +514,8 @@ bool writeAll(int fd, const std::string &text) {
 std::string encode(const Outcome &outcome) {
   std::ostringstream out;
   out << static_cast<int>(outcome.status) << ' ' << outcome.cpu << ' '
-      << outcome.wall << ' ' << outcome.cold << ' ' << outcome.inProcess << '\n'
+      << outcome.wall << ' ' << outcome.cold << ' ' << outcome.inProcess << ' '
+      << outcome.packageSourceBodies << '\n'
       << outcome.blessed.size() << '\n';
   for (const std::string &file : outcome.blessed)
     out << file << '\n';
@@ -518,7 +530,7 @@ Outcome decode(const std::string &payload) {
   int status = 0;
   std::size_t blessed = 0;
   in >> status >> outcome.cpu >> outcome.wall >> outcome.cold >>
-      outcome.inProcess >> blessed;
+      outcome.inProcess >> outcome.packageSourceBodies >> blessed;
   outcome.status = static_cast<Status>(status);
   std::string line;
   std::getline(in, line);
@@ -669,6 +681,10 @@ int main(int argc, char **argv) {
       options.cpuBudget = std::strtod(value().c_str(), nullptr);
     } else if (argument == "--isolate") {
       options.isolate = true;
+    } else if (argument == "--package") {
+      options.package = true;
+    } else if (argument == "--package-compare") {
+      options.packageCompare = value();
     } else if (argument == "--root") {
       options.root = value();
       options.rootGiven = true;
@@ -912,7 +928,36 @@ int main(int argc, char **argv) {
   engineOptions.lsp = lspPath;
   // New and modified tests are held to half their limit, measured warm.
   engineOptions.budgetFraction = changed ? 0.5 : 1.0;
-  engineOptions.isolate = options.isolate;
+  // A package build is a `gti` process, measured like an isolated case.
+  engineOptions.isolate = options.isolate || options.package;
+  engineOptions.package = options.package;
+  // GTI_TEST_PACKAGE_COMPARE names the earlier report for a CTest entry;
+  // an absent file (a first run) compares with nothing.
+  if (const char *earlier = std::getenv("GTI_TEST_PACKAGE_COMPARE");
+      options.package && !options.packageCompare && earlier &&
+      *earlier != '\0' && fs::exists(earlier))
+    options.packageCompare = earlier;
+  // The earlier report's source-compiled body counts, by test.
+  std::map<std::string, long> compared;
+  if (options.packageCompare) {
+    std::ifstream report(*options.packageCompare);
+    if (!report || !options.package) {
+      std::cerr << "gti-test: --package-compare needs --package and a "
+                   "readable --json report\n";
+      return 2;
+    }
+    static const std::regex row(
+        "\\{\"path\":\"((?:[^\"\\\\]|\\\\.)*)\".*\"sourceBodies\":([0-9]+)");
+    std::smatch found;
+    for (std::string line; std::getline(report, line);)
+      if (std::regex_search(line, found, row))
+        compared[found[1].str()] = std::stol(found[2].str());
+  }
+  if (options.package && options.bless) {
+    std::cerr << "gti-test: --package checks the single-file expectations; "
+                 "bless without it\n";
+    return 2;
+  }
   if (const auto mode = instrumentation()) {
     engineOptions.instrumentation = *mode;
   } else {
@@ -930,9 +975,10 @@ int main(int argc, char **argv) {
   engineOptions.limits.lspHang *= scale;
   engineOptions.limits.project *= scale;
   engineOptions.limits.coldAllowance *= scale;
-  if (options.isolate && !fs::exists(engineOptions.gti)) {
-    std::cerr << "gti-test: --isolate needs gti; not found at "
-              << engineOptions.gti << " (use --gti PATH)\n";
+  if (engineOptions.isolate && !fs::exists(engineOptions.gti)) {
+    std::cerr << "gti-test: " << (options.package ? "--package" : "--isolate")
+              << " needs gti; not found at " << engineOptions.gti
+              << " (use --gti PATH)\n";
     return 2;
   }
   char tempTemplate[] = "/tmp/gti-test.XXXXXX";
@@ -1040,6 +1086,19 @@ int main(int argc, char **argv) {
           " s limit; a new or modified test must stay under half. Make it "
           "cheaper, or move it to tests/slow/ with `//@ slow`.\n";
     }
+    if (const auto before = compared.find(test.display);
+        before != compared.end() && outcome.status == Status::Pass &&
+        outcome.packageSourceBodies > before->second) {
+      outcome.status = Status::Fail;
+      outcome.detail =
+          "as a package, the client compiles " +
+          std::to_string(outcome.packageSourceBodies) +
+          " of the library's bodies from source, " +
+          std::to_string(before->second) +
+          " in the compared run: a change stopped precompiling them. `gti "
+          "build --verbose` in the client names them; make what they use "
+          "precompilable, or give the reason in the pull request.\n";
+    }
     inProcess += outcome.inProcess ? 1 : 0;
     ++counts[static_cast<int>(outcome.status)];
     totalCpu += outcome.cpu;
@@ -1051,25 +1110,30 @@ int main(int argc, char **argv) {
       std::istringstream detail(outcome.detail);
       for (std::string line; std::getline(detail, line);)
         std::cout << "  " << line << '\n';
-      std::cout << "  rerun: " << rerun << ' ' << test.display << '\n';
+      std::cout << "  rerun: " << rerun << ' ' << test.display
+                << (options.package ? " --package" : "") << '\n';
       // LSP transcripts have nothing to bless, and blessing cannot make a
       // test cheaper.
       if (overBudget)
         std::cout << "  fix: make it cheaper, or move it to tests/slow/ with "
                      "`//@ slow`\n";
       else if (outcome.status == Status::Fail &&
-               test.mode != Mode::LspTranscript)
+               test.mode != Mode::LspTranscript && !options.package)
         std::cout << "  bless: " << rerun << ' ' << test.display
                   << " --bless\n";
       std::cout.flush();
     }
-    if (json.is_open())
+    if (json.is_open()) {
       json << "{\"path\":" << jsonString(test.display)
            << ",\"mode\":" << jsonString(modeName(test.mode))
            << ",\"status\":" << jsonString(statusName(outcome.status))
            << ",\"cpu\":" << fixed(outcome.cpu, 3)
            << ",\"wall\":" << fixed(outcome.wall, 3)
-           << ",\"cold\":" << (outcome.cold ? "true" : "false") << "}\n";
+           << ",\"cold\":" << (outcome.cold ? "true" : "false");
+      if (outcome.packageSourceBodies >= 0)
+        json << ",\"sourceBodies\":" << outcome.packageSourceBodies;
+      json << "}\n";
+    }
     lastRun << statusName(outcome.status) << '\t' << test.path.string() << '\n';
     outcomes[index] = std::move(outcome);
     ++finished;

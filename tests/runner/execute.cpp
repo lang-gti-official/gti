@@ -421,6 +421,10 @@ struct Compiled {
   // The test's own C/C++ sections did not build: a failing test, not an
   // internal error, and not blessable.
   std::optional<std::string> nativeFailure;
+  // --package: the split program did not build (not an internal error).
+  std::optional<std::string> packageFailure;
+  // --package: what `gti build --verbose` printed.
+  std::string packageReport;
 };
 
 bool singleFile(const TestFile &test) {
@@ -969,6 +973,200 @@ std::string normalizeRendered(std::string text, const fs::path &directory,
   return text;
 }
 
+// --package: a run test's program as a library and a client. The library
+// holds every namespace-scope declaration but `main`, exported; the client
+// imports it and holds `main`. Both keep the test's line numbers, so located
+// run-time messages still match.
+struct PackageSplit {
+  std::string library;
+  std::string client;
+  // Why the program cannot be split; the test is skipped.
+  std::string unsupported;
+};
+
+PackageSplit splitPackage(const std::string &text) {
+  PackageSplit split;
+  lang::Lexer lexer;
+  std::vector<lang::Token> tokens = lexer.scan(text, "main.gti");
+  if (!lexer.errors().empty()) {
+    split.unsupported = "the program does not lex";
+    return split;
+  }
+  for (const lang::Token &token : tokens)
+    if (token.kind == lang::TokenKind::MODULE) {
+      split.unsupported = "the program declares a module";
+      return split;
+    }
+  lang::Parser parser(std::move(tokens), text);
+  const lang::Program program = parser.parse();
+  if (!parser.errors().empty()) {
+    split.unsupported = "the program does not parse";
+    return split;
+  }
+  // Byte ranges that only the client keeps (main), that both keep, and the
+  // positions where the library gains `export `.
+  std::vector<std::pair<std::size_t, std::size_t>> clientOnly;
+  std::vector<std::pair<std::size_t, std::size_t>> shared;
+  std::vector<std::size_t> exports;
+  std::vector<std::size_t> statics;
+  std::size_t mains = 0;
+  for (const lang::StmtPtr &statement : program.declarations()) {
+    if (!statement || !statement->extent()) {
+      split.unsupported = "a declaration has no source extent";
+      return split;
+    }
+    const std::size_t start = statement->extent()->start;
+    const std::size_t end = statement->extent()->end;
+    if (start >= end || end > text.size()) {
+      split.unsupported = "a declaration has no source extent";
+      return split;
+    }
+    const auto *function = lang::stmtAs<lang::FunctionDecl>(statement.get());
+    if (function && function->name().lexeme == "main" &&
+        !function->definitionOwner()) {
+      ++mains;
+      clientOnly.emplace_back(start, end);
+      continue;
+    }
+    if (statement->exportKeyword())
+      continue;
+    switch (statement->stmtKind()) {
+    case lang::StmtKind::ConditionalStmt:
+      split.unsupported = "a conditional declaration";
+      return split;
+    case lang::StmtKind::UsingDecl:
+      // `using namespace` and using-declarations name things for this file.
+      shared.emplace_back(start, end);
+      continue;
+    case lang::StmtKind::StaticAssertDecl:
+    case lang::StmtKind::EmptyStmt:
+    case lang::StmtKind::CompileErrorDirective:
+      continue;
+    case lang::StmtKind::FunctionDecl:
+      // An out-of-class member definition is exported with its class.
+      if (function->definitionOwner())
+        continue;
+      if (function->staticKeyword())
+        statics.push_back(function->staticKeyword()->position);
+      break;
+    case lang::StmtKind::VariableDecl:
+      if (const auto &keyword =
+              static_cast<const lang::VariableDecl &>(*statement)
+                  .staticKeyword())
+        statics.push_back(keyword->position);
+      break;
+    default:
+      break;
+    }
+    exports.push_back(start);
+  }
+  if (mains != 1) {
+    split.unsupported = "the program has no single `main`";
+    return split;
+  }
+  // The library: `static` becomes file-wide in a module of one file.
+  std::string library = text;
+  for (const std::size_t position : statics)
+    if (library.compare(position, 6, "static") == 0)
+      library.replace(position, 6, "      ");
+  const auto blank = [](std::string &target, std::size_t from, std::size_t to) {
+    for (std::size_t index = from; index < to; ++index)
+      if (target[index] != '\n')
+        target[index] = ' ';
+  };
+  for (const auto &[from, to] : clientOnly)
+    blank(library, from, to);
+  std::sort(exports.begin(), exports.end(), std::greater<>());
+  for (const std::size_t position : exports)
+    library.insert(position, "export ");
+  split.library = "export module gti_test_package; " + library;
+  // The client: what lies between declarations (imports, comments), main and
+  // the shared using declarations.
+  std::string client = text;
+  std::vector<std::pair<std::size_t, std::size_t>> kept = clientOnly;
+  kept.insert(kept.end(), shared.begin(), shared.end());
+  for (const lang::StmtPtr &statement : program.declarations()) {
+    const auto [start, end] =
+        std::pair(statement->extent()->start, statement->extent()->end);
+    if (std::none_of(kept.begin(), kept.end(),
+                     [&](const auto &range) { return range.first == start; }))
+      blank(client, start, end);
+  }
+  split.client = "import gti_test_package; " + client;
+  return split;
+}
+
+// A project names its file `src/main.gti`, and a dependency's precompiled
+// code names it under an opaque package directory. Both are the test's
+// `main.gti`.
+std::string packagePaths(const std::string &text) {
+  static const std::regex names("(<external>/[0-9a-f]+/|src/)main\\.gti");
+  return std::regex_replace(text, names, "main.gti");
+}
+
+// Builds the split program with `gti build`: the library as a path
+// dependency of the client, as a package's user would.
+void buildPackage(Compiled &compiled, const TestFile &test,
+                  const PackageSplit &split, const EngineOptions &options,
+                  const fs::path &directory, double limit,
+                  const Environment &environment,
+                  const fs::path &standardLibrary, bool &timedOut) {
+  const fs::path library = directory / "package" / "library";
+  const fs::path client = directory / "package" / "client";
+  std::error_code error;
+  fs::remove_all(directory / "package", error);
+  fs::create_directories(library / "src", error);
+  fs::create_directories(client / "src", error);
+  writeFile(library / "gti.toml",
+            "manifest-version = 1\n\n[package]\nname = "
+            "\"gti_test_package\"\nversion = \"0.1.0\"\n\n"
+            "[targets.gti_test_package]\nkind = \"gti-library\"\n"
+            "root = \"src/main.gti\"\nlibrary-profile = \"package\"\n");
+  writeFile(library / "src" / "main.gti", split.library);
+  const std::string profile = test.optimize ? "release" : "dev";
+  writeFile(client / "gti.toml",
+            "manifest-version = 1\n\n[package]\nname = \"client\"\n"
+            "version = \"0.1.0\"\n\n[dependencies]\ngti_test_package = { "
+            "path = \"../library\" }\n" +
+                (test.concurrent ? "\n[profiles." + profile +
+                                       "]\nexecution-profile = "
+                                       "\"concurrent\"\n"
+                                 : std::string()));
+  writeFile(client / "src" / "main.gti", split.client);
+  const std::vector<std::string> argv{
+      options.gti.string(), "--color=never", "build", "--offline",
+      "--verbose",          "--profile",     profile};
+  const ProcessRun process = runProcess(
+      argv, std::nullopt, limit + options.limits.coldAllowance,
+      4 * (limit + options.limits.coldAllowance), client, environment);
+  if (process.timedOut) {
+    timedOut = true;
+    return;
+  }
+  const fs::path outputs = client / "build" / "gti" / profile;
+  if (process.exitCode == 0)
+    for (const auto &entry : fs::directory_iterator(outputs, error))
+      if (fs::exists(entry.path() / "client"))
+        compiled.executable = entry.path() / "client";
+  compiled.succeeded = process.exitCode == 0 && !compiled.executable.empty();
+  compiled.packageReport = process.err;
+  if (compiled.succeeded)
+    return;
+  const std::string text =
+      normalizeRendered(process.err, client / "src", standardLibrary);
+  const bool internal =
+      process.signal != 0 || text.find("GTI-B0001") != std::string::npos ||
+      text.find("nternal compiler error") != std::string::npos;
+  std::string detail;
+  for (const std::string &line : lines(text))
+    if (!line.starts_with("gti: ") && !line.starts_with("+ "))
+      detail += line + "\n";
+  if (internal)
+    compiled.internalFailure = "as a package:\n" + tail(detail, 20);
+  else
+    compiled.packageFailure = tail(detail, 20);
+}
+
 } // namespace
 
 // `//@ format-stable`: the formatter reaches a fixed point in one pass and
@@ -1038,11 +1236,30 @@ Outcome Engine::run(const TestFile &given) {
     outcome.status = Status::Skip;
     return outcome;
   }
+  const EngineOptions &options = state->options;
+  // --package runs single-file run tests whose build options a project
+  // profile can express; the others have no package form.
+  PackageSplit split;
+  if (options.package) {
+    if (!modeRuns(test.mode) || !singleFile(test) ||
+        !test.stdlibOverlay.empty() || !test.nativeArgs.empty() ||
+        !test.target.empty() || !test.defines.empty() ||
+        !test.compileLimits.empty() || test.rawPointerAudit != "off" ||
+        test.noPrelude || !test.importDirectories.empty() ||
+        !test.runnerFault.empty()) {
+      outcome.status = Status::Skip;
+      return outcome;
+    }
+    split = splitPackage(test.sections.front().text);
+    if (!split.unsupported.empty()) {
+      outcome.status = Status::Skip;
+      return outcome;
+    }
+  }
   if (test.mode == Mode::Lsp || test.mode == Mode::LspTranscript)
     return runLsp(test);
   if (test.mode == Mode::Project)
     return runProject(test);
-  const EngineOptions &options = state->options;
   const double limit = options.limits.forTest(test);
   const bool warm = state->warmGroups.contains(test.groupKey);
 
@@ -1303,6 +1520,15 @@ Outcome Engine::run(const TestFile &given) {
       if (test.runnerFault == "throw")
         throw std::runtime_error("injected runner fault");
       if (compiled.internalFailure) {
+      } else if (options.package) {
+        bool timedOut = false;
+        buildPackage(compiled, test, split, options, state->caseDirectory,
+                     limit, {}, state->toolchain.standardLibrary.root,
+                     timedOut);
+        if (timedOut) {
+          result.status = Status::Timeout;
+          result.detail = "gti build exceeded its limit\n";
+        }
       } else if (test.runnerFault == "ice") {
         compiled.internalFailure =
             "GTI-B0001 at main.gti:1: Internal compiler error: injected";
@@ -1477,15 +1703,23 @@ Outcome Engine::run(const TestFile &given) {
       result.status = Status::Fail;
       result.detail = "a C/C++ section did not compile:\n" +
                       indent(*compiled.nativeFailure, "    ");
+    } else if (compiled.packageFailure) {
+      result.status = Status::Fail;
+      result.detail = "as a package, the program did not build:\n" +
+                      indent(*compiled.packageFailure, "    ");
     } else if (compiled.internalFailure) {
       result.status = Status::Ice;
       result.detail = "internal compiler error (never blessable):\n" +
                       indent(*compiled.internalFailure, "    ");
     } else {
+      // A package build's diagnostics name its own files; the single-file
+      // run checks them.
       std::vector<std::string> problems =
-          compareDiagnostics(test, compiled.diagnostics);
+          options.package ? std::vector<std::string>()
+                          : compareDiagnostics(test, compiled.diagnostics);
       bool missingNote = false;
-      for (const auto &needle : test.diagnosticNotes)
+      for (const auto &needle :
+           options.package ? std::vector<std::string>() : test.diagnosticNotes)
         if (std::none_of(compiled.diagnosticNotes.begin(),
                          compiled.diagnosticNotes.end(), [&](const auto &note) {
                            return note.find(needle) != std::string::npos;
@@ -1544,9 +1778,13 @@ Outcome Engine::run(const TestFile &given) {
               std::max(0.5, limit - (totalCpu() - cpuStart));
           std::vector<std::string> argv{compiled.executable.string()};
           argv.insert(argv.end(), run.args.begin(), run.args.end());
-          const ProcessRun program = runProcess(
+          ProcessRun program = runProcess(
               argv, run.stdinText, remaining, 4 * limit, state->caseDirectory,
               run.env, run.stdinFile, run.stdoutClosed);
+          if (options.package) {
+            program.out = packagePaths(program.out);
+            program.err = packagePaths(program.err);
+          }
           std::string expectedOut;
           if (run.stdoutFile)
             expectedOut = readFile(*run.stdoutFile).value_or("");
@@ -1660,8 +1898,30 @@ Outcome Engine::run(const TestFile &given) {
         }
       }
     }
+    // The client compiles a package's generic instances itself; any other
+    // body of the library that it compiles is one the package did not
+    // precompile. Their number is compared between runs (--package-compare);
+    // a library compiled only as source fails.
+    if (options.package && compiled.succeeded) {
+      static const std::regex compiledFromSource(
+          "compiled ([0-9]+) non-generic package bodies from source");
+      static const std::regex sourceInterface(
+          "gti: using source interface for ([^\\n]*)");
+      std::smatch found;
+      result.packageSourceBodies =
+          std::regex_search(compiled.packageReport, found, compiledFromSource)
+              ? std::stol(found[1].str())
+              : 0;
+      if (std::regex_search(compiled.packageReport, found, sourceInterface) &&
+          result.status == Status::Pass) {
+        result.status = Status::Fail;
+        result.detail += "as a package, the library was not compiled (" +
+                         found[1].str() +
+                         "): its users compile all of it from source\n";
+      }
+    }
     if (result.status == Status::Pass && !compiled.internalFailure &&
-        !test.snapshots.empty()) {
+        !options.package && !test.snapshots.empty()) {
       const std::string problems = snapshots(files, bless, result);
       if (!problems.empty()) {
         result.status = Status::Fail;
@@ -1721,8 +1981,21 @@ Outcome Engine::run(const TestFile &given) {
                    }));
   if (outcome.status != Status::Skip)
     state->warmGroups.insert(test.groupKey);
-  if (test.formatStable && outcome.status == Status::Pass)
+  if (test.formatStable && outcome.status == Status::Pass && !options.package)
     checkFormatting(test, outcome);
+  // `//@ package-fails:` records a known failure of the package form, and
+  // is removed once the form passes.
+  if (options.package && !test.packageFails.empty()) {
+    if (outcome.status == Status::Pass) {
+      outcome.status = Status::Fail;
+      outcome.detail = "passes as a package now: remove `//@ package-fails: " +
+                       test.packageFails + "`\n";
+    } else if (outcome.status == Status::Fail ||
+               outcome.status == Status::Ice) {
+      outcome.status = Status::Pass;
+      outcome.detail.clear();
+    }
+  }
   if (!options.isolate && outcome.cpu > limit &&
       (outcome.status == Status::Pass || outcome.status == Status::Fail)) {
     outcome.status = Status::Timeout;

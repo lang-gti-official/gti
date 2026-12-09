@@ -4,6 +4,7 @@
 //@ stdout: lit
 //@ stdout: large
 //@ stdout: other
+//@ package-fails: as a library, an ownerless text return loses its result proof (internal compiler error)
 import std.functional;
 import std.string_view;
 // A callable's text result through a GTI invocation pointer is what its
