@@ -1,0 +1,12 @@
+// A local or reference-parameter owner kept by a call cannot reach longer-lived storage (a14).
+import std.utility;
+import std.string;
+import std.vector;
+void keep<lifetime a>(mut std::vector<std::string_view<a>>& list, std::string&<a> owner) { list.push_back(owner.view()); }
+void fill(mut std::vector<std::string_view>& out) {
+  std::string owner{"a text long enough to be on the heap for sure"};
+  mut std::vector<std::string_view> list{};
+  keep(list, owner);
+  std::swap(out, list);  //~ ERROR GTI-S2045
+}
+int main() { mut std::vector<std::string_view> l{}; fill(l); std::println(l[0u64]); return 0; }
