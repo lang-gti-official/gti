@@ -2042,6 +2042,11 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               .second)
         initial.expiredRoots.emplace(root, empty());
     }
+  // A constructor's receiver is a fresh object: before the constructor writes
+  // it, it holds nothing of the caller's.
+  if (!symbolicSummary && body.kind == MirBodyKind::Constructor)
+    if (initial.roots.emplace(Root{MirPlaceRootKind::This, 0}, empty()).second)
+      initial.expiredRoots.emplace(Root{MirPlaceRootKind::This, 0}, empty());
   // SSA value facts are needed only while the value can still be read.
   // Carrying every dead value through every later block makes each block's
   // state grow with the body, and the fixed point quadratic in its length.
@@ -4135,6 +4140,40 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           record(result.stores, instruction.id, retained);
         }
       }
+      // A constructor publishes a field's staged dependency as the escaping
+      // field loan the caller keeps, which never retires on a successful
+      // construction. The receiver now holds that loan in place of the staged
+      // one, which protects the same source with the same access.
+      if (!symbolicSummary && body.kind == MirBodyKind::Constructor &&
+          instruction.kind == MirInstructionKind::Borrow && instruction.loan &&
+          instruction.operands.size() == 1 &&
+          instruction.operands.front().kind == MirOperandKind::Loan)
+        if (const auto *published = body.findLoan(*instruction.loan);
+            published && published->kind == MirLoanKind::Stored &&
+            published->escapes && published->storedField != 0 &&
+            !published->entry)
+          if (const auto *staged =
+                  body.findLoan(instruction.operands.front().loan);
+              staged && staged->id != published->id &&
+              staged->source == published->source &&
+              staged->access == published->access &&
+              staged->additionalDependencies ==
+                  published->additionalDependencies &&
+              !state.unavailable.contains(staged->id)) {
+            const Root receiver{MirPlaceRootKind::This, 0};
+            for (auto *roots : {&state.roots, &state.expiredRoots}) {
+              const auto held = roots->find(receiver);
+              if (held == roots->end() || !held->second ||
+                  std::find(held->second->begin(), held->second->end(),
+                            staged->id) == held->second->end())
+                continue;
+              Fact &renamed = roots->edit(receiver)->second;
+              renamed->erase(
+                  std::find(renamed->begin(), renamed->end(), staged->id));
+              if (roots == &state.roots)
+                join(renamed, Fact{std::vector<MirLoanId>{published->id}});
+            }
+          }
       // Ownership transfer empties the source storage after its operands and
       // SSA result have captured the carried value. Leaving those contents in
       // a moved-from local invents an observing read at its dormant cleanup.
