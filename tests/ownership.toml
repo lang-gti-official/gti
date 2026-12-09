@@ -367,6 +367,7 @@ risk = "shared"
 paths = [
   "src/compiler/hir_*",
   "src/compiler/hir.cpp",
+  "include/gti/class_type_index.h",
   "include/gti/hir*",
 ]
 owners = [

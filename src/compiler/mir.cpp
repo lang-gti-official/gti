@@ -9383,11 +9383,7 @@ movedValueIntoInstruction(const MirBody &body, const MirOperand &operand,
       return true;
     if (value.info.type.kind != SemanticType::Class)
       return false;
-    const auto found = std::find_if(program.classInstances().begin(),
-                                    program.classInstances().end(),
-                                    [&](const MirClassInstance &candidate) {
-                                      return candidate.type == value.info.type;
-                                    });
+    const auto found = program.findClassByType(value.info.type);
     return found != program.classInstances().end() &&
            !found->requiresActiveCleanup;
   };

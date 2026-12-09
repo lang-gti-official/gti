@@ -153,10 +153,11 @@ bool nativeCOpaquePointerReferentContract(const MirProgram &program,
 bool nativeCDeclarationContract(const MirProgram &program,
                                 const TargetInfo &target,
                                 const MirFunctionInstance &function) {
+  if (function.linkage != LanguageLinkage::C)
+    return false;
   const auto *canonical = program.findFunctionInstance(function.id);
-  if (!canonical || *canonical != function ||
+  if (!canonical || (canonical != &function && *canonical != function) ||
       function.definitionKind != MirDefinitionKind::Declaration ||
-      function.linkage != LanguageLinkage::C ||
       function.externalSymbol.empty() ||
       function.externalSymbol.find('\0') != std::string::npos ||
       function.owner || function.tracksCaller ||

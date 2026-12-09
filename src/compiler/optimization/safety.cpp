@@ -9367,9 +9367,7 @@ entryStateForContext(const MirProgram &program, MirBodyAddress address,
       }
       if (type.kind != SemanticType::Class)
         return;
-      const auto record = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &candidate) { return candidate.type == type; });
+      const auto record = program.findClassByType(type);
       if (record == program.classInstances().end() ||
           record->kind == ClassKind::Union ||
           record->compilerCapability != CompilerCapabilityTypeKind::None)
@@ -9478,9 +9476,7 @@ entryStateForContext(const MirProgram &program, MirBodyAddress address,
       }
       if (type.kind != SemanticType::Class)
         return;
-      const auto record = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &candidate) { return candidate.type == type; });
+      const auto record = program.findClassByType(type);
       if (record == program.classInstances().end() ||
           record->kind == ClassKind::Union ||
           record->compilerCapability != CompilerCapabilityTypeKind::None)
@@ -12200,7 +12196,7 @@ analyzeMirClosedCallSafetyChecks(const MirProgram &program) {
           ? 1u
           : std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
   const auto forEach = [&](std::size_t count, const auto &process) {
-    if (workers == 1 || count < 4) {
+    if (workers == 1 || count < 2) {
       for (std::size_t i = 0; i < count; ++i)
         process(i);
       return;

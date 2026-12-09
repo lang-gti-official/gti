@@ -203,7 +203,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   lexicalLoanFlow = {};
   lexicalBodyFlow = {};
   heldDiagnostics.clear();
-  lexicallyReachableFunctions.clear();
+  lexicallyReachableFunctions.reset();
   semanticModel.clear();
   semanticModel.setExecutionProfile(target.executionProfile);
   semanticModel.setSourceDebugProfile(sourceDebugProfile);
@@ -486,7 +486,12 @@ auto SemanticVisitor::Impl::analyzeBodies(const StmtList &declarations,
   measureTopLevelStatements = workMetrics != nullptr;
   bodyPhaseActive = true;
   analyzeDeclarationAttributes();
-  indexLexicallyReachableFunctions(declarations);
+  // A resumed analysis adds to the prefix it started from.
+  auto reachable = std::make_shared<std::unordered_set<const FunctionDecl *>>();
+  if (lexicallyReachableFunctions)
+    *reachable = *lexicallyReachableFunctions;
+  indexLexicallyReachableFunctions(declarations, *reachable);
+  lexicallyReachableFunctions = std::move(reachable);
   {
     FunctionDemandScope demandScope(
         semanticModel, trustedBodies == TrustedBodyAnalysis::Reachable
@@ -574,12 +579,6 @@ auto SemanticVisitor::Impl::takeModel() -> SemanticModel {
 auto SemanticVisitor::Impl::traitsFor(const SemanticType &type) const
     -> SemanticTypeTraits {
   return typeTraits(type);
-}
-
-auto SemanticVisitor::Impl::requiresActiveCleanupFor(
-    const SemanticType &type) const -> bool {
-  ActiveCleanupQuery query;
-  return requiresActiveCleanup(type, query);
 }
 
 auto SemanticVisitor::Impl::containsOwningPayloadEnum(
@@ -5203,7 +5202,8 @@ auto SemanticVisitor::Impl::ensureBodyAnalyzed(const FunctionInfo &function)
     return;
   }
   if (visitedFunctionDeclarations.contains(declaration) ||
-      !lexicallyReachableFunctions.contains(declaration) ||
+      !lexicallyReachableFunctions ||
+      !lexicallyReachableFunctions->contains(declaration) ||
       !lexicalAdvanceAllowed()) {
     return;
   }
@@ -5246,22 +5246,23 @@ auto SemanticVisitor::Impl::ensureBodyAnalyzed(const FunctionInfo &function)
 // declaration is processed exactly once, in source order.
 
 auto SemanticVisitor::Impl::indexLexicallyReachableFunctions(
-    const StmtList &declarations) -> void {
+    const StmtList &declarations,
+    std::unordered_set<const FunctionDecl *> &functions) const -> void {
   for (const StmtPtr &statement : declarations) {
     if (!statement) {
       continue;
     }
     if (const auto *space = stmtAs<NamespaceDecl>(statement.get())) {
-      indexLexicallyReachableFunctions(space->declarations());
+      indexLexicallyReachableFunctions(space->declarations(), functions);
     } else if (const auto *conditional =
                    stmtAs<ConditionalStmt>(statement.get())) {
       if (const StmtList *branch = conditional->activeBranch(target)) {
-        indexLexicallyReachableFunctions(*branch);
+        indexLexicallyReachableFunctions(*branch, functions);
       }
     } else if (const auto *classDecl = stmtAs<ClassDecl>(statement.get())) {
-      indexLexicallyReachableFunctions(classDecl->members());
+      indexLexicallyReachableFunctions(classDecl->members(), functions);
     } else if (const auto *function = stmtAs<FunctionDecl>(statement.get())) {
-      lexicallyReachableFunctions.insert(function);
+      functions.insert(function);
     }
   }
 }

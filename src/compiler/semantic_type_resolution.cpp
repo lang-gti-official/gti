@@ -9154,8 +9154,8 @@ auto SemanticVisitor::Impl::substituteSymbol(
 }
 
 auto SemanticVisitor::Impl::functionSymbol(
-    const FunctionDecl &function, const std::vector<std::string> &scope)
-    -> Symbol {
+    const FunctionDecl &function, const std::vector<std::string> &scope,
+    bool method) -> Symbol {
   const std::vector<GenericParameterInfo> &genericParameters =
       genericParametersFor(function);
   CallableDeclaration *registered = catalog.mutableCallable(function);
@@ -9193,7 +9193,10 @@ auto SemanticVisitor::Impl::functionSymbol(
                   [this](const SemanticType &type) {
                     return semanticModel.isCompilerPrivateType(type);
                   });
-  applyFunctionReturnBorrowSummary(candidate);
+  // What a method's result borrows depends on its class, which it has yet to
+  // be given.
+  if (!method)
+    applyFunctionReturnBorrowSummary(candidate);
   if (registered != nullptr) {
     registered->returnType = candidate.returnType;
     registered->parameterTypes = candidate.parameterTypes;

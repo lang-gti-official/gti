@@ -1468,211 +1468,16 @@ struct NativeObjectInput {
   std::string digest;
 };
 
+// Every native input of the build: what the native compilers and the linker
+// read, and the arguments they are given. Reads no GTI source.
 std::optional<std::string>
-buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
-              const ExecutableBuildRequest &request,
-              const CompilationInputs &inputs, const BuildCachePolicy &policy,
-              const NativeLinkIdentityPlan &linkPlan, std::string &errorMessage,
-              std::string &policyBypassDetail, bool compilationOnly,
-              std::string *unitProducer,
-              std::vector<NativeObjectInput> *nativeKeys = nullptr,
-              detail::EditableInputs *editable = nullptr) {
+nativeInputsIdentity(detail::NativeDependencyFingerprints &fingerprints,
+                     const ExecutableBuildRequest &request,
+                     const BuildCachePolicy &policy,
+                     const NativeLinkIdentityPlan &linkPlan,
+                     std::string &errorMessage, std::string &policyBypassDetail,
+                     std::vector<NativeObjectInput> *nativeKeys) {
   IdentityBuilder identity;
-  identity.add("cache.schema", buildCacheSchema(request));
-  if (!inputs.standardLibraryBundleDigest.empty())
-    identity.add("stdlib.bundle", inputs.standardLibraryBundleDigest);
-  if (!inputs.projectLibraryBundleDigest.empty())
-    identity.add("project.bundles", inputs.projectLibraryBundleDigest);
-  identity.add("compiler.identity", policy.compilerIdentity);
-  identity.add("project-model.identity", policy.projectModelIdentity);
-  if (embeddingBuild(request)) {
-    identity.add("embedding.abi", static_cast<std::uint64_t>(1));
-    identity.add("embedding.linkage", "shared");
-    std::vector<std::pair<std::string, std::string>> exports;
-    for (const auto &item : request.compilation().program().exports)
-      exports.emplace_back(item.symbol, item.function);
-    std::sort(exports.begin(), exports.end());
-    for (const auto &[symbol, function] : exports) {
-      identity.add("embedding.export.symbol", symbol);
-      identity.add("embedding.export.function", function);
-    }
-  }
-  if (request.nativeInputs().instrumentation) {
-    identity.add("native.instrumentation.identity",
-                 request.nativeInputs().instrumentation->identity);
-  }
-  if (nativeObjectCache(request)) {
-    const LlvmBackendOptions options =
-        llvmBackendOptions(request.compilation());
-    const auto backend = queryLlvmBackendIdentity(
-        request.compilation().target(), options, errorMessage);
-    if (!backend || backend->schema.empty() || backend->llvmVersion.empty() ||
-        backend->triple.empty() || backend->dataLayout.empty() ||
-        backend->cpu.empty() || backend->privateAbi == 0 ||
-        backend->instrumentation.empty() ||
-        backend->debugInfo != options.debugInfo ||
-        backend->instrumentation !=
-            llvmInstrumentationModeName(options.instrumentation)) {
-      if (errorMessage.empty())
-        errorMessage = "incomplete LLVM backend identity";
-      return std::nullopt;
-    }
-    // CMake requires a static LLVM closure. The containing executable's bytes
-    // identify the actual GTI + LLVM implementation, including dirty builds.
-    const auto image =
-        digestCompilerImage(backend->compilerExecutable, errorMessage);
-    if (!image)
-      return std::nullopt;
-    identity.add("llvm.compiler-image.begin", "file");
-    identity.add("llvm.compiler-image.size",
-                 static_cast<std::uint64_t>(image->size));
-    identity.add("llvm.compiler-image.sha256", image->hash);
-    identity.add("llvm.schema", backend->schema);
-    identity.add("llvm.version", backend->llvmVersion);
-    identity.add("llvm.private-abi", backend->privateAbi);
-    identity.add("llvm.triple", backend->triple);
-    identity.add("llvm.data-layout", backend->dataLayout);
-    identity.add("llvm.cpu", backend->cpu);
-    identity.add("llvm.tune-cpu", backend->tuneCpu);
-    identity.add("llvm.features", backend->features);
-    identity.add("llvm.relocation", backend->relocation);
-    identity.add("llvm.code-model", backend->codeModel);
-    identity.add("llvm.codegen-optimization", backend->codegenOptimization);
-    identity.add("llvm.codegen-units",
-                 static_cast<std::uint64_t>(backend->codegenUnits));
-    identity.add("llvm.codegen-partitioner", backend->partitioner);
-    identity.add("llvm.debug-info",
-                 static_cast<std::uint64_t>(backend->debugInfo));
-    identity.add("llvm.instrumentation", backend->instrumentation);
-  }
-  addNativeEnvironmentIdentity(identity);
-  identity.add("backend.kind",
-               static_cast<std::uint64_t>(request.compilation().backend()));
-  identity.add("backend.standard",
-               static_cast<std::uint64_t>(request.compilation().cppStandard()));
-  identity.add(
-      "frontend.requires-entry-point",
-      static_cast<std::uint64_t>(request.compilation().requiresEntryPoint()));
-  identity.add(
-      "frontend.test-suite",
-      static_cast<std::uint64_t>(request.compilation().program().testSuite));
-  identity.add("optimization", static_cast<std::uint64_t>(
-                                   request.compilation().optimization()));
-  // Source-level debug artifacts embed the loaded units' paths (the
-  // backend's line directives, native DWARF, the symbol bundle), so a debug
-  // build is keyed on them where a plain build is keyed on logical names and
-  // may move with its checkout. Darwin's symbol bundle is produced by
-  // dsymutil, which joins the identity like the compilers do.
-  const bool debugInfo = request.compilation().debugInfo();
-  identity.add("debug-info", static_cast<std::uint64_t>(debugInfo));
-  if (debugInfo) {
-    std::vector<std::string> sourcePaths;
-    for (const SourceUnit &unit : inputs.sourceGraph.sourceUnits()) {
-      sourcePaths.push_back(unit.path.string());
-    }
-    std::sort(sourcePaths.begin(), sourcePaths.end());
-    identity.add("debug.source-paths",
-                 static_cast<std::uint64_t>(sourcePaths.size()));
-    for (const std::string &path : sourcePaths) {
-      identity.add("debug.source-path", path);
-    }
-    if (request.compilation().target().os == "macos") {
-      if (!addCompilerIdentity(identity, "debug.dsymutil", "dsymutil",
-                               errorMessage))
-        return std::nullopt;
-      if (request.compilation().llvmCodegenUnits().units > 1) {
-        // Apple's strip does not provide --version. Fingerprint both the
-        // system launcher and the tool selected by the active developer root.
-        const ProcessResult selected =
-            invokeProcess({"/usr/bin/xcrun", "--find", "strip"},
-                          {.captureSuccessfulOutput = true});
-        std::string path = selected.output;
-        path.erase(path.find_last_not_of("\r\n") + 1);
-        if (!selected.succeeded() ||
-            !std::filesystem::path(path).is_absolute()) {
-          errorMessage = "cannot resolve Darwin strip for split debug output";
-          return std::nullopt;
-        }
-        if (!addFileIdentity(identity, "debug.strip-launcher", "/usr/bin/strip",
-                             true, errorMessage) ||
-            !addFileIdentity(identity, "debug.strip", path, true, errorMessage))
-          return std::nullopt;
-      }
-    }
-  }
-  identity.add(
-      "raw-pointer-audit",
-      rawPointerAuditModeName(request.compilation().rawPointerAudit()));
-  identity.add("raw-pointer-audit-library-findings",
-               static_cast<std::uint64_t>(
-                   request.compilation().rawPointerAuditLibraryFindings()));
-  identity.add("compile-limits",
-               compileLimitsIdentity(request.compilation().compileLimits()));
-  for (const std::string &group :
-       request.compilation().warnings().disabledGroups()) {
-    identity.add("warning.disabled-group", group);
-  }
-  const PackageWarningPolicy &packageWarnings =
-      request.compilation().packageWarnings();
-  identity.add(
-      "warning.dependency-warnings",
-      static_cast<std::uint64_t>(packageWarnings.dependencyWarnings()));
-  identity.add("warning.selected-package", packageWarnings.selectedPackage());
-  for (const std::string &package : packageWarnings.dependencyPackages()) {
-    identity.add("warning.dependency-package", package);
-  }
-  for (const std::string &flag : request.compilation().configurationFlags()) {
-    identity.add("configuration.flag", flag);
-  }
-  for (const auto &flag : request.compilation().declaredConfigurationFlags()) {
-    identity.add("configuration.declared-flag", flag);
-  }
-
-  const TargetInfo &target = request.compilation().target();
-  identity.add("target.os", target.os);
-  identity.add("target.vendor", target.vendor);
-  identity.add("target.arch", target.arch);
-  identity.add("target.execution-profile",
-               static_cast<std::uint64_t>(target.executionProfile));
-  identity.add("target.runtime.threads",
-               static_cast<std::uint64_t>(target.runtimeCapabilities.threads));
-  identity.add("target.layout.supported",
-               static_cast<std::uint64_t>(target.dataLayout.supported()));
-  identity.add("target.layout.endianness",
-               static_cast<std::uint64_t>(target.dataLayout.endianness()));
-  identity.add("target.layout.pointer-width",
-               target.dataLayout.pointerWidthBits());
-  for (std::size_t index = 0; index < targetScalarKindCount; ++index) {
-    const auto kind = static_cast<TargetScalarKind>(index);
-    const std::optional<TargetTypeLayout> layout =
-        target.dataLayout.scalarLayout(kind);
-    identity.add("target.layout.scalar.kind",
-                 static_cast<std::uint64_t>(index));
-    identity.add("target.layout.scalar.present",
-                 static_cast<std::uint64_t>(layout.has_value()));
-    if (layout) {
-      identity.add("target.layout.scalar.size", layout->sizeBytes);
-      identity.add("target.layout.scalar.abi-align", layout->abiAlignmentBytes);
-      identity.add("target.layout.scalar.preferred-align",
-                   layout->preferredAlignmentBytes);
-    }
-  }
-
-  // The independent machine-code producer shares the ordinary compiler,
-  // target and policy identity. Its per-unit input is finalized LLVM bitcode.
-  if (unitProducer && request.compilation().llvmCodegenUnits().units > 1)
-    *unitProducer = identity.finish();
-
-  if (!editable &&
-      !addSourceIdentity(identity, inputs, policy.sourceRoot, errorMessage)) {
-    return std::nullopt;
-  }
-
-  if (compilationOnly) {
-    identity.add("artifact.kind", "llvm-compilation-object-v1");
-    return identity.finish();
-  }
-
   // Native discovery memos are keyed on the facts that decide what a
   // preprocessor run can see: the environment, the compilers and the exact
   // probe argument vector.
@@ -2032,6 +1837,222 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
     if (!finishProbes())
       return std::nullopt;
   }
+  return identity.finish();
+}
+
+std::optional<std::string>
+buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
+              const ExecutableBuildRequest &request,
+              const CompilationInputs &inputs, const BuildCachePolicy &policy,
+              const NativeLinkIdentityPlan &linkPlan, std::string &errorMessage,
+              std::string &policyBypassDetail, bool compilationOnly,
+              std::string *unitProducer,
+              std::vector<NativeObjectInput> *nativeKeys = nullptr,
+              detail::EditableInputs *editable = nullptr,
+              std::optional<std::string> native = std::nullopt) {
+  IdentityBuilder identity;
+  identity.add("cache.schema", buildCacheSchema(request));
+  if (!inputs.standardLibraryBundleDigest.empty())
+    identity.add("stdlib.bundle", inputs.standardLibraryBundleDigest);
+  if (!inputs.projectLibraryBundleDigest.empty())
+    identity.add("project.bundles", inputs.projectLibraryBundleDigest);
+  identity.add("compiler.identity", policy.compilerIdentity);
+  identity.add("project-model.identity", policy.projectModelIdentity);
+  if (embeddingBuild(request)) {
+    identity.add("embedding.abi", static_cast<std::uint64_t>(1));
+    identity.add("embedding.linkage", "shared");
+    std::vector<std::pair<std::string, std::string>> exports;
+    for (const auto &item : request.compilation().program().exports)
+      exports.emplace_back(item.symbol, item.function);
+    std::sort(exports.begin(), exports.end());
+    for (const auto &[symbol, function] : exports) {
+      identity.add("embedding.export.symbol", symbol);
+      identity.add("embedding.export.function", function);
+    }
+  }
+  if (request.nativeInputs().instrumentation) {
+    identity.add("native.instrumentation.identity",
+                 request.nativeInputs().instrumentation->identity);
+  }
+  if (nativeObjectCache(request)) {
+    const LlvmBackendOptions options =
+        llvmBackendOptions(request.compilation());
+    const auto backend = queryLlvmBackendIdentity(
+        request.compilation().target(), options, errorMessage);
+    if (!backend || backend->schema.empty() || backend->llvmVersion.empty() ||
+        backend->triple.empty() || backend->dataLayout.empty() ||
+        backend->cpu.empty() || backend->privateAbi == 0 ||
+        backend->instrumentation.empty() ||
+        backend->debugInfo != options.debugInfo ||
+        backend->instrumentation !=
+            llvmInstrumentationModeName(options.instrumentation)) {
+      if (errorMessage.empty())
+        errorMessage = "incomplete LLVM backend identity";
+      return std::nullopt;
+    }
+    // CMake requires a static LLVM closure. The containing executable's bytes
+    // identify the actual GTI + LLVM implementation, including dirty builds.
+    const auto image =
+        digestCompilerImage(backend->compilerExecutable, errorMessage);
+    if (!image)
+      return std::nullopt;
+    identity.add("llvm.compiler-image.begin", "file");
+    identity.add("llvm.compiler-image.size",
+                 static_cast<std::uint64_t>(image->size));
+    identity.add("llvm.compiler-image.sha256", image->hash);
+    identity.add("llvm.schema", backend->schema);
+    identity.add("llvm.version", backend->llvmVersion);
+    identity.add("llvm.private-abi", backend->privateAbi);
+    identity.add("llvm.triple", backend->triple);
+    identity.add("llvm.data-layout", backend->dataLayout);
+    identity.add("llvm.cpu", backend->cpu);
+    identity.add("llvm.tune-cpu", backend->tuneCpu);
+    identity.add("llvm.features", backend->features);
+    identity.add("llvm.relocation", backend->relocation);
+    identity.add("llvm.code-model", backend->codeModel);
+    identity.add("llvm.codegen-optimization", backend->codegenOptimization);
+    identity.add("llvm.codegen-units",
+                 static_cast<std::uint64_t>(backend->codegenUnits));
+    identity.add("llvm.codegen-partitioner", backend->partitioner);
+    identity.add("llvm.debug-info",
+                 static_cast<std::uint64_t>(backend->debugInfo));
+    identity.add("llvm.instrumentation", backend->instrumentation);
+  }
+  addNativeEnvironmentIdentity(identity);
+  identity.add("backend.kind",
+               static_cast<std::uint64_t>(request.compilation().backend()));
+  identity.add("backend.standard",
+               static_cast<std::uint64_t>(request.compilation().cppStandard()));
+  identity.add(
+      "frontend.requires-entry-point",
+      static_cast<std::uint64_t>(request.compilation().requiresEntryPoint()));
+  identity.add(
+      "frontend.test-suite",
+      static_cast<std::uint64_t>(request.compilation().program().testSuite));
+  identity.add("optimization", static_cast<std::uint64_t>(
+                                   request.compilation().optimization()));
+  // Source-level debug artifacts embed the loaded units' paths (the
+  // backend's line directives, native DWARF, the symbol bundle), so a debug
+  // build is keyed on them where a plain build is keyed on logical names and
+  // may move with its checkout. Darwin's symbol bundle is produced by
+  // dsymutil, which joins the identity like the compilers do.
+  const bool debugInfo = request.compilation().debugInfo();
+  identity.add("debug-info", static_cast<std::uint64_t>(debugInfo));
+  if (debugInfo) {
+    std::vector<std::string> sourcePaths;
+    for (const SourceUnit &unit : inputs.sourceGraph.sourceUnits()) {
+      sourcePaths.push_back(unit.path.string());
+    }
+    std::sort(sourcePaths.begin(), sourcePaths.end());
+    identity.add("debug.source-paths",
+                 static_cast<std::uint64_t>(sourcePaths.size()));
+    for (const std::string &path : sourcePaths) {
+      identity.add("debug.source-path", path);
+    }
+    if (request.compilation().target().os == "macos") {
+      if (!addCompilerIdentity(identity, "debug.dsymutil", "dsymutil",
+                               errorMessage))
+        return std::nullopt;
+      if (request.compilation().llvmCodegenUnits().units > 1) {
+        // Apple's strip does not provide --version. Fingerprint both the
+        // system launcher and the tool selected by the active developer root.
+        const ProcessResult selected =
+            invokeProcess({"/usr/bin/xcrun", "--find", "strip"},
+                          {.captureSuccessfulOutput = true});
+        std::string path = selected.output;
+        path.erase(path.find_last_not_of("\r\n") + 1);
+        if (!selected.succeeded() ||
+            !std::filesystem::path(path).is_absolute()) {
+          errorMessage = "cannot resolve Darwin strip for split debug output";
+          return std::nullopt;
+        }
+        if (!addFileIdentity(identity, "debug.strip-launcher", "/usr/bin/strip",
+                             true, errorMessage) ||
+            !addFileIdentity(identity, "debug.strip", path, true, errorMessage))
+          return std::nullopt;
+      }
+    }
+  }
+  identity.add(
+      "raw-pointer-audit",
+      rawPointerAuditModeName(request.compilation().rawPointerAudit()));
+  identity.add("raw-pointer-audit-library-findings",
+               static_cast<std::uint64_t>(
+                   request.compilation().rawPointerAuditLibraryFindings()));
+  identity.add("compile-limits",
+               compileLimitsIdentity(request.compilation().compileLimits()));
+  for (const std::string &group :
+       request.compilation().warnings().disabledGroups()) {
+    identity.add("warning.disabled-group", group);
+  }
+  const PackageWarningPolicy &packageWarnings =
+      request.compilation().packageWarnings();
+  identity.add(
+      "warning.dependency-warnings",
+      static_cast<std::uint64_t>(packageWarnings.dependencyWarnings()));
+  identity.add("warning.selected-package", packageWarnings.selectedPackage());
+  for (const std::string &package : packageWarnings.dependencyPackages()) {
+    identity.add("warning.dependency-package", package);
+  }
+  for (const std::string &flag : request.compilation().configurationFlags()) {
+    identity.add("configuration.flag", flag);
+  }
+  for (const auto &flag : request.compilation().declaredConfigurationFlags()) {
+    identity.add("configuration.declared-flag", flag);
+  }
+
+  const TargetInfo &target = request.compilation().target();
+  identity.add("target.os", target.os);
+  identity.add("target.vendor", target.vendor);
+  identity.add("target.arch", target.arch);
+  identity.add("target.execution-profile",
+               static_cast<std::uint64_t>(target.executionProfile));
+  identity.add("target.runtime.threads",
+               static_cast<std::uint64_t>(target.runtimeCapabilities.threads));
+  identity.add("target.layout.supported",
+               static_cast<std::uint64_t>(target.dataLayout.supported()));
+  identity.add("target.layout.endianness",
+               static_cast<std::uint64_t>(target.dataLayout.endianness()));
+  identity.add("target.layout.pointer-width",
+               target.dataLayout.pointerWidthBits());
+  for (std::size_t index = 0; index < targetScalarKindCount; ++index) {
+    const auto kind = static_cast<TargetScalarKind>(index);
+    const std::optional<TargetTypeLayout> layout =
+        target.dataLayout.scalarLayout(kind);
+    identity.add("target.layout.scalar.kind",
+                 static_cast<std::uint64_t>(index));
+    identity.add("target.layout.scalar.present",
+                 static_cast<std::uint64_t>(layout.has_value()));
+    if (layout) {
+      identity.add("target.layout.scalar.size", layout->sizeBytes);
+      identity.add("target.layout.scalar.abi-align", layout->abiAlignmentBytes);
+      identity.add("target.layout.scalar.preferred-align",
+                   layout->preferredAlignmentBytes);
+    }
+  }
+
+  // The independent machine-code producer shares the ordinary compiler,
+  // target and policy identity. Its per-unit input is finalized LLVM bitcode.
+  if (unitProducer && request.compilation().llvmCodegenUnits().units > 1)
+    *unitProducer = identity.finish();
+
+  if (!editable &&
+      !addSourceIdentity(identity, inputs, policy.sourceRoot, errorMessage)) {
+    return std::nullopt;
+  }
+
+  if (compilationOnly) {
+    identity.add("artifact.kind", "llvm-compilation-object-v1");
+    return identity.finish();
+  }
+
+  if (!native) {
+    native = nativeInputsIdentity(fingerprints, request, policy, linkPlan,
+                                  errorMessage, policyBypassDetail, nativeKeys);
+    if (!native)
+      return std::nullopt;
+  }
+  identity.add("native.inputs", *native);
   if (editable) {
     auto materials = detail::projectBuildSourceMaterials(
         inputs, policy.sourceRoot, errorMessage);
@@ -4818,12 +4839,37 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     return result;
   }
 
-  // Asks the native linker a question, so it runs while the sources load.
+  // What the native inputs are does not depend on the sources, so it is found
+  // out while they load. The first build of a project leaves the inputs' own
+  // identity until it knows that the sources are there.
   NativeLinkIdentityPlan linkIdentityPlan;
+  detail::NativeDependencyFingerprints fingerprints;
+  std::vector<NativeObjectInput> nativeKeys;
+  std::vector<NativeObjectInput> *const wantedNativeKeys =
+      codegen.incremental && !request.compilation().debugInfo() &&
+              !request.nativeInputs().instrumentation
+          ? &nativeKeys
+          : nullptr;
+  std::optional<std::string> nativeIdentity;
   std::future<std::optional<std::string>> cacheBypass;
   if (request.cache() && !compiledLibrary && !request.buildReport())
     cacheBypass = std::async(std::launch::async, [&] {
-      return nativeCacheBypassDetail(request, linkIdentityPlan);
+      auto bypass = nativeCacheBypassDetail(request, linkIdentityPlan);
+      std::error_code missing;
+      if (!bypass && request.managedOutput() &&
+          !request.cache()->root.empty() &&
+          !hasDependencyInjectingNativeEnvironment() &&
+          std::filesystem::is_directory(
+              request.cache()->root / nativeDiscoveryDirectory, missing)) {
+        std::string error, policyDetail;
+        nativeIdentity = nativeInputsIdentity(
+            fingerprints, request, *request.cache(), linkIdentityPlan, error,
+            policyDetail, wantedNativeKeys);
+        // The cache key asks again, and reports what is wrong.
+        if (!nativeIdentity)
+          nativeKeys.clear();
+      }
+      return bypass;
     });
 
   std::string compiledBundle;
@@ -5056,8 +5102,6 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   std::optional<std::filesystem::path> cacheEntry;
   std::optional<std::filesystem::path> objectEntry;
   std::string unitProducer;
-  detail::NativeDependencyFingerprints fingerprints;
-  std::vector<NativeObjectInput> nativeKeys;
   bool reusedObject = false;
   bool corruptCacheEntry = false;
   if (request.cache()) {
@@ -5140,12 +5184,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       const std::optional<std::string> key = buildCacheKey(
           fingerprints, request, compilationInputs, *request.cache(),
           linkIdentityPlan, cacheIdentityError, cachePolicyBypass, false,
-          &unitProducer,
-          codegen.incremental && !request.compilation().debugInfo() &&
-                  !request.nativeInputs().instrumentation
-              ? &nativeKeys
-              : nullptr,
-          reusesChecks ? &editableInputs : nullptr);
+          &unitProducer, wantedNativeKeys,
+          reusesChecks ? &editableInputs : nullptr, std::move(nativeIdentity));
       if (!key) {
         result.cache.status = BuildCacheStatus::Bypassed;
         result.cache.detail =

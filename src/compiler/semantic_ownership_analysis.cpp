@@ -190,7 +190,8 @@ auto SemanticVisitor::Impl::containsBorrowedState(
     const SemanticType &type) const -> bool {
   if (auto *checked = checkedPackageTraits(type))
     return checked->containsBorrowedState;
-  if (type.kind == SemanticType::Class || type.kind == SemanticType::Enum)
+  if (catalog.typeFacts &&
+      (type.kind == SemanticType::Class || type.kind == SemanticType::Enum))
     return typeTraits(type).containsBorrowedState;
   // Ownership classification is complete before typeTraits adds concurrency
   // transfer and sharing capabilities.
@@ -288,6 +289,14 @@ auto SemanticVisitor::Impl::lambdaTraitsForCaptures(
     result.moveAssignable = false;
   }
   return result;
+}
+
+auto SemanticVisitor::Impl::requiresActiveCleanupFor(
+    const SemanticType &type) const -> bool {
+  return typeFact(type, &SemanticCatalog::TypeFacts::activeCleanup, [&] {
+    ActiveCleanupQuery query;
+    return requiresActiveCleanup(type, query);
+  });
 }
 
 auto SemanticVisitor::Impl::requiresActiveCleanup(

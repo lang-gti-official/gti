@@ -385,10 +385,11 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
          sourceDebugProfile, target, executionProfile, programKind,
          failureMetadata, embeddingPlan, programInitialization,
          hostedStartupPlan, hostedStartupBody, moduleBody, threadLocalStorage,
-         payloadEnums, integralEnums, classes, noAmbientStorageImports,
-         checkedPackageDefinitions, packageRetentions, packageConstructors,
-         packageDestructors, functions, nativeCallbacks, threadTasks,
-         constructors, destructors, lambdas] = program;
+         payloadEnums, integralEnums, classes, classesByType,
+         noAmbientStorageImports, checkedPackageDefinitions, packageRetentions,
+         packageConstructors, packageDestructors, functions, nativeCallbacks,
+         threadTasks, constructors, destructors, lambdas] = program;
+  static_cast<void>(classesByType);
   // A staged payload must never confer checked package provenance.
   if (!checkedPackageDefinitions.empty() || !packageRetentions.empty() ||
       !packageConstructors.empty() || !packageDestructors.empty())
