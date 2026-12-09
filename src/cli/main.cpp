@@ -4500,6 +4500,23 @@ int runFetch(const FetchOptions &options) {
   const std::string dependencyDescription =
       lock.registryPackages.empty() ? " git dependenc" : " dependenc";
 
+  // The lock now names the scripts a build would run. Carry approvals for
+  // unchanged scripts forward and offer changed ones for review, so a bumped
+  // dependency is ready to build after one fetch. --locked edits nothing.
+  const auto reconcileApprovals = [&] {
+    if (options.locked)
+      return exitCode(ExitStatus::Success);
+    const auto approvals = lang::driver::reconcileBuildScriptApprovals(
+        workspace, lang::cli::interactiveBuildScriptReview());
+    if (!approvals.succeeded()) {
+      reportDiagnostics(approvals.diagnostics, approvals.sources);
+      return exitCode(ExitStatus::Compilation);
+    }
+    if (!approvals.summary.empty())
+      std::cout << approvals.summary << '\n';
+    return exitCode(ExitStatus::Success);
+  };
+
   const std::string rendered = lang::driver::renderDependencyLock(lock);
   if (lockExists) {
     std::ifstream existing(lockPath, std::ios::binary);
@@ -4509,7 +4526,7 @@ int runFetch(const FetchOptions &options) {
       std::cout << "gti.lock is up to date (" << packageCount
                 << dependencyDescription << (packageCount == 1 ? "y" : "ies")
                 << ")\n";
-      return exitCode(ExitStatus::Success);
+      return reconcileApprovals();
     }
   }
   if (options.locked) {
@@ -4525,7 +4542,7 @@ int runFetch(const FetchOptions &options) {
   std::cout << "Wrote " << lockPath.string() << " (" << packageCount
             << dependencyDescription << (packageCount == 1 ? "y" : "ies")
             << ")\n";
-  return exitCode(ExitStatus::Success);
+  return reconcileApprovals();
 }
 
 std::optional<std::filesystem::path>

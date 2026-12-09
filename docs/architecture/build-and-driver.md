@@ -2401,16 +2401,27 @@ resolved closure, including its own script if it has one. GTI records the
 dependency alias, the requesting package's exact source and the scripts'
 exact sources. These include the registry package names, versions, archive
 checksums and metadata checksums verified against `gti.lock`. The approval
-is valid only while the entire request matches. It never applies to new
-scripts or changed pins introduced by a lock update.
+covers the dependency while its script sources match exactly. It never
+applies to new scripts or changed pins introduced by a lock update. The
+requesting package's source records what was reviewed but does not limit the
+approval: a new release of the direct dependency that runs the same scripts
+needs no new review. The approval governs only what runs on the build host,
+and any script a release adds or changes appears in the request itself.
+
+`gti fetch` reconciles approvals after it writes or confirms the lock. It
+records the newly locked direct dependency in an approval whose scripts are
+unchanged, so a dependency bump is ready to build after one fetch. When
+scripts are new or changed, a terminal fetch shows the same review as
+`gti add`; a noninteractive fetch leaves the approval unchanged and says
+which dependency needs review. `gti fetch --locked` edits nothing.
 
 Commit the updated `gti.toml` and `gti.lock` together to carry the approval
 to other checkouts of the project. Declining the prompt or adding from a
 noninteractive session still records the dependency and lock. A build
 with unapproved dependency scripts reports `GTI-B2002` before running any
-package script. Rerun `gti add <package>` in a terminal to review its current
-locked request. If an earlier approval differs, GTI lists the previous
-and current pins before asking again.
+package script. Run `gti fetch` or `gti add <package>` in a terminal to review
+its current locked request. If an earlier approval differs, GTI lists the
+previous and current pins before asking again.
 
 Exactly one of `source` and `command` is required. A source path must name a
 contained `.gti` file and is automatically part of the content cache inputs.
