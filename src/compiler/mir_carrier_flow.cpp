@@ -3868,14 +3868,19 @@ deriveSourceEffects(const MirBody &input,
   if (outer)
     for (const auto &block : input.blocks) {
       for (const auto &instruction : block.instructions) {
-        if (!instruction.tombstone &&
+        if (const auto inputs = flow.retainingInputs.find(instruction.id);
+            !instruction.tombstone &&
             instruction.kind == MirInstructionKind::Call &&
-            flow.retainingInputs.contains(instruction.id) &&
+            inputs != flow.retainingInputs.end() &&
             std::find(flow.incompleteEffectInstructions.begin(),
                       flow.incompleteEffectInstructions.end(),
                       instruction.id) !=
-                flow.incompleteEffectInstructions.end())
-          outer->unknownCalls.emplace_back(block.id, instruction.id);
+                flow.incompleteEffectInstructions.end()) {
+          Fact held = empty();
+          for (const auto &[source, fact] : inputs->second)
+            join(held, fact);
+          outer->unknownCalls.push_back({block.id, instruction.id, held});
+        }
         const auto writes = flow.storeInputsByTarget.find(instruction.id);
         if (instruction.tombstone || writes == flow.storeInputsByTarget.end())
           continue;

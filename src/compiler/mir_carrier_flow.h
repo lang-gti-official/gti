@@ -198,7 +198,13 @@ struct MirOuterStores {
   std::vector<MirOuterStore> stores;
   std::vector<std::pair<MirBlockId, MirLoanId>> returns;
   // Calls with a modeled store whose destination or input is unknown here.
-  std::vector<std::pair<MirBlockId, MirInstructionId>> unknownCalls;
+  struct UnknownCall {
+    MirBlockId block = 0;
+    MirInstructionId instruction = 0;
+    // What the inputs it stores hold, if known.
+    std::optional<std::vector<MirLoanId>> inputs;
+  };
+  std::vector<UnknownCall> unknownCalls;
 };
 
 namespace mir_detail {
