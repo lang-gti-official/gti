@@ -1879,6 +1879,35 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       Fact expiredInputs = empty();
       Fact expiredRead = empty();
       Fact read = empty();
+      // A value read directly, not through a reference, whose type cannot
+      // hold a borrow anywhere carries no loan: what it reads is known empty.
+      // A read through a reference still needs the reference's loan.
+      const auto cannotCarry = [&](const MirOperand &operand) {
+        if (!program)
+          return false;
+        if (operand.kind == MirOperandKind::Value)
+          return operand.type.kind != SemanticType::Unknown &&
+                 !mayStoreBorrow(*program, operand.type, true);
+        const auto *place = body.findPlace(operand.place);
+        return place && !place->capture &&
+               (place->root == MirPlaceRootKind::Binding ||
+                place->root == MirPlaceRootKind::Symbol ||
+                place->root == MirPlaceRootKind::Temporary) &&
+               std::none_of(
+                   place->projections.begin(), place->projections.end(),
+                   [](const auto &part) {
+                     return part.kind == MirProjectionKind::Dereference ||
+                            part.kind == MirProjectionKind::RawDereference ||
+                            part.kind == MirProjectionKind::RawIndex;
+                   }) &&
+               !mayStoreBorrow(*program, place->type, true);
+      };
+      const auto knownRead = [&](const MirOperand &operand) {
+        Fact used = operandRead(body, state, operand);
+        if (!used && cannotCarry(operand))
+          used = empty();
+        return used;
+      };
       for (const auto &operand : instruction.operands) {
         const Fact held = operandFact(body, state, operand);
         join(producedInputs, held);
@@ -1908,11 +1937,10 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           }
         }
         join(expiredRead, operandRead(body, state, operand, true));
-        join(read, operandRead(body, state, operand));
+        join(read, knownRead(operand));
       }
       if (instruction.receiver) {
-        const auto receiverRead =
-            operandRead(body, state, *instruction.receiver);
+        const auto receiverRead = knownRead(*instruction.receiver);
         const auto expiredReceiverRead =
             operandRead(body, state, *instruction.receiver, true);
         record(result.receiverReads, instruction.id, receiverRead);
@@ -2548,7 +2576,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         {
           const MirOperand access{.kind = MirOperandKind::Copy,
                                   .place = *instruction.destination};
-          join(read, operandRead(body, state, access));
+          join(read, knownRead(access));
           join(expiredRead, operandRead(body, state, access, true));
         }
       }
@@ -2557,7 +2585,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
            instruction.kind == MirInstructionKind::CleanupBeforeAssign)) {
         const MirOperand access{.kind = MirOperandKind::Copy,
                                 .place = *instruction.destination};
-        join(read, operandRead(body, state, access));
+        join(read, knownRead(access));
         join(expiredRead, operandRead(body, state, access, true));
       }
       if (instruction.loan &&
