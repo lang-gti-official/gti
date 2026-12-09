@@ -99,8 +99,13 @@ struct MirClosedCallSafetyAnalysis {
 // opaque; byte/array/union/stored-reference/backing paths and actual unknown
 // live-memory effects remain conservative. This supplies no raw-region/element
 // invariant.
-[[nodiscard]] MirClosedCallSafetyAnalysis
-analyzeMirClosedCallSafetyChecks(const MirProgram &program);
+//
+// A large program's large bodies get only a few analyses each unless the caller
+// asks for full effort.
+enum class MirSafetyEffort { Bounded, Full };
+[[nodiscard]] MirClosedCallSafetyAnalysis analyzeMirClosedCallSafetyChecks(
+    const MirProgram &program,
+    MirSafetyEffort effort = MirSafetyEffort::Bounded);
 
 // Performs conservative MIR abstract interpretation. Body-local facts are
 // always considered; facts from a closed concrete static-call context are

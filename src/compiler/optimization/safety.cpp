@@ -12125,7 +12125,8 @@ closedCallHeights(
 }
 
 MirClosedCallSafetyAnalysis
-analyzeMirClosedCallSafetyChecks(const MirProgram &program) {
+analyzeMirClosedCallSafetyChecks(const MirProgram &program,
+                                 MirSafetyEffort effort) {
   const PhaseTimeScope timeScope("mir-safety-analysis");
   constexpr std::size_t kMaximumBodyAnalyses = 32;
   // Instructions to analyze before each body has only a share of the work
@@ -12229,7 +12230,7 @@ analyzeMirClosedCallSafetyChecks(const MirProgram &program) {
       instructions[address] += block.instructions.size() + 1;
   std::size_t analyzed = 0;
   const auto maximumAnalyses = [&](MirBodyAddress address) {
-    return analyzed < kUnmeteredInstructions
+    return effort == MirSafetyEffort::Full || analyzed < kUnmeteredInstructions
                ? kMaximumBodyAnalyses
                : std::clamp<std::size_t>(
                      kMeteredInstructions /
