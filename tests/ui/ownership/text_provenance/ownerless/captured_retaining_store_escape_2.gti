@@ -1,4 +1,6 @@
-// Captured retaining store escape: retaining a captured view cannot outlive its underlying owner.
+// Captured retaining store escape: retaining a captured view cannot outlive its
+// underlying owner. The closure's result holds the owner's view, so its read
+// after the owner's scope is rejected.
 import std.string;
 struct Holder {
   mut std::string_view value;
@@ -12,7 +14,7 @@ int main() {
     std::string owner{"short"};
     auto view = owner.view();
     auto captured = [view]() -> std::string_view { return view; };
-    holder.put(captured());  //~ ERROR GTI-S2045
+    holder.put(captured());
   }
-  return holder.value == "short" ? 0 : 1;
+  return holder.value == "short" ? 0 : 1;  //~ ERROR GTI-S2017
 }
