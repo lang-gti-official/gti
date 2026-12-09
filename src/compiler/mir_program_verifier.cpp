@@ -6180,6 +6180,18 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
         const auto knownContents = [&] {
           if (instruction.kind != MirInstructionKind::Call)
             return false;
+          // An exact reference the caller's object stores is the dependency.
+          const auto *shell = body.findPlace(loan->source);
+          if (!shell ||
+              std::any_of(body.loans.begin(), body.loans.end(),
+                          [&](const MirLoan &stored) {
+                            const auto *source = body.findPlace(stored.source);
+                            return stored.entry &&
+                                   !stored.designatedFields.empty() && source &&
+                                   source->root == shell->root &&
+                                   source->binding == shell->binding;
+                          }))
+            return false;
           if (!carriedValues)
             carriedValues = carrierAnalysis.flow(body);
           const auto held =
