@@ -2,7 +2,6 @@
 // error. Functions return `unexpected(error)` to create the error state.
 //@ run-pass
 //@ stdout: expected values make failure handling explicit
-//@ package-fails: as a library, an ownerless text field contract loses a requirement (internal compiler error)
 expected<int, std::string_view> load_score(bool should_fail) {
   if (should_fail) {
     return unexpected("score data is unavailable");
