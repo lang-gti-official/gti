@@ -739,6 +739,7 @@ public:
         }
       }
     }
+    forgetReplacedDependencies();
     reconcileRetainedNormalEndpoints();
     retainReachedProgramConstants();
     // Only loans attached to a binding or an entry can gain a statement or
@@ -3878,6 +3879,49 @@ private:
       if (const auto found = fullExpressionIds.find(drop.hirFullExpression);
           found != fullExpressionIds.end())
         drop.fullExpression = found->second;
+    }
+  }
+
+  // A borrow of an owner names the one group the owner held when it was made.
+  // A later store can give the owner another, also on a loop's next pass, and
+  // then no single group says what the borrow reaches. Carrier flow does.
+  void forgetReplacedDependencies() {
+    std::unordered_map<HirBindingId, std::set<MirLoanId>> held;
+    for (const auto &loan : output.loans)
+      if (const auto dependency = loan.kind == MirLoanKind::Stored
+                                      ? loan.id
+                                      : loan.storedDependency)
+        for (const auto carrier : loan.carriers)
+          held[carrier].insert(dependency);
+    std::vector<std::pair<MirLoanId, MirLoanId>> pending;
+    for (auto &loan : output.loans) {
+      const auto *source = output.findPlace(loan.source);
+      if (loan.storedDependency == 0 || loan.kind == MirLoanKind::Stored ||
+          loan.entry || !source || source->root != MirPlaceRootKind::Binding)
+        continue;
+      const auto *binding = findBinding(source->binding);
+      const auto groups = held.find(source->binding);
+      if (!binding || binding->info.type.kind == SemanticType::Reference ||
+          binding->info.traits.containsBorrowedState || groups == held.end() ||
+          groups->second.size() < 2)
+        continue;
+      // Text or a borrowing object in the owner names its own group.
+      const auto *producer = findValue(loan.producedBy);
+      if (producer && (producer->info.traits.containsBorrowedState ||
+                       producer->info.type.kind == SemanticType::StringView ||
+                       producer->info.type.kind == SemanticType::CString))
+        continue;
+      pending.emplace_back(loan.id, loan.storedDependency);
+      loan.storedDependency = 0;
+    }
+    while (!pending.empty()) {
+      const auto [parent, dependency] = pending.back();
+      pending.pop_back();
+      for (auto &loan : output.loans)
+        if (loan.parent == parent && loan.storedDependency == dependency) {
+          loan.storedDependency = 0;
+          pending.emplace_back(loan.id, dependency);
+        }
     }
   }
 
@@ -15589,6 +15633,22 @@ private:
     return contents;
   }
 
+  // Track a write through a checked source accessor in its physical owner.
+  // MIR independently verifies the source relation and actual retaining
+  // store. Raw dereferences and unmodeled alias origins remain excluded.
+  [[nodiscard]] const MirPlace *accessorOwner(const MirPlace &place) const {
+    const auto *access = output.findLoan(place.loan);
+    const auto *producer = access ? findValue(access->producedBy) : nullptr;
+    if (!access || access->kind != MirLoanKind::CallResult ||
+        access->access != AccessMode::Mutable || !producer ||
+        producer->dispatch != CallDispatch::Static ||
+        !producer->functionTarget ||
+        producer->borrowOrigin != BorrowOriginKind::Receiver ||
+        !producer->borrowFields.empty() || !producer->borrowArguments.empty())
+      return nullptr;
+    return output.findPlace(access->source);
+  }
+
   void retainAssignedBorrow(MirPlaceId destination, HirValueId sourceValue,
                             bool replacementStore = true) {
     const auto *place = output.findPlace(destination);
@@ -15598,19 +15658,7 @@ private:
       return;
     bool projectedOwner = false;
     if (place->root == MirPlaceRootKind::Loan && place->projections.empty()) {
-      const auto *access = output.findLoan(place->loan);
-      const auto *producer = access ? findValue(access->producedBy) : nullptr;
-      // Track a write through a checked source accessor in its physical owner.
-      // MIR independently verifies the source relation and actual retaining
-      // store. Raw dereferences and unmodeled alias origins remain excluded.
-      if (!access || access->kind != MirLoanKind::CallResult ||
-          access->access != AccessMode::Mutable || !producer ||
-          producer->dispatch != CallDispatch::Static ||
-          !producer->functionTarget ||
-          producer->borrowOrigin != BorrowOriginKind::Receiver ||
-          !producer->borrowFields.empty() || !producer->borrowArguments.empty())
-        return;
-      place = output.findPlace(access->source);
+      place = accessorOwner(*place);
       projectedOwner = true;
     }
     if (!place || place->root != MirPlaceRootKind::Binding ||
@@ -15699,6 +15747,9 @@ private:
       if (!destination || !input)
         continue;
       const auto *place = output.findPlace(placeForValue(*destination));
+      if (place && place->root == MirPlaceRootKind::Loan &&
+          place->projections.empty())
+        place = accessorOwner(*place);
       if (!place || place->root != MirPlaceRootKind::Binding ||
           std::any_of(place->projections.begin(), place->projections.end(),
                       [](const auto &projection) {

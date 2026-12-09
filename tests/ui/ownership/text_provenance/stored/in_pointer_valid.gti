@@ -1,0 +1,18 @@
+// An owning pointer's container may hold text that lives for the whole program.
+//@ run-pass
+import std.memory;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+using Names = std::vector<std::string_view>;
+
+int main() {
+  mut auto names = std::make_unique<Names>();
+  names->push_back("literal");
+  for (mut int i = 0; i < 2; i++) names->push_back("more");
+  mut Names local{};
+  local.push_back("local");
+  auto shared = std::make_shared<Names>(std::move(local));
+  return int((*names)[0].size() + names->size() + (*shared)[0].size()) - 15;
+}

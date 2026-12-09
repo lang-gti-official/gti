@@ -1,0 +1,51 @@
+// Part of a text is rejected where a function keeps it, also beside a call with unknown effects.
+import std.string;
+import std.string_view;
+import std.vector;
+
+extern "C" { void opaque_effect(void* context); }
+
+using Names = std::vector<std::string_view>;
+
+std::string_view part(std::string_view text) { return text.substr(uint64_t(1)); }
+
+class Keeper {
+  mut Names names{};
+
+  mut Names& get() mut { return this.names; }
+
+public:
+  Keeper() = default;
+  void accessor(std::string_view text) mut {
+    unsafe { opaque_effect(nullptr); }
+    this.get().push_back(part(text));
+  }
+  void reads(std::string_view text) mut {
+    unsafe { opaque_effect(nullptr); }
+    mut Names local{};
+    local.push_back(part(text));
+    this.names.push_back(local[0].empty() ? "empty" : "text");
+  }
+};
+
+void accessor() {
+  mut std::string owner{"text"};
+  mut Keeper keeper{};
+  keeper.accessor(owner.view()); //~ ERROR GTI-S2045
+  owner.clear();
+  keeper.reads("literal");
+}
+
+void reads() {
+  mut std::string owner{"text"};
+  mut Keeper keeper{};
+  keeper.reads(owner.view());
+  owner.clear();
+  keeper.reads("literal");
+}
+
+int main() {
+  accessor();
+  reads();
+  return 0;
+}
