@@ -1,0 +1,108 @@
+// An override cannot keep text it was passed: a call through its base cannot tell that it does.
+import std.span;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+interface Sink {
+  void add(std::string_view text) mut;
+};
+
+class Recorder : public Sink {
+public:
+  mut std::vector<std::string_view> lines{};
+  Recorder() = default;
+  void add(std::string_view text) mut override {
+    this.lines.push_back(text); //~ ERROR GTI-S2045
+  }
+};
+
+class Part : public Sink {
+public:
+  mut std::vector<std::string_view> lines{};
+  Part() = default;
+  void add(std::string_view text) mut override {
+    this.lines.push_back(text.substr(uint64_t(1), uint64_t(2))); //~ ERROR GTI-S2045
+  }
+};
+
+class Helper : public Sink {
+public:
+  mut std::vector<std::string_view> lines{};
+  Helper() = default;
+  void keep(std::string_view text) mut { this.lines.push_back(text); }
+  void add(std::string_view text) mut override {
+    this.keep(text); //~ ERROR GTI-S2045
+  }
+};
+
+class Base {
+public:
+  Base() = default;
+  virtual void add(std::string_view text) mut {}
+};
+
+class Derived : public Base {
+public:
+  mut std::vector<std::string_view> lines{};
+  Derived() = default;
+  void add(std::string_view text) mut override {
+    this.lines.push_back(text); //~ ERROR GTI-S2045
+  }
+};
+
+interface Lists {
+  void all(std::span<std::string_view> texts) mut;
+  void take(std::vector<std::string_view> texts) mut;
+  void trade(mut std::vector<std::string_view>& texts) mut;
+};
+
+class Keeper : public Lists {
+public:
+  mut std::vector<std::string_view> lines{};
+  Keeper() = default;
+  void all(std::span<std::string_view> texts) mut override {
+    for (auto& text : texts) this.lines.push_back(text); //~ ERROR GTI-S2045
+  }
+  void take(std::vector<std::string_view> texts) mut override {
+    this.lines = std::move(texts); //~ ERROR GTI-S2045
+  }
+  void trade(mut std::vector<std::string_view>& texts) mut override {
+    std::swap(this.lines, texts); //~ ERROR GTI-S2045
+  }
+};
+
+class Link {
+public:
+  int& value;
+  Link(int& value) : value(value) {}
+};
+
+interface Chain {
+  void add(Link link) mut;
+};
+
+class Links : public Chain {
+public:
+  mut std::vector<Link> links{};
+  Links() = default;
+  void add(Link link) mut override {
+    this.links.push_back(link); //~ ERROR GTI-S2045
+  }
+};
+
+void connect(mut Chain& chain, Link link) { chain.add(link); }
+
+void record(mut Sink& sink, std::string_view text) { sink.add(text); }
+
+int main() {
+  mut Recorder recorder{};
+  mut std::string owner{"text"};
+  record(recorder, owner.view());
+  owner.clear();
+  mut Links links{};
+  int value = 1;
+  connect(links, Link(value));
+  return int(recorder.lines[0].size());
+}

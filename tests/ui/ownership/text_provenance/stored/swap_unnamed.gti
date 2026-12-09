@@ -1,0 +1,43 @@
+// A swap cannot move text where nothing keeps its owner unchanged.
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+using Names = std::vector<std::string_view>;
+
+mut Names shared{};
+
+class Holder {
+  mut Names& names;
+
+public:
+  Holder(mut Names& names) : names(names) {}
+  void take(mut Names& other) mut {
+    std::swap(this.names, other); //~ ERROR GTI-S2045
+  }
+};
+
+void global() {
+  std::string owner{"text"};
+  mut Names names{};
+  names.push_back(owner.view());
+  std::swap(shared, names); //~ ERROR GTI-S2045
+}
+
+int main() {
+  auto trade = [](mut Names& left, mut Names& right) -> void {
+    std::swap(left, right); //~ ERROR GTI-S2045
+  };
+  auto copy = [](mut Names& to, Names& from) -> void {
+    to.push_back(from[0]); //~ ERROR GTI-S2045
+  };
+  mut Names left{};
+  mut Names right{};
+  trade(left, right);
+  copy(left, right);
+  mut Holder holder{left};
+  holder.take(right);
+  global();
+  return 0;
+}
