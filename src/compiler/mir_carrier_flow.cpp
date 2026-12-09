@@ -3527,6 +3527,19 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         expiredProduced = empty();
       if (!produced)
         expiredProduced.reset();
+      // A call whose result its success lifecycle materializes into a cleanup
+      // obligation's place (a temporary of a full expression) writes that
+      // place, as an Initialize would. On failure the place is never dropped,
+      // so recording it on every path only adds what it may hold.
+      if (instruction.successResultDrop)
+        if (const auto *obligation =
+                body.findDropObligation(*instruction.successResultDrop))
+          if (const auto target = storage(body, state, obligation->place);
+              target && target->exact)
+            for (const auto &root : target->roots) {
+              state.roots[root] = produced;
+              state.expiredRoots[root] = expiredProduced;
+            }
       if (instruction.result) {
         state.values[*instruction.result] = produced;
         state.expiredValues[*instruction.result] = expiredProduced;
