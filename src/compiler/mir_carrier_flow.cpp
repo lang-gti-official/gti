@@ -36,17 +36,121 @@ bool mirTypeMayHoldDependencies(const SemanticType &type,
          type.kind == SemanticType::Array || type.kind == SemanticType::Lambda;
 }
 
-bool mirPlainSharedDependency(const MirLoan *loan, bool allowLifecycleBound) {
-  return loan && loan->kind == MirLoanKind::Stored &&
-         loan->access == AccessMode::ReadOnly && !loan->entry &&
+bool mirPlainStoredDependency(const MirLoan *loan, bool allowLifecycleBound) {
+  return loan && loan->kind == MirLoanKind::Stored && !loan->entry &&
          !loan->escapes && !loan->parent && !loan->storedDependency &&
          (allowLifecycleBound || !loan->lifecycleBound) && !loan->twoPhase &&
+         std::all_of(
+             loan->additionalDependencies.begin(),
+             loan->additionalDependencies.end(),
+             [](const auto &dependency) { return dependency.parent == 0; });
+}
+
+bool mirPlainSharedDependency(const MirLoan *loan, bool allowLifecycleBound) {
+  return mirPlainStoredDependency(loan, allowLifecycleBound) &&
+         loan->access == AccessMode::ReadOnly &&
          std::all_of(loan->additionalDependencies.begin(),
                      loan->additionalDependencies.end(),
                      [](const auto &dependency) {
-                       return dependency.parent == 0 &&
-                              dependency.access == AccessMode::ReadOnly;
+                       return dependency.access == AccessMode::ReadOnly;
                      });
+}
+
+std::optional<std::pair<MirPlaceId, AccessMode>>
+mirHeldFieldReferent(const MirLoan &group, const std::vector<SymbolId> &fields,
+                     bool soleReference) {
+  if (group.additionalDependencies.empty() && soleReference) {
+    if (!group.conditions.empty() ||
+        (!group.designatedFields.empty() && group.designatedFields != fields))
+      return std::nullopt;
+    return std::pair{group.source, group.access};
+  }
+  std::optional<std::pair<MirPlaceId, AccessMode>> held;
+  const auto select = [&](const auto &dependency) {
+    if (dependency.designatedFields != fields)
+      return true;
+    if (held || !dependency.conditions.empty())
+      return false;
+    held.emplace(dependency.source, dependency.access);
+    return true;
+  };
+  if (!select(group))
+    return std::nullopt;
+  for (const auto &dependency : group.additionalDependencies)
+    if (!select(dependency))
+      return std::nullopt;
+  return held;
+}
+
+bool mirRootedGroup(const MirBody &body, const MirLoan &group,
+                    MirLoanId reference) {
+  if (group.kind != MirLoanKind::Stored || group.entry ||
+      group.storedDependency || group.lifecycleBound || group.twoPhase ||
+      !group.conditions.empty() || (group.parent && group.parent != reference))
+    return false;
+  // A reference to one of several owners needs the group to borrow each.
+  const auto protects = [&](const MirLoan &loan) {
+    const auto named = [&](MirPlaceId source) {
+      return source == group.source ||
+             std::any_of(group.additionalDependencies.begin(),
+                         group.additionalDependencies.end(),
+                         [&](const auto &held) {
+                           return held.source == source && !held.parent;
+                         });
+    };
+    return loan.additionalDependencies.empty() ||
+           (loan.access == AccessMode::ReadOnly && named(loan.source) &&
+            std::all_of(loan.additionalDependencies.begin(),
+                        loan.additionalDependencies.end(),
+                        [&](const auto &dependency) {
+                          return !dependency.parent &&
+                                 dependency.access == AccessMode::ReadOnly &&
+                                 named(dependency.source);
+                        }));
+  };
+  // The owner's contents, which flow follows, include what it holds.
+  const auto held = [&](MirLoanId id) {
+    const auto *contents = body.findLoan(id);
+    return contents && contents->kind == MirLoanKind::Stored &&
+           !contents->storedDependency && !contents->lifecycleBound &&
+           !contents->twoPhase;
+  };
+  for (const auto *next = body.findLoan(reference); next;
+       next = next->parent < next->id ? body.findLoan(next->parent) : nullptr)
+    if (next->kind == MirLoanKind::Stored) {
+      // A carrier's reference: the group names the owner itself, not the
+      // carrier's field.
+      const auto *owner = body.findPlace(group.source);
+      const auto lends = [&](MirPlaceId source) {
+        const auto *lent = body.findPlace(source);
+        return lent && lent->root == owner->root &&
+               lent->binding == owner->binding &&
+               lent->projections.size() <= owner->projections.size() &&
+               std::equal(lent->projections.begin(), lent->projections.end(),
+                          owner->projections.begin());
+      };
+      if (!mirPlainStoredDependency(next) || !owner ||
+          !group.additionalDependencies.empty() ||
+          (!lends(next->source) &&
+           std::none_of(next->additionalDependencies.begin(),
+                        next->additionalDependencies.end(),
+                        [&](const auto &dependency) {
+                          return lends(dependency.source);
+                        })) ||
+          owner->root != MirPlaceRootKind::Binding ||
+          std::any_of(owner->projections.begin(), owner->projections.end(),
+                      [](const auto &part) {
+                        return part.kind != MirProjectionKind::Field;
+                      }))
+        return false;
+    } else if ((next->kind != MirLoanKind::Local &&
+                next->kind != MirLoanKind::Parameter &&
+                next->kind != MirLoanKind::CallResult) ||
+               (next->storedDependency && !held(next->storedDependency)) ||
+               next->lifecycleBound || next->twoPhase ||
+               next->referenceSelection || !protects(*next))
+      return false;
+  return true;
 }
 
 const MirLoan *
@@ -268,6 +372,9 @@ struct AnalysisContext {
   std::map<HirDestructorInstanceId, Cached<OuterTargets>> destructorTargets;
   std::map<HirLambdaId, Cached<OuterTargets>> lambdaTargets;
   std::optional<std::unordered_set<SymbolId>> referenceFields;
+  // Program storage declared as text, by symbol: global, static field,
+  // function-local static and thread-local storage.
+  std::optional<std::unordered_set<SymbolId>> textStorage;
   // Polymorphic owner cleanup, keyed by the owner's pointee view.
   std::map<HirClassInstanceId, Cached<bool>> privateDynamicCleanups;
   std::set<HirClassInstanceId> activeDynamicCleanups;
@@ -359,6 +466,8 @@ struct State {
   // The fields that store references, when a place may be followed through
   // them. A symbolic summary cannot name what they refer to.
   const std::unordered_set<SymbolId> *referenceFields = nullptr;
+  // Program storage whose declared type is text. Absent without a program.
+  const std::unordered_set<SymbolId> *textStorage = nullptr;
 };
 Fact empty() { return std::vector<MirLoanId>{}; }
 
@@ -636,6 +745,20 @@ Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
     if (found != values.end())
       return found->second;
   }
+  // Global, static and thread-local text holds only ownerless text:
+  // semantics admits only ownerless initializers and stores into it, wherever
+  // they are (a callee, a reference to it, another thread), and every MIR
+  // write to it is a checked text write, as the text contracts rely on. It
+  // therefore carries no loan of any body. The storage itself must be
+  // declared as text: a symbol-rooted place typed as a borrowing carrier can
+  // name storage of another type. Fields of global records and reads through
+  // a reference to the global are not covered by this rule.
+  if (place->root == MirPlaceRootKind::Symbol && !place->capture &&
+      !place->foreignStorage && place->projections.empty() &&
+      state.textStorage && state.textStorage->contains(place->symbol) &&
+      (place->type.kind == SemanticType::StringView ||
+       place->type.kind == SemanticType::CString))
+    return empty();
   if (std::any_of(place->projections.begin(), place->projections.end(),
                   [](const auto &part) {
                     return part.kind == MirProjectionKind::Dereference ||
@@ -665,6 +788,69 @@ Fact scalarReferenceFieldOwners(const MirBody &body, const State &state,
   const auto &roots = expired ? state.expiredRoots : state.roots;
   const auto held = roots.find({place->root, place->binding});
   return held == roots.end() ? Fact{} : held->second;
+}
+// A reference field of a local carrier reaches what the carrier holds, and what
+// the storage those loans borrow holds in turn.
+Fact referenceFieldContents(const MirBody &body, const State &state,
+                            MirPlaceId id, bool expired,
+                            std::map<Root, Fact> *passed = nullptr) {
+  const auto *place = body.findPlace(id);
+  const auto reference = [](const MirPlace *candidate) {
+    return candidate && !candidate->foreignStorage &&
+           candidate->root == MirPlaceRootKind::Binding &&
+           std::any_of(candidate->projections.begin(),
+                       candidate->projections.end(),
+                       [](const auto &part) {
+                         return part.kind == MirProjectionKind::Dereference;
+                       }) &&
+           std::all_of(candidate->projections.begin(),
+                       candidate->projections.end(), [](const auto &part) {
+                         return part.kind == MirProjectionKind::Field ||
+                                part.kind == MirProjectionKind::Dereference;
+                       });
+  };
+  if (!reference(place))
+    return std::nullopt;
+  std::vector<Root> pending{{place->root, place->binding}};
+  std::set<Root> reached;
+  Fact contents = empty();
+  while (!pending.empty()) {
+    const auto root = pending.back();
+    pending.pop_back();
+    if (!reached.insert(root).second)
+      continue;
+    const auto &observed = expired ? state.expiredRoots : state.roots;
+    const auto held = state.roots.find(root);
+    const auto known = observed.find(root);
+    if (held == state.roots.end() || !held->second || known == observed.end() ||
+        !known->second)
+      return std::nullopt;
+    join(contents, known->second);
+    if (passed)
+      passed->insert_or_assign(root, held->second);
+    for (const auto loan : *held->second) {
+      const auto *record = body.findLoan(loan);
+      if (!record || record->entry)
+        return std::nullopt;
+      const auto reach = [&](MirPlaceId source) {
+        if (const auto *through = body.findPlace(source); reference(through)) {
+          pending.push_back({through->root, through->binding});
+          return true;
+        }
+        const auto owner = storage(body, state, source);
+        if (!owner)
+          return false;
+        pending.insert(pending.end(), owner->roots.begin(), owner->roots.end());
+        return true;
+      };
+      if (!reach(record->source))
+        return std::nullopt;
+      for (const auto &dependency : record->additionalDependencies)
+        if (!reach(dependency.source))
+          return std::nullopt;
+    }
+  }
+  return contents;
 }
 Fact operandFact(const MirBody &body, const State &state,
                  const MirOperand &operand, bool expired = false) {
@@ -696,9 +882,26 @@ Fact operandFact(const MirBody &body, const State &state,
   // A staged reference to a scalar field preserves its access dependency
   // across argument evaluation and the call. It does not need the scalar's
   // nonexistent borrowed-value contents to model that reference.
-  if (!held && (operand.kind == MirOperandKind::BorrowRead ||
-                operand.kind == MirOperandKind::BorrowWrite))
-    held = scalarReferenceFieldOwners(body, state, operand.place, expired);
+  if (operand.kind == MirOperandKind::BorrowRead ||
+      operand.kind == MirOperandKind::BorrowWrite)
+    if (const auto owners =
+            scalarReferenceFieldOwners(body, state, operand.place, expired)) {
+      if (held)
+        join(held, owners);
+      else
+        held = owners;
+    }
+  // Access through a reference field also uses what lets the carrier reach
+  // the referent, beside anything the referent itself holds.
+  if (operand.kind == MirOperandKind::BorrowRead ||
+      operand.kind == MirOperandKind::BorrowWrite)
+    if (const auto reach =
+            referenceFieldContents(body, state, operand.place, expired)) {
+      if (held)
+        join(held, reach);
+      else
+        held = reach;
+    }
   // Copying a whole borrowed value from a shared reference formal retains
   // its contents. Physical access is observed independently by operandRead.
   // Inline text also supports the existing array-element projection rule.
@@ -982,6 +1185,79 @@ bool passiveObject(const MirProgram &program, const SemanticType &type) {
       type.kind == SemanticType::TypePack)
     return false;
   return semanticTraits(type).drop == DropKind::Trivial;
+}
+
+// Whether no object of this type can hold a checked borrow: everything it is
+// made of is represented, and none of it is a reference, text or a capture.
+bool holdsNoBorrow(const MirProgram &program, const SemanticType &root) {
+  std::vector<const SemanticType *> pending{&root};
+  std::set<const SemanticType *> visited;
+  while (!pending.empty()) {
+    const auto *type = pending.back();
+    pending.pop_back();
+    if (isPassiveScalarValueType(*type) || !visited.insert(type).second)
+      continue;
+    switch (type->kind) {
+    case SemanticType::Array:
+    case SemanticType::RawPointer:
+    case SemanticType::UniqueOwner:
+      if (type->arguments.size() != 1)
+        return false;
+      // Untyped memory is its owner's: a class names what it keeps there
+      // among its generic arguments.
+      if (type->arguments.front().kind != SemanticType::Void)
+        pending.push_back(&type->arguments.front());
+      else if (type == &root)
+        return false;
+      continue;
+    case SemanticType::Enum: {
+      if (program.findIntegralEnum(*type))
+        continue;
+      const auto *record = program.findPayloadEnum(*type);
+      if (!record)
+        return false;
+      for (const auto &variant : record->variants)
+        for (const auto &payload : variant.payloadTypes)
+          pending.push_back(&payload);
+      continue;
+    }
+    case SemanticType::Class: {
+      const auto record = std::find_if(
+          program.classInstances().begin(), program.classInstances().end(),
+          [&](const auto &candidate) { return candidate.type == *type; });
+      if (record == program.classInstances().end() || record->polymorphic ||
+          record->abstract || record->cOpaqueHandle || record->unionLayout ||
+          record->lifecycleBoundBorrowCarrier ||
+          record->mutexGuardBorrowCarrier || !record->structuralBases.empty())
+        return false;
+      switch (record->compilerCapability) {
+      case CompilerCapabilityTypeKind::None:
+      case CompilerCapabilityTypeKind::UniqueOwner:
+      case CompilerCapabilityTypeKind::OptionalStorage:
+      case CompilerCapabilityTypeKind::AtomicStorage:
+      case CompilerCapabilityTypeKind::UninitializedStorage:
+      case CompilerCapabilityTypeKind::NativeCScalar:
+        break;
+      default:
+        return false;
+      }
+      for (const auto &argument : type->arguments)
+        pending.push_back(&argument);
+      for (const auto &field : record->declaredFields)
+        pending.push_back(&field.type);
+      for (const auto &base : record->bases) {
+        const auto *parent = program.findClassInstance(base.instance);
+        if (!parent)
+          return false;
+        pending.push_back(&parent->type);
+      }
+      continue;
+    }
+    default:
+      return false;
+    }
+  }
+  return true;
 }
 
 // A value made entirely of inline scalar data cannot carry the checked
@@ -1590,6 +1866,39 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         initial.expiredRoots.emplace(root, empty());
       }
     }
+  if (program) {
+    if (!context.textStorage) {
+      context.textStorage.emplace();
+      const auto text = [](const SemanticType &type) {
+        return type.kind == SemanticType::StringView ||
+               type.kind == SemanticType::CString;
+      };
+      // A symbol counts only if every declaration of it is text.
+      std::unordered_set<SymbolId> other;
+      const auto record = [&](SymbolId symbol, const SemanticType *type) {
+        if (symbol == 0)
+          return;
+        if (type && text(*type))
+          context.textStorage->insert(symbol);
+        else
+          other.insert(symbol);
+      };
+      for (const auto &step : program->programInitializationPlan().steps) {
+        const auto *storage = program->module().findPlace(step.storagePlace);
+        record(step.symbol,
+               storage && storage->projections.empty() && !storage->capture
+                   ? &storage->type
+                   : nullptr);
+      }
+      for (const auto &storage : program->threadLocalStorage())
+        record(storage.symbol, &storage.type);
+      for (const auto &storage : program->foreignStorageDeclarations())
+        other.insert(storage.symbol);
+      for (const auto symbol : other)
+        context.textStorage->erase(symbol);
+    }
+    initial.textStorage = &*context.textStorage;
+  }
   if (!symbolicSummary && program) {
     if (!context.referenceFields) {
       context.referenceFields.emplace();
@@ -2353,10 +2662,38 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             expiredCallReturned = empty();
             for (const auto origin : *effects.returnedOrigins) {
               const auto *input = actual(origin);
-              join(callReturned,
-                   input ? operandFact(body, state, *input) : Fact{});
+              const Fact held =
+                  input ? operandFact(body, state, *input) : Fact{};
+              // The result's own loan protects the receiver it was read from.
+              // Where that has no room for a borrow, nothing else is relayed.
+              if (!held && !symbolicSummary && input && instruction.loan &&
+                  mirPlainSharedDependency(body.findLoan(*instruction.loan)) &&
+                  origin.kind == MirPlaceRootKind::This) {
+                const auto aliased = operandStorage(body, state, *input);
+                const SemanticType *type = &input->type;
+                if (type->kind == SemanticType::Reference &&
+                    type->arguments.size() == 1)
+                  type = &type->arguments.front();
+                if (aliased && !aliased->roots.empty() &&
+                    std::all_of(aliased->roots.begin(), aliased->roots.end(),
+                                [](const auto &root) {
+                                  return root.kind == MirPlaceRootKind::This ||
+                                         root.kind == MirPlaceRootKind::Binding;
+                                }) &&
+                    holdsNoBorrow(*program, *type))
+                  continue;
+              }
+              join(callReturned, held);
               join(expiredCallReturned,
                    input ? operandFact(body, state, *input, true) : Fact{});
+            }
+            // A value with no room for a borrow takes none of them with it.
+            if (!symbolicSummary && !instruction.loan && callReturned &&
+                !callReturned->empty() &&
+                instruction.info.category == ValueCategory::Value &&
+                holdsNoBorrow(*program, instruction.info.type)) {
+              callReturned = empty();
+              expiredCallReturned = empty();
             }
           }
           if (const auto parameter =
@@ -2451,16 +2788,32 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             if (!direct || !held)
               return Fact{};
             Fact fact = empty();
+            // Whether `hold` guards storage the caller lends this body.
+            const auto guardsCallerStorage = [&](const MirLoan &hold) {
+              const auto *source = body.findPlace(hold.source);
+              return source &&
+                     mirCallerStorage(body,
+                                      {source->root,
+                                       source->root == MirPlaceRootKind::Binding
+                                           ? source->binding
+                                           : 0});
+            };
             for (const auto id : *direct) {
               const auto *loan = body.findLoan(id);
               // A guard's hold behind a borrow of its guarded storage stays
               // with the guard: the borrow passes on its own loan instead.
+              // A borrow of what the caller lends passes on the caller's.
               if (loan && loan->lifecycleBound &&
                   std::any_of(direct->begin(), direct->end(), [&](auto other) {
+                    if (other == callerContents)
+                      return guardsCallerStorage(*loan);
                     const auto *borrow = body.findLoan(other);
                     return borrow &&
-                           borrow->kind != MirLoanKind::CallArgument &&
-                           borrow->storedDependency == id;
+                           ((borrow->kind != MirLoanKind::CallArgument &&
+                             borrow->storedDependency == id) ||
+                            (borrow->entry && !borrow->lifecycleBound &&
+                             borrow->source == loan->source &&
+                             guardsCallerStorage(*loan)));
                   }))
                 continue;
               if (!loan || loan->kind != MirLoanKind::CallArgument ||
@@ -2671,6 +3024,19 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                {.kind = MirOperandKind::Loan,
                                 .loan = *instruction.loan}));
       record(result.reads, instruction.id, read);
+      if (instruction.kind == MirInstructionKind::CallInput &&
+          instruction.operands.size() == 1 &&
+          (instruction.operands.front().kind == MirOperandKind::BorrowRead ||
+           instruction.operands.front().kind == MirOperandKind::Loan)) {
+        const auto path = instruction.operands.front().place;
+        std::map<Root, Fact> passed;
+        if (referenceFieldContents(body, state, path, false, &passed) &&
+            referenceFieldContents(body, state, path, true) == empty())
+          result.referencePaths.insert_or_assign(instruction.id,
+                                                 std::move(passed));
+        else
+          result.referencePaths.erase(instruction.id);
+      }
       record(result.unavailableReads, instruction.id, expiredRead);
       result.complete = result.complete && ownLoans(read).has_value();
       Fact produced = producedInputs;
@@ -3041,9 +3407,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           // the result's own loan protects the same owners until its drop.
           const bool cleanupBoundResult =
               represented != nullptr && represented->lifecycleBound;
-          const auto independentShared = [&](const MirLoan *loan) {
-            return loan && loan->kind == MirLoanKind::Stored &&
-                   loan->access == AccessMode::ReadOnly && !loan->parent &&
+          const auto independent = [&](const MirLoan *loan) {
+            return loan && loan->kind == MirLoanKind::Stored && !loan->parent &&
                    !loan->storedDependency &&
                    (!loan->lifecycleBound || cleanupBoundResult) &&
                    !loan->twoPhase && !loan->escapes && loan->source &&
@@ -3051,8 +3416,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                    std::all_of(loan->additionalDependencies.begin(),
                                loan->additionalDependencies.end(),
                                [](const auto &part) {
-                                 return part.source && !part.parent &&
-                                        part.access == AccessMode::ReadOnly;
+                                 return part.source && !part.parent;
                                });
           };
           // Moving a guard by value transfers its cleanup to the callee.
@@ -3117,7 +3481,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               }
             }
           }
-          if (retained && independentShared(represented)) {
+          if (retained && independent(represented)) {
             // A fresh, independently checked result can replace an input's
             // capability for the same external owners. Field provenance may
             // change only along the exact call's verified field relay, never
@@ -3135,16 +3499,16 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                   prior->storedDependency &&
                   !state.unavailable.contains(prior->storedDependency))
                 prior = body.findLoan(prior->storedDependency);
-              if (!independentShared(prior))
+              if (!independent(prior))
                 return false;
-              const auto fieldsMatch = [&](const auto &from, const auto &to) {
+              const auto fieldsMatch = [&](const auto &from, const auto &to,
+                                           AccessMode access) {
                 if (from == to)
                   return true;
                 return std::any_of(
                     instruction.borrowFields.begin(),
                     instruction.borrowFields.end(), [&](const auto &field) {
-                      if (field.resultFields != to ||
-                          field.access != AccessMode::ReadOnly ||
+                      if (field.resultFields != to || field.access != access ||
                           !field.sourceConditions.empty() ||
                           !field.resultConditions.empty())
                         return false;
@@ -3172,29 +3536,23 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               };
               // A conditional dependency (an enum payload's owner, held only
               // under one variant) is covered only under the same condition.
-              const auto covers = [&](MirPlaceId source, const auto &fields,
-                                      const auto &conditions) {
-                return (source == represented->source &&
-                        conditions == represented->conditions &&
-                        fieldsMatch(fields, represented->designatedFields)) ||
+              // An exclusive one is covered only by another.
+              const auto covers = [&](const auto &held) {
+                const auto by = [&](const auto &part) {
+                  return part.source == held.source &&
+                         part.access == held.access &&
+                         part.conditions == held.conditions &&
+                         fieldsMatch(held.designatedFields,
+                                     part.designatedFields, held.access);
+                };
+                return by(*represented) ||
                        std::any_of(represented->additionalDependencies.begin(),
                                    represented->additionalDependencies.end(),
-                                   [&](const auto &part) {
-                                     return part.source == source &&
-                                            conditions == part.conditions &&
-                                            fieldsMatch(fields,
-                                                        part.designatedFields);
-                                   });
+                                   by);
               };
-              return covers(prior->source, prior->designatedFields,
-                            prior->conditions) &&
+              return covers(*prior) &&
                      std::all_of(prior->additionalDependencies.begin(),
-                                 prior->additionalDependencies.end(),
-                                 [&](const auto &part) {
-                                   return covers(part.source,
-                                                 part.designatedFields,
-                                                 part.conditions);
-                                 });
+                                 prior->additionalDependencies.end(), covers);
             });
           }
           join(produced, retained);
@@ -3257,9 +3615,18 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               for (const auto &root : source->roots) {
                 const auto held = state.roots.find(root);
                 const auto expired = state.expiredRoots.find(root);
-                join(produced,
-                     held == state.roots.end() ? Fact{} : held->second);
-                join(expiredProduced, expired == state.expiredRoots.end()
+                // Nothing is known of what the owner holds, but the part
+                // read has no room for a borrow.
+                const bool owned =
+                    (held == state.roots.end() || !held->second) &&
+                    (root.kind == MirPlaceRootKind::This ||
+                     root.kind == MirPlaceRootKind::Binding) &&
+                    program && contents && holdsNoBorrow(*program, *contents);
+                join(produced, owned                       ? empty()
+                               : held == state.roots.end() ? Fact{}
+                                                           : held->second);
+                join(expiredProduced, owned ? empty()
+                                      : expired == state.expiredRoots.end()
                                           ? Fact{}
                                           : expired->second);
               }
@@ -4104,8 +4471,12 @@ deriveSourceEffects(const MirBody &input,
       return self(self, parent, result);
     };
     bool valid = sourceOrigin(loan->source, loan->parent);
-    for (const auto &dependency : loan->additionalDependencies)
+    for (const auto &dependency : loan->additionalDependencies) {
+      // A formal's other stored references name no storage of their own.
+      if (loan->entry && !dependency.source && !dependency.parent)
+        continue;
       valid = sourceOrigin(dependency.source, dependency.parent) && valid;
+    }
     visiting.pop_back();
     return valid;
   };

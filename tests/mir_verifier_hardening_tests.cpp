@@ -377,9 +377,105 @@ void checkBorrowedShellCaptureOwners() {
   expect(forged == 3, "the fixture forges the closure's owner dependency");
 }
 
+// A borrowed carrier returned through a reference formal's stored reference
+// publishes the formal's entry Stored group as its stored dependency, from
+// the formal's Parameter loan, which retires at once. Each fact is required.
+void checkStoredCarrierReferenceReturns() {
+  const auto frontend = analyzeWithStandardLibrary(
+      "stored-carrier-reference-return.gti",
+      "class Box { public: mut int n; Box(int n) : n(n) {} };\n"
+      "class X { public: Box& b; X(Box& b) : b(b) {}\n"
+      "  int get() { return this.b.n; } };\n"
+      "class Y { public: X& x; Y(X& x) : x(x) {} };\n"
+      "class W { public: Y& y; W(Y& y) : y(y) {} };\n"
+      "X& direct(W& w) { return w.y.x; }\n"
+      "X& aliased(W& w) { Y& m = w.y; X& r = m.x; return r; }\n"
+      "int main() { Box o = Box(1); X x = X(o); Y y = Y(x); W w = W(y);\n"
+      "  return direct(w).get() + aliased(w).get() - 2; }\n");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "a stored carrier reference return verifies");
+  if (!frontend.canGenerateCode())
+    return;
+  std::size_t direct = 0, aliased = 0;
+  for (const auto &function : frontend.mir.functionInstances()) {
+    const auto &body = function.body;
+    for (std::size_t blockIndex = 0; blockIndex < body.blocks.size();
+         ++blockIndex)
+      for (std::size_t index = 0;
+           index + 1 < body.blocks[blockIndex].instructions.size(); ++index) {
+        const auto &instruction = body.blocks[blockIndex].instructions[index];
+        const auto *produced =
+            instruction.loan ? body.findLoan(*instruction.loan) : nullptr;
+        if (instruction.kind != lang::MirInstructionKind::Borrow ||
+            produced == nullptr ||
+            produced->kind != lang::MirLoanKind::Return ||
+            instruction.operands.size() != 1)
+          continue;
+        const auto *shell = body.findLoan(instruction.operands.front().loan);
+        const auto *runtime =
+            body.findPlace(instruction.operands.front().place);
+        if (shell == nullptr || shell->kind != lang::MirLoanKind::Parameter ||
+            shell->storedDependency == 0 ||
+            produced->storedDependency != shell->storedDependency ||
+            runtime == nullptr)
+          continue;
+        const bool viaAlias = runtime->projections.size() == 1;
+        ++(viaAlias ? aliased : direct);
+        const auto rejects = [&](const auto &change) {
+          auto malformed = frontend.mir;
+          auto &forged =
+              writable(*malformed.findFunctionInstance(function.id)).body;
+          change(forged, forged.blocks[blockIndex].instructions);
+          return !lang::verifyMirProgram(malformed).valid();
+        };
+        const auto returned = produced->id;
+        const auto group = shell->storedDependency;
+        const auto parameter = shell->id;
+        const auto runtimeId = runtime->id;
+        expect(rejects([&](lang::MirBody &forged, auto &) {
+                 forged.loans[returned - 1].storedDependency = 0;
+               }),
+               "a carrier return without its entry group is rejected");
+        expect(rejects([&](lang::MirBody &forged, auto &) {
+                 forged.loans[returned - 1].storedDependency = parameter;
+               }),
+               "a carrier return naming the formal's own shell is rejected");
+        expect(rejects([&](lang::MirBody &forged, auto &) {
+                 forged.loans[returned - 1].storedDependency = 0;
+                 forged.loans[parameter - 1].storedDependency = 0;
+               }),
+               "a carrier return and shell both without the group are "
+               "rejected");
+        expect(rejects([&](lang::MirBody &, auto &instructions) {
+                 instructions.erase(instructions.begin() +
+                                    static_cast<std::ptrdiff_t>(index + 1));
+               }),
+               "a carrier return that keeps the formal's shell live is "
+               "rejected");
+        expect(rejects([&](lang::MirBody &forged, auto &) {
+                 forged.loans[group - 1].designatedFields = {999999};
+               }),
+               "a carrier return across an undeclared stored reference is "
+               "rejected");
+        if (!viaAlias)
+          expect(rejects([&](lang::MirBody &forged, auto &) {
+                   auto &place = forged.places[runtimeId - 1];
+                   place.projections.erase(place.projections.begin() + 1,
+                                           place.projections.end() - 1);
+                 }),
+                 "a carrier return that skips the stored reference is "
+                 "rejected");
+      }
+  }
+  expect(direct == 1 && aliased == 1,
+         "the fixture publishes a direct and an aliased carrier return");
+}
+
 } // namespace
 
 int main() {
+  checkStoredCarrierReferenceReturns();
   checkBorrowedShellCaptureOwners();
   checkBorrowCaptureTextEntries();
   checkProvenanceOnlyCarrierOwners();
