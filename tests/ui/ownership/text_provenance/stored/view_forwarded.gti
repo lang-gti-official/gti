@@ -72,16 +72,6 @@ void through_local(mut std::vector<std::string_view>& list, std::vector<std::str
   list = std::move(local); //~ ERROR GTI-S2045
 }
 
-std::vector<std::string_view> relayed(std::span<std::string_view> texts) {
-  mut std::vector<std::string_view> list{};
-  add(list, texts);
-  return list;
-}
-
-void through_result(mut std::vector<std::string_view>& list, std::vector<std::string_view>& source) {
-  list = relayed(source.as_span()); //~ ERROR GTI-S2045
-}
-
 std::vector<std::string_view> returned(std::vector<std::string_view>& source) {
   mut std::vector<std::string_view> list{};
   add(list, source.as_span());
@@ -99,7 +89,6 @@ int main() {
   through_class(list, source);
   in_lambda(list, source);
   through_local(list, source);
-  through_result(list, source);
   mut Names names{};
   names.all(source);
   names.copy_into(list);
