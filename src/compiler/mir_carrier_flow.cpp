@@ -2847,7 +2847,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       // contents carry no loan, whatever it was computed from.
       // A reference passed to a call that reaches a borrow-free value holds
       // only the loans needed to reach it.
-      if (!produced && instruction.kind == MirInstructionKind::CallInput &&
+      if (!symbolicSummary && !produced &&
+          instruction.kind == MirInstructionKind::CallInput &&
           instruction.operands.size() == 1 &&
           instruction.operands.front().kind != MirOperandKind::Value &&
           (instruction.callInputKind == HirCallInputKind::ReadBorrow ||
@@ -2885,7 +2886,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                     part.kind == MirProjectionKind::RawIndex;
                            });
               });
-      if (instruction.result && !instruction.loan && program &&
+      if (!symbolicSummary && instruction.result && !instruction.loan &&
+          program &&
           (instruction.info.category == ValueCategory::Value ||
            directPayload) &&
           instruction.info.type.kind != SemanticType::Unknown &&
