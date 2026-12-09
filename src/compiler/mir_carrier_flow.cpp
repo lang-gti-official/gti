@@ -2441,16 +2441,28 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             if (!direct || !held)
               return Fact{};
             Fact fact = empty();
+            // Whether `hold` guards storage the caller lends this body.
+            const auto guardsCallerStorage = [&](const MirLoan &hold) {
+              const auto *source = body.findPlace(hold.source);
+              return source && source->root == MirPlaceRootKind::Binding &&
+                     mirCallerStorage(body, {source->root, source->binding});
+            };
             for (const auto id : *direct) {
               const auto *loan = body.findLoan(id);
               // A guard's hold behind a borrow of its guarded storage stays
               // with the guard: the borrow passes on its own loan instead.
+              // A borrow of what the caller lends passes on the caller's.
               if (loan && loan->lifecycleBound &&
                   std::any_of(direct->begin(), direct->end(), [&](auto other) {
+                    if (other == callerContents)
+                      return guardsCallerStorage(*loan);
                     const auto *borrow = body.findLoan(other);
                     return borrow &&
-                           borrow->kind != MirLoanKind::CallArgument &&
-                           borrow->storedDependency == id;
+                           ((borrow->kind != MirLoanKind::CallArgument &&
+                             borrow->storedDependency == id) ||
+                            (borrow->entry && !borrow->lifecycleBound &&
+                             borrow->source == loan->source &&
+                             guardsCallerStorage(*loan)));
                   }))
                 continue;
               if (!loan || loan->kind != MirLoanKind::CallArgument ||
