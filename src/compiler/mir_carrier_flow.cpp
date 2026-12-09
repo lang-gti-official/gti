@@ -1201,6 +1201,15 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                             referentRoot};
         initial.roots.emplace(referent, empty());
         initial.expiredRoots.emplace(referent, empty());
+      } else if (place.root == MirPlaceRootKind::Binding && !place.capture &&
+                 place.projections.empty() && place.initiallyAvailable &&
+                 place.type.kind != SemanticType::Reference &&
+                 !place.foreignStorage) {
+        // A by-value parameter is this body's own storage, written only
+        // through its own root, like a local after its initializer.
+        const Root root{MirPlaceRootKind::Binding, place.binding};
+        initial.roots.emplace(root, empty());
+        initial.expiredRoots.emplace(root, empty());
       }
     // A constructor's object is still being built from its inputs.
     if (body.kind != MirBodyKind::Constructor) {
