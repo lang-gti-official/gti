@@ -200,7 +200,7 @@ MIR_LABELED_RECORD(MirRangeEndpointParking, MIR_RANGE_ENDPOINT_PARKING_MEMBERS)
       elementSourceDrop, ownerDrop, conditionEntryBlock, conditionBlock,       \
       bodyBlock, incrementBlock, cleanupBlock, exitBlock, arrayLength,         \
       ownsRangeTemporary, materializesElementValue,                            \
-      elementBorrowsCursorRegions, endpointParking
+      elementBorrowsCursorRegions, disjointElements, endpointParking
 MIR_LABELED_RECORD(MirRangeIteration, MIR_RANGE_ITERATION_MEMBERS)
 #undef MIR_RANGE_ITERATION_MEMBERS
 #define MIR_REFERENCE_SELECTION_MEMBERS(idOf)                                  \

@@ -353,8 +353,8 @@ See [`examples/065-mutable-ranges.gti`](../../examples/065-mutable-ranges.gti)
 for fixed-array and `std::vector` mutation in one runnable program.
 
 The element child ends before `continue`, increment, `break`, `return`, normal
-cleanup, or failure cleanup. It cannot be returned, stored, captured, or
-otherwise escape the iteration. The parent excludes every overlapping read,
+cleanup, or failure cleanup. The child itself cannot be returned, stored,
+captured, or otherwise escape the iteration. The parent excludes every overlapping read,
 write, move, drop, or second traversal of the owner while the loop is active;
 the child is the sole authorized mutation path. This conservatively rejects
 container operations such as `reserve`, `push_back`, and `clear` even when a
@@ -364,6 +364,34 @@ remain unsupported. `std::span<T>` is a nominal source-defined range and uses
 the same protocol and owner-loan rules. Moving a named range
 into owned loop storage consumes that owner, so later reuse is rejected by the
 ordinary ownership rules.
+
+### Keeping a view of an element
+
+The element reference itself ends with its iteration, but a shared value
+borrowed from the element can be kept:
+
+```gti
+mut std::vector<std::string_view> views{};
+for (mut Box& box : boxes) {
+  box.add();
+  views.push_back(box.text());
+}
+```
+
+The kept value still borrows the range. It blocks three things:
+
+- changing its own element again in the same iteration;
+- changing, moving or dropping the range after the loop; and
+- traversing the range mutably again, including by re-running the loop.
+
+It does not block the loop from moving on and changing later elements, because
+those are different elements. A fixed array's elements always are. A nominal
+range's are when its cursor class is declared `[[unsafe_disjoint]]`, as the
+standard sequence cursors are. Without that assertion the loop is rejected
+(`GTI-S2017`): nothing else in the cursor protocol prevents `operator*` from
+returning the same element twice. Map cursors do not carry the assertion,
+because their element is a projection stored in the cursor. See
+[cursor assertions](ownership-and-lifetimes.md#disjoint-cursor-elements).
 
 `GTI-S2083` diagnoses an immutable owner or a nominal range without the exact
 mutable endpoint. Ordinary retained-loan diagnostics diagnose overlapping
