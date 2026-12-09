@@ -1014,15 +1014,56 @@ void testConditionalStoredValueFlow() {
   changed.blocks[3].instructions.insert(
       changed.blocks[3].instructions.begin() + 1,
       {.id = 6, .kind = MirInstructionKind::EndBorrow, .loan = 2});
-  const auto publication = verify(changed);
-  expect(std::any_of(publication.errors.begin(), publication.errors.end(),
-                     [](const auto &error) {
-                       return error.message.find(
-                                  "requires active stored dependency loan 1") !=
-                              std::string::npos;
-                     }),
-         "ordinary value proof does not authorize incomplete borrowed-result "
-         "publication");
+  const auto publication = changed;
+  expect(verify(publication).valid(),
+         "a borrowed result may retain a group stored on some paths");
+  // The access must read the value that holds the group, and the group must
+  // outlive the result.
+  const auto refused = [&](const MirBody &candidate, const char *message) {
+    const auto result = verify(candidate);
+    expect(std::any_of(result.errors.begin(), result.errors.end(),
+                       [&](const auto &error) {
+                         return error.message.find(message) !=
+                                std::string::npos;
+                       }),
+           message);
+  };
+  changed = publication;
+  changed.blocks[3].instructions[0].operands = {
+      {.kind = MirOperandKind::Constant}};
+  refused(changed, "requires active stored dependency loan 1");
+  changed = publication;
+  std::swap(changed.blocks[3].instructions[0],
+            changed.blocks[3].instructions[2]);
+  expect(!verify(changed).valid(),
+         "a borrowed result cannot retain a group that has ended");
+  changed = publication;
+  std::swap(changed.blocks[3].instructions[1],
+            changed.blocks[3].instructions[2]);
+  expect(!verify(changed).valid(),
+         "a conditional group cannot end before the result that retains it");
+  changed = publication;
+  changed.blocks[3].instructions.insert(
+      changed.blocks[3].instructions.begin() + 1,
+      {.id = 7,
+       .kind = MirInstructionKind::Assign,
+       .destination = 1,
+       .operands = {{.kind = MirOperandKind::Constant}}});
+  expect(!verify(changed).valid(),
+         "a retained conditional owner is protected against mutation");
+  changed = publication;
+  changed.loans[0].access = AccessMode::Mutable;
+  changed.blocks[1].instructions[0].operands[0].kind =
+      MirOperandKind::BorrowWrite;
+  expect(verify(changed).valid(),
+         "a borrowed result may retain a conditional exclusive group");
+  changed.blocks[3].instructions.insert(
+      changed.blocks[3].instructions.begin() + 1,
+      {.id = 7,
+       .kind = MirInstructionKind::Load,
+       .operands = {{.kind = MirOperandKind::Copy, .place = 1}}});
+  expect(!verify(changed).valid(),
+         "an owner retained exclusively is protected against reads");
   changed = body;
   changed.blocks[3].instructions[0].operands = {
       {.kind = MirOperandKind::Loan, .loan = 1}};
@@ -1052,9 +1093,15 @@ void testConditionalStoredValueFlow() {
   changed.loans[0].access = AccessMode::Mutable;
   changed.blocks[1].instructions[0].operands[0].kind =
       MirOperandKind::BorrowWrite;
-  expect(
-      !verify(changed).valid(),
-      "conditional value flow does not grant exclusive-loan join permission");
+  expect(verify(changed).valid(),
+         "a value may hold an exclusive group on some paths");
+  changed.blocks[3].instructions.insert(
+      changed.blocks[3].instructions.begin(),
+      {.id = 6,
+       .kind = MirInstructionKind::Load,
+       .operands = {{.kind = MirOperandKind::Copy, .place = 1}}});
+  expect(!verify(changed).valid(),
+         "an owner conditionally held exclusively is protected against reads");
 }
 
 void testInferredArrayReturnSuppliers() {

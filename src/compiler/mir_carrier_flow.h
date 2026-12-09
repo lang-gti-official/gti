@@ -14,8 +14,25 @@
 
 namespace lang {
 
+// A value's stored borrow of storage that no other loan stands for.
+[[nodiscard]] bool mirPlainStoredDependency(const MirLoan *loan,
+                                            bool allowLifecycleBound = false);
 [[nodiscard]] bool mirPlainSharedDependency(const MirLoan *loan,
                                             bool allowLifecycleBound = false);
+
+// The owner that one reference field of a group's carrier refers to, when the
+// group records it exactly, with the access it has. A carrier with a sole
+// stored reference may leave the field out.
+[[nodiscard]] std::optional<std::pair<MirPlaceId, AccessMode>>
+mirHeldFieldReferent(const MirLoan &group, const std::vector<SymbolId> &fields,
+                     bool soleReference);
+
+// Whether a stored group may borrow the storage its references name directly,
+// instead of being a reborrow of the innermost one. Those references add no
+// dependency of their own: each only names storage, and the group itself
+// protects all of that storage an access could reach.
+[[nodiscard]] bool mirRootedGroup(const MirBody &body, const MirLoan &group,
+                                  MirLoanId reference);
 
 // Text copied through a reference mapped to a stored receiver field keeps
 // the owning storage loan as well as the independently tracked text owners.
@@ -68,6 +85,10 @@ struct MirCarrierFlow {
   // for direct operator calls without a separate CallInput instruction.
   std::map<MirInstructionId, MirCarriedLoans> receiverReads;
   std::map<MirInstructionId, MirCarriedLoans> unavailableReceiverReads;
+  // Contents of each local that a staged read through a reference field passes
+  // through: the carrier, and the locals its references reach.
+  std::map<MirInstructionId, std::map<MirCarrierRoot, MirCarriedLoans>>
+      referencePaths;
   // Contents of a call-result loan's physical source after the call's
   // modeled writes. Earlier results never acquire later writes retroactively.
   // These facts do not certify the result's source contract or permission;

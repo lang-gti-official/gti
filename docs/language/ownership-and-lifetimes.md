@@ -1419,6 +1419,12 @@ storage and the external owners retained by its fields. For example, an
 accessor returning a reference to a contained service keeps both that service
 and the dependencies it borrows alive. Moving or replacing the service while
 the reference remains live is rejected even if all external owners survive.
+A function may return one reached through a reference parameter's stored
+references, at any depth and through local reference aliases
+(`X& pick(Y& y) { return y.x; }`, `X& deep(W& w) { return w.y.x; }`), as a
+method returns one through `this`. The caller keeps the argument borrowed and,
+through it, the object and every owner its stored references reach: replacing
+the object or writing an owner while the result is live is GTI-S2017.
 The same rule applies to unrelated user-defined wrappers and concrete generic
 or lambda reference parameters; it does not recognize library names.
 Constructors storing such a reference retain both dependencies too. Adapters
@@ -3659,6 +3665,29 @@ local use stays sound after the owner changes. A reference or callable view
 of the closure, such as `std::function_ref`, keeps the owner borrowed too. A
 closure copied into owning erased storage, such as `std::function`, a
 container or a field, does not yet keep it borrowed; that remains future work.
+
+### Objects that hold references, in a container
+
+A container borrows whatever the references in its objects refer to, from the
+store that puts an object in it until its last use:
+
+```gti
+mut std::vector<Editor> editors{};    // Editor holds a `mut Label&`
+if (edit)
+  editors.push_back(Editor(label));
+label.grow();                         // GTI-S2017 if `editors` is used later
+```
+
+This holds however many references an object has, whether or not they are
+`mut`, and wherever the store is. Storing an object with a `mut` reference to
+something the container may already hold a `mut` reference to is rejected,
+including a store that a loop repeats. A loop over a range can store a `mut`
+reference to each element, because [its elements
+differ](ranges.md#keeping-a-view-of-an-element).
+
+What is read through a reference field, as in `tag.label.text()`, borrows the
+field's referent. It may outlive `tag` unless the field is `mut`, where it
+borrows through the object that holds it.
 
 ### Owner-tracked view fields
 

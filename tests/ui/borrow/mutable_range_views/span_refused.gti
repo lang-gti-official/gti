@@ -1,0 +1,47 @@
+// Views kept by a loop over a span protect its elements.
+//@ check-fail
+import std.span;
+import std.string;
+import std.string_view;
+import std.vector;
+
+class Label {
+  mut std::string words;
+
+public:
+  Label(std::string_view words) : words(std::string(words)) {}
+  std::string_view text() { return this.words.view(); }
+  std::string& all() { return this.words; }
+  void grow() mut { this.words.push_back('!'); }
+};
+
+std::size_t same(mut std::vector<Label>& labels) {
+  mut std::vector<std::string_view> list{};
+  mut std::mutable_span<Label> span = labels.as_mutable_span();
+  for (mut Label& label : span) {
+    list.push_back(label.text());
+    label.grow();  //~ ERROR GTI-S2017
+  }
+  return list.size();
+}
+
+std::size_t after(mut std::vector<Label>& labels) {
+  mut std::vector<std::string_view> list{};
+  mut std::mutable_span<Label> span = labels.as_mutable_span();
+  for (mut Label& label : span)
+    list.push_back(label.text());
+  span[0].grow();  //~ ERROR GTI-S2017
+  return list.size();
+}
+
+std::size_t owner() {
+  mut std::vector<Label> labels{};
+  mut std::vector<std::string_view> list{};
+  mut std::mutable_span<Label> span = labels.as_mutable_span();
+  for (mut Label& label : span)
+    list.push_back(label.text());
+  labels.clear();  //~ ERROR GTI-S2017
+  return list.size();
+}
+
+int main() { return 0; }

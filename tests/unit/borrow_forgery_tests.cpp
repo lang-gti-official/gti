@@ -1416,24 +1416,77 @@ int main() { return 0; }
   expect(storedMutableParent.canGenerateCode(),
          "single-path shared carriers retain a checked child of mutable "
          "parents and their read-only reborrows");
-  bool checkedSharedAccessor = false;
-  for (const auto &function : storedMutableParent.mir.functionInstances()) {
+  const lang::FrontendResult laterWrite =
+      lang::Frontend().analyze("stored-mutable-parent-later-write.gti", R"(
+class Box {
+public:
+  mut int value = 2;
+  int& read() { return this.value; }
+public:
+  Box() = default;
+};
+class View {
+  int& value;
+public:
+  View(int& source) : value(source) {}
+  int get() { return this.value; }
+};
+int direct_parent(mut Box& parent) {
+  View retained = View(parent.read());
+  int result = retained.get();
+  parent.value = 99;
+  return result;
+}
+int child_parent(mut Box& parent) {
+  int& child = parent.read();
+  View retained = View(child);
+  int result = retained.get();
+  parent.value = 99;
+  return result;
+}
+int main() { return 0; }
+)");
+  expect(laterWrite.canGenerateCode(),
+         "a stored accessor's owner is writable after its last use");
+  // A shared group may borrow the storage its references name directly rather
+  // than through the suspended owner. It then protects that storage itself,
+  // so keeping it past the write below must be refused either way.
+  std::size_t checkedSharedAccessors = 0;
+  for (const auto &function : laterWrite.mir.functionInstances()) {
     for (const auto &loan : function.body.loans) {
       const auto *parent = function.body.findLoan(loan.parent);
       if (loan.kind != lang::MirLoanKind::Stored || parent == nullptr ||
           parent->kind != lang::MirLoanKind::CallResult ||
           parent->access != lang::AccessMode::ReadOnly || parent->parent == 0)
         continue;
-      auto missingParent = storedMutableParent.mir;
-      auto *changed = const_cast<lang::MirFunctionInstance *>(
-          missingParent.findFunctionInstance(function.id));
-      changed->body.loans[loan.id - 1].parent = 0;
-      expect(!lang::verifyMirProgram(missingParent).valid(),
-             "a shared stored accessor cannot lose its suspended-owner chain");
-      checkedSharedAccessor = true;
+      auto rooted = laterWrite.mir;
+      auto &body = const_cast<lang::MirFunctionInstance *>(
+                       rooted.findFunctionInstance(function.id))
+                       ->body;
+      body.loans[loan.id - 1].parent = 0;
+      for (auto &block : body.blocks) {
+        const auto end = std::find_if(
+            block.instructions.begin(), block.instructions.end(),
+            [&](const auto &instruction) {
+              return instruction.kind == lang::MirInstructionKind::EndBorrow &&
+                     instruction.loan == loan.id;
+            });
+        if (end != block.instructions.end())
+          std::rotate(end, end + 1, block.instructions.end());
+      }
+      const auto checked = lang::verifyMirProgram(rooted);
+      expect(std::any_of(checked.errors.begin(), checked.errors.end(),
+                         [&](const auto &error) {
+                           return error.borrow.loan == loan.id &&
+                                  error.borrow.kind ==
+                                      lang::MirBorrowRejectionKind::Conflict;
+                         }),
+             "a shared stored accessor protects its owner without its "
+             "suspended-owner chain");
+      ++checkedSharedAccessors;
     }
   }
-  expect(checkedSharedAccessor,
+  expect(checkedSharedAccessors == 2,
          "shared stored accessor exercises an exact parent chain");
   for (const std::string mutation :
        {"parent.value = 99;", "mut Box& alias = parent; alias.value = 99;"}) {

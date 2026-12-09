@@ -297,6 +297,14 @@ textAddressResultLoan(const MirBody &body, const MirInstruction &instruction,
                                                    const MirLoan &parameter,
                                                    MirPlaceId place);
 
+// A place rooted at a reference formal whose first indirection past the
+// formal's referent crosses one of `group`'s designated stored references,
+// followed only by fields and further indirections. The formal's entry Stored
+// group owns that referent and every reference it stores; the formal's own
+// Parameter loan does not contain it.
+[[nodiscard]] bool storedGroupReachesProjections(
+    const MirLoan &group, const std::vector<MirPlaceProjection> &projections);
+
 // Publish an exact runtime alias of an entry-reference dependency. A unique,
 // dominating initializer chain must establish its typed address, and the return
 // expression must identify the selected alias. Shared by verification and

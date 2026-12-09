@@ -1,0 +1,90 @@
+// A borrow of an owner that came from a call or a by-value parameter, or of a
+// call's referent in a range loop, can be stored outside its branch or loop.
+//@ run-pass
+import std.memory;
+import std.string;
+import std.utility;
+import std.vector;
+
+class Box {
+public:
+  mut std::string text;
+  Box() : text("hello") {}
+  std::string_view view() { return this.text.view(); }
+};
+
+std::vector<Box> make() {
+  mut std::vector<Box> boxes{};
+  boxes.push_back(Box());
+  return std::move(boxes);
+}
+
+class Holder {
+  mut std::vector<Box> boxes_;
+
+public:
+  Holder() : boxes_(make()) {}
+  mut std::vector<Box>& boxes() mut { return this.boxes_; }
+
+  int32_t members() {
+    mut std::vector<std::string_view> views{};
+    for (Box& box : this.boxes_)
+      views.push_back(box.view());
+    return int32_t(views[0].size());
+  }
+  int32_t referents() mut {
+    mut std::vector<std::string_view> views{};
+    for (Box& box : this.boxes())
+      views.push_back(box.view());
+    return int32_t(views[0].size());
+  }
+};
+
+int32_t element(bool taken) {
+  std::vector<Box> boxes = make();
+  mut std::vector<std::string_view> views{};
+  if (taken)
+    views.push_back(boxes[0].view());
+  return int32_t(views.size());
+}
+int32_t loop() {
+  std::vector<Box> boxes = make();
+  mut std::string_view view = "";
+  for (Box& box : boxes)
+    view = box.view();
+  return int32_t(view.size());
+}
+int32_t pointee(bool taken) {
+  std::unique_ptr<Box> box = std::make_unique<Box>();
+  mut std::string_view view = "";
+  if (taken)
+    view = box->view();
+  return int32_t(view.size());
+}
+int32_t array(Box boxes[2]) {
+  mut std::vector<std::string_view> views{};
+  for (Box& box : boxes)
+    views.push_back(box.view());
+  return int32_t(views.size());
+}
+int32_t referents(mut Holder& holder) {
+  mut std::vector<std::string_view> views{};
+  for (Box& box : holder.boxes())
+    views.push_back(box.view());
+  return int32_t(views[0].size());
+}
+
+int main() {
+  mut Holder holder = Holder();
+  if (holder.members() != 5 || holder.referents() != 5 ||
+      referents(holder) != 5)
+    return 1;
+  if (element(true) != 1 || element(false) != 0 || loop() != 5)
+    return 2;
+  if (pointee(true) != 5 || pointee(false) != 0)
+    return 3;
+  Box boxes[2] = {Box(), Box()};
+  if (array(std::move(boxes)) != 2)
+    return 4;
+  return 0;
+}
