@@ -1,0 +1,74 @@
+// The stored borrow keeps that owner unchanged and alive.
+import std.memory;
+import std.string;
+import std.utility;
+import std.vector;
+
+class Box {
+public:
+  mut std::string text;
+  Box() : text("hello") {}
+  std::string_view view() { return this.text.view(); }
+};
+
+std::vector<Box> make() {
+  mut std::vector<Box> boxes{};
+  boxes.push_back(Box());
+  return std::move(boxes);
+}
+
+class Holder {
+public:
+  mut std::vector<Box> boxes_;
+  Holder() : boxes_(make()) {}
+  mut std::vector<Box>& boxes() mut { return this.boxes_; }
+};
+
+int32_t element(bool taken) {
+  mut std::vector<Box> boxes = make();
+  mut std::vector<std::string_view> views{};
+  if (taken)
+    views.push_back(boxes[0].view());
+  boxes.clear();  //~ ERROR GTI-S2017
+  return int32_t(views.size());
+}
+int32_t replaced() {
+  mut std::vector<Box> boxes = make();
+  mut std::vector<std::string_view> views{};
+  for (Box& box : boxes)
+    views.push_back(box.view());
+  boxes = make();  //~ ERROR GTI-S2017
+  return int32_t(views.size());
+}
+int32_t pointee(bool taken) {
+  mut std::unique_ptr<Box> box = std::make_unique<Box>();
+  mut std::string_view view = "";
+  if (taken)
+    view = box->view();
+  box = std::make_unique<Box>();  //~ ERROR GTI-S2017
+  return int32_t(view.size());
+}
+int32_t referents(mut Holder& holder) {
+  mut std::vector<std::string_view> views{};
+  for (Box& box : holder.boxes())
+    views.push_back(box.view());
+  holder.boxes_.clear();  //~ ERROR GTI-S2017
+  return int32_t(views.size());
+}
+int32_t reread(mut Holder& holder) {
+  mut std::vector<std::string_view> views{};
+  for (Box& box : holder.boxes())
+    views.push_back(box.view());
+  holder.boxes().clear();  //~ ERROR GTI-S2017
+  return int32_t(views.size());
+}
+int32_t scoped(bool taken) {
+  mut std::vector<std::string_view> views{};
+  if (taken) {
+    std::vector<Box> boxes = make();
+    views.push_back(boxes[0].view());
+  }
+  return int32_t(views.size());  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

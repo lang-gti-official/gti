@@ -1,0 +1,156 @@
+// A borrow reached through a member, an accessor or a list element in a branch
+// or loop can be stored in a variable outside it, and read again afterwards.
+//@ run-pass
+import std.string;
+import std.vector;
+
+class Box {
+public:
+  mut std::string text;
+  Box() : text("hello") {}
+  std::string_view view() { return this.text.view(); }
+};
+
+class Pair {
+  mut Box first_;
+  mut Box second_;
+
+public:
+  Pair() : first_(Box()), second_(Box()) {}
+  Box& first() { return this.first_; }
+  Box& second() { return this.second_; }
+
+  int32_t straight() mut {
+    mut std::vector<std::string_view> views{};
+    views.push_back(this.first_.view());
+    return int32_t(views[0].size());
+  }
+  int32_t referenced() mut {
+    mut std::vector<std::string_view> views{};
+    mut Box& reference = this.first_;
+    views.push_back(reference.view());
+    return int32_t(views[0].size());
+  }
+  int32_t branch(bool taken) mut {
+    mut std::vector<std::string_view> views{};
+    if (taken)
+      views.push_back(this.first_.view());
+    return int32_t(views.size());
+  }
+  int32_t loop() {
+    mut std::string_view view = "";
+    mut int32_t index = 0;
+    while (index < 2) {
+      view = this.second_.view();
+      ++index;
+    }
+    return int32_t(view.size());
+  }
+  int32_t other_member() mut {
+    mut std::vector<std::string_view> views{};
+    views.push_back(this.first_.view());
+    this.second_.text.clear();
+    return int32_t(views[0].size());
+  }
+};
+
+class Cell {
+public:
+  mut int32_t value;
+  Cell(int32_t value) : value(value) {}
+  int32_t& get() { return this.value; }
+};
+class Ref {
+public:
+  int32_t& value;
+  Ref(int32_t& value) : value(value) {}
+};
+
+int32_t indexed_after_loop() {
+  Box box = Box();
+  mut std::vector<std::string_view> views{};
+  mut int32_t index = 0;
+  while (index < 3) {
+    views.push_back(box.view());
+    ++index;
+  }
+  return int32_t(views[0].size());
+}
+int32_t indexed_after_branch(bool taken) {
+  Box box = Box();
+  mut std::vector<std::string_view> views{};
+  if (taken)
+    views.push_back(box.view());
+  else
+    views.push_back("hi");
+  return int32_t(views[0].size());
+}
+int32_t accessor(bool taken) {
+  Pair pair = Pair();
+  mut std::string_view view = "";
+  if (taken)
+    view = pair.first().view();
+  return int32_t(view.size());
+}
+int32_t element(bool taken) {
+  mut std::vector<Box> boxes{};
+  boxes.push_back(Box());
+  mut std::vector<std::string_view> views{};
+  if (taken)
+    views.push_back(boxes[0].view());
+  return int32_t(views.size());
+}
+int32_t element_loop() {
+  mut std::vector<Box> boxes{};
+  boxes.push_back(Box());
+  boxes.push_back(Box());
+  mut std::vector<std::string_view> views{};
+  mut uint64_t index = 0;
+  while (index < boxes.size()) {
+    views.push_back(boxes[index].view());
+    index += 1;
+  }
+  return int32_t(views[1].size());
+}
+int32_t holder_branch(bool taken) {
+  mut Cell cell = Cell(7);
+  Cell other = Cell(1);
+  mut Ref kept{other.value};
+  if (taken) {
+    mut Cell& reference = cell;
+    kept = Ref(reference.get());
+  }
+  return kept.value;
+}
+int32_t holder_loop() {
+  mut Cell cell = Cell(7);
+  Cell other = Cell(1);
+  mut Ref kept{other.value};
+  mut Cell& reference = cell;
+  mut int32_t index = 0;
+  while (index < 2) {
+    kept = Ref(reference.get());
+    ++index;
+  }
+  return kept.value;
+}
+
+int main() {
+  mut Pair pair = Pair();
+  if (pair.straight() != 5 || pair.referenced() != 5)
+    return 1;
+  if (pair.branch(true) != 1 || pair.branch(false) != 0 || pair.loop() != 5)
+    return 2;
+  if (pair.other_member() != 5 || indexed_after_loop() != 5)
+    return 3;
+  if (indexed_after_branch(true) != 5 || indexed_after_branch(false) != 2)
+    return 4;
+  if (accessor(true) != 5 || accessor(false) != 0)
+    return 5;
+  if (element(true) != 1 || element(false) != 0 || element_loop() != 5)
+    return 6;
+  if (holder_branch(true) != 7 || holder_branch(false) != 1 ||
+      holder_loop() != 7)
+    return 7;
+  return 0;
+}

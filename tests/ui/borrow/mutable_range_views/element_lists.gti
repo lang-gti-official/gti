@@ -1,0 +1,43 @@
+// A view of an item of an element's own list can be kept too.
+//@ run-pass
+import std.string;
+import std.vector;
+
+class Shelf {
+public:
+  mut std::vector<std::string> names;
+  Shelf() : names(std::vector<std::string>()) {
+    this.names.push_back(std::string("one long heap allocated name"));
+  }
+  mut std::string& first() mut { return this.names[0]; }
+};
+int32_t indexed() {
+  mut std::vector<Shelf> shelves{};
+  shelves.push_back(Shelf());
+  shelves.push_back(Shelf());
+  mut std::vector<std::string_view> views{};
+  for (mut Shelf& shelf : shelves) {
+    shelf.names[0].push_back('x');
+    views.push_back(shelf.names[0].view());
+  }
+  mut int32_t result = 0;
+  for (std::string_view view : views) { result += int32_t(view.size()); }
+  return result + int32_t(views[1].size());
+}
+int32_t referenced() {
+  mut std::vector<Shelf> shelves{};
+  shelves.push_back(Shelf());
+  shelves.push_back(Shelf());
+  mut std::string_view last = "";
+  for (mut Shelf& shelf : shelves) {
+    mut std::string& name = shelf.first();
+    name.push_back('x');
+    last = name.view();
+  }
+  return int32_t(last.size());
+}
+int main() {
+  if (indexed() != 87) { return 1; }
+  if (referenced() != 29) { return 2; }
+  return 0;
+}
