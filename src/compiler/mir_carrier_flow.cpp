@@ -2263,6 +2263,33 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           const auto held = roots.find({place->root, place->binding});
           return held == roots.end() ? Fact{} : held->second;
         }
+        // Through a reference stored in a field of a local carrier: the
+        // carrier holds the loan of whatever that reference refers to.
+        if (place->root == MirPlaceRootKind::Binding &&
+            place->projections.size() >= 2 &&
+            place->projections.front().kind == MirProjectionKind::Field) {
+          std::size_t deref = 0;
+          while (deref < place->projections.size() &&
+                 place->projections[deref].kind == MirProjectionKind::Field)
+            ++deref;
+          const bool owned =
+              std::any_of(body.places.begin(), body.places.end(),
+                          [&](const MirPlace &whole) {
+                            return whole.root == MirPlaceRootKind::Binding &&
+                                   whole.binding == place->binding &&
+                                   whole.projections.empty() &&
+                                   !whole.capture &&
+                                   whole.type.kind != SemanticType::Reference;
+                          });
+          if (owned && deref < place->projections.size() &&
+              place->projections[deref].kind ==
+                  MirProjectionKind::Dereference &&
+              later(deref + 1)) {
+            const auto &roots = expired ? state.expiredRoots : state.roots;
+            const auto held = roots.find({place->root, place->binding});
+            return held == roots.end() ? Fact{} : held->second;
+          }
+        }
         return std::nullopt;
       };
       const auto knownExpired = [&](const MirOperand &operand) {
