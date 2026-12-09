@@ -1,0 +1,35 @@
+// Borrowing arguments held in prepared-parameter places while later arguments are evaluated.
+//@ run-pass
+class View {
+  int& value;
+public:
+  View(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+class Pair {
+  View left;
+  View right;
+public:
+  Pair(View left, View right) : left(left), right(right) {}
+  int sum() { return this.left.read() + this.right.read(); }
+};
+
+class Box {
+  int value;
+public:
+  Box(int value) : value(value) {}
+  View view() { return View(this.value); }
+};
+
+int total(View left, View right, View last) { return left.read() + right.read() + last.read(); }
+
+int main() {
+  int x = 2;
+  int y = 3;
+  Box box = Box(4);
+  Pair pair = Pair(box.view(), View(y));
+  if (pair.sum() != 7) { return 1; }
+  if (total(View(x), box.view(), View(y)) != 9) { return 2; }
+  return 0;
+}

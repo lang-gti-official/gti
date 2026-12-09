@@ -4098,6 +4098,19 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         expiredProduced = empty();
       if (!produced)
         expiredProduced.reset();
+      // An argument checkpoint initializes, or reparents its source into, its
+      // caller-owned prepared-parameter place, which holds the argument until
+      // the invocation takes it.
+      if (instruction.kind == MirInstructionKind::CallInput &&
+          instruction.preparedParameterDrop)
+        if (const auto *obligation =
+                body.findDropObligation(*instruction.preparedParameterDrop))
+          if (const auto target = storage(body, state, obligation->place);
+              target && target->exact)
+            for (const auto &root : target->roots) {
+              state.roots[root] = produced;
+              state.expiredRoots[root] = expiredProduced;
+            }
       // A call whose result its success lifecycle materializes into a cleanup
       // obligation's place (a temporary of a full expression) writes that
       // place, as an Initialize would. On failure the place is never dropped,
