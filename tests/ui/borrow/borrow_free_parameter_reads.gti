@@ -25,7 +25,7 @@ int text(std::string unused) {
 }
 
 int main() {
-  mut std::vector<int> values{};
-  mut std::string word{"a"};
+  std::vector<int> values{};
+  std::string word{"a"};
   return numbers(std::move(values)) + text(std::move(word));
 }
