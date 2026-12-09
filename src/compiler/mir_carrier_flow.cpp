@@ -4952,6 +4952,31 @@ deriveConstructorEffectsUncached(const MirConstructorInstance &constructor,
   context.activeConstructors.erase(constructor.id);
   if (!result.complete)
     return result;
+  // A compiler-owned storage class keeps its constructor's inputs in storage
+  // its MIR body does not show: the body only retires the moved parameter.
+  // The constructed object holds whatever each input held.
+  if (const auto *owner = context.program ? context.program->findClassInstance(
+                                                constructor.owner)
+                                          : nullptr;
+      owner && owner->compilerCapability != CompilerCapabilityTypeKind::None)
+    for (std::size_t index = 0; index < constructor.parameterTypes.size() &&
+                                index < constructor.parameterBindings.size();
+         ++index) {
+      const auto &type = constructor.parameterTypes[index];
+      const SemanticType &held =
+          type.kind == SemanticType::Reference && type.arguments.size() == 1
+              ? type.arguments.front()
+              : type;
+      if (!mirTypeMayHoldDependencies(held, {}))
+        continue;
+      const MirRetainingStoreEffect effect{
+          .destination = {MirPlaceRootKind::This, 0},
+          .source = {MirPlaceRootKind::Binding,
+                     constructor.parameterBindings[index]}};
+      if (std::find(result.effects.begin(), result.effects.end(), effect) ==
+          result.effects.end())
+        result.effects.push_back(effect);
+    }
   // Reference fields publish through the constructor's initializer schedule,
   // not an Initialize instruction. Recover each exact escaping publication;
   // the declared summary alone is not evidence that the initializer stores it.
