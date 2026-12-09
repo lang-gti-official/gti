@@ -3238,6 +3238,13 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                            AccessMode::ReadOnly;
                               }))
                 return;
+              // Storage whose type cannot hold a borrow holds no loan,
+              // wherever it lives.
+              if (const auto *contents = body.findPlace(place);
+                  contents && program && !contents->capture &&
+                  contents->type.kind != SemanticType::Unknown &&
+                  !mayStoreBorrow(*program, contents->type, true))
+                return;
               const auto source = storage(body, state, place);
               if (!source) {
                 produced.reset();
