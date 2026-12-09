@@ -636,6 +636,17 @@ Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
     if (found != values.end())
       return found->second;
   }
+  // Global, static and thread-local text holds only ownerless text:
+  // semantics admits only ownerless initializers and stores into it, wherever
+  // they are (a callee, a reference to it, another thread), and every MIR
+  // write to it is a checked text write, as the text contracts rely on. It
+  // therefore carries no loan of any body. Fields of global records and
+  // reads through a reference to the global are not covered by this rule.
+  if (place->root == MirPlaceRootKind::Symbol && !place->capture &&
+      !place->foreignStorage && place->projections.empty() &&
+      (place->type.kind == SemanticType::StringView ||
+       place->type.kind == SemanticType::CString))
+    return empty();
   if (std::any_of(place->projections.begin(), place->projections.end(),
                   [](const auto &part) {
                     return part.kind == MirProjectionKind::Dereference ||
