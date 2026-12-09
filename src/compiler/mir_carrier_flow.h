@@ -84,6 +84,12 @@ struct MirCarrierFlow {
   // cross-destination lifetime dependencies.
   std::map<MirInstructionId, std::map<MirCarrierRoot, MirCarriedLoans>>
       storeInputsByTarget;
+  // Known inputs stored among unknown contents, which a later read of that
+  // storage therefore does not show.
+  std::map<MirInstructionId, std::map<MirCarrierRoot, MirCarriedLoans>>
+      hiddenStores;
+  // Calls and constructions whose result may hold unknown dependencies.
+  std::vector<MirInstructionId> unknownResults;
   // Actual source provenance at each modeled retaining call, keyed by the
   // callee's formal root. Preserve unknown and known-empty distinctly, even
   // when destination resolution prevents applying the write.

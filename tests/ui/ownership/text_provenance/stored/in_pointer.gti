@@ -1,0 +1,28 @@
+// A container holding borrowed text cannot move into an owning pointer.
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+using Names = std::vector<std::string_view>;
+
+uint64_t unique() {
+  mut std::string owner{"text"};
+  mut Names names{};
+  names.push_back(owner.view());
+  auto moved = std::make_unique<Names>(std::move(names)); //~ ERROR GTI-S2045
+  owner.clear();
+  return moved->size();
+}
+
+uint64_t shared() {
+  mut std::string owner{"text"};
+  mut Names names{};
+  names.push_back(owner.view());
+  auto moved = std::make_shared<Names>(std::move(names)); //~ ERROR GTI-S2045
+  owner.clear();
+  return moved->size();
+}
+
+int main() { return int(unique() + shared()); }

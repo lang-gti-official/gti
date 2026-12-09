@@ -1,0 +1,9 @@
+// The package form is held to the test's own run expectations.
+//@ run-pass
+//@ stdout: from main
+import std.io;
+void say() { std::println("from the library"); }
+int main() {
+  say();
+  return 0;
+}

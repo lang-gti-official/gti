@@ -1,5 +1,6 @@
 // A lambda call or a construction between two stores leaves a carrier readable.
 //@ run-pass
+//@ package-fails: as a library, a carrier reference result loses its stored dependency (internal compiler error)
 class ReadView {
   int& item;
 

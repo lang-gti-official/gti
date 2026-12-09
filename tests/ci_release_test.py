@@ -1045,19 +1045,21 @@ def gti_test_tiers_contract(root):
     # The entries' registration: per-case JUnit only when CI asks for it.
     cmake = (root / "tests/gti_test.cmake").read_text()
     assert 'set(GTI_TEST_REPORT_DIRECTORY "" CACHE PATH' in cmake
-    for name in ("gti_test_ui", "gti_test_examples", "gti_test_slow", "gti_test_isolate"):
+    for name in ("gti_test_ui", "gti_test_examples", "gti_test_slow", "gti_test_isolate",
+                 "gti_test_package"):
         assert f"gti_test_report({name} {name}_report)" in cmake, name
     assert "gti_test_report(${gti_test_ui_name} gti_test_ui_shard_report)" in cmake
     shards = int(re.search(r"set\(gti_test_ui_shards ([0-9]+)\)", cmake).group(1))
     shard_names = {f"gti_test_ui_{index}" for index in range(1, shards + 1)}
-    assert "add_test(NAME gti_test_slow" in cmake and "add_test(NAME gti_test_isolate" in cmake
-    assert '"^gti_test_(slow|isolate)$"' in (root / "tests/TestThroughput.cmake").read_text(), \
+    assert all(f"add_test(NAME {name}" in cmake
+               for name in ("gti_test_slow", "gti_test_isolate", "gti_test_package"))
+    assert '"^gti_test_(slow|isolate|package)$"' in (root / "tests/TestThroughput.cmake").read_text(), \
         "the slow-tier gti-test entries carry the slow label"
     # Full validation: Linux runs every registered per-commit test; macOS runs
     # the gti-test entries through the darwin list.
     darwin = json.loads((root / "tests/ci_darwin_tests.json").read_text())["tests"]
     assert {"gti_test_ui", "gti_test_examples", "gti_unit_tests"} | shard_names <= set(darwin)
-    assert not {"gti_test_slow", "gti_test_isolate"} & set(darwin)
+    assert not {"gti_test_slow", "gti_test_isolate", "gti_test_package"} & set(darwin)
     # The committed seeds, not the working file: full validation overwrites the
     # working table with the newest refreshed artifact, which predates any entry
     # this change adds and never gains the slow-tier names.

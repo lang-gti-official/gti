@@ -2720,6 +2720,14 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     if (result.cache.toolchainFunctions)
       std::cerr << "; bound " << result.cache.toolchainFunctions
                 << " precompiled standard-library functions";
+    if (const auto &bodies = result.cache.sourceCompiledPackageBodies;
+        !bodies.empty()) {
+      std::cerr << "; compiled " << bodies.size()
+                << " non-generic package bodies from source (";
+      for (std::size_t index = 0; index < bodies.size(); ++index)
+        std::cerr << (index ? ", " : "") << bodies[index];
+      std::cerr << ')';
+    }
     if (!result.cache.unusedToolchainPackage.empty())
       std::cerr << "; did not use the precompiled standard library: "
                 << result.cache.unusedToolchainPackage;
