@@ -1,0 +1,23 @@
+// A list that mixes a caller's borrows with an ended one is rejected.
+//@ check-fail
+import std.vector;
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+int mixed(std::vector<Reading>& readings) {
+  mut std::vector<Reading> copied{};
+  copied.push_back(readings[0]);
+  {
+    int inner = 2;
+    copied.push_back(Reading(inner));
+  }
+  return copied[0].read();  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }
