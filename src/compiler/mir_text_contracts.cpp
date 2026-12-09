@@ -3045,8 +3045,25 @@ private:
         instruction.dispatch != CallDispatch::Static ||
         !instruction.functionTarget)
       return;
-    const auto stored = [](const MirLoan &loan) {
-      return loan.kind == MirLoanKind::Stored;
+    // Callers pass only ownerless text where a formal requires it.
+    const auto stored = [&](const MirLoan &loan) {
+      const auto *source =
+          loan.entry ? context.body.findPlace(loan.source) : nullptr;
+      const auto index =
+          context.function && source && source->projections.empty() &&
+                  source->root == MirPlaceRootKind::Binding &&
+                  textType(source->type)
+              ? mirRetainingParameterIndex(context.body,
+                                           context.function->parameterTypes,
+                                           context.function->parameterBindings,
+                                           {source->root, source->binding})
+              : std::nullopt;
+      return loan.kind == MirLoanKind::Stored &&
+             !(index &&
+               std::find(context.function->ownerlessTextParameters.begin(),
+                         context.function->ownerlessTextParameters.end(),
+                         *index) !=
+                   context.function->ownerlessTextParameters.end());
     };
     if (std::none_of(context.body.loans.begin(), context.body.loans.end(),
                      stored))
@@ -4055,12 +4072,15 @@ private:
            .borrow = {.kind = MirBorrowRejectionKind::CallerRetention}});
     }
     const bool viewed =
-        !views.empty() ||
-        (context.lambda &&
-         std::any_of(context.types.begin(), context.types.end(), view));
-    for (const auto &[block, id] : outer.unknownCalls) {
-      if (!viewed)
-        break;
+        context.lambda &&
+        std::any_of(context.types.begin(), context.types.end(), view);
+    for (const auto &[block, id, inputs] : outer.unknownCalls) {
+      if (!viewed && (views.empty() ||
+                      (inputs && std::none_of(inputs->begin(), inputs->end(),
+                                              [&](MirLoanId loan) {
+                                                return views.contains(loan);
+                                              }))))
+        continue;
       const auto &instructions = body.findBlock(block)->instructions;
       const auto call =
           std::find_if(instructions.begin(), instructions.end(),
