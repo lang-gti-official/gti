@@ -1378,6 +1378,7 @@ assumedWrites(const MirProgram &program, const MirBody &body,
   std::set<MirLoanId> expired;
   std::set<Root> reached;
   bool fromCaller = false;
+  bool text = false;
   const auto take = [&](const Fact &fact, const Fact &invalid) {
     if (!fact || !invalid)
       return false;
@@ -1390,6 +1391,8 @@ assumedWrites(const MirProgram &program, const MirBody &body,
       if (place.root == root.kind && place.projections.empty() &&
           (place.root == MirPlaceRootKind::Binding
                ? place.binding == root.identity
+           : place.root == MirPlaceRootKind::This
+               ? root.identity == 0
                : place.root == MirPlaceRootKind::Temporary &&
                      place.temporary == root.identity))
         return &withoutReference(place.type);
@@ -1402,6 +1405,11 @@ assumedWrites(const MirProgram &program, const MirBody &body,
                                                           : input.type);
     if (!mayStoreBorrow(program, type, true))
       continue;
+    if (type.kind == SemanticType::StringView ||
+        type.kind == SemanticType::CString) {
+      text = true;
+      continue;
+    }
     if (!take(operandFact(body, state, input),
               operandFact(body, state, input, true)))
       return std::nullopt;
@@ -1477,6 +1485,8 @@ assumedWrites(const MirProgram &program, const MirBody &body,
     const auto parts =
         type ? storedTypes(program, *type, &references) : std::nullopt;
     // Text has its own rules.
+    if (text && !parts)
+      return std::nullopt;
     if (parts &&
         std::any_of(parts->begin(), parts->end(), [](const auto *part) {
           return part->kind == SemanticType::StringView ||
