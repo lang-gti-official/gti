@@ -2390,6 +2390,40 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           const auto held = roots.find({place->root, place->binding});
           return held == roots.end() ? Fact{} : held->second;
         }
+        // Through a reference stored in a field of a local carrier: the
+        // carrier holds the loan of whatever that reference refers to.
+        if (place->root == MirPlaceRootKind::Binding &&
+            place->projections.size() >= 2 &&
+            place->projections.front().kind == MirProjectionKind::Field) {
+          std::size_t deref = 0;
+          while (deref < place->projections.size() &&
+                 place->projections[deref].kind == MirProjectionKind::Field)
+            ++deref;
+          // Every whole place of the binding is an owned value: a reference
+          // binding's root holds what it points through instead.
+          const auto whole = [&](const MirPlace &candidate) {
+            return candidate.root == MirPlaceRootKind::Binding &&
+                   candidate.binding == place->binding &&
+                   candidate.projections.empty();
+          };
+          const bool owned =
+              std::any_of(body.places.begin(), body.places.end(), whole) &&
+              std::none_of(body.places.begin(), body.places.end(),
+                           [&](const MirPlace &candidate) {
+                             return whole(candidate) &&
+                                    (candidate.capture ||
+                                     candidate.type.kind ==
+                                         SemanticType::Reference);
+                           });
+          if (owned && deref < place->projections.size() &&
+              place->projections[deref].kind ==
+                  MirProjectionKind::Dereference &&
+              later(deref + 1)) {
+            const auto &roots = expired ? state.expiredRoots : state.roots;
+            const auto held = roots.find({place->root, place->binding});
+            return held == roots.end() ? Fact{} : held->second;
+          }
+        }
         return std::nullopt;
       };
       const auto knownExpired = [&](const MirOperand &operand) {
