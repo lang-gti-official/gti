@@ -235,7 +235,7 @@ public:
   bool operator==(arena_iterator<T, Reverse>& other) { return this.position == other.position; }
 };
 
-class arena_mut_iterator<std::storage_element T, uint64_t Reverse = 0> {
+[[unsafe_disjoint]] class arena_mut_iterator<std::storage_element T, uint64_t Reverse = 0> {
   mut storage<T>& slots;
   size_t limit;
   mut size_t position;

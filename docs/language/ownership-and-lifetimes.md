@@ -1621,7 +1621,9 @@ read-only declaration records a shared range loan and a loop-bounded read-only
 element loan. A `mut T&` or `mut auto&` declaration records one exclusive range
 loan plus one mutable child element loan per iteration. The child ends before
 increment or every loop exit; while the parent remains active it rejects every
-overlapping owner read, mutation, move, drop, or second traversal. Both
+overlapping owner read, mutation, move, drop, or second traversal. A shared
+value borrowed from one element [can be kept](ranges.md#keeping-a-view-of-an-element)
+while the loop changes later ones. Both
 self-contained iterators and confined owner-tied iterators are supported.
 Fixed arrays use an indexed place rather than a pointer; an owned nominal
 temporary is transferred into loop storage and destroyed once after all range
@@ -1630,6 +1632,23 @@ a raw pointer or public intrinsic for iteration; see [`ranges.md`](ranges.md).
 For exact `named_expected.value()` read-only sources, the shared range loan is
 instead rooted in the complete named `expected` and begins only after the
 checked extraction succeeds.
+
+### Disjoint cursor elements
+
+`[[unsafe_disjoint]]` on a class or struct asserts, for its use as the cursor of
+a [mutable range loop](ranges.md#keeping-a-view-of-an-element), that:
+
+- each `operator*() mut` after an `operator++()` returns an element that does
+  not overlap, own or belong to any element returned earlier in the traversal;
+- `operator++()`, the comparison and the cursor's destructor do not change
+  elements already returned; and
+- the elements live in the range's storage, not in the cursor.
+
+The loop may then keep a shared borrow of an earlier element while it changes a
+later one. It is an unsafe obligation of the cursor's author, like Rust's
+`unsafe` mutable slice iterator: a false assertion can make safe callers
+unsound. It grants nothing outside range loops, takes no arguments, may occur
+only once, and applies to classes and structs, not interfaces (`GTI-S2059`).
 
 ## Raw Pointers And Ownership
 

@@ -2,6 +2,7 @@
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 #include "gti/optimization/dataflow.h"
+#include "mir_flow_array.h"
 #include "mir_flow_map.h"
 #include "mir_function_summary.h"
 #include "mir_verification_queries.h"
@@ -319,61 +320,7 @@ deriveConstructorEffects(const MirConstructorInstance &constructor,
 using mir_flow::FlatMap;
 using mir_flow::join;
 using mir_flow::joinChanges;
-
-// A sorted-vector set whose copies share storage until one is modified.
-template <class T> class FlatSet {
-public:
-  using Items = std::vector<T>;
-  using const_iterator = typename Items::const_iterator;
-  [[nodiscard]] const_iterator begin() const { return view().begin(); }
-  [[nodiscard]] const_iterator end() const { return view().end(); }
-  [[nodiscard]] std::size_t size() const { return view().size(); }
-  [[nodiscard]] bool contains(const T &value) const {
-    return std::binary_search(view().begin(), view().end(), value);
-  }
-  void insert(const T &value) {
-    if (contains(value))
-      return;
-    auto &items = own();
-    items.insert(std::lower_bound(items.begin(), items.end(), value), value);
-  }
-  bool unionWith(const FlatSet &other) {
-    if (shared == other.shared || other.view().empty())
-      return false;
-    if (view().empty()) {
-      shared = other.shared;
-      return true;
-    }
-    if (std::includes(begin(), end(), other.begin(), other.end()))
-      return false;
-    Items merged;
-    merged.reserve(size() + other.size());
-    std::set_union(begin(), end(), other.begin(), other.end(),
-                   std::back_inserter(merged));
-    shared = std::make_shared<Items>(std::move(merged));
-    return true;
-  }
-  void erase(const T &value) {
-    if (!contains(value))
-      return;
-    auto &items = own();
-    items.erase(std::lower_bound(items.begin(), items.end(), value));
-  }
-
-private:
-  [[nodiscard]] const Items &view() const {
-    static const Items none;
-    return shared ? *shared : none;
-  }
-  [[nodiscard]] Items &own() {
-    if (!shared)
-      shared = std::make_shared<Items>();
-    else if (shared.use_count() > 1)
-      shared = std::make_shared<Items>(*shared);
-    return *shared;
-  }
-  std::shared_ptr<Items> shared;
-};
+using mir_flow::SharedIdSet;
 
 struct State {
   FlatMap<Root, Fact> roots;
@@ -383,7 +330,7 @@ struct State {
   // CFG join. Recreating a group cannot repair an older copy of its value.
   FlatMap<Root, Fact> expiredRoots;
   FlatMap<MirValueId, Fact> expiredValues;
-  FlatSet<MirLoanId> unavailable;
+  SharedIdSet<MirLoanId> unavailable;
 };
 Fact empty() { return std::vector<MirLoanId>{}; }
 
@@ -1162,6 +1109,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
   // A loan ID is not a capability before its producer executes. Keep this
   // path-sensitive for direct operands; carried copies retain their own
   // validity so absence on another predecessor does not taint a valid value.
+  initial.unavailable = SharedIdSet<MirLoanId>(body.loans.size());
   for (const auto &loan : body.loans)
     if (!loan.entry)
       initial.unavailable.insert(loan.id);
@@ -1199,9 +1147,9 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
   // SSA value facts are needed only while the value can still be read.
   // Carrying every dead value through every later block makes each block's
   // state grow with the body, and the fixed point quadratic in its length.
-  // Drop facts for values that are not live into an edge's target. Uses
-  // without a block (a value-rooted place, a dynamic index) keep the value
-  // live everywhere, and an incomplete use index disables the pruning.
+  // Drop facts for values that are not live into an edge's target. A use
+  // without a block keeps the value live everywhere, and an incomplete use
+  // index disables the pruning.
   std::vector<std::vector<MirValueId>> liveIn;
   std::vector<bool> alwaysLive;
   // The values a block can leave facts for: those live into it and those it
@@ -1236,14 +1184,60 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         if (instruction.result)
           defs[block.id].insert(*instruction.result);
     }
+    const auto useIn = [&](MirBlockId block, MirValueId value) {
+      if (value == 0 || value > body.values.size())
+        return;
+      if (block == 0 || block > blockCount)
+        alwaysLive[value] = true;
+      else if (!defs[block].contains(value))
+        uses[block].insert(value);
+    };
     for (const auto &usesOfValue : *valueUses)
-      for (const auto &use : usesOfValue) {
-        if (use.value == 0 || use.value > body.values.size())
-          continue;
-        if (use.block == 0 || use.block > blockCount)
-          alwaysLive[use.value] = true;
-        else if (!defs[use.block].contains(use.value))
-          uses[use.block].insert(use.value);
+      for (const auto &use : usesOfValue)
+        // Naming a place is not a use. Its root value is read where an
+        // operand or destination names it, found below, and the flow reads no
+        // fact through a dynamic index.
+        if (use.kind != MirValueUseKind::PlaceRoot &&
+            use.kind != MirValueUseKind::PlaceIndex)
+          useIn(use.block, use.value);
+    // placeFact reads a value-rooted place's fact from that value, even where
+    // the type alone would say the place holds nothing. Every place it can be
+    // asked about must therefore keep the root value live up to there.
+    const auto rootValue = [&](MirPlaceId id) -> MirValueId {
+      const auto *place = id ? body.findPlace(id) : nullptr;
+      return place && place->root == MirPlaceRootKind::Value ? place->value : 0;
+    };
+    if (indexed)
+      for (const auto &block : body.blocks) {
+        const auto useOperands = [&](const std::vector<MirOperand> &operands) {
+          for (const auto &operand : operands)
+            useIn(block.id, rootValue(operand.place));
+        };
+        for (const auto &instruction : block.instructions) {
+          if (instruction.tombstone)
+            continue;
+          useOperands(instruction.operands);
+          if (instruction.receiver)
+            useIn(block.id, rootValue(instruction.receiver->place));
+          if (instruction.destination)
+            useIn(block.id, rootValue(*instruction.destination));
+          // A call reads a staged argument's operand again through the stage's
+          // result, which may be in a later block.
+          if (instruction.kind == MirInstructionKind::CallInput &&
+              instruction.result && *instruction.result &&
+              *instruction.result <= valueUses->size())
+            for (const auto &operand : instruction.operands)
+              if (const auto root = rootValue(operand.place))
+                for (const auto &use : (*valueUses)[*instruction.result - 1])
+                  useIn(use.block, root);
+        }
+        const auto &end = block.terminator;
+        if (end.value)
+          useIn(block.id, rootValue(end.value->place));
+        useOperands(end.targetArguments);
+        useOperands(end.elseArguments);
+        for (const auto &target : end.switchTargets)
+          useOperands(target.arguments);
       }
     const auto successors = [&](const MirBlock &block) {
       std::vector<MirBlockId> next;
@@ -1368,7 +1362,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
     struct InvokeSnapshot {
       FlatMap<Root, Fact> roots;
       FlatMap<Root, Fact> expiredRoots;
-      FlatSet<MirLoanId> unavailable;
+      SharedIdSet<MirLoanId> unavailable;
     };
     std::optional<InvokeSnapshot> beforeInvoke;
     const MirInstruction *invoked = nullptr;
@@ -1578,6 +1572,66 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           std::sort(targets.begin(), targets.end());
           targets.erase(std::unique(targets.begin(), targets.end()),
                         targets.end());
+        }
+      }
+      // A swap moves each place's contents into the other, and an exchange
+      // moves a value in and the old contents out. Either place may still hold
+      // what it held before through an alias, so both only widen.
+      if (const bool swap =
+              instruction.intrinsic == IntrinsicKind::RestoringSwap;
+          (swap || instruction.intrinsic == IntrinsicKind::RestoringExchange) &&
+          instruction.operands.size() == 2) {
+        const auto left = operandStorage(body, state, instruction.operands[0]);
+        const auto right =
+            swap ? operandStorage(body, state, instruction.operands[1])
+                 : std::nullopt;
+        const auto contents = [&](const std::optional<Storage> &place,
+                                  bool expired) -> Fact {
+          if (!place)
+            return std::nullopt;
+          const auto &roots = expired ? state.expiredRoots : state.roots;
+          Fact held = empty();
+          for (const auto root : place->roots) {
+            const auto found = roots.find(root);
+            join(held, found == roots.end() ? Fact{} : found->second);
+          }
+          return held;
+        };
+        const auto supplied = [&](bool expired) {
+          return swap ? contents(right, expired)
+                      : operandFact(body, state, instruction.operands[1],
+                                    expired);
+        };
+        const Fact incoming = supplied(false);
+        const Fact incomingExpired = supplied(true);
+        const Fact outgoing = contents(left, false);
+        const Fact outgoingExpired = contents(left, true);
+        checkedCallEffects = incoming && outgoing;
+        const auto widen = [&](const std::optional<Storage> &place,
+                               const Fact &held, const Fact &expired) {
+          if (!place)
+            return;
+          record(result.storeInputs, instruction.id, held);
+          auto &targets = result.storeTargets[instruction.id];
+          for (const auto root : place->roots) {
+            record(result.storeInputsByTarget[instruction.id], root, held);
+            auto &current = state.roots[root];
+            join(current, held);
+            join(state.expiredRoots[root], expired);
+            record(result.stores, instruction.id, current);
+            targets.push_back(root);
+          }
+          std::sort(targets.begin(), targets.end());
+          targets.erase(std::unique(targets.begin(), targets.end()),
+                        targets.end());
+        };
+        widen(left, incoming, incomingExpired);
+        if (swap) {
+          widen(right, outgoing, outgoingExpired);
+        } else if (checkedCallEffects) {
+          modeledCallReturn = true;
+          callReturned = outgoing;
+          expiredCallReturned = outgoingExpired;
         }
       }
       const bool ownedConstruction =
@@ -2082,13 +2136,18 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         // call without a represented result loan.
         produced = Fact{};
         expiredProduced = Fact{};
-        if (!localConstruction) {
-          // Unknown effects already prevent loan shortening below.
-        } else if (mir_detail::generatedDefaultConstruction(instruction)) {
-          produced = empty();
-          expiredProduced = empty();
-        } else if (const auto *constructor = program->findConstructorInstance(
-                       *instruction.constructorTarget)) {
+        if (mir_detail::generatedDefaultConstruction(instruction)) {
+          if (localConstruction) {
+            produced = empty();
+            expiredProduced = empty();
+          }
+        } else if (const auto *constructor =
+                       program && instruction.constructorTarget
+                           ? program->findConstructorInstance(
+                                 *instruction.constructorTarget)
+                           : nullptr) {
+          // A constructor can also write elsewhere, which its completeness
+          // below still answers for.
           const auto construction =
               deriveConstructorEffects(*constructor, context);
           if (construction.complete && instruction.operands.size() ==
@@ -2096,12 +2155,22 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             produced = empty();
             expiredProduced = empty();
             for (const auto &effect : construction.effects) {
-              if (effect.destination.kind != MirPlaceRootKind::This)
+              // A fresh object's self-reference is not an external supplier.
+              if (effect.destination.kind != MirPlaceRootKind::This ||
+                  effect.source.kind == MirPlaceRootKind::This)
                 continue;
               const auto index = mirRetainingParameterIndex(
                   constructor->body, constructor->parameterTypes,
                   constructor->parameterBindings, effect.source);
-              if (!index || *index >= instruction.operands.size()) {
+              const auto text = [&] {
+                const auto kind = constructor->parameterTypes[*index].kind;
+                return kind == SemanticType::StringView ||
+                       kind == SemanticType::CString;
+              };
+              // Text contracts answer for text that a constructor also passes
+              // on; only a private one states its exact text.
+              if (!index || *index >= instruction.operands.size() ||
+                  (!localConstruction && text())) {
                 produced.reset();
                 expiredProduced.reset();
                 break;
@@ -3896,6 +3965,24 @@ MirCarrierAnalysis::retainingStores(HirFunctionInstanceId id) {
     return {};
   solveCallEffects(function->body, context, function);
   return context.callEffects.at(id);
+}
+
+std::vector<std::size_t>
+MirCarrierAnalysis::constructedFrom(HirConstructorInstanceId id) {
+  auto &context = implementation->context;
+  const auto *constructor = context.program->findConstructorInstance(id);
+  if (!constructor)
+    return {};
+  solveCallEffects(constructor->body, context);
+  std::vector<std::size_t> parameters;
+  for (const auto &effect :
+       deriveConstructorEffects(*constructor, context).effects)
+    if (effect.destination.kind == MirPlaceRootKind::This)
+      if (const auto index = mirRetainingParameterIndex(
+              constructor->body, constructor->parameterTypes,
+              constructor->parameterBindings, effect.source))
+        parameters.push_back(*index);
+  return parameters;
 }
 
 MirOuterStores

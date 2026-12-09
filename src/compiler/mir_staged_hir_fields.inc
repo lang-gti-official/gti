@@ -115,7 +115,8 @@ MIR_RECEIPT_FIELDS(HirRangeIteration, consumingLowering, strategy, rangeType,
                    beginFunction, endFunction, compareFunction,
                    dereferenceFunction, incrementFunction, arrayLength,
                    ownsRangeTemporary, nonBorrowingEndpoint,
-                   materializesElementValue, elementBorrowsCursorRegions)
+                   materializesElementValue, elementBorrowsCursorRegions,
+                   disjointElements)
 MIR_RECEIPT_FIELDS(HirStatement, id, kind, source, unsafeBlock, binding, value,
                    resultRegion, condition, increment, initializer, body,
                    elseBranch, statements, switchArms, exhaustiveSwitch,

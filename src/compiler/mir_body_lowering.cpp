@@ -9041,8 +9041,11 @@ private:
   }
 
   [[nodiscard]] MirPlaceId canonicalBorrowSource(MirPlaceId placeId) {
+    // `referent` is false when the result is the owner a call borrowed rather
+    // than the storage its result names.
     const auto resolve = [&](const auto &self, MirPlaceId current,
-                             std::size_t depth) -> MirPlaceId {
+                             std::size_t depth, bool &referent) -> MirPlaceId {
+      referent = true;
       const MirPlace *place = output.findPlace(current);
       if (place == nullptr || depth > output.loans.size() + 1) {
         return 0;
@@ -9085,14 +9088,21 @@ private:
         return current;
       }
 
-      const MirPlaceId baseId = self(self, loan->source, depth + 1);
+      const bool call = loan->kind == MirLoanKind::CallResult;
+      const MirPlaceId baseId = self(self, loan->source, depth + 1, referent);
       const MirPlace *base = output.findPlace(baseId);
       place = output.findPlace(current);
       if (base == nullptr || place == nullptr) {
         return 0;
       }
       if (projectionOffset == place->projections.size()) {
+        referent = referent && !call;
         return baseId;
+      }
+      if (!referent) {
+        // A reborrow of a call's result names the same returned address.
+        referent = true;
+        return current;
       }
       MirPlace composed = *base;
       composed.id = 0;
@@ -9117,7 +9127,8 @@ private:
                                   place->projections.end());
       return appendPlace(std::move(composed));
     };
-    return resolve(resolve, placeId, 0);
+    bool referent = true;
+    return resolve(resolve, placeId, 0, referent);
   }
 
   [[nodiscard]] bool sameBorrowSource(MirPlaceId left, MirPlaceId right) {
@@ -11913,6 +11924,28 @@ private:
             copiedCallContents.insert_or_assign(value.id, std::move(contents));
         }
       }
+    }
+    // So can an object whose constructor keeps an input in opaque storage.
+    if (construction && retainingAnalysis && value.constructorTarget &&
+        value.borrowOrigin == BorrowOriginKind::None &&
+        mirTypeMayHoldDependencies(value.info.type, value.info.traits) &&
+        hasRetainedCallInput()) {
+      BindingLoanSet contents;
+      for (const auto index :
+           retainingAnalysis->constructedFrom(*value.constructorTarget))
+        // Text arguments have their own ownerless contract.
+        if (index < arguments.size() && index < value.parameterTypes.size() &&
+            value.parameterTypes[index].kind != SemanticType::StringView &&
+            value.parameterTypes[index].kind != SemanticType::CString)
+          contents.groups.merge(loansForValue(arguments[index]).groups);
+      if (!contents.groups.empty() &&
+          std::all_of(contents.groups.begin(), contents.groups.end(),
+                      [&](auto id) {
+                        const auto *held = output.findLoan(id);
+                        return held && held->kind == MirLoanKind::Stored &&
+                               !held->lifecycleBound;
+                      }))
+        copiedCallContents.insert_or_assign(value.id, std::move(contents));
     }
     if (!copiesReferenceContents &&
         value.borrowOrigin != BorrowOriginKind::None && origin != 0 &&
@@ -18761,7 +18794,7 @@ private:
           drops.push_back(place);
       }
       std::vector<MirLoanId> loans;
-      for (const MirLoanId loan : scope.loans) {
+      for (const MirLoanId loan : scopeCleanupLoans(scope, &state.scopes)) {
         if (!containsLoan(state.ended, loan))
           loans.push_back(loan);
       }
@@ -20415,6 +20448,7 @@ private:
          .ownsRangeTemporary = sourceRange.ownsRangeTemporary,
          .materializesElementValue = sourceRange.materializesElementValue,
          .elementBorrowsCursorRegions = sourceRange.elementBorrowsCursorRegions,
+         .disjointElements = sourceRange.disjointElements,
          .endpointParking =
              rangeEndpointParking.contains(statement.id)
                  ? std::optional{rangeEndpointParking.at(statement.id)}

@@ -72,7 +72,7 @@ public:
     return checked_iterator_difference(this.position, other.position);
   }
 };
-class deque_mut_iterator<T, uint64_t Reverse = 0> {
+[[unsafe_disjoint]] class deque_mut_iterator<T, uint64_t Reverse = 0> {
   mut vector<deque_slot<T>>& slots;
   size_t head;
   size_t length;

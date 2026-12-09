@@ -4607,6 +4607,7 @@ private:
         range.materializesElementValue = resolved->materializesElementValue;
         range.elementBorrowsCursorRegions =
             resolved->elementBorrowsCursorRegions;
+        range.disjointElements = resolved->disjointElements;
       }
       range.owner = bindingFor(rangeFor->ownerBinding());
       range.rangeCarrier = bindingFor(rangeFor->rangeBinding());
