@@ -1,0 +1,31 @@
+// A by-value parameter that holds no borrow does not hide where a view ends.
+//@ run-pass
+//@ exit-code: 0
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+int numbers(std::vector<int> unused) {
+  mut std::string owner{"the original heap text that is long enough"};
+  mut std::string_view view = owner.view();
+  if (view.size() != 42u64) { return 1; }
+  view = "literal";
+  owner = std::string("a replacement text that is also long enough");
+  return view == "literal" ? 0 : 2;
+}
+
+int text(std::string unused) {
+  mut std::string owner{"the original heap text that is long enough"};
+  mut std::string_view view = owner.view();
+  if (view.size() != 42u64) { return 3; }
+  view = "literal";
+  owner = std::string("a replacement text that is also long enough");
+  return view == "literal" ? 0 : 4;
+}
+
+int main() {
+  mut std::vector<int> values{};
+  mut std::string word{"a"};
+  return numbers(std::move(values)) + text(std::move(word));
+}
