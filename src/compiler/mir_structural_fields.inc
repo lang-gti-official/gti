@@ -7,7 +7,7 @@ MIR_LABELED_RECORD(MirCarrierRoot, MIR_CARRIER_ROOT_MEMBERS)
 #undef MIR_CARRIER_ROOT_MEMBERS
 MIR_RECEIPT_FIELDS(MirCarrierFlow, entryRoots, reads, unavailableReads,
                    receiverReads, unavailableReceiverReads,
-                   resultSourceContents, unavailableResultSourceContents,
+                   resultSourceContents, unavailableResultSourceContents, resultOwnContents,
                    stores, storeInputs, storeTargets, storeInputsByTarget,
                    retainingInputs, returned, copiedCallResults,
                    unavailableCopiedCallResults, exits, unavailableExits,

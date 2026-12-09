@@ -6175,8 +6175,34 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
         // The physical shell is still borrowed. For opaque local storage,
         // executable carrier flow can prove multiple retained groups without
         // inventing one representative owner or weakening a single-group edge.
+        // The caller keeps what a formal held alive. If every other borrow in
+        // the storage is known and live, the result needs no owner of its own.
+        const auto knownContents = [&] {
+          if (instruction.kind != MirInstructionKind::Call)
+            return false;
+          if (!carriedValues)
+            carriedValues = carrierAnalysis.flow(body);
+          const auto held =
+              carriedValues->resultOwnContents.find(instruction.id);
+          const auto expired =
+              carriedValues->unavailableResultSourceContents.find(
+                  instruction.id);
+          return carriedValues->effectsComplete &&
+                 held != carriedValues->resultOwnContents.end() &&
+                 held->second &&
+                 expired !=
+                     carriedValues->unavailableResultSourceContents.end() &&
+                 expired->second && expired->second->empty() &&
+                 std::all_of(held->second->begin(), held->second->end(),
+                             [&](MirLoanId id) {
+                               const auto *group = body.findLoan(id);
+                               return group &&
+                                      (group->entry ||
+                                       mirPlainSharedDependency(group));
+                             });
+        };
         if ((loan->storedDependency == 0 && !independentText &&
-             !completeOwnedContents) ||
+             !completeOwnedContents && !knownContents()) ||
             !loan->additionalSources().empty() ||
             !instruction.borrowArguments.empty())
           return verificationFailure(
@@ -7681,10 +7707,16 @@ verifyCarrierShellDependencies(const MirProgram &program, const MirBody &body,
                                          : candidate.storedDependency;
         if (dependency == 0)
           continue;
-        if (expected != 0 && expected != dependency)
+        if (expected != 0 && expected != dependency) {
+          // A borrowing object made later can be stored through this one. The
+          // shell's own storage keeps that borrow alive.
+          if (loan.kind == MirLoanKind::Stored && candidate.id > loan.id &&
+              carried && mirPlainSharedDependency(&candidate))
+            continue;
           return verificationFailure(
               body, owner,
               "carrier shell has ambiguous stored-owner authority");
+        }
         expected = dependency;
       }
     }

@@ -42,6 +42,9 @@ struct MirCarrierRoot {
   auto operator<=>(const MirCarrierRoot &) const = default;
 };
 
+// The caller's storage that a body reaches through references its formals hold.
+inline constexpr MirCarrierRoot mirCallerReach{MirPlaceRootKind::This, 1};
+
 // Resolve a formal root against the expanded signature and source bindings.
 // A projected pack root is never silently treated as the whole binding.
 [[nodiscard]] std::optional<std::size_t> mirRetainingParameterIndex(
@@ -67,6 +70,9 @@ struct MirCarrierFlow {
   // consumers must independently check that contract and effects completeness.
   std::map<MirInstructionId, MirCarriedLoans> resultSourceContents;
   std::map<MirInstructionId, MirCarriedLoans> unavailableResultSourceContents;
+  // The same contents without those a formal held on entry, which the caller
+  // keeps alive. Empty does not mean ownerless.
+  std::map<MirInstructionId, MirCarriedLoans> resultOwnContents;
   // Dependencies retained by the destination after an Initialize/Assign.
   std::map<MirInstructionId, MirCarriedLoans> stores;
   // Actual input and every possible destination of a retaining write. Unlike
@@ -211,6 +217,12 @@ public:
   // of an incomplete summary only add obligations.
   [[nodiscard]] std::vector<std::size_t>
   constructedFrom(HirConstructorInstanceId constructor);
+  // The formals and receiver that the body may leave a borrow in, and
+  // mirCallerReach. Nullopt if some store is unknown.
+  [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
+  functionTargets(HirFunctionInstanceId function);
+  [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
+  lambdaTargets(HirLambdaId lambda);
   [[nodiscard]] MirOuterStores
   outerStores(const MirBody &body,
               const std::vector<SemanticType> &parameterTypes,
