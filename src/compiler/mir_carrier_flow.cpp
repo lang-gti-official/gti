@@ -3932,6 +3932,22 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               state.roots[root] = produced;
               state.expiredRoots[root] = expiredProduced;
             }
+      // A temporary of a conditional arm or a short-circuit operand lives in
+      // a hidden slot; the producer that materializes it there writes what
+      // its result holds to that slot, as an Initialize would.
+      if (instruction.result && instruction.destination)
+        if (const auto *slot = body.findPlace(*instruction.destination);
+            slot && slot->root == MirPlaceRootKind::Temporary && [&] {
+              const auto found = findMirTemporaryMaterialization(
+                  body, *slot, slot->sourceValue);
+              return found && found.producer->id == instruction.id;
+            }())
+          if (const auto target = storage(body, state, slot->id);
+              target && target->exact)
+            for (const auto &root : target->roots) {
+              state.roots[root] = produced;
+              state.expiredRoots[root] = expiredProduced;
+            }
       if (instruction.result) {
         state.values[*instruction.result] = produced;
         state.expiredValues[*instruction.result] = expiredProduced;
