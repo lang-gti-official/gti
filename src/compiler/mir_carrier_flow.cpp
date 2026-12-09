@@ -2213,8 +2213,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           return operand.type.kind != SemanticType::Unknown &&
                  !mayStoreBorrow(*program, operand.type, true);
         const auto *place = body.findPlace(operand.place);
-        if (!place || place->capture ||
-            mayStoreBorrow(*program, place->type, true))
+        if (!place || mayStoreBorrow(*program, place->type, true))
           return false;
         const auto fieldsOnly = [&](std::size_t from) {
           return std::all_of(place->projections.begin() + from,
@@ -2223,6 +2222,27 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                       part.kind == MirProjectionKind::Index;
                              });
         };
+        // A lambda's capture is its caller's storage, as a parameter is: by
+        // value, the closure's own copy; by reference, a referent the closure
+        // keeps alive and never rebinds.
+        if (place->capture)
+          return body.kind == MirBodyKind::Lambda &&
+                 (place->root == MirPlaceRootKind::Binding ||
+                  place->root == MirPlaceRootKind::Symbol) &&
+                 (fieldsOnly(0) ||
+                  (place->projections.front().kind ==
+                       MirProjectionKind::Dereference &&
+                   fieldsOnly(1) &&
+                   // Only a by-reference capture: the capture itself is a
+                   // reference.
+                   std::any_of(body.places.begin(), body.places.end(),
+                               [&](const MirPlace &capture) {
+                                 return capture.capture == place->capture &&
+                                        capture.root == place->root &&
+                                        capture.projections.empty() &&
+                                        capture.type.kind ==
+                                            SemanticType::Reference;
+                               })));
         if (place->root == MirPlaceRootKind::Binding ||
             place->root == MirPlaceRootKind::Symbol ||
             place->root == MirPlaceRootKind::Temporary) {
