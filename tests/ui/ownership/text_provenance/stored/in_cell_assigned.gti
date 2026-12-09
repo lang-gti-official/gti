@@ -1,0 +1,14 @@
+// A guard cannot store a container that may hold a caller's text.
+import std.ref_cell;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+using Names = std::vector<std::string_view>;
+
+void put(std::ref_cell<Names>& cell, Names names) {
+  mut auto guard = cell.borrow_mut();
+  *guard = std::move(names); //~ ERROR GTI-S2045
+}
+
+int main() { return 0; }
