@@ -3,7 +3,6 @@
 // method that returns that field returns ownerless text (L-OWN-02). The
 // caller may keep the result after the object is gone.
 //@ run-pass
-//@ package-fails: as a library, a receiver loses its text ownership, so the client is rejected (GTI-S2017)
 import std.string;
 
 struct Holder {

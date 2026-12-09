@@ -2,7 +2,6 @@
 //@ run-pass
 //@ stdout: 19
 //@ stdout: 15
-//@ package-fails: as a library, an invocation pointer loses its safe signature (internal compiler error)
 // A type alias of a class constructs exactly as the class's own name does,
 // including a constructor whose value parameter infers a function item from
 // a bare function name. Both a user-defined class and std::function_ptr are

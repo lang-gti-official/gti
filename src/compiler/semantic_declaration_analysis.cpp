@@ -9916,6 +9916,23 @@ auto SemanticVisitor::Impl::resolveFunctionBorrowSummaries() -> void {
               (updated.returnType.kind == SemanticType::Reference &&
                updated.ownerClass))
             updated.returnBorrowFields = complete->dependencies;
+          // A read-only result may weaken one argument's exclusive borrows.
+          const auto &suppliers = complete->dependencies;
+          if (updated.returnBorrowOrigin == BorrowOriginKind::None &&
+              updated.returnType.kind == SemanticType::Class &&
+              !suppliers.empty() &&
+              std::all_of(suppliers.begin(), suppliers.end(),
+                          [&](const BorrowedFieldOrigin &mapping) {
+                            return mapping.origin ==
+                                       BorrowOriginKind::Argument &&
+                                   mapping.parameter ==
+                                       suppliers.front().parameter &&
+                                   mapping.access == AccessMode::ReadOnly;
+                          })) {
+            updated.returnBorrowOrigin = BorrowOriginKind::Argument;
+            updated.returnBorrowParameter = suppliers.front().parameter;
+            updated.returnBorrowAccess = AccessMode::ReadOnly;
+          }
           updated.completeReturnBorrow = std::move(*complete);
         }
     updated.ownedPointeeProjection = ownedPointeeReturnProjection(updated);

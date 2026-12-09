@@ -37,6 +37,23 @@ calls. A read can overlap another read. A write conflicts with a live loan
 of the same root. The exported set is the one the consumer would derive from
 the same source body; an unknown derivation prevents export.
 
+A checked entry also carries the body facts a caller's text checks read,
+each derived by the producer's own text verification of the source body. A
+text result names the parameters it may hold and the text fields of a
+parameter or of the receiver it reads, each field by its declared position,
+or is unknown (`t:`); one that reads a payload's text keeps its body. A method
+that returns one receiver field whole names that field by its declared
+position (`r:`). An entry with an input that may hold text names the inputs
+it may keep past the call (`k:`) and those its result may hold (`h:`), with
+zero for the receiver. A text result whose sources cannot be recorded
+prevents export, and a missing fact leaves the caller's conservative answer.
+Text field contracts are not carried in a native entry: a function with one,
+or with a published or dependent text result, is analyzed from its source
+by a caller that relays a value through it, while its compiled body is still
+bound. A function pointer to a definition with a
+text result is checked where it is formed: its target must return ownerless
+text whether it is a source or package definition.
+
 The lowered program checks the final instance identity, matches both MIR
 programs against the receipt and seals the function and storage mappings.
 LLVM must find each binding in the admitted object set. The storage proof
@@ -904,6 +921,20 @@ the base constructor's own origins for the same flattened paths. A reference
 read out of a stored field through a reference formal transfers that formal's
 abstract `Stored` entry (after its shell ends), and one read out of a local
 composed carrier publishes only the dependency its field path designates.
+When that referent is itself a borrowed carrier (`X& f(Y& y) { return
+y.x; }`, or `w.y.x` at any depth), the entry group owns the referent and every
+reference it stores, so the group stays live and becomes the `Return` loan's
+stored dependency: the formal's `Parameter` shell, whose stored dependency is
+that group, publishes the `Return` loan and retires at the next instruction,
+exactly as a by-value carrier formal's body-local loan does. Body verification
+admits that shell only with the formal as its carrier and source, the same
+nonzero group on both loans, and a runtime place read through the formal past
+a stored reference. A local reference alias (`X& r = y.x; return r;`,
+`Y& m = w.y; X& r = m.x;`) publishes the same `Return` loan; verification
+composes the aliases' projections back to the formal and requires the first
+indirection past the formal's referent to cross one of the group's designated
+paths, so an alias that reaches past a stored reference cannot be passed off as
+storage of the formal's referent.
 The loan contract separates a physical carrier reference from its inherited
 external-owner authority. Ordinarily `storedDependency` names one exact `Stored`
 loan; unlike `parent`, it does not denote containment or suspend that loan. Dependency

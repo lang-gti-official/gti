@@ -14,8 +14,25 @@
 
 namespace lang {
 
+// A value's stored borrow of storage that no other loan stands for.
+[[nodiscard]] bool mirPlainStoredDependency(const MirLoan *loan,
+                                            bool allowLifecycleBound = false);
 [[nodiscard]] bool mirPlainSharedDependency(const MirLoan *loan,
                                             bool allowLifecycleBound = false);
+
+// The owner that one reference field of a group's carrier refers to, when the
+// group records it exactly, with the access it has. A carrier with a sole
+// stored reference may leave the field out.
+[[nodiscard]] std::optional<std::pair<MirPlaceId, AccessMode>>
+mirHeldFieldReferent(const MirLoan &group, const std::vector<SymbolId> &fields,
+                     bool soleReference);
+
+// Whether a stored group may borrow the storage its references name directly,
+// instead of being a reborrow of the innermost one. Those references add no
+// dependency of their own: each only names storage, and the group itself
+// protects all of that storage an access could reach.
+[[nodiscard]] bool mirRootedGroup(const MirBody &body, const MirLoan &group,
+                                  MirLoanId reference);
 
 // Text copied through a reference mapped to a stored receiver field keeps
 // the owning storage loan as well as the independently tracked text owners.
@@ -47,6 +64,9 @@ struct MirCarrierRoot {
   auto operator<=>(const MirCarrierRoot &) const = default;
 };
 
+// The caller's storage that a body reaches through references its formals hold.
+inline constexpr MirCarrierRoot mirCallerReach{MirPlaceRootKind::This, 1};
+
 // Resolve a formal root against the expanded signature and source bindings.
 // A projected pack root is never silently treated as the whole binding.
 [[nodiscard]] std::optional<std::size_t> mirRetainingParameterIndex(
@@ -66,12 +86,19 @@ struct MirCarrierFlow {
   // for direct operator calls without a separate CallInput instruction.
   std::map<MirInstructionId, MirCarriedLoans> receiverReads;
   std::map<MirInstructionId, MirCarriedLoans> unavailableReceiverReads;
+  // Contents of each local that a staged read through a reference field passes
+  // through: the carrier, and the locals its references reach.
+  std::map<MirInstructionId, std::map<MirCarrierRoot, MirCarriedLoans>>
+      referencePaths;
   // Contents of a call-result loan's physical source after the call's
   // modeled writes. Earlier results never acquire later writes retroactively.
   // These facts do not certify the result's source contract or permission;
   // consumers must independently check that contract and effects completeness.
   std::map<MirInstructionId, MirCarriedLoans> resultSourceContents;
   std::map<MirInstructionId, MirCarriedLoans> unavailableResultSourceContents;
+  // The same contents without those a formal held on entry, which the caller
+  // keeps alive. Empty does not mean ownerless.
+  std::map<MirInstructionId, MirCarriedLoans> resultOwnContents;
   // Dependencies retained by the destination after an Initialize/Assign.
   std::map<MirInstructionId, MirCarriedLoans> stores;
   // Actual input and every possible destination of a retaining write. Unlike
@@ -214,7 +241,13 @@ struct MirOuterStores {
   std::vector<MirOuterStore> stores;
   std::vector<std::pair<MirBlockId, MirLoanId>> returns;
   // Calls with a modeled store whose destination or input is unknown here.
-  std::vector<std::pair<MirBlockId, MirInstructionId>> unknownCalls;
+  struct UnknownCall {
+    MirBlockId block = 0;
+    MirInstructionId instruction = 0;
+    // What the inputs it stores hold, if known.
+    std::optional<std::vector<MirLoanId>> inputs;
+  };
+  std::vector<UnknownCall> unknownCalls;
 };
 
 namespace mir_detail {
@@ -233,6 +266,12 @@ public:
   // of an incomplete summary only add obligations.
   [[nodiscard]] std::vector<std::size_t>
   constructedFrom(HirConstructorInstanceId constructor);
+  // The formals and receiver that the body may leave a borrow in, and
+  // mirCallerReach. Nullopt if some store is unknown.
+  [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
+  functionTargets(HirFunctionInstanceId function);
+  [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
+  lambdaTargets(HirLambdaId lambda);
   [[nodiscard]] MirOuterStores
   outerStores(const MirBody &body,
               const std::vector<SemanticType> &parameterTypes,

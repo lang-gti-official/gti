@@ -1,0 +1,31 @@
+// A method's store of its own field ends with its object.
+//@ check-fail
+import std.vector;
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+class Saver {
+  mut std::vector<Reading>& kept;
+  Reading reading;
+
+public:
+  Saver(mut std::vector<Reading>& kept, Reading reading)
+      : kept(kept), reading(reading) {}
+  void save() mut { this.kept.push_back(this.reading); }
+};
+
+int main() {
+  int value = 1;
+  mut std::vector<Reading> kept{};
+  {
+    mut Saver saver = Saver(kept, Reading(value));
+    saver.save();
+  }
+  return kept[0].read();  //~ ERROR GTI-S2017
+}
