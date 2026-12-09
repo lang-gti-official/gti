@@ -31,8 +31,8 @@ public:
 void accessor() {
   mut std::string owner{"text"};
   mut Keeper keeper{};
-  keeper.accessor(owner.view());
-  owner.clear(); //~ ERROR GTI-S2017
+  keeper.accessor(owner.view()); //~ ERROR GTI-S2045
+  owner.clear();
   keeper.reads("literal");
 }
 
