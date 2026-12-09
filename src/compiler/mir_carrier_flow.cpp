@@ -2010,6 +2010,14 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               join(expiredCallReturned,
                    input ? operandFact(body, state, *input, true) : Fact{});
             }
+            // A value with no room for a borrow takes none of them with it.
+            if (!symbolicSummary && !instruction.loan && callReturned &&
+                !callReturned->empty() &&
+                instruction.info.category == ValueCategory::Value &&
+                holdsNoBorrow(*program, instruction.info.type)) {
+              callReturned = empty();
+              expiredCallReturned = empty();
+            }
           }
           if (const auto parameter =
                   mir_detail::MirFunctionSummary::copiedParameter(*callee);
