@@ -921,6 +921,20 @@ the base constructor's own origins for the same flattened paths. A reference
 read out of a stored field through a reference formal transfers that formal's
 abstract `Stored` entry (after its shell ends), and one read out of a local
 composed carrier publishes only the dependency its field path designates.
+When that referent is itself a borrowed carrier (`X& f(Y& y) { return
+y.x; }`, or `w.y.x` at any depth), the entry group owns the referent and every
+reference it stores, so the group stays live and becomes the `Return` loan's
+stored dependency: the formal's `Parameter` shell, whose stored dependency is
+that group, publishes the `Return` loan and retires at the next instruction,
+exactly as a by-value carrier formal's body-local loan does. Body verification
+admits that shell only with the formal as its carrier and source, the same
+nonzero group on both loans, and a runtime place read through the formal past
+a stored reference. A local reference alias (`X& r = y.x; return r;`,
+`Y& m = w.y; X& r = m.x;`) publishes the same `Return` loan; verification
+composes the aliases' projections back to the formal and requires the first
+indirection past the formal's referent to cross one of the group's designated
+paths, so an alias that reaches past a stored reference cannot be passed off as
+storage of the formal's referent.
 The loan contract separates a physical carrier reference from its inherited
 external-owner authority. Ordinarily `storedDependency` names one exact `Stored`
 loan; unlike `parent`, it does not denote containment or suspend that loan. Dependency

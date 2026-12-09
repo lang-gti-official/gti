@@ -580,6 +580,52 @@ referenceInitializerCall(const MirProgram &program,
   return call;
 }
 
+bool storedGroupReachesProjections(
+    const MirLoan &group, const std::vector<MirPlaceProjection> &projections) {
+  if (group.kind != MirLoanKind::Stored || !group.entry ||
+      !group.conditions.empty() || group.designatedFields.empty() ||
+      projections.size() < 3 ||
+      projections.front().kind != MirProjectionKind::Dereference)
+    return false;
+  const auto plain = [](const MirPlaceProjection &projection) {
+    return projection.index == 0 && !projection.constantIndex &&
+           projection.selection == 0;
+  };
+  std::vector<SymbolId> path;
+  std::size_t index = 1;
+  for (; index < projections.size(); ++index) {
+    const auto &projection = projections[index];
+    if (!plain(projection))
+      return false;
+    if (projection.kind == MirProjectionKind::Dereference)
+      break;
+    if (projection.kind != MirProjectionKind::Field || projection.field == 0)
+      return false;
+    path.push_back(projection.field);
+  }
+  // The first indirection past the formal's referent must cross one of the
+  // group's designated stored references.
+  if (path.empty() || index == projections.size() ||
+      (group.designatedFields != path &&
+       std::none_of(group.additionalDependencies.begin(),
+                    group.additionalDependencies.end(),
+                    [&](const auto &dependency) {
+                      return dependency.designatedFields == path &&
+                             dependency.conditions.empty() &&
+                             dependency.source == group.source;
+                    })))
+    return false;
+  // Past it, the group owns the referent and what that referent stores.
+  return std::all_of(
+      std::next(projections.begin(), static_cast<std::ptrdiff_t>(index)),
+      projections.end(), [&](const auto &projection) {
+        return plain(projection) &&
+               (projection.kind == MirProjectionKind::Dereference ||
+                (projection.kind == MirProjectionKind::Field &&
+                 projection.field != 0));
+      });
+}
+
 bool referenceParameterReturnPublication(const MirBody &body,
                                          const MirBlock &block,
                                          const MirInstruction &instruction) {
@@ -633,10 +679,36 @@ bool referenceParameterReturnPublication(const MirBody &body,
         carrier->type.arguments.front() != instruction.info.type)
       return false;
   } else {
+    // A referent reached through one of the formal's declared stored
+    // references is not storage of the formal's referent, so the parameter
+    // loan does not contain it. The formal's entry Stored group owns it: the
+    // Return loan must name that group as its stored dependency, exactly as
+    // the parameter loan does.
+    const auto storedGroupReferent =
+        [&](const MirPlace &address,
+            const std::vector<MirPlaceProjection> &projections,
+            AccessMode access) {
+          const MirLoan *group = body.findLoan(retained->storedDependency);
+          return group != nullptr && produced.storedDependency == group->id &&
+                 group->kind == MirLoanKind::Stored && group->entry &&
+                 !group->escapes && group->parent == 0 &&
+                 group->source == retained->source &&
+                 address.root == MirPlaceRootKind::Binding &&
+                 address.binding == carrier->binding &&
+                 address.symbol == carrier->symbol &&
+                 (access != AccessMode::Mutable ||
+                  (address.access == AccessMode::Mutable &&
+                   group->access == AccessMode::Mutable)) &&
+                 storedGroupReachesProjections(*group, projections);
+        };
+    // `suffix` holds the projections each enclosing alias applies past its
+    // own referent; an indirection among them reaches past a stored
+    // reference, which only the formal's entry group can cover.
     const auto exactRuntimeAlias =
         [&](const auto &self, const MirPlace *runtime,
             const MirBlock &consumerBlock, const MirInstruction &consumer,
-            std::size_t depth) -> bool {
+            std::size_t depth,
+            const std::vector<MirPlaceProjection> &suffix) -> bool {
       if (depth > body.places.size() || runtime == nullptr ||
           runtime->root != MirPlaceRootKind::Binding ||
           runtime->binding == carrier->binding ||
@@ -647,8 +719,11 @@ bool referenceParameterReturnPublication(const MirBody &body,
           !std::all_of(std::next(runtime->projections.begin()),
                        runtime->projections.end(),
                        [](const auto &projection) {
-                         return projection.kind == MirProjectionKind::Field &&
-                                projection.field != 0 &&
+                         return (projection.kind == MirProjectionKind::Field ||
+                                 projection.kind ==
+                                     MirProjectionKind::Dereference) &&
+                                (projection.kind != MirProjectionKind::Field ||
+                                 projection.field != 0) &&
                                 projection.index == 0 &&
                                 !projection.constantIndex &&
                                 projection.selection == 0;
@@ -713,16 +788,30 @@ bool referenceParameterReturnPublication(const MirBody &body,
             !dominance->dominates(initializeBlock->id, consumerBlock.id))
           return false;
       }
+      std::vector<MirPlaceProjection> reached(
+          std::next(runtime->projections.begin()), runtime->projections.end());
+      reached.insert(reached.end(), suffix.begin(), suffix.end());
+      const bool pastStoredReference =
+          std::any_of(reached.begin(), reached.end(), [](const auto &step) {
+            return step.kind == MirProjectionKind::Dereference;
+          });
       if (address->root == MirPlaceRootKind::Binding) {
-        if (address->binding == carrier->binding)
-          return mir_detail::referenceParameterContainsPlace(body, *retained,
-                                                             address->id) &&
-                 (runtime->access == AccessMode::ReadOnly ||
-                  address->access == AccessMode::Mutable);
-        return self(self, address, *initializeBlock, *initialize, depth + 1);
+        if (address->binding == carrier->binding) {
+          if (!pastStoredReference &&
+              mir_detail::referenceParameterContainsPlace(body, *retained,
+                                                          address->id) &&
+              (runtime->access == AccessMode::ReadOnly ||
+               address->access == AccessMode::Mutable))
+            return true;
+          std::vector<MirPlaceProjection> composite = address->projections;
+          composite.insert(composite.end(), reached.begin(), reached.end());
+          return storedGroupReferent(*address, composite, runtime->access);
+        }
+        return self(self, address, *initializeBlock, *initialize, depth + 1,
+                    reached);
       }
       const auto *resultLoan = body.findLoan(address->loan);
-      return address->root == MirPlaceRootKind::Loan &&
+      return !pastStoredReference && address->root == MirPlaceRootKind::Loan &&
              address->projections.empty() && resultLoan != nullptr &&
              resultLoan->kind == MirLoanKind::CallResult &&
              resultLoan->parent == retained->id &&
@@ -817,7 +906,7 @@ bool referenceParameterReturnPublication(const MirBody &body,
     };
     if (!carrierFieldReferent(body.findPlace(source.place)) &&
         !exactRuntimeAlias(exactRuntimeAlias, body.findPlace(source.place),
-                           block, instruction, 0))
+                           block, instruction, 0, {}))
       return false;
   }
   const auto current =

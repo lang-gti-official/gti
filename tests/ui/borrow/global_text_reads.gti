@@ -1,0 +1,61 @@
+// Global, static and thread-local text holds only ownerless text, so reading
+// it after a local owner's view has ended reads no borrow of that owner, even
+// when a callee or a method wrote the global.
+//@ run-pass
+//@ stdout: stored
+//@ stdout: called
+//@ stdout: method
+//@ stdout: local
+//@ stdout: static
+import std.string;
+
+mut std::string_view kept = "";
+thread_local mut std::string_view local_kept = "";
+
+class Labels {
+public:
+  static mut std::string_view last = "";
+  Labels() {}
+  void mark(std::string_view text) { kept = text; }
+};
+
+void store(std::string_view text) { kept = text; }
+
+std::string_view remember(std::string_view text) {
+  static mut std::string_view previous = "";
+  std::string_view old = previous;
+  previous = text;
+  return old;
+}
+
+int main() {
+  mut std::string owner{"a heap text that is long enough to allocate"};
+  {
+    std::string_view view = owner.view();
+    kept = "stored";
+    if (view.size() == 0u64) { return 1; }
+  }
+  owner.append(" and more");
+  std::println(kept);
+  {
+    std::string_view view = owner.view();
+    store("called");
+    if (view.size() == 0u64) { return 2; }
+  }
+  owner.append(" again");
+  std::println(kept);
+  Labels labels{};
+  {
+    std::string_view view = owner.view();
+    labels.mark("method");
+    Labels::last = "static";
+    local_kept = "local";
+    [[discard]] remember("first");
+    if (view.size() == 0u64) { return 3; }
+  }
+  owner.clear();
+  std::println(kept);
+  std::println(local_kept);
+  std::println(Labels::last);
+  return remember("second") == "first" ? 0 : 4;
+}

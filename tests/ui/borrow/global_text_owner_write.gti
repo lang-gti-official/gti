@@ -1,0 +1,15 @@
+// Reading global text between a local view and its use does not hide that the
+// view still borrows its owner.
+import std.string;
+
+mut std::string_view kept = "";
+
+int main() {
+  mut std::string owner{"a heap text that is long enough to allocate"};
+  std::string_view view = owner.view();
+  kept = "literal";
+  std::println(kept);
+  owner.append(" and more");  //~ ERROR GTI-S2017
+  std::println(kept);
+  return int(view.size());
+}
