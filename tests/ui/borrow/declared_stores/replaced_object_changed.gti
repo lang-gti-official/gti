@@ -1,0 +1,24 @@
+// After a declared store replaces what a local object held, its new referent stays borrowed.
+import std.string;
+
+class D {
+public:
+  mut int y;
+  D(int y) : y(y) {}
+};
+class DV<lifetime x> {
+public:
+  D&<x> p;
+  DV(D&<x> p) : p(p) {}
+};
+
+void put<lifetime a>(mut DV<a>& h, D&<a> s) { h = DV(s); }
+
+int main() {
+  D z{0};
+  mut D q{2};
+  mut DV v{z};
+  put(v, q);
+  q = D(9); //~ ERROR GTI-S2017
+  return v.p.y;
+}

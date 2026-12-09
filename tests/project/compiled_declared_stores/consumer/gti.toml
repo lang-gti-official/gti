@@ -1,0 +1,12 @@
+manifest-version = 1
+[package]
+name = "client"
+version = "1.0.0"
+[targets.client]
+kind = "executable"
+root = "src/main.gti"
+[targets.client.compiled-library]
+package = "keeper"
+target = "keeper"
+path = "keeper.gtilib"
+interface = "keeper.gti"

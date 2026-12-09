@@ -2619,9 +2619,18 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                           targets.end());
           }
       }
+      const auto *declared =
+          instruction.kind == MirInstructionKind::Call && program &&
+                  instruction.dispatch == CallDispatch::Virtual &&
+                  instruction.functionTarget
+              ? program->findFunctionInstance(*instruction.functionTarget)
+              : nullptr;
+      // Any override may run, so only the stores its signature declares are
+      // known. They are obligations and never prove there are no others.
+      const bool declaredOnly = declared && !declared->declaredStores.empty();
       bool unmappedWrites = false;
       if (instruction.kind == MirInstructionKind::Call && program &&
-          instruction.dispatch == CallDispatch::Static &&
+          (instruction.dispatch == CallDispatch::Static || declaredOnly) &&
           instruction.functionTarget) {
         const auto *callee =
             program->findFunctionInstance(*instruction.functionTarget);
@@ -2633,9 +2642,10 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           context.changed(*instruction.functionTarget);
         }
         const auto &effects = cached->second;
-        if (callee && (effects.complete || !effects.effects.empty()) &&
+        const bool completeEffects = effects.complete && !declaredOnly;
+        if (callee && (completeEffects || !effects.effects.empty()) &&
             instruction.operands.size() == callee->parameterTypes.size()) {
-          checkedCallEffects = effects.complete;
+          checkedCallEffects = completeEffects;
           const auto actual = [&](Root root) -> const MirOperand * {
             if (root.kind == MirPlaceRootKind::This)
               return instruction.receiver ? &*instruction.receiver : nullptr;
@@ -2646,7 +2656,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                        ? &instruction.operands[*index]
                        : nullptr;
           };
-          if (effects.complete && effects.returnedOrigins) {
+          if (completeEffects && effects.returnedOrigins) {
             modeledCallReturn = true;
             callReturned = empty();
             expiredCallReturned = empty();
@@ -2688,7 +2698,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           }
           if (const auto parameter =
                   mir_detail::MirFunctionSummary::copiedParameter(*callee);
-              effects.complete && parameter &&
+              completeEffects && parameter &&
               *parameter < instruction.operands.size()) {
             const auto &input = instruction.operands[*parameter];
             const MirOperand *copyInput = &input;
@@ -4375,9 +4385,49 @@ deriveSourceEffects(const MirBody &input,
   // parent alone is insufficient: a loan of local carrier storage must not
   // become exportable merely because that carrier contains an input borrow.
   std::vector<MirLoanId> visiting;
+  // Only a store asks whose text part of a view is. A call's result keeps the
+  // loan it was made with.
+  bool viewParts = false;
   const auto origins = [&](const auto &self, MirLoanId id,
                            std::vector<Root> &result) -> bool {
     const auto *loan = body.findLoan(id);
+    // A borrow of a formal's referent counts as the formal only where the
+    // signature tells callers to keep that referent borrowed.
+    if (loan && !loan->entry && !body.referentStores.empty())
+      if (const auto formal = mirReferentFormal(body, id);
+          formal &&
+          std::any_of(body.referentStores.begin(), body.referentStores.end(),
+                      [&](const MirReferentStore &store) {
+                        return store.source == *formal;
+                      })) {
+        result.push_back({MirPlaceRootKind::Binding, *formal});
+        return true;
+      }
+    // Part of a view is text of whatever the view holds.
+    if (viewParts && loan && !loan->entry &&
+        loan->kind == MirLoanKind::Stored &&
+        loan->access == AccessMode::ReadOnly && !loan->storedDependency &&
+        loan->additionalDependencies.empty() &&
+        body.kind == MirBodyKind::Function)
+      if (const auto *view = body.findPlace(loan->source);
+          view && view->root == MirPlaceRootKind::Binding && !view->capture &&
+          view->projections.empty() &&
+          (view->type.kind == SemanticType::StringView ||
+           view->type.kind == SemanticType::CString)) {
+        if (std::find(visiting.begin(), visiting.end(), id) != visiting.end())
+          return false;
+        visiting.push_back(id);
+        bool held = false;
+        bool known = true;
+        for (const auto &carried : body.loans)
+          if (std::find(carried.carriers.begin(), carried.carriers.end(),
+                        view->binding) != carried.carriers.end()) {
+            held = true;
+            known = self(self, carried.id, result) && known;
+          }
+        visiting.pop_back();
+        return held && known;
+      }
     // An entry's stored dependency is what its formal refers to holds.
     if (!loan || (loan->storedDependency && !loan->entry) ||
         std::find(visiting.begin(), visiting.end(), id) != visiting.end())
@@ -4498,6 +4548,7 @@ deriveSourceEffects(const MirBody &input,
     returned.erase(std::unique(returned.begin(), returned.end()),
                    returned.end());
   }
+  viewParts = true;
   for (const auto &[instruction, writes] : flow.storeInputsByTarget) {
     for (const auto &[target, input] : writes) {
       if (!boundary(target))
@@ -4614,12 +4665,30 @@ MirRetainingStoreEffects deriveEffects(const MirFunctionInstance &function,
     result.complete = true;
     return result;
   }
-  if (function.definitionKind != MirDefinitionKind::Source ||
-      function.body.kind != MirBodyKind::Function)
-    return result;
-  return deriveSourceEffects(
-      function.body, function.parameterTypes, function.parameterBindings,
-      function.staticMember ? std::nullopt : function.owner, context);
+  if (function.definitionKind == MirDefinitionKind::Source &&
+      function.body.kind == MirBodyKind::Function)
+    result = deriveSourceEffects(
+        function.body, function.parameterTypes, function.parameterBindings,
+        function.staticMember ? std::nullopt : function.owner, context);
+  // Callers depend on the signature: a store it declares may happen whether
+  // or not this body performs it. Generic packs have no declared stores.
+  if (function.parameterBindings.size() == function.parameterTypes.size()) {
+    const auto root = [&](std::size_t input) {
+      return input == 0 ? Root{MirPlaceRootKind::This, 0}
+                        : Root{MirPlaceRootKind::Binding,
+                               function.parameterBindings[input - 1]};
+    };
+    for (const auto &store : function.declaredStores)
+      if (store.permitted && store.assumed &&
+          (store.source == 0 || !context.program ||
+           mirTypeMayHoldBorrow(*context.program,
+                                function.parameterTypes[store.source - 1])))
+        result.effects.push_back({root(store.destination), root(store.source)});
+    std::ranges::sort(result.effects);
+    result.effects.erase(std::ranges::unique(result.effects).begin(),
+                         result.effects.end());
+  }
+  return result;
 }
 
 MirRetainingStoreEffects
@@ -4912,6 +4981,10 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
   }
 }
 } // namespace
+
+bool mirTypeMayHoldBorrow(const MirProgram &program, const SemanticType &type) {
+  return mayStoreBorrow(program, type, true);
+}
 
 struct MirCarrierAnalysis::Impl {
   AnalysisContext context;

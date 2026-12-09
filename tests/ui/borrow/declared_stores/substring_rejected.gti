@@ -1,0 +1,11 @@
+// Part of a view has the view's lifetime.
+import std.string;
+import std.vector;
+void part<lifetime a, lifetime b>(mut std::vector<std::string_view<a>>& list, std::string_view<b> text) {
+  list.push_back(text.substr(1u64, 2u64)); //~ ERROR GTI-S2127
+}
+void named<lifetime a, lifetime b>(mut std::vector<std::string_view<a>>& list, std::string_view<b> text) {
+  std::string_view kept = text.substr(1u64, 2u64);
+  list.push_back(kept.substr(0u64, 1u64)); //~ ERROR GTI-S2127
+}
+int main() { return 0; }

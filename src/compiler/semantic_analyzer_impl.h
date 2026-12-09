@@ -3329,6 +3329,9 @@ private:
   // concepts (alternatives excluded: none is guaranteed).
   [[nodiscard]] std::vector<std::pair<std::string, std::string>>
   declaredOutlives(const FunctionDecl &syntax) const;
+  // Which inputs a signature's written lifetimes let it store in another.
+  [[nodiscard]] std::vector<DeclaredStore>
+  declaredStores(const FunctionDecl &syntax, ClassId ownerClass) const;
   // The relations named lifetime concepts in a clause state.
   [[nodiscard]] std::vector<std::pair<std::string, std::string>>
   namedOutlives(const RequiresClause &clause) const;

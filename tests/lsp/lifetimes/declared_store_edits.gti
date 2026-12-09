@@ -1,0 +1,50 @@
+// Editing a signature's lifetimes or its body rechecks what it stores and its callers.
+import std.string;
+import std.vector;
+void keep<lifetime a, lifetime b>(mut std::vector<std::string_view<a>>& list, std::string&<b> owner) {}
+int main() {
+  mut std::string owner{"a text that is long enough for the heap"};
+  mut std::vector<std::string_view> list{};
+  list.push_back("k");
+  keep(list, owner);
+  owner.clear();
+  return int(list[0u64].size());
+}
+// --- step 2
+import std.string;
+import std.vector;
+void keep<lifetime a>(mut std::vector<std::string_view<a>>& list, std::string&<a> owner) {}
+int main() {
+  mut std::string owner{"a text that is long enough for the heap"};
+  mut std::vector<std::string_view> list{};
+  list.push_back("k");
+  keep(list, owner);
+  owner.clear(); //~ ERROR GTI-S2017
+  return int(list[0u64].size());
+}
+// --- step 3
+import std.string;
+import std.vector;
+void keep<lifetime a, lifetime b>(mut std::vector<std::string_view<a>>& list, std::string&<b> owner) {
+  list.push_back(owner.view()); //~ ERROR GTI-S2045
+}
+int main() {
+  mut std::string owner{"a text that is long enough for the heap"};
+  mut std::vector<std::string_view> list{};
+  list.push_back("k");
+  keep(list, owner);
+  owner.clear();
+  return int(list[0u64].size());
+}
+// --- step 4
+import std.string;
+import std.vector;
+void keep<lifetime a, lifetime b>(mut std::vector<std::string_view<a>>& list, std::string&<b> owner) {}
+int main() {
+  mut std::string owner{"a text that is long enough for the heap"};
+  mut std::vector<std::string_view> list{};
+  list.push_back("k");
+  keep(list, owner);
+  owner.clear();
+  return int(list[0u64].size());
+}

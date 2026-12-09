@@ -982,6 +982,69 @@ bool mirBodyDependency(const MirBody &body, MirLoanId id, bool writable) {
                                   }));
 }
 
+std::optional<HirBindingId> mirReferentFormalPlace(const MirBody &body,
+                                                   MirPlaceId id) {
+  const auto *place = body.findPlace(id);
+  if (!place || place->capture)
+    return std::nullopt;
+  bool dereferenced = false;
+  for (const auto &part : place->projections) {
+    if (part.kind == MirProjectionKind::Field)
+      continue;
+    if (part.kind != MirProjectionKind::Dereference || dereferenced)
+      return std::nullopt;
+    dereferenced = true;
+  }
+  if (place->root == MirPlaceRootKind::Loan)
+    return dereferenced ? std::nullopt : mirReferentFormal(body, place->loan);
+  if (place->root != MirPlaceRootKind::Binding)
+    return std::nullopt;
+  // A dereference after a field follows a reference the referent holds.
+  if (dereferenced &&
+      place->projections.front().kind != MirProjectionKind::Dereference)
+    return std::nullopt;
+  const bool formal = std::any_of(
+      body.places.begin(), body.places.end(), [&](const MirPlace &candidate) {
+        return candidate.root == MirPlaceRootKind::Binding &&
+               candidate.binding == place->binding && !candidate.capture &&
+               candidate.projections.empty() && candidate.initiallyAvailable &&
+               candidate.type.kind == SemanticType::Reference &&
+               candidate.type.referenceAccess == AccessMode::ReadOnly;
+      });
+  return formal ? std::optional{place->binding} : std::nullopt;
+}
+
+std::optional<HirBindingId> mirReferentFormal(const MirBody &body,
+                                              MirLoanId id) {
+  const auto *loan = body.findLoan(id);
+  if (!loan || loan->access != AccessMode::ReadOnly || loan->escapes ||
+      loan->storedDependency || loan->lifecycleBound || loan->twoPhase ||
+      !loan->additionalDependencies.empty() || loan->parent >= loan->id)
+    return std::nullopt;
+  const auto formal = mirReferentFormalPlace(body, loan->source);
+  // A parent, when there is one, must lead to the same formal.
+  if (formal && loan->parent && mirReferentFormal(body, loan->parent) != formal)
+    return std::nullopt;
+  return formal;
+}
+
+bool mirDeclaredReferentStore(const MirBody &body, const MirCarrierRoot &target,
+                              MirLoanId loan) {
+  if (body.referentStores.empty())
+    return false;
+  const auto source = mirReferentFormal(body, loan);
+  return source &&
+         std::any_of(body.referentStores.begin(), body.referentStores.end(),
+                     [&](const MirReferentStore &store) {
+                       return store.source == *source &&
+                              (store.destination == 0
+                                   ? target.kind == MirPlaceRootKind::This
+                                   : target.kind == MirPlaceRootKind::Binding &&
+                                         target.identity == store.destination &&
+                                         !target.packElement);
+                     });
+}
+
 // Storage that outlives this body: the caller's, or a capture's.
 bool mirCallerStorage(const MirBody &body, const MirCarrierRoot &root) {
   if (root.kind == MirPlaceRootKind::This ||
@@ -3442,6 +3505,71 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                                 textType(value.info.type);
                        });
   };
+  // A borrow of storage this body owns, or of what a reference parameter
+  // refers to, that a call let something keep (`keep(list, owner)`). Kept in
+  // storage that outlives the body, only a declared store protects it.
+  // The borrows this body passes as a persistent Loan operand for a read-only
+  // reference parameter: those a callee may keep.
+  std::unordered_set<MirLoanId> passedToKeep;
+  for (const auto &block : body.blocks)
+    for (const auto &instruction : block.instructions) {
+      if (instruction.tombstone ||
+          instruction.intrinsic != IntrinsicKind::None ||
+          (instruction.kind != MirInstructionKind::Call &&
+           instruction.kind != MirInstructionKind::CallInput))
+        continue;
+      for (std::size_t index = 0; index < instruction.operands.size();
+           ++index) {
+        const auto &operand = instruction.operands[index];
+        const auto *loan = operand.kind == MirOperandKind::Loan
+                               ? body.findLoan(operand.loan)
+                               : nullptr;
+        if (loan && loan->kind == MirLoanKind::Stored &&
+            operand.type.kind == SemanticType::Reference &&
+            operand.type.referenceAccess == AccessMode::ReadOnly)
+          passedToKeep.insert(loan->id);
+      }
+    }
+  const auto keptReferent = [&](MirLoanId id) {
+    if ((body.kind != MirBodyKind::Function &&
+         body.kind != MirBodyKind::Constructor &&
+         body.kind != MirBodyKind::Destructor &&
+         body.kind != MirBodyKind::Lambda) ||
+        !passedToKeep.contains(id))
+      return false;
+    if (mirReferentFormal(body, id))
+      return true;
+    if (!mirBodyDependency(body, id))
+      return false;
+    const auto *loan = body.findLoan(id);
+    const auto *source = body.findPlace(loan->source);
+    if (!source || source->root != MirPlaceRootKind::Binding ||
+        source->capture ||
+        std::any_of(source->projections.begin(), source->projections.end(),
+                    [](const auto &part) {
+                      return part.kind != MirProjectionKind::Field;
+                    }))
+      return false;
+    // The owner itself, not a view or reference whose referent is elsewhere.
+    return std::none_of(body.places.begin(), body.places.end(),
+                        [&](const MirPlace &place) {
+                          return place.root == MirPlaceRootKind::Binding &&
+                                 place.binding == source->binding &&
+                                 place.projections.empty() &&
+                                 (place.type.kind == SemanticType::Reference ||
+                                  place.type.kind == SemanticType::StringView ||
+                                  place.type.kind == SemanticType::CString ||
+                                  place.traits.containsBorrowedState);
+                        });
+  };
+  // An unknown read may hold any of them.
+  const auto keptReferents = [&] {
+    std::vector<MirLoanId> kept;
+    for (const auto &loan : body.loans)
+      if (keptReferent(loan.id))
+        kept.push_back(loan.id);
+    return kept;
+  };
   // An object holding a reference this body took, such as `View(formal)`,
   // kept where only the caller could protect the referent. A constructor can
   // set its own fields: its caller sees what they borrow.
@@ -5467,10 +5595,15 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
         if (const auto read = carried.unavailableReads.find(instruction.id);
             read != carried.unavailableReads.end() && read->second)
           for (const auto loan : *read->second)
+            // What a read-only reference parameter refers to, reached by
+            // fields, and the text a view parameter shows stay valid for the
+            // whole call: nothing changes them through it, and its caller
+            // keeps them. Ending such a loan only ends this body's access.
             if ((plainStoredDependency(loan) || bodyText(loan) ||
                  (observingCleanup && body.findLoan(loan) &&
                   body.findLoan(loan)->lifecycleBound)) &&
-                instruction.loan != loan) {
+                instruction.loan != loan && !mirReferentFormal(body, loan) &&
+                !viewOfFormal(viewOfFormal, loan, 8)) {
               auto rejected =
                   failure(body, owner,
                           "stored value uses unavailable dependency loan " +
@@ -5481,6 +5614,29 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                   .loan = loan};
               return rejected;
             }
+      // A write the flow does not attribute to a root, into a global or a
+      // capture, still keeps what it reads. A kept referent cannot go there.
+      if (!instruction.tombstone && instruction.destination &&
+          (instruction.kind == MirInstructionKind::Assign ||
+           instruction.kind == MirInstructionKind::Initialize ||
+           instruction.kind == MirInstructionKind::Call))
+        if (const auto *destination = body.findPlace(*instruction.destination);
+            destination && (destination->root == MirPlaceRootKind::Symbol ||
+                            destination->capture))
+          if (const auto read = carried.reads.find(instruction.id);
+              read != carried.reads.end())
+            for (const auto loan :
+                 read->second ? *read->second : keptReferents())
+              if (keptReferent(loan)) {
+                auto rejected = failure(body, owner,
+                                        "persistent storage keeps loan " +
+                                            std::to_string(loan),
+                                        block.id, instruction.id);
+                rejected.errors.back().borrow = {
+                    .kind = MirBorrowRejectionKind::CallerReference,
+                    .loan = loan};
+                return rejected;
+              }
       // A reference to an object that holds an expired borrow.
       if (const auto held =
               carried.unavailableResultSourceContents.find(instruction.id);
@@ -5512,7 +5668,9 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
               (mirCallerStorage(body, target) || mirMovedFormal(body, target)))
             for (const auto loan : *held) {
               const bool text = bodyText(loan);
-              if (!text && !bodyReference(instruction, target, loan))
+              if ((!text && !bodyReference(instruction, target, loan) &&
+                   !keptReferent(loan)) ||
+                  mirDeclaredReferentStore(body, target, loan))
                 continue;
               auto rejected =
                   failure(body, owner,
