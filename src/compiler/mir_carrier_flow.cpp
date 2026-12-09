@@ -2032,7 +2032,10 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       initial.expiredRoots.emplace(callerReach, empty());
     }
   }
-  if (!symbolicSummary && body.kind == MirBodyKind::Lambda) {
+  // A closure-result query (#938) answers for each capture itself, with its
+  // own exclusions; it reads captures through `closureContents` instead.
+  if (!symbolicSummary && !closureContents &&
+      body.kind == MirBodyKind::Lambda) {
     initial.captureRoots = true;
     for (const auto &place : body.places) {
       if (!place.capture || place.root != MirPlaceRootKind::Symbol ||
