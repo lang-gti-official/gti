@@ -2444,8 +2444,12 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             // Whether `hold` guards storage the caller lends this body.
             const auto guardsCallerStorage = [&](const MirLoan &hold) {
               const auto *source = body.findPlace(hold.source);
-              return source && source->root == MirPlaceRootKind::Binding &&
-                     mirCallerStorage(body, {source->root, source->binding});
+              return source &&
+                     mirCallerStorage(body,
+                                      {source->root,
+                                       source->root == MirPlaceRootKind::Binding
+                                           ? source->binding
+                                           : 0});
             };
             for (const auto id : *direct) {
               const auto *loan = body.findLoan(id);
