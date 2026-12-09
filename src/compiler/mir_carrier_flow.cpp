@@ -3432,6 +3432,11 @@ MirRetainingStoreEffects importedEffects(const Callable &function,
       result.returnedOrigins.reset();
       continue;
     }
+    // What a text result holds, the receiver field a method returns and
+    // what each input may keep are the text contracts' records.
+    if (field.starts_with("t:") || field.starts_with("r:") ||
+        field.starts_with("k:") || field.starts_with("h:"))
+      continue;
     std::istringstream input(field);
     const auto first = root(input);
     if (input.get() == '<')

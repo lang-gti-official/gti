@@ -2832,7 +2832,7 @@ bool functionPointerOperation(const MirProgram &program,
     return target && targetType.hasFunctionItemShape() &&
            targetType.functionId == target->declaration && !target->owner &&
            target->linkage == LanguageLinkage::Gti && !target->requiresUnsafe &&
-           target->definitionKind == MirDefinitionKind::Source &&
+           program.definedFunction(*target) &&
            originMatches(
                target->returnBorrowOrigin, target->returnBorrowParameter,
                target->returnBorrowAccess, target->returnBorrowParameters) &&

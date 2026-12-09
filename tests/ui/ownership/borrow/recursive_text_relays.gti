@@ -8,7 +8,6 @@
 //@ stdout: token text
 //@ stdout: token text
 //@ stdout: literal
-//@ package-fails: as a library, a dependent text relay loses its field contract (internal compiler error)
 // formal's text field and the receiver's, as non-recursive relays do.
 import std.string;
 
