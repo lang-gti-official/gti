@@ -606,6 +606,19 @@ std::optional<Storage> storage(const MirBody &body, const State &state,
                    place->projections.empty()};
   if (place->root == MirPlaceRootKind::This)
     return Storage{{{place->root, 0}}, false};
+  // A payload extracted by reference lives inside the enum it came from.
+  if (place->root == MirPlaceRootKind::Value)
+    if (const auto *extract = mir_detail::definitionFor(body, place->value);
+        extract && !extract->tombstone &&
+        extract->kind == MirInstructionKind::Compute &&
+        extract->operation == MirOperation::PayloadExtract &&
+        extract->operands.size() == 1 && extract->operands.front().place)
+      if (auto enclosing = storage(
+              body, state, body.findPlace(extract->operands.front().place),
+              depth + 1)) {
+        enclosing->exact = false;
+        return enclosing;
+      }
   return std::nullopt;
 }
 Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
