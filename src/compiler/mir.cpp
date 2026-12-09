@@ -4380,6 +4380,11 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                  std::find(found->second->begin(), found->second->end(),
                            dependency) == found->second->end();
         };
+        const auto reads = carried.reads.find(instruction);
+        const bool readsGroup =
+            reads != carried.reads.end() && reads->second &&
+            std::find(reads->second->begin(), reads->second->end(),
+                      dependency) != reads->second->end();
         const bool conditionalStore =
             (active[dependency - 1] == MirLoanFlowState::Inactive ||
              active[dependency - 1] == MirLoanFlowState::MaybeActive) &&
@@ -4393,7 +4398,8 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
               body.loans[body.loans[loan - 1].parent - 1].storedDependency ==
                   dependency) ||
              (available(carried.unavailableReads) &&
-              (carried.resultSourceContents.find(instruction) ==
+              (readsGroup ||
+               carried.resultSourceContents.find(instruction) ==
                    carried.resultSourceContents.end() ||
                available(carried.unavailableResultSourceContents))));
         if (active[dependency - 1] != MirLoanFlowState::Active &&
