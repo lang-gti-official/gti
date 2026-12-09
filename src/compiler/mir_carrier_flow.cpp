@@ -4967,7 +4967,7 @@ deriveConstructorEffectsUncached(const MirConstructorInstance &constructor,
           type.kind == SemanticType::Reference && type.arguments.size() == 1
               ? type.arguments.front()
               : type;
-      if (!mirTypeMayHoldDependencies(held, {}))
+      if (!mayStoreBorrow(*context.program, held, true))
         continue;
       const MirRetainingStoreEffect effect{
           .destination = {MirPlaceRootKind::This, 0},

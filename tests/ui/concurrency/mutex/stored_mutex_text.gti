@@ -1,0 +1,23 @@
+// A mutex holding borrowed text cannot be stored in a container, as the text itself cannot.
+//@ execution-profile: concurrent
+import std.mutex;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+using Names = std::vector<std::string_view>;
+
+int stored() {
+  mut std::vector<std::mutex<Names>> held{};
+  {
+    std::string owner{"a text long enough to live on the heap"};
+    mut Names names{};
+    names.push_back(owner.view());
+    held.push_back(std::mutex<Names>(std::move(names))); //~ ERROR GTI-S2045
+  }
+  mut auto guard = held[std::size_t(0)].lock();
+  return int(guard.get()[std::size_t(0)].size());
+}
+
+int main() { return stored(); }
