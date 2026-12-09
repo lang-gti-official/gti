@@ -1407,23 +1407,87 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           return operand.type.kind != SemanticType::Unknown &&
                  !mayStoreBorrow(*program, operand.type, true);
         const auto *place = body.findPlace(operand.place);
-        return place && !place->capture &&
-               (place->root == MirPlaceRootKind::Binding ||
-                place->root == MirPlaceRootKind::Symbol ||
-                place->root == MirPlaceRootKind::Temporary) &&
-               std::none_of(
-                   place->projections.begin(), place->projections.end(),
-                   [](const auto &part) {
-                     return part.kind == MirProjectionKind::Dereference ||
-                            part.kind == MirProjectionKind::RawDereference ||
-                            part.kind == MirProjectionKind::RawIndex;
-                   }) &&
-               !mayStoreBorrow(*program, place->type, true);
+        if (!place || place->capture ||
+            mayStoreBorrow(*program, place->type, true))
+          return false;
+        const auto fieldsOnly = [&](std::size_t from) {
+          return std::all_of(place->projections.begin() + from,
+                             place->projections.end(), [](const auto &part) {
+                               return part.kind == MirProjectionKind::Field ||
+                                      part.kind == MirProjectionKind::Index;
+                             });
+        };
+        if (place->root == MirPlaceRootKind::Binding ||
+            place->root == MirPlaceRootKind::Symbol ||
+            place->root == MirPlaceRootKind::Temporary) {
+          if (fieldsOnly(0))
+            return true;
+          // Through a reference parameter: its caller keeps the referent,
+          // so the access needs no loan of this body. A parameter is never
+          // rebound to anything else.
+          return place->root == MirPlaceRootKind::Binding &&
+                 place->projections.front().kind ==
+                     MirProjectionKind::Dereference &&
+                 fieldsOnly(1) &&
+                 std::any_of(
+                     body.places.begin(), body.places.end(),
+                     [&](const MirPlace &formal) {
+                       return formal.root == MirPlaceRootKind::Binding &&
+                              formal.binding == place->binding &&
+                              formal.projections.empty() && !formal.capture &&
+                              formal.initiallyAvailable &&
+                              formal.type.kind == SemanticType::Reference;
+                     });
+        }
+        // Fields of the receiver, which its caller keeps.
+        return place->root == MirPlaceRootKind::This && fieldsOnly(0);
+      };
+      // A borrow-free value read through a local reference or a loan carries
+      // no loan of its own, but reaching it still uses the reference's loan.
+      const auto accessOnly = [&](const MirOperand &operand,
+                                  bool expired = false) -> Fact {
+        if (!program || operand.kind == MirOperandKind::Value)
+          return std::nullopt;
+        const auto *place = body.findPlace(operand.place);
+        if (!place || place->capture ||
+            mayStoreBorrow(*program, place->type, true))
+          return std::nullopt;
+        const auto later = [&](std::size_t from) {
+          return std::all_of(place->projections.begin() + from,
+                             place->projections.end(), [](const auto &part) {
+                               return part.kind == MirProjectionKind::Field ||
+                                      part.kind == MirProjectionKind::Index;
+                             });
+        };
+        if (place->root == MirPlaceRootKind::Loan && later(0))
+          return !body.findLoan(place->loan) ? Fact{}
+                 : expired && !state.unavailable.contains(place->loan)
+                     ? empty()
+                     : Fact{std::vector<MirLoanId>{place->loan}};
+        if (place->root == MirPlaceRootKind::Binding &&
+            !place->projections.empty() &&
+            place->projections.front().kind == MirProjectionKind::Dereference &&
+            later(1)) {
+          const auto &roots = expired ? state.expiredRoots : state.roots;
+          const auto held = roots.find({place->root, place->binding});
+          return held == roots.end() ? Fact{} : held->second;
+        }
+        return std::nullopt;
+      };
+      const auto knownExpired = [&](const MirOperand &operand) {
+        Fact ended = operandRead(body, state, operand, true);
+        if (!ended && cannotCarry(operand))
+          ended = empty();
+        if (!ended)
+          ended = accessOnly(operand, true);
+        return ended;
       };
       const auto knownRead = [&](const MirOperand &operand) {
         Fact used = operandRead(body, state, operand);
         if (!used && cannotCarry(operand))
           used = empty();
+        if (!used)
+          used = accessOnly(operand);
         return used;
       };
       for (const auto &operand : instruction.operands) {
@@ -1450,13 +1514,12 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             }
           }
         }
-        join(expiredRead, operandRead(body, state, operand, true));
+        join(expiredRead, knownExpired(operand));
         join(read, knownRead(operand));
       }
       if (instruction.receiver) {
         const auto receiverRead = knownRead(*instruction.receiver);
-        const auto expiredReceiverRead =
-            operandRead(body, state, *instruction.receiver, true);
+        const auto expiredReceiverRead = knownExpired(*instruction.receiver);
         record(result.receiverReads, instruction.id, receiverRead);
         record(result.unavailableReceiverReads, instruction.id,
                expiredReceiverRead);
@@ -2779,6 +2842,54 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       if (instruction.result && !instruction.loan &&
           !mirTypeMayHoldDependencies(instruction.info.type,
                                       instruction.info.traits))
+        produced = empty();
+      // Nor does a value of a type that cannot hold a borrow anywhere: its
+      // contents carry no loan, whatever it was computed from.
+      // A reference passed to a call that reaches a borrow-free value holds
+      // only the loans needed to reach it.
+      if (!produced && instruction.kind == MirInstructionKind::CallInput &&
+          instruction.operands.size() == 1 &&
+          instruction.operands.front().kind != MirOperandKind::Value &&
+          (instruction.callInputKind == HirCallInputKind::ReadBorrow ||
+           instruction.callInputKind == HirCallInputKind::MutableBorrow)) {
+        if (cannotCarry(instruction.operands.front())) {
+          produced = empty();
+          expiredProduced = empty();
+        } else {
+          produced = accessOnly(instruction.operands.front());
+          expiredProduced = accessOnly(instruction.operands.front(), true);
+        }
+      }
+      // A payload place selected directly from storage, with no reference on
+      // the way, needs no loan to reach either.
+      const bool directPayload =
+          instruction.kind == MirInstructionKind::Compute &&
+          instruction.operation == MirOperation::PayloadExtract &&
+          !instruction.operands.empty() &&
+          std::all_of(
+              instruction.operands.begin(), instruction.operands.end(),
+              [&](const MirOperand &operand) {
+                const auto *place = operand.kind == MirOperandKind::Value
+                                        ? nullptr
+                                        : body.findPlace(operand.place);
+                return place && !place->capture &&
+                       place->root != MirPlaceRootKind::Loan &&
+                       place->root != MirPlaceRootKind::Value &&
+                       std::none_of(
+                           place->projections.begin(), place->projections.end(),
+                           [](const auto &part) {
+                             return part.kind ==
+                                        MirProjectionKind::Dereference ||
+                                    part.kind ==
+                                        MirProjectionKind::RawDereference ||
+                                    part.kind == MirProjectionKind::RawIndex;
+                           });
+              });
+      if (instruction.result && !instruction.loan && program &&
+          (instruction.info.category == ValueCategory::Value ||
+           directPayload) &&
+          instruction.info.type.kind != SemanticType::Unknown &&
+          !mayStoreBorrow(*program, instruction.info.type, true))
         produced = empty();
       // Symbolic summaries track which input values flow into results and
       // stores, including plain records. Only concrete loan flow discards
