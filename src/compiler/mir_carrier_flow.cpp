@@ -2161,7 +2161,9 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       };
       const auto knownRead = [&](const MirOperand &operand) {
         Fact used = operandRead(body, state, operand);
-        if (!used && cannotCarry(operand))
+        // What a formal held on entry is not read through a value that
+        // cannot carry it either.
+        if (!ownLoans(used) && cannotCarry(operand))
           used = empty();
         return used;
       };
