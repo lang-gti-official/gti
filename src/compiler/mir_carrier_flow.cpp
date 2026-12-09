@@ -2214,9 +2214,20 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           return body.kind == MirBodyKind::Lambda &&
                  (place->root == MirPlaceRootKind::Binding ||
                   place->root == MirPlaceRootKind::Symbol) &&
-                 (fieldsOnly(0) || (place->projections.front().kind ==
-                                        MirProjectionKind::Dereference &&
-                                    fieldsOnly(1)));
+                 (fieldsOnly(0) ||
+                  (place->projections.front().kind ==
+                       MirProjectionKind::Dereference &&
+                   fieldsOnly(1) &&
+                   // Only a by-reference capture: the capture itself is a
+                   // reference.
+                   std::any_of(body.places.begin(), body.places.end(),
+                               [&](const MirPlace &capture) {
+                                 return capture.capture == place->capture &&
+                                        capture.root == place->root &&
+                                        capture.projections.empty() &&
+                                        capture.type.kind ==
+                                            SemanticType::Reference;
+                               })));
         if (place->root == MirPlaceRootKind::Binding ||
             place->root == MirPlaceRootKind::Symbol ||
             place->root == MirPlaceRootKind::Temporary) {
