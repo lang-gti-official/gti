@@ -53,4 +53,9 @@ dependentTextFieldFormal(const MirProgram &program,
 dependentTextRelayPath(const MirProgram &program,
                        const MirConstructorInstance &constructor,
                        std::size_t parameter, std::span<const SymbolId> held);
+// A guard: an object whose cleanup ends a borrow of the owner of what it points
+// to, as a std::ref_cell's does.
+[[nodiscard]] bool mirGuardType(const MirProgram &program,
+                                const SemanticType &type);
+
 } // namespace lang::mir_detail

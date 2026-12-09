@@ -3475,25 +3475,8 @@ private:
     }
   }
 
-  // A guard: cleanup ends a borrow of the object that owns what it points to.
   bool guardType(const SemanticType &type) const {
-    if (type.kind == SemanticType::Reference && type.arguments.size() == 1)
-      return guardType(type.arguments.front());
-    const auto *record =
-        type.kind == SemanticType::Class
-            ? findMirClassByType(program, type, MirClassTypeMatch::First)
-            : nullptr;
-    if (!record)
-      return false;
-    if (record->mutexGuardBorrowCarrier)
-      return true;
-    const auto has = [&](SemanticType::Kind kind) {
-      return std::any_of(
-          record->declaredFields.begin(), record->declaredFields.end(),
-          [&](const auto &field) { return field.type.kind == kind; });
-    };
-    return record->destructor && has(SemanticType::Reference) &&
-           has(SemanticType::RawPointer);
+    return mirGuardType(program, type);
   }
 
   // Whether an operand addresses something that a guard points to.
@@ -3564,8 +3547,49 @@ private:
     if (std::none_of(body.places.begin(), body.places.end(),
                      [&](const auto &place) { return guardType(place.type); }))
       return;
+    const auto reportGuarded = [&](MirBlockId block,
+                                   MirInstructionId instruction) {
+      // This explains any other rejection of the same store.
+      std::erase_if(result.errors, [&](const auto &error) {
+        return error.bodyKind == body.kind && error.owner == owner &&
+               error.block == block && error.instruction == instruction &&
+               error.borrow.kind ==
+                   MirBorrowRejectionKind::UnrepresentedRetention;
+      });
+      result.errors.push_back(
+          {.bodyKind = body.kind,
+           .owner = owner,
+           .block = block,
+           .instruction = instruction,
+           .message = "guarded storage keeps a borrow",
+           .borrow = {.kind = MirBorrowRejectionKind::GuardedRetention}});
+    };
     for (const auto &block : body.blocks)
       for (const auto &instruction : block.instructions) {
+        // A whole object assigned there must be known to hold no borrow. Text
+        // itself has its own contract.
+        if (!instruction.tombstone &&
+            instruction.kind == MirInstructionKind::Assign &&
+            instruction.destination && instruction.operands.size() == 1) {
+          const auto *place = body.findPlace(*instruction.destination);
+          const auto &input = instruction.operands.front();
+          const auto &stored = carriers(body).storeInputs;
+          const auto held = stored.find(instruction.id);
+          if (place && !textType(place->type) &&
+              place->type.kind != SemanticType::Reference &&
+              mayStoreText(program, place->type, true) &&
+              (place->root == MirPlaceRootKind::Loan ||
+               !place->projections.empty()) &&
+              guardedStorage(body, {.kind = MirOperandKind::Copy,
+                                    .place = *instruction.destination}) &&
+              (held == stored.end() || !held->second ||
+               !held->second->empty()) &&
+              mayBorrow(body, input) && !guardedStorage(body, input) &&
+              !contractRecord(context, input)) {
+            reportGuarded(block.id, instruction.id);
+            continue;
+          }
+        }
         const auto *callee =
             !instruction.tombstone &&
                     instruction.kind == MirInstructionKind::Call &&
@@ -3638,13 +3662,7 @@ private:
               });
         }
         if (stores)
-          result.errors.push_back(
-              {.bodyKind = body.kind,
-               .owner = owner,
-               .block = block.id,
-               .instruction = instruction.id,
-               .message = "guarded storage keeps a borrow",
-               .borrow = {.kind = MirBorrowRejectionKind::GuardedRetention}});
+          reportGuarded(block.id, instruction.id);
       }
   }
 
@@ -5970,6 +5988,26 @@ dependentTextFieldFormal(const MirProgram &program,
     if (std::equal(target.begin(), target.end(), path.begin(), path.end()))
       return formal;
   return std::nullopt;
+}
+
+bool mirGuardType(const MirProgram &program, const SemanticType &type) {
+  if (type.kind == SemanticType::Reference && type.arguments.size() == 1)
+    return mirGuardType(program, type.arguments.front());
+  const auto *record =
+      type.kind == SemanticType::Class
+          ? findMirClassByType(program, type, MirClassTypeMatch::First)
+          : nullptr;
+  if (!record)
+    return false;
+  if (record->mutexGuardBorrowCarrier)
+    return true;
+  const auto has = [&](SemanticType::Kind kind) {
+    return std::any_of(
+        record->declaredFields.begin(), record->declaredFields.end(),
+        [&](const auto &field) { return field.type.kind == kind; });
+  };
+  return record->destructor && has(SemanticType::Reference) &&
+         has(SemanticType::RawPointer);
 }
 
 MirVerificationResult verifyOwnerlessTextContracts(const MirProgram &program) {
