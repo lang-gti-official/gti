@@ -1,0 +1,38 @@
+// A declared store replaces what a local object held; the object is read afterward.
+//@ run-pass
+//@ exit-code: 0
+import std.string;
+
+class D {
+public:
+  mut int y;
+  D(int y) : y(y) {}
+  ~D() {}
+};
+class DV<lifetime x> {
+public:
+  D&<x> p;
+  DV(D&<x> p) : p(p) {}
+};
+class SV<lifetime x> {
+public:
+  std::string&<x> p;
+  SV(std::string&<x> p) : p(p) {}
+};
+
+void put<lifetime a>(mut DV<a>& h, D&<a> s) { h = DV(s); }
+void put_text<lifetime a>(mut SV<a>& h, std::string&<a> s) { h = SV(s); }
+
+int main() {
+  D z{0};
+  D q{2};
+  mut DV v{z};
+  put(v, q);
+  int number = v.p.y;
+  std::string a = "a";
+  std::string b = "bb";
+  mut SV w{a};
+  put_text(w, b);
+  if (w.p.size() != 2u64) { return 1; }
+  return number - 2;
+}
