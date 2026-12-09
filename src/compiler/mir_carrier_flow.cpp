@@ -2629,7 +2629,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       // arguments hold returns at most what they hold here. Its body writes
       // nothing outside itself, so the call has no other effect.
       if (instruction.kind == MirInstructionKind::Call && program &&
-          !symbolicSummary && !modeledCallReturn && instruction.lambdaTarget &&
+          !modeledCallReturn && instruction.lambdaTarget &&
           instruction.intrinsic == IntrinsicKind::None &&
           !instruction.rawMemoryAccess)
         if (const auto *callee = program->findLambda(*instruction.lambdaTarget);

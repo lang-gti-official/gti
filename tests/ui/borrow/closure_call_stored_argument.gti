@@ -1,0 +1,38 @@
+// A callee that stores what a closure over its parameter returns stores that
+// parameter, as storing the parameter directly would: the caller's holder
+// borrows the owner, and needs it only while the holder is read. A holder
+// whose owner has ended may simply go unread.
+//@ run-pass
+//@ stdout: a heap text that is long enough to allocate
+//@ stdout: done
+import std.string;
+struct Holder {
+  mut std::string_view value;
+  Holder(std::string_view v) : value(v) {}
+  void put(std::string_view input) mut { this.value = input; }
+};
+void keep(mut Holder& holder, std::string_view value) {
+  auto f = [value]() -> std::string_view { return value; };
+  holder.put(f());
+}
+void keepNested(mut Holder& holder, std::string_view value) {
+  auto f = [value]() -> std::string_view { return value; };
+  auto g = [f]() -> std::string_view { return f(); };
+  std::string_view held = g();
+  holder.put(held);
+}
+int main() {
+  std::string owner{"a heap text that is long enough to allocate"};
+  mut Holder holder{"literal"};
+  keep(holder, owner.view());
+  std::println(holder.value);
+  mut Holder later{"literal"};
+  {
+    std::string scoped{"another heap text that is long enough"};
+    keepNested(later, scoped.view());
+  }
+  mut Holder fresh{"literal"};
+  keepNested(fresh, "done");
+  std::println(fresh.value);
+  return 0;
+}
