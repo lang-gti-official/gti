@@ -347,6 +347,9 @@ auto SemanticVisitor::Impl::narrowTaskSuppliers(
     const ExprPtr *argument =
         position < count ? resolvedCallArgument(call, &resolved, position)
                          : nullptr;
+    // A position past the parameters (a receiver or pack) keeps its loan.
+    if (position >= resolved.parameterTypes.size())
+      return true;
     const SemanticType &type = resolved.parameterTypes[position];
     if (argument == nullptr || *argument == nullptr ||
         type.kind == SemanticType::Reference || containsBorrowedState(type))
@@ -1118,7 +1121,7 @@ auto SemanticVisitor::Impl::analyzeAwait(const Unary &expr,
       resumeCall->borrowOrigin = BorrowOriginKind::Argument;
     if (resultType.kind == SemanticType::Reference &&
         resultType.arguments.size() == 1)
-      resultType = resultType.arguments.front();
+      resultType = SemanticType(resultType.arguments.front());
   }
   semanticModel.recordAwait(expr, {.operandType = operandType,
                                    .resultType = resultType,
