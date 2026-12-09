@@ -4,7 +4,6 @@
 //@ stdout: some
 //@ stdout: empty
 //@ stdout: some
-//@ package-fails: as a library, an ownerless text return loses its result proof (internal compiler error)
 import std.functional;
 import std.string;
 // An invocation pointer's text result is ownerless (owner decision

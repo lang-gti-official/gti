@@ -135,6 +135,14 @@ struct LockedBuildScriptRequest {
 lockedBuildScriptRequest(const ProjectWorkspace &workspace,
                          const ResolvedProjectDependency &dependency);
 
+// An approval covers a request through the same dependency alias whose
+// script-owning sources match exactly. The recorded source of the direct
+// dependency describes what was reviewed but does not limit the approval: a
+// new release that runs no new or changed script needs no new review.
+[[nodiscard]] bool
+buildScriptApprovalCovers(const TransitiveBuildScriptApproval &approval,
+                          const TransitiveBuildScriptApproval &request);
+
 enum class WorkspaceResolutionStatus {
   Success,
   DiscoveryFailure,

@@ -4,11 +4,14 @@
 #include "mir_verification_queries.h"
 
 #include <algorithm>
+#include <charconv>
 #include <functional>
 #include <limits>
 #include <map>
 #include <set>
 #include <span>
+#include <sstream>
+#include <string_view>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -61,10 +64,9 @@ bool mayStoreText(const MirProgram &program, const SemanticType &root,
       continue;
     }
     if (type->kind == SemanticType::Class) {
-      const auto found = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &record) { return record.type == *type; });
-      if (found == program.classInstances().end())
+      const auto *found =
+          findMirClassByType(program, *type, MirClassTypeMatch::First);
+      if (!found)
         return true;
       if (found->compilerCapability ==
           CompilerCapabilityTypeKind::UninitializedStorage) {
@@ -296,6 +298,10 @@ bool readOnlyContractFormal(const MirFunctionInstance &function,
   const auto &type = function.parameterTypes[formal.parameter];
   if (type.kind == SemanticType::Reference)
     return type.referenceAccess == AccessMode::ReadOnly;
+  // A checked package definition's by-value formal is its own copy, and its
+  // package derived what that copy may hold.
+  if (function.definitionKind != MirDefinitionKind::Source)
+    return true;
   const auto binding = function.parameterBindings[formal.parameter];
   return std::any_of(function.body.places.begin(), function.body.places.end(),
                      [&](const MirPlace &place) {
@@ -306,14 +312,13 @@ bool readOnlyContractFormal(const MirFunctionInstance &function,
                      });
 }
 
-// A non-generic, non-virtual GTI source function or method, including an
-// instance's method of a generic class: the functions that carry field-level
-// contracts.
+// A non-generic, non-virtual GTI function or method defined in source or in
+// a checked package, including an instance's method of a generic class: the
+// functions that carry field-level contracts.
 bool fieldContractFunction(const MirProgram &program,
                            const MirFunctionInstance &function) {
-  if (function.definitionKind != MirDefinitionKind::Source ||
-      function.virtualMethod || function.overrideMethod ||
-      function.linkage != LanguageLinkage::Gti ||
+  if (!program.definedFunction(function) || function.virtualMethod ||
+      function.overrideMethod || function.linkage != LanguageLinkage::Gti ||
       !function.typeArguments.empty() || !function.valueArguments.empty())
     return false;
   return !function.owner || program.findClassInstance(*function.owner);
@@ -334,6 +339,23 @@ public:
   // After `verify`: each constructor that neither stores nor requires text
   // from an argument.
   std::vector<bool> textFreeConstructors() const;
+  // After `verify`: what a function's text result holds, as a package records
+  // it for callers that bind its native entry: `t:` then the formals the
+  // result may hold and the formal or receiver (`r`) text fields it reads,
+  // as `formal.position`, or `t:?` when it is unknown. Nothing when it reads
+  // a payload's text, which a record cannot name.
+  std::optional<std::string>
+  packageTextReturn(const MirFunctionInstance &function);
+  // The record of the receiver field a source method returns whole.
+  std::optional<std::string>
+  packageReceiverField(const MirFunctionInstance &function) const;
+  // The record of what a source function keeps of each input that may hold
+  // text, and what its result may hold, for `recordedFollow`; nothing when
+  // no input may hold text.
+  std::optional<std::string> followRecord(const MirFunctionInstance &function);
+  // Whether an input of this type may carry text, for each class once.
+  bool mayCarryText(const SemanticType &type);
+  std::map<const MirClassInstance *, bool> carriesText;
 
   // The ownerless inputs that the constructor's text field initializers
   // require, and the formals that alone initialize one direct text field or
@@ -437,14 +459,6 @@ private:
       closureSites;
   // Lambda captures whose initializers are being traced.
   std::set<std::pair<HirLambdaId, std::size_t>> activeCaptures;
-  // Per GTI function pointer type, the stateless targets of its forming
-  // sites, collected on first use (`pointerTargetsOf`).
-  struct PointerTargets {
-    SemanticType type;
-    std::set<HirFunctionInstanceId> functions;
-    std::set<HirLambdaId> lambdas;
-  };
-  std::optional<std::vector<PointerTargets>> pointerTargets;
 
   // Whether a Return of this body yields exactly `value`.
   static bool returnsValue(const MirBody &body, MirValueId value) {
@@ -1340,80 +1354,194 @@ private:
   // sites of the pointer's type are every target the invocation can reach. A
   // target's returned formal or field has no relay through the pointer, and
   // is unknown text, as it is for a lambda.
+  //
+  // Each program checks the targets it forms pointers from
+  // (`verifyPointerTargets`), so a pointer that another program formed, as a
+  // package's caller does, returns ownerless text too.
   TextSources pointerResultSources(const MirInstruction &call) {
     if (call.parameterTypes.empty() ||
         call.parameterTypes.front().kind != SemanticType::Reference ||
         call.parameterTypes.front().arguments.size() != 1)
       return {};
-    const auto *targets =
-        pointerTargetsOf(call.parameterTypes.front().arguments.front());
-    if (targets == nullptr)
-      return {};
-    TextSources answer{.known = true};
-    for (const auto id : targets->functions) {
-      const auto *target = program.findFunctionInstance(id);
-      if (target == nullptr ||
-          target->definitionKind != MirDefinitionKind::Source)
-        return {};
-      const auto returned = returnSources(*target);
-      if (!returned.parameters.empty() || !returned.fields.empty())
-        return {};
-      answer.known = answer.known && returned.known;
-    }
-    for (const auto id : targets->lambdas)
-      answer.join(lambdaResultSources(id));
-    return answer;
+    return {.known = true};
   }
 
-  // The targets the program forms GTI function pointers of `type` from, or
-  // null when it forms none.
-  const PointerTargets *pointerTargetsOf(const SemanticType &type) {
-    if (!pointerTargets) {
-      pointerTargets.emplace();
-      const auto visit = [&](const MirBody &body) {
-        for (const auto &block : body.blocks)
-          for (const auto &instruction : block.instructions) {
-            if (instruction.kind != MirInstructionKind::Call ||
-                instruction.intrinsic != IntrinsicKind::FunctionPointerFromItem)
-              continue;
-            auto entry =
-                std::find_if(pointerTargets->begin(), pointerTargets->end(),
-                             [&](const PointerTargets &candidate) {
-                               return candidate.type == instruction.info.type;
-                             });
-            if (entry == pointerTargets->end())
-              entry = pointerTargets->insert(
-                  pointerTargets->end(),
-                  PointerTargets{.type = instruction.info.type});
-            if (instruction.functionPointerFunctionTarget)
-              entry->functions.insert(
-                  *instruction.functionPointerFunctionTarget);
-            if (instruction.functionPointerLambdaTarget)
-              entry->lambdas.insert(*instruction.functionPointerLambdaTarget);
-          }
-      };
-      visit(program.module());
-      for (const auto &instance : program.classInstances()) {
-        visit(instance.fieldInitializers);
-        visit(instance.staticFieldInitializers);
-      }
-      for (const auto &function : program.functionInstances())
-        visit(function.body);
-      for (const auto &constructor : program.constructorInstances())
-        visit(constructor.body);
-      for (const auto &destructor : program.destructorInstances())
-        visit(destructor.body);
-      for (const auto &lambda : program.lambdaInstances())
-        visit(lambda.body);
-      for (const auto &storage : program.threadLocalStorage())
-        visit(storage.initializer);
+  // What the target of a GTI function pointer formed here returns: known
+  // and ownerless, or the formation is invalid.
+  TextSources pointerTargetSources(const MirInstruction &forming) {
+    if (forming.functionPointerFunctionTarget) {
+      const auto *target =
+          program.findFunctionInstance(*forming.functionPointerFunctionTarget);
+      if (target == nullptr || !program.definedFunction(*target))
+        return {};
+      auto returned = returnSources(*target);
+      if (!returned.parameters.empty() || !returned.fields.empty())
+        return {};
+      return returned;
     }
-    const auto found =
-        std::find_if(pointerTargets->begin(), pointerTargets->end(),
-                     [&](const PointerTargets &candidate) {
-                       return candidate.type == type;
-                     });
-    return found == pointerTargets->end() ? nullptr : &*found;
+    if (forming.functionPointerLambdaTarget)
+      return lambdaResultSources(*forming.functionPointerLambdaTarget);
+    return {};
+  }
+
+  // Every GTI function pointer with a text result that this program forms
+  // has a target whose result is ownerless text.
+  void verifyPointerTargets() {
+    const auto visit = [&](const MirBody &body, std::size_t owner) {
+      const TextBody context{.body = body};
+      for (const auto &block : body.blocks)
+        for (const auto &instruction : block.instructions) {
+          if (instruction.kind != MirInstructionKind::Call ||
+              instruction.intrinsic != IntrinsicKind::FunctionPointerFromItem)
+            continue;
+          const auto *signature =
+              functionPointerSignature(program, instruction.info.type);
+          if (signature == nullptr || signature->arguments.empty() ||
+              !textType(signature->arguments.front()))
+            continue;
+          if (!pointerTargetSources(instruction).known)
+            fail(context, owner, &instruction,
+                 "GTI function pointer target's text result is not "
+                 "ownerless");
+        }
+    };
+    visit(program.module(), 0);
+    for (const auto &instance : program.classInstances()) {
+      visit(instance.fieldInitializers, instance.id);
+      visit(instance.staticFieldInitializers, instance.id);
+    }
+    for (const auto &function : program.functionInstances())
+      visit(function.body, function.id);
+    for (const auto &constructor : program.constructorInstances())
+      visit(constructor.body, constructor.id);
+    for (const auto &destructor : program.destructorInstances())
+      visit(destructor.body, destructor.id);
+    for (const auto &lambda : program.lambdaInstances())
+      visit(lambda.body, lambda.id);
+    for (const auto &storage : program.threadLocalStorage())
+      visit(storage.initializer, 0);
+  }
+
+  // The class of `function`'s formal `parameter`, through a reference, or
+  // of its receiver.
+  const MirClassInstance *formalClass(const MirFunctionInstance &function,
+                                      std::size_t parameter,
+                                      bool receiver = false) const {
+    if (receiver)
+      return function.owner && !function.staticMember
+                 ? program.findClassInstance(*function.owner)
+                 : nullptr;
+    if (parameter >= function.parameterTypes.size())
+      return nullptr;
+    SemanticType type = function.parameterTypes[parameter];
+    if (type.kind == SemanticType::Reference && type.arguments.size() == 1)
+      type = SemanticType(type.arguments.front());
+    if (type.kind != SemanticType::Class)
+      return nullptr;
+    const auto found = std::find_if(
+        program.classInstances().begin(), program.classInstances().end(),
+        [&](const auto &candidate) { return candidate.type == type; });
+    return found == program.classInstances().end() ? nullptr : &*found;
+  }
+
+  // The position of a formal's text field in its class, as a record names it.
+  std::optional<std::size_t>
+  formalFieldPosition(const MirFunctionInstance &function,
+                      const OwnerlessTextField &field) const {
+    const auto *owner = formalClass(function, field.parameter, field.receiver);
+    if (owner == nullptr)
+      return std::nullopt;
+    for (std::size_t index = 0; index < owner->declaredFields.size(); ++index)
+      if (owner->declaredFields[index].symbol == field.field)
+        return index;
+    return std::nullopt;
+  }
+
+  // A field of `function`'s receiver class by its position, as a package
+  // record names it.
+  std::optional<SymbolId>
+  recordedReceiverField(const MirFunctionInstance &function) const {
+    const auto *owner = function.owner && !function.staticMember
+                            ? program.findClassInstance(*function.owner)
+                            : nullptr;
+    if (owner == nullptr || !program.checkedPackageDefinition(function.id))
+      return std::nullopt;
+    std::istringstream fields(program.checkedPackageRetention(function.id));
+    std::string field;
+    while (fields >> field) {
+      if (!field.starts_with("r:"))
+        continue;
+      std::size_t index = 0;
+      const auto *end = field.data() + field.size();
+      if (std::from_chars(field.data() + 2, end, index).ptr != end ||
+          index >= owner->declaredFields.size())
+        return std::nullopt;
+      return owner->declaredFields[index].symbol;
+    }
+    return std::nullopt;
+  }
+
+  // The record of the receiver field every return of a source method reads
+  // whole, by its position in the class, for `recordedReceiverField`.
+  std::optional<std::string>
+  receiverFieldRecord(const MirFunctionInstance &function) const {
+    const auto *owner = function.owner && !function.staticMember
+                            ? program.findClassInstance(*function.owner)
+                            : nullptr;
+    const auto field = owner ? returnedReceiverField(function) : std::nullopt;
+    if (!field)
+      return std::nullopt;
+    for (std::size_t index = 0; index < owner->declaredFields.size(); ++index)
+      if (owner->declaredFields[index].symbol == *field)
+        return "r:" + std::to_string(index);
+    return std::nullopt;
+  }
+
+  // What a checked package function's text result holds, from the record
+  // its package wrote: unknown when it wrote none.
+  TextSources packageReturnSources(const MirFunctionInstance &target) const {
+    if (!program.checkedPackageDefinition(target.id))
+      return {};
+    std::istringstream fields(program.checkedPackageRetention(target.id));
+    std::string field;
+    while (fields >> field) {
+      if (!field.starts_with("t:"))
+        continue;
+      TextSources result;
+      if (field == "t:?")
+        return result;
+      result.known = true;
+      std::istringstream indices(field.substr(2));
+      std::string entry;
+      while (std::getline(indices, entry, ',')) {
+        const auto dot = entry.find('.');
+        const std::string_view head = std::string_view(entry).substr(0, dot);
+        const bool receiver = head == "r" && dot != std::string::npos;
+        std::size_t parameter = 0;
+        if (!receiver &&
+            (std::from_chars(head.data(), head.data() + head.size(), parameter)
+                     .ptr != head.data() + head.size() ||
+             parameter >= target.parameterTypes.size()))
+          return {};
+        if (dot == std::string::npos) {
+          result.parameters.insert(parameter);
+          continue;
+        }
+        // A formal's text field, by its position in the formal's class.
+        const std::string_view tail = std::string_view(entry).substr(dot + 1);
+        std::size_t position = 0;
+        const auto *owner = formalClass(target, parameter, receiver);
+        if (std::from_chars(tail.data(), tail.data() + tail.size(), position)
+                    .ptr != tail.data() + tail.size() ||
+            owner == nullptr || position >= owner->declaredFields.size())
+          return {};
+        result.fields.insert({.receiver = receiver,
+                              .parameter = parameter,
+                              .field = owner->declaredFields[position].symbol});
+      }
+      return result;
+    }
+    return {};
   }
 
   // The instruction that produces `loan`: a Borrow or a Call.
@@ -1596,7 +1724,7 @@ private:
         instruction.functionTarget
             ? program.findFunctionInstance(*instruction.functionTarget)
             : nullptr;
-    if (!target || target->definitionKind != MirDefinitionKind::Source)
+    if (!target || !program.definedFunction(*target))
       return {};
     const auto returned = returnSources(*target);
     TextSources answer{.known = returned.known};
@@ -1943,6 +2071,8 @@ private:
   // one evaluation of each other member, until no summary of the set grows,
   // and then completes them all.
   TextSources returnSources(const MirFunctionInstance &target) {
+    if (target.definitionKind != MirDefinitionKind::Source)
+      return packageReturnSources(target);
     const auto index =
         static_cast<std::size_t>(&target - program.functionInstances().data());
     auto &summary = returnSummaries[index];
@@ -2265,7 +2395,7 @@ private:
           call.functionTarget
               ? program.findFunctionInstance(*call.functionTarget)
               : nullptr;
-      if (!target || target->definitionKind != MirDefinitionKind::Source)
+      if (!target || !program.definedFunction(*target))
         return held;
       const auto &type = target->returnType;
       const bool reference = type.kind == SemanticType::Reference &&
@@ -2490,6 +2620,8 @@ private:
   // whole, as an accessor of a nested value does.
   std::optional<SymbolId>
   returnedReceiverField(const MirFunctionInstance &function) const {
+    if (function.definitionKind != MirDefinitionKind::Source)
+      return recordedReceiverField(function);
     std::optional<SymbolId> field;
     for (const auto &block : function.body.blocks) {
       if (block.terminator.kind != MirTerminatorKind::Return)
@@ -3168,8 +3300,25 @@ private:
         instruction.dispatch != CallDispatch::Static ||
         !instruction.functionTarget)
       return;
-    const auto stored = [](const MirLoan &loan) {
-      return loan.kind == MirLoanKind::Stored;
+    // Callers pass only ownerless text where a formal requires it.
+    const auto stored = [&](const MirLoan &loan) {
+      const auto *source =
+          loan.entry ? context.body.findPlace(loan.source) : nullptr;
+      const auto index =
+          context.function && source && source->projections.empty() &&
+                  source->root == MirPlaceRootKind::Binding &&
+                  textType(source->type)
+              ? mirRetainingParameterIndex(context.body,
+                                           context.function->parameterTypes,
+                                           context.function->parameterBindings,
+                                           {source->root, source->binding})
+              : std::nullopt;
+      return loan.kind == MirLoanKind::Stored &&
+             !(index &&
+               std::find(context.function->ownerlessTextParameters.begin(),
+                         context.function->ownerlessTextParameters.end(),
+                         *index) !=
+                   context.function->ownerlessTextParameters.end());
     };
     if (std::none_of(context.body.loans.begin(), context.body.loans.end(),
                      stored))
@@ -3208,6 +3357,9 @@ private:
   // Whether a function may leave a text input somewhere that outlives the call,
   // following that input alone. Other things the function does may be unknown.
   bool mayKeep(const MirFunctionInstance &function, std::size_t input) {
+    if (program.checkedPackageDefinition(function.id))
+      if (const auto recorded = recordedFollow(function, input + 1))
+        return recorded->kept;
     if (input >= function.parameterBindings.size() ||
         function.parameterBindings.size() != function.parameterTypes.size())
       return true;
@@ -3230,19 +3382,62 @@ private:
   };
   std::map<KeptInput, Followed> keptInputs;
   std::set<KeptInput> keptInputsActive;
+  // Whether the answer being derived assumed one for an input still in
+  // progress.
+  bool keptInputAssumed = false;
 
   Followed follow(const KeptInput &input) {
     if (const auto known = keptInputs.find(input); known != keptInputs.end())
       return known->second;
     // A recursive call leaves the input nowhere that the rest of the body does
     // not, but that answer is only final once the body's is.
-    if (!keptInputsActive.insert(input).second)
+    if (!keptInputsActive.insert(input).second) {
+      keptInputAssumed = true;
       return {.result = true};
+    }
+    const bool outer = std::exchange(keptInputAssumed, false);
     const auto followed = followInput(input);
     keptInputsActive.erase(input);
-    if (keptInputsActive.empty())
+    // An answer that assumed nothing is final wherever it was asked.
+    if (!keptInputAssumed || keptInputsActive.empty())
       keptInputs.emplace(input, followed);
+    keptInputAssumed = outer || keptInputAssumed;
     return followed;
+  }
+
+  // What a checked package function's record says of an input, as
+  // `followRecord` wrote it: `k:` the inputs it may keep, `h:` those its
+  // result may hold, zero being the receiver.
+  std::optional<Followed> recordedFollow(const MirFunctionInstance &function,
+                                         std::size_t parameter) const {
+    std::istringstream fields(program.checkedPackageRetention(function.id));
+    std::optional<std::set<std::size_t>> kept, held;
+    std::string field;
+    const auto parse = [&](std::string_view list) {
+      std::optional<std::set<std::size_t>> result{std::in_place};
+      while (!list.empty()) {
+        const auto comma = list.find(',');
+        const auto entry = list.substr(0, comma);
+        std::size_t index = 0;
+        if (std::from_chars(entry.data(), entry.data() + entry.size(), index)
+                .ptr != entry.data() + entry.size())
+          return std::optional<std::set<std::size_t>>{};
+        result->insert(index);
+        list = comma == std::string_view::npos ? std::string_view{}
+                                               : list.substr(comma + 1);
+      }
+      return result;
+    };
+    while (fields >> field) {
+      if (field.starts_with("k:"))
+        kept = parse(std::string_view(field).substr(2));
+      else if (field.starts_with("h:"))
+        held = parse(std::string_view(field).substr(2));
+    }
+    if (!kept || !held)
+      return std::nullopt;
+    return Followed{.kept = kept->contains(parameter),
+                    .result = held->contains(parameter)};
   }
 
   Followed followInput(const KeptInput &input) {
@@ -3254,6 +3449,9 @@ private:
                           : nullptr;
     if (constructor && program.packageConstructor(constructor->id))
       return {.result = true}; // It writes only the new object.
+    if (function && program.checkedPackageDefinition(function->id))
+      if (const auto recorded = recordedFollow(*function, input.parameter))
+        return *recorded;
     if ((!function && !constructor) ||
         (function ? function->definitionKind : constructor->definitionKind) !=
             MirDefinitionKind::Source ||
@@ -4129,12 +4327,15 @@ private:
            .borrow = {.kind = MirBorrowRejectionKind::CallerRetention}});
     }
     const bool viewed =
-        !views.empty() ||
-        (context.lambda &&
-         std::any_of(context.types.begin(), context.types.end(), view));
-    for (const auto &[block, id] : outer.unknownCalls) {
-      if (!viewed)
-        break;
+        context.lambda &&
+        std::any_of(context.types.begin(), context.types.end(), view);
+    for (const auto &[block, id, inputs] : outer.unknownCalls) {
+      if (!viewed && (views.empty() ||
+                      (inputs && std::none_of(inputs->begin(), inputs->end(),
+                                              [&](MirLoanId loan) {
+                                                return views.contains(loan);
+                                              }))))
+        continue;
       const auto &instructions = body.findBlock(block)->instructions;
       const auto call =
           std::find_if(instructions.begin(), instructions.end(),
@@ -5569,6 +5770,83 @@ auto TextContracts::initializerTextInputs(
   return inputs;
 }
 
+std::optional<std::string>
+TextContracts::packageTextReturn(const MirFunctionInstance &function) {
+  const auto returned = returnSources(function);
+  // A text field of a formal or of the receiver is recorded by its position
+  // in that class; a payload's keeps the body.
+  if (!returned.known)
+    return returned.fields.empty() ? std::optional<std::string>("t:?")
+                                   : std::nullopt;
+  std::string record = "t:";
+  const auto add = [&](const std::string &entry) {
+    if (record.size() > 2)
+      record += ',';
+    record += entry;
+  };
+  for (const auto parameter : returned.parameters)
+    add(std::to_string(parameter));
+  for (const auto &field : returned.fields) {
+    const auto position = formalFieldPosition(function, field);
+    if (field.payload || !position)
+      return std::nullopt;
+    add((field.receiver ? std::string("r") : std::to_string(field.parameter)) +
+        "." + std::to_string(*position));
+  }
+  return record;
+}
+
+std::optional<std::string>
+TextContracts::packageReceiverField(const MirFunctionInstance &function) const {
+  return receiverFieldRecord(function);
+}
+
+bool TextContracts::mayCarryText(const SemanticType &type) {
+  // A reference to a class carries what the class does.
+  const auto *target =
+      type.kind == SemanticType::Reference && type.arguments.size() == 1
+          ? &type.arguments.front()
+          : &type;
+  const auto *record =
+      target->kind == SemanticType::Class
+          ? findMirClassByType(program, *target, MirClassTypeMatch::First)
+          : nullptr;
+  if (!record)
+    return mayStoreText(program, type, true);
+  const auto [found, added] = carriesText.emplace(record, false);
+  if (added)
+    found->second = mayStoreText(program, record->type, true);
+  return found->second;
+}
+
+std::optional<std::string>
+TextContracts::followRecord(const MirFunctionInstance &function) {
+  if (function.definitionKind != MirDefinitionKind::Source ||
+      function.linkage != LanguageLinkage::Gti ||
+      function.parameterBindings.size() != function.parameterTypes.size())
+    return std::nullopt;
+  const bool receiver = function.owner && !function.staticMember;
+  bool text = false;
+  if (receiver)
+    if (const auto *owner = program.findClassInstance(*function.owner))
+      text = mayCarryText(owner->type);
+  for (const auto &type : function.parameterTypes)
+    text = text || mayCarryText(type);
+  if (!text)
+    return std::nullopt;
+  std::string kept = "k:", held = "h:";
+  for (std::size_t input = receiver ? 0 : 1;
+       input <= function.parameterTypes.size(); ++input) {
+    const auto followed =
+        follow(KeptInput{.function = function.id, .parameter = input});
+    if (followed.kept)
+      kept += (kept.size() > 2 ? "," : "") + std::to_string(input);
+    if (followed.result)
+      held += (held.size() > 2 ? "," : "") + std::to_string(input);
+  }
+  return kept + " " + held;
+}
+
 std::vector<bool> TextContracts::textFreeConstructors() const {
   std::vector<bool> result(constructorRequirements.size());
   for (std::size_t index = 0; index < result.size(); ++index)
@@ -5636,11 +5914,15 @@ MirVerificationResult TextContracts::verify() {
   // A package's own compilation derived what its functions require, which is
   // part of what their symbols name.
   for (const auto &function : program.functionInstances())
-    if (program.checkedPackageDefinition(function.id))
+    if (program.checkedPackageDefinition(function.id)) {
       for (const auto index : function.ownerlessTextParameters)
         if (index < function.parameterTypes.size() &&
             inlineTextType(function.parameterTypes[index]))
           requirements[function.id - 1].insert(index);
+      fieldRequirements[function.id - 1].insert(
+          function.ownerlessTextFields.begin(),
+          function.ownerlessTextFields.end());
+    }
   bool changed = true;
   while (changed) {
     changed = false;
@@ -5884,6 +6166,7 @@ MirVerificationResult TextContracts::verify() {
             {.bodyKind = MirBodyKind::Module,
              .message =
                  "native export erases an ownerless text input contract"});
+  verifyPointerTargets();
   return std::move(result);
 }
 } // namespace
@@ -6396,5 +6679,36 @@ std::vector<bool> textFreeConstructors(const MirProgram &program) {
   if (!contracts.verify().valid())
     return {};
   return contracts.textFreeConstructors();
+}
+
+PackageTextFacts packageTextFacts(const MirProgram &program) {
+  TextContracts contracts(program);
+  PackageTextFacts result;
+  if (!contracts.verify().valid())
+    return result;
+  result.textFreeConstructors = contracts.textFreeConstructors();
+  for (const auto &function : program.functionInstances()) {
+    if (function.definitionKind != MirDefinitionKind::Source)
+      continue;
+    const auto &type = function.returnType;
+    const bool reference = type.kind == SemanticType::Reference &&
+                           type.arguments.size() == 1 &&
+                           textType(type.arguments.front());
+    std::optional<std::string> record;
+    if (textType(type) || reference) {
+      record = contracts.packageTextReturn(function);
+      if (!record) {
+        result.returns.emplace(function.id, std::nullopt);
+        continue;
+      }
+    }
+    if (const auto field = contracts.packageReceiverField(function))
+      record = record ? *record + " " + *field : *field;
+    if (const auto followed = contracts.followRecord(function))
+      record = record ? *record + " " + *followed : *followed;
+    if (record)
+      result.returns.emplace(function.id, std::move(record));
+  }
+  return result;
 }
 } // namespace lang::mir_detail

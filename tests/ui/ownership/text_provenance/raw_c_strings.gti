@@ -1,6 +1,5 @@
 // A C string loaded through a raw pointer is the inert native address stored there.
 //@ run-pass
-//@ package-fails: as a library, ownerless text loses its producer evidence (internal compiler error)
 struct Slots {
   c_string* items = nullptr;
   int32_t count = 0;

@@ -1,6 +1,5 @@
 // A by-value text relay of a formal's text field is a text field result.
 //@ run-pass
-//@ package-fails: as a library, a dependent text relay loses its field contract (internal compiler error)
 import std.string;
 
 // A by-value text relay of a formal's or the receiver's text field holds that

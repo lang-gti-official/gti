@@ -37,6 +37,23 @@ calls. A read can overlap another read. A write conflicts with a live loan
 of the same root. The exported set is the one the consumer would derive from
 the same source body; an unknown derivation prevents export.
 
+A checked entry also carries the body facts a caller's text checks read,
+each derived by the producer's own text verification of the source body. A
+text result names the parameters it may hold and the text fields of a
+parameter or of the receiver it reads, each field by its declared position,
+or is unknown (`t:`); one that reads a payload's text keeps its body. A method
+that returns one receiver field whole names that field by its declared
+position (`r:`). An entry with an input that may hold text names the inputs
+it may keep past the call (`k:`) and those its result may hold (`h:`), with
+zero for the receiver. A text result whose sources cannot be recorded
+prevents export, and a missing fact leaves the caller's conservative answer.
+Text field contracts are not carried in a native entry: a function with one,
+or with a published or dependent text result, is analyzed from its source
+by a caller that relays a value through it, while its compiled body is still
+bound. A function pointer to a definition with a
+text result is checked where it is formed: its target must return ownerless
+text whether it is a source or package definition.
+
 The lowered program checks the final instance identity, matches both MIR
 programs against the receipt and seals the function and storage mappings.
 LLVM must find each binding in the admitted object set. The storage proof

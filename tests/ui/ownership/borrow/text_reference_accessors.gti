@@ -1,6 +1,5 @@
 // Text read through a returned reference is the text that the reference
 //@ run-pass
-//@ package-fails: as a library, a view result loses its text owner, so the client is rejected (GTI-S2045)
 // designates: a direct text field of the receiver, or an enum payload. The
 // first values hold ownerless text, so the reads can be stored.
 import std.string;
