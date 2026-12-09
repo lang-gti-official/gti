@@ -733,8 +733,7 @@ destination written without lifetimes is unconstrained, and its callers still
 rely on the body.
 
 This does not yet cover constructors, lambdas, parameter packs, or operations
-whose stores the borrow checker does not model, such as `std::swap`. An input
-naming several lifetimes is accepted if any one of them qualifies. A body
+whose stores the borrow checker does not model. An input naming several lifetimes is accepted if any one of them qualifies. A body
 cannot yet store text it borrows from a reference parameter, such as
 `owner.view()`, even when the lifetimes allow it.
 
