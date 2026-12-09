@@ -41,6 +41,8 @@ enum class MirBorrowRejectionKind {
   ErasedRetention,
   // An override keeps text that a call through its base cannot account for.
   DispatchedRetention,
+  // A guard stores a borrow in an object that outlives the guard.
+  GuardedRetention,
   // A stored value has an external owner where a boundary requires none.
   OwnerlessRequirement,
   // Storage that outlives a body keeps text borrowed within it.

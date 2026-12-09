@@ -1,5 +1,6 @@
 // Local text descriptors copy the field's counted view and preserve its owner through a relay.
 //@ run-pass
+//@ package-fails: as a library, a view result loses its text owner, so the client is rejected (GTI-S2045)
 import std.string;
 
 struct Label {

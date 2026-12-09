@@ -299,6 +299,17 @@ jobs:
         env:
           GTI_TEST_TIME_SCALE: "2"
         run: python3 scripts/gti_test_budget.py build/gti-test HEAD^1 --jobs "${GTI_TEST_JOBS}"
+      - name: Hold new and modified run cases to their package form
+        # `gti-test --package` builds each new or modified single-file run case
+        # as a precompiled library holding everything but `main` and a client
+        # calling it, and holds the client to the case's run expectations, so
+        # a feature works across a package boundary from the pull request that
+        # adds it. The daily slow tier runs every case this way
+        # (gti_test_package). Linux only, as for the budget rule above.
+        if: github.event_name == 'pull_request' && matrix.platform == 'linux'
+        env:
+          GTI_TEST_TIME_SCALE: "2"
+        run: build/gti-test --changed HEAD^1 --package --jobs "${GTI_TEST_JOBS}"
       - name: Re-run the tests this pull request declares
         if: github.event_name == 'pull_request'
         # The body is untrusted: the script validates every name and passes

@@ -1,5 +1,6 @@
 // Checked reference capture environments preserve identity without allocations.
 //@ run-pass
+//@ package-fails: as a library, an invocation pointer loses its safe signature (internal compiler error)
 import std.memory;
 import std.functional;
 import std.numeric;

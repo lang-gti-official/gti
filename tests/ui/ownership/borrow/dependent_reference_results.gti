@@ -7,6 +7,7 @@
 //@ stdout: literal
 //@ stdout: literal
 //@ stdout: literal
+//@ package-fails: as a library, a view result loses its text owner, so the client is rejected (GTI-S2045)
 // owner is that value's dependent field (L-OWN-02): a switch observes it in
 // place, through the call or through reference locals bound to it, also
 // when the call may return either of two fields. Over literal text the same

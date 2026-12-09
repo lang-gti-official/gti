@@ -1377,6 +1377,12 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             result.incompleteEffectInstructions.end())
           result.incompleteEffectInstructions.push_back(instruction.id);
       };
+      // Unknown contents do not show what was stored among them.
+      const auto hidden = [&](Root root, const Fact &stored,
+                              const Fact &contents) {
+        if (stored && !stored->empty() && !contents)
+          record(result.hiddenStores[instruction.id], root, stored);
+      };
       if (block->terminator.kind == MirTerminatorKind::Invoke &&
           block->terminator.invokeInstruction == instruction.id) {
         beforeInvoke = InvokeSnapshot{.roots = state.roots,
@@ -1563,6 +1569,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             auto [current, inserted] = state.roots.emplace(root, Fact{});
             (void)inserted;
             join(current->second, held);
+            hidden(root, held, current->second);
             auto [invalid, unused] = state.expiredRoots.emplace(root, Fact{});
             (void)unused;
             join(invalid->second, expired);
@@ -1617,6 +1624,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             record(result.storeInputsByTarget[instruction.id], root, held);
             auto &current = state.roots[root];
             join(current, held);
+            hidden(root, held, current);
             join(state.expiredRoots[root], expired);
             record(result.stores, instruction.id, current);
             targets.push_back(root);
@@ -1700,6 +1708,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               auto [current, inserted] = state.roots.emplace(root, Fact{});
               (void)inserted;
               join(current->second, held);
+              hidden(root, held, current->second);
               auto [invalid, unused] = state.expiredRoots.emplace(root, Fact{});
               (void)unused;
               join(invalid->second, expired);
@@ -1911,6 +1920,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               auto [found, inserted] = state.roots.emplace(root, Fact{});
               (void)inserted;
               join(found->second, held); // Calls always widen caller storage.
+              hidden(root, held, found->second);
               auto [invalid, _] = state.expiredRoots.emplace(root, Fact{});
               join(invalid->second, expired);
               record(result.stores, instruction.id, found->second);
@@ -2712,8 +2722,34 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           expiredProduced = empty();
         }
       }
-      if (!produced)
+      // A result cannot hold a dependency that no input had.
+      if (!produced && instruction.result && !instruction.loan &&
+          instruction.dispatch == CallDispatch::Static &&
+          ((instruction.kind == MirInstructionKind::Call &&
+            instruction.functionTarget) ||
+           (instruction.kind == MirInstructionKind::Construct &&
+            instruction.constructorTarget))) {
+        const auto holdsNothing = [&](const MirOperand &input) {
+          const auto held = operandFact(body, state, input);
+          return held && held->empty();
+        };
+        if ((!instruction.receiver || holdsNothing(*instruction.receiver)) &&
+            std::all_of(instruction.operands.begin(),
+                        instruction.operands.end(), holdsNothing)) {
+          produced = empty();
+          expiredProduced = empty();
+        }
+      }
+      if (!produced) {
         result.complete = false;
+        if (instruction.result &&
+            (instruction.kind == MirInstructionKind::Call ||
+             instruction.kind == MirInstructionKind::Construct) &&
+            std::find(result.unknownResults.begin(),
+                      result.unknownResults.end(),
+                      instruction.id) == result.unknownResults.end())
+          result.unknownResults.push_back(instruction.id);
+      }
       // A call can relay or retain dependencies through receiver/arguments.
       // Until its checked store-effect summary participates in this flow,
       // do not use a caller's partial facts to shorten any loan.
@@ -2792,6 +2828,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               invalid->second = expiredInputs;
             } else {
               join(found->second, producedInputs);
+              hidden(root, producedInputs, found->second);
               join(invalid->second, expiredInputs);
             }
             join(retained, found->second);

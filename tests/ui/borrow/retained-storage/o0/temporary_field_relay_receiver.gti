@@ -1,6 +1,7 @@
 // Borrowed storage: temporary field relay receiver.
 //@ run-pass
 //@ stderr-empty
+//@ package-fails: as a library, a dependent text relay loses its field contract (internal compiler error)
 import std.string;
 import std.utility;
 class Label {

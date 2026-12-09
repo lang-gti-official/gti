@@ -920,6 +920,10 @@ TestFile parseTestFile(const std::filesystem::path &path, std::string display) {
       if (trimmed.empty())
         error(lineNumber, "reason needs text");
       test.reason = trimmed;
+    } else if (name == "package-fails") {
+      if (trimmed.empty())
+        error(lineNumber, "package-fails needs a reason");
+      test.packageFails = trimmed;
     } else if (name == "only") {
       for (std::string &word : splitWords(trimmed)) {
         if (word != "linux" && word != "macos" && word != "arm64" &&

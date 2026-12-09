@@ -5,6 +5,7 @@
 //@ stdout: two
 //@ stdout: right
 //@ stdout: placed
+//@ package-fails: as a library, ownerless text loses its producer evidence (internal compiler error)
 import std.string_view;
 std::string_view table[3] = {"zero", "one", "two"};
 mut std::string_view kept = "";

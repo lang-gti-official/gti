@@ -2596,7 +2596,12 @@ transfer-capable when `T` is. Guards are neither. Use `std::mutex<T>` for
 state that several threads change.
 
 `T` must be movable and contain no checked borrow, so a cell cannot be used to
-keep a short borrow in a longer-lived value. The value lives in its own
+keep a short borrow in a longer-lived value. Storing borrowed text or an object
+that holds references through a guard is therefore rejected (`GTI-S2045`), as is
+constructing a cell from a container that holds them. Store a copy, such as a
+`std::string`; text that lives for the whole program, such as a literal, is
+allowed. This applies to any guard: a class with a destructor, a reference
+member and a raw-pointer member. The value lives in its own
 allocation, which is the one that raw-pointer writes change; the cell's fields
 stay constant, and read-only references keep their ordinary meaning.
 
@@ -3419,6 +3424,8 @@ container that holds borrowed text into another. `std::swap` and
 `std::exchange` move the borrowed text along with the container, and its owner
 must stay unchanged while either container may hold it. Swapping such a
 container with a global or through a reference field is rejected (`GTI-S2045`).
+So is moving one into a call or constructor whose result may hold it in a way the
+compiler cannot follow, such as `std::make_unique` or `std::make_shared`.
 
 A virtual or overriding method may not keep text it was passed, or an object
 that holds references (`GTI-S2045`), because a call through the base type cannot tell which override it reaches,

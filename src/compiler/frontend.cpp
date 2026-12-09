@@ -18,6 +18,7 @@
 #include "mir_body_verification_key.h"
 #include "mir_borrow_audit_diagnostics.h"
 #include "mir_carrier_flow.h"
+#include "mir_text_contracts.h"
 #include "mir_verification_session.h"
 #include <cstdint>
 #include <cstdlib>
@@ -719,6 +720,16 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                ? "The retained borrow originates here."
                : "The overlapping borrow originates here."});
   };
+  const auto addGuarded = [&](SourceSpan span) {
+    const std::size_t before = check.diagnostics.size();
+    add(span,
+        "A guard cannot store borrowed text or references, because they could "
+        "be read after their owner changes.",
+        "GTI-S2045");
+    if (check.diagnostics.size() > before)
+      check.diagnostics.back().hints.emplace_back(
+          "Store a copy instead, such as a std::string.");
+  };
   // A body's user rejection explains why its construction stopped; any
   // structural failure it caused in the same body is a consequence of that
   // rejection, not an internal error.
@@ -747,7 +758,8 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         error.borrow.kind == MirBorrowRejectionKind::UnresolvedStore ||
         error.borrow.kind == MirBorrowRejectionKind::CallerReference ||
         error.borrow.kind == MirBorrowRejectionKind::ErasedRetention ||
-        error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention) {
+        error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention ||
+        error.borrow.kind == MirBorrowRejectionKind::GuardedRetention) {
       std::optional<SourceSpan> span = error.source;
       const auto [lowered, source] =
           bodiesOf(error.body.kind, error.body.owner);
@@ -803,6 +815,11 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
           check.diagnostics.back().hints.emplace_back(
               "Give '" + source + "' the lifetime that '" + destination +
               "' holds, or require 'outlives' between their lifetimes.");
+        continue;
+      }
+      if (span &&
+          error.borrow.kind == MirBorrowRejectionKind::GuardedRetention) {
+        addGuarded(*span);
         continue;
       }
       if (span) {
@@ -874,6 +891,31 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
           "with independently transferable dependencies.",
           "GTI-S2067");
     } else if (error.borrow.kind == MirBorrowRejectionKind::ExpiredDependency) {
+      // A guard's cleanup meets text that was stored through it. Say that at
+      // the text instead.
+      const auto [lowered, source] =
+          bodiesOf(error.body.kind, error.body.owner);
+      const auto *block = lowered ? lowered->findBlock(error.block) : nullptr;
+      const auto *loan =
+          lowered ? lowered->findLoan(error.borrow.loan) : nullptr;
+      const auto *stored =
+          loan && source ? source->findValue(loan->producedBy) : nullptr;
+      if (block && stored && stored->source && !loan->lifecycleBound &&
+          std::any_of(block->instructions.begin(), block->instructions.end(),
+                      [&](const MirInstruction &instruction) {
+                        const auto *place =
+                            instruction.id == error.instruction &&
+                                    instruction.kind ==
+                                        MirInstructionKind::Drop &&
+                                    instruction.destination
+                                ? lowered->findPlace(*instruction.destination)
+                                : nullptr;
+                        return place &&
+                               mir_detail::mirGuardType(program, place->type);
+                      })) {
+        addGuarded(tokenSpan(expressionAnchorToken(*stored->source)));
+        continue;
+      }
       add(*error.source,
           "Cannot use a borrowed value after its owner or retained dependency "
           "has become unavailable.",

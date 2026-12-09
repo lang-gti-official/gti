@@ -1,0 +1,45 @@
+// Text stored through an accessor or owning pointer keeps each owner borrowed.
+//@ run-pass
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+using Names = std::vector<std::string_view>;
+
+class Box {
+  mut Names names{};
+
+public:
+  Box() = default;
+  mut Names& get() mut { return this.names; }
+};
+
+uint64_t pointer(std::string& first, std::string& second) {
+  mut auto names = std::make_unique<Names>();
+  names->push_back(first.view());
+  names->push_back("literal");
+  for (mut int i = 0; i < 2; i++) names->push_back(second.view());
+  std::string_view copy = (*names)[0];
+  return copy.size() + (*names)[3].size();
+}
+
+uint64_t accessor(std::string& first, std::string& second) {
+  mut Box box{};
+  box.get().push_back(first.view());
+  box.get().push_back("literal");
+  if (first.size() > uint64_t(0)) box.get().push_back(second.view());
+  return box.get()[0].size() + box.get()[2].size();
+}
+
+int main() {
+  std::string first{"one"};
+  std::string second{"three"};
+  mut std::string last{"last"};
+  mut Box box{};
+  box.get().push_back(last.view());
+  uint64_t size = box.get()[0].size();
+  last.clear();
+  return int(pointer(first, second) + accessor(first, second) + size) - 20;
+}

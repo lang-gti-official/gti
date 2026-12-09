@@ -40,6 +40,10 @@ struct Outcome {
   // Under --isolate, the case still ran in-process (parse modes, mir
   // snapshots, C sections).
   bool inProcess = false;
+  // Under --package, the bodies of the library that the client compiled
+  // from source because the package did not precompile them (-1 when the
+  // program did not build as a package).
+  long packageSourceBodies = -1;
 };
 
 struct Limits {
@@ -74,6 +78,10 @@ struct EngineOptions {
   std::filesystem::path lsp;  // gti_lsp executable (LSP tests)
   std::filesystem::path workDirectory;
   bool isolate = false;
+  // `--package`: build each single-file run test as a precompiled library
+  // holding all of it but `main`, and a client holding `main`, with `gti
+  // build`, and hold the client to the test's run expectations.
+  bool package = false;
   bool bless = false;
   // `--bless-directives`: bless may rewrite `//@` lines (inline stdout);
   // without it such a bless is refused and new output goes to a file.

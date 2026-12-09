@@ -543,6 +543,26 @@ changes `VERSION`, so concurrent pull requests never collide on a version.
   authorize unchecked safe APIs or nominal compiler exceptions.
 - Follow [ADR 012](docs/decisions/012-outcome-first-systems-readiness.md#runtime-performance-requirement-2026-10-09).
 
+## Precompiled Libraries And Build Speed
+
+- Build speed and library reuse are requirements like runtime performance.
+  A package ships its checked bodies, per-function facts and machine code so
+  its users neither check nor compile them again, and an edit re-analyses
+  only what it changed.
+- Every language feature must work, and stay precompiled, when its code is in
+  a package that another package calls. A new syntax node, body-derived fact
+  or lowered LLVM construct is not done until the compiled body codec, the
+  package code exporter and the checked package records handle it; when one
+  does not, the build silently falls back to source.
+  [implement-language-feature](.codex/skills/implement-language-feature/SKILL.md#keep-features-precompilable)
+  names the three places.
+- `build-release/gti-test --package` proves it: each single-file run case
+  builds as a precompiled library and a client calling it. Pull-request CI runs
+  new and modified cases this way; the daily slow tier runs them all and fails
+  when a change makes clients compile more library code from source. A case
+  that cannot pass yet carries `//@ package-fails: <reason>`; never weaken it
+  silently.
+
 ## General Semantics Before Client Exceptions
 
 - Separate the motivating library type or workload from the language rule that
@@ -565,6 +585,31 @@ changes `VERSION`, so concurrent pull requests never collide on a version.
   cannot express an invariant safely. Bind those capabilities by trusted
   declaration identity; never make a public standard-library spelling the
   source of language meaning.
+
+## Memory Safety Proofs
+
+Safe GTI must not compile into code that reads freed or changed memory. The
+borrow checker accepts a borrow only when it can prove it safe.
+
+- When a proof fails, reject. Do not add a case that treats an unknown owner,
+  unknown contents, an unresolved call or an unmodeled store as safe. The MIR
+  carrier flow records unknown facts as unknown (`std::nullopt`), never as
+  empty, and a consumer must not skip a check because a fact is unknown. Some
+  checks still accept unknown facts today. Treat those as holes to remove, not
+  precedent to follow.
+- A trusted exception says some code needs no proof: a compiler-trusted
+  operation, a type treated as unable to hold a borrow, a skipped instruction,
+  or a summary that claims completeness. A new one, or a wider existing one,
+  needs a written justification next to it and a test that tries to abuse it.
+- A change that accepts programs that used to be rejected, or that changes
+  what the checker treats as proven, needs adversarial evidence before it
+  merges. Write programs that try to read freed or changed memory through the
+  new path, including through helpers, interfaces, lambdas, globals, moves and
+  packages, and show that each one is rejected. Prefer a generated set over a
+  few hand-picked cases. Get a review from someone whose only goal is to break
+  it, given the code but not the author's reasoning.
+- A memory-safety bug found along the way is filed as an issue with the
+  `bug` label and a reproducer, even when it is unrelated to the task.
 
 ## Constexpr Evolution
 

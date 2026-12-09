@@ -1,0 +1,38 @@
+// A guard cannot store a local owner's text, however it is stored.
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+using Names = std::vector<std::string_view>;
+using Cell = std::ref_cell<Names>;
+
+void pushed(Cell& cell) {
+  std::string owner{"text"};
+  mut auto guard = cell.borrow_mut();
+  (*guard).push_back(owner.view()); //~ ERROR GTI-S2045
+}
+
+void emplaced(Cell& cell) {
+  std::string owner{"text"};
+  mut auto guard = cell.borrow_mut();
+  guard->emplace_back(owner.view()); //~ ERROR GTI-S2045
+}
+
+void referred(Cell& cell) {
+  std::string owner{"text"};
+  mut auto guard = cell.borrow_mut();
+  mut auto& names = *guard;
+  names.push_back(owner.view()); //~ ERROR GTI-S2045
+}
+
+void assigned(Cell& cell) {
+  std::string owner{"text"};
+  mut Names names{};
+  names.push_back(owner.view());
+  mut auto guard = cell.borrow_mut();
+  *guard = std::move(names); //~ ERROR GTI-S2045
+}
+
+int main() { return 0; }
