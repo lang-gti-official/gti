@@ -354,8 +354,14 @@ public:
   // no input may hold text.
   std::optional<std::string> followRecord(const MirFunctionInstance &function);
   // Whether an input of this type may carry text, for each class once.
-  bool mayCarryText(const SemanticType &type);
-  std::map<const MirClassInstance *, bool> carriesText;
+  // mayStoreText, answered once for each class instance. A reference to a
+  // class answers as the class does.
+  bool storesText(const SemanticType &type, bool references = false) const;
+  bool mayCarryText(const SemanticType &type) const {
+    return storesText(type, true);
+  }
+  mutable std::map<std::pair<const MirClassInstance *, bool>, bool>
+      classStoresText;
 
   // The ownerless inputs that the constructor's text field initializers
   // require, and the formals that alone initialize one direct text field or
@@ -3068,7 +3074,7 @@ private:
                          const auto *loan = context.body.findLoan(id);
                          return loan && stored(*loan);
                        }) ||
-          !mayStoreText(program, target->parameterTypes[index]) ||
+          !storesText(target->parameterTypes[index]) ||
           !hasMutableRetainingDestination(program, *target))
         continue;
       unrepresentedRetention(context, owner, block, instruction,
@@ -3197,7 +3203,7 @@ private:
               .result = true};
     }
     const auto holds = [&](const SemanticType &type) {
-      return mayStoreText(program, type, true);
+      return storesText(type, true);
     };
     std::set<MirCarrierRoot> roots;
     std::set<MirValueId> values;
@@ -3502,7 +3508,7 @@ private:
         if (!lost && !instruction.loan &&
             std::find(flow.unknownResults.begin(), flow.unknownResults.end(),
                       instruction.id) != flow.unknownResults.end() &&
-            mayStoreText(program, instruction.info.type, true))
+            storesText(instruction.info.type, true))
           for (const auto &operand : instruction.operands) {
             const auto *producer = operand.kind == MirOperandKind::Value
                                        ? definition(body, operand.value)
@@ -3511,7 +3517,7 @@ private:
               continue;
             const auto read = flow.reads.find(producer->id);
             lost = lost || (read != flow.reads.end() && holds(read->second) &&
-                            mayStoreText(program, operand.type, true));
+                            storesText(operand.type, true));
           }
         if (lost)
           unrepresentedRetention(context, owner, block.id, instruction,
@@ -3529,7 +3535,7 @@ private:
       const auto *type = pending.back();
       pending.pop_back();
       if (!visited.insert(type).second || textType(*type) ||
-          !mayStoreText(program, *type, true))
+          !storesText(*type, true))
         continue;
       if (const auto *choice = program.findPayloadEnum(*type);
           choice && type->arguments.empty()) {
@@ -3758,7 +3764,7 @@ private:
           const auto held = stored.find(instruction.id);
           if (place && !textType(place->type) &&
               place->type.kind != SemanticType::Reference &&
-              mayStoreText(program, place->type, true) &&
+              storesText(place->type, true) &&
               (place->root == MirPlaceRootKind::Loan ||
                !place->projections.empty()) &&
               guardedStorage(body, {.kind = MirOperandKind::Copy,
@@ -3793,7 +3799,7 @@ private:
         const auto mayLend = [&](const MirCarrierRoot &root) {
           const auto *input = actual(root);
           const auto *type = inputType(*callee, root);
-          if (!input || !type || !mayStoreText(program, *type, true))
+          if (!input || !type || !storesText(*type, true))
             return false;
           if (textType(*type)) {
             const auto origin = sources(context, *input);
@@ -3812,7 +3818,7 @@ private:
               const auto *destination = actual(effect.destination);
               const auto *type = inputType(*callee, effect.destination);
               return effect.source != effect.destination && destination &&
-                     type && mayStoreText(program, *type, true) &&
+                     type && storesText(*type, true) &&
                      mayLend(effect.source) &&
                      guardedStorage(body, *destination);
             });
@@ -3869,7 +3875,7 @@ private:
     } else if (const auto index = formal(effect.destination)) {
       type = &function.parameterTypes[*index];
     }
-    if (type && !mayStoreText(program, *type))
+    if (type && !storesText(*type))
       return false;
     if (function.definitionKind != MirDefinitionKind::Source ||
         program.checkedPackageDefinition(function.id))
@@ -3924,7 +3930,7 @@ private:
                         std::optional<HirClassInstanceId> receiver) {
     const auto &body = context.body;
     const auto view = [&](const SemanticType &type) {
-      return type.kind == SemanticType::Class && mayStoreText(program, type);
+      return type.kind == SemanticType::Class && storesText(type);
     };
     // Follow a view borrowed through another to the first one. A formal that
     // is itself a view brought its owner in.
@@ -4344,15 +4350,14 @@ private:
   bool holdsText(const MirFunctionInstance &function,
                  const MirCarrierRoot &root) const {
     const auto *type = inputType(function, root);
-    return type && mayStoreText(program, *type);
+    return type && storesText(*type);
   }
 
   // Whether an object there has reference fields, or contains one that does.
   bool holdsReference(const MirFunctionInstance &function,
                       const MirCarrierRoot &root) const {
     const auto *type = inputType(function, root);
-    return type && !mayStoreText(program, *type) &&
-           mayStoreText(program, *type, true);
+    return type && !storesText(*type) && storesText(*type, true);
   }
 
   // The text formals that a constructor's body passes to a call that stores
@@ -4363,7 +4368,7 @@ private:
     const auto *constructor =
         fresh ? program.findConstructorInstance(id) : nullptr;
     const auto view = [&](const SemanticType &type) {
-      return type.kind == SemanticType::Class && mayStoreText(program, type);
+      return type.kind == SemanticType::Class && storesText(type);
     };
     if (!constructor || std::none_of(constructor->parameterTypes.begin(),
                                      constructor->parameterTypes.end(),
@@ -5429,8 +5434,8 @@ TextContracts::packageReceiverField(const MirFunctionInstance &function) const {
   return receiverFieldRecord(function);
 }
 
-bool TextContracts::mayCarryText(const SemanticType &type) {
-  // A reference to a class carries what the class does.
+bool TextContracts::storesText(const SemanticType &type,
+                               bool references) const {
   const auto *target =
       type.kind == SemanticType::Reference && type.arguments.size() == 1
           ? &type.arguments.front()
@@ -5440,10 +5445,11 @@ bool TextContracts::mayCarryText(const SemanticType &type) {
           ? findMirClassByType(program, *target, MirClassTypeMatch::First)
           : nullptr;
   if (!record)
-    return mayStoreText(program, type, true);
-  const auto [found, added] = carriesText.emplace(record, false);
+    return mayStoreText(program, type, references);
+  const auto [found, added] =
+      classStoresText.emplace(std::pair{record, references}, false);
   if (added)
-    found->second = mayStoreText(program, record->type, true);
+    found->second = mayStoreText(program, record->type, references);
   return found->second;
 }
 
