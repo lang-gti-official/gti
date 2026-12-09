@@ -586,6 +586,31 @@ changes `VERSION`, so concurrent pull requests never collide on a version.
   declaration identity; never make a public standard-library spelling the
   source of language meaning.
 
+## Memory Safety Proofs
+
+Safe GTI must not compile into code that reads freed or changed memory. The
+borrow checker accepts a borrow only when it can prove it safe.
+
+- When a proof fails, reject. Do not add a case that treats an unknown owner,
+  unknown contents, an unresolved call or an unmodeled store as safe. The MIR
+  carrier flow records unknown facts as unknown (`std::nullopt`), never as
+  empty, and a consumer must not skip a check because a fact is unknown. Some
+  checks still accept unknown facts today. Treat those as holes to remove, not
+  precedent to follow.
+- A trusted exception says some code needs no proof: a compiler-trusted
+  operation, a type treated as unable to hold a borrow, a skipped instruction,
+  or a summary that claims completeness. A new one, or a wider existing one,
+  needs a written justification next to it and a test that tries to abuse it.
+- A change that accepts programs that used to be rejected, or that changes
+  what the checker treats as proven, needs adversarial evidence before it
+  merges. Write programs that try to read freed or changed memory through the
+  new path, including through helpers, interfaces, lambdas, globals, moves and
+  packages, and show that each one is rejected. Prefer a generated set over a
+  few hand-picked cases. Get a review from someone whose only goal is to break
+  it, given the code but not the author's reasoning.
+- A memory-safety bug found along the way is filed as an issue with the
+  `bug` label and a reproducer, even when it is unrelated to the task.
+
 ## Constexpr Evolution
 
 - Before extending `constexpr`, `static_assert`, compile-time branches, or any

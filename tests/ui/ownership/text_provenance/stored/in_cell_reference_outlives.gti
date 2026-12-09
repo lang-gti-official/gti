@@ -1,0 +1,14 @@
+// A reference that a temporary guard lends cannot outlive the guard.
+import std.ref_cell;
+import std.string;
+import std.vector;
+
+using Names = std::ref_cell<std::vector<std::string>>;
+
+uint64_t reference(Names& names) {
+  auto& first = (*names.borrow())[0]; //~ ERROR GTI-S2017
+  names.borrow_mut()->clear();
+  return first.size();
+}
+
+int main() { return 0; }
