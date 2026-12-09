@@ -3114,16 +3114,24 @@ private:
             }
       }
     // A call whose stores are unknown, given both a destination and an input
-    // that may not be stored in it, could store it.
+    // that may not be stored in it, could store it. So could a call whose
+    // writes only this body's flow assumes, as for a lambda: the signature
+    // check above sees only the writes its summary states.
     const auto &flow = carriers(function.body);
+    const auto &stated = retainedBy(function).writeEffects;
     for (const auto &block : function.body.blocks)
       for (const auto &instruction : block.instructions) {
-        if (instruction.tombstone ||
-            instruction.kind != MirInstructionKind::Call ||
+        const bool unknown =
             std::find(flow.incompleteEffectInstructions.begin(),
                       flow.incompleteEffectInstructions.end(),
-                      instruction.id) ==
-                flow.incompleteEffectInstructions.end())
+                      instruction.id) !=
+            flow.incompleteEffectInstructions.end();
+        const auto assumed = flow.storeTargets.find(instruction.id);
+        if (instruction.tombstone ||
+            instruction.kind != MirInstructionKind::Call ||
+            (!unknown &&
+             (assumed == flow.storeTargets.end() || assumed->second.empty() ||
+              stated.contains(instruction.id))))
           continue;
         std::set<std::size_t> inputs;
         const auto add = [&](const MirOperand &operand) {
