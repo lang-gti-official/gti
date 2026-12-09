@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/ast.h"
+#include "gti/class_type_index.h"
 #include "gti/concurrency.h"
 #include "gti/diagnostic.h"
 #include "gti/hir_instance_index.h"
@@ -986,6 +987,11 @@ public:
     return classes;
   }
 
+  [[nodiscard]] std::vector<HirClassInstance>::const_iterator
+  findClassByType(const SemanticType &type) const {
+    return classesByType_.find(classes, type);
+  }
+
   [[nodiscard]] const std::vector<HirEnum> &enumDeclarations() const {
     return enums;
   }
@@ -1106,6 +1112,7 @@ private:
   std::vector<HirEnum> enums;
   std::vector<SymbolRecord> concreteSymbols;
   std::vector<HirClassInstance> classes;
+  ClassTypeIndex classesByType_;
   // Installed only during executable discovery. These object receipts are
   // never serialized as staged HIR or inherited by editor omissions.
   std::unordered_map<HirFunctionInstanceId, HirPackageEntry> packageEntries_;

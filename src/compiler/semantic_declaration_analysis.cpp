@@ -10639,7 +10639,7 @@ auto SemanticVisitor::Impl::collectMembers(const StmtList &members,
       name = &function->name();
       std::vector<std::string> memberScope = owner.namespaceScope;
       memberScope.emplace_back(owner.name.lexeme);
-      symbol = functionSymbol(*function, memberScope);
+      symbol = functionSymbol(*function, memberScope, true);
       symbol.staticMember = function->isStatic();
       const bool interfaceContract =
           owner.kind == ClassKind::Interface && !function->isStatic();
@@ -10887,13 +10887,15 @@ auto SemanticVisitor::Impl::publishCallableDeclaration(
   if (ownerClass != 0) {
     qualifiedScope.emplace_back(classInfo(ownerClass).name.lexeme);
   }
-  const FunctionReturnBorrowSummary concreteBorrow =
-      functionReturnBorrowSummary(
-          candidate.returnType, candidate.parameterTypes, ownerClass,
-          candidate.staticMember, candidate.record().intrinsic);
   const bool candidateOwnsBorrow =
       candidate.returnBorrowOrigin != BorrowOriginKind::None ||
       hasExplicitBorrowContract(function);
+  const FunctionReturnBorrowSummary concreteBorrow =
+      candidateOwnsBorrow
+          ? FunctionReturnBorrowSummary{}
+          : functionReturnBorrowSummary(
+                candidate.returnType, candidate.parameterTypes, ownerClass,
+                candidate.staticMember, candidate.record().intrinsic);
   declaration->qualifiedName =
       qualifiedName(qualifiedScope, function.name().lexeme);
   declaration->namespaceScope = namespaceScope;

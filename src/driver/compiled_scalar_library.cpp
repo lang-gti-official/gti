@@ -2051,6 +2051,7 @@ CompiledLibraryInputs prepareScalarConsumer(
             graph.attachPackageEntries(id, entries);
         }
       };
+      compiled_module::PackageBodyRows unitRows;
       for (auto &record : coverage) {
         const auto root = graph.sourceUnitForPath(record.root.string());
         std::vector<SourceUnitId> roots;
@@ -2060,8 +2061,8 @@ CompiledLibraryInputs prepareScalarConsumer(
           for (const auto &path : record.sources)
             if (auto id = graph.sourceUnitForPath(path.string()))
               roots.push_back(id);
-        auto current =
-            packageBodyContext(request, inputs.compilation, std::move(roots));
+        auto current = packageBodyContext(request, inputs.compilation,
+                                          std::move(roots), false, &unitRows);
         if (current.digest.empty() ||
             current.closure.contains(graph.entryUnit()))
           continue;

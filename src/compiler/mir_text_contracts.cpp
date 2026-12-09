@@ -61,9 +61,7 @@ bool mayStoreText(const MirProgram &program, const SemanticType &root,
       continue;
     }
     if (type->kind == SemanticType::Class) {
-      const auto found = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &record) { return record.type == *type; });
+      const auto found = program.findClassByType(*type);
       if (found == program.classInstances().end())
         return true;
       if (found->compilerCapability ==
@@ -243,9 +241,7 @@ struct TextBody {
 bool textPublishableClass(const MirProgram &program, const SemanticType &type) {
   if (type.kind != SemanticType::Class)
     return false;
-  const auto instance = std::find_if(
-      program.classInstances().begin(), program.classInstances().end(),
-      [&](const auto &candidate) { return candidate.type == type; });
+  const auto instance = program.findClassByType(type);
   return instance != program.classInstances().end() &&
          !instance->traits.containsBorrowedState && instance->bases.empty() &&
          !instance->polymorphic &&
@@ -259,9 +255,7 @@ bool nestedTextClass(const MirProgram &program, const SemanticType &type,
                      std::size_t depth = 0) {
   if (depth > 8 || !textPublishableClass(program, type))
     return false;
-  const auto instance = std::find_if(
-      program.classInstances().begin(), program.classInstances().end(),
-      [&](const auto &candidate) { return candidate.type == type; });
+  const auto instance = program.findClassByType(type);
   const auto text = [&](const SemanticType &candidate) {
     return textType(candidate) ||
            (candidate.kind == SemanticType::Class &&
@@ -653,9 +647,7 @@ private:
     // against the declared layout; no raw or user-defined indexing qualifies.
     if (!payloadField && place.projections.size() > offset + 1 &&
         place.projections[offset].kind == MirProjectionKind::Field) {
-      const auto instance = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &candidate) { return candidate.type == type; });
+      const auto instance = program.findClassByType(type);
       if (instance == program.classInstances().end())
         return std::nullopt;
       const auto field = std::find_if(
@@ -684,9 +676,7 @@ private:
 
   // Whether `field` is a payload-enum field of the class `type`.
   bool payloadEnumField(const SemanticType &type, SymbolId field) const {
-    const auto instance = std::find_if(
-        program.classInstances().begin(), program.classInstances().end(),
-        [&](const auto &candidate) { return candidate.type == type; });
+    const auto instance = program.findClassByType(type);
     return instance != program.classInstances().end() &&
            std::any_of(instance->declaredFields.begin(),
                        instance->declaredFields.end(), [&](const auto &entry) {
@@ -749,9 +739,7 @@ private:
                    const OwnerlessTextField &formal) const {
     const SemanticType type = fieldOwnerType(context, formal);
     std::vector<OwnerlessTextField> fields;
-    const auto instance = std::find_if(
-        program.classInstances().begin(), program.classInstances().end(),
-        [&](const auto &candidate) { return candidate.type == type; });
+    const auto instance = program.findClassByType(type);
     if (instance == program.classInstances().end())
       return fields;
     for (const auto &field : instance->declaredFields) {
@@ -2907,8 +2895,25 @@ private:
         instruction.dispatch != CallDispatch::Static ||
         !instruction.functionTarget)
       return;
-    const auto stored = [](const MirLoan &loan) {
-      return loan.kind == MirLoanKind::Stored;
+    // Callers pass only ownerless text where a formal requires it.
+    const auto stored = [&](const MirLoan &loan) {
+      const auto *source =
+          loan.entry ? context.body.findPlace(loan.source) : nullptr;
+      const auto index =
+          context.function && source && source->projections.empty() &&
+                  source->root == MirPlaceRootKind::Binding &&
+                  textType(source->type)
+              ? mirRetainingParameterIndex(context.body,
+                                           context.function->parameterTypes,
+                                           context.function->parameterBindings,
+                                           {source->root, source->binding})
+              : std::nullopt;
+      return loan.kind == MirLoanKind::Stored &&
+             !(index &&
+               std::find(context.function->ownerlessTextParameters.begin(),
+                         context.function->ownerlessTextParameters.end(),
+                         *index) !=
+                   context.function->ownerlessTextParameters.end());
     };
     if (std::none_of(context.body.loans.begin(), context.body.loans.end(),
                      stored))
@@ -3146,12 +3151,15 @@ private:
            .borrow = {.kind = MirBorrowRejectionKind::CallerRetention}});
     }
     const bool viewed =
-        !views.empty() ||
-        (context.lambda &&
-         std::any_of(context.types.begin(), context.types.end(), view));
-    for (const auto &[block, id] : outer.unknownCalls) {
-      if (!viewed)
-        break;
+        context.lambda &&
+        std::any_of(context.types.begin(), context.types.end(), view);
+    for (const auto &[block, id, inputs] : outer.unknownCalls) {
+      if (!viewed && (views.empty() ||
+                      (inputs && std::none_of(inputs->begin(), inputs->end(),
+                                              [&](MirLoanId loan) {
+                                                return views.contains(loan);
+                                              }))))
+        continue;
       const auto &instructions = body.findBlock(block)->instructions;
       const auto call =
           std::find_if(instructions.begin(), instructions.end(),
@@ -5128,9 +5136,7 @@ bool directTextField(const MirProgram &program, const SemanticType &type,
                      SymbolId field) {
   if (type.kind != SemanticType::Class || field == 0)
     return false;
-  const auto instance = std::find_if(
-      program.classInstances().begin(), program.classInstances().end(),
-      [&](const auto &candidate) { return candidate.type == type; });
+  const auto instance = program.findClassByType(type);
   return instance != program.classInstances().end() &&
          !instance->traits.containsBorrowedState &&
          std::any_of(instance->declaredFields.begin(),
@@ -5165,9 +5171,7 @@ bool directTextPath(const MirProgram &program, const SemanticType &type,
   // borrowed state; the path ends at text.
   std::optional<SemanticType> next;
   if (type.kind == SemanticType::Class) {
-    const auto instance = std::find_if(
-        program.classInstances().begin(), program.classInstances().end(),
-        [&](const auto &candidate) { return candidate.type == type; });
+    const auto instance = program.findClassByType(type);
     if (instance == program.classInstances().end() ||
         instance->traits.containsBorrowedState)
       return false;

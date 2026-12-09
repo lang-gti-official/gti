@@ -2584,9 +2584,7 @@ const SemanticType *functionPointerSignature(const MirProgram &program,
   if (type.kind != SemanticType::Class || type.arguments.size() != 1 ||
       !type.valueArguments.empty())
     return nullptr;
-  const auto owner = std::find_if(
-      program.classInstances().begin(), program.classInstances().end(),
-      [&](const auto &row) { return row.type == type; });
+  const auto owner = program.findClassByType(type);
   if (owner == program.classInstances().end() ||
       owner->compilerCapability != CompilerCapabilityTypeKind::FunctionPointer)
     return nullptr;

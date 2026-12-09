@@ -2093,12 +2093,7 @@ verifyHirProgramPlans(const SemanticModel &semantics,
         const auto publishedOwner =
             construction == nullptr
                 ? program.classInstances().end()
-                : std::find_if(program.classInstances().begin(),
-                               program.classInstances().end(),
-                               [&](const auto &candidate) {
-                                 return candidate.type ==
-                                        construction->constructedType;
-                               });
+                : program.findClassByType(construction->constructedType);
         const bool valid =
             entry.source != nullptr && !entry.source->value() &&
             proof->source() == entry.source &&

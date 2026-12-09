@@ -5165,7 +5165,8 @@ private:
                                         const SemanticType &objectType) const;
 
   Symbol functionSymbol(const FunctionDecl &function,
-                        const std::vector<std::string> &scope);
+                        const std::vector<std::string> &scope,
+                        bool method = false);
 
   void validateFunctionPacks(
       const FunctionDecl &function,
@@ -7623,6 +7624,7 @@ private:
     // once asked. Shared with the forks that share the declarations.
     struct TypeFacts {
       std::optional<SemanticTypeTraits> traits;
+      std::optional<bool> activeCleanup;
       std::optional<std::optional<std::vector<StoredReferencePath>>> paths;
       std::optional<std::optional<std::vector<StoredReferencePath>>> inventory;
       // Generic enums among its parts, which each model asked must record.
@@ -8116,7 +8118,10 @@ private:
     // being analysed, one entry per open leaf. They are appended after that
     // leaf's own diagnostics so the result reads in source order.
     std::vector<std::vector<Diagnostic>> heldDiagnostics;
-    std::unordered_set<const FunctionDecl *> lexicallyReachableFunctions;
+    // Every function the body phase's walk can reach. Syntax, so the
+    // request's workers share it.
+    std::shared_ptr<const std::unordered_set<const FunctionDecl *>>
+        lexicallyReachableFunctions;
     SemanticType currentType = SemanticType::Unknown;
     SemanticType currentReturnType = SemanticType::Unknown;
     std::optional<ClassId> currentClass;
@@ -8424,8 +8429,8 @@ private:
   BodyFlowState &lexicalBodyFlow = requestSession.lexicalBodyFlow;
   std::vector<std::vector<Diagnostic>> &heldDiagnostics =
       requestSession.heldDiagnostics;
-  std::unordered_set<const FunctionDecl *> &lexicallyReachableFunctions =
-      requestSession.lexicallyReachableFunctions;
+  std::shared_ptr<const std::unordered_set<const FunctionDecl *>>
+      &lexicallyReachableFunctions = requestSession.lexicallyReachableFunctions;
   // Analyses one deferred body in its own declaration context.
   void analyzeDeferredBody(RequestSessionState::DeferredBody body);
 
@@ -8487,7 +8492,9 @@ private:
   bool enterLexicalClass(const ClassDecl &classDecl, SourceUnitId unit);
   void exitLexicalFrame();
   void processLexicalLeaf(const StmtPtr &statement, bool measure);
-  void indexLexicallyReachableFunctions(const StmtList &declarations);
+  void indexLexicallyReachableFunctions(
+      const StmtList &declarations,
+      std::unordered_set<const FunctionDecl *> &functions) const;
   [[nodiscard]] bool lexicalAdvanceAllowed() const {
     // A local executable region does not itself grant callable-body demand
     // advancement to a namespace/field initializer. Keep the actual callable

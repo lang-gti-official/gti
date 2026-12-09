@@ -2686,7 +2686,8 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
     // rejections are the program's diagnostics, not internal errors.
     MirBorrowCheck check = mirBorrowDiagnostics(mir, result.mir, result.hir);
     persistentStorageRejection(check, result.mir, result.hir);
-    if (!check.diagnostics.empty() && !check.internal) {
+    // Another body's failure can follow from the one rejected here.
+    if (!check.diagnostics.empty()) {
       result.semanticValid = false;
       result.mirBorrowRejected = true;
       for (Diagnostic &diagnostic : check.diagnostics)

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gti/class_type_index.h"
 #include "gti/failure_metadata.h"
 #include "gti/hir.h"
 #include <map>
@@ -2148,6 +2149,11 @@ public:
     return classes;
   }
 
+  [[nodiscard]] std::vector<MirClassInstance>::const_iterator
+  findClassByType(const SemanticType &type) const {
+    return classesByType_.find(classes, type);
+  }
+
   [[nodiscard]] const std::vector<MirPayloadEnum> &payloadEnums() const {
     return payloadEnums_;
   }
@@ -2289,6 +2295,7 @@ private:
   std::vector<MirPayloadEnum> payloadEnums_;
   std::vector<MirIntegralEnum> integralEnums_;
   std::vector<MirClassInstance> classes;
+  ClassTypeIndex classesByType_;
   // Only authenticated bodyless declarations may carry this contract.
   std::unordered_set<HirFunctionInstanceId> noAmbientStorageImports_;
   // Unlike a scalar facade, this is an ordinary GTI definition checked in

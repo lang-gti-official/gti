@@ -2192,9 +2192,7 @@ private:
         leaf = SemanticType(leaf.arguments.front());
       }
       schedule.leafType = leaf;
-      const auto owner = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &candidate) { return candidate.type == leaf; });
+      const auto owner = program.findClassByType(leaf);
       std::optional<HirDestructorInstanceId> destructor;
       if (owner != program.classInstances().end()) {
         schedule.leafClassInstance = owner->id;
@@ -2273,11 +2271,7 @@ private:
       }
       if (value.kind != SemanticType::Class)
         return std::nullopt;
-      const auto pointee = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const HirClassInstance &candidate) {
-            return candidate.type == type.arguments.front();
-          });
+      const auto pointee = program.findClassByType(type.arguments.front());
       if (pointee != program.classInstances().end() && pointee->polymorphic)
         return MirDropType{.type = type,
                            .uniquePointeeClass = pointee->id,
@@ -2310,11 +2304,7 @@ private:
     }
     if (type.kind != SemanticType::Class)
       return std::nullopt;
-    const auto owner = std::find_if(program.classInstances().begin(),
-                                    program.classInstances().end(),
-                                    [&](const HirClassInstance &candidate) {
-                                      return candidate.type == type;
-                                    });
+    const auto owner = program.findClassByType(type);
     if (owner != program.classInstances().end() &&
         owner->compilerCapability == CompilerCapabilityTypeKind::SharedOwner) {
       if (type.arguments.size() != 1)
@@ -2636,11 +2626,7 @@ private:
         return lambda->traits;
     }
     if (type.kind == SemanticType::Class) {
-      const auto instance = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const HirClassInstance &candidate) {
-            return candidate.type == type;
-          });
+      const auto instance = program.findClassByType(type);
       if (instance != program.classInstances().end()) {
         return instance->traits;
       }
@@ -2689,11 +2675,7 @@ private:
     if (type.kind != SemanticType::Class) {
       return std::nullopt;
     }
-    const auto instance = std::find_if(program.classInstances().begin(),
-                                       program.classInstances().end(),
-                                       [&](const HirClassInstance &candidate) {
-                                         return candidate.type == type;
-                                       });
+    const auto instance = program.findClassByType(type);
     if (instance == program.classInstances().end()) {
       return std::nullopt;
     }
@@ -5378,11 +5360,7 @@ private:
               complete &=
                   appendChildren(capture.type, capture.bindingSymbol, nullptr);
         } else {
-          const auto owner = std::find_if(
-              program.classInstances().begin(), program.classInstances().end(),
-              [&](const HirClassInstance &candidate) {
-                return candidate.type == current;
-              });
+          const auto owner = program.findClassByType(current);
           complete = owner != program.classInstances().end();
           if (complete) {
             for (const auto &base : owner->bases) {
@@ -6634,14 +6612,9 @@ private:
       loan.lifecycleBound = true;
     const MirPlace *source = output.findPlace(loan.source);
     // Semantics' sole path is exact only for base-free classes.
-    const auto instance =
-        carrier == nullptr
-            ? program.classInstances().end()
-            : std::find_if(program.classInstances().begin(),
-                           program.classInstances().end(),
-                           [&](const HirClassInstance &candidate) {
-                             return candidate.type == carrier->info.type;
-                           });
+    const auto instance = carrier == nullptr
+                              ? program.classInstances().end()
+                              : program.findClassByType(carrier->info.type);
     const bool derivedClass =
         instance != program.classInstances().end() && !instance->bases.empty();
     if (loan.designatedFields.empty() && entries.size() == 1 &&
@@ -7744,11 +7717,7 @@ private:
         value.info.type.kind != SemanticType::Class ||
         !value.info.traits.copyable || value.info.traits.containsBorrowedState)
       return false;
-    const auto owner = std::find_if(program.classInstances().begin(),
-                                    program.classInstances().end(),
-                                    [&](const HirClassInstance &candidate) {
-                                      return candidate.type == value.info.type;
-                                    });
+    const auto owner = program.findClassByType(value.info.type);
     return owner != program.classInstances().end() &&
            !owner->requiresActiveCleanup;
   }
@@ -9416,11 +9385,7 @@ private:
                      alternative.payloadTypes[index], &guard);
           }
       } else {
-        const auto owner = std::find_if(program.classInstances().begin(),
-                                        program.classInstances().end(),
-                                        [&](const HirClassInstance &candidate) {
-                                          return candidate.type == current;
-                                        });
+        const auto owner = program.findClassByType(current);
         if (owner == program.classInstances().end())
           return std::nullopt;
         const bool validatedNative = owner->cAbiRecord && owner->cAbiLayout;
@@ -9687,11 +9652,7 @@ private:
       if (std::find(visiting.begin(), visiting.end(), current) !=
           visiting.end())
         return false;
-      const auto instance = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const HirClassInstance &candidate) {
-            return candidate.type == current;
-          });
+      const auto instance = program.findClassByType(current);
       if (instance == program.classInstances().end())
         return false;
       visiting.push_back(current);
@@ -9723,11 +9684,7 @@ private:
         exact = false;
         return;
       }
-      const auto instance = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const HirClassInstance &candidate) {
-            return candidate.type == current;
-          });
+      const auto instance = program.findClassByType(current);
       if (instance == program.classInstances().end()) {
         exact = false;
         return;
@@ -10135,9 +10092,7 @@ private:
       }
       if (std::find(visiting.begin(), visiting.end(), type) != visiting.end())
         return 2;
-      const auto owner = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &candidate) { return candidate.type == type; });
+      const auto owner = program.findClassByType(type);
       if (owner == program.classInstances().end())
         return 2;
       if (owner->kind == ClassKind::Union || owner->cAbiRecord ||
@@ -10191,6 +10146,31 @@ private:
            place->projections.front().kind == MirProjectionKind::Dereference &&
            std::find(accessor.carriers.begin(), accessor.carriers.end(),
                      place->binding) != accessor.carriers.end();
+  }
+
+  // An object that stores a reference to opaque owning storage borrows that
+  // storage, not what its elements refer to.
+  [[nodiscard]] bool borrowsOwningArgument(const HirValue &value) {
+    const auto arguments = callArgumentValues(value);
+    if (value.borrowOrigin != BorrowOriginKind::Argument ||
+        value.borrowArgument >= arguments.size() ||
+        value.borrowArgument >= value.parameterTypes.size() ||
+        value.parameterTypes[value.borrowArgument].kind !=
+            SemanticType::Reference ||
+        value.info.category != ValueCategory::Value ||
+        value.info.type.kind != SemanticType::Class ||
+        !value.info.traits.containsBorrowedState)
+      return false;
+    const auto *argument = findValue(arguments[value.borrowArgument]);
+    const auto *held =
+        argument ? output.findLoan(loanForValue(argument->id)) : nullptr;
+    const auto *place =
+        argument ? output.findPlace(placeForValue(argument->id)) : nullptr;
+    return held && held->kind == MirLoanKind::Stored && place &&
+           place->root == MirPlaceRootKind::Binding &&
+           place->type.kind == SemanticType::Class &&
+           argument->info.type.kind == SemanticType::Class &&
+           !argument->info.traits.containsBorrowedState;
   }
 
   [[nodiscard]] MirPlaceId borrowOriginPlace(const HirValue &value,
@@ -10487,6 +10467,8 @@ private:
             return canonicalBorrowSource(held->source);
           return selectedArgument;
         }
+        if (borrowsOwningArgument(value))
+          return canonicalBorrowSource(selectedArgument);
         // A text view relayed from a reference formal's text field holds the
         // text of that field, which the function's field contract tracks
         // (L-OWN-02), as a receiver's text field's does: keep the field
@@ -11588,6 +11570,9 @@ private:
           !(mappedValue && isRangeIteratorValue(*mappedValue)))
         originLoan = alias->storedDependency;
     }
+    const bool owningArgument = borrowsOwningArgument(value);
+    if (owningArgument)
+      originLoan = 0;
     MirInstruction originCall = call;
     if (sourceReceiver) {
       originCall.receiver = sourceReceiver;
@@ -12057,10 +12042,16 @@ private:
         // An abstract entry group stays the separate stored dependency.
         const bool localTextReferent =
             mappedTextReferent && !output.loans[originLoan - 1].entry;
+        // An element reached through a cursor over an exclusive reborrow.
+        const auto *reborrowed = output.findLoan(held.parent);
+        const bool exclusiveChild =
+            held.kind == MirLoanKind::Stored && !held.entry && reborrowed &&
+            reborrowed->access == AccessMode::Mutable &&
+            held.source == origin && held.additionalDependencies.empty();
         if ((derivedCallResult || derivedOriginCarrier) &&
             !carrierShellOrigin &&
             !(shellReference && !localTextReferent &&
-              output.loans[originLoan - 1].kind == MirLoanKind::Stored)) {
+              held.kind == MirLoanKind::Stored && !exclusiveChild)) {
           parent = originLoan;
         }
       }
@@ -12485,7 +12476,8 @@ private:
         valid = false;
       const MirLoanId dependencyLoan =
           originLoan != 0 ? originLoan
-          : value.borrowOrigin == BorrowOriginKind::Argument &&
+          : !owningArgument &&
+                  value.borrowOrigin == BorrowOriginKind::Argument &&
                   value.borrowArgument < arguments.size()
               ? loanForValue(arguments[value.borrowArgument])
               : 0;
@@ -15654,13 +15646,97 @@ private:
     return held;
   }
 
+  // A call that stores in ways its summary does not relate to its inputs may
+  // pass on anything they hold.
+  template <class Callable, class Targets>
+  void retainAssumedStores(const HirValue &value,
+                           const std::vector<HirValueId> &arguments,
+                           const Callable &target, Targets targets) {
+    if (!retainingAnalysis)
+      return;
+    auto inputs = arguments;
+    if (const auto receiver = receiverValue(value))
+      inputs.push_back(*receiver);
+    BindingLoanSet held;
+    for (const auto input : inputs) {
+      const auto groups = loansForValue(input).groups;
+      held.groups.insert(groups.begin(), groups.end());
+    }
+    if (held.groups.empty())
+      return;
+    const auto stores = targets();
+    if (!stores)
+      return;
+    std::set<HirBindingId> destinations;
+    const auto owners = [&](const MirLoan &loan) {
+      std::vector<HirBindingId> found;
+      const auto add = [&](MirPlaceId id) {
+        if (const auto *place = output.findPlace(id);
+            place && place->root == MirPlaceRootKind::Binding)
+          found.push_back(place->binding);
+      };
+      add(loan.source);
+      for (const auto &dependency : loan.additionalDependencies)
+        add(dependency.source);
+      return found;
+    };
+    for (const auto &root : *stores) {
+      if (root == mirCallerReach) {
+        for (const auto id : held.groups)
+          if (const auto *loan = output.findLoan(id))
+            for (const auto owner : owners(*loan))
+              destinations.insert(owner);
+        continue;
+      }
+      const auto index =
+          root.kind == MirPlaceRootKind::This
+              ? std::nullopt
+              : mirRetainingParameterIndex(target.body, target.parameterTypes,
+                                           target.parameterBindings, root);
+      const auto input = root.kind == MirPlaceRootKind::This
+                             ? receiverValue(value)
+                         : index && *index < arguments.size()
+                             ? std::optional<HirValueId>{arguments[*index]}
+                             : std::nullopt;
+      const auto *place =
+          input ? output.findPlace(placeForValue(*input)) : nullptr;
+      if (place && place->root == MirPlaceRootKind::Binding)
+        destinations.insert(place->binding);
+    }
+    held = withOwnerContents(std::move(held));
+    for (const auto destination : destinations) {
+      const auto *binding = findBinding(destination);
+      if (!binding || binding->info.type.kind == SemanticType::Reference ||
+          !mirTypeMayHoldDependencies(binding->info.type, binding->info.traits))
+        continue;
+      BindingLoanSet retained;
+      for (const auto id : held.groups) {
+        const auto *loan = output.findLoan(id);
+        const auto sources = loan ? owners(*loan) : std::vector<HirBindingId>{};
+        if (loan && loan->kind == MirLoanKind::Stored &&
+            loan->access == AccessMode::ReadOnly && !loan->escapes &&
+            std::find(sources.begin(), sources.end(), destination) ==
+                sources.end())
+          retained.groups.insert(id);
+      }
+      retainStoredGroups(destination, std::move(retained), true, true);
+    }
+  }
+
   // A retaining source call transfers value dependencies into caller storage.
   // Keep the original groups and their scopes, just as for a direct store;
   // this does not create permission or infer retention from a nominal type.
   void retainCallStores(const HirValue &value,
                         const std::vector<HirValueId> &arguments) {
-    if (!retainingProgram || !value.functionTarget ||
-        value.dispatch != CallDispatch::Static)
+    if (!retainingProgram || value.dispatch != CallDispatch::Static)
+      return;
+    if (value.lambdaTarget)
+      if (const auto *target =
+              retainingProgram->findLambda(*value.lambdaTarget))
+        retainAssumedStores(value, arguments, *target, [&] {
+          return retainingAnalysis->lambdaTargets(target->id);
+        });
+    if (!value.functionTarget)
       return;
     const auto *target =
         retainingProgram->findFunctionInstance(*value.functionTarget);
@@ -15687,6 +15763,10 @@ private:
     if (!carries)
       return;
     const auto &effects = callRetention(*target);
+    if (!effects.complete)
+      retainAssumedStores(value, arguments, *target, [&] {
+        return retainingAnalysis->functionTargets(target->id);
+      });
     // Partial summaries only add obligations. They never grant storage or
     // return permission, but an unrelated unknown effect cannot erase a
     // witnessed transfer into caller-owned storage.

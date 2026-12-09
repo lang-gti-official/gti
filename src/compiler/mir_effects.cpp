@@ -1942,11 +1942,7 @@ exactWholeObjectVirtualTarget(const MirProgram &program, const MirBody &body,
   } else if (instruction.kind == MirInstructionKind::Construct ||
              instruction.kind == MirInstructionKind::InitializeBase) {
     if (mir_detail::generatedDefaultConstruction(instruction)) {
-      const auto owner = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &candidate) {
-            return candidate.type == instruction.info.type;
-          });
+      const auto owner = program.findClassByType(instruction.info.type);
       // Bodyless generated construction executes no source callable. A real
       // field/base schedule retains its separately selected constructor.
       if (owner != program.classInstances().end() &&
@@ -2087,11 +2083,8 @@ std::optional<MirDropType> mirUniqueCleanupType(const MirProgram &program,
   std::unordered_set<HirClassInstanceId> visiting;
   const auto classFor =
       [&](const SemanticType &selected) -> const MirClassInstance * {
-    for (const auto &candidate : program.classInstances())
-      if (candidate.type.classId == selected.classId &&
-          candidate.type == selected)
-        return &candidate;
-    return nullptr;
+    const auto found = program.findClassByType(selected);
+    return found == program.classInstances().end() ? nullptr : &*found;
   };
   const auto derive =
       [&](const auto &self,

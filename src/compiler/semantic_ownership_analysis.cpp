@@ -190,7 +190,8 @@ auto SemanticVisitor::Impl::containsBorrowedState(
     const SemanticType &type) const -> bool {
   if (auto *checked = checkedPackageTraits(type))
     return checked->containsBorrowedState;
-  if (type.kind == SemanticType::Class || type.kind == SemanticType::Enum)
+  if (catalog.typeFacts &&
+      (type.kind == SemanticType::Class || type.kind == SemanticType::Enum))
     return typeTraits(type).containsBorrowedState;
   // Ownership classification is complete before typeTraits adds concurrency
   // transfer and sharing capabilities.
@@ -288,6 +289,14 @@ auto SemanticVisitor::Impl::lambdaTraitsForCaptures(
     result.moveAssignable = false;
   }
   return result;
+}
+
+auto SemanticVisitor::Impl::requiresActiveCleanupFor(
+    const SemanticType &type) const -> bool {
+  return typeFact(type, &SemanticCatalog::TypeFacts::activeCleanup, [&] {
+    ActiveCleanupQuery query;
+    return requiresActiveCleanup(type, query);
+  });
 }
 
 auto SemanticVisitor::Impl::requiresActiveCleanup(
@@ -14682,7 +14691,41 @@ auto SemanticVisitor::Impl::analyzeIntrinsicCall(
               expr, element.classId, element.arguments, element.valueArguments,
               constructorArguments, expr.paren(), false, false, nullptr, false,
               ownedConstruction);
-        else if (!containsOpenTypeParameter(element))
+        // An argument pack holds copies that last for the call, so the object
+        // cannot keep a reference to one.
+        const auto *construction =
+            ownedConstruction ? semanticModel.findConstruction(expr) : nullptr;
+        if (construction &&
+            construction->borrowOrigin == BorrowOriginKind::Argument) {
+          auto kept = construction->borrowArguments;
+          if (kept.empty())
+            kept.push_back(construction->borrowArgument);
+          if (std::any_of(kept.begin(), kept.end(), [&](std::size_t index) {
+                if (index >= construction->parameterTypes.size() ||
+                    index >= constructorArguments.size() ||
+                    !constructorArguments[index].forwardedPackElement ||
+                    constructorArguments[index].type.kind ==
+                        SemanticType::Reference)
+                  return false;
+                const auto &type = construction->parameterTypes[index];
+                return type.kind == SemanticType::Reference &&
+                       type.arguments.size() == 1 &&
+                       !containsBorrowedState(type.arguments.front());
+              })) {
+            Diagnostic diagnostic = makeDiagnostic(
+                "GTI-S2045", DiagnosticPhase::Semantics, expr.paren(),
+                "The new object would keep a reference to a copy of its "
+                "argument, which lasts only for this call.");
+            diagnostic.hints.emplace_back(
+                "Make the object first and pass it in, such as with "
+                "'push_back'.");
+            diagnostics.push_back(std::move(diagnostic));
+            currentType = SemanticType::Unknown;
+            return;
+          }
+        }
+        if (element.kind != SemanticType::Class &&
+            !containsOpenTypeParameter(element))
           validateStorageValueConstruction(expr, element, constructorArguments);
       }
       preserveStorageConstructorParameters(semanticModel, expr, argumentOffset,
