@@ -2272,15 +2272,22 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           while (deref < place->projections.size() &&
                  place->projections[deref].kind == MirProjectionKind::Field)
             ++deref;
+          // Every whole place of the binding is an owned value: a reference
+          // binding's root holds what it points through instead.
+          const auto whole = [&](const MirPlace &candidate) {
+            return candidate.root == MirPlaceRootKind::Binding &&
+                   candidate.binding == place->binding &&
+                   candidate.projections.empty();
+          };
           const bool owned =
-              std::any_of(body.places.begin(), body.places.end(),
-                          [&](const MirPlace &whole) {
-                            return whole.root == MirPlaceRootKind::Binding &&
-                                   whole.binding == place->binding &&
-                                   whole.projections.empty() &&
-                                   !whole.capture &&
-                                   whole.type.kind != SemanticType::Reference;
-                          });
+              std::any_of(body.places.begin(), body.places.end(), whole) &&
+              std::none_of(body.places.begin(), body.places.end(),
+                           [&](const MirPlace &candidate) {
+                             return whole(candidate) &&
+                                    (candidate.capture ||
+                                     candidate.type.kind ==
+                                         SemanticType::Reference);
+                           });
           if (owned && deref < place->projections.size() &&
               place->projections[deref].kind ==
                   MirProjectionKind::Dereference &&
