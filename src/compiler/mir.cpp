@@ -3562,37 +3562,6 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                                   place.traits.containsBorrowedState);
                         });
   };
-  // Borrows of storage this body names: its locals, its own fields, what a
-  // reference parameter refers to, or what a reference held in that storage
-  // refers to. A root that already holds such a reference may keep a borrow
-  // of its referent; another root's caller cannot see that it does.
-  const auto unknownCandidates = [&](const MirCarrierRoot &target) {
-    std::vector<MirLoanId> candidates;
-    for (const auto &loan : body.loans) {
-      const auto *source = body.findPlace(loan.source);
-      if (!source || source->capture ||
-          (source->root != MirPlaceRootKind::Binding &&
-           source->root != MirPlaceRootKind::This))
-        continue;
-      const bool formal = !source->projections.empty() &&
-                          source->projections.front().kind ==
-                              MirProjectionKind::Dereference &&
-                          source->root == MirPlaceRootKind::Binding;
-      const bool held = std::any_of(
-          source->projections.begin() + (formal ? 1 : 0),
-          source->projections.end(), [](const auto &part) {
-            return part.kind != MirProjectionKind::Field &&
-                   part.kind != MirProjectionKind::Index;
-          });
-      const bool sameRoot =
-          target.kind == source->root &&
-          (source->root == MirPlaceRootKind::This ||
-           target.identity == source->binding);
-      if (!held || !sameRoot)
-        candidates.push_back(loan.id);
-    }
-    return candidates;
-  };
   // An unknown read may hold any of them.
   const auto keptReferents = [&] {
     std::vector<MirLoanId> kept;
@@ -5695,10 +5664,9 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
       if (const auto stored = carried.storeInputsByTarget.find(instruction.id);
           !instruction.tombstone && stored != carried.storeInputsByTarget.end())
         for (const auto &[target, held] : stored->second)
-          if (mirCallerStorage(body, target) || mirMovedFormal(body, target))
-            // A value the flow cannot follow may hold any borrow of storage
-            // this body names; it proves none of them absent.
-            for (const auto loan : held ? *held : unknownCandidates(target)) {
+          if (held &&
+              (mirCallerStorage(body, target) || mirMovedFormal(body, target)))
+            for (const auto loan : *held) {
               const bool text = bodyText(loan);
               if ((!text && !bodyReference(instruction, target, loan) &&
                    !keptReferent(loan)) ||
