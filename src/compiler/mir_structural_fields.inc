@@ -334,7 +334,8 @@ MIR_RECEIPT_FIELDS(MirFieldDrop, field, symbol, type, requiresActiveCleanup)
 MIR_RECEIPT_FIELDS(
     MirFunctionContract, id, declaration, typeArguments, valueArguments, owner,
     returnType, parameterTypes, ownerlessTextParameters, ownerlessTextFields,
-    publishedTextFields, dependentTextReturn, parameterBindings, entryKind,
+    publishedTextFields, declaredStores, dependentTextReturn, parameterBindings,
+    entryKind,
     entryArgumentAppendTarget, staticMember, receiverMutability,
     overloadedOperator, constexprFunction, proceduralFunction, requiresUnsafe,
     neverReturns, tracksCaller, codegenAttributes, cThreadOperation,
@@ -403,6 +404,7 @@ MIR_RECEIPT_FIELDS(MirUnionFieldLayout, field, type, sizeBytes,
 MIR_RECEIPT_FIELDS(MirUnionLayout, sizeBytes, abiAlignmentBytes, fields)
 MIR_RECEIPT_FIELDS(OwnedPointeeProjection, fields, borrowIntrinsic)
 MIR_RECEIPT_FIELDS(OwnerlessTextField, receiver, parameter, field, payload)
+MIR_RECEIPT_FIELDS(DeclaredStore, destination, source, permitted, assumed)
 MIR_RECEIPT_FIELDS(PublishedTextField, parameter, field)
 MIR_RECEIPT_FIELDS(ForeignStorageInfo, symbol, type, access, externalSymbol)
 MIR_RECEIPT_FIELDS(TargetInfo, os, vendor, arch, dataLayout, executionProfile,

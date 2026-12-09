@@ -742,6 +742,7 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       continue;
     if (error.borrow.kind == MirBorrowRejectionKind::UnrepresentedRetention ||
         error.borrow.kind == MirBorrowRejectionKind::CallerRetention ||
+        error.borrow.kind == MirBorrowRejectionKind::UndeclaredStore ||
         error.borrow.kind == MirBorrowRejectionKind::ErasedRetention) {
       std::optional<SourceSpan> span = error.source;
       const auto [lowered, source] =
@@ -759,6 +760,32 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                   span = tokenSpan(token);
               }
             }
+      if (span &&
+          error.borrow.kind == MirBorrowRejectionKind::UndeclaredStore) {
+        const auto name = [&](std::size_t input) -> std::string {
+          if (input == 0)
+            return "this";
+          for (const auto &candidate : hir.functionInstances())
+            if (candidate.id == error.body.owner &&
+                candidate.source != nullptr &&
+                input <= candidate.source->parameters().size())
+              return candidate.source->parameters()[input - 1].name.lexeme;
+          return "parameter " + std::to_string(input);
+        };
+        const std::string destination = name(error.borrow.storeDestination);
+        const std::string source = name(error.borrow.storeSource);
+        const std::size_t before = check.diagnostics.size();
+        add(*span,
+            "This stores '" + source + "' in '" + destination +
+                "', but the function's lifetimes do not say that '" + source +
+                "' lives as long as what '" + destination + "' holds.",
+            "GTI-S2127");
+        if (check.diagnostics.size() > before)
+          check.diagnostics.back().hints.emplace_back(
+              "Give '" + source + "' the lifetime that '" + destination +
+              "' holds, or require 'outlives' between their lifetimes.");
+        continue;
+      }
       if (span) {
         add(*span,
             error.borrow.kind == MirBorrowRejectionKind::ErasedRetention

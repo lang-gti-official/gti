@@ -1531,6 +1531,7 @@ struct MirFunctionContract {
   std::vector<OwnerlessTextField> ownerlessTextFields;
   // Formals a returned fresh value holds in a direct text field (L-OWN-02).
   std::vector<PublishedTextField> publishedTextFields;
+  std::vector<DeclaredStore> declaredStores;
   // The returned value views the referent of read-only reference formal
   // returnBorrowParameter at the one returnBorrowFields path (L-OWN-02).
   bool dependentTextReturn = false;

@@ -2894,6 +2894,52 @@ private:
     return effect->second;
   }
 
+  // A body stores an input only where its signature's lifetimes allow (RFC
+  // 0004). The stores are derived from the body, so a helper's count too.
+  void verifyDeclaredStores(const MirFunctionInstance &function) {
+    if (function.declaredStores.empty() ||
+        function.definitionKind != MirDefinitionKind::Source ||
+        program.checkedPackageDefinition(function.id))
+      return;
+    const auto input =
+        [&](const MirCarrierRoot &root) -> std::optional<std::size_t> {
+      if (root.kind == MirPlaceRootKind::This)
+        return 0;
+      const auto index =
+          mirRetainingParameterIndex(function.body, function.parameterTypes,
+                                     function.parameterBindings, root);
+      return index ? std::optional{*index + 1} : std::nullopt;
+    };
+    for (const auto &block : function.body.blocks)
+      for (const auto &instruction : block.instructions) {
+        const auto &writes = retainedBy(function).writeEffects;
+        const auto found = writes.find(instruction.id);
+        if (instruction.tombstone || found == writes.end())
+          continue;
+        for (const auto &effect : found->second)
+          for (const auto &store : function.declaredStores)
+            if (!store.permitted &&
+                (store.source == 0 ||
+                 (store.source <= function.parameterTypes.size() &&
+                  mirTypeMayHoldBorrow(
+                      program, function.parameterTypes[store.source - 1]))) &&
+                input(effect.destination) == store.destination &&
+                input(effect.source) == store.source) {
+              result.errors.push_back(
+                  {.bodyKind = function.body.kind,
+                   .owner = function.id,
+                   .block = block.id,
+                   .instruction = instruction.id,
+                   .message = "a body stores an input its signature's "
+                              "lifetimes do not allow",
+                   .borrow = {.kind = MirBorrowRejectionKind::UndeclaredStore,
+                              .storeDestination = store.destination,
+                              .storeSource = store.source}});
+              return;
+            }
+      }
+  }
+
   // Text that an object carries moves with it. A callee whose stores are not
   // resolved may keep the object, and this body would no longer know it.
   void verifyMovedText(const TextBody &context, std::size_t owner,
@@ -4252,6 +4298,7 @@ MirVerificationResult TextContracts::verify() {
   for (const auto &function : program.functionInstances()) {
     const TextBody context = functionContext(function);
     (void)scan(context, function.id, true);
+    verifyDeclaredStores(function);
     verifyViewedText(context, function.id,
                      function.staticMember ? std::nullopt : function.owner);
     verifyDependentTextCarriers(context, function.id);

@@ -1,0 +1,12 @@
+// Each instance of a generic function is checked against its signature.
+import std.string;
+import std.vector;
+void add<T, lifetime a, lifetime b>(mut std::vector<std::string_view<a>>& list, std::string_view<b> text, T other) {
+  list.push_back(text); //~ ERROR GTI-S2127
+}
+int main() {
+  std::string owner{"text"};
+  mut std::vector<std::string_view> list{};
+  add(list, owner.view(), 1);
+  return 0;
+}

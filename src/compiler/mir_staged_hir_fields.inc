@@ -77,7 +77,7 @@ MIR_RECEIPT_FIELDS(
     HirFunctionInstance, id, sourceUnit, declaration, source, owner,
     typeArguments, valueArguments, returnType, parameterTypes,
     ownerlessTextParameters, ownerlessTextFields, publishedTextFields,
-    dependentTextReturn, ownerlessTextContractProof, parameterBindings,
+    declaredStores, dependentTextReturn, ownerlessTextContractProof, parameterBindings,
     entryKind, entryArgumentAppendTarget, returnBorrowOrigin,
     explicitReturnBorrowOrigin, returnBorrowParameter, returnBorrowAccess,
     returnBorrowParameters, returnBorrowFields, completeReturnBorrow,

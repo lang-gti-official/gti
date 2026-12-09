@@ -43,6 +43,9 @@ enum class MirBorrowRejectionKind {
   OwnerlessRequirement,
   // Storage that outlives a body keeps text borrowed within it.
   CallerRetention,
+  // A body stores one input in another that its signature's lifetimes do not
+  // say it may be stored in.
+  UndeclaredStore,
 };
 
 struct MirBorrowRejection {
@@ -58,6 +61,9 @@ struct MirBorrowRejection {
   // this witness from verification rather than guessing from all descendants
   // when rendering the diagnostic (some may already have ended).
   MirLoanId conflictingLoan = 0;
+  // UndeclaredStore: the inputs, numbered as in DeclaredStore.
+  std::size_t storeDestination = 0;
+  std::size_t storeSource = 0;
 
   friend bool operator==(const MirBorrowRejection &,
                          const MirBorrowRejection &) = default;

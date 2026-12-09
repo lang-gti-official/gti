@@ -709,6 +709,35 @@ reference packs that construct borrowed carriers need further integration. Named
 reference storage; its typed-storage obligations remain the dependent RFC 0003
 work.
 
+Written lifetimes also say what a function may store. When a `mut` reference
+parameter's type names lifetimes, or a `mut` method's class declares them, the
+body may store another input there only if that input's lifetime is one of
+them or outlives one:
+
+```gti
+void add<lifetime a>(mut std::vector<std::string_view<a>>& list,
+                     std::string_view<a> text) {
+  list.push_back(text);
+}
+
+void wrong<lifetime a, lifetime b>(mut std::vector<std::string_view<a>>& list,
+                                   std::string_view<b> text) {
+  list.push_back(text);  // GTI-S2127: nothing says that b outlives a
+}
+```
+
+A caller assumes that every store the lifetimes allow happens, whatever the
+body does, so a call through an interface is checked too. An input written
+without a lifetime cannot be stored in a destination written with one. A
+destination written without lifetimes is unconstrained, and its callers still
+rely on the body.
+
+This does not yet cover constructors, lambdas, parameter packs, or operations
+whose stores the borrow checker does not model, such as `std::swap`. An input
+naming several lifetimes is accepted if any one of them qualifies. A body
+cannot yet store text it borrows from a reference parameter, such as
+`owner.view()`, even when the lifetimes allow it.
+
 MIR checks every body against signature contracts only, so some programs Rust
 accepts are still rejected, never the reverse:
 

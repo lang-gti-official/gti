@@ -29,6 +29,11 @@ mappedTextStorageLoan(const MirBody &body, const MirLoan &access,
 [[nodiscard]] bool mirTypeMayHoldDependencies(const SemanticType &type,
                                               const SemanticTypeTraits &traits);
 
+// Whether a value of this type can hold a checked borrow anywhere in it. Raw
+// pointers to untyped memory hold none; unrepresented contents might.
+[[nodiscard]] bool mirTypeMayHoldBorrow(const MirProgram &program,
+                                        const SemanticType &type);
+
 // A known empty set is ownerless; unknown must never be treated as empty.
 // These are MIR loan groups, not runtime state or lifetime parameter names.
 using MirCarriedLoans = std::optional<std::vector<MirLoanId>>;

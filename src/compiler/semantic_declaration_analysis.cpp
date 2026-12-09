@@ -11033,6 +11033,9 @@ auto SemanticVisitor::Impl::publishCallableDeclaration(
         declaration->parameterTypes);
   }
   FunctionInfo projected = projectCallableDeclaration(*declaration);
+  if (declaration->syntax != nullptr)
+    projected.declaredStores =
+        declaredStores(*declaration->syntax, declaration->ownerClass);
   // Blocking atomic operations share the existing transitive thread-runtime
   // requirement. Scalar atomic storage and arithmetic need no profile opt-in.
   if (unit && unit->checkedFunctions && !function.name().generated &&

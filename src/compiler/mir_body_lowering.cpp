@@ -15626,13 +15626,17 @@ private:
   // this does not create permission or infer retention from a nominal type.
   void retainCallStores(const HirValue &value,
                         const std::vector<HirValueId> &arguments) {
-    if (!retainingProgram || !value.functionTarget ||
-        value.dispatch != CallDispatch::Static)
+    if (!retainingProgram || !value.functionTarget)
       return;
     const auto *target =
         retainingProgram->findFunctionInstance(*value.functionTarget);
-    if (!target || (target->definitionKind != MirDefinitionKind::Source &&
-                    !retainingProgram->checkedPackageDefinition(target->id)))
+    // An interface call stores what its signature declares.
+    const bool declared = target && !target->declaredStores.empty();
+    if (value.dispatch != CallDispatch::Static && !declared)
+      return;
+    if (!target ||
+        (!declared && target->definitionKind != MirDefinitionKind::Source &&
+         !retainingProgram->checkedPackageDefinition(target->id)))
       return;
     const auto actual = [&](MirCarrierRoot root) -> std::optional<HirValueId> {
       if (root.kind == MirPlaceRootKind::This)

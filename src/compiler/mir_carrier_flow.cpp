@@ -1657,8 +1657,17 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                           targets.end());
           }
       }
+      const auto *declared =
+          instruction.kind == MirInstructionKind::Call && program &&
+                  instruction.dispatch == CallDispatch::Virtual &&
+                  instruction.functionTarget
+              ? program->findFunctionInstance(*instruction.functionTarget)
+              : nullptr;
+      // Any override may run, so only the stores its signature declares are
+      // known. They are obligations and never prove there are no others.
+      const bool declaredOnly = declared && !declared->declaredStores.empty();
       if (instruction.kind == MirInstructionKind::Call && program &&
-          instruction.dispatch == CallDispatch::Static &&
+          (instruction.dispatch == CallDispatch::Static || declaredOnly) &&
           instruction.functionTarget) {
         const auto *callee =
             program->findFunctionInstance(*instruction.functionTarget);
@@ -1670,9 +1679,10 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           context.changed(*instruction.functionTarget);
         }
         const auto &effects = cached->second;
-        if (callee && (effects.complete || !effects.effects.empty()) &&
+        const bool completeEffects = effects.complete && !declaredOnly;
+        if (callee && (completeEffects || !effects.effects.empty()) &&
             instruction.operands.size() == callee->parameterTypes.size()) {
-          checkedCallEffects = effects.complete;
+          checkedCallEffects = completeEffects;
           const auto actual = [&](Root root) -> const MirOperand * {
             if (root.kind == MirPlaceRootKind::This)
               return instruction.receiver ? &*instruction.receiver : nullptr;
@@ -1683,7 +1693,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                        ? &instruction.operands[*index]
                        : nullptr;
           };
-          if (effects.complete && effects.returnedOrigins) {
+          if (completeEffects && effects.returnedOrigins) {
             modeledCallReturn = true;
             callReturned = empty();
             expiredCallReturned = empty();
@@ -1697,7 +1707,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           }
           if (const auto parameter =
                   mir_detail::MirFunctionSummary::copiedParameter(*callee);
-              effects.complete && parameter &&
+              completeEffects && parameter &&
               *parameter < instruction.operands.size()) {
             const auto &input = instruction.operands[*parameter];
             const MirOperand *copyInput = &input;
@@ -3359,12 +3369,30 @@ MirRetainingStoreEffects deriveEffects(const MirFunctionInstance &function,
     result.complete = true;
     return result;
   }
-  if (function.definitionKind != MirDefinitionKind::Source ||
-      function.body.kind != MirBodyKind::Function)
-    return result;
-  return deriveSourceEffects(
-      function.body, function.parameterTypes, function.parameterBindings,
-      function.staticMember ? std::nullopt : function.owner, context);
+  if (function.definitionKind == MirDefinitionKind::Source &&
+      function.body.kind == MirBodyKind::Function)
+    result = deriveSourceEffects(
+        function.body, function.parameterTypes, function.parameterBindings,
+        function.staticMember ? std::nullopt : function.owner, context);
+  // Callers depend on the signature: a store it declares may happen whether
+  // or not this body performs it. Generic packs have no declared stores.
+  if (function.parameterBindings.size() == function.parameterTypes.size()) {
+    const auto root = [&](std::size_t input) {
+      return input == 0 ? Root{MirPlaceRootKind::This, 0}
+                        : Root{MirPlaceRootKind::Binding,
+                               function.parameterBindings[input - 1]};
+    };
+    for (const auto &store : function.declaredStores)
+      if (store.permitted && store.assumed &&
+          (store.source == 0 || !context.program ||
+           mirTypeMayHoldBorrow(*context.program,
+                                function.parameterTypes[store.source - 1])))
+        result.effects.push_back({root(store.destination), root(store.source)});
+    std::ranges::sort(result.effects);
+    result.effects.erase(std::ranges::unique(result.effects).begin(),
+                         result.effects.end());
+  }
+  return result;
 }
 
 MirRetainingStoreEffects
@@ -3657,6 +3685,10 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
   }
 }
 } // namespace
+
+bool mirTypeMayHoldBorrow(const MirProgram &program, const SemanticType &type) {
+  return mayStoreBorrow(program, type, true);
+}
 
 struct MirCarrierAnalysis::Impl {
   AnalysisContext context;
