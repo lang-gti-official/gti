@@ -4,7 +4,6 @@
 //@ stdout: alpha
 //@ stdout: entry
 //@ stdout: c
-//@ package-fails: as a library, ownerless text loses its producer evidence (internal compiler error)
 import std.string_view;
 // A view read through a raw pointer, its index or `->` is the view stored
 // there; the pointer formal is not its owner.

@@ -2,7 +2,6 @@
 //@ run-pass
 //@ stdout: 1
 //@ stdout: 2
-//@ package-fails: as a library, a generated constructor loses its default initialization schedule (internal compiler error)
 // A45: a derived class with only a destructor fails to link: Base::Base() is undefined.
 class Base {
 public:

@@ -1,0 +1,1 @@
+Fix false borrow errors and internal compiler errors when a program calls text, view, function-pointer, `expected`, array and constructor code from a compiled library, including the installed standard library.
