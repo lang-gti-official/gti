@@ -80,6 +80,25 @@ bool editors(bool add) {
   return first.text() == "one!!!" && second.text() == "two!";
 }
 
+// Elements of a range differ, so a list can hold a `mut` reference to each.
+bool elements() {
+  mut std::vector<Label> labels{};
+  labels.push_back(Label("one"));
+  labels.push_back(Label("two"));
+  {
+    mut std::vector<Editor> list{};
+    for (mut Label& label : labels) {
+      label.grow();
+      if (label.text().size() > 1)
+        list.push_back(Editor(label));
+    }
+    for (mut Editor& editor : list)
+      editor.grow();
+    list[1].grow();
+  }
+  return labels[0].text() == "one!!" && labels[1].text() == "two!!!";
+}
+
 // The list is filled in a branch or a loop and read after it.
 bool views(bool add) {
   mut std::vector<Label> labels{};
@@ -103,5 +122,7 @@ int main() {
     return 1;
   if (!editors(true))
     return 2;
-  return views(true) ? 0 : 3;
+  if (!elements())
+    return 3;
+  return views(true) ? 0 : 4;
 }

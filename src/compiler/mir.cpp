@@ -3606,7 +3606,7 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
     }
   }
   // A mutable range whose cursor yields each element once lends elements that
-  // do not overlap. A shared group borrowed from one element therefore does not
+  // do not overlap. A group borrowed from one element therefore does not
   // conflict with the traversal after the cursor moves on: not with advancing
   // it, and not with any element it yields later. Until then, the group still
   // names storage the traversal can reach. Every access that is not made
@@ -3703,7 +3703,7 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
         for (const auto &instruction : block.instructions) {
           if (instruction.tombstone || !instruction.loan ||
               !makesView(instruction) || yieldedGroup(*instruction.loan) ||
-              !plainSharedDependency(*instruction.loan) ||
+              !plainStoredDependency(*instruction.loan) ||
               !body.loans[*instruction.loan - 1]
                    .additionalDependencies.empty() ||
               !instruction.borrowFields.empty() ||
@@ -5142,8 +5142,7 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                          block.id, instruction);
         }
         // Handing out a mutable reference hands out all it names. A stored
-        // shared group read through it is not its child, so it does not
-        // suspend it.
+        // group made through it is not its child, so it does not suspend it.
         const MirLoan &lent = body.loans[resolved.loan - 1];
         // A read-only reference binding can only be read through.
         const auto bindsShared = [&] {
@@ -5163,19 +5162,42 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
         if (lent.access == AccessMode::Mutable &&
             (lent.kind == MirLoanKind::Local ||
              lent.kind == MirLoanKind::Parameter ||
-             lent.kind == MirLoanKind::CallResult) &&
-            (resolved.type.kind != SemanticType::Reference ||
-             resolved.type.referenceAccess == AccessMode::Mutable) &&
-            !bindsShared()) {
-          const auto named =
-              canonicalPlace(body, lent.source, bindingLoans, active);
+             lent.kind == MirLoanKind::CallResult)) {
+          const bool writes =
+              (resolved.type.kind != SemanticType::Reference ||
+               resolved.type.referenceAccess == AccessMode::Mutable) &&
+              !bindsShared();
+          std::vector<MirCanonicalPlace> named{
+              canonicalPlace(body, lent.source, bindingLoans, active)};
+          for (const auto &dependency : lent.additionalDependencies)
+            named.push_back(
+                canonicalPlace(body, dependency.source, bindingLoans, active));
           for (const auto id : liveLoanIds()) {
+            const MirLoan &group = body.loans[id - 1];
             if (active[id - 1] == MirLoanFlowState::Inactive ||
-                id == resolved.loan || !plainSharedDependency(id) ||
-                passedElement(id, resolved.loan, instruction) ||
-                !canonicalPlacesOverlap(
-                    named, canonicalPlace(body, body.loans[id - 1].source,
-                                          bindingLoans, active)))
+                id == resolved.loan || !plainStoredDependency(id) ||
+                passedElement(id, resolved.loan, instruction))
+              continue;
+            // What an exclusive group lends is reached through it.
+            const auto held = [&](MirPlaceId source, AccessMode access) {
+              if (access == AccessMode::Mutable
+                      ? mirLoanRetainsDependency(body, resolved.loan, id)
+                      : !writes)
+                return false;
+              const auto place =
+                  canonicalPlace(body, source, bindingLoans, active);
+              return std::any_of(
+                  named.begin(), named.end(), [&](const auto &lentPlace) {
+                    return canonicalPlacesOverlap(lentPlace, place);
+                  });
+            };
+            const auto also = std::find_if(
+                group.additionalDependencies.begin(),
+                group.additionalDependencies.end(), [&](const auto &part) {
+                  return held(part.source, part.access);
+                });
+            const bool primary = held(group.source, group.access);
+            if (!primary && also == group.additionalDependencies.end())
               continue;
             MirVerificationResult rejected =
                 failure(body, owner,
@@ -5185,8 +5207,8 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                         block.id, instruction);
             rejected.errors.back().borrow = {
                 .kind = MirBorrowRejectionKind::Conflict,
-                .write = true,
-                .loanAccess = AccessMode::ReadOnly,
+                .write = writes,
+                .loanAccess = primary ? group.access : also->access,
                 .loan = id,
                 .instruction = MirInstructionKind::CallInput};
             return rejected;
@@ -7480,8 +7502,16 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
             producerCounts[loan - 1] == 1 &&
             (active[loan - 1] == MirLoanFlowState::Active ||
              active[loan - 1] == MirLoanFlowState::MaybeActive);
-        // Storing an exclusive borrow twice would leave two of them.
-        if (repeatedSharedStore && !plainSharedDependency(loan)) {
+        // Storing an exclusive borrow twice would leave two of them, unless
+        // the second is of a later element.
+        if (repeatedSharedStore && !plainSharedDependency(loan) &&
+            std::none_of(yieldedBorrows.begin(), yieldedBorrows.end(),
+                         [&](const YieldedBorrow &yielded) {
+                           return yielded.group == loan &&
+                                  passedElement(loan,
+                                                yielded.range->elementLoan,
+                                                instruction.id);
+                         })) {
           auto rejected = failure(body, owner,
                                   "exclusive loan " + std::to_string(loan) +
                                       " is stored while it may be live",

@@ -367,8 +367,8 @@ ordinary ownership rules.
 
 ### Keeping a view of an element
 
-The element reference itself ends with its iteration, but a shared value
-borrowed from the element can be kept:
+The element reference itself ends with its iteration, but a value borrowed from
+the element can be kept:
 
 ```gti
 mut std::vector<std::string_view> views{};
@@ -378,10 +378,15 @@ for (mut Box& box : boxes) {
 }
 ```
 
+So can an object that holds the `mut` reference itself, as in
+`editors.push_back(Editor(box))`.
+
 The kept value still borrows the range. It blocks three things:
 
-- changing its own element again in the same iteration;
-- changing, moving or dropping the range after the loop; and
+- changing its own element again in the same iteration, or reading it if the
+  value holds a `mut` reference;
+- changing, moving or dropping the range after the loop, or reading it if the
+  value holds a `mut` reference; and
 - traversing the range mutably again, including by re-running the loop.
 
 Over a `std::mutable_span`, the kept value borrows the span, so it cannot outlive

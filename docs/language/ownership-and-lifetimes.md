@@ -3638,8 +3638,9 @@ label.grow();                         // GTI-S2017 if `editors` is used later
 This holds however many references an object has, whether or not they are
 `mut`, and wherever the store is. Storing an object with a `mut` reference to
 something the container may already hold a `mut` reference to is rejected,
-including a store that a loop repeats. A loop that stores a `mut` reference to
-each element of a range is also rejected today, although its elements differ.
+including a store that a loop repeats. A loop over a range can store a `mut`
+reference to each element, because [its elements
+differ](ranges.md#keeping-a-view-of-an-element).
 
 What is read through a reference field, as in `tag.label.text()`, borrows the
 field's referent. It may outlive `tag` unless the field is `mut`, where it

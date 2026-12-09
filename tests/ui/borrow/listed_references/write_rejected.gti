@@ -73,4 +73,49 @@ std::size_t branch(bool add) {
   return seen.size();
 }
 
+void change(mut Label& label) { label.grow(); }
+std::size_t measure(Label& label) { return label.text().size(); }
+
+void lent(bool add) {
+  mut Label label = Label("label");
+  mut std::vector<Editor> list{};
+  mut Label& alias = label;
+  if (add)
+    list.push_back(Editor(alias));
+  change(alias);  //~ ERROR GTI-S2017
+  list[0].grow();
+}
+
+std::size_t read(bool add) {
+  mut Label label = Label("label");
+  mut std::vector<Editor> list{};
+  mut Label& alias = label;
+  if (add)
+    list.push_back(Editor(alias));
+  std::size_t size = measure(alias);  //~ ERROR GTI-S2017
+  list[0].grow();
+  return size;
+}
+
+std::size_t element() {
+  mut std::vector<Label> labels{};
+  mut std::vector<Editor> list{};
+  for (mut Label& label : labels) {
+    list.push_back(Editor(label));
+    label.grow();  //~ ERROR GTI-S2017
+  }
+  list[0].grow();
+  return list.size();
+}
+
+std::size_t again() {
+  mut std::vector<Label> labels{};
+  mut std::vector<Editor> list{};
+  for (mut Label& label : labels)
+    list.push_back(Editor(label));
+  labels[0].grow();  //~ ERROR GTI-S2017
+  list[0].grow();
+  return list.size();
+}
+
 int main() { return 0; }
