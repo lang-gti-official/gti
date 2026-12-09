@@ -1,0 +1,44 @@
+// A container being viewed elsewhere, a call still cannot store a local owner's text for the caller.
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+class Rule {
+public:
+  std::string_view name;
+  Rule(std::string_view name) : name(name) {}
+};
+
+class Node {
+public:
+  mut std::vector<std::string_view> names{};
+  Node() = default;
+  Node style(Rule rule) && {
+    this.names.push_back(rule.name);
+    return std::move(this);
+  }
+};
+
+class Group {
+  mut std::vector<Node> nodes{};
+
+public:
+  Group() = default;
+  Node last() && {
+    std::string owner{"bold"};
+    mut Node root{};
+    for (mut auto& slot : this.nodes) {
+      mut Node node{};
+      std::swap(node, slot);
+      }
+    {
+      Node node{};
+      Rule rule{owner.view()};
+      root = std::move(node).style(rule); //~ ERROR GTI-S2045
+    }
+    return root;
+  }
+};
+
+int main() { return int(Group().last().names.size()); }

@@ -743,7 +743,8 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
     if (error.borrow.kind == MirBorrowRejectionKind::UnrepresentedRetention ||
         error.borrow.kind == MirBorrowRejectionKind::CallerRetention ||
         error.borrow.kind == MirBorrowRejectionKind::CallerReference ||
-        error.borrow.kind == MirBorrowRejectionKind::ErasedRetention) {
+        error.borrow.kind == MirBorrowRejectionKind::ErasedRetention ||
+        error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention) {
       std::optional<SourceSpan> span = error.source;
       const auto [lowered, source] =
           bodiesOf(error.body.kind, error.body.owner);
@@ -761,11 +762,16 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
               }
             }
       if (span) {
+        const std::size_t before = check.diagnostics.size();
         add(*span,
             error.borrow.kind == MirBorrowRejectionKind::ErasedRetention
                 ? "This callable type cannot represent the input lifetimes "
                   "retained by its target. Use a direct call that preserves "
                   "the target's retention contract."
+            : error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention
+                ? "An override cannot keep text or references it was passed, "
+                  "because a call through the base type cannot tell that it "
+                  "does."
             : error.borrow.kind == MirBorrowRejectionKind::CallerRetention
                 ? "This stores text in something that outlives this function, "
                   "but nothing there keeps the text's owner unchanged."
@@ -777,6 +783,10 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                   "represented "
                   "owner lifetime or proof that it is ownerless.",
             "GTI-S2045");
+        if (error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention &&
+            check.diagnostics.size() > before)
+          check.diagnostics.back().hints.emplace_back(
+              "Store a copy instead, such as a std::string.");
         continue;
       }
     }
@@ -2676,7 +2686,8 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
     // rejections are the program's diagnostics, not internal errors.
     MirBorrowCheck check = mirBorrowDiagnostics(mir, result.mir, result.hir);
     persistentStorageRejection(check, result.mir, result.hir);
-    if (!check.diagnostics.empty() && !check.internal) {
+    // Another body's failure can follow from the one rejected here.
+    if (!check.diagnostics.empty()) {
       result.semanticValid = false;
       result.mirBorrowRejected = true;
       for (Diagnostic &diagnostic : check.diagnostics)
