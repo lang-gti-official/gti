@@ -1,4 +1,5 @@
 // A pool's job may be an async function.
+//@ slow
 //@ run-pass
 //@ execution-profile: concurrent
 import std.async;

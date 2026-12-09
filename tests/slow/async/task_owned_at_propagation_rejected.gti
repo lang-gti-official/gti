@@ -3,6 +3,7 @@
 // exit is GTI-S2138, with a hint naming why: a synchronous function cannot
 // wait; a binding moved on another path; a task owned through an aggregate;
 // and a task temporary of the '?' expression itself.
+//@ slow
 //@ snapshot: diagnostics
 import std.async;
 

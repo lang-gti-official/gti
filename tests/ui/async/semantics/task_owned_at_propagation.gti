@@ -4,7 +4,7 @@
 // block or in an outer one, a '?' inside a loop, a by-value task parameter,
 // '?await' of one task while another is still owned (the awaited one is
 // consumed, not waited for twice), and a generic instance. The shapes the
-// exit cannot wait for stay GTI-S2138 (task_owned_at_propagation_rejected.gti).
+// exit cannot wait for stay GTI-S2138 (tests/slow/async/task_owned_at_propagation_rejected.gti).
 //@ check-pass
 import std.async;
 
