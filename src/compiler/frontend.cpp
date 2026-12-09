@@ -744,7 +744,8 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         error.borrow.kind == MirBorrowRejectionKind::CallerRetention ||
         error.borrow.kind == MirBorrowRejectionKind::CallerReference ||
         error.borrow.kind == MirBorrowRejectionKind::ErasedRetention ||
-        error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention) {
+        error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention ||
+        error.borrow.kind == MirBorrowRejectionKind::GuardedRetention) {
       std::optional<SourceSpan> span = error.source;
       const auto [lowered, source] =
           bodiesOf(error.body.kind, error.body.owner);
@@ -772,6 +773,9 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                 ? "An override cannot keep text or references it was passed, "
                   "because a call through the base type cannot tell that it "
                   "does."
+            : error.borrow.kind == MirBorrowRejectionKind::GuardedRetention
+                ? "A guard cannot store borrowed text or references, because "
+                  "they could be read after their owner changes."
             : error.borrow.kind == MirBorrowRejectionKind::CallerRetention
                 ? "This stores text in something that outlives this function, "
                   "but nothing there keeps the text's owner unchanged."
@@ -783,7 +787,8 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                   "represented "
                   "owner lifetime or proof that it is ownerless.",
             "GTI-S2045");
-        if (error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention &&
+        if ((error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention ||
+             error.borrow.kind == MirBorrowRejectionKind::GuardedRetention) &&
             check.diagnostics.size() > before)
           check.diagnostics.back().hints.emplace_back(
               "Store a copy instead, such as a std::string.");

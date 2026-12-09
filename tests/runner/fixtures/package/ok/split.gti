@@ -1,0 +1,24 @@
+// The splitter exports what main uses: a class with an out-of-class member, a
+// namespace, a file-local function and variable, and a using declaration.
+//@ run-fail
+//@ exit-code: 70
+//@ stdout: 12
+//@ stderr-contains: main.gti:18: runtime error[GTI-R0001]
+import std.format;
+import std.io;
+class Counter {
+public:
+  int start;
+  Counter(int value) : start(value) {}
+  int next();
+};
+int Counter::next() { return this.start + 1; }
+namespace numbers { int twice(int value) { return 2 * value; } }
+static int base = 5;
+static int overflow() { mut int value = 2147483647; return value + 1; } //~ WARN GTI-S2096
+using numbers::twice;
+int main() {
+  Counter counter{base};
+  std::println("{}", twice(counter.next()));
+  return overflow();
+}

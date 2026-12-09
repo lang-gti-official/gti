@@ -9,7 +9,7 @@ MIR_RECEIPT_FIELDS(MirCarrierFlow, entryRoots, reads, unavailableReads,
                    receiverReads, unavailableReceiverReads, referencePaths,
                    resultSourceContents, unavailableResultSourceContents, resultOwnContents,
                    stores, storeInputs, storeTargets, storeInputsByTarget,
-                   retainingInputs, returned, copiedCallResults,
+                   hiddenStores, unknownResults, retainingInputs, returned, copiedCallResults,
                    unavailableCopiedCallResults, exits, unavailableExits,
                    complete, effectsComplete, incompleteEffectInstructions)
 MIR_RECEIPT_FIELDS(BinaryFloat, bits, format)

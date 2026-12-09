@@ -543,6 +543,26 @@ changes `VERSION`, so concurrent pull requests never collide on a version.
   authorize unchecked safe APIs or nominal compiler exceptions.
 - Follow [ADR 012](docs/decisions/012-outcome-first-systems-readiness.md#runtime-performance-requirement-2026-10-09).
 
+## Precompiled Libraries And Build Speed
+
+- Build speed and library reuse are requirements like runtime performance.
+  A package ships its checked bodies, per-function facts and machine code so
+  its users neither check nor compile them again, and an edit re-analyses
+  only what it changed.
+- Every language feature must work, and stay precompiled, when its code is in
+  a package that another package calls. A new syntax node, body-derived fact
+  or lowered LLVM construct is not done until the compiled body codec, the
+  package code exporter and the checked package records handle it; when one
+  does not, the build silently falls back to source.
+  [implement-language-feature](.codex/skills/implement-language-feature/SKILL.md#keep-features-precompilable)
+  names the three places.
+- `build-release/gti-test --package` proves it: each single-file run case
+  builds as a precompiled library and a client calling it. Pull-request CI runs
+  new and modified cases this way; the daily slow tier runs them all and fails
+  when a change makes clients compile more library code from source. A case
+  that cannot pass yet carries `//@ package-fails: <reason>`; never weaken it
+  silently.
+
 ## General Semantics Before Client Exceptions
 
 - Separate the motivating library type or workload from the language rule that

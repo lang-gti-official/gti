@@ -1,0 +1,41 @@
+// A method may copy text into a record that also has a view, and put it in a list.
+//@ run-pass
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+class Person {
+public:
+  mut std::string name;
+  mut std::string_view kind;
+  Person(std::string_view name) : name(std::string(name)), kind("person") {}
+};
+
+class People {
+  mut std::vector<Person> list{};
+
+public:
+  People() = default;
+  void add(std::string_view name) mut { this.list.push_back(Person(name)); }
+  void take(Person person) mut { this.list.push_back(std::move(person)); }
+  uint64_t size() { return this.list[0].name.size() + this.list[1].kind.size(); }
+};
+
+void add(std::ref_cell<People>& people, std::string_view name) {
+  people.borrow_mut()->add(name);
+  mut auto guard = people.borrow_mut();
+  guard->take(Person(name));
+}
+
+int main() {
+  mut std::string name{"text"};
+  mut People people{};
+  people.add(name.view());
+  people.add(name.view());
+  std::ref_cell<People> shared{People()};
+  add(shared, name.view());
+  name.clear();
+  return int(people.size() + shared.borrow()->size()) - 20;
+}
