@@ -1,0 +1,107 @@
+// A list of objects that hold references borrows what they refer to.
+//@ run-pass
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+class Label {
+  mut std::string words;
+
+public:
+  Label(std::string_view words) : words(std::string(words)) {}
+  std::string_view text() { return this.words.view(); }
+  std::string& all() { return this.words; }
+  void grow() mut { this.words.push_back('!'); }
+};
+
+class Tag {
+public:
+  Label& label;
+
+  Tag(Label& label) : label(label) {}
+  std::string_view text() { return this.label.text(); }
+};
+
+class Pair {
+public:
+  Label& first;
+  Label& second;
+
+  Pair(Label& first, Label& second) : first(first), second(second) {}
+  std::string_view text() { return this.first.text(); }
+};
+
+class Editor {
+public:
+  mut Label& label;
+
+  Editor(mut Label& label) : label(label) {}
+  void grow() mut { this.label.grow(); }
+  std::string_view text() { return this.label.text(); }
+};
+
+Editor relay(Editor editor) { return std::move(editor); }
+
+bool pairs(bool add) {
+  mut Label first = Label("first words, long enough to be on the heap");
+  mut Label second = Label("second words, long enough to be on the heap");
+  mut std::size_t total = 0;
+  {
+    mut std::vector<Pair> list{};
+    list.push_back(Pair(first, second));
+    if (add)
+      list.push_back(Pair(second, first));
+    for (Pair& pair : list)
+      total += pair.second.text().size();
+    std::string_view seen = list[0].text();
+    total += seen.size();
+  }
+  first.grow();
+  second.grow();
+  return total == 127;
+}
+
+bool editors(bool add) {
+  mut Label first = Label("one");
+  mut Label second = Label("two");
+  {
+    mut std::vector<Editor> list{};
+    list.push_back(Editor(first));
+    if (add)
+      list.push_back(relay(Editor(second)));
+    list[0].grow();
+    list[0].grow();
+    list[1].grow();
+    if (list[0].text().size() != 5)
+      return false;
+  }
+  first.grow();
+  return first.text() == "one!!!" && second.text() == "two!";
+}
+
+// The list is filled in a branch or a loop and read after it.
+bool views(bool add) {
+  mut std::vector<Label> labels{};
+  labels.push_back(Label("a label"));
+  labels.push_back(Label("another label"));
+  mut std::vector<Tag> list{};
+  for (Label& label : labels)
+    list.push_back(Tag(label));
+  mut std::string_view seen = "";
+  if (add)
+    seen = list[1].text();
+  mut std::vector<std::string_view> kept{};
+  if (add)
+    kept.push_back(list[0].text());
+  std::string_view front = list.front().text();
+  return seen == "another label" && kept[0] == "a label" && front == kept[0];
+}
+
+int main() {
+  if (!pairs(true))
+    return 1;
+  if (!editors(true))
+    return 2;
+  return views(true) ? 0 : 3;
+}

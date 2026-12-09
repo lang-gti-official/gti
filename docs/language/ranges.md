@@ -384,6 +384,9 @@ The kept value still borrows the range. It blocks three things:
 - changing, moving or dropping the range after the loop; and
 - traversing the range mutably again, including by re-running the loop.
 
+Over a `std::mutable_span`, the kept value borrows the span, so it cannot outlive
+that span either.
+
 It does not block the loop from moving on and changing later elements, because
 those are different elements. A fixed array's elements always are. A nominal
 range's are when its cursor class is declared `[[unsafe_disjoint]]`, as the

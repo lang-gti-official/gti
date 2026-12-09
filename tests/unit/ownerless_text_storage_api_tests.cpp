@@ -1055,8 +1055,15 @@ void testConditionalStoredValueFlow() {
   changed.loans[0].access = AccessMode::Mutable;
   changed.blocks[1].instructions[0].operands[0].kind =
       MirOperandKind::BorrowWrite;
+  expect(verify(changed).valid(),
+         "a borrowed result may retain a conditional exclusive group");
+  changed.blocks[3].instructions.insert(
+      changed.blocks[3].instructions.begin() + 1,
+      {.id = 7,
+       .kind = MirInstructionKind::Load,
+       .operands = {{.kind = MirOperandKind::Copy, .place = 1}}});
   expect(!verify(changed).valid(),
-         "a borrowed result cannot retain a conditional exclusive group");
+         "an owner retained exclusively is protected against reads");
   changed = body;
   changed.blocks[3].instructions[0].operands = {
       {.kind = MirOperandKind::Loan, .loan = 1}};
@@ -1086,9 +1093,15 @@ void testConditionalStoredValueFlow() {
   changed.loans[0].access = AccessMode::Mutable;
   changed.blocks[1].instructions[0].operands[0].kind =
       MirOperandKind::BorrowWrite;
-  expect(
-      !verify(changed).valid(),
-      "conditional value flow does not grant exclusive-loan join permission");
+  expect(verify(changed).valid(),
+         "a value may hold an exclusive group on some paths");
+  changed.blocks[3].instructions.insert(
+      changed.blocks[3].instructions.begin(),
+      {.id = 6,
+       .kind = MirInstructionKind::Load,
+       .operands = {{.kind = MirOperandKind::Copy, .place = 1}}});
+  expect(!verify(changed).valid(),
+         "an owner conditionally held exclusively is protected against reads");
 }
 
 void testInferredArrayReturnSuppliers() {

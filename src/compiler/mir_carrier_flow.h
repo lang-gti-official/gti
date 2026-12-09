@@ -20,10 +20,6 @@ namespace lang {
 [[nodiscard]] bool mirPlainSharedDependency(const MirLoan *loan,
                                             bool allowLifecycleBound = false);
 
-// Whether a stored shared group may borrow the storage its references name
-// directly, instead of being a reborrow of the innermost one. Those references
-// add no dependency of their own: each only names storage, and the group
-// itself protects all of that storage an access could reach.
 // The owner that one reference field of a group's carrier refers to, when the
 // group records it exactly, with the access it has. A carrier with a sole
 // stored reference may leave the field out.
@@ -31,9 +27,12 @@ namespace lang {
 mirHeldFieldReferent(const MirLoan &group, const std::vector<SymbolId> &fields,
                      bool soleReference);
 
-[[nodiscard]] bool mirRootedGroup(const MirBody &body,
-                                        const MirLoan &group,
-                                        MirLoanId reference);
+// Whether a stored group may borrow the storage its references name directly,
+// instead of being a reborrow of the innermost one. Those references add no
+// dependency of their own: each only names storage, and the group itself
+// protects all of that storage an access could reach.
+[[nodiscard]] bool mirRootedGroup(const MirBody &body, const MirLoan &group,
+                                  MirLoanId reference);
 
 // Text copied through a reference mapped to a stored receiver field keeps
 // the owning storage loan as well as the independently tracked text owners.

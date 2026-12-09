@@ -59,8 +59,8 @@ std::optional<std::pair<MirPlaceId, AccessMode>>
 mirHeldFieldReferent(const MirLoan &group, const std::vector<SymbolId> &fields,
                      bool soleReference) {
   if (group.additionalDependencies.empty() && soleReference) {
-    if (!group.conditions.empty() || (!group.designatedFields.empty() &&
-                                      group.designatedFields != fields))
+    if (!group.conditions.empty() ||
+        (!group.designatedFields.empty() && group.designatedFields != fields))
       return std::nullopt;
     return std::pair{group.source, group.access};
   }
@@ -82,10 +82,10 @@ mirHeldFieldReferent(const MirLoan &group, const std::vector<SymbolId> &fields,
 }
 
 bool mirRootedGroup(const MirBody &body, const MirLoan &group,
-                          MirLoanId reference) {
+                    MirLoanId reference) {
   if (group.kind != MirLoanKind::Stored || group.entry ||
       group.storedDependency || group.lifecycleBound || group.twoPhase ||
-      (group.parent && group.parent != reference))
+      !group.conditions.empty() || (group.parent && group.parent != reference))
     return false;
   // A reference to one of several owners needs the group to borrow each.
   const auto protects = [&](const MirLoan &loan) {
@@ -110,10 +110,9 @@ bool mirRootedGroup(const MirBody &body, const MirLoan &group,
   // The owner's contents, which flow follows, include what it holds.
   const auto held = [&](MirLoanId id) {
     const auto *contents = body.findLoan(id);
-    return mirPlainStoredDependency(contents) ||
-           (contents && contents->kind == MirLoanKind::Stored &&
-            contents->entry && !contents->parent &&
-            !contents->storedDependency && !contents->lifecycleBound);
+    return contents && contents->kind == MirLoanKind::Stored &&
+           !contents->storedDependency && !contents->lifecycleBound &&
+           !contents->twoPhase;
   };
   for (const auto *next = body.findLoan(reference); next;
        next = next->parent < next->id ? body.findLoan(next->parent) : nullptr)
@@ -144,11 +143,11 @@ bool mirRootedGroup(const MirBody &body, const MirLoan &group,
                       }))
         return false;
     } else if ((next->kind != MirLoanKind::Local &&
-         next->kind != MirLoanKind::Parameter &&
-         next->kind != MirLoanKind::CallResult) ||
-        (next->storedDependency && !held(next->storedDependency)) ||
-        next->lifecycleBound || next->twoPhase ||
-        next->referenceSelection || !protects(*next))
+                next->kind != MirLoanKind::Parameter &&
+                next->kind != MirLoanKind::CallResult) ||
+               (next->storedDependency && !held(next->storedDependency)) ||
+               next->lifecycleBound || next->twoPhase ||
+               next->referenceSelection || !protects(*next))
       return false;
   return true;
 }
@@ -702,8 +701,8 @@ Fact referenceFieldContents(const MirBody &body, const State &state,
     const auto &observed = expired ? state.expiredRoots : state.roots;
     const auto held = state.roots.find(root);
     const auto known = observed.find(root);
-    if (held == state.roots.end() || !held->second ||
-        known == observed.end() || !known->second)
+    if (held == state.roots.end() || !held->second || known == observed.end() ||
+        !known->second)
       return std::nullopt;
     join(contents, known->second);
     if (passed)
@@ -720,8 +719,7 @@ Fact referenceFieldContents(const MirBody &body, const State &state,
         const auto owner = storage(body, state, source);
         if (!owner)
           return false;
-        pending.insert(pending.end(), owner->roots.begin(),
-                       owner->roots.end());
+        pending.insert(pending.end(), owner->roots.begin(), owner->roots.end());
         return true;
       };
       if (!reach(record->source))
@@ -2598,9 +2596,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           // the result's own loan protects the same owners until its drop.
           const bool cleanupBoundResult =
               represented != nullptr && represented->lifecycleBound;
-          const auto independentShared = [&](const MirLoan *loan) {
-            return loan && loan->kind == MirLoanKind::Stored &&
-                   loan->access == AccessMode::ReadOnly && !loan->parent &&
+          const auto independent = [&](const MirLoan *loan) {
+            return loan && loan->kind == MirLoanKind::Stored && !loan->parent &&
                    !loan->storedDependency &&
                    (!loan->lifecycleBound || cleanupBoundResult) &&
                    !loan->twoPhase && !loan->escapes && loan->source &&
@@ -2608,8 +2605,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                    std::all_of(loan->additionalDependencies.begin(),
                                loan->additionalDependencies.end(),
                                [](const auto &part) {
-                                 return part.source && !part.parent &&
-                                        part.access == AccessMode::ReadOnly;
+                                 return part.source && !part.parent;
                                });
           };
           // Moving a guard by value transfers its cleanup to the callee.
@@ -2674,7 +2670,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               }
             }
           }
-          if (retained && independentShared(represented)) {
+          if (retained && independent(represented)) {
             // A fresh, independently checked result can replace an input's
             // capability for the same external owners. Field provenance may
             // change only along the exact call's verified field relay, never
@@ -2692,16 +2688,16 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                   prior->storedDependency &&
                   !state.unavailable.contains(prior->storedDependency))
                 prior = body.findLoan(prior->storedDependency);
-              if (!independentShared(prior))
+              if (!independent(prior))
                 return false;
-              const auto fieldsMatch = [&](const auto &from, const auto &to) {
+              const auto fieldsMatch = [&](const auto &from, const auto &to,
+                                           AccessMode access) {
                 if (from == to)
                   return true;
                 return std::any_of(
                     instruction.borrowFields.begin(),
                     instruction.borrowFields.end(), [&](const auto &field) {
-                      if (field.resultFields != to ||
-                          field.access != AccessMode::ReadOnly ||
+                      if (field.resultFields != to || field.access != access ||
                           !field.sourceConditions.empty() ||
                           !field.resultConditions.empty())
                         return false;
@@ -2729,29 +2725,23 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               };
               // A conditional dependency (an enum payload's owner, held only
               // under one variant) is covered only under the same condition.
-              const auto covers = [&](MirPlaceId source, const auto &fields,
-                                      const auto &conditions) {
-                return (source == represented->source &&
-                        conditions == represented->conditions &&
-                        fieldsMatch(fields, represented->designatedFields)) ||
+              // An exclusive one is covered only by another.
+              const auto covers = [&](const auto &held) {
+                const auto by = [&](const auto &part) {
+                  return part.source == held.source &&
+                         part.access == held.access &&
+                         part.conditions == held.conditions &&
+                         fieldsMatch(held.designatedFields,
+                                     part.designatedFields, held.access);
+                };
+                return by(*represented) ||
                        std::any_of(represented->additionalDependencies.begin(),
                                    represented->additionalDependencies.end(),
-                                   [&](const auto &part) {
-                                     return part.source == source &&
-                                            conditions == part.conditions &&
-                                            fieldsMatch(fields,
-                                                        part.designatedFields);
-                                   });
+                                   by);
               };
-              return covers(prior->source, prior->designatedFields,
-                            prior->conditions) &&
+              return covers(*prior) &&
                      std::all_of(prior->additionalDependencies.begin(),
-                                 prior->additionalDependencies.end(),
-                                 [&](const auto &part) {
-                                   return covers(part.source,
-                                                 part.designatedFields,
-                                                 part.conditions);
-                                 });
+                                 prior->additionalDependencies.end(), covers);
             });
           }
           join(produced, retained);

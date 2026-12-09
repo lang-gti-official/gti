@@ -1,0 +1,76 @@
+// A list protects what its objects refer to.
+//@ check-fail
+import std.string;
+import std.string_view;
+import std.vector;
+
+class Label {
+  mut std::string words;
+
+public:
+  Label(std::string_view words) : words(std::string(words)) {}
+  std::string_view text() { return this.words.view(); }
+  std::string& all() { return this.words; }
+  void grow() mut { this.words.push_back('!'); }
+};
+
+class Pair {
+public:
+  Label& first;
+  Label& second;
+
+  Pair(Label& first, Label& second) : first(first), second(second) {}
+  std::string_view text() { return this.first.text(); }
+};
+
+class Editor {
+public:
+  mut Label& label;
+
+  Editor(mut Label& label) : label(label) {}
+  void grow() mut { this.label.grow(); }
+  std::string_view text() { return this.label.text(); }
+};
+
+std::size_t pairs() {
+  Label first = Label("first");
+  mut Label second = Label("second");
+  mut std::vector<Pair> list{};
+  list.push_back(Pair(first, second));
+  second.grow();  //~ ERROR GTI-S2017
+  return list[0].second.text().size();
+}
+
+std::size_t editors(bool add) {
+  mut Label label = Label("label");
+  mut std::vector<Editor> list{};
+  if (add)
+    list.push_back(Editor(label));
+  std::size_t size = label.text().size();  //~ ERROR GTI-S2017
+  list[0].grow();
+  return size;
+}
+
+std::size_t viewed() {
+  mut Label label = Label("label");
+  mut std::vector<Editor> list{};
+  list.push_back(Editor(label));
+  std::string_view seen = list[0].text();
+  list[0].grow();  //~ ERROR GTI-S2017
+  return seen.size();
+}
+
+std::size_t branch(bool add) {
+  mut Label first = Label("first");
+  Label second = Label("second");
+  mut std::vector<Pair> list{};
+  if (add)
+    list.push_back(Pair(first, second));
+  mut std::string_view seen = "";
+  if (add)
+    seen = list[0].text();
+  first.grow();  //~ ERROR GTI-S2017
+  return seen.size();
+}
+
+int main() { return 0; }

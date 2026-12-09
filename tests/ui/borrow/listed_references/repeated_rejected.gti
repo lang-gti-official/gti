@@ -1,0 +1,33 @@
+// A list cannot hold two `mut` references to one object.
+//@ check-fail
+import std.string;
+import std.string_view;
+import std.vector;
+
+class Label {
+  mut std::string words;
+
+public:
+  Label(std::string_view words) : words(std::string(words)) {}
+  std::string_view text() { return this.words.view(); }
+  std::string& all() { return this.words; }
+  void grow() mut { this.words.push_back('!'); }
+};
+
+class Editor {
+public:
+  mut Label& label;
+
+  Editor(mut Label& label) : label(label) {}
+  void grow() mut { this.label.grow(); }
+  std::string_view text() { return this.label.text(); }
+};
+
+int main() {
+  mut Label label = Label("label");
+  mut std::vector<Editor> list{};
+  for (mut int step = 0; step < 2; ++step)
+    list.push_back(Editor(label));  //~ ERROR GTI-S2017
+  list[0].grow();
+  return int(list.size());
+}

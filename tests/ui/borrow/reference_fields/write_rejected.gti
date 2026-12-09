@@ -1,0 +1,111 @@
+// Text read through a reference field protects what the field refers to.
+//@ check-fail
+import std.string;
+import std.string_view;
+import std.vector;
+
+class Label {
+  mut std::string words;
+
+public:
+  Label(std::string_view words) : words(std::string(words)) {}
+  std::string_view text() { return this.words.view(); }
+  std::string& all() { return this.words; }
+  void grow() mut { this.words.push_back('!'); }
+};
+
+class Tag {
+public:
+  Label& label;
+
+  Tag(Label& label) : label(label) {}
+  std::string_view text() { return this.label.text(); }
+};
+
+class Pair {
+public:
+  Label& first;
+  Label& second;
+
+  Pair(Label& first, Label& second) : first(first), second(second) {}
+  std::string_view text() { return this.first.text(); }
+};
+
+class Editor {
+public:
+  mut Label& label;
+
+  Editor(mut Label& label) : label(label) {}
+  void grow() mut { this.label.grow(); }
+  std::string_view text() { return this.label.text(); }
+};
+
+class Outer {
+public:
+  Tag& tag;
+
+  Outer(Tag& tag) : tag(tag) {}
+};
+
+std::string_view text_of(Label& label) { return label.text(); }
+std::string&<a> pick<lifetime a>(Label&<a> left, Label&<a> right, bool first) {
+  if (first)
+    return left.all();
+  return right.all();
+}
+
+std::size_t stored(bool add) {
+  mut Label label = Label("label");
+  Tag tag = Tag(label);
+  mut std::vector<std::string_view> list{};
+  if (add)
+    list.push_back(tag.label.text());
+  label.grow();  //~ ERROR GTI-S2017
+  return list.size();
+}
+
+std::size_t second(bool add) {
+  Label first = Label("first");
+  mut Label label = Label("label");
+  Pair pair = Pair(first, label);
+  mut std::string_view text = "";
+  if (add)
+    text = text_of(pair.second);
+  label.grow();  //~ ERROR GTI-S2017
+  return text.size();
+}
+
+std::size_t edited(bool add) {
+  mut Label label = Label("label");
+  mut Editor editor = Editor(label);
+  mut std::string_view text = "";
+  if (add)
+    text = editor.label.text();
+  editor.label.grow();  //~ ERROR GTI-S2017
+  return text.size();
+}
+
+std::size_t nested(bool add) {
+  mut std::string_view text = "";
+  {
+    Label label = Label("label");
+    Tag tag = Tag(label);
+    Outer outer = Outer(tag);
+    if (add)
+      text = outer.tag.label.all().view();
+  }
+  return text.size();  //~ ERROR GTI-S2017
+}
+
+std::size_t picked(bool add) {
+  Label left = Label("left");
+  mut Label right = Label("right");
+  Tag tag = Tag(right);
+  mut std::string_view text = "";
+  if (add)
+    text = pick(left, tag.label, add).view();
+  right.grow();  //~ ERROR GTI-S2017
+  return text.size();
+}
+
+int main() { return 0; }

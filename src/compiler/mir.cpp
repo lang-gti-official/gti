@@ -6926,7 +6926,8 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                     continue;
                   if (id == parent)
                     return true;
-                  const auto *source = body.findPlace(body.loans[id - 1].source);
+                  const auto *source =
+                      body.findPlace(body.loans[id - 1].source);
                   if (source && source->root == MirPlaceRootKind::Binding)
                     pending.push_back(source->binding);
                 }
@@ -7485,12 +7486,12 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                                   "exclusive loan " + std::to_string(loan) +
                                       " is stored while it may be live",
                                   block.id, instruction.id);
-          rejected.errors.back().borrow = {
-              .kind = MirBorrowRejectionKind::Conflict,
-              .write = true,
-              .loanAccess = AccessMode::Mutable,
-              .loan = loan,
-              .instruction = instruction.kind};
+          rejected.errors.back().borrow = {.kind =
+                                               MirBorrowRejectionKind::Conflict,
+                                           .write = true,
+                                           .loanAccess = AccessMode::Mutable,
+                                           .loan = loan,
+                                           .instruction = instruction.kind};
           return rejected;
         }
         if (active[loan - 1] != MirLoanFlowState::Inactive &&
@@ -13999,15 +14000,12 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
               producer->loan ? body.findLoan(*producer->loan) : nullptr;
           const MirPlace *loanSource =
               retained == nullptr ? nullptr : body.findPlace(retained->source);
-          // The call may store the temporary's shared group in a caller's
-          // local, which then carries the group and keeps it active longer.
-          // A local that carries an exclusive group would alias this input.
+          // The call may store the temporary's group in a caller's local,
+          // which then carries the group and keeps it active longer.
           if (!copiedContents &&
               (retained == nullptr || loanSource == nullptr ||
                retained->kind != MirLoanKind::Stored || retained->entry ||
                retained->escapes || retained->storedField != 0 ||
-               (!retained->carriers.empty() &&
-                retained->access != AccessMode::ReadOnly) ||
                retained->producedBy != input.hirValue)) {
             return false;
           }
