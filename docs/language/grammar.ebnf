@@ -777,7 +777,7 @@ function-declaration   = [ unsafe-function-modifier ] [ "static" ]
 
 constant-or-async-specifier
                        = "constexpr" | "consteval" | "async" ;
-(* `async` is proposed by draft RFC 0015
+(* `async` is defined by RFC 0015
    (https://github.com/lang-gti-official/rfcs/pull/16). It declares a free
    function, method, out-of-class method definition or `main` async; semantic
    analysis rejects the forms not supported yet (GTI-S2131). The parser also
@@ -1623,7 +1623,7 @@ unary-expression       = ( "!" | "+" | "-" | "*" | "&" | "~" | "++" | "--" | "?"
                          | "await" )
                          unary-expression
                        | postfix-expression ;
-(* `await` (draft RFC 0015) shares the prefix operators' precedence:
+(* `await` (RFC 0015) shares the prefix operators' precedence:
    `?await x` is `?(await x)`. Semantic analysis rejects an `await` that is not
    directly inside an async function or async lambda (GTI-S2132). *)
 
@@ -1941,7 +1941,7 @@ lambda-capture         = [ "mut" ] IDENTIFIER
                        | [ "mut" ] IDENTIFIER "=" assignment-expression ;
 
 (* `async` makes a call return `std::task<T>`, which borrows the closure
-   (draft RFC 0015). Lambda parameters and returns are explicit and calls use exact type
+   (RFC 0015). Lambda parameters and returns are explicit and calls use exact type
    matching. The optional return `mut` requires a checked-reference type.
    A reference result must derive from its unique eligible parameter:
    mutable results require mutable input, while read-only results may

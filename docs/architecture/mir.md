@@ -5661,7 +5661,7 @@ signature contract in those rules.
 
 ### Async frames
 
-Draft RFC 0015, slice 1. Frontend MIR gives an async function an ordinary body
+RFC 0015, slice 1. Frontend MIR gives an async function an ordinary body
 marked `async` whose awaits end in `Suspend` terminators; borrow checking,
 carrier flow and the task-consumption audit treat each `Suspend` as an ordinary
 edge to its resume block. A loan may stay open across it, including a call

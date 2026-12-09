@@ -1,9 +1,9 @@
 # Async Functions and Await
 
-Status: Working draft of slices 1 to 5 and part of slice 6 of the draft
-[RFC 0015](https://github.com/lang-gti-official/rfcs/pull/16). The RFC is not
-an accepted design; this chapter records what the reference compiler
-implements today and marks the RFC's other parts as future work.
+Status: Current language contract for async functions, from
+[RFC 0015](https://github.com/lang-gti-official/rfcs/pull/16), which the owner
+accepted on 2026-12-09. This chapter records what the reference compiler
+implements; each section names its remaining limits.
 
 An async function is a function whose body can pause at an `await` and
 continue later, without a thread of its own. Calling one starts a **task**;

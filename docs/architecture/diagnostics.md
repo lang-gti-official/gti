@@ -40,7 +40,7 @@ about the argument shape or span import. The path literal anchors file lookup,
 containment, file-kind, and resource-limit errors. Compilation and the editor
 use the same loaded snapshot for these diagnostics.
 
-`GTI-S2131` through `GTI-S2141` belong to draft RFC 0015 (async slices 1
+`GTI-S2131` through `GTI-S2141` belong to RFC 0015 (async slices 1
 to 6).
 Misplaced `async` and `await` used as a name are parser diagnostics
 (`GTI-P0001`, `GTI-P0002`). See

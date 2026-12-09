@@ -1296,7 +1296,7 @@ cleanup edges, or backend representation policy.
 
 ### Async instances and await
 
-Draft RFC 0015, slice 1. An async function instance keeps its call type as
+RFC 0015, slice 1. An async function instance keeps its call type as
 `returnType` (`std::task<T>`), sets `async`, and records the body's result
 type `T` as `asyncResultType`; its return statements produce `T`. When the
 program declares the scheduler's completion hook (the identity-bound

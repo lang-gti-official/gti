@@ -6667,7 +6667,7 @@ execution remain prerequisites before admitting existing source wrappers.
 
 ### LLVM Async Frames
 
-Draft RFC 0015, slice 1. The LLVM backend lowers each frame-lowered async
+RFC 0015, slice 1. The LLVM backend lowers each frame-lowered async
 function ([MIR async frames](mir.md#async-frames)) to two functions and uses no
 LLVM coroutine intrinsics.
 
