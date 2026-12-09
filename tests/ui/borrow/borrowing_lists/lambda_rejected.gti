@@ -1,0 +1,23 @@
+// A lambda cannot leave a borrow it took in its caller's list.
+//@ check-fail
+import std.vector;
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+int main() {
+  mut std::vector<Reading> kept{};
+  auto append = [](mut std::vector<Reading>& to, int& value) -> void {
+    to.push_back(Reading(value));  //~ ERROR GTI-S2045
+  };
+  {
+    int inner = 1;
+    append(kept, inner);
+  }
+  return kept[0].read();
+}
