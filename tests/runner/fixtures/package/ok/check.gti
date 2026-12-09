@@ -1,0 +1,2 @@
+// A test that only checks has no package form: --package skips it.
+int value() { return 1; }

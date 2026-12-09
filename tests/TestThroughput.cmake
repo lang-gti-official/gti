@@ -282,8 +282,9 @@ set(gti_slow_test_patterns
   "^mir_cutover_corpus_oracle$"
   "^language_coverage_corpus$"
   "^lowered_program_corpus_census$"
-  # gti-test's tests/slow cases and its --isolate run (tests/gti_test.cmake).
-  "^gti_test_(slow|isolate)$"
+  # gti-test's tests/slow cases and its --isolate and --package runs
+  # (tests/gti_test.cmake).
+  "^gti_test_(slow|isolate|package)$"
   # Unit cases over about 2 s each (tests/gti_test.cmake).
   "^gti_unit_tests_slow$"
   # Raw-pointer-audit independence, including the >20-minute std import.

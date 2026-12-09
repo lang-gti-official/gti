@@ -5598,6 +5598,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           packageCode->checkedConstructors.size() +
           packageCode->checkedDestructors.size();
       result.cache.toolchainFunctions = packageCode->toolchainFunctions;
+      result.cache.sourceCompiledPackageBodies = packageCode->sourceCompiled;
       result.cache.packageObjectUnits = packageCode->objectUnits;
       result.cache.reusedPackageObjectUnits = packageCode->reusedObjectUnits;
     }

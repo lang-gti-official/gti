@@ -1,0 +1,1 @@
+`gti build --verbose` now names the functions of dependency packages that a build compiled from source because the package did not precompile them (`compiled N non-generic package bodies from source (file:line, ...)`).

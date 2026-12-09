@@ -946,6 +946,15 @@ the edit can affect and not the size of the program.
 that may only be lowered. The counts on an example are an illustration; the
 bounds in that test are the record.
 
+A consumer of compiled packages compiles their generic instances itself, as
+rustc does. Its cache line also reports `compiled N non-generic package bodies
+from source (file:line, ...)`: the functions, constructors and destructors of
+dependency packages that it defined from source because the package did not
+precompile them (the LLVM session counts them from the bodies it emits).
+`gti-test --package` records that count per test and compares it between runs
+([tests/ui/README.md](../../tests/ui/README.md#package-form)), so a change
+that keeps more library code out of packages fails the daily slow tier.
+
 ### LLVM code generation units
 
 `gti app.gti --codegen-units 8 --codegen-threads 4` splits machine-code
