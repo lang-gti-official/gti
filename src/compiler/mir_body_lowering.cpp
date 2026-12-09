@@ -21655,6 +21655,13 @@ private:
                       0) {
                 storedCarrierEntry = stored->id;
                 carrierShellEntry = borrow.loan;
+                // A referent that itself carries borrowed state keeps the
+                // formal's entry group as its stored dependency, at any
+                // depth of stored references: that group owns the referent
+                // and every reference it stores. The shell publishes the
+                // Return loan and retires right after it.
+                borrowedCarrierReferent =
+                    returned->info.traits.containsBorrowedState;
               } else
                 referenceParameterEntry = borrow.loan;
             }

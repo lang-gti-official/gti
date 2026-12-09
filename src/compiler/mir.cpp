@@ -16553,6 +16553,47 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
               entry->entry && !entry->designatedFields.empty() &&
               entry->source == produced.source)
             retained = entry;
+          // A returned borrowed-carrier referent reached through a reference
+          // formal's stored reference is read through that formal's entry
+          // Parameter loan, whose stored dependency is the formal's entry
+          // group; the Return loan keeps that group.
+          else if (const MirLoan *group =
+                       retained != nullptr &&
+                               retained->kind == MirLoanKind::Parameter &&
+                               retained->entry && !retained->escapes &&
+                               retained->parent == 0 &&
+                               retained->producedBy == 0 &&
+                               produced.kind == MirLoanKind::Return &&
+                               produced.storedDependency != 0 &&
+                               retained->storedDependency ==
+                                   produced.storedDependency &&
+                               retained->source == produced.source &&
+                               instruction.info.traits.containsBorrowedState
+                           ? body.findLoan(retained->storedDependency)
+                           : nullptr;
+                   group != nullptr && group->kind == MirLoanKind::Stored &&
+                   group->entry && !group->designatedFields.empty() &&
+                   group->source == produced.source) {
+            const MirPlace *formal = body.findPlace(retained->source);
+            const MirPlace *runtime = body.findPlace(source.place);
+            // The address must be read through the formal itself, past one
+            // of the stored references its entry group designates.
+            if (formal != nullptr &&
+                formal->root == MirPlaceRootKind::Binding &&
+                formal->projections.empty() &&
+                formal->type.kind == SemanticType::Reference &&
+                std::find(retained->carriers.begin(), retained->carriers.end(),
+                          formal->binding) != retained->carriers.end() &&
+                runtime != nullptr &&
+                runtime->root == MirPlaceRootKind::Binding &&
+                runtime->binding == formal->binding &&
+                runtime->symbol == formal->symbol &&
+                runtime->projections.back().kind ==
+                    MirProjectionKind::Dereference &&
+                mir_detail::storedGroupReachesProjections(*group,
+                                                          runtime->projections))
+              retained = group;
+          }
           // A reference read out of one field of a local composed carrier
           // publishes that field's own dependency (designated by the exact
           // field path the runtime place reads), not the carrier's group.
