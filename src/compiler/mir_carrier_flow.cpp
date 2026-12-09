@@ -5,6 +5,7 @@
 #include "mir_flow_array.h"
 #include "mir_flow_map.h"
 #include "mir_function_summary.h"
+#include "mir_text_contracts.h"
 #include "mir_verification_queries.h"
 
 #include <limits>
@@ -473,6 +474,8 @@ struct State {
   const std::unordered_set<SymbolId> *referenceFields = nullptr;
   // Program storage whose declared type is text. Absent without a program.
   const std::unordered_set<SymbolId> *textStorage = nullptr;
+  // The program, in concrete flow only.
+  const MirProgram *program = nullptr;
   // Only while asking what a lambda's results hold: the captures, by index,
   // that hold contents of the closure its caller keeps for the call.
   const std::vector<bool> *closureContents = nullptr;
@@ -768,6 +771,19 @@ Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
     if (found != values.end())
       return found->second;
   }
+  // Storage reached through a guard's accessor result holds no loan when its
+  // type cannot carry a borrow (no reference, no borrowed state): text is
+  // the only dependency such a type can hold, and the text contracts reject
+  // storing anything but ownerless text through a guard (GTI-S2045).
+  if (state.program && place->root == MirPlaceRootKind::Loan &&
+      place->type.kind != SemanticType::Reference &&
+      place->type.kind != SemanticType::Unknown &&
+      !place->traits.containsBorrowedState)
+    if (const auto *loan = body.findLoan(place->loan);
+        loan && loan->kind == MirLoanKind::CallResult)
+      if (const auto *guard = body.findPlace(loan->source);
+          guard && mir_detail::mirGuardType(*state.program, guard->type))
+        return empty();
   // Global, static and thread-local text holds only ownerless text:
   // semantics admits only ownerless initializers and stores into it, wherever
   // they are (a callee, a reference to it, another thread), and every MIR
@@ -2021,6 +2037,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       initial.expiredRoots.emplace(callerReach, empty());
     }
   }
+  if (!symbolicSummary && program)
+    initial.program = program;
   if (!symbolicSummary)
     for (const auto &place : body.places) {
       const bool receiver = place.root == MirPlaceRootKind::This &&
