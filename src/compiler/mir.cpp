@@ -16588,6 +16588,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                 runtime->root == MirPlaceRootKind::Binding &&
                 runtime->binding == formal->binding &&
                 runtime->symbol == formal->symbol &&
+                !runtime->projections.empty() &&
                 runtime->projections.back().kind ==
                     MirProjectionKind::Dereference &&
                 mir_detail::storedGroupReachesProjections(*group,
