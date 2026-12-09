@@ -1,0 +1,25 @@
+// A lambda cannot store, for its caller, text reached through a view of what another argument owns.
+import std.span;
+import std.string;
+import std.string_view;
+import std.vector;
+
+void add(mut std::vector<std::string_view>& list, std::span<std::string_view> texts) {
+  for (auto& text : texts) list.push_back(text);
+}
+
+void in_lambda(mut std::vector<std::string_view>& list, std::vector<std::string_view>& source) {
+  auto store = [](mut std::vector<std::string_view>& to, std::vector<std::string_view>& from) -> void {
+    add(to, from.as_span()); //~ ERROR GTI-S2045
+  };
+  store(list, source);
+}
+
+int main() {
+  std::string owner{"text"};
+  mut std::vector<std::string_view> source{};
+  source.push_back(owner.view());
+  mut std::vector<std::string_view> list{};
+  in_lambda(list, source);
+  return int(list.size());
+}

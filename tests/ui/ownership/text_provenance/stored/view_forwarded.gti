@@ -40,13 +40,6 @@ void two_levels(mut std::vector<std::string_view>& list, std::vector<std::string
   forward(list, source);
 }
 
-void in_lambda(mut std::vector<std::string_view>& list, std::vector<std::string_view>& source) {
-  auto store = [](mut std::vector<std::string_view>& to, std::vector<std::string_view>& from) -> void {
-    add(to, from.as_span()); //~ ERROR GTI-S2045
-  };
-  store(list, source);
-}
-
 class Names {
 public:
   mut std::vector<std::string_view> list{};
@@ -97,7 +90,6 @@ int main() {
   named(list, source);
   through_helper(list, source);
   through_class(list, source);
-  in_lambda(list, source);
   through_local(list, source);
   through_result(list, source);
   mut Names names{};

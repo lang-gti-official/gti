@@ -5514,10 +5514,15 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
         if (const auto read = carried.unavailableReads.find(instruction.id);
             read != carried.unavailableReads.end() && read->second)
           for (const auto loan : *read->second)
+            // What a read-only reference parameter refers to, reached by
+            // fields, and the text a view parameter shows stay valid for the
+            // whole call: nothing changes them through it, and its caller
+            // keeps them. Ending such a loan only ends this body's access.
             if ((plainStoredDependency(loan) || bodyText(loan) ||
                  (observingCleanup && body.findLoan(loan) &&
                   body.findLoan(loan)->lifecycleBound)) &&
-                instruction.loan != loan) {
+                instruction.loan != loan && !mirReferentFormal(body, loan) &&
+                !viewOfFormal(viewOfFormal, loan, 8)) {
               auto rejected =
                   failure(body, owner,
                           "stored value uses unavailable dependency loan " +

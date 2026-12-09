@@ -7,6 +7,7 @@
 #include "mir_function_summary.h"
 #include "mir_verification_queries.h"
 
+#include <limits>
 #include <llvm/Support/thread.h>
 
 #include <algorithm>
@@ -421,19 +422,39 @@ struct Storage {
   std::vector<Root> roots;
   bool exact = false;
 };
+// The root standing for what a read-only reference parameter refers to. No
+// write resolves to it, so it never holds a loan of this body.
+constexpr std::size_t referentRoot = std::numeric_limits<std::size_t>::max();
+
+// A read-only reference parameter, whose referent is its caller's storage.
+bool readOnlyFormal(const MirBody &body, std::size_t binding) {
+  return std::any_of(
+      body.places.begin(), body.places.end(), [&](const MirPlace &formal) {
+        return formal.root == MirPlaceRootKind::Binding &&
+               formal.binding == binding && formal.projections.empty() &&
+               !formal.capture && formal.initiallyAvailable &&
+               formal.type.kind == SemanticType::Reference &&
+               formal.type.referenceAccess == AccessMode::ReadOnly;
+      });
+}
+
+// `read` resolves a read-only reference parameter's referent to the
+// parameter's root; a write through one stays unresolved.
 std::optional<Storage> storage(const MirBody &body, const State &state,
-                               MirPlaceId id, std::size_t depth = 0) {
+                               MirPlaceId id, std::size_t depth = 0,
+                               bool read = false) {
   const auto *place = body.findPlace(id);
   if (!place || depth > body.loans.size() || place->capture)
     return std::nullopt;
   if (place->root == MirPlaceRootKind::Loan) {
     const auto *loan = body.findLoan(place->loan);
-    auto result =
-        loan ? storage(body, state, loan->source, depth + 1) : std::nullopt;
+    auto result = loan ? storage(body, state, loan->source, depth + 1, read)
+                       : std::nullopt;
     if (!result)
       return std::nullopt;
     for (const auto &dependency : loan->additionalDependencies) {
-      const auto other = storage(body, state, dependency.source, depth + 1);
+      const auto other =
+          storage(body, state, dependency.source, depth + 1, read);
       if (!other)
         return std::nullopt;
       result->roots.insert(result->roots.end(), other->roots.begin(),
@@ -451,13 +472,21 @@ std::optional<Storage> storage(const MirBody &body, const State &state,
     // its declaration's historical carrier list. Multi-source aliases retain
     // every candidate; later projections cannot make this a strong update.
     const auto held = state.roots.find({place->root, place->binding});
-    if (held == state.roots.end() || !held->second || held->second->empty() ||
+    const bool nested =
         std::any_of(place->projections.begin() + 1, place->projections.end(),
                     [](const auto &part) {
                       return part.kind == MirProjectionKind::Dereference ||
                              part.kind == MirProjectionKind::RawDereference ||
                              part.kind == MirProjectionKind::RawIndex;
-                    }))
+                    });
+    // What a read-only reference parameter refers to is its caller's storage,
+    // which holds none of this body's loans: a write there stays unresolved.
+    if (read && body.kind != MirBodyKind::Lambda && held != state.roots.end() &&
+        held->second && held->second->empty() && !nested &&
+        readOnlyFormal(body, place->binding))
+      return Storage{{{place->root, place->binding, referentRoot}}, false};
+    if (held == state.roots.end() || !held->second || held->second->empty() ||
+        nested)
       return std::nullopt;
     Storage result;
     for (const auto id : *held->second) {
@@ -468,7 +497,7 @@ std::optional<Storage> storage(const MirBody &body, const State &state,
       for (const auto &dependency : loan->additionalDependencies)
         sources.push_back(dependency.source);
       for (const auto source : sources) {
-        const auto candidate = storage(body, state, source, depth + 1);
+        const auto candidate = storage(body, state, source, depth + 1, read);
         if (!candidate)
           return std::nullopt;
         result.roots.insert(result.roots.end(), candidate->roots.begin(),
@@ -513,7 +542,7 @@ Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
   const auto *place = body.findPlace(id);
   if (!place)
     return std::nullopt;
-  if (const auto key = storage(body, state, id)) {
+  if (const auto key = storage(body, state, id, 0, true)) {
     Fact held = empty();
     bool known = true;
     for (const auto &root : key->roots) {
@@ -700,9 +729,16 @@ std::optional<Storage> operandStorage(const MirBody &body, const State &state,
     return storage(body, state, operand.place);
   if (operand.kind == MirOperandKind::Value) {
     const auto found = state.aliases.find(operand.value);
-    return found != state.aliases.end() && found->second
-               ? std::optional<Storage>{{*found->second, false}}
-               : std::nullopt;
+    if (found == state.aliases.end() || !found->second)
+      return std::nullopt;
+    // Its referent stands in only for reads; a write there stays unresolved.
+    if (std::any_of(found->second->begin(), found->second->end(),
+                    [&](const Root &root) {
+                      return root.kind == MirPlaceRootKind::Binding &&
+                             readOnlyFormal(body, root.identity);
+                    }))
+      return std::nullopt;
+    return std::optional<Storage>{{*found->second, false}};
   }
   if (operand.kind != MirOperandKind::Loan)
     return std::nullopt;
@@ -1144,6 +1180,35 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         initial.expiredRoots.emplace(root, empty());
       }
     }
+  // What a caller's storage holds when this body starts includes none of this
+  // body's loans: they do not exist yet. Writes this body makes there add
+  // theirs. As for a local, the loans a write the flow cannot follow may
+  // store are those it passes, which the checker keeps (unresolvedCallLoans).
+  // A lambda's caller does not check what its call lets the lambda keep, so
+  // its formals keep the conservative start.
+  if (!symbolicSummary && body.kind != MirBodyKind::Lambda) {
+    for (const auto &place : body.places)
+      // A `mut` reference parameter's root also stands for what it points
+      // through, so only a read-only one starts known.
+      if (place.root == MirPlaceRootKind::Binding && !place.capture &&
+          place.projections.empty() && place.initiallyAvailable &&
+          place.type.kind == SemanticType::Reference &&
+          place.type.referenceAccess == AccessMode::ReadOnly) {
+        const Root root{MirPlaceRootKind::Binding, place.binding};
+        initial.roots.emplace(root, empty());
+        initial.expiredRoots.emplace(root, empty());
+        const Root referent{MirPlaceRootKind::Binding, place.binding,
+                            referentRoot};
+        initial.roots.emplace(referent, empty());
+        initial.expiredRoots.emplace(referent, empty());
+      }
+    // A constructor's object is still being built from its inputs.
+    if (body.kind != MirBodyKind::Constructor) {
+      const Root root{MirPlaceRootKind::This, 0};
+      initial.roots.emplace(root, empty());
+      initial.expiredRoots.emplace(root, empty());
+    }
+  }
   // SSA value facts are needed only while the value can still be read.
   // Carrying every dead value through every later block makes each block's
   // state grow with the body, and the fixed point quadratic in its length.
@@ -2639,7 +2704,10 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                            AccessMode::ReadOnly;
                               }))
                 return;
-              const auto source = storage(body, state, place);
+              // A guard's deref aliases the guard itself in this flow, so its
+              // referent's contents stay unknown rather than the guard's.
+              const auto source =
+                  storage(body, state, place, 0, !carrier->lifecycleBound);
               if (!source) {
                 produced.reset();
                 expiredProduced.reset();
@@ -2933,7 +3001,15 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
              instruction.callInputKind ==
                  HirCallInputKind::MutableTemporaryBorrow))
           if (const auto source =
-                  operandStorage(body, state, instruction.operands.front()))
+                  instruction.operands.front().place &&
+                          (instruction.callInputKind ==
+                               HirCallInputKind::ReadBorrow ||
+                           instruction.callInputKind ==
+                               HirCallInputKind::ReadTemporaryBorrow)
+                      ? storage(body, state, instruction.operands.front().place,
+                                0, true)
+                      : operandStorage(body, state,
+                                       instruction.operands.front()))
             aliases = source->roots;
         state.aliases[*instruction.result] = std::move(aliases);
       }
