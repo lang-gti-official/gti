@@ -30,9 +30,11 @@ void referred(Cell& cell) {
 void assigned(Cell& cell) {
   std::string owner{"text"};
   mut Names names{};
-  names.push_back(owner.view());
+  // The guard meets this text when it is dropped, so it is reported where
+  // the text is made.
+  names.push_back(owner.view()); //~ ERROR GTI-S2045
   mut auto guard = cell.borrow_mut();
-  *guard = std::move(names); //~ ERROR GTI-S2045
+  *guard = std::move(names);
 }
 
 int main() { return 0; }
