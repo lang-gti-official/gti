@@ -746,7 +746,8 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         error.borrow.kind == MirBorrowRejectionKind::UnprotectedStore ||
         error.borrow.kind == MirBorrowRejectionKind::UnresolvedStore ||
         error.borrow.kind == MirBorrowRejectionKind::CallerReference ||
-        error.borrow.kind == MirBorrowRejectionKind::ErasedRetention) {
+        error.borrow.kind == MirBorrowRejectionKind::ErasedRetention ||
+        error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention) {
       std::optional<SourceSpan> span = error.source;
       const auto [lowered, source] =
           bodiesOf(error.body.kind, error.body.owner);
@@ -798,6 +799,7 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         continue;
       }
       if (span) {
+        const std::size_t before = check.diagnostics.size();
         add(*span,
             error.borrow.kind == MirBorrowRejectionKind::ErasedRetention
                 ? "This callable type cannot represent the input lifetimes "
@@ -808,6 +810,10 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                   "argument here, but nothing keeps that argument's owner "
                   "unchanged. Pass a local variable kept in another local, or "
                   "a reference parameter with a matching lifetime."
+            : error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention
+                ? "An override cannot keep text or references it was passed, "
+                  "because a call through the base type cannot tell that it "
+                  "does."
             : error.borrow.kind == MirBorrowRejectionKind::CallerRetention
                 ? "This stores text in something that outlives this function, "
                   "but nothing there keeps the text's owner unchanged."
@@ -819,6 +825,11 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                   "represented "
                   "owner lifetime or proof that it is ownerless.",
             "GTI-S2045");
+        if (error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention &&
+            check.diagnostics.size() > before)
+          check.diagnostics.back().hints.emplace_back(
+              "Store a copy instead, such as a std::string, or give the base "
+              "method and the override lifetimes that allow the store.");
         continue;
       }
     }
