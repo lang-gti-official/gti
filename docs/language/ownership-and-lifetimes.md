@@ -709,6 +709,62 @@ reference packs that construct borrowed carriers need further integration. Named
 reference storage; its typed-storage obligations remain the dependent RFC 0003
 work.
 
+Written lifetimes also say what a function may store. When a `mut` reference
+parameter's type names lifetimes, or a `mut` method's class declares them, the
+body may store another input there only if that input's lifetime is one of
+them or outlives one:
+
+```gti
+void add<lifetime a>(mut std::vector<std::string_view<a>>& list,
+                     std::string_view<a> text) {
+  list.push_back(text);
+}
+
+void wrong<lifetime a, lifetime b>(mut std::vector<std::string_view<a>>& list,
+                                   std::string_view<b> text) {
+  list.push_back(text);  // GTI-S2127: nothing says that b outlives a
+}
+```
+
+The input may also be a read-only reference, which lets the body keep a borrow
+of what it refers to:
+
+```gti
+void keep<lifetime a>(mut std::vector<std::string_view<a>>& list,
+                      std::string&<a> owner) {
+  list.push_back(owner.view());
+}
+```
+
+A caller assumes that every store the lifetimes allow happens, whatever the
+body does, so a call through an interface is checked too. It can call `keep`
+only with an owner it can keep borrowed (`GTI-S2045`):
+
+- its own local, or a field of one, when the list is also its own local; or
+- its own read-only reference parameter. If the list belongs to the caller's
+  caller, its lifetimes must allow the store as well.
+
+What the list then holds stays tied to that owner. Moving the list, or an
+element of it, into a global, a capture, the caller's storage or the receiver is
+refused (`GTI-S2045`) unless the caller's own lifetimes declare that store.
+
+An override may keep what it is passed, or a borrow of what a reference
+argument refers to, only if its own lifetimes and those of every base method
+that can reach it declare that store.
+
+A temporary, a container element, a global, a by-value parameter kept by a
+caller's list, a range variable and a `mut` reference are refused.
+
+An input written without a lifetime cannot be stored in a destination written
+with one. A destination written without lifetimes is unconstrained, and its
+callers still rely on the body.
+
+This does not yet cover constructors, parameter packs, or operations whose
+stores the borrow checker does not model. A call of unknown effect is refused
+(`GTI-S2127`) only when it receives both a destination and an input that may not
+be stored there. An input naming several lifetimes is accepted if any one of
+them qualifies.
+
 MIR checks every body against signature contracts only, so some programs Rust
 accepts are still rejected, never the reverse:
 
@@ -3372,7 +3428,8 @@ So is moving one into a call or constructor whose result may hold it in a way th
 compiler cannot follow, such as `std::make_unique` or `std::make_shared`.
 
 A virtual or overriding method may not keep text it was passed, or an object
-that holds references (`GTI-S2045`), because a call through the base type cannot tell which override it reaches. An
+that holds references (`GTI-S2045`), because a call through the base type cannot tell which override it reaches,
+unless lifetimes [declare the store](#lifetime-parameters-and-elision). An
 override may use the text until it returns, store a copy in a `std::string`, or
 store text that lives for the whole program:
 

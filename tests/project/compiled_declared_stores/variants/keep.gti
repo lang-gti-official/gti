@@ -1,0 +1,4 @@
+import keeper;
+import std.string;
+import std.vector;
+int main() { mut std::string o{"a text that is long enough for the heap"}; mut std::vector<std::string_view> l{}; l.push_back("k"); keeper::keep(l, o.view()); o.clear(); return int(l[1u64].size()); }

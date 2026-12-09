@@ -1,0 +1,26 @@
+// An override cannot keep a referent that a base method reaching it does not declare (e02).
+import std.string;
+import std.vector;
+interface Sink<lifetime a> { void put<lifetime b>(std::string&<b> owner) mut; };
+class Log<lifetime a> : public Sink<a> {
+public:
+  mut std::vector<std::string_view<a>> lines;
+  Log() : lines(std::vector<std::string_view<a>>()) {}
+  void put<lifetime b>(std::string&<b> owner) mut override { }
+};
+class Log2<lifetime a> : public Sink<a> {
+public:
+  mut std::vector<std::string_view<a>> lines;
+  Log2() : lines(std::vector<std::string_view<a>>()) {}
+  void put(std::string&<a> owner) mut override { this.lines.push_back(owner.view()); }  //~ ERROR GTI-S2045
+};
+void fill(mut Sink& p, std::string& s) { p.put(s); }
+int main() {
+  mut Log2 log{};
+  {
+    std::string owner{"a text long enough to be on the heap for sure"};
+    fill(log, owner);
+  }
+  std::println(log.lines[0u64]);
+  return 0;
+}
