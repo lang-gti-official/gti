@@ -9119,6 +9119,11 @@ private:
         const MirLoanId loanId =
             value == nullptr ? 0 : loanForValue(value->sourceValue);
         loan = output.findLoan(loanId);
+        // A temporary whose cleanup ends a borrow, such as a guard, is what
+        // its accessors borrow from, rather than the owner it borrows.
+        if (loan != nullptr && loan->kind == MirLoanKind::Stored &&
+            loan->lifecycleBound)
+          return current;
       }
       if (loan == nullptr || loan->source == current) {
         return current;
@@ -15683,7 +15688,10 @@ private:
         producer->borrowOrigin != BorrowOriginKind::Receiver ||
         !producer->borrowFields.empty() || !producer->borrowArguments.empty())
       return nullptr;
-    return output.findPlace(access->source);
+    const auto *owner = output.findPlace(access->source);
+    // What a guard lends belongs to the owner it borrows, not to the guard.
+    return owner && isLifecycleBoundBorrowCarrier(owner->type) ? nullptr
+                                                               : owner;
   }
 
   void retainAssignedBorrow(MirPlaceId destination, HirValueId sourceValue,
