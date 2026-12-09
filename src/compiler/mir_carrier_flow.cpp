@@ -474,17 +474,19 @@ Fact empty() { return std::vector<MirLoanId>{}; }
 
 // An opaque whole-carrier dependency can be matched to a named field only
 // when concrete layout proves that field is its sole dependency-bearing
-// component. Text, unknown layouts, alternatives and multiple references do
-// not provide that proof. This query never changes the represented owner.
+// component, a reference of the given access. Text, unknown layouts,
+// alternatives and multiple references do not provide that proof. This query
+// never changes the represented owner.
 std::optional<std::vector<SymbolId>>
-soleSharedReferencePath(const MirProgram &program, const SemanticType &type) {
+soleReferencePath(const MirProgram &program, const SemanticType &type,
+                  AccessMode access = AccessMode::ReadOnly) {
   std::vector<SemanticType> visiting;
   std::vector<SymbolId> path, selected;
   std::size_t count = 0;
   const auto visit = [&](const auto &self,
                          const SemanticType &current) -> bool {
     if (current.kind == SemanticType::Reference) {
-      if (current.referenceAccess != AccessMode::ReadOnly ||
+      if (current.referenceAccess != access ||
           current.arguments.size() != 1 || path.empty())
         return false;
       selected = path;
@@ -3411,7 +3413,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           // A compact group names no field; it is the carrier's sole
           // stored-reference path, which the copy's loan may spell out.
           const auto solePath =
-              program ? soleSharedReferencePath(*program, instruction.info.type)
+              program ? soleReferencePath(*program, instruction.info.type)
                       : std::nullopt;
           const auto sameFields = [&](const std::vector<SymbolId> &fields) {
             if (fields == fresh->designatedFields)
@@ -3573,6 +3575,13 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                            AccessMode access) {
                 if (from == to)
                   return true;
+                // A group naming no field names the result's sole reference
+                // of its access.
+                if (program && from.empty() != to.empty())
+                  if (const auto sole = soleReferencePath(
+                          *program, instruction.info.type, access);
+                      sole && *sole == (from.empty() ? to : from))
+                    return true;
                 return std::any_of(
                     instruction.borrowFields.begin(),
                     instruction.borrowFields.end(), [&](const auto &field) {
@@ -3593,7 +3602,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                         if (!from.empty())
                           return false;
                         const auto path =
-                            soleSharedReferencePath(*program, input->type);
+                            soleReferencePath(*program, input->type);
                         if (!path || *path != field.sourceFields)
                           return false;
                       }

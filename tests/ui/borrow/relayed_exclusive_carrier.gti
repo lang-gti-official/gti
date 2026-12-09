@@ -1,0 +1,35 @@
+// An object holding a `mut` reference, passed by value through a function that
+// returns it, keeps borrowing what it refers to after the temporary it was made
+// from is gone.
+//@ run-pass
+import std.utility;
+
+struct Counter {
+  mut int value = 0;
+  Counter() = default;
+};
+
+class Writer {
+  mut Counter& counter;
+
+public:
+  Writer(mut Counter& counter) : counter(counter) {}
+  void add(int amount) mut { this.counter.value += amount; }
+};
+
+Output relay<Output>(Output output) { return std::move(output); }
+Writer pass(Writer writer) { return std::move(writer); }
+
+int main() {
+  mut Counter counter{};
+  {
+    mut auto writer = relay(Writer(counter));
+    writer.add(2);
+  }
+  {
+    auto first = pass(Writer(counter));
+    mut auto second = relay(std::move(first));
+    second.add(3);
+  }
+  return counter.value == 5 ? 0 : 1;
+}
