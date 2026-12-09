@@ -333,10 +333,14 @@ struct EntrySelection {
   bool all = false;
   MirBlockId block = 0;
 };
+// A flow that is of use only if every effect in the body is known. It stops at
+// the first one that is not.
+enum class FlowEffects { Any, Complete };
 
 MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                           bool symbolicSummary = false,
-                          EntrySelection entries = {});
+                          EntrySelection entries = {},
+                          FlowEffects wanted = FlowEffects::Any);
 MirRetainingStoreEffects deriveEffects(const MirFunctionInstance &function,
                                        AnalysisContext &context);
 MirRetainingStoreEffects
@@ -876,7 +880,8 @@ bool privateDestructor(HirDestructorInstanceId target,
       !context.enter(context.activeDestructors, target))
     return false;
   SummaryReads reads(context);
-  const auto cleanup = deriveFlow(destructor->body, context);
+  const auto cleanup =
+      deriveFlow(destructor->body, context, false, {}, FlowEffects::Complete);
   context.activeDestructors.erase(target);
   const auto remember = [&](bool admitted) {
     reads.remember(context.privateCleanups, target, admitted);
@@ -915,7 +920,8 @@ bool localConstructor(const MirConstructorInstance &constructor,
       !context.enter(context.activeConstructors, constructor.id))
     return false;
   SummaryReads reads(context);
-  const auto construction = deriveFlow(constructor.body, context);
+  const auto construction =
+      deriveFlow(constructor.body, context, false, {}, FlowEffects::Complete);
   context.activeConstructors.erase(constructor.id);
   const auto remember = [&](bool admitted) {
     reads.remember(context.localConstructions, constructor.id, admitted);
@@ -1200,7 +1206,7 @@ bool dropsNoStoreDestination(const MirProgram &program, const MirBody &body,
 
 using OuterTargets = AnalysisContext::OuterTargets;
 OuterTargets outerTargets(const MirBody &body, AnalysisContext &context) {
-  const auto flow = deriveFlow(body, context);
+  const auto flow = deriveFlow(body, context, false, {}, FlowEffects::Complete);
   if (!flow.effectsComplete)
     return std::nullopt;
   std::vector<Root> targets;
@@ -1542,7 +1548,8 @@ assumedWrites(const MirProgram &program, const MirBody &body,
 }
 
 MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
-                          bool symbolicSummary, EntrySelection entries) {
+                          bool symbolicSummary, EntrySelection entries,
+                          FlowEffects wanted) {
   const auto *program = context.program;
   MirCarrierFlow result;
   if (!body.findBlock(body.entry)) {
@@ -1836,7 +1843,9 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             mappedCopyStorageLoans.emplace(loan->id, owner->id);
         }
 
-  const auto transfer = [&](const MirBlock &current, State state) {
+  const auto transfer =
+      [&](const MirBlock &current,
+          State state) -> std::vector<MirForwardDataflowEdge<State>> {
     const auto *block = &current;
     const auto id = current.id;
     // Only these parts of the pre-invoke state feed the failure edge.
@@ -1848,6 +1857,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
     std::optional<InvokeSnapshot> beforeInvoke;
     const MirInstruction *invoked = nullptr;
     for (const auto &instruction : block->instructions) {
+      if (wanted == FlowEffects::Complete && !result.effectsComplete)
+        return {};
       if (instruction.tombstone)
         continue;
       const auto incompleteEffects = [&] {
