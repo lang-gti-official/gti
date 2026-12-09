@@ -332,6 +332,7 @@ auto SemanticVisitor::Impl::declaredStores(const FunctionDecl &syntax,
     // Type parameters carry regions of their own.
     std::vector<std::string> types;
     bool destination = false;
+    bool readOnly = false;
   };
   const ClassDecl *owner =
       ownerClass != 0 ? classInfo(ownerClass).declaration : nullptr;
@@ -373,6 +374,8 @@ auto SemanticVisitor::Impl::declaredStores(const FunctionDecl &syntax,
     collectRegionNames(type, input.held);
     std::erase(input.held, "_");
     typeNames(typeNames, type, input.types);
+    input.readOnly =
+        type.reference && parameters[index].mutability == Mutability::Immutable;
     input.destination =
         type.reference && parameters[index].mutability == Mutability::Mutable;
   }
@@ -411,7 +414,8 @@ auto SemanticVisitor::Impl::declaredStores(const FunctionDecl &syntax,
       stores.push_back({.destination = to,
                         .source = from,
                         .permitted = held || typed || borrowed,
-                        .assumed = held || borrowed});
+                        .assumed = held || borrowed,
+                        .referent = borrowed && source.readOnly});
     }
   }
   return stores;

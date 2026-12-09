@@ -1210,6 +1210,16 @@ struct MirSourceDebugTables {
                          const MirSourceDebugTables &) = default;
 };
 
+// A signature lets this body store a borrow of what a read-only reference
+// formal refers to (RFC 0004). No destination binding means the receiver.
+struct MirReferentStore {
+  HirBindingId destination = 0;
+  HirBindingId source = 0;
+
+  friend bool operator==(const MirReferentStore &,
+                         const MirReferentStore &) = default;
+};
+
 struct MirBody {
   MirBodyKind kind = MirBodyKind::Function;
   // Only a tracked source function owns an incoming caller-location parameter.
@@ -1234,6 +1244,7 @@ struct MirBody {
   std::vector<MirFailureRecord> failureRecords;
   std::vector<MirProgramConstantSubstitution> programConstantSubstitutions;
   std::vector<MirRangeIteration> rangeIterations;
+  std::vector<MirReferentStore> referentStores;
   std::vector<MirValue> values;
   std::vector<std::vector<MirValueUse>> valueUses;
   SourceDebugRecord<MirSourceDebugTables> sourceDebug;

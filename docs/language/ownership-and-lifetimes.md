@@ -726,16 +726,36 @@ void wrong<lifetime a, lifetime b>(mut std::vector<std::string_view<a>>& list,
 }
 ```
 
-A caller assumes that every store the lifetimes allow happens, whatever the
-body does, so a call through an interface is checked too. An input written
-without a lifetime cannot be stored in a destination written with one. A
-destination written without lifetimes is unconstrained, and its callers still
-rely on the body.
+The input may also be a read-only reference, which lets the body keep a borrow
+of what it refers to:
 
-This does not yet cover constructors, lambdas, parameter packs, or operations
-whose stores the borrow checker does not model. An input naming several lifetimes is accepted if any one of them qualifies. A body
-cannot yet store text it borrows from a reference parameter, such as
-`owner.view()`, even when the lifetimes allow it.
+```gti
+void keep<lifetime a>(mut std::vector<std::string_view<a>>& list,
+                      std::string&<a> owner) {
+  list.push_back(owner.view());
+}
+```
+
+A caller assumes that every store the lifetimes allow happens, whatever the
+body does, so a call through an interface is checked too. It can call `keep`
+only with an owner it can keep borrowed (`GTI-S2045`):
+
+- its own local, or a field of one, when the list is also its own local; or
+- its own read-only reference parameter. If the list belongs to the caller's
+  caller, its lifetimes must allow the store as well.
+
+A temporary, a container element, a global, a by-value parameter kept by a
+caller's list, a range variable and a `mut` reference are refused.
+
+An input written without a lifetime cannot be stored in a destination written
+with one. A destination written without lifetimes is unconstrained, and its
+callers still rely on the body.
+
+This does not yet cover constructors, parameter packs, or operations whose
+stores the borrow checker does not model. A call of unknown effect is refused
+(`GTI-S2127`) only when it receives both a destination and an input that may not
+be stored there. An input naming several lifetimes is accepted if any one of
+them qualifies.
 
 MIR checks every body against signature contracts only, so some programs Rust
 accepts are still rejected, never the reverse:

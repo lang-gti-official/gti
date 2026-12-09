@@ -899,6 +899,9 @@ struct DeclaredStore {
   // A written lifetime grants the permission, so every caller treats the
   // source as stored. A shared type parameter alone only permits the store.
   bool assumed = false;
+  // The source is a read-only reference in the destination's lifetime, so the
+  // body may store a borrow of what it refers to, as `owner.view()` does.
+  bool referent = false;
 
   friend auto operator<=>(const DeclaredStore &,
                           const DeclaredStore &) = default;

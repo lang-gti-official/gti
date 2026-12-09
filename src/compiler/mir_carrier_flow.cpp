@@ -3213,9 +3213,49 @@ deriveSourceEffects(const MirBody &input,
   // parent alone is insufficient: a loan of local carrier storage must not
   // become exportable merely because that carrier contains an input borrow.
   std::vector<MirLoanId> visiting;
+  // Only a store asks whose text part of a view is. A call's result keeps the
+  // loan it was made with.
+  bool viewParts = false;
   const auto origins = [&](const auto &self, MirLoanId id,
                            std::vector<Root> &result) -> bool {
     const auto *loan = body.findLoan(id);
+    // A borrow of a formal's referent counts as the formal only where the
+    // signature tells callers to keep that referent borrowed.
+    if (loan && !loan->entry && !body.referentStores.empty())
+      if (const auto formal = mirReferentFormal(body, id);
+          formal &&
+          std::any_of(body.referentStores.begin(), body.referentStores.end(),
+                      [&](const MirReferentStore &store) {
+                        return store.source == *formal;
+                      })) {
+        result.push_back({MirPlaceRootKind::Binding, *formal});
+        return true;
+      }
+    // Part of a view is text of whatever the view holds.
+    if (viewParts && loan && !loan->entry &&
+        loan->kind == MirLoanKind::Stored &&
+        loan->access == AccessMode::ReadOnly && !loan->storedDependency &&
+        loan->additionalDependencies.empty() &&
+        body.kind == MirBodyKind::Function)
+      if (const auto *view = body.findPlace(loan->source);
+          view && view->root == MirPlaceRootKind::Binding && !view->capture &&
+          view->projections.empty() &&
+          (view->type.kind == SemanticType::StringView ||
+           view->type.kind == SemanticType::CString)) {
+        if (std::find(visiting.begin(), visiting.end(), id) != visiting.end())
+          return false;
+        visiting.push_back(id);
+        bool held = false;
+        bool known = true;
+        for (const auto &carried : body.loans)
+          if (std::find(carried.carriers.begin(), carried.carriers.end(),
+                        view->binding) != carried.carriers.end()) {
+            held = true;
+            known = self(self, carried.id, result) && known;
+          }
+        visiting.pop_back();
+        return held && known;
+      }
     // An entry's stored dependency is what its formal refers to holds.
     if (!loan || (loan->storedDependency && !loan->entry) ||
         std::find(visiting.begin(), visiting.end(), id) != visiting.end())
@@ -3327,6 +3367,7 @@ deriveSourceEffects(const MirBody &input,
     returned.erase(std::unique(returned.begin(), returned.end()),
                    returned.end());
   }
+  viewParts = true;
   for (const auto &[instruction, writes] : flow.storeInputsByTarget) {
     for (const auto &[target, input] : writes) {
       if (!boundary(target))

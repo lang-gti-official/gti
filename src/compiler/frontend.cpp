@@ -743,6 +743,8 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
     if (error.borrow.kind == MirBorrowRejectionKind::UnrepresentedRetention ||
         error.borrow.kind == MirBorrowRejectionKind::CallerRetention ||
         error.borrow.kind == MirBorrowRejectionKind::UndeclaredStore ||
+        error.borrow.kind == MirBorrowRejectionKind::UnprotectedStore ||
+        error.borrow.kind == MirBorrowRejectionKind::UnresolvedStore ||
         error.borrow.kind == MirBorrowRejectionKind::CallerReference ||
         error.borrow.kind == MirBorrowRejectionKind::ErasedRetention) {
       std::optional<SourceSpan> span = error.source;
@@ -761,6 +763,14 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                   span = tokenSpan(token);
               }
             }
+      if (span &&
+          error.borrow.kind == MirBorrowRejectionKind::UnresolvedStore) {
+        add(*span,
+            "This call might store an argument where the function's lifetimes "
+            "do not allow it. What it stores could not be determined.",
+            "GTI-S2127");
+        continue;
+      }
       if (span &&
           error.borrow.kind == MirBorrowRejectionKind::UndeclaredStore) {
         const auto name = [&](std::size_t input) -> std::string {
@@ -793,6 +803,11 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                 ? "This callable type cannot represent the input lifetimes "
                   "retained by its target. Use a direct call that preserves "
                   "the target's retention contract."
+            : error.borrow.kind == MirBorrowRejectionKind::UnprotectedStore
+                ? "The called function's lifetimes let it keep a borrow of an "
+                  "argument here, but nothing keeps that argument's owner "
+                  "unchanged. Pass a local variable kept in another local, or "
+                  "a reference parameter with a matching lifetime."
             : error.borrow.kind == MirBorrowRejectionKind::CallerRetention
                 ? "This stores text in something that outlives this function, "
                   "but nothing there keeps the text's owner unchanged."

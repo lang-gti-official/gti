@@ -2894,6 +2894,44 @@ private:
     return effect->second;
   }
 
+  // The binding or receiver that an operand reads or borrows from.
+  std::optional<MirCarrierRoot> operandRoot(const MirBody &body,
+                                            const MirOperand &operand,
+                                            std::size_t depth) {
+    const auto placeRoot =
+        [&](const auto &self, MirPlaceId id,
+            std::size_t limit) -> std::optional<MirCarrierRoot> {
+      const auto *place = body.findPlace(id);
+      if (!place || place->capture || limit == 0)
+        return std::nullopt;
+      if (place->root == MirPlaceRootKind::Binding)
+        return MirCarrierRoot{place->root, place->binding};
+      if (place->root == MirPlaceRootKind::This)
+        return MirCarrierRoot{place->root, 0};
+      if (place->root == MirPlaceRootKind::Loan)
+        if (const auto *loan = body.findLoan(place->loan))
+          return self(self, loan->source, limit - 1);
+      if (place->root == MirPlaceRootKind::Value)
+        return operandRoot(
+            body, {.kind = MirOperandKind::Value, .value = place->value},
+            limit - 1);
+      return std::nullopt;
+    };
+    if (depth == 0)
+      return std::nullopt;
+    if (operand.kind == MirOperandKind::Loan) {
+      const auto *loan = body.findLoan(operand.loan);
+      return loan ? placeRoot(placeRoot, loan->source, depth) : std::nullopt;
+    }
+    if (operand.kind == MirOperandKind::Value) {
+      const auto *producer = definition(body, operand.value);
+      if (!producer || producer->operands.empty())
+        return std::nullopt;
+      return operandRoot(body, producer->operands.front(), depth - 1);
+    }
+    return placeRoot(placeRoot, operand.place, depth);
+  }
+
   // A body stores an input only where its signature's lifetimes allow (RFC
   // 0004). The stores are derived from the body, so a helper's count too.
   void verifyDeclaredStores(const MirFunctionInstance &function) {
@@ -2938,6 +2976,183 @@ private:
               return;
             }
       }
+    // A call whose stores are unknown, given both a destination and an input
+    // that may not be stored in it, could store it.
+    const auto &flow = carriers(function.body);
+    for (const auto &block : function.body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.tombstone ||
+            instruction.kind != MirInstructionKind::Call ||
+            std::find(flow.incompleteEffectInstructions.begin(),
+                      flow.incompleteEffectInstructions.end(),
+                      instruction.id) ==
+                flow.incompleteEffectInstructions.end())
+          continue;
+        std::set<std::size_t> inputs;
+        const auto add = [&](const MirOperand &operand) {
+          if (const auto root = operandRoot(function.body, operand, 8))
+            if (const auto index = input(*root))
+              inputs.insert(*index);
+        };
+        for (const auto &operand : instruction.operands)
+          add(operand);
+        if (instruction.receiver)
+          add(*instruction.receiver);
+        for (const auto &store : function.declaredStores)
+          if (!store.permitted && inputs.contains(store.destination) &&
+              inputs.contains(store.source) &&
+              (store.source == 0 ||
+               mirTypeMayHoldBorrow(
+                   program, function.parameterTypes[store.source - 1]))) {
+            result.errors.push_back(
+                {.bodyKind = function.body.kind,
+                 .owner = function.id,
+                 .block = block.id,
+                 .instruction = instruction.id,
+                 .message = "unresolved stores may break declared lifetimes",
+                 .borrow = {.kind = MirBorrowRejectionKind::UnresolvedStore}});
+            return;
+          }
+      }
+  }
+
+  // A callee whose signature lets it keep a borrow of a reference argument
+  // needs that argument kept borrowed. Only two kinds can be: this body's own
+  // local, held by a Stored loan and kept in another local, and a read-only
+  // reference formal, whose caller answers for it. Anything else is rejected.
+  void verifyReferentStores(const TextBody &context, std::size_t owner) {
+    const MirBody &body = context.body;
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions) {
+        const auto *target =
+            !instruction.tombstone &&
+                    instruction.kind == MirInstructionKind::Call &&
+                    instruction.functionTarget
+                ? program.findFunctionInstance(*instruction.functionTarget)
+                : nullptr;
+        if (!target ||
+            target->parameterBindings.size() != target->parameterTypes.size())
+          continue;
+        for (const auto &store : target->declaredStores) {
+          // An override's body is unknown, so a store it may perform needs a
+          // known input and destination here.
+          const bool unresolved =
+              instruction.dispatch == CallDispatch::Virtual && store.assumed &&
+              !store.referent &&
+              !declaredStoreResolved(context, instruction, *target, store);
+          if (!unresolved &&
+              (!store.referent ||
+               referentProtected(body, instruction, *target, store)))
+            continue;
+          result.errors.push_back(
+              {.bodyKind = body.kind,
+               .owner = owner,
+               .block = block.id,
+               .instruction = instruction.id,
+               .message = "a call may keep a borrow that nothing protects",
+               .borrow = {.kind = MirBorrowRejectionKind::UnprotectedStore}});
+          break;
+        }
+      }
+  }
+
+  bool declaredStoreResolved(const TextBody &context,
+                             const MirInstruction &call,
+                             const MirFunctionInstance &target,
+                             const DeclaredStore &store) {
+    if (store.source == 0 || store.source > call.operands.size())
+      return false;
+    const auto &type = target.parameterTypes[store.source - 1];
+    if (!mirTypeMayHoldBorrow(program, type))
+      return true;
+    if (textType(type) && context.body.kind != MirBodyKind::Lambda &&
+        sources(context, call.operands[store.source - 1]).known)
+      return true;
+    const auto &flow = carriers(context.body);
+    const auto inputs = flow.retainingInputs.find(call.id);
+    const auto targets = flow.storeTargets.find(call.id);
+    if (inputs == flow.retainingInputs.end() ||
+        targets == flow.storeTargets.end() || targets->second.empty())
+      return false;
+    const auto input =
+        inputs->second.find({MirPlaceRootKind::Binding,
+                             target.parameterBindings[store.source - 1]});
+    return input != inputs->second.end() && input->second &&
+           !input->second->empty();
+  }
+
+  bool referentProtected(const MirBody &body, const MirInstruction &call,
+                         const MirFunctionInstance &target,
+                         const DeclaredStore &store) {
+    if (store.source == 0 || store.source > call.operands.size() ||
+        store.source > target.parameterBindings.size())
+      return false;
+    const auto &flow = carriers(body);
+    const auto writes = flow.storeInputsByTarget.find(call.id);
+    const bool resolved =
+        writes != flow.storeInputsByTarget.end() && !writes->second.empty();
+    const MirOperand *argument = &call.operands[store.source - 1];
+    if (argument->kind == MirOperandKind::Value)
+      if (const auto *stage = definition(body, argument->value);
+          stage && stage->kind == MirInstructionKind::CallInput &&
+          stage->operands.size() == 1)
+        argument = &stage->operands.front();
+    const auto formal = argument->kind == MirOperandKind::Loan
+                            ? mirReferentFormal(body, argument->loan)
+                        : argument->kind == MirOperandKind::BorrowRead
+                            ? mirReferentFormalPlace(body, argument->place)
+                            : std::nullopt;
+    const auto *loan = argument->kind == MirOperandKind::Loan
+                           ? body.findLoan(argument->loan)
+                           : nullptr;
+    const auto *source = loan ? body.findPlace(loan->source) : nullptr;
+    const bool local =
+        loan && loan->kind == MirLoanKind::Stored &&
+        loan->access == AccessMode::ReadOnly && !loan->entry && source &&
+        source->root == MirPlaceRootKind::Binding && !source->capture &&
+        std::all_of(source->projections.begin(), source->projections.end(),
+                    [](const auto &part) {
+                      return part.kind == MirProjectionKind::Field;
+                    });
+    if (!formal && !local)
+      return false;
+    const auto declared = [&](const MirCarrierRoot &root) {
+      return formal &&
+             std::any_of(body.referentStores.begin(), body.referentStores.end(),
+                         [&](const MirReferentStore &row) {
+                           return row.source == *formal &&
+                                  (row.destination == 0
+                                       ? root.kind == MirPlaceRootKind::This
+                                       : root.kind ==
+                                                 MirPlaceRootKind::Binding &&
+                                             root.identity == row.destination);
+                         });
+    };
+    // This body passes both on, and its own signature declares the store.
+    if (!resolved) {
+      const MirOperand *destination =
+          store.destination == 0 ? (call.receiver ? &*call.receiver : nullptr)
+          : store.destination <= call.operands.size()
+              ? &call.operands[store.destination - 1]
+              : nullptr;
+      const auto root =
+          destination ? operandRoot(body, *destination, 8) : std::nullopt;
+      return root && declared(*root);
+    }
+    return std::all_of(
+        writes->second.begin(), writes->second.end(), [&](const auto &write) {
+          const MirCarrierRoot &root = write.first;
+          if (root.kind != MirPlaceRootKind::This &&
+              root.kind != MirPlaceRootKind::Binding)
+            return false;
+          const bool held =
+              formal || (write.second &&
+                         std::find(write.second->begin(), write.second->end(),
+                                   loan->id) != write.second->end());
+          if (!mirCallerStorage(body, root) && !mirMovedFormal(body, root))
+            return held;
+          return declared(root);
+        });
   }
 
   // Text that an object carries moves with it. A callee whose stores are not
@@ -4446,6 +4661,30 @@ MirVerificationResult TextContracts::verify() {
       fail(context, lambda.id, nullptr,
            "lambda requires an unrepresented ownerless text input contract");
   }
+  for (const auto &function : program.functionInstances())
+    verifyReferentStores(functionContext(function), function.id);
+  for (const auto &constructor : program.constructorInstances())
+    verifyReferentStores({.body = constructor.body,
+                          .types = constructor.parameterTypes,
+                          .bindings = constructor.parameterBindings,
+                          .constructor = &constructor},
+                         constructor.id);
+  for (const auto &destructor : program.destructorInstances())
+    verifyReferentStores({destructor.body, {}, {}}, destructor.id);
+  for (const auto &lambda : program.lambdaInstances())
+    verifyReferentStores({.body = lambda.body,
+                          .types = lambda.parameterTypes,
+                          .bindings = lambda.parameterBindings,
+                          .lambda = &lambda},
+                         lambda.id);
+  for (const auto &instance : program.classInstances()) {
+    verifyReferentStores({instance.fieldInitializers, {}, {}}, instance.id);
+    verifyReferentStores({instance.staticFieldInitializers, {}, {}},
+                         instance.id);
+  }
+  verifyReferentStores({program.module(), {}, {}}, 0);
+  for (const auto &storage : program.threadLocalStorage())
+    verifyReferentStores({storage.initializer, {}, {}}, storage.symbol);
   for (const auto &[constructor, index, field] : publishedFieldRelays)
     if (field == 0
             ? std::any_of(constructorBodyFieldNeeds[constructor - 1].begin(),

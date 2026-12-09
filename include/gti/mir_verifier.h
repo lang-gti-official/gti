@@ -46,6 +46,10 @@ enum class MirBorrowRejectionKind {
   // A body stores one input in another that its signature's lifetimes do not
   // say it may be stored in.
   UndeclaredStore,
+  // A call may keep a borrow of an argument that nothing keeps borrowed.
+  UnprotectedStore,
+  // A call of unknown effect might store an input where lifetimes forbid it.
+  UnresolvedStore,
   // As CallerRetention, for an object that holds a reference.
   CallerReference,
 };

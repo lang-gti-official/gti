@@ -154,6 +154,17 @@ conservativeMirRetentions(const MirCarrierFlow &flow);
 // it borrows for the call. Text a formal brought in outlives the call.
 [[nodiscard]] bool mirBodyDependency(const MirBody &body, MirLoanId id,
                                      bool writable = false);
+// The read-only reference formal whose referent `loan` borrows, reached only
+// through that reference and fields, never through another reference.
+[[nodiscard]] std::optional<HirBindingId> mirReferentFormal(const MirBody &body,
+                                                            MirLoanId loan);
+[[nodiscard]] std::optional<HirBindingId>
+mirReferentFormalPlace(const MirBody &body, MirPlaceId place);
+// Whether the signature lets `loan`, a borrow of a formal's referent, be kept
+// in `target`.
+[[nodiscard]] bool mirDeclaredReferentStore(const MirBody &body,
+                                            const MirCarrierRoot &target,
+                                            MirLoanId loan);
 // Storage that outlives this body: the caller's, or a capture's.
 [[nodiscard]] bool mirCallerStorage(const MirBody &body,
                                     const MirCarrierRoot &root);

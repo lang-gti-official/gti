@@ -975,6 +975,69 @@ bool mirBodyDependency(const MirBody &body, MirLoanId id, bool writable) {
   return true;
 }
 
+std::optional<HirBindingId> mirReferentFormalPlace(const MirBody &body,
+                                                   MirPlaceId id) {
+  const auto *place = body.findPlace(id);
+  if (!place || place->capture)
+    return std::nullopt;
+  bool dereferenced = false;
+  for (const auto &part : place->projections) {
+    if (part.kind == MirProjectionKind::Field)
+      continue;
+    if (part.kind != MirProjectionKind::Dereference || dereferenced)
+      return std::nullopt;
+    dereferenced = true;
+  }
+  if (place->root == MirPlaceRootKind::Loan)
+    return dereferenced ? std::nullopt : mirReferentFormal(body, place->loan);
+  if (place->root != MirPlaceRootKind::Binding)
+    return std::nullopt;
+  // A dereference after a field follows a reference the referent holds.
+  if (dereferenced &&
+      place->projections.front().kind != MirProjectionKind::Dereference)
+    return std::nullopt;
+  const bool formal = std::any_of(
+      body.places.begin(), body.places.end(), [&](const MirPlace &candidate) {
+        return candidate.root == MirPlaceRootKind::Binding &&
+               candidate.binding == place->binding && !candidate.capture &&
+               candidate.projections.empty() && candidate.initiallyAvailable &&
+               candidate.type.kind == SemanticType::Reference &&
+               candidate.type.referenceAccess == AccessMode::ReadOnly;
+      });
+  return formal ? std::optional{place->binding} : std::nullopt;
+}
+
+std::optional<HirBindingId> mirReferentFormal(const MirBody &body,
+                                              MirLoanId id) {
+  const auto *loan = body.findLoan(id);
+  if (!loan || loan->access != AccessMode::ReadOnly || loan->escapes ||
+      loan->storedDependency || loan->lifecycleBound || loan->twoPhase ||
+      !loan->additionalDependencies.empty() || loan->parent >= loan->id)
+    return std::nullopt;
+  const auto formal = mirReferentFormalPlace(body, loan->source);
+  // A parent, when there is one, must lead to the same formal.
+  if (formal && loan->parent && mirReferentFormal(body, loan->parent) != formal)
+    return std::nullopt;
+  return formal;
+}
+
+bool mirDeclaredReferentStore(const MirBody &body, const MirCarrierRoot &target,
+                              MirLoanId loan) {
+  if (body.referentStores.empty())
+    return false;
+  const auto source = mirReferentFormal(body, loan);
+  return source &&
+         std::any_of(body.referentStores.begin(), body.referentStores.end(),
+                     [&](const MirReferentStore &store) {
+                       return store.source == *source &&
+                              (store.destination == 0
+                                   ? target.kind == MirPlaceRootKind::This
+                                   : target.kind == MirPlaceRootKind::Binding &&
+                                         target.identity == store.destination &&
+                                         !target.packElement);
+                     });
+}
+
 // Storage that outlives this body: the caller's, or a capture's.
 bool mirCallerStorage(const MirBody &body, const MirCarrierRoot &root) {
   if (root.kind == MirPlaceRootKind::This ||
@@ -5409,7 +5472,8 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
               (mirCallerStorage(body, target) || mirMovedFormal(body, target)))
             for (const auto loan : *held) {
               const bool text = bodyText(loan);
-              if (!text && !bodyReference(instruction, target, loan))
+              if ((!text && !bodyReference(instruction, target, loan)) ||
+                  mirDeclaredReferentStore(body, target, loan))
                 continue;
               auto rejected =
                   failure(body, owner,
