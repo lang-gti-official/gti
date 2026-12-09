@@ -1,0 +1,30 @@
+// What an adder put in a list stays borrowed.
+//@ check-fail
+import std.vector;
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+class Adder {
+  mut std::vector<Reading>& kept;
+
+public:
+  Adder(mut std::vector<Reading>& kept) : kept(kept) {}
+  void add(Reading reading) mut { this.kept.push_back(reading); }
+};
+
+int main() {
+  mut int value = 1;
+  mut std::vector<Reading> kept{};
+  {
+    mut Adder adder = Adder(kept);
+    adder.add(Reading(value));
+  }
+  value = 2;  //~ ERROR GTI-S2017
+  return kept[0].read();
+}

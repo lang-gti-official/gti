@@ -3114,16 +3114,24 @@ private:
             }
       }
     // A call whose stores are unknown, given both a destination and an input
-    // that may not be stored in it, could store it.
+    // that may not be stored in it, could store it. So could a call whose
+    // writes only this body's flow assumes, as for a lambda: the signature
+    // check above sees only the writes its summary states.
     const auto &flow = carriers(function.body);
+    const auto &stated = retainedBy(function).writeEffects;
     for (const auto &block : function.body.blocks)
       for (const auto &instruction : block.instructions) {
-        if (instruction.tombstone ||
-            instruction.kind != MirInstructionKind::Call ||
+        const bool unknown =
             std::find(flow.incompleteEffectInstructions.begin(),
                       flow.incompleteEffectInstructions.end(),
-                      instruction.id) ==
-                flow.incompleteEffectInstructions.end())
+                      instruction.id) !=
+            flow.incompleteEffectInstructions.end();
+        const auto assumed = flow.storeTargets.find(instruction.id);
+        if (instruction.tombstone ||
+            instruction.kind != MirInstructionKind::Call ||
+            (!unknown &&
+             (assumed == flow.storeTargets.end() || assumed->second.empty() ||
+              stated.contains(instruction.id))))
           continue;
         std::set<std::size_t> inputs;
         const auto add = [&](const MirOperand &operand) {
@@ -3300,8 +3308,25 @@ private:
         instruction.dispatch != CallDispatch::Static ||
         !instruction.functionTarget)
       return;
-    const auto stored = [](const MirLoan &loan) {
-      return loan.kind == MirLoanKind::Stored;
+    // Callers pass only ownerless text where a formal requires it.
+    const auto stored = [&](const MirLoan &loan) {
+      const auto *source =
+          loan.entry ? context.body.findPlace(loan.source) : nullptr;
+      const auto index =
+          context.function && source && source->projections.empty() &&
+                  source->root == MirPlaceRootKind::Binding &&
+                  textType(source->type)
+              ? mirRetainingParameterIndex(context.body,
+                                           context.function->parameterTypes,
+                                           context.function->parameterBindings,
+                                           {source->root, source->binding})
+              : std::nullopt;
+      return loan.kind == MirLoanKind::Stored &&
+             !(index &&
+               std::find(context.function->ownerlessTextParameters.begin(),
+                         context.function->ownerlessTextParameters.end(),
+                         *index) !=
+                   context.function->ownerlessTextParameters.end());
     };
     if (std::none_of(context.body.loans.begin(), context.body.loans.end(),
                      stored))
@@ -4310,12 +4335,15 @@ private:
            .borrow = {.kind = MirBorrowRejectionKind::CallerRetention}});
     }
     const bool viewed =
-        !views.empty() ||
-        (context.lambda &&
-         std::any_of(context.types.begin(), context.types.end(), view));
-    for (const auto &[block, id] : outer.unknownCalls) {
-      if (!viewed)
-        break;
+        context.lambda &&
+        std::any_of(context.types.begin(), context.types.end(), view);
+    for (const auto &[block, id, inputs] : outer.unknownCalls) {
+      if (!viewed && (views.empty() ||
+                      (inputs && std::none_of(inputs->begin(), inputs->end(),
+                                              [&](MirLoanId loan) {
+                                                return views.contains(loan);
+                                              }))))
+        continue;
       const auto &instructions = body.findBlock(block)->instructions;
       const auto call =
           std::find_if(instructions.begin(), instructions.end(),
