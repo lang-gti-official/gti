@@ -1,5 +1,6 @@
 // A method may copy text into a record that also has a view, and put it in a list.
 //@ run-pass
+//@ package-fails: as a library, a method that copies text loses that fact, so the client is rejected (GTI-S2045)
 import std.ref_cell;
 import std.string;
 import std.string_view;
