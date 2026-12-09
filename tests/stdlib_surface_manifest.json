@@ -4151,7 +4151,7 @@
         "gti_internal::async_readiness"
       ],
       "test_paths": [
-        "tests/ui/async/tcp/cancel_fill.gti",
+        "tests/slow/async/tcp_cancel_fill.gti",
         "tests/ui/async/tcp/many_connections.gti"
       ],
       "required_instantiations": [
@@ -4308,7 +4308,7 @@
       ],
       "test_paths": [
         "tests/ui/async/tcp/blocking_conversion.gti",
-        "tests/ui/async/tcp/cancel_fill.gti",
+        "tests/slow/async/tcp_cancel_fill.gti",
         "tests/ui/async/tcp/connect_refused.gti",
         "tests/ui/async/tcp/echo_round_trip.gti",
         "tests/ui/async/tcp/many_connections.gti"
@@ -9425,7 +9425,7 @@
         "tests/slow/stdlib/tcp/poller_drop_safety.gti",
         "tests/ui/stdlib/tcp/poller/readiness.gti",
         "tests/ui/stdlib/tcp/poller/rejections.gti",
-        "tests/ui/async/tcp/cancel_fill.gti"
+        "tests/slow/async/tcp_cancel_fill.gti"
       ]
     },
     {

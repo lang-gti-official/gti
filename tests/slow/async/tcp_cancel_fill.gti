@@ -2,6 +2,7 @@
 // ends with `errc::cancelled` and the stream stays usable, so a later fill
 // receives what the peer sends afterwards. Under the virtual clock a pending
 // socket wait does not block the jump to the timeout's deadline.
+//@ slow
 //@ run-pass
 //@ exit-code: 0
 import std.async;
