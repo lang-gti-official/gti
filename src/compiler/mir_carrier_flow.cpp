@@ -715,6 +715,21 @@ std::optional<Storage> storage(const MirBody &body, const State &state,
                    place->projections.empty()};
   if (place->root == MirPlaceRootKind::This)
     return Storage{{{place->root, 0}}, false};
+  // A payload borrowed in place lives inside the enum it came from.
+  if (place->root == MirPlaceRootKind::Value)
+    if (const auto *extract = mir_detail::definitionFor(body, place->value);
+        extract && !extract->tombstone &&
+        extract->kind == MirInstructionKind::Compute &&
+        extract->operation == MirOperation::PayloadExtract &&
+        // Only a borrow of the payload in place names the enum's storage.
+        extract->payloadExtractionKind == PayloadExtractionKind::BorrowValue &&
+        extract->operands.size() == 1 && extract->operands.front().place)
+      if (auto enclosing = storage(
+              body, state, body.findPlace(extract->operands.front().place),
+              depth + 1)) {
+        enclosing->exact = false;
+        return enclosing;
+      }
   return std::nullopt;
 }
 Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
@@ -3640,6 +3655,13 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                            AccessMode::ReadOnly;
                               }))
                 return;
+              // Storage whose type cannot hold a borrow holds no loan,
+              // wherever it lives.
+              if (const auto *contents = body.findPlace(place);
+                  contents && program && !contents->capture &&
+                  contents->type.kind != SemanticType::Unknown &&
+                  !mayStoreBorrow(*program, contents->type, true))
+                return;
               const auto source = storage(body, state, place);
               if (!source) {
                 produced.reset();
@@ -3931,6 +3953,19 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         expiredProduced = empty();
       if (!produced)
         expiredProduced.reset();
+      // A call whose result its success lifecycle materializes into a cleanup
+      // obligation's place (a temporary of a full expression) writes that
+      // place, as an Initialize would. On failure the place is never dropped,
+      // so recording it on every path only adds what it may hold.
+      if (instruction.successResultDrop)
+        if (const auto *obligation =
+                body.findDropObligation(*instruction.successResultDrop))
+          if (const auto target = storage(body, state, obligation->place);
+              target && target->exact)
+            for (const auto &root : target->roots) {
+              state.roots[root] = produced;
+              state.expiredRoots[root] = expiredProduced;
+            }
       if (instruction.result) {
         state.values[*instruction.result] = produced;
         state.expiredValues[*instruction.result] = expiredProduced;
