@@ -64,10 +64,9 @@ bool mayStoreText(const MirProgram &program, const SemanticType &root,
       continue;
     }
     if (type->kind == SemanticType::Class) {
-      const auto found = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &record) { return record.type == *type; });
-      if (found == program.classInstances().end())
+      const auto *found =
+          findMirClassByType(program, *type, MirClassTypeMatch::First);
+      if (!found)
         return true;
       if (found->compilerCapability ==
           CompilerCapabilityTypeKind::UninitializedStorage) {
@@ -354,6 +353,9 @@ public:
   // text, and what its result may hold, for `recordedFollow`; nothing when
   // no input may hold text.
   std::optional<std::string> followRecord(const MirFunctionInstance &function);
+  // Whether an input of this type may carry text, for each class once.
+  bool mayCarryText(const SemanticType &type);
+  std::map<const MirClassInstance *, bool> carriesText;
 
   // The ownerless inputs that the constructor's text field initializers
   // require, and the formals that alone initialize one direct text field or
@@ -3102,18 +3104,26 @@ private:
   };
   std::map<KeptInput, Followed> keptInputs;
   std::set<KeptInput> keptInputsActive;
+  // Whether the answer being derived assumed one for an input still in
+  // progress.
+  bool keptInputAssumed = false;
 
   Followed follow(const KeptInput &input) {
     if (const auto known = keptInputs.find(input); known != keptInputs.end())
       return known->second;
     // A recursive call leaves the input nowhere that the rest of the body does
     // not, but that answer is only final once the body's is.
-    if (!keptInputsActive.insert(input).second)
+    if (!keptInputsActive.insert(input).second) {
+      keptInputAssumed = true;
       return {.result = true};
+    }
+    const bool outer = std::exchange(keptInputAssumed, false);
     const auto followed = followInput(input);
     keptInputsActive.erase(input);
-    if (keptInputsActive.empty())
+    // An answer that assumed nothing is final wherever it was asked.
+    if (!keptInputAssumed || keptInputsActive.empty())
       keptInputs.emplace(input, followed);
+    keptInputAssumed = outer || keptInputAssumed;
     return followed;
   }
 
@@ -5401,6 +5411,24 @@ TextContracts::packageReceiverField(const MirFunctionInstance &function) const {
   return receiverFieldRecord(function);
 }
 
+bool TextContracts::mayCarryText(const SemanticType &type) {
+  // A reference to a class carries what the class does.
+  const auto *target =
+      type.kind == SemanticType::Reference && type.arguments.size() == 1
+          ? &type.arguments.front()
+          : &type;
+  const auto *record =
+      target->kind == SemanticType::Class
+          ? findMirClassByType(program, *target, MirClassTypeMatch::First)
+          : nullptr;
+  if (!record)
+    return mayStoreText(program, type, true);
+  const auto [found, added] = carriesText.emplace(record, false);
+  if (added)
+    found->second = mayStoreText(program, record->type, true);
+  return found->second;
+}
+
 std::optional<std::string>
 TextContracts::followRecord(const MirFunctionInstance &function) {
   if (function.definitionKind != MirDefinitionKind::Source ||
@@ -5411,9 +5439,9 @@ TextContracts::followRecord(const MirFunctionInstance &function) {
   bool text = false;
   if (receiver)
     if (const auto *owner = program.findClassInstance(*function.owner))
-      text = mayStoreText(program, owner->type, true);
+      text = mayCarryText(owner->type);
   for (const auto &type : function.parameterTypes)
-    text = text || mayStoreText(program, type, true);
+    text = text || mayCarryText(type);
   if (!text)
     return std::nullopt;
   std::string kept = "k:", held = "h:";
