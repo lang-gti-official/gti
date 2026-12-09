@@ -1413,6 +1413,12 @@ storage and the external owners retained by its fields. For example, an
 accessor returning a reference to a contained service keeps both that service
 and the dependencies it borrows alive. Moving or replacing the service while
 the reference remains live is rejected even if all external owners survive.
+A function may return one reached through a reference parameter's stored
+references, at any depth and through local reference aliases
+(`X& pick(Y& y) { return y.x; }`, `X& deep(W& w) { return w.y.x; }`), as a
+method returns one through `this`. The caller keeps the argument borrowed and,
+through it, the object and every owner its stored references reach: replacing
+the object or writing an owner while the result is live is GTI-S2017.
 The same rule applies to unrelated user-defined wrappers and concrete generic
 or lambda reference parameters; it does not recognize library names.
 Constructors storing such a reference retain both dependencies too. Adapters
