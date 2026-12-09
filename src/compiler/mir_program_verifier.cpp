@@ -5336,7 +5336,7 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
             return false;
           const auto *target =
               program.findFunctionInstance(*instruction.functionTarget);
-          if (!target || target->definitionKind != MirDefinitionKind::Source)
+          if (!target || !program.definedFunction(*target))
             return false;
           const SemanticType *leaf = &instruction.info.type;
           while (leaf->kind == SemanticType::Array &&
@@ -6380,7 +6380,7 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
               source->type.kind != SemanticType::Reference &&
               instruction.kind == MirInstructionKind::Call &&
               instruction.dispatch == CallDispatch::Static && target &&
-              target->definitionKind == MirDefinitionKind::Source &&
+              program.definedFunction(*target) &&
               instruction.borrowOrigin == BorrowOriginKind::Receiver &&
               target->returnBorrowFields == instruction.borrowFields &&
               loan->kind == MirLoanKind::CallResult &&
@@ -6409,7 +6409,9 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
             return false;
           const auto *callee =
               program.findFunctionInstance(*instruction.functionTarget);
-          if (!callee || callee->definitionKind != MirDefinitionKind::Source ||
+          // A package exports no function whose returned reference reads
+          // content an owner holds, so its body has no such entry loan.
+          if (!callee || !program.definedFunction(*callee) ||
               (!receiverOrigin &&
                instruction.borrowArgument >= callee->parameterBindings.size()))
             return false;
@@ -6508,8 +6510,46 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
         // The physical shell is still borrowed. For opaque local storage,
         // executable carrier flow can prove multiple retained groups without
         // inventing one representative owner or weakening a single-group edge.
+        // The caller keeps what a formal held alive. If every other borrow in
+        // the storage is known and live, the result needs no owner of its own.
+        const auto knownContents = [&] {
+          if (instruction.kind != MirInstructionKind::Call)
+            return false;
+          // An exact reference the caller's object stores is the dependency.
+          const auto *shell = body.findPlace(loan->source);
+          if (!shell ||
+              std::any_of(body.loans.begin(), body.loans.end(),
+                          [&](const MirLoan &stored) {
+                            const auto *source = body.findPlace(stored.source);
+                            return stored.entry &&
+                                   !stored.designatedFields.empty() && source &&
+                                   source->root == shell->root &&
+                                   source->binding == shell->binding;
+                          }))
+            return false;
+          if (!carriedValues)
+            carriedValues = carrierAnalysis.flow(body);
+          const auto held =
+              carriedValues->resultOwnContents.find(instruction.id);
+          const auto expired =
+              carriedValues->unavailableResultSourceContents.find(
+                  instruction.id);
+          return carriedValues->effectsComplete &&
+                 held != carriedValues->resultOwnContents.end() &&
+                 held->second &&
+                 expired !=
+                     carriedValues->unavailableResultSourceContents.end() &&
+                 expired->second && expired->second->empty() &&
+                 std::all_of(held->second->begin(), held->second->end(),
+                             [&](MirLoanId id) {
+                               const auto *group = body.findLoan(id);
+                               return group &&
+                                      (group->entry ||
+                                       mirPlainSharedDependency(group));
+                             });
+        };
         if ((loan->storedDependency == 0 && !independentText &&
-             !completeOwnedContents) ||
+             !completeOwnedContents && !knownContents()) ||
             // A task also borrows the object it was started on.
             (!loan->additionalSources().empty() &&
              !exactMirCapabilityClass(program, instruction.info.type,
@@ -8202,10 +8242,16 @@ verifyCarrierShellDependencies(const MirProgram &program, const MirBody &body,
                                          : candidate.storedDependency;
         if (dependency == 0)
           continue;
-        if (expected != 0 && expected != dependency)
+        if (expected != 0 && expected != dependency) {
+          // A borrowing object made later can be stored through this one. The
+          // shell's own storage keeps that borrow alive.
+          if (loan.kind == MirLoanKind::Stored && candidate.id > loan.id &&
+              carried && mirPlainSharedDependency(&candidate))
+            continue;
           return verificationFailure(
               body, owner,
               "carrier shell has ambiguous stored-owner authority");
+        }
         expected = dependency;
       }
     }
@@ -24917,7 +24963,10 @@ verifyMirProgramContracts(const MirProgram &program,
     }
     const MirClassInstance *constructorOwner =
         program.findClassInstance(instance.owner);
-    if (instance.generatedDefault) {
+    // A package that defines a generated constructor checked its schedule.
+    if (instance.generatedDefault &&
+        !(instance.definitionKind == MirDefinitionKind::Declaration &&
+          program.packageConstructor(instance.id))) {
       bool exact = constructorOwner != nullptr &&
                    constructorOwner->generatedDefaultRequiresSchedule &&
                    constructorOwner->defaultConstructor ==
@@ -24962,7 +25011,8 @@ verifyMirProgramContracts(const MirProgram &program,
           if (target != nullptr)
             exact &= expectedBase != nullptr &&
                      target->owner == expectedBase->instance &&
-                     target->definitionKind == MirDefinitionKind::Source &&
+                     (target->definitionKind == MirDefinitionKind::Source ||
+                      program.packageConstructor(target->id)) &&
                      target->generatedDefault == initializer.generatedDefault;
           else
             exact &= !initializer.constructorTarget &&

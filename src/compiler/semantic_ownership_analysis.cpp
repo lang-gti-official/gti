@@ -1945,9 +1945,12 @@ auto SemanticVisitor::Impl::finalizeTextDependentValues() -> void {
     relay.decided = true;
     found->second.relayed = false;
     const FunctionInfo *callee = semanticModel.findFunction(relay.callee);
+    // A natively bound package definition has no field contract: its
+    // package binds only a definition whose text contracts are empty.
     if (found->second.consumed || found->second.diagnosed ||
         callee == nullptr || relay.paths.empty() ||
-        !semanticModel.hasAnalyzedFunctionBody(*callee->bodyDeclaration()))
+        (!semanticModel.hasAnalyzedFunctionBody(*callee->bodyDeclaration()) &&
+         !boundPackageBody(*callee->bodyDeclaration())))
       continue;
     // A contract names a text field or a payload-enum field's text payload;
     // a path through a nested class field has none, so it may escape.
@@ -3184,6 +3187,12 @@ auto SemanticVisitor::Impl::recordTextFieldUses(
           (textReference && !(formal.receiver && target.returnedTextReference)))
         return;
       found->second.relayed = true;
+      // The callee's field contracts are body-derived: ask for its body
+      // before finalization reads them, as a call asks for its target's.
+      if (const FunctionInfo *callee = semanticModel.findFunction(target.id)) {
+        ensureBodyAnalyzed(*callee);
+        (void)requireBody(callee->bodyDeclaration());
+      }
       requestSession.textDependentRelays.push_back(
           {.argument = argument.get(),
            .callee = target.id,
@@ -14907,7 +14916,41 @@ auto SemanticVisitor::Impl::analyzeIntrinsicCall(
               expr, element.classId, element.arguments, element.valueArguments,
               constructorArguments, expr.paren(), false, false, nullptr, false,
               ownedConstruction);
-        else if (!containsOpenTypeParameter(element))
+        // An argument pack holds copies that last for the call, so the object
+        // cannot keep a reference to one.
+        const auto *construction =
+            ownedConstruction ? semanticModel.findConstruction(expr) : nullptr;
+        if (construction &&
+            construction->borrowOrigin == BorrowOriginKind::Argument) {
+          auto kept = construction->borrowArguments;
+          if (kept.empty())
+            kept.push_back(construction->borrowArgument);
+          if (std::any_of(kept.begin(), kept.end(), [&](std::size_t index) {
+                if (index >= construction->parameterTypes.size() ||
+                    index >= constructorArguments.size() ||
+                    !constructorArguments[index].forwardedPackElement ||
+                    constructorArguments[index].type.kind ==
+                        SemanticType::Reference)
+                  return false;
+                const auto &type = construction->parameterTypes[index];
+                return type.kind == SemanticType::Reference &&
+                       type.arguments.size() == 1 &&
+                       !containsBorrowedState(type.arguments.front());
+              })) {
+            Diagnostic diagnostic = makeDiagnostic(
+                "GTI-S2045", DiagnosticPhase::Semantics, expr.paren(),
+                "The new object would keep a reference to a copy of its "
+                "argument, which lasts only for this call.");
+            diagnostic.hints.emplace_back(
+                "Make the object first and pass it in, such as with "
+                "'push_back'.");
+            diagnostics.push_back(std::move(diagnostic));
+            currentType = SemanticType::Unknown;
+            return;
+          }
+        }
+        if (element.kind != SemanticType::Class &&
+            !containsOpenTypeParameter(element))
           validateStorageValueConstruction(expr, element, constructorArguments);
       }
       preserveStorageConstructorParameters(semanticModel, expr, argumentOffset,

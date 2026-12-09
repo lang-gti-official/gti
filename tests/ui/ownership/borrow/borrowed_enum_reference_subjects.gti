@@ -1,6 +1,5 @@
 // A switch observes a payload enum reached through a reference: a call that
 //@ run-pass
-//@ package-fails: as a library, a view result loses its text owner, so the client is rejected (GTI-S2045)
 // returns one, or a reference local bound to one. The reference stays live
 // until each arm has bound its payloads, as a reference local's loan does.
 import std.panic;

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import shutil
 import subprocess
@@ -242,7 +243,8 @@ def main():
 
         publish(env, "gti-glfw", "0.2.1", script_suffix="updated")
         lock.unlink()
-        run(env, app, "fetch")
+        output = run(env, app, "fetch")
+        assert "through 'glazier' require approval" in output, output
         run(env, app, "build", expect="GTI-B2002")
         assert marker.read_text() == "0.2.0 original\n"
         output = run(env, app, "add", "glazier", terminal="y")
@@ -265,6 +267,39 @@ def main():
         assert len(pins) == 2 and pins[0] != pins[1], output
         run(fresh_env, app, "build")
         assert marker.read_text().endswith("0.2.1 replaced\n")
+
+        # A new release of the direct dependency that runs no new or changed
+        # script keeps its approval. The build accepts it as recorded, and
+        # fetch records the newly locked release without asking.
+        publish(env, "glazier", "0.1.1", 'casement = "^0.1.0"')
+        recorded = manifest.read_text()
+        assert "glazier@0.1.0" in recorded and "glazier@0.1.1" not in recorded
+        lock.unlink()
+        output = run(fresh_env, app, "fetch")
+        assert "Locked glazier@0.1.1" in output, output
+        assert "Kept the build-script approval for 'glazier'" in output, output
+        carried = manifest.read_text()
+        assert "glazier@0.1.1" in carried and "glazier@0.1.0" not in carried
+        # Only the recorded source of the direct dependency changes.
+        requester = re.compile(r"glazier@0\.1\.[01] [^'\"]*")
+        assert requester.sub("", carried) == requester.sub("", recorded), carried
+        manifest.write_text(recorded)
+        run(fresh_env, app, "build")
+        run(fresh_env, app, "fetch", "--locked")
+        assert manifest.read_text() == recorded
+        output = run(fresh_env, app, "fetch")
+        assert "gti.lock is up to date" in output, output
+        assert manifest.read_text() == carried
+
+        # Fetch offers a changed script for review in a terminal.
+        publish(env, "gti-glfw", "0.2.2", script_suffix="fetched")
+        lock.unlink()
+        output = run(fresh_env, app, "fetch", terminal="y")
+        assert "Previously approved" in output, output
+        assert "gti-glfw@0.2.1" in output and "gti-glfw@0.2.2" in output, output
+        assert "Approved the resolved scripts requested through 'glazier'" in output
+        run(fresh_env, app, "build")
+        assert marker.read_text().endswith("0.2.2 fetched\n")
 
 
 if __name__ == "__main__":

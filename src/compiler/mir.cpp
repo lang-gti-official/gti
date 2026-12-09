@@ -995,16 +995,23 @@ bool mirBodyDependency(const MirBody &body, MirLoanId id, bool writable) {
   const auto *loan = body.findLoan(id);
   if (!loan || loan->kind != MirLoanKind::Stored ||
       (loan->access != AccessMode::ReadOnly && !writable) || loan->entry ||
-      loan->escapes || loan->storedDependency || loan->lifecycleBound ||
-      loan->twoPhase)
+      loan->escapes || loan->lifecycleBound || loan->twoPhase)
     return false;
   // Parents precede their children.
-  for (const auto *parent = body.findLoan(loan->parent); parent;
-       parent = parent->parent < parent->id ? body.findLoan(parent->parent)
-                                            : nullptr)
-    if (parent->kind == MirLoanKind::Stored && parent->entry)
-      return false;
-  return true;
+  const auto fromEntry = [&](MirLoanId id) {
+    for (const auto *parent = body.findLoan(id); parent;
+         parent = parent->parent < parent->id ? body.findLoan(parent->parent)
+                                              : nullptr)
+      if (parent->kind == MirLoanKind::Stored && parent->entry)
+        return true;
+    return false;
+  };
+  return (!loan->storedDependency && !fromEntry(loan->parent)) ||
+         (writable && std::any_of(loan->additionalDependencies.begin(),
+                                  loan->additionalDependencies.end(),
+                                  [&](const auto &dependency) {
+                                    return !fromEntry(dependency.parent);
+                                  }));
 }
 
 // Storage that outlives this body: the caller's, or a capture's.
@@ -3467,8 +3474,9 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
     if (!mirCallerStorage(body, target) || !mirBodyDependency(body, id, true) ||
         (body.kind != MirBodyKind::Function &&
          body.kind != MirBodyKind::Destructor &&
+         body.kind != MirBodyKind::Lambda &&
          (body.kind != MirBodyKind::Constructor ||
-          (target.kind == MirPlaceRootKind::This &&
+          (target == MirCarrierRoot{MirPlaceRootKind::This, 0} &&
            instruction.kind != MirInstructionKind::Call))))
       return false;
     const auto *loan = body.findLoan(id);
@@ -5450,6 +5458,28 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                   .loan = loan};
               return rejected;
             }
+      // A reference to an object that holds an expired borrow.
+      if (const auto held =
+              carried.unavailableResultSourceContents.find(instruction.id);
+          !instruction.tombstone &&
+          held != carried.unavailableResultSourceContents.end() &&
+          held->second && instruction.info.traits.containsBorrowedState &&
+          instruction.loan && body.findLoan(*instruction.loan) &&
+          !body.findLoan(*instruction.loan)->storedDependency)
+        for (const auto loan : *held->second)
+          if (mirBodyDependency(
+                  body, loan,
+                  !body.findLoan(loan)->additionalDependencies.empty())) {
+            auto rejected =
+                failure(body, owner,
+                        "stored value uses unavailable dependency loan " +
+                            std::to_string(loan),
+                        block.id, instruction.id);
+            rejected.errors.back().borrow = {
+                .kind = MirBorrowRejectionKind::ExpiredDependency,
+                .loan = loan};
+            return rejected;
+          }
       // A caller sees which of its arguments another now holds, but not a
       // borrow of what an argument refers to or of this body's own storage.
       if (const auto stored = carried.storeInputsByTarget.find(instruction.id);

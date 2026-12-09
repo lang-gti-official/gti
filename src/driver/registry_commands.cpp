@@ -175,6 +175,29 @@ std::string approvalText(std::string text,
   return "build." + assignment + "\n" + text;
 }
 
+bool allowedDirectly(const ProjectBuildSettings &build,
+                     const LockedBuildScriptRequest &request) {
+  return std::all_of(request.scriptPackages.begin(),
+                     request.scriptPackages.end(), [&](const auto &script) {
+                       return std::find(build.allowedBuildScripts.begin(),
+                                        build.allowedBuildScripts.end(),
+                                        script) !=
+                              build.allowedBuildScripts.end();
+                     });
+}
+std::string carriedSummary(std::string_view alias) {
+  return "Kept the build-script approval for '" + std::string(alias) +
+         "'; its resolved scripts are unchanged.";
+}
+void publishManifest(const std::filesystem::path &path, std::string_view text) {
+  const auto stage = stagedArtifactPath(path);
+  TemporaryArtifact cleanup(stage, true);
+  write(stage, text);
+  if (!publishArtifact(stage, path).succeeded())
+    throw RegistryError("GTI-B1722",
+                        "Cannot publish the build-script approval.");
+}
+
 std::vector<PackageArchiveEntry>
 trackedFiles(const std::filesystem::path &root) {
   const auto process = invokeProcess(
@@ -348,23 +371,19 @@ addRegistryDependency(const std::filesystem::path &start,
         build.transitiveBuildScriptApprovals.begin(),
         build.transitiveBuildScriptApprovals.end(),
         [&](const auto &entry) { return entry.dependency == alias; });
+    const bool covered =
+        request && previous != build.transitiveBuildScriptApprovals.end() &&
+        buildScriptApprovalCovers(*previous, request->approval);
+    // Unchanged scripts keep their approval; record the newly locked release.
+    const bool refresh = covered && *previous != request->approval;
     const bool needsApproval =
-        request &&
-        (previous == build.transitiveBuildScriptApprovals.end() ||
-         *previous != request->approval) &&
-        std::any_of(request->scriptPackages.begin(),
-                    request->scriptPackages.end(), [&](const auto &script) {
-                      return std::find(build.allowedBuildScripts.begin(),
-                                       build.allowedBuildScripts.end(),
-                                       script) ==
-                             build.allowedBuildScripts.end();
-                    });
+        request && !covered && !allowedDirectly(build, *request);
     // Snapshot the existing lock while the user reviews the resolved graph.
     // Re-approval must still refer to the lock the resolver verified.
     std::optional<std::string> originalLock;
     if (std::filesystem::exists(std::filesystem::symlink_status(destination)))
       originalLock = read(destination);
-    if (alreadyDeclared && needsApproval) {
+    if (alreadyDeclared && (needsApproval || refresh)) {
       const auto current = loadDependencyLock(workspace.workspace->root());
       if (!originalLock || !current.succeeded() ||
           renderDependencyLock(current.lock) != renderDependencyLock(lock))
@@ -379,9 +398,9 @@ addRegistryDependency(const std::filesystem::path &start,
                                    build.transitiveBuildScriptApprovals.end()
                                ? nullptr
                                : &*previous);
-    if (approved)
+    if (approved || refresh)
       final = approvalText(std::move(final), request->approval);
-    if (alreadyDeclared && !approved) {
+    if (alreadyDeclared && !approved && !refresh) {
       if (needsApproval)
         result.summary = "Dependency '" + alias +
                          "' is already declared. Its resolved scripts still "
@@ -406,14 +425,11 @@ addRegistryDependency(const std::filesystem::path &start,
                           "gti.lock changed during resolution or review; "
                           "retry the package addition.");
     if (alreadyDeclared) {
-      const auto stage = stagedArtifactPath(path);
-      TemporaryArtifact cleanup(stage, true);
-      write(stage, final);
-      if (!publishArtifact(stage, path).succeeded())
-        throw RegistryError("GTI-B1722",
-                            "Cannot publish the build-script approval.");
-      result.summary =
-          "Approved the resolved scripts requested through '" + alias + "'.";
+      publishManifest(path, final);
+      result.summary = approved ? "Approved the resolved scripts requested "
+                                  "through '" +
+                                      alias + "'."
+                                : carriedSummary(alias);
       return result;
     }
     const auto manifestStage = stagedArtifactPath(path),
@@ -451,6 +467,87 @@ addRegistryDependency(const std::filesystem::path &start,
                         std::string(package) + " --registry " +
                         std::string(registry) +
                         "` in a terminal to review them.";
+  } catch (const RegistryError &error) {
+    fail(result, path, error);
+  } catch (const std::filesystem::filesystem_error &) {
+    fail(result, path,
+         RegistryError("GTI-B1722",
+                       "Cannot safely access project package files."));
+  }
+  return result;
+}
+
+RegistryCommandResult
+reconcileBuildScriptApprovals(const ProjectWorkspace &workspace,
+                              const ReviewBuildScripts &reviewBuildScripts) {
+  RegistryCommandResult result;
+  const auto &selected = workspace.selectedPackage();
+  const auto path = selected.manifest.path();
+  try {
+    const auto original = read(path);
+    auto loaded = loadProjectManifest(path, original);
+    result.sources = loaded.sources;
+    if (!loaded.succeeded()) {
+      result.diagnostics = std::move(loaded.diagnostics);
+      return result;
+    }
+    const auto &build = loaded.manifest->build();
+    const auto &resolvedBuild = selected.manifest.build();
+    if (build.transitiveBuildScriptApprovals !=
+            resolvedBuild.transitiveBuildScriptApprovals ||
+        build.allowedBuildScripts != resolvedBuild.allowedBuildScripts)
+      throw RegistryError("GTI-B1723",
+                          "gti.toml changed during resolution; rerun `gti "
+                          "fetch` to review build-script approvals.");
+    auto final = original;
+    std::vector<std::string> notes;
+    for (const auto &dependency : selected.dependencies) {
+      const auto request = lockedBuildScriptRequest(workspace, dependency);
+      if (!request)
+        continue;
+      const auto &approvals = build.transitiveBuildScriptApprovals;
+      const auto previous = std::find_if(
+          approvals.begin(), approvals.end(), [&](const auto &entry) {
+            return entry.dependency == dependency.alias;
+          });
+      if (previous != approvals.end() &&
+          buildScriptApprovalCovers(*previous, request->approval)) {
+        if (*previous != request->approval) {
+          final = approvalText(std::move(final), request->approval);
+          notes.push_back(carriedSummary(dependency.alias));
+        }
+        continue;
+      }
+      if (allowedDirectly(build, *request))
+        continue;
+      if (reviewBuildScripts &&
+          reviewBuildScripts(request->approval, previous == approvals.end()
+                                                    ? nullptr
+                                                    : &*previous)) {
+        final = approvalText(std::move(final), request->approval);
+        notes.push_back("Approved the resolved scripts requested through '" +
+                        dependency.alias + "'.");
+      } else {
+        notes.push_back("Build scripts requested through '" + dependency.alias +
+                        "' require approval; run `gti fetch` in a terminal "
+                        "to review them.");
+      }
+    }
+    if (final != original) {
+      const auto validation = loadProjectManifest(path, final);
+      if (!validation.succeeded()) {
+        result.sources = validation.sources;
+        result.diagnostics = validation.diagnostics;
+        return result;
+      }
+      if (read(path) != original)
+        throw RegistryError("GTI-B1723",
+                            "gti.toml changed during review; no approval was "
+                            "recorded. Rerun `gti fetch`.");
+      publishManifest(path, final);
+    }
+    for (const auto &note : notes)
+      result.summary += (result.summary.empty() ? "" : "\n") + note;
   } catch (const RegistryError &error) {
     fail(result, path, error);
   } catch (const std::filesystem::filesystem_error &) {

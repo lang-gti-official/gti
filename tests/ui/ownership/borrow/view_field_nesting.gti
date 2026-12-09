@@ -1,6 +1,5 @@
 // Dependent values nested in fields and payloads of other values
 //@ run-pass
-//@ package-fails: as a library, a view result loses its text owner, so the client is rejected (GTI-S2045)
 // (L-OWN-02, phase 3).
 import std.optional;
 import std.string;
