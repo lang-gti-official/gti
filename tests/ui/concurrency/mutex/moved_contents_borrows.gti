@@ -1,0 +1,28 @@
+// A mutex keeps the borrows of the value moved into it: its owner cannot change, end or escape while the mutex holds a view of it.
+//@ execution-profile: concurrent
+import std.mutex;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+using Names = std::vector<std::string_view>;
+
+std::mutex<Names> escaped() {
+  std::string owner{"a text long enough to live on the heap"};
+  mut Names names{};
+  names.push_back(owner.view());
+  return std::mutex<Names>(std::move(names)); //~ ERROR GTI-S2017
+}
+
+int changed() {
+  mut std::string owner{"a text long enough to live on the heap"};
+  mut Names names{};
+  names.push_back(owner.view());
+  std::mutex<Names> held{std::move(names)};
+  owner.clear(); //~ ERROR GTI-S2017
+  mut auto guard = held.lock();
+  return int(guard.get()[std::size_t(0)].size());
+}
+
+int main() { return changed(); }
