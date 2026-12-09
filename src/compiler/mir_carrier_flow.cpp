@@ -269,6 +269,9 @@ struct AnalysisContext {
   std::map<HirDestructorInstanceId, Cached<OuterTargets>> destructorTargets;
   std::map<HirLambdaId, Cached<OuterTargets>> lambdaTargets;
   std::optional<std::unordered_set<SymbolId>> referenceFields;
+  // Program storage declared as text, by symbol: global, static field,
+  // function-local static and thread-local storage.
+  std::optional<std::unordered_set<SymbolId>> textStorage;
   // Polymorphic owner cleanup, keyed by the owner's pointee view.
   std::map<HirClassInstanceId, Cached<bool>> privateDynamicCleanups;
   std::set<HirClassInstanceId> activeDynamicCleanups;
@@ -360,6 +363,8 @@ struct State {
   // The fields that store references, when a place may be followed through
   // them. A symbolic summary cannot name what they refer to.
   const std::unordered_set<SymbolId> *referenceFields = nullptr;
+  // Program storage whose declared type is text. Absent without a program.
+  const std::unordered_set<SymbolId> *textStorage = nullptr;
 };
 Fact empty() { return std::vector<MirLoanId>{}; }
 
@@ -637,6 +642,20 @@ Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
     if (found != values.end())
       return found->second;
   }
+  // Global, static and thread-local text holds only ownerless text:
+  // semantics admits only ownerless initializers and stores into it, wherever
+  // they are (a callee, a reference to it, another thread), and every MIR
+  // write to it is a checked text write, as the text contracts rely on. It
+  // therefore carries no loan of any body. The storage itself must be
+  // declared as text: a symbol-rooted place typed as a borrowing carrier can
+  // name storage of another type. Fields of global records and reads through
+  // a reference to the global are not covered by this rule.
+  if (place->root == MirPlaceRootKind::Symbol && !place->capture &&
+      !place->foreignStorage && place->projections.empty() &&
+      state.textStorage && state.textStorage->contains(place->symbol) &&
+      (place->type.kind == SemanticType::StringView ||
+       place->type.kind == SemanticType::CString))
+    return empty();
   if (std::any_of(place->projections.begin(), place->projections.end(),
                   [](const auto &part) {
                     return part.kind == MirProjectionKind::Dereference ||
@@ -1639,6 +1658,39 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         initial.expiredRoots.emplace(root, empty());
       }
     }
+  if (program) {
+    if (!context.textStorage) {
+      context.textStorage.emplace();
+      const auto text = [](const SemanticType &type) {
+        return type.kind == SemanticType::StringView ||
+               type.kind == SemanticType::CString;
+      };
+      // A symbol counts only if every declaration of it is text.
+      std::unordered_set<SymbolId> other;
+      const auto record = [&](SymbolId symbol, const SemanticType *type) {
+        if (symbol == 0)
+          return;
+        if (type && text(*type))
+          context.textStorage->insert(symbol);
+        else
+          other.insert(symbol);
+      };
+      for (const auto &step : program->programInitializationPlan().steps) {
+        const auto *storage = program->module().findPlace(step.storagePlace);
+        record(step.symbol,
+               storage && storage->projections.empty() && !storage->capture
+                   ? &storage->type
+                   : nullptr);
+      }
+      for (const auto &storage : program->threadLocalStorage())
+        record(storage.symbol, &storage.type);
+      for (const auto &storage : program->foreignStorageDeclarations())
+        other.insert(storage.symbol);
+      for (const auto symbol : other)
+        context.textStorage->erase(symbol);
+    }
+    initial.textStorage = &*context.textStorage;
+  }
   if (!symbolicSummary && program) {
     if (!context.referenceFields) {
       context.referenceFields.emplace();
@@ -2519,16 +2571,32 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             if (!direct || !held)
               return Fact{};
             Fact fact = empty();
+            // Whether `hold` guards storage the caller lends this body.
+            const auto guardsCallerStorage = [&](const MirLoan &hold) {
+              const auto *source = body.findPlace(hold.source);
+              return source &&
+                     mirCallerStorage(body,
+                                      {source->root,
+                                       source->root == MirPlaceRootKind::Binding
+                                           ? source->binding
+                                           : 0});
+            };
             for (const auto id : *direct) {
               const auto *loan = body.findLoan(id);
               // A guard's hold behind a borrow of its guarded storage stays
               // with the guard: the borrow passes on its own loan instead.
+              // A borrow of what the caller lends passes on the caller's.
               if (loan && loan->lifecycleBound &&
                   std::any_of(direct->begin(), direct->end(), [&](auto other) {
+                    if (other == callerContents)
+                      return guardsCallerStorage(*loan);
                     const auto *borrow = body.findLoan(other);
                     return borrow &&
-                           borrow->kind != MirLoanKind::CallArgument &&
-                           borrow->storedDependency == id;
+                           ((borrow->kind != MirLoanKind::CallArgument &&
+                             borrow->storedDependency == id) ||
+                            (borrow->entry && !borrow->lifecycleBound &&
+                             borrow->source == loan->source &&
+                             guardsCallerStorage(*loan)));
                   }))
                 continue;
               if (!loan || loan->kind != MirLoanKind::CallArgument ||

@@ -1,0 +1,42 @@
+// A call through a function pointer may run any function or lambda whose pointer
+// the program forms, so a global it writes stays borrowed across the call.
+import std.functional;
+import std.string;
+
+struct Box {
+  mut std::string name;
+  Box() : name("a text that is long enough for the heap") {}
+};
+mut Box g{};
+
+void clobber() { g.name = std::string("replaced with another text long enough for the heap"); }
+void quiet() {}
+std::function_ptr<void()> hook{clobber};
+
+uint64_t through_argument(Box& b, std::function_ptr<void()> fn) {
+  std::string_view v = b.name.view();
+  fn();
+  return v.size();
+}
+uint64_t through_global(Box& b) {
+  std::string_view v = b.name.view();
+  hook();
+  return v.size();
+}
+uint64_t harmless(Box& b, std::function_ptr<void()> fn) {
+  fn();
+  return b.name.size();
+}
+
+int main() {
+  std::function_ptr<void()> fn{clobber};
+  std::function_ptr<void()> lambda{[]() -> void { g.name.clear(); }};
+  std::function_ptr<void()> q{quiet};
+  Box local{};
+  mut uint64_t total = through_argument(g, fn); //~ ERROR GTI-S2045
+  total += through_argument(g, lambda); //~ ERROR GTI-S2045
+  total += through_global(g); //~ ERROR GTI-S2045
+  total += harmless(local, q);
+  total += through_argument(local, q);
+  return int(total);
+}
