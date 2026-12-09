@@ -3538,11 +3538,12 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                                   place.traits.containsBorrowedState);
                         });
   };
-  // Borrows of storage this body names directly: its locals, its own fields,
-  // or what a reference parameter refers to, reached by fields. A borrow
-  // through a reference held in storage names memory owned elsewhere.
-  const auto directLoans = [&] {
-    std::vector<MirLoanId> direct;
+  // Borrows of storage this body names: its locals, its own fields, what a
+  // reference parameter refers to, or what a reference held in that storage
+  // refers to. A root that already holds such a reference may keep a borrow
+  // of its referent; another root's caller cannot see that it does.
+  const auto unknownCandidates = [&](const MirCarrierRoot &target) {
+    std::vector<MirLoanId> candidates;
     for (const auto &loan : body.loans) {
       const auto *source = body.findPlace(loan.source);
       if (!source || source->capture ||
@@ -3553,14 +3554,20 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                           source->projections.front().kind ==
                               MirProjectionKind::Dereference &&
                           source->root == MirPlaceRootKind::Binding;
-      if (std::all_of(source->projections.begin() + (formal ? 1 : 0),
-                      source->projections.end(), [](const auto &part) {
-                        return part.kind == MirProjectionKind::Field ||
-                               part.kind == MirProjectionKind::Index;
-                      }))
-        direct.push_back(loan.id);
+      const bool held = std::any_of(
+          source->projections.begin() + (formal ? 1 : 0),
+          source->projections.end(), [](const auto &part) {
+            return part.kind != MirProjectionKind::Field &&
+                   part.kind != MirProjectionKind::Index;
+          });
+      const bool sameRoot =
+          target.kind == source->root &&
+          (source->root == MirPlaceRootKind::This ||
+           target.identity == source->binding);
+      if (!held || !sameRoot)
+        candidates.push_back(loan.id);
     }
-    return direct;
+    return candidates;
   };
   // An unknown read may hold any of them.
   const auto keptReferents = [&] {
@@ -3578,6 +3585,7 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
     if (!mirCallerStorage(body, target) || !mirBodyDependency(body, id, true) ||
         (body.kind != MirBodyKind::Function &&
          body.kind != MirBodyKind::Destructor &&
+         body.kind != MirBodyKind::Lambda &&
          (body.kind != MirBodyKind::Constructor ||
           (target.kind == MirPlaceRootKind::This &&
            instruction.kind != MirInstructionKind::Call))))
@@ -5583,7 +5591,7 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
           if (mirCallerStorage(body, target) || mirMovedFormal(body, target))
             // A value the flow cannot follow may hold any borrow of storage
             // this body names; it proves none of them absent.
-            for (const auto loan : held ? *held : directLoans()) {
+            for (const auto loan : held ? *held : unknownCandidates(target)) {
               const bool text = bodyText(loan);
               if ((!text && !bodyReference(instruction, target, loan) &&
                    !keptReferent(loan)) ||
