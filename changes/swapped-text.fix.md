@@ -1,4 +1,3 @@
-`std::swap` and `std::exchange` no longer lose track of the owner of text inside
-the containers they move, which let safe code read freed memory. A lambda also
-can no longer store one reference parameter's text in another. An exchange that
-keeps the owner unchanged, rejected before, is now accepted.
+Swapping a container that holds borrowed text with a global, or through a
+reference field, is now rejected (`GTI-S2045`), as is a lambda that stores one
+reference parameter's text in another. Both let safe code read freed memory.

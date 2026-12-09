@@ -6234,6 +6234,17 @@ instead of a read-only child. Verification still requires the declared
 element access to be read-only in that case, and a mutable element access
 requires a mutable range loan.
 
+A mutable plan whose `disjointElements` holds lends elements that never
+overlap. Loan verification uses this for a parentless shared Stored group that
+a call or construction borrows from that plan's element, from a reborrow of it,
+or from a value holding only such borrows: once the traversal
+has entered its increment block, the group no longer conflicts with accesses
+and reborrows made through the plan's own range loan. From the group's producer
+until that edge it conflicts as usual, on any path. Only the traversal's hidden
+bindings may carry the range loan, so every access that does not go through it
+conflicts throughout: one to the owner after the loop, or the borrow that
+starts another traversal.
+
 Verification requires semantic, HIR, and MIR access modes to agree; a mutable
 element loan must be a non-escaping child of the exact mutable range parent.
 It rejects a detached or widened child, overlapping active owner use, missing

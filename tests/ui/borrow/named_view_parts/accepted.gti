@@ -1,0 +1,60 @@
+// Part of a named view can be kept when a mutable reference made the view.
+//@ run-pass
+import std.string;
+
+class Box {
+public:
+  mut std::string text;
+  Box() : text("a heap allocated text") {}
+  std::string_view view() { return this.text.view(); }
+};
+int32_t declared() {
+  mut Box box = Box();
+  mut Box& reference = box;
+  reference.text.push_back('x');
+  std::string_view view = reference.view();
+  std::string_view part = view.substr(0, 6);
+  return int32_t(part.size());
+}
+int32_t inferred(mut Box& box) {
+  box.text.push_back('x');
+  auto view = box.view();
+  return int32_t(view.substr(1).size());
+}
+int32_t assigned() {
+  mut Box box = Box();
+  mut std::string_view kept = "";
+  {
+    mut Box& reference = box;
+    reference.text.push_back('x');
+    std::string_view view = reference.view();
+    kept = view.substr(0, 6);
+  }
+  return int32_t(kept.size());
+}
+int32_t copied(mut Box& box) {
+  std::string_view view = box.view();
+  std::string_view copy = view;
+  return int32_t(copy.substr(1).size());
+}
+int32_t selected(mut Box& box, bool first) {
+  std::string_view view = box.view();
+  std::string_view result = first ? view : "text";
+  return int32_t(result.size());
+}
+int32_t replaced(mut Box& box) {
+  mut std::string_view view = box.view();
+  view = "text";
+  return int32_t(view.substr(1).size());
+}
+int main() {
+  mut Box box = Box();
+  if (declared() != 6) { return 1; }
+  if (inferred(box) != 21) { return 2; }
+  if (assigned() != 6) { return 3; }
+  if (copied(box) != 21) { return 4; }
+  if (selected(box, true) != 22) { return 5; }
+  if (selected(box, false) != 4) { return 6; }
+  if (replaced(box) != 3) { return 7; }
+  return 0;
+}

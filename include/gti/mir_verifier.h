@@ -45,6 +45,8 @@ enum class MirBorrowRejectionKind {
   OwnerlessRequirement,
   // Storage that outlives a body keeps text borrowed within it.
   CallerRetention,
+  // As CallerRetention, for an object that holds a reference.
+  CallerReference,
 };
 
 struct MirBorrowRejection {

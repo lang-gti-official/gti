@@ -3594,6 +3594,15 @@ auto SemanticVisitor::Impl::isOwnerDependentTextExpression(
          info->traits.containsBorrowedState;
 }
 
+auto SemanticVisitor::Impl::viewsOwnerText(const Expr *expression) const
+    -> bool {
+  while (const auto *group = exprAs<Grouping>(expression))
+    expression = group->expression().get();
+  const auto *variable = exprAs<Variable>(expression);
+  const Symbol *symbol = variable ? resolve(variable->name()) : nullptr;
+  return symbol != nullptr && symbol->viewsOwnerText;
+}
+
 auto SemanticVisitor::Impl::localTextView(const Symbol &symbol) const
     -> std::optional<SymbolId> {
   if ((symbol.bindingKind != SemanticBindingKind::LocalVariable &&

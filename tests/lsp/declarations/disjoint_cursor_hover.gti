@@ -1,0 +1,4 @@
+// Hover over a cursor class with an unsafe disjoint-elements assertion names it.
+//@ hover @cursor: unsafe cursor assertion
+[[unsafe_disjoint]] class /*@cursor*/Cursor {};
+int main() { return 0; }
