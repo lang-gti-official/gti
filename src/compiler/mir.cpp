@@ -2971,7 +2971,10 @@ additionalLoanAuthorities(const MirBody &body, const MirLoan &loan) {
     const auto authority = dependency.parent != 0
                                ? dependency.parent
                                : dependencyAuthority(body, dependency.source);
+    // A group with no parent borrows the storage its references name.
     if (authority != 0 && authority != loan.parent &&
+        (loan.referenceSelection || loan.parent || dependency.parent ||
+         !mirRootedGroup(body, loan, authority)) &&
         std::find(result.begin(), result.end(), authority) == result.end())
       result.push_back(authority);
   }
@@ -3349,18 +3352,13 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
       for (const auto &instruction : block.instructions)
         if (publishesForwardedBaseCarrier(body, block, instruction))
           baseCarrierLoans.insert(*instruction.loan);
+  const auto plainSharedDependency = [&](MirLoanId id) {
+    return mirPlainSharedDependency(body.findLoan(id));
+  };
+  // An exclusive group follows the same flow: every access to what it borrows
+  // conflicts while it may be live, including the one that would repeat it.
   const auto plainStoredDependency = [&](MirLoanId id) {
-    const auto *loan = body.findLoan(id);
-    return loan && loan->kind == MirLoanKind::Stored &&
-           loan->access == AccessMode::ReadOnly && !loan->entry &&
-           !loan->escapes && !loan->parent && !loan->storedDependency &&
-           !loan->lifecycleBound && !loan->twoPhase &&
-           std::all_of(loan->additionalDependencies.begin(),
-                       loan->additionalDependencies.end(),
-                       [](const auto &dependency) {
-                         return dependency.parent == 0 &&
-                                dependency.access == AccessMode::ReadOnly;
-                       });
+    return mirPlainStoredDependency(body.findLoan(id));
   };
   std::unordered_set<MirLoanId> replacedDependencies;
   std::unordered_set<MirLoanId> directSubviewStores;
@@ -3387,7 +3385,7 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
               input.type == target->type) {
             const auto *producer = mir_detail::definitionFor(body, input.value);
             if (producer && producer->kind == MirInstructionKind::Call &&
-                producer->loan && plainStoredDependency(*producer->loan))
+                producer->loan && plainSharedDependency(*producer->loan))
               directSubviewStores.insert(*producer->loan);
           }
         }
@@ -3701,7 +3699,7 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
         for (const auto &instruction : block.instructions) {
           if (instruction.tombstone || !instruction.loan ||
               !makesView(instruction) || yieldedGroup(*instruction.loan) ||
-              !plainStoredDependency(*instruction.loan) ||
+              !plainSharedDependency(*instruction.loan) ||
               !body.loans[*instruction.loan - 1]
                    .additionalDependencies.empty() ||
               !instruction.borrowFields.empty() ||
@@ -4384,6 +4382,12 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
             replacedDependencies.contains(dependency) &&
             (active[loan - 1] == MirLoanFlowState::Active ||
              active[loan - 1] == MirLoanFlowState::Reserved ||
+             // So is one that a live parent already needs.
+             (body.loans[loan - 1].parent != 0 &&
+              active[body.loans[loan - 1].parent - 1] ==
+                  MirLoanFlowState::Active &&
+              body.loans[body.loans[loan - 1].parent - 1].storedDependency ==
+                  dependency) ||
              (available(carried.unavailableReads) &&
               (carried.resultSourceContents.find(instruction) ==
                    carried.resultSourceContents.end() ||
@@ -5157,7 +5161,7 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
               canonicalPlace(body, lent.source, bindingLoans, active);
           for (const auto id : liveLoanIds()) {
             if (active[id - 1] == MirLoanFlowState::Inactive ||
-                id == resolved.loan || !plainStoredDependency(id) ||
+                id == resolved.loan || !plainSharedDependency(id) ||
                 passedElement(id, resolved.loan, instruction) ||
                 !canonicalPlacesOverlap(
                     named, canonicalPlace(body, body.loans[id - 1].source,
@@ -6890,6 +6894,34 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                   return true;
               }
             }
+            // A shared result read through references to the carrier that
+            // holds the parent. Program verification replays the exact field
+            // path.
+            const auto *path = body.findPlace(resolved->place);
+            if (body.loans[loan - 1].access == AccessMode::ReadOnly &&
+                (resolved->kind == MirOperandKind::BorrowRead ||
+                 resolved->kind == MirOperandKind::Loan) &&
+                path && path->root == MirPlaceRootKind::Binding &&
+                mirPlainStoredDependency(body.findLoan(parent))) {
+              std::vector<HirBindingId> pending{path->binding};
+              std::set<HirBindingId> reached;
+              while (!pending.empty()) {
+                const auto local = pending.back();
+                pending.pop_back();
+                const auto held = bindingLoans.find(local);
+                if (!reached.insert(local).second || held == bindingLoans.end())
+                  continue;
+                for (const auto id : held->second) {
+                  if (active[id - 1] == MirLoanFlowState::Inactive)
+                    continue;
+                  if (id == parent)
+                    return true;
+                  const auto *source = body.findPlace(body.loans[id - 1].source);
+                  if (source && source->root == MirPlaceRootKind::Binding)
+                    pending.push_back(source->binding);
+                }
+              }
+            }
             if (resolved->kind == MirOperandKind::Loan) {
               return resolved->loan == parent ||
                      mappedAliasDependency(resolved->loan) ||
@@ -7437,6 +7469,20 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
             producerCounts[loan - 1] == 1 &&
             (active[loan - 1] == MirLoanFlowState::Active ||
              active[loan - 1] == MirLoanFlowState::MaybeActive);
+        // Storing an exclusive borrow twice would leave two of them.
+        if (repeatedSharedStore && !plainSharedDependency(loan)) {
+          auto rejected = failure(body, owner,
+                                  "exclusive loan " + std::to_string(loan) +
+                                      " is stored while it may be live",
+                                  block.id, instruction.id);
+          rejected.errors.back().borrow = {
+              .kind = MirBorrowRejectionKind::Conflict,
+              .write = true,
+              .loanAccess = AccessMode::Mutable,
+              .loan = loan,
+              .instruction = instruction.kind};
+          return rejected;
+        }
         if (active[loan - 1] != MirLoanFlowState::Inactive &&
             !repeatedSharedStore) {
           return failure(body, owner,
@@ -7495,7 +7541,8 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
           continue;
         if (block.terminator.kind == MirTerminatorKind::Return &&
             !block.terminator.returnLoan &&
-            (plainStoredDependency(loan) || mirBodyDependency(body, loan))) {
+            (plainStoredDependency(loan) ||
+             mirBodyDependency(body, loan, true))) {
           auto rejected =
               failure(body, owner,
                       "returned value carries unavailable dependency loan " +
