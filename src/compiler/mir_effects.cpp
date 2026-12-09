@@ -1865,6 +1865,36 @@ exactWholeObjectVirtualTarget(const MirProgram &program, const MirBody &body,
   return traits;
 }
 
+// Every function and lambda whose pointer the program forms: what a function
+// pointer can call. A pointer holds no captures, so nothing else can be one.
+void addressTakenTargets(const MirProgram &program,
+                         std::vector<MirBodyAddress> &addresses) {
+  const auto scan = [&](const MirBody &body) {
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.tombstone)
+          continue;
+        if (instruction.functionPointerFunctionTarget)
+          addresses.push_back(
+              {.kind = MirBodyKind::Function,
+               .owner = static_cast<std::size_t>(
+                   *instruction.functionPointerFunctionTarget)});
+        if (instruction.functionPointerLambdaTarget)
+          addresses.push_back({.kind = MirBodyKind::Lambda,
+                               .owner = static_cast<std::size_t>(
+                                   *instruction.functionPointerLambdaTarget)});
+      }
+  };
+  for (const auto &instance : program.functionInstances())
+    scan(instance.body);
+  for (const auto &instance : program.constructorInstances())
+    scan(instance.body);
+  for (const auto &instance : program.destructorInstances())
+    scan(instance.body);
+  for (const auto &instance : program.lambdaInstances())
+    scan(instance.body);
+}
+
 [[nodiscard]] ExactTargets exactTargets(const MirProgram &program,
                                         const MirBody &body,
                                         const MirInstruction &instruction) {
@@ -1903,6 +1933,12 @@ exactWholeObjectVirtualTarget(const MirProgram &program, const MirBody &body,
     result.addresses.push_back(
         {.kind = MirBodyKind::Constructor,
          .owner = static_cast<std::size_t>(*instruction.constructorTarget)});
+  } else if (instruction.kind == MirInstructionKind::Call &&
+             instruction.intrinsic == IntrinsicKind::FunctionPointerInvoke) {
+    // Whatever the pointer selects runs here, with all of its effects.
+    addressTakenTargets(program, result.addresses);
+    if (result.addresses.empty())
+      result.boundary = true;
   } else if (instruction.kind == MirInstructionKind::Call &&
              (instruction.intrinsic != IntrinsicKind::None ||
               instruction.synchronization.kind !=
