@@ -10968,16 +10968,46 @@ private:
           retainingProgram->findFunctionInstance(*value.functionTarget);
       const auto *place = output.findPlace(operand.place);
       const auto *expression = findValue(input);
+      // The referent of a read-only reference parameter, reached by fields:
+      // its caller keeps it alive, and a kept borrow still names it.
+      // A local destination may later leave this body, so the store must be
+      // visible there. Caller storage is checked against this signature.
+      const auto localDestination = [&](std::size_t destination) {
+        const std::optional<HirValueId> argument =
+            destination == 0 ? receiverValue(value)
+            : destination <= arguments.size()
+                ? std::optional{arguments[destination - 1]}
+                : std::nullopt;
+        const auto *stored =
+            argument ? output.findPlace(placeForValue(*argument)) : nullptr;
+        const auto *owner = stored && stored->root == MirPlaceRootKind::Binding
+                                ? findBinding(stored->binding)
+                                : nullptr;
+        return owner && owner->info.type.kind != SemanticType::Reference;
+      };
+      const bool referent =
+          target && value.intrinsic == IntrinsicKind::None &&
+          std::any_of(target->declaredStores.begin(),
+                      target->declaredStores.end(),
+                      [&](const auto &store) {
+                        return store.referent && store.source == index + 1 &&
+                               localDestination(store.destination);
+                      }) &&
+          place && place->root == MirPlaceRootKind::Binding &&
+          !place->projections.empty() &&
+          place->projections.front().kind == MirProjectionKind::Dereference &&
+          mirReferentFormalPlace(output, operand.place).has_value();
       if (!target || !place || !expression ||
           place->root != MirPlaceRootKind::Binding ||
           place->type != parameter.arguments.front() ||
-          std::any_of(place->projections.begin(), place->projections.end(),
-                      [](const auto &part) {
+          std::any_of(place->projections.begin() + (referent ? 1 : 0),
+                      place->projections.end(), [](const auto &part) {
                         return part.kind != MirProjectionKind::Field;
                       }))
         return operand;
       const auto *binding = findBinding(place->binding);
-      if (!binding || binding->info.type.kind == SemanticType::Reference)
+      if (!binding ||
+          (binding->info.type.kind == SemanticType::Reference && !referent))
         return operand;
       // A signature that declares the store needs no body to prove it.
       if (std::none_of(target->declaredStores.begin(),

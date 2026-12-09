@@ -3481,6 +3481,71 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                                 textType(value.info.type);
                        });
   };
+  // A borrow of storage this body owns, or of what a reference parameter
+  // refers to, that a call let something keep (`keep(list, owner)`). Kept in
+  // storage that outlives the body, only a declared store protects it.
+  // The borrows this body passes as a persistent Loan operand for a read-only
+  // reference parameter: those a callee may keep.
+  std::unordered_set<MirLoanId> passedToKeep;
+  for (const auto &block : body.blocks)
+    for (const auto &instruction : block.instructions) {
+      if (instruction.tombstone ||
+          instruction.intrinsic != IntrinsicKind::None ||
+          (instruction.kind != MirInstructionKind::Call &&
+           instruction.kind != MirInstructionKind::CallInput))
+        continue;
+      for (std::size_t index = 0; index < instruction.operands.size();
+           ++index) {
+        const auto &operand = instruction.operands[index];
+        const auto *loan = operand.kind == MirOperandKind::Loan
+                               ? body.findLoan(operand.loan)
+                               : nullptr;
+        if (loan && loan->kind == MirLoanKind::Stored &&
+            operand.type.kind == SemanticType::Reference &&
+            operand.type.referenceAccess == AccessMode::ReadOnly)
+          passedToKeep.insert(loan->id);
+      }
+    }
+  const auto keptReferent = [&](MirLoanId id) {
+    if ((body.kind != MirBodyKind::Function &&
+         body.kind != MirBodyKind::Constructor &&
+         body.kind != MirBodyKind::Destructor &&
+         body.kind != MirBodyKind::Lambda) ||
+        !passedToKeep.contains(id))
+      return false;
+    if (mirReferentFormal(body, id))
+      return true;
+    if (!mirBodyDependency(body, id))
+      return false;
+    const auto *loan = body.findLoan(id);
+    const auto *source = body.findPlace(loan->source);
+    if (!source || source->root != MirPlaceRootKind::Binding ||
+        source->capture ||
+        std::any_of(source->projections.begin(), source->projections.end(),
+                    [](const auto &part) {
+                      return part.kind != MirProjectionKind::Field;
+                    }))
+      return false;
+    // The owner itself, not a view or reference whose referent is elsewhere.
+    return std::none_of(body.places.begin(), body.places.end(),
+                        [&](const MirPlace &place) {
+                          return place.root == MirPlaceRootKind::Binding &&
+                                 place.binding == source->binding &&
+                                 place.projections.empty() &&
+                                 (place.type.kind == SemanticType::Reference ||
+                                  place.type.kind == SemanticType::StringView ||
+                                  place.type.kind == SemanticType::CString ||
+                                  place.traits.containsBorrowedState);
+                        });
+  };
+  // An unknown read may hold any of them.
+  const auto keptReferents = [&] {
+    std::vector<MirLoanId> kept;
+    for (const auto &loan : body.loans)
+      if (keptReferent(loan.id))
+        kept.push_back(loan.id);
+    return kept;
+  };
   // An object holding a reference this body took, such as `View(formal)`,
   // kept where only the caller could protect the referent. A constructor can
   // set its own fields: its caller sees what they borrow.
@@ -5463,6 +5528,29 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                   .loan = loan};
               return rejected;
             }
+      // A write the flow does not attribute to a root, into a global or a
+      // capture, still keeps what it reads. A kept referent cannot go there.
+      if (!instruction.tombstone && instruction.destination &&
+          (instruction.kind == MirInstructionKind::Assign ||
+           instruction.kind == MirInstructionKind::Initialize ||
+           instruction.kind == MirInstructionKind::Call))
+        if (const auto *destination = body.findPlace(*instruction.destination);
+            destination && (destination->root == MirPlaceRootKind::Symbol ||
+                            destination->capture))
+          if (const auto read = carried.reads.find(instruction.id);
+              read != carried.reads.end())
+            for (const auto loan :
+                 read->second ? *read->second : keptReferents())
+              if (keptReferent(loan)) {
+                auto rejected = failure(body, owner,
+                                        "persistent storage keeps loan " +
+                                            std::to_string(loan),
+                                        block.id, instruction.id);
+                rejected.errors.back().borrow = {
+                    .kind = MirBorrowRejectionKind::CallerReference,
+                    .loan = loan};
+                return rejected;
+              }
       // A caller sees which of its arguments another now holds, but not a
       // borrow of what an argument refers to or of this body's own storage.
       if (const auto stored = carried.storeInputsByTarget.find(instruction.id);
@@ -5472,7 +5560,8 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
               (mirCallerStorage(body, target) || mirMovedFormal(body, target)))
             for (const auto loan : *held) {
               const bool text = bodyText(loan);
-              if ((!text && !bodyReference(instruction, target, loan)) ||
+              if ((!text && !bodyReference(instruction, target, loan) &&
+                   !keptReferent(loan)) ||
                   mirDeclaredReferentStore(body, target, loan))
                 continue;
               auto rejected =

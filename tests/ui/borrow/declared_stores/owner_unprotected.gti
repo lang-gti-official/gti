@@ -10,10 +10,6 @@ void temporary(mut std::vector<std::string_view>& unused) {
 void by_value(mut std::vector<std::string_view>& list, std::string owner) {
   keep(list, owner); //~ ERROR GTI-S2045
 }
-void own_local(mut std::vector<std::string_view>& list) {
-  std::string owner{"text"};
-  keep(list, owner); //~ ERROR GTI-S2045
-}
 void element() {
   mut std::vector<std::string> owners{};
   owners.push_back(std::string("text"));

@@ -764,6 +764,13 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                   span = tokenSpan(token);
               }
             }
+      // A rejection of a whole override names the function.
+      if (!span &&
+          error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention &&
+          error.body.kind == MirBodyKind::Function)
+        if (const auto *instance = hir.findFunctionInstance(error.body.owner);
+            instance != nullptr && instance->source != nullptr)
+          span = tokenSpan(instance->source->name());
       if (span &&
           error.borrow.kind == MirBorrowRejectionKind::UnresolvedStore) {
         add(*span,

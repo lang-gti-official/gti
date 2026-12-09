@@ -3470,14 +3470,26 @@ private:
     };
     const auto destination = input(effect.destination);
     const auto source = input(effect.source);
-    if (!destination || !source || !function.owner)
+    return destination && source &&
+           dispatchDeclares(function, *destination, *source, false);
+  }
+
+  // The same for inputs numbered as in DeclaredStore. A referent store also
+  // needs each method to let the body keep a borrow of the referent.
+  bool dispatchDeclares(const MirFunctionInstance &function,
+                        std::size_t destinationInput, std::size_t sourceInput,
+                        bool referent) {
+    const std::optional<std::size_t> destination = destinationInput;
+    const std::optional<std::size_t> source = sourceInput;
+    if (!function.owner)
       return false;
     const auto declares = [&](const MirFunctionInstance &method) {
       return std::any_of(method.declaredStores.begin(),
                          method.declaredStores.end(), [&](const auto &store) {
                            return store.destination == *destination &&
                                   store.source == *source && store.permitted &&
-                                  store.assumed;
+                                  store.assumed &&
+                                  (!referent || store.referent);
                          });
     };
     if (!declares(function))
@@ -3527,6 +3539,20 @@ private:
         function.definitionKind != MirDefinitionKind::Source ||
         program.checkedPackageDefinition(function.id))
       return;
+    // A store of what a reference argument refers to is protected only by
+    // the method a virtual call names. Every one that can reach this body
+    // must declare it.
+    for (const auto &store : function.declaredStores)
+      if (store.referent &&
+          !dispatchDeclares(function, store.destination, store.source, true)) {
+        result.errors.push_back(
+            {.bodyKind = context.body.kind,
+             .owner = function.id,
+             .block = function.body.entry,
+             .message = "override keeps a referent its base does not declare",
+             .borrow = {.kind = MirBorrowRejectionKind::DispatchedRetention}});
+        return;
+      }
     const auto &retained = retainedBy(function);
     const auto report = [&](MirBlockId block, MirInstructionId instruction) {
       result.errors.push_back(

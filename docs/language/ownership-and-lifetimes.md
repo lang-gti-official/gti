@@ -744,8 +744,13 @@ only with an owner it can keep borrowed (`GTI-S2045`):
 - its own read-only reference parameter. If the list belongs to the caller's
   caller, its lifetimes must allow the store as well.
 
-An override may keep what it is passed only if its own lifetimes and those of
-every base method that can reach it declare that store.
+What the list then holds stays tied to that owner. Moving the list, or an
+element of it, into a global, a capture, the caller's storage or the receiver is
+refused (`GTI-S2045`) unless the caller's own lifetimes declare that store.
+
+An override may keep what it is passed, or a borrow of what a reference
+argument refers to, only if its own lifetimes and those of every base method
+that can reach it declare that store.
 
 A temporary, a container element, a global, a by-value parameter kept by a
 caller's list, a range variable and a `mut` reference are refused.
