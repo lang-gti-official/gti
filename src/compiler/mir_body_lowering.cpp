@@ -15529,6 +15529,9 @@ private:
                           bool replacementStore, bool widen = false) {
     if (retained.groups.empty())
       return;
+    // Only what this store writes replaces anything. Contents the binding
+    // already held keep their own endpoints.
+    const auto written = retained.groups;
     if (widen)
       if (const auto previous = bindingLoans.find(binding);
           previous != bindingLoans.end())
@@ -15554,7 +15557,8 @@ private:
     for (const auto id : retained.groups) {
       auto *loan = &output.loans[id - 1];
       auto groupScope = *retentionScope;
-      if (replacementStore)
+      const bool replaced = replacementStore && written.contains(id);
+      if (replaced)
         rootSharedGroup(*loan);
       // A store into an outer binding must not retire its new dependency with
       // the inner expression's scope. Normal MIR liveness can end it earlier;
@@ -15581,7 +15585,7 @@ private:
       // Otherwise late endpoint recovery could resurrect that loan after
       // its normal liveness-derived end. Only an actual replacement store
       // requires recovery for snapshots preceding a repeated producer.
-      if (replacementStore && !loan->entry && !loan->parent &&
+      if (replaced && !loan->entry && !loan->parent &&
           !loan->storedDependency && !loan->lifecycleBound && !loan->twoPhase &&
           std::all_of(loan->additionalDependencies.begin(),
                       loan->additionalDependencies.end(),
