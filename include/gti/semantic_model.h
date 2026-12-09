@@ -887,6 +887,26 @@ struct PublishedTextField {
                           const PublishedTextField &) = default;
 };
 
+// What a signature's written lifetimes say about storing one input in another
+// (RFC 0004). Input 0 is the receiver; others are one more than a parameter's
+// index. A destination written without lifetimes has no rows and is
+// unconstrained. One written with them has a row for each other input.
+struct DeclaredStore {
+  std::size_t destination = 0;
+  std::size_t source = 0;
+  // The source's lifetime is the destination's or outlives it.
+  bool permitted = false;
+  // A written lifetime grants the permission, so every caller treats the
+  // source as stored. A shared type parameter alone only permits the store.
+  bool assumed = false;
+  // The source is a read-only reference in the destination's lifetime, so the
+  // body may store a borrow of what it refers to, as `owner.view()` does.
+  bool referent = false;
+
+  friend auto operator<=>(const DeclaredStore &,
+                          const DeclaredStore &) = default;
+};
+
 // Resolved source optimization requests. They affect code-generation policy,
 // never control flow, ownership, failure behavior or the function's ABI.
 enum class FunctionInlining { Default, Hint, Never };
@@ -950,6 +970,7 @@ struct FunctionInfo {
   // Sorted and unique: formals a returned construction or call relays
   // instead of requiring them ownerless.
   std::vector<PublishedTextField> publishedTextFields;
+  std::vector<DeclaredStore> declaredStores;
   // The receiver's direct text field that every returned reference to text
   // designates (L-OWN-02): reading the result reads that field.
   std::optional<OwnerlessTextField> returnedTextReference;

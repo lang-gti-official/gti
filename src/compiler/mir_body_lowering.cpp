@@ -290,6 +290,16 @@ public:
         valid = false;
     }
     output.hasCallerLocation = function != nullptr && function->tracksCaller;
+    if (function != nullptr &&
+        function->parameterBindings.size() == function->parameterTypes.size())
+      for (const auto &store : function->declaredStores)
+        if (store.referent)
+          output.referentStores.push_back(
+              {.destination =
+                   store.destination == 0
+                       ? 0
+                       : function->parameterBindings[store.destination - 1],
+               .source = function->parameterBindings[store.source - 1]});
     output.placeDomain = source.placeDomain;
     captureSourceDebug();
     output.returnType = std::move(returnType);
@@ -10993,7 +11003,6 @@ private:
                                              const SemanticType &parameter,
                                              MirOperand operand) {
       if (!retainingProgram || !value.functionTarget ||
-          value.dispatch != CallDispatch::Static ||
           parameter.kind != SemanticType::Reference ||
           parameter.referenceAccess != AccessMode::ReadOnly ||
           parameter.arguments.size() != 1 ||
@@ -11014,13 +11023,21 @@ private:
       const auto *binding = findBinding(place->binding);
       if (!binding || binding->info.type.kind == SemanticType::Reference)
         return operand;
-      const auto &effects = callRetention(*target);
-      if (!effects.complete ||
-          std::none_of(effects.effects.begin(), effects.effects.end(),
-                       [&](const auto &effect) {
-                         return effects.parameter(effect.source) == index;
-                       }))
-        return operand;
+      // A signature that declares the store needs no body to prove it.
+      if (std::none_of(target->declaredStores.begin(),
+                       target->declaredStores.end(), [&](const auto &store) {
+                         return store.referent && store.source == index + 1;
+                       })) {
+        if (value.dispatch != CallDispatch::Static)
+          return operand;
+        const auto &effects = callRetention(*target);
+        if (!effects.complete ||
+            std::none_of(effects.effects.begin(), effects.effects.end(),
+                         [&](const auto &effect) {
+                           return effects.parameter(effect.source) == index;
+                         }))
+          return operand;
+      }
       const auto source = operand.place;
       const auto retained =
           createLoan(MirLoanKind::Stored, source, AccessMode::ReadOnly, input);
@@ -15707,13 +15724,17 @@ private:
   // this does not create permission or infer retention from a nominal type.
   void retainCallStores(const HirValue &value,
                         const std::vector<HirValueId> &arguments) {
-    if (!retainingProgram || !value.functionTarget ||
-        value.dispatch != CallDispatch::Static)
+    if (!retainingProgram || !value.functionTarget)
       return;
     const auto *target =
         retainingProgram->findFunctionInstance(*value.functionTarget);
-    if (!target || (target->definitionKind != MirDefinitionKind::Source &&
-                    !retainingProgram->checkedPackageDefinition(target->id)))
+    // An interface call stores what its signature declares.
+    const bool declared = target && !target->declaredStores.empty();
+    if (value.dispatch != CallDispatch::Static && !declared)
+      return;
+    if (!target ||
+        (!declared && target->definitionKind != MirDefinitionKind::Source &&
+         !retainingProgram->checkedPackageDefinition(target->id)))
       return;
     const auto actual = [&](MirCarrierRoot root) -> std::optional<HirValueId> {
       if (root.kind == MirPlaceRootKind::This)
