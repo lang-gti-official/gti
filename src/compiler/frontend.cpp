@@ -29,6 +29,7 @@
 #include <filesystem>
 #include <iterator>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -355,6 +356,205 @@ std::string conflictMessage(const MirBorrowRejection &borrow,
 constexpr const char *escapeMessage =
     "A returned borrow does not outlive the function: it depends on storage "
     "the function owns.";
+
+// Measurement for rejecting unproven borrows by default: every place where
+// the checker accepts what it could not prove because a borrow-carrying value
+// is unknown. Only GTI_UNPROVEN_REPORT selects it, and it changes no result.
+void reportUnprovenBorrows(const MirProgram &program, const HirProgram &hir) {
+  const char *path = std::getenv("GTI_UNPROVEN_REPORT");
+  if (path == nullptr || *path == '\0')
+    return;
+  std::ofstream out(path, std::ios::app);
+  if (!out)
+    return;
+  MirCarrierAnalysis analysis(program);
+  MirCarrierAnalysisScope scope(analysis);
+  const auto quote = [](std::string_view text) {
+    std::string result = "\"";
+    for (const char c : text) {
+      if (c == '"' || c == '\\')
+        result += '\\';
+      if (static_cast<unsigned char>(c) >= 0x20)
+        result += c;
+    }
+    return result + "\"";
+  };
+  // A call that could keep an argument: one with somewhere to keep it.
+  const auto storesSomewhere = [&](const MirInstruction &instruction) {
+    if (instruction.receiver &&
+        mirTypeMayHoldBorrow(program, instruction.receiver->type) &&
+        (instruction.receiver->kind == MirOperandKind::BorrowWrite ||
+         instruction.receiver->type.referenceAccess == AccessMode::Mutable))
+      return true;
+    return std::any_of(instruction.operands.begin(), instruction.operands.end(),
+                       [&](const MirOperand &operand) {
+                         return operand.kind == MirOperandKind::BorrowWrite ||
+                                (operand.type.kind == SemanticType::Reference &&
+                                 operand.type.referenceAccess ==
+                                     AccessMode::Mutable);
+                       });
+  };
+  const auto report = [&](const MirBody &body, const HirBody *source,
+                          std::string_view name, const Token &declared) {
+    const MirCarrierFlow flow = analysis.flow(body);
+    std::set<std::pair<std::string, MirInstructionId>> seen;
+    const auto emit = [&](std::string_view kind,
+                          const MirInstruction &instruction,
+                          std::string detail) {
+      if (!seen.emplace(std::string(kind), instruction.id).second)
+        return;
+      std::string file = declared.source.text();
+      int line = declared.line;
+      if (source != nullptr)
+        if (const auto *value =
+                source->findValue(instruction.hirValue ? instruction.hirValue
+                                                       : instruction.callSite);
+            value != nullptr && value->source != nullptr) {
+          const Token token = expressionAnchorToken(*value->source);
+          if (!token.source.text().empty()) {
+            file = token.source.text();
+            line = token.line;
+          }
+        }
+      out << "{\"kind\":" << quote(kind) << ",\"file\":" << quote(file)
+          << ",\"line\":" << line << ",\"body\":" << quote(name)
+          << ",\"detail\":" << quote(detail) << "}\n";
+    };
+    const auto callee = [&](const MirInstruction &instruction) {
+      if (instruction.intrinsic != IntrinsicKind::None)
+        return std::string("intrinsic");
+      if (instruction.functionTarget)
+        if (const auto *target =
+                hir.findFunctionInstance(*instruction.functionTarget);
+            target != nullptr && target->source != nullptr)
+          return std::string(instruction.dispatch == CallDispatch::Virtual
+                                 ? "virtual "
+                                 : "") +
+                 target->source->name().lexeme;
+      if (instruction.constructorTarget)
+        return std::string("constructor");
+      return std::string(instruction.kind == MirInstructionKind::Call
+                             ? "indirect call"
+                             : "operation");
+    };
+    const auto describe = [&](const SemanticType &type) -> std::string {
+      const bool reference =
+          type.kind == SemanticType::Reference && type.arguments.size() == 1;
+      const SemanticType &held = reference ? type.arguments.front() : type;
+      std::string name;
+      switch (held.kind) {
+      case SemanticType::StringView:
+        name = "string_view";
+        break;
+      case SemanticType::CString:
+        name = "c_string";
+        break;
+      case SemanticType::Reference:
+        name = "reference";
+        break;
+      case SemanticType::RawPointer:
+        name = "raw pointer";
+        break;
+      case SemanticType::UniqueOwner:
+        name = "unique owner";
+        break;
+      case SemanticType::SharedPointer:
+        name = "shared pointer";
+        break;
+      case SemanticType::Array:
+        name = "array";
+        break;
+      case SemanticType::Lambda:
+        name = "lambda";
+        break;
+      case SemanticType::Enum:
+        name = "enum";
+        break;
+      case SemanticType::Class:
+        name = "class";
+        for (const auto &record : hir.classInstances())
+          if (record.type == held && record.source != nullptr) {
+            name = "class " + record.source->name().lexeme;
+            break;
+          }
+        break;
+      default:
+        name = mirTypeMayHoldBorrow(program, held) ? "other" : "scalar";
+      }
+      return (reference ? "reference to " : "") + name;
+    };
+    std::set<MirLoanId> stored;
+    for (const auto *facts : {&flow.stores, &flow.storeInputs})
+      for (const auto &[site, held] : *facts) {
+        (void)site;
+        if (held)
+          stored.insert(held->begin(), held->end());
+      }
+    for (const auto &[site, writes] : flow.hiddenStores) {
+      (void)site;
+      for (const auto &[root, held] : writes) {
+        (void)root;
+        if (held)
+          stored.insert(held->begin(), held->end());
+      }
+    }
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.tombstone)
+          continue;
+        // A read the checker could not resolve, after a borrow of this body
+        // ended: it may be reading that borrow.
+        if (const auto expired = flow.unknownReadExpired.find(instruction.id);
+            expired != flow.unknownReadExpired.end() &&
+            !expired->second.empty()) {
+          // Only a borrow that was stored somewhere can be among unknown
+          // contents; one used only for a call cannot.
+          std::size_t storedCount = 0;
+          for (const auto id : expired->second)
+            storedCount += stored.contains(id);
+          std::string unknownTypes;
+          if (const auto types = flow.unknownReadTypes.find(instruction.id);
+              types != flow.unknownReadTypes.end())
+            for (const auto &type : types->second)
+              unknownTypes +=
+                  (unknownTypes.empty() ? "" : ", ") + describe(type);
+          emit(storedCount ? "unknown-read-after-stored-end"
+                           : "unknown-read-after-end",
+               instruction,
+               callee(instruction) + " | unknown: " +
+                   (unknownTypes.empty() ? "?" : unknownTypes));
+        }
+        // A call that could keep a borrow of this body where nothing sees it.
+        if (const auto passed = flow.unresolvedCallLoans.find(instruction.id);
+            passed != flow.unresolvedCallLoans.end() &&
+            (!passed->second || !passed->second->empty()) &&
+            storesSomewhere(instruction))
+          emit(passed->second ? "unresolved-call-with-borrow"
+                              : "unresolved-call-unknown-input",
+               instruction, callee(instruction));
+      }
+  };
+  const Token none;
+  for (const auto &function : program.functionInstances()) {
+    const auto *source = hir.findFunctionInstance(function.id);
+    if (function.definitionKind != MirDefinitionKind::Source ||
+        source == nullptr || source->source == nullptr)
+      continue;
+    report(function.body, &source->body, source->source->name().lexeme,
+           source->source->name());
+  }
+  for (const auto &constructor : program.constructorInstances())
+    if (const auto *source = hir.findConstructorInstance(constructor.id);
+        source != nullptr && source->source != nullptr)
+      report(constructor.body, &source->body, "constructor",
+             source->source->name());
+  for (const auto &destructor : program.destructorInstances())
+    if (const auto *source = hir.findDestructorInstance(destructor.id))
+      report(destructor.body, &source->body, "destructor", none);
+  for (const auto &lambda : program.lambdaInstances())
+    if (const auto *source = hir.findLambda(lambda.id))
+      report(lambda.body, &source->body, "lambda", none);
+}
 
 MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                                     const MirProgram &program,
@@ -742,6 +942,9 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       continue;
     if (error.borrow.kind == MirBorrowRejectionKind::UnrepresentedRetention ||
         error.borrow.kind == MirBorrowRejectionKind::CallerRetention ||
+        error.borrow.kind == MirBorrowRejectionKind::UndeclaredStore ||
+        error.borrow.kind == MirBorrowRejectionKind::UnprotectedStore ||
+        error.borrow.kind == MirBorrowRejectionKind::UnresolvedStore ||
         error.borrow.kind == MirBorrowRejectionKind::CallerReference ||
         error.borrow.kind == MirBorrowRejectionKind::ErasedRetention ||
         error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention ||
@@ -762,6 +965,40 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                   span = tokenSpan(token);
               }
             }
+      if (span &&
+          error.borrow.kind == MirBorrowRejectionKind::UnresolvedStore) {
+        add(*span,
+            "This call might store an argument where the function's lifetimes "
+            "do not allow it. What it stores could not be determined.",
+            "GTI-S2127");
+        continue;
+      }
+      if (span &&
+          error.borrow.kind == MirBorrowRejectionKind::UndeclaredStore) {
+        const auto name = [&](std::size_t input) -> std::string {
+          if (input == 0)
+            return "this";
+          for (const auto &candidate : hir.functionInstances())
+            if (candidate.id == error.body.owner &&
+                candidate.source != nullptr &&
+                input <= candidate.source->parameters().size())
+              return candidate.source->parameters()[input - 1].name.lexeme;
+          return "parameter " + std::to_string(input);
+        };
+        const std::string destination = name(error.borrow.storeDestination);
+        const std::string source = name(error.borrow.storeSource);
+        const std::size_t before = check.diagnostics.size();
+        add(*span,
+            "This stores '" + source + "' in '" + destination +
+                "', but the function's lifetimes do not say that '" + source +
+                "' lives as long as what '" + destination + "' holds.",
+            "GTI-S2127");
+        if (check.diagnostics.size() > before)
+          check.diagnostics.back().hints.emplace_back(
+              "Give '" + source + "' the lifetime that '" + destination +
+              "' holds, or require 'outlives' between their lifetimes.");
+        continue;
+      }
       if (span) {
         const std::size_t before = check.diagnostics.size();
         add(*span,
@@ -769,6 +1006,11 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                 ? "This callable type cannot represent the input lifetimes "
                   "retained by its target. Use a direct call that preserves "
                   "the target's retention contract."
+            : error.borrow.kind == MirBorrowRejectionKind::UnprotectedStore
+                ? "The called function's lifetimes let it keep a borrow of an "
+                  "argument here, but nothing keeps that argument's owner "
+                  "unchanged. Pass a local variable kept in another local, or "
+                  "a reference parameter with a matching lifetime."
             : error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention
                 ? "An override cannot keep text or references it was passed, "
                   "because a call through the base type cannot tell that it "
@@ -791,7 +1033,8 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
              error.borrow.kind == MirBorrowRejectionKind::GuardedRetention) &&
             check.diagnostics.size() > before)
           check.diagnostics.back().hints.emplace_back(
-              "Store a copy instead, such as a std::string.");
+              "Store a copy instead, such as a std::string, or give the base "
+              "method and the override lifetimes that allow the store.");
         continue;
       }
     }
@@ -2686,6 +2929,8 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
     result.mirValid = false;
     return;
   }
+  if (result.mirValid)
+    reportUnprovenBorrows(result.mir, result.hir);
   if (!result.mirValid) {
     // MIR is the single authority for body-local borrow validity: its borrow
     // rejections are the program's diagnostics, not internal errors.

@@ -29,6 +29,11 @@ mappedTextStorageLoan(const MirBody &body, const MirLoan &access,
 [[nodiscard]] bool mirTypeMayHoldDependencies(const SemanticType &type,
                                               const SemanticTypeTraits &traits);
 
+// Whether a value of this type can hold a checked borrow anywhere in it. Raw
+// pointers to untyped memory hold none; unrepresented contents might.
+[[nodiscard]] bool mirTypeMayHoldBorrow(const MirProgram &program,
+                                        const SemanticType &type);
+
 // A known empty set is ownerless; unknown must never be treated as empty.
 // These are MIR loan groups, not runtime state or lifetime parameter names.
 using MirCarriedLoans = std::optional<std::vector<MirLoanId>>;
@@ -107,6 +112,16 @@ struct MirCarrierFlow {
   // Operations whose retaining effects could not be reconstructed. Structural
   // control-flow failures can also make effects incomplete without an entry.
   std::vector<MirInstructionId> incompleteEffectInstructions;
+  // For each instruction, the types of the operands whose read could not be
+  // reconstructed. Only measurement reads this; it grants nothing.
+  std::map<MirInstructionId, std::vector<SemanticType>> unknownReadTypes;
+  // Loans of this body that had ended where a read could not be resolved:
+  // those it could be reading. Also measurement only.
+  std::map<MirInstructionId, std::vector<MirLoanId>> unknownReadExpired;
+  // Loans of this body passed to a call whose stores are unknown. A missing
+  // entry for an unresolved call means its inputs were unknown too.
+  std::map<MirInstructionId, std::optional<std::vector<MirLoanId>>>
+      unresolvedCallLoans;
 };
 
 struct MirRetainingStoreEffect {
@@ -155,6 +170,17 @@ conservativeMirRetentions(const MirCarrierFlow &flow);
 // it borrows for the call. Text a formal brought in outlives the call.
 [[nodiscard]] bool mirBodyDependency(const MirBody &body, MirLoanId id,
                                      bool writable = false);
+// The read-only reference formal whose referent `loan` borrows, reached only
+// through that reference and fields, never through another reference.
+[[nodiscard]] std::optional<HirBindingId> mirReferentFormal(const MirBody &body,
+                                                            MirLoanId loan);
+[[nodiscard]] std::optional<HirBindingId>
+mirReferentFormalPlace(const MirBody &body, MirPlaceId place);
+// Whether the signature lets `loan`, a borrow of a formal's referent, be kept
+// in `target`.
+[[nodiscard]] bool mirDeclaredReferentStore(const MirBody &body,
+                                            const MirCarrierRoot &target,
+                                            MirLoanId loan);
 // Storage that outlives this body: the caller's, or a capture's.
 [[nodiscard]] bool mirCallerStorage(const MirBody &body,
                                     const MirCarrierRoot &root);
