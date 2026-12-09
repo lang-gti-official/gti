@@ -2651,6 +2651,8 @@ private:
 
   [[nodiscard]] bool
   isLifecycleBoundBorrowCarrier(const SemanticType &type) const {
+    if (type.kind == SemanticType::Enum)
+      return lifecycleBoundCarrier(type);
     return type.kind == SemanticType::Class &&
            std::any_of(program.classInstances().begin(),
                        program.classInstances().end(),
@@ -5300,7 +5302,8 @@ private:
       const bool temporary = input != nullptr &&
                              input->info.category == ValueCategory::Value &&
                              input->kind != HirValueKind::Move;
-      const MirLoanId parent = argument.moved ? 0 : argumentLoan;
+      // A moved object hands them over in the same way.
+      const MirLoanId parent = argument.moved ? owner.parent : argumentLoan;
       const auto add = [&](MirPlaceId source,
                            const std::vector<SymbolId> &fields,
                            const std::vector<BorrowDependencyCondition> &nested,
@@ -9308,7 +9311,20 @@ private:
     if (place->root == MirPlaceRootKind::Value ||
         place->root == MirPlaceRootKind::Temporary) {
       const auto temporary = findMirTemporaryCarrierDependency(output, *place);
-      return temporary ? temporary.loan->id : 0;
+      if (temporary)
+        return temporary.loan->id;
+      // A payload borrowed in place holds what its enum does.
+      const auto *producer =
+          place->root == MirPlaceRootKind::Value && place->projections.empty()
+              ? mir_detail::definitionFor(output, place->value)
+              : nullptr;
+      return producer && producer->operation == MirOperation::PayloadExtract &&
+                     producer->payloadExtractionKind ==
+                         PayloadExtractionKind::BorrowValue &&
+                     producer->operands.size() == 1 &&
+                     producer->operands.front().place != 0
+                 ? storedDependencyForPlace(producer->operands.front().place)
+                 : 0;
     }
     MirLoanId result = 0;
     for (const auto &loan : output.loans) {
@@ -16333,6 +16349,25 @@ private:
               payloadConsumedGroups.push_back(group);
           } else
             valid = false;
+        } else if (source && source->info.category == ValueCategory::Value &&
+                   source->info.type.kind == SemanticType::Class &&
+                   source->info.traits.containsBorrowedState) {
+          // A moved guard's borrow, or an exclusive one, passes to the enum.
+          const auto moved = movedBorrowCarrierBinding(argument.value);
+          const auto carried = bindingLoans.find(moved);
+          const auto group = moved == 0 ? loanForValue(source->id)
+                             : carried == bindingLoans.end()
+                                 ? MirLoanId{0}
+                                 : carried->second.exact();
+          const auto *retained = output.findLoan(group);
+          if (retained && retained->kind == MirLoanKind::Stored &&
+              (retained->lifecycleBound
+                   ? prepared.parameterDrop != 0
+                   : retained->access == AccessMode::Mutable &&
+                         (moved == 0 || retained->parent != 0)) &&
+              !retained->entry && !retained->escapes &&
+              (moved != 0 || retained->producedBy == source->id))
+            payloadConsumedGroups.push_back(group);
         }
       }
     }
@@ -17096,6 +17131,13 @@ private:
                  carrierPlace->root == MirPlaceRootKind::Loan)
           // A subject reached through a reference result keeps that
           // result's Stored dependency.
+          output.loans[loan - 1].storedDependency =
+              storedDependencyForPlace(carrierPlace->id);
+        else if (carrierPlace != nullptr &&
+                 carrierPlace->root == MirPlaceRootKind::Binding &&
+                 value->info.traits.containsBorrowedState)
+          // A borrowing object in a local enum is retained by what retains
+          // the enum.
           output.loans[loan - 1].storedDependency =
               storedDependencyForPlace(carrierPlace->id);
         bindCarrier(loan, binding);

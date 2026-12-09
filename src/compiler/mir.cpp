@@ -6697,6 +6697,82 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                 movedCarrier = true;
                 resolved = callInputSource(producer->operands.front());
               }
+              // A borrowing object moves into the payload with its borrow. The
+              // group of a guard, or an exclusive one, ends as soon as the
+              // enum's is published.
+              if (producer != nullptr &&
+                  stagedPayloadConstruction(instruction) &&
+                  operand.kind == MirOperandKind::Value) {
+                const auto *stage =
+                    mir_detail::definitionFor(body, operand.value);
+                const bool staged =
+                    stage && stage->kind == MirInstructionKind::CallInput &&
+                    stage->callSite == instruction.callSite &&
+                    stage->callInputRole == MirCallInputRole::Argument &&
+                    stage->callInputIndex < instruction.operands.size() &&
+                    instruction.operands[stage->callInputIndex] == operand;
+                const bool transferred =
+                    staged && stage->preparedParameterDrop &&
+                    std::any_of(
+                        instruction.lifecycle.begin(),
+                        instruction.lifecycle.end(), [&](const auto &event) {
+                          return event.kind ==
+                                     MirLifecycleEventKind::TransferOut &&
+                                 event.source ==
+                                     *stage->preparedParameterDrop &&
+                                 !event.conditional;
+                        });
+                const auto &result = body.loans[loan - 1];
+                const auto handsOver = [&](MirLoanId id) {
+                  const auto *guard = body.findLoan(id);
+                  if (!guard ||
+                      guard->lifecycleBound != result.lifecycleBound ||
+                      (guard->lifecycleBound ? !transferred : !staged) ||
+                      guard->kind != MirLoanKind::Stored || guard->entry ||
+                      guard->escapes || guard->parent != parent ||
+                      guard->source != result.source ||
+                      guard->access != result.access ||
+                      result.kind != MirLoanKind::Stored ||
+                      active[guard->id - 1] != MirLoanFlowState::Active)
+                    return false;
+                  if (!guard->lifecycleBound &&
+                      guard->access == AccessMode::ReadOnly)
+                    return stage->callInputKind == HirCallInputKind::MoveValue;
+                  const auto publication = std::find_if(
+                      block.instructions.begin(), block.instructions.end(),
+                      [&](const auto &candidate) {
+                        return candidate.id == instruction.id;
+                      });
+                  if (publication == block.instructions.end())
+                    return false;
+                  for (auto next = std::next(publication);
+                       next != block.instructions.end() &&
+                       next->kind == MirInstructionKind::EndBorrow;
+                       ++next)
+                    if (next->loan == guard->id) {
+                      selectedAlias = guard->id;
+                      return true;
+                    }
+                  return false;
+                };
+                const auto *place = body.findPlace(resolved->place);
+                const auto held =
+                    producer->kind == MirInstructionKind::Move && place &&
+                            place->root == MirPlaceRootKind::Binding &&
+                            place->projections.empty()
+                        ? bindingLoans.find(place->binding)
+                        : bindingLoans.end();
+                if (staged &&
+                    (held != bindingLoans.end()
+                         ? std::any_of(held->second.begin(), held->second.end(),
+                                       handsOver)
+                         : (producer->kind == MirInstructionKind::Construct ||
+                            producer->kind == MirInstructionKind::Call) &&
+                               producer->loan &&
+                               producer->result == resolved->value &&
+                               handsOver(*producer->loan)))
+                  return true;
+              }
               if (producer != nullptr &&
                   stagedPayloadConstruction(instruction) &&
                   stagedPayloadConstruction(*producer) && producer->loan &&
@@ -13872,7 +13948,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
     const auto validBorrowedTemporaryMoveInput =
         [&](const MirInstruction &input, const MirOperand &operand) {
           if (input.callInputRole != MirCallInputRole::Argument || input.loan ||
-              input.info.type.kind != SemanticType::Class ||
+              (input.info.type.kind != SemanticType::Class &&
+               input.info.type.kind != SemanticType::Enum) ||
               !input.info.traits.movable ||
               !input.info.traits.containsBorrowedState ||
               operand.kind != MirOperandKind::Value) {
@@ -18224,7 +18301,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                 argument->info.traits.drop == DropKind::Lexical))
                   ? (argument->callInputKind == HirCallInputKind::CopyValue ||
                      argument->callInputKind == HirCallInputKind::MoveValue ||
-                     (parameter.kind == SemanticType::Class &&
+                     (parameter.kind != SemanticType::Lambda &&
                       parameter == argument->info.type &&
                       parameter == argument->operands.front().type &&
                       argument->info.traits.containsBorrowedState &&
