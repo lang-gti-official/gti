@@ -743,6 +743,10 @@ std::optional<Storage> storage(const MirBody &body, const State &state,
       }
   return std::nullopt;
 }
+// Whether storage of `root` may hold a borrow. With `ownerlessText`, text
+// counts as holding none: a caller states that only ownerless text reaches it.
+bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
+                    bool writable, bool ownerlessText = false);
 Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
                bool expired = false) {
   const auto &roots = expired ? state.expiredRoots : state.roots;
@@ -771,19 +775,31 @@ Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
     if (found != values.end())
       return found->second;
   }
-  // Storage reached through a guard's accessor result holds no loan when its
-  // type cannot carry a borrow (no reference, no borrowed state): text is
-  // the only dependency such a type can hold, and the text contracts reject
-  // storing anything but ownerless text through a guard (GTI-S2045).
+  // Storage reached through a guard's accessor result holds no loan when
+  // only text could carry one there. A guard is built over storage whose
+  // contents are live, holds it exclusively, and carries what is stored
+  // through it until its cleanup, which rejects any stored text that has
+  // become unavailable (GTI-S2045). A mutex's guard is excluded: a mutex's
+  // contents are moved in at construction, where their text is not yet
+  // checked (#956).
   if (state.program && place->root == MirPlaceRootKind::Loan &&
-      place->type.kind != SemanticType::Reference &&
       place->type.kind != SemanticType::Unknown &&
-      !place->traits.containsBorrowedState)
+      !mayStoreBorrow(*state.program, place->type, true, true))
     if (const auto *loan = body.findLoan(place->loan);
-        loan && loan->kind == MirLoanKind::CallResult)
+        loan && loan->kind == MirLoanKind::CallResult &&
+        loan->additionalDependencies.empty())
       if (const auto *guard = body.findPlace(loan->source);
-          guard && mir_detail::mirGuardType(*state.program, guard->type))
-        return empty();
+          guard && mir_detail::mirGuardType(*state.program, guard->type)) {
+        const SemanticType &held =
+            guard->type.kind == SemanticType::Reference &&
+                    guard->type.arguments.size() == 1
+                ? guard->type.arguments.front()
+                : guard->type;
+        const auto *record =
+            findMirClassByType(*state.program, held, MirClassTypeMatch::First);
+        if (record && !record->mutexGuardBorrowCarrier)
+          return empty();
+      }
   // Global, static and thread-local text holds only ownerless text:
   // semantics admits only ownerless initializers and stores into it, wherever
   // they are (a callee, a reference to it, another thread), and every MIR
@@ -1374,7 +1390,7 @@ bool hasScalarLayout(AnalysisContext &context, const SemanticType &type) {
 // whose contents are not represented: captures, polymorphic objects, native
 // handles and untyped memory.
 bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
-                    bool writable) {
+                    bool writable, bool ownerlessText) {
   std::vector<std::pair<const SemanticType *, bool>> pending{{&root, writable}};
   std::set<std::pair<const SemanticType *, bool>> visited;
   while (!pending.empty()) {
@@ -1390,7 +1406,7 @@ bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
       continue;
     case SemanticType::StringView:
     case SemanticType::CString:
-      if (write)
+      if (write && !ownerlessText)
         return true;
       continue;
     case SemanticType::Lambda:
