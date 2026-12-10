@@ -48,6 +48,9 @@ mappedTextStorageLoan(const MirBody &body, const MirLoan &access,
 
 // Whether a value of this type can hold a checked borrow anywhere in it. Raw
 // pointers to untyped memory hold none; unrepresented contents might.
+// Text, or a container or array whose type arguments are only text and
+// scalars: storage the ownerless-text rules still cover (L-OWN-02 phase 4).
+[[nodiscard]] bool mirTextOnlyType(const SemanticType &type);
 [[nodiscard]] bool mirTypeMayHoldBorrow(const MirProgram &program,
                                         const SemanticType &type);
 

@@ -788,6 +788,14 @@ std::optional<Storage> storage(const MirBody &body, const State &state,
       place->root == MirPlaceRootKind::Symbol && place->symbol != 0)
     return Storage{{{MirPlaceRootKind::Symbol, place->symbol}},
                    place->projections.empty()};
+  // Static storage is one root shared with every other body, never exact:
+  // what it holds stays unknown here, and what a store puts there is seen.
+  // Text there keeps its own ownerless check until stored views stop reading
+  // as ownerless (L-OWN-02 phase 4, slice 3).
+  if (!place->capture && place->root == MirPlaceRootKind::Symbol &&
+      place->symbol != 0 && !place->foreignStorage &&
+      !mirTextOnlyType(place->type))
+    return Storage{{{MirPlaceRootKind::Symbol, place->symbol}}, false};
   if (place->root == MirPlaceRootKind::Binding) {
     Root root{place->root, place->binding};
     if (!place->projections.empty() &&
@@ -5600,6 +5608,24 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
   }
 }
 } // namespace
+
+bool mirTextOnlyType(const SemanticType &type) {
+  if (type.kind == SemanticType::StringView ||
+      type.kind == SemanticType::CString)
+    return true;
+  if ((type.kind != SemanticType::Array && type.kind != SemanticType::Class) ||
+      type.arguments.empty())
+    return false;
+  return std::all_of(type.arguments.begin(), type.arguments.end(),
+                     [](const SemanticType &argument) {
+                       return mirTextOnlyType(argument) ||
+                              isPassiveScalarValueType(argument);
+                     }) &&
+         std::any_of(type.arguments.begin(), type.arguments.end(),
+                     [](const SemanticType &argument) {
+                       return mirTextOnlyType(argument);
+                     });
+}
 
 bool mirTypeMayHoldBorrow(const MirProgram &program, const SemanticType &type) {
   return mayStoreBorrow(program, type, true);

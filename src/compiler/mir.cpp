@@ -5668,7 +5668,20 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
               (mirCallerStorage(body, target) || mirMovedFormal(body, target)))
             for (const auto loan : *held) {
               const bool text = bodyText(loan);
-              if ((!text && !bodyReference(instruction, target, loan) &&
+              // Static storage outlives every caller: no borrow this body
+              // holds may go there. Text-only static storage keeps its own
+              // ownerless check until stored views stop reading as ownerless
+              // (L-OWN-02 phase 4, slice 3), and has no storage root yet.
+              const bool global =
+                  target.kind == MirPlaceRootKind::Symbol &&
+                  mirBodyDependency(body, loan) &&
+                  std::none_of(body.places.begin(), body.places.end(),
+                               [&](const MirPlace &place) {
+                                 return place.capture &&
+                                        place.symbol == target.identity;
+                               });
+              if ((!text && !global &&
+                   !bodyReference(instruction, target, loan) &&
                    !keptReferent(loan)) ||
                   mirDeclaredReferentStore(body, target, loan))
                 continue;
