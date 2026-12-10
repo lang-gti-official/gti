@@ -2424,6 +2424,40 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           const auto held = roots.find({place->root, place->binding});
           return held == roots.end() ? Fact{} : held->second;
         }
+        // Through a reference stored in a field of a local carrier: the
+        // carrier holds the loan of whatever that reference refers to.
+        if (place->root == MirPlaceRootKind::Binding &&
+            place->projections.size() >= 2 &&
+            place->projections.front().kind == MirProjectionKind::Field) {
+          std::size_t deref = 0;
+          while (deref < place->projections.size() &&
+                 place->projections[deref].kind == MirProjectionKind::Field)
+            ++deref;
+          // Every whole place of the binding is an owned value: a reference
+          // binding's root holds what it points through instead.
+          const auto whole = [&](const MirPlace &candidate) {
+            return candidate.root == MirPlaceRootKind::Binding &&
+                   candidate.binding == place->binding &&
+                   candidate.projections.empty();
+          };
+          const bool owned =
+              std::any_of(body.places.begin(), body.places.end(), whole) &&
+              std::none_of(body.places.begin(), body.places.end(),
+                           [&](const MirPlace &candidate) {
+                             return whole(candidate) &&
+                                    (candidate.capture ||
+                                     candidate.type.kind ==
+                                         SemanticType::Reference);
+                           });
+          if (owned && deref < place->projections.size() &&
+              place->projections[deref].kind ==
+                  MirProjectionKind::Dereference &&
+              later(deref + 1)) {
+            const auto &roots = expired ? state.expiredRoots : state.roots;
+            const auto held = roots.find({place->root, place->binding});
+            return held == roots.end() ? Fact{} : held->second;
+          }
+        }
         return std::nullopt;
       };
       const auto knownExpired = [&](const MirOperand &operand) {
@@ -4098,6 +4132,19 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         expiredProduced = empty();
       if (!produced)
         expiredProduced.reset();
+      // An argument checkpoint initializes, or reparents its source into, its
+      // caller-owned prepared-parameter place, which holds the argument until
+      // the invocation takes it.
+      if (instruction.kind == MirInstructionKind::CallInput &&
+          instruction.preparedParameterDrop)
+        if (const auto *obligation =
+                body.findDropObligation(*instruction.preparedParameterDrop))
+          if (const auto target = storage(body, state, obligation->place);
+              target && target->exact)
+            for (const auto &root : target->roots) {
+              state.roots[root] = produced;
+              state.expiredRoots[root] = expiredProduced;
+            }
       // A call whose result its success lifecycle materializes into a cleanup
       // obligation's place (a temporary of a full expression) writes that
       // place, as an Initialize would. On failure the place is never dropped,
@@ -4939,6 +4986,31 @@ deriveConstructorEffectsUncached(const MirConstructorInstance &constructor,
   context.activeConstructors.erase(constructor.id);
   if (!result.complete)
     return result;
+  // A compiler-owned storage class keeps its constructor's inputs in storage
+  // its MIR body does not show: the body only retires the moved parameter.
+  // The constructed object holds whatever each input held.
+  if (const auto *owner = context.program ? context.program->findClassInstance(
+                                                constructor.owner)
+                                          : nullptr;
+      owner && owner->compilerCapability != CompilerCapabilityTypeKind::None)
+    for (std::size_t index = 0; index < constructor.parameterTypes.size() &&
+                                index < constructor.parameterBindings.size();
+         ++index) {
+      const auto &type = constructor.parameterTypes[index];
+      const SemanticType &held =
+          type.kind == SemanticType::Reference && type.arguments.size() == 1
+              ? type.arguments.front()
+              : type;
+      if (!mayStoreBorrow(*context.program, held, true))
+        continue;
+      const MirRetainingStoreEffect effect{
+          .destination = {MirPlaceRootKind::This, 0},
+          .source = {MirPlaceRootKind::Binding,
+                     constructor.parameterBindings[index]}};
+      if (std::find(result.effects.begin(), result.effects.end(), effect) ==
+          result.effects.end())
+        result.effects.push_back(effect);
+    }
   // Reference fields publish through the constructor's initializer schedule,
   // not an Initialize instruction. Recover each exact escaping publication;
   // the declared summary alone is not evidence that the initializer stores it.

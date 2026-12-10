@@ -68,6 +68,8 @@ bool mayStoreText(const MirProgram &program, const SemanticType &root,
           findMirClassByType(program, *type, MirClassTypeMatch::First);
       if (!found)
         return true;
+      // Compiler-owned storage keeps values of its type arguments where no
+      // declared field shows them (e.g. a mutex's or an atomic's storage).
       if (found->compilerCapability ==
           CompilerCapabilityTypeKind::UninitializedStorage) {
         if (type->arguments.size() != 1)
@@ -75,6 +77,9 @@ bool mayStoreText(const MirProgram &program, const SemanticType &root,
         pending.push_back(&type->arguments.front());
         continue;
       }
+      if (found->compilerCapability != CompilerCapabilityTypeKind::None)
+        for (const auto &argument : type->arguments)
+          pending.push_back(&argument);
       for (const auto &field : found->declaredFields)
         pending.push_back(&field.type);
       for (const auto &base : found->bases) {

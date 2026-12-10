@@ -12304,8 +12304,12 @@ private:
               output.loans[originLoan - 1].parent != 0 &&
               parentAccess == AccessMode::ReadOnly &&
               value.borrowAccess == AccessMode::ReadOnly) ||
+             // An exclusive borrow taken through shared access is a root
+             // loan here too, never a child of a read-only stored group.
              (output.loans[originLoan - 1].kind == MirLoanKind::Stored &&
-              isLifecycleBoundBorrowCarrier(value.info.type)) ||
+              isLifecycleBoundBorrowCarrier(value.info.type) &&
+              (parentAccess == AccessMode::Mutable ||
+               value.borrowAccess == AccessMode::ReadOnly)) ||
              (output.loans[originLoan - 1].kind == MirLoanKind::Stored &&
               output.loans[originLoan - 1].storedDependency != 0 &&
               value.info.traits.copyable &&
