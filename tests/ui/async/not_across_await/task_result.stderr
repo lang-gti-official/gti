@@ -1,0 +1,20 @@
+main.gti:23:17: error[GTI-S2141]: This 'await' may suspend while a task is still live; it is or owns a value of 'Guard', which must not be held across a suspension.
+ 23 |   Guard guard = await lock();  //~ ERROR GTI-S2141 a task is still live
+    |                 ^~~~~
+main.gti:23:28: note: The value is created here.
+ 23 |   Guard guard = await lock();  //~ ERROR GTI-S2141 a task is still live
+    |                            ^
+main.gti:8:28: note: This type is declared [[not_across_await]].
+ 8 | [[not_across_await]] class Guard {
+   |                            ^~~~~
+help: A finished task keeps its result until it is awaited, so a task cannot produce such a value; let the async function use the value itself and return something else.
+main.gti:28:17: error[GTI-S2141]: This 'await' may suspend while 'pending' is still live; it is or owns a value of 'Guard', which must not be held across a suspension.
+ 28 |   Guard guard = await pending;  //~ ERROR GTI-S2141 'pending'
+    |                 ^~~~~
+main.gti:27:8: note: The value is declared here.
+ 27 |   auto pending = lock();
+    |        ^~~~~~~
+main.gti:8:28: note: This type is declared [[not_across_await]].
+ 8 | [[not_across_await]] class Guard {
+   |                            ^~~~~
+help: A finished task keeps its result until it is awaited, so a task cannot produce such a value; let the async function use the value itself and return something else.

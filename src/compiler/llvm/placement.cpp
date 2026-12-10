@@ -31,12 +31,13 @@ bool isFreshObjectProducer(const MirProgram &program,
   // itself is still fresh.
   if (producer.kind == MirInstructionKind::Construct)
     return producer.constructorKind == ConstructorKind::Ordinary;
-  // A taken thread result is relocated out of its runtime box, and the
-  // previous object of a restoring exchange out of the place the exchange
-  // vacates, into the destination the operation is given, like a by-value
-  // call result.
+  // A taken thread result is relocated out of its runtime box, a taken task
+  // result out of its frame, and the previous object of a restoring exchange
+  // out of the place the exchange vacates, into the destination the operation
+  // is given, like a by-value call result.
   if (producer.kind == MirInstructionKind::Call &&
       (producer.intrinsic == IntrinsicKind::ThreadResultTake ||
+       producer.intrinsic == IntrinsicKind::AsyncTaskTake ||
        producer.intrinsic == IntrinsicKind::RestoringExchange))
     return !producer.loan && !producer.receiver && !producer.functionTarget &&
            !producer.constructorTarget && !producer.lambdaTarget &&
@@ -776,6 +777,13 @@ computeHierarchyStorage(const MirProgram &program, const SemanticType &type) {
               "LLVM hierarchy exclusion requires an exact thread handle");
         return false;
       }
+      // A task or waker is one frame address; its result lives in the heap
+      // frame, never inline.
+      if (owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask ||
+          owner->compilerCapability == CompilerCapabilityTypeKind::AsyncWaker ||
+          owner->compilerCapability ==
+              CompilerCapabilityTypeKind::AsyncTaskGroup)
+        return false;
       if (owner->compilerCapability != CompilerCapabilityTypeKind::None)
         return reject(
             "LLVM hierarchy exclusion has no inline capability representation");
@@ -2289,10 +2297,22 @@ private:
     return target && target->owner && !target->staticMember &&
            target->receiverMutability == ReceiverMutability::Consuming;
   }
+  static bool publishesResult(const MirInstruction &call,
+                              MirDropObligationId obligation) {
+    if (call.successResultDrop)
+      return call.successResultDrop == obligation;
+    return std::any_of(
+        call.lifecycle.begin(), call.lifecycle.end(), [&](const auto &event) {
+          return event.kind == MirLifecycleEventKind::Initialize &&
+                 !event.source && event.target == obligation &&
+                 !event.conditional && !event.failureCleanup;
+        });
+  }
   // An owning call result can be inspected and then consumed, for example
   // by the success arm of `?factory()`. Its value place has a drop obligation
   // rather than a binding ownership event. The call must publish that exact
-  // obligation and the move must take it from the complete result.
+  // obligation, on its success edge or itself when it cannot fail, and the
+  // move must take it from the complete result.
   bool ownedCallResult(const MirPlace &place,
                        const MirInstruction &move) const {
     if (place.root != MirPlaceRootKind::Value || place.initiallyAvailable ||
@@ -2313,7 +2333,7 @@ private:
                                 call.id == value->definition &&
                                 call.kind == MirInstructionKind::Call &&
                                 call.result == place.value &&
-                                call.successResultDrop == event.source;
+                                publishesResult(call, event.source);
                        });
   }
 
@@ -2659,6 +2679,7 @@ bool Placement::fresh(MirValueId value) const {
           (!stage.loan || stage.info.category == ValueCategory::Value) &&
           (stage.intrinsic == IntrinsicKind::None ||
            stage.intrinsic == IntrinsicKind::ThreadResultTake ||
+           stage.intrinsic == IntrinsicKind::AsyncTaskTake ||
            stage.intrinsic == IntrinsicKind::RestoringExchange)) ||
          (stage.kind == MirInstructionKind::Compute &&
           (stage.operation == MirOperation::Aggregate ||

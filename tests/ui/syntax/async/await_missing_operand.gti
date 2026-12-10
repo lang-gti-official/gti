@@ -1,0 +1,6 @@
+// 'await' needs an operand; parsing recovers at the next statement.
+//@ parse-fail
+void probe() {
+  await;  //~ ERROR GTI-P0001 Expect an operand after 'await'
+  int32_t later = ;  //~ ERROR GTI-P0001
+}

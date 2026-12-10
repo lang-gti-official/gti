@@ -871,7 +871,8 @@ auto SemanticVisitor::Impl::validMacroBody(const Stmt &statement,
         const auto kind = static_cast<const Unary &>(node).oper().kind;
         // Caller-written propagation retains its ordinary meaning, but a void
         // template cannot silently introduce a return from its caller.
-        if (kind == TokenKind::QUESTION)
+        // Likewise it cannot introduce a suspension point.
+        if (kind == TokenKind::QUESTION || kind == TokenKind::AWAIT)
           allowed = false;
         break;
       }

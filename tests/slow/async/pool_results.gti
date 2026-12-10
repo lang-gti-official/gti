@@ -1,0 +1,82 @@
+// A pool runs each job on one of its threads. `run` returns what the job
+// returned, `spawn` starts a job without a result, and both give a job the
+// argument that follows it, if any. Idle workers take turns.
+//@ slow
+//@ reason: compiles the pool with several kinds of job
+//@ run-pass
+//@ execution-profile: concurrent
+//@ exit-code: 0
+import std.async;
+import std.async.channel;
+import std.async.pool;
+import std.memory;
+import std.string;
+
+// Counts the jobs of one thread.
+thread_local mut int32_t jobs_here = 0;
+
+async int32_t count_job() {
+  await std::async::yield_now();
+  jobs_here += 1;
+  return jobs_here;
+}
+
+async int32_t run_jobs(std::async::pool& workers) {
+  for (mut int32_t i = 0; i < 6; i++) {
+    auto counted = await workers.run(async []() -> int32_t { return await count_job(); });
+    if (!counted || counted.value() != i / 3 + 1) {
+      return 1;
+    }
+  }
+  if (jobs_here != 0) {
+    return 2;
+  }
+  auto owner = std::make_unique<int32_t>(40);
+  auto first = workers.run(async [](std::unique_ptr<int32_t> value) -> std::string {
+    await std::async::yield_now();
+    return *value == 40 ? std::string("a result longer than any inline buffer") : std::string();
+  }, std::move(owner));
+  auto second = workers.run(async []() -> void { await std::async::yield_now(); });
+  auto done = await second;
+  auto text = await first;
+  if (!done || !text || text.value().view() != "a result longer than any inline buffer") {
+    return 3;
+  }
+  return 0;
+}
+
+async int32_t spawn_jobs(std::async::pool& workers) {
+  mut auto ends = std::async::make_channel<int32_t>();
+  mut auto rx = std::move(ends.rx);
+  {
+    auto tx = std::move(ends.tx);
+    for (mut int32_t i = 0; i < 500; i++) {
+      [[discard]] workers.spawn(async [i](std::async::sender<int32_t> out) -> void {
+        await std::async::yield_now();
+        [[discard]] out.send(i);
+      }, tx.clone());
+    }
+  }
+  mut int32_t total = 0;
+  while (true) {
+    auto got = await rx.receive();
+    if (!got) {
+      break;
+    }
+    total += got.value();
+  }
+  return total == 124750 ? 0 : 11;
+}
+
+async int main() {
+  auto started = std::async::pool::start(uint32_t(3));
+  auto workers = std::move(started).value();
+  if (workers.size() != uint32_t(3)) {
+    return 21;
+  }
+  int32_t ran = await run_jobs(workers);
+  if (ran != 0) {
+    return ran;
+  }
+  return await spawn_jobs(workers);
+}

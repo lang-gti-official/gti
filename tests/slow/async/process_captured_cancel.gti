@@ -1,0 +1,33 @@
+// Cancelling a captured run kills the child's process group and ends the
+// operation with errc::cancelled; the output captured so far is discarded.
+//@ slow
+//@ reason: compiles std.process, std.thread and the blocking job
+//@ run-pass
+//@ execution-profile: concurrent
+//@ exit-code: 0
+import std.async;
+import std.async.process;
+import std.chrono;
+import std.process;
+
+async int32_t main_task() {
+  mut std::process::command slow{"/bin/sh"};
+  slow.arg("-c");
+  slow.arg("echo started; sleep 30");
+  mut std::process::output_options options{};
+  options.timeout_ms = uint64_t(60000);
+  auto running = std::async::process::output(std::move(slow), std::move(options));
+  switch (await std::async::timeout(std::move(running), std::chrono::milliseconds(50))) {
+  case std::async::timed<expected<std::process::output, std::process::errc>>::finished(value):
+    return 1;
+  case std::async::timed<expected<std::process::output, std::process::errc>>::expired(value):
+    if (value.has_value()) {
+      return 2;
+    }
+    return value.error() == std::process::errc::cancelled ? 0 : 3;
+  }
+}
+
+int main() {
+  return std::async::run(main_task());
+}

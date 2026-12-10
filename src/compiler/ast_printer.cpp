@@ -114,7 +114,7 @@ void AstPrinter::visitIndexSetExpr(const IndexSet &expr) {
 
 void AstPrinter::visitLambdaExpr(const Lambda &expr) {
   std::ostringstream stream;
-  stream << "(lambda [";
+  stream << (expr.isAsync() ? "(async lambda [" : "(lambda [");
   for (std::size_t index = 0; index < expr.captures().size(); ++index) {
     if (index != 0) {
       stream << ",";

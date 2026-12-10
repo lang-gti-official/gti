@@ -93,6 +93,8 @@ enum class TokenKind : std::uint8_t {
   // Keywords. AND and OR also represent their symbolic aliases.
   AND,
   ALIGNOF,
+  ASYNC,
+  AWAIT,
   BREAK,
   CASE,
   CLASS,
@@ -379,6 +381,14 @@ struct Token {
 
 extern const std::unordered_map<std::string_view, TokenKind> keywords;
 
+// A keyword that is an ordinary identifier as a later segment of a path: a
+// module-name component after the first, and a name directly after an
+// `IDENTIFIER ::` pair. Only `async` qualifies, so `std.async` and
+// `lib::async::run` are names while `await` stays reserved everywhere.
+[[nodiscard]] inline bool isPathSegmentKeyword(TokenKind kind) {
+  return kind == TokenKind::ASYNC;
+}
+
 // GTI emits C++ directly, so a C++ core keyword cannot safely name a GTI
 // declaration. Spellings that are already GTI keywords live in `keywords`;
 // this list owns the remaining C++20/C++23 core keywords.
@@ -543,6 +553,10 @@ inline constexpr std::string_view to_string(TokenKind kind) {
     return "AND";
   case TokenKind::ALIGNOF:
     return "ALIGNOF";
+  case TokenKind::ASYNC:
+    return "ASYNC";
+  case TokenKind::AWAIT:
+    return "AWAIT";
   case TokenKind::BREAK:
     return "BREAK";
   case TokenKind::CASE:

@@ -1,0 +1,72 @@
+// A lambda that captured text has no trace of the text's owner, so no
+// type-erased callable owns one, wherever the callable is stored.
+import std.async;
+import std.functional;
+import std.memory;
+import std.string;
+import std.vector;
+
+using handler = std::function<std::task<int32_t>(int32_t)>;
+
+struct Request {
+  std::string_view path;
+};
+
+handler erased(std::string_view text) {
+  return handler(async [text](int32_t n) -> int32_t { return n + int32_t(text.size()); });  //~ ERROR GTI-S2018
+}
+handler moved(std::string_view text) {
+  auto lambda = async [view = text](int32_t n) -> int32_t { return n + int32_t(view.size()); };
+  return handler(std::move(lambda));  //~ ERROR GTI-S2018
+}
+// The text may be deeper in what the lambda captured.
+handler nested(std::string_view text) {
+  auto inner = [text]() -> int32_t { return int32_t(text.size()); };
+  return handler(async [inner](int32_t n) -> int32_t { return n + inner(); });  //~ ERROR GTI-S2018
+}
+handler in_class(Request request) {
+  return handler(async [request](int32_t n) -> int32_t { return n + int32_t(request.path.size()); });  //~ ERROR GTI-S2018
+}
+void move_only(std::string_view text) {
+  std::move_only_function<std::task<int32_t>(int32_t)> call{async [text](int32_t n) -> int32_t { return n + int32_t(text.size()); }};  //~ ERROR GTI-S2018
+}
+void in_container(mut std::vector<handler>& handlers, std::string_view text) {
+  handlers.push_back(handler(async [text](int32_t n) -> int32_t { return n + int32_t(text.size()); }));  //~ ERROR GTI-S2018
+}
+class route {
+  handler call;
+public:
+  route(handler call) : call(std::move(call)) {}
+};
+route in_field(std::string_view text) {
+  return route(handler(async [text](int32_t n) -> int32_t { return n + int32_t(text.size()); }));  //~ ERROR GTI-S2018
+}
+// The rule is not about tasks: no owner keeps the text of a plain lambda.
+std::function<int32_t()> plain(std::string_view text) {
+  return std::function<int32_t()>([text]() -> int32_t { return int32_t(text.size()); });  //~ ERROR GTI-S2018
+}
+
+// Nor is it about the library's wrappers.
+interface step {
+  int32_t run();
+};
+class model<F> : public step {
+  F call;
+public:
+  model(F call) : call(std::move(call)) {}
+  int32_t run() override { return this.call(); }
+};
+class boxed {
+  mut std::unique_ptr<step> value{};
+public:
+  boxed<F>(F call) {
+    std::unique_ptr<model<F>> made = std::make_unique<model<F>>(std::move(call));
+    this.value = std::upcast_unique<step, model<F>>(std::move(made));
+  }
+  int32_t run() { return this.value->run(); }
+};
+boxed in_box(std::string_view text) {
+  return boxed([text]() -> int32_t { return int32_t(text.size()); });  //~ ERROR GTI-S2018
+}
+
+int main() { return 0; }

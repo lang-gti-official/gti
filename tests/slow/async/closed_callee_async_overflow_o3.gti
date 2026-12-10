@@ -1,0 +1,24 @@
+// A callee proved safe for its synchronous caller's input keeps its check for
+// an async caller: an async body is entered by resumes, not by a closed call,
+// so its callees see unknown inputs.
+//@ slow
+//@ opt: O3
+//@ reason: contextual safety discharge must not ignore async callers
+//@ run-fail
+//@ exit-code: 70
+//@ stderr-contains: runtime error[GTI-R0001]: integer_overflow in multiplication
+import std.async;
+
+int64_t scale(int64_t value) {
+  return value * 1000000i64;
+}
+
+async int64_t all(int64_t value) {
+  await std::async::yield_now();
+  return scale(value);
+}
+
+int main() {
+  int64_t small = scale(12);
+  return std::async::run(all(9000000000000000000i64)) > small ? 0 : 1;
+}

@@ -1,0 +1,34 @@
+// An await ends what its task borrowed, so a later operand may use the same
+// object. A borrow that the result keeps lasts through the expression.
+import std.async;
+import std.string;
+
+class Box {
+public:
+  mut int32_t value;
+  mut std::string text;
+  Box(int32_t value) : value(value), text("text") {}
+  int32_t set(int32_t next) mut {
+    this.value = next;
+    return next;
+  }
+  async int32_t count() { return this.value; }
+  async int32_t& read() { return this.value; }
+  async std::string_view view() { return this.text.view(); }
+};
+int32_t both(int32_t& first, int32_t second) { return first + second; }
+int32_t measure(std::string_view text, int32_t second) { return second; }
+
+async bool accepted(Box& box) {
+  mut int32_t sum = await box.count() + await box.count() - box.value;
+  sum += await box.read() - await box.read() + box.value;
+  return await box.count() != sum || await box.read() != sum;
+}
+async int32_t reference(mut Box& box) {
+  return both(await box.read(), box.set(3));  //~ ERROR GTI-S2017
+}
+async int32_t text(mut Box& box) {
+  return measure(await box.view(), box.set(3));  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

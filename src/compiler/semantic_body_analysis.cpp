@@ -762,9 +762,11 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
       syntax != nullptr &&
       patternResultContract(*syntax, concreteFunction.returnType))
     concreteFunction.explicitReturnBorrowOrigin = true;
-  // A contract over a pack names expanded lanes, which exist only here.
+  // A contract over a pack names expanded lanes, which exist only here. An
+  // async task's suppliers are the parameters this instance makes borrowing.
   if (concreteFunction.explicitReturnBorrowOrigin &&
-      (containsOpenTypeParameter(function->returnType) ||
+      (containsOpenTypeParameter(function->returnType) || function->isAsync ||
+       relaysTask(*function) ||
        std::any_of(
            concreteFunction.parameterTypes.begin(),
            concreteFunction.parameterTypes.end(), [](const SemanticType &type) {
@@ -3131,33 +3133,77 @@ auto SemanticVisitor::Impl::visitExpressionStmt(const ExpressionStmt &stmt)
   consumeTextDependentValue(stmt.expression());
   const Call *call = directCall(stmt.expression());
 
+  // Draft RFC 0015: a task must be awaited, so dropping one unobserved is an
+  // error even under [[discard]]. So is dropping a task group (slice 3).
+  if (isMustFinishType(resultType)) {
+    const ExpressionInfo *info =
+        semanticModel.findExpression(*stmt.expression());
+    if (info != nullptr && info->category == ValueCategory::Value) {
+      diagnostics.push_back(makeDiagnostic(
+          DiagnosticId::DiscardedTask,
+          call != nullptr ? call->paren() : stmt.expressionStart()));
+      return;
+    }
+  }
+  // Draft RFC 0015: an `await` statement follows the call rule. Its value is
+  // the result of the awaitable's selected `await_resume` operation, and of
+  // the declaration of an awaited async function call.
+  const Unary *await = nullptr;
+  {
+    const Expr *candidate = stmt.expression().get();
+    while (candidate != nullptr && candidate->exprKind() == ExprKind::Grouping)
+      candidate = static_cast<const Grouping *>(candidate)->expression().get();
+    const auto *unary = exprAs<Unary>(candidate);
+    if (unary != nullptr && unary->oper().kind == TokenKind::AWAIT)
+      await = unary;
+  }
   if (stmt.discardAttribute()) {
-    if (call == nullptr) {
-      report(*stmt.discardAttribute(),
-             "'[[discard]]' can only be applied to a function call.");
+    if (call == nullptr && await == nullptr) {
+      report(*stmt.discardAttribute(), "'[[discard]]' can only be applied to "
+                                       "a function call or an 'await'.");
     } else if (resultType == SemanticType::Void) {
       report(*stmt.discardAttribute(),
-             "'[[discard]]' cannot be applied to a void function call.");
+             call != nullptr
+                 ? "'[[discard]]' cannot be applied to a void function call."
+                 : "'[[discard]]' cannot be applied to a void 'await'.");
     }
     return;
   }
 
-  const auto *selected =
-      call == nullptr ? nullptr : semanticModel.findCall(*call);
-  const auto *callOperator =
-      call == nullptr ? nullptr : semanticModel.findOperator(*call);
-  const auto *target =
-      semanticModel.findFunction(selected       ? selected->function
-                                 : callOperator ? callOperator->function
-                                                : 0);
-  if (!target && call)
-    if (const auto *macro = semanticModel.findMacroDeclaration(*call))
-      target = semanticModel.findFunction(*macro);
-  if (call != nullptr && !(target && target->discardableResult) &&
+  const auto selectedFunction = [&](const Call *candidate) -> const auto * {
+    const auto *selected =
+        candidate == nullptr ? nullptr : semanticModel.findCall(*candidate);
+    const auto *callOperator =
+        candidate == nullptr ? nullptr : semanticModel.findOperator(*candidate);
+    const auto *target =
+        semanticModel.findFunction(selected       ? selected->function
+                                   : callOperator ? callOperator->function
+                                                  : 0);
+    if (!target && candidate)
+      if (const auto *macro = semanticModel.findMacroDeclaration(*candidate))
+        target = semanticModel.findFunction(*macro);
+    return target;
+  };
+  bool discardable = false;
+  if (call != nullptr) {
+    const auto *target = selectedFunction(call);
+    discardable = target && target->discardableResult;
+  } else if (await != nullptr) {
+    const ResolvedAwaitInfo *awaited = semanticModel.findAwait(*await);
+    const auto *resume =
+        awaited ? semanticModel.findFunction(awaited->resume.function)
+                : nullptr;
+    const auto *started = selectedFunction(directCall(await->right()));
+    discardable = (resume && resume->discardableResult) ||
+                  (started && started->isAsync && started->discardableResult);
+  }
+  if ((call != nullptr || await != nullptr) && !discardable &&
       resultType != SemanticType::Void && resultType != SemanticType::Unknown &&
       !expressionNeverReturns(stmt.expression().get())) {
-    Diagnostic diagnostic =
-        makeDiagnostic(DiagnosticId::IgnoredReturnValue, call->paren());
+    Diagnostic diagnostic = makeDiagnostic(
+        DiagnosticId::IgnoredReturnValue,
+        call != nullptr ? call->paren() : await->oper(),
+        {call != nullptr ? "Function return value" : "The result of 'await'"});
     SourceSpan insertion = tokenSpan(stmt.expressionStart());
     insertion.end = insertion.start;
     diagnostic.fixes.push_back(
@@ -3656,6 +3702,21 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
   const FunctionInfo *definitionInfo = semanticModel.findFunction(stmt);
   if (stmt.definitionOwner() && definitionInfo == nullptr)
     return; // The registration diagnostic owns an unmatched definition.
+  // The generated entry of an `async int main` that was rejected.
+  if (stmt.asyncProgramEntry() && !asyncProgramEntryBound)
+    return;
+  // Generated source is not an occurrence of what it names.
+  struct GeneratedEntryScope {
+    Impl &self;
+    bool active;
+    ~GeneratedEntryScope() {
+      if (active)
+        self.semanticModel.setToolingOccurrencesEnabled(
+            self.toolingOccurrences);
+    }
+  } generatedEntry{*this, stmt.asyncProgramEntry()};
+  if (generatedEntry.active)
+    semanticModel.setToolingOccurrencesEnabled(false);
   struct DefinitionContext {
     Impl &self;
     std::vector<std::string> namespaceScope;
@@ -3746,6 +3807,9 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
            "The hosted entry point cannot require an unsafe caller.",
            "GTI-S2055");
   }
+  // Draft RFC 0015 slice 1: reject the async declaration forms it does not
+  // support yet; the body is analyzed either way.
+  checkAsyncDeclaration(stmt, functionInfo);
   const bool intrinsicDeclaration =
       functionInfo != nullptr && functionInfo->intrinsic != IntrinsicKind::None;
   const auto reportContract = [&](const Token &where, std::string message) {
@@ -3831,6 +3895,41 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
     }
     if (attribute.lexeme == "inline" || attribute.lexeme == "noinline" ||
         attribute.lexeme == "cold") {
+      continue;
+    }
+    if (attribute.lexeme == "unborrowed") {
+      // Async slice 3: the argument of the named by-value parameter carries
+      // no borrow. Std-only until RFC 0004 settles how a user states it, so
+      // no user API meets a 'static-style bound first.
+      const SourceUnit *unit =
+          sourceGraph ? sourceGraph->findUnit(currentSourceUnit) : nullptr;
+      const auto named =
+          contract.argument
+              ? std::find_if(stmt.parameters().begin(), stmt.parameters().end(),
+                             [&](const Parameter &parameter) {
+                               return parameter.name.lexeme ==
+                                      contract.argument->lexeme;
+                             })
+              : stmt.parameters().end();
+      const std::size_t index =
+          static_cast<std::size_t>(named - stmt.parameters().begin());
+      if (unit == nullptr ||
+          (!unit->prelude && unit->role != SourceUnitRole::StandardLibrary)) {
+        reportContract(attribute,
+                       "[[unborrowed(...)]] is reserved for the standard "
+                       "library until RFC 0004 decides how a declaration "
+                       "states that an argument carries no borrow.");
+      } else if (named == stmt.parameters().end()) {
+        reportContract(attribute, "[[unborrowed(...)]] must name a parameter "
+                                  "of this function.");
+      } else if (named->pack || (functionInfo != nullptr &&
+                                 index < functionInfo->parameterTypes.size() &&
+                                 functionInfo->parameterTypes[index].kind ==
+                                     SemanticType::Reference)) {
+        reportContract(attribute, "[[unborrowed(...)]] names a by-value "
+                                  "parameter: a reference argument always "
+                                  "borrows.");
+      }
       continue;
     }
     if (attribute.lexeme == "test") {
@@ -4198,6 +4297,16 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
           "Include <std/string> and <std/vector> for the owned argument "
           "form; parameter names and ordinary 'mut' bindings may vary.");
       diagnostics.emplace_back(std::move(diagnostic));
+      entryKind = ProgramEntryKind::None;
+      appendFunction = 0;
+    }
+    // `async int main` is the body of the generated synchronous entry.
+    if (stmt.isAsync()) {
+      const auto &symbols = activeNamespaceSymbols();
+      const auto symbol = symbols.find(stmt.name().lexeme);
+      asyncProgramEntryBound =
+          entryKind != ProgramEntryKind::None && asyncLibraryVisible() &&
+          symbol != symbols.end() && symbol->second.overloads.size() == 1;
       entryKind = ProgramEntryKind::None;
       appendFunction = 0;
     }
@@ -4773,6 +4882,7 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
   finalizeLoanFlow();
   if (functionInfo != nullptr && !functionErrors()) {
     recordRestoredReferenceResult(*functionInfo);
+    recordTaskInputs(stmt);
     if (stmt.receiverMutability() == ReceiverMutability::Consuming &&
         currentReturnType.kind == SemanticType::Reference &&
         !bodyFlow.deferredGenericFlow &&
@@ -8953,6 +9063,9 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
   if (analyzeMacroCall(expr, macroStatementCall == &expr ? macroStatementContext
                                                          : nullptr))
     return;
+  noteImmediateTaskArguments(expr);
+  if (analyzeOwnedAsyncCall(expr))
+    return;
   // How this call's result is used decides an accessor pair below; read it
   // before any child analysis supplies its own contexts.
   const std::optional<ResultUse> callUse = resultUseFor(expr);
@@ -12057,6 +12170,7 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   } else {
     validateType(expr.returnType());
   }
+  // The body's result. An async lambda's call returns its task instead.
   const SemanticType returnType = typeOf(expr.returnType());
   if (returnType.kind == SemanticType::FunctionSignature) {
     report(expr.returnType().name.last(),
@@ -12066,8 +12180,10 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   }
   validateOwningPayloadEnumByValueBoundary(
       returnType, expr.returnType().name.last(), "lambda return", true);
-  if (returnType.kind != SemanticType::Reference &&
-      containsBorrowedState(returnType)) {
+  if (expr.isAsync()) {
+    checkAsyncLambda(expr, returnType);
+  } else if (returnType.kind != SemanticType::Reference &&
+             containsBorrowedState(returnType)) {
     report(expr.returnType().name.last(),
            "Lambda return types cannot carry borrowed state until lambda "
            "owner-dependency summaries are supported.",
@@ -12543,7 +12659,7 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   for (const auto &parameterType : parameterTypes)
     SemanticType::appendExpandedArgument(lambdaReturn.parameterTypes,
                                          parameterType);
-  if (returnType.kind == SemanticType::Reference) {
+  if (returnType.kind == SemanticType::Reference && !expr.isAsync()) {
     const LambdaReturnBorrow borrow =
         lambdaReturnBorrow(expr, returnType, lambdaReturn.parameterTypes,
                            currentClass.value_or(0));
@@ -12672,8 +12788,16 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   for (const auto &parameterType : parameterTypes)
     SemanticType::appendExpandedArgument(expandedParameterTypes, parameterType);
   parameterTypes = std::move(expandedParameterTypes);
+  // RFC 0015 question 12: a call starts the body and returns its task, which
+  // borrows the closure at the access the body needs, as an async member's
+  // task borrows its receiver, and every borrowing argument.
+  const SemanticType callType =
+      expr.isAsync() ? asyncTaskType(returnType) : returnType;
+  const AccessMode closureAccess = mutableCaptures || consumesCapture
+                                       ? AccessMode::Mutable
+                                       : AccessMode::ReadOnly;
   currentType = SemanticType::lambdaType(
-      id, returnType, parameterTypes, captureTypes, classTypeArguments,
+      id, callType, parameterTypes, captureTypes, classTypeArguments,
       functionTypeArguments, classValueArguments, functionValueArguments);
   semanticModel.recordCaptureBorrowDependencies(expr,
                                                 std::move(captureDependencies));
@@ -12686,17 +12810,24 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
                  .declaration = &expr,
                  .type = currentType,
                  .ownerClass = currentClass.value_or(0),
-                 .returnType = returnType,
-                 .parameterTypes = std::move(parameterTypes),
+                 .returnType = callType,
+                 .parameterTypes = parameterTypes,
                  .captures = std::move(captures),
                  .traits = lambdaTraitsForCaptures(captureTypes),
                  .capability =
                      consumesCapture   ? CallableInvocationCapability::Once
                      : mutableCaptures ? CallableInvocationCapability::Mutable
                                        : CallableInvocationCapability::Read,
-                 .returnBorrowOrigin = lambdaReturnOrigin,
+                 .returnBorrowOrigin = expr.isAsync()
+                                           ? BorrowOriginKind::Receiver
+                                           : lambdaReturnOrigin,
                  .returnBorrowParameter = lambdaReturnParameter,
-                 .returnBorrowAccess = lambdaReturnAccess,
+                 .returnBorrowAccess =
+                     expr.isAsync() ? closureAccess : lambdaReturnAccess,
+                 .async = expr.isAsync(),
+                 .returnBorrowParameters =
+                     expr.isAsync() ? asyncBorrowingParameters(parameterTypes)
+                                    : std::vector<std::size_t>{},
                  .rawAccessFreeType =
                      rawAccessFree && !containsOpenTypeParameter(currentType)
                          ? currentType
@@ -14356,6 +14487,35 @@ auto SemanticVisitor::Impl::visitUnaryExpr(const Unary &expr) -> void {
       return;
     }
     currentType = analyzeTryablePropagation(expr, operandType);
+    return;
+  }
+  if (expr.oper().kind == TokenKind::AWAIT) {
+    // `await` is allowed directly in the body of an async function or an
+    // async lambda. Outside one the operand is still checked and the result
+    // is Unknown, which suppresses cascades.
+    const bool insideAsync = insideAsyncBody();
+    const std::optional<ContextualCallableResult> enclosingResult =
+        contextualCallableResult;
+    if (const Call *operand = directCall(expr.right())) {
+      immediateTaskCalls.insert(operand);
+      // `await f();` uses no result, so a generic callable returns
+      // std::task<void> here.
+      if (asyncTaskClass() != 0 && (!contextualCallableResult ||
+                                    contextualCallableResult->call != operand))
+        contextualCallableResult =
+            ContextualCallableResult{.call = operand,
+                                     .type = asyncTaskType(SemanticType::Void),
+                                     .awaited = true};
+    }
+    const SemanticType operandType = analyze(expr.right());
+    contextualCallableResult = enclosingResult;
+    if (!insideAsync) {
+      diagnostics.push_back(
+          makeDiagnostic(DiagnosticId::AwaitOutsideAsyncFunction, expr.oper()));
+      currentType = SemanticType::Unknown;
+      return;
+    }
+    currentType = analyzeAwait(expr, operandType);
     return;
   }
   if (contextualOperatorIntegerType &&

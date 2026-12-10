@@ -1,0 +1,51 @@
+// A lambda argument is destroyed, once, when a later argument of the same
+// call fails, and otherwise belongs to the call.
+//@ run-fail
+//@ exit-code: 70
+//@ stdout: 5
+//@ stdout: 7
+//@ stdout: drop 1
+//@ stdout: 5
+//@ stdout: 7
+//@ stdout: drop 2
+//@ stdout: 6
+//@ stdout: drop 3
+//@ stderr: main.gti:35: runtime error[GTI-R0002]: division_by_zero in integer_division
+import std.memory;
+
+class noisy {
+  int32_t id;
+public:
+  noisy(int32_t id) : id(id) {}
+  noisy(noisy& other) = delete;
+  noisy(noisy&& other) = default;
+  int32_t get() { return this.id; }
+  ~noisy() { std::print("drop "); std::println(this.id); }
+};
+
+int32_t call<F>(F job, int32_t argument) {
+  int32_t result = job();
+  return result + argument;
+}
+int32_t call_owner<F>(F job, std::unique_ptr<int32_t> argument) {
+  int32_t result = job();
+  return result + *argument;
+}
+
+int32_t quotient(int32_t by) { return 12 / by; }
+
+int main() {
+  mut int32_t by = 3;
+  std::println(call([]() -> int32_t { return 1; }, 12 / by));
+  std::println(call([by]() -> int32_t { return by; }, quotient(by)));
+  noisy first{1};
+  std::println(call([first = std::move(first)]() -> int32_t { return first.get(); }, quotient(by)));
+  std::println(call_owner([]() -> int32_t { return 1; }, std::make_unique<int32_t>(6)));
+  noisy second{2};
+  auto named = [second = std::move(second)]() -> int32_t { return second.get(); };
+  std::println(call(std::move(named), quotient(by)));
+  by = 0;
+  noisy third{3};
+  std::println(call([third = std::move(third)]() -> int32_t { return third.get(); }, quotient(by)));
+  return 0;
+}

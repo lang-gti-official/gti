@@ -7,6 +7,13 @@
 export module instances;
 
 import std;
+import std.async;
+import std.async.blocking;
+import std.async.channel;
+import std.async.http;
+import std.async.pool;
+import std.async.process;
+import std.async.tcp;
 import std.environment;
 import std.experimental.optional;
 import std.process;

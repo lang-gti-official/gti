@@ -109,6 +109,11 @@ enum class HirValueKind {
   MemberSet,
   Unary,
   Variable,
+  // Prefix `await` (draft RFC 0015); its steps are in `HirValue::await`.
+  Await,
+  // The current async frame's waker, the await_suspend argument. Only an
+  // await plan in an async instance references one.
+  AsyncCurrentWaker,
 };
 
 enum class HirStatementKind {
@@ -198,6 +203,13 @@ struct HirPackExpansionElement {
 // through a move of that place (`movedPlace`), and a named place by copy.
 // `residualReturn` constructs the enclosing return value from the residual;
 // zero means the residual is that value itself.
+//
+// `exitWaits` runs on the residual path of an async function after the `?`
+// expression's temporaries end and before its scopes are left (RFC 0015 Q4):
+// first one await_cancel call per task binding semantics selected, then one
+// source-less await of each binding's move, both in that reverse declaration
+// order. Each is the root of its own full expression, so an await's result
+// is destroyed at once. They are not operands of the propagation.
 struct HirPropagationPlan {
   HirValueId operand = 0;
   HirValueId movedPlace = 0;
@@ -206,6 +218,25 @@ struct HirPropagationPlan {
   HirValueId residual = 0;
   HirValueId residualReturn = 0;
   bool consumesOperand = false;
+  std::vector<HirValueId> exitWaits;
+};
+
+// Prefix `await` through `std::awaitable` (draft RFC 0015). The operand is
+// owned by the await: a temporary in place, or a named local through its move
+// (`movedPlace`). `suspend` borrows it with the frame's `waker` and reports
+// whether the frame must suspend; `resume` consumes it with the frame's
+// `resumeWaker`, a second read of the frame's identity on the join path, and
+// is the await's result. Both are ordinary calls of the selected block.
+struct HirAwaitPlan {
+  HirValueId operand = 0;
+  HirValueId movedPlace = 0;
+  HirValueId waker = 0;
+  HirValueId suspend = 0;
+  HirValueId resumeWaker = 0;
+  HirValueId resume = 0;
+  // Where a failure report says the frame waits: the `await`, or the `?`
+  // whose exit generated this wait.
+  CallerLocationOrigin location;
 };
 
 struct HirValue {
@@ -272,6 +303,7 @@ struct HirValue {
   std::optional<HirValueId> receiver;
   std::optional<HirCallPlan> callPlan;
   std::optional<HirPropagationPlan> propagation;
+  std::optional<HirAwaitPlan> await;
   // Evaluations that must complete in order before this value begins, such
   // as a comma's left operand. Their results are discarded; they share the
   // enclosing full-expression lifetime, not a nested scope.
@@ -578,6 +610,13 @@ struct HirLambda {
   BorrowOriginKind returnBorrowOrigin = BorrowOriginKind::None;
   std::size_t returnBorrowParameter = 0;
   AccessMode returnBorrowAccess = AccessMode::ReadOnly;
+  // An async lambda (RFC 0015 question 12). `returnType` is the call's
+  // std::task<T>, whose loans are the closure (origin Receiver) and
+  // `returnBorrowParameters`; the body returns asyncResultType = T.
+  bool async = false;
+  SemanticType asyncResultType = SemanticType::Unknown;
+  std::optional<HirFunctionInstanceId> asyncCompletionTarget;
+  std::vector<std::size_t> returnBorrowParameters;
   HirBody body;
 };
 
@@ -753,6 +792,13 @@ struct HirFunctionInstance {
   bool restoresReferenceResult = false;
   std::vector<RestoredBorrowField> restoredBorrowFields;
   std::optional<OwnedPointeeProjection> ownedPointeeProjection;
+  // Draft RFC 0015: returnType is the call type std::task<T>; the body's
+  // return statements produce asyncResultType = T.
+  bool async = false;
+  SemanticType asyncResultType = SemanticType::Unknown;
+  // The scheduler's completion hook (FunctionInfo::asyncCompletion), when the
+  // program declares one: every completing frame calls it with itself.
+  std::optional<HirFunctionInstanceId> asyncCompletionTarget;
   HirBody body;
   // HIR omitted this library-only instance's body (see
   // `HirLoweringScope::omitLibraryOnlyBodies`): `body` holds only the
@@ -770,6 +816,9 @@ struct HirFunctionInstance {
   FunctionCodegenAttributes codegenAttributes;
   CThreadRuntimeOperation cThreadOperation = CThreadRuntimeOperation::None;
   bool threadConfinedCallback = false;
+  // Async slice 3: parameters named by [[unborrowed(...)]], ascending; each
+  // call's argument there carries no loan (MIR re-checks semantics).
+  std::vector<std::size_t> unborrowedParameters;
   ProcessMemoryRuntimeOperation processMemoryOperation =
       ProcessMemoryRuntimeOperation::None;
   LanguageLinkage linkage = LanguageLinkage::Gti;

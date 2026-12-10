@@ -1,0 +1,52 @@
+// A synchronous method may return the task of an async call that borrows a
+// temporary argument. The temporary lives until the end of the statement that
+// awaits the task.
+//@ slow
+//@ run-pass
+//@ stdout: dropped
+//@ stdout: 5
+//@ stdout: dropped
+//@ stdout: dropped
+//@ stdout: 12
+import std.async;
+
+class Name {
+  mut int32_t size;
+public:
+  Name(int32_t size) : size(size) {}
+  Name(Name& other) = delete;
+  Name(Name&& other) = default;
+  ~Name() {
+    std::println("dropped");
+    this.size = -1;
+  }
+  int32_t length() { return this.size; }
+};
+Name make(int32_t size) { return Name(size); }
+
+async int32_t length(Name& name) {
+  await std::async::yield_now();
+  return name.length();
+}
+async int32_t both(Name& left, Name& right) {
+  await std::async::yield_now();
+  return left.length() + right.length();
+}
+
+class Reader {
+  int32_t base = 0;
+public:
+  Reader() = default;
+  std::task<int32_t> one(Name& name) { return length(name); }
+  std::task<int32_t> two(Name& left, Name& right) { return both(left, right); }
+};
+
+async void top() {
+  Reader reader{};
+  int32_t first = await reader.one(make(5));
+  std::println(first);
+  int32_t second = await reader.two(make(5), make(7));
+  std::println(second);
+}
+
+int main() { std::async::run(top()); }

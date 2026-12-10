@@ -1,0 +1,28 @@
+// Sequential awaits inside one task: each awaited call runs to completion,
+// suspension points resume in order, and the outer run returns the sum.
+//@ slow
+//@ run-pass
+//@ stdout: 1
+//@ stdout: 2
+//@ stdout: 3
+//@ stdout: 6
+import std.async;
+
+async int32_t step(int32_t value) {
+  std::println(value);
+  return value;
+}
+
+async int32_t total() {
+  mut int32_t sum = await step(1);
+  await std::async::yield_now();
+  sum += await step(2);
+  await std::async::yield_now();
+  sum += await step(3);
+  return sum;
+}
+
+int main() {
+  std::println(std::async::run(total()));
+  return 0;
+}

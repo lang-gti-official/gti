@@ -1,0 +1,316 @@
+export module async.http;
+
+// std::async::http: the awaitable twins of std::http's buffered client
+// operations. Each request runs on its own client through
+// std::async::blocking, so the scheduler keeps running other tasks during the
+// transfer. A cancellation request aborts the transfer, which ends with
+// `errc::cancelled` (libcurl checks at least once a second, also while a
+// transfer stalls). Requests use the same policies, limits and errors as the
+// blocking client; connections are not reused between requests.
+//
+// The client requires the concurrent execution profile, like
+// std::async::blocking. `server_connection` drives std::http's server codec
+// over a std::async::tcp::stream on the scheduler's own thread.
+
+import std.async;
+import std.async.blocking;
+import std.async.tcp;
+import std.cstdio;
+import std.http;
+import std.io;
+import std.optional;
+import std.span;
+import std.string;
+import std.tcp;
+import std.string_view;
+import std.vector;
+
+export namespace std::async::http {
+  /// A complete buffered response, owned without any native handle so that
+  /// it can return from the transfer's thread.
+  class response {
+    uint32_t status_value;
+    mut std::vector<std::http::header> header_list;
+    mut std::string body_text;
+
+  public:
+    response(uint32_t status, std::vector<std::http::header> headers, std::string body)
+        : status_value(status), header_list(std::move(headers)), body_text(std::move(body)) {}
+    response(response& other) = delete;
+    response(response&& other) = default;
+
+    /// The HTTP status code. A 404 or 500 is a successful response.
+    uint32_t status() { return this.status_value; }
+    /// Every response header in order, with original spelling and duplicates.
+    std::vector<std::http::header>& headers() { return this.header_list; }
+    /// The decoded body bytes.
+    std::string_view body() { return this.body_text.view(); }
+    /// Moves the body out.
+    std::string into_body() && { return std::move(this.body_text); }
+  };
+
+  /// Sends `request` and waits for its complete response.
+  async expected<std::async::http::response, std::http::errc> send(std::http::request request) {
+    auto finished = await std::async::blocking(
+        [request = std::move(request)]() -> expected<std::async::http::response, std::http::errc> {
+          auto created = std::http::client::create();
+          if (!created) {
+            return unexpected(created.error());
+          }
+          mut auto client = std::move(created).value();
+          auto sent = client.send(request);
+          if (!sent) {
+            return unexpected(sent.error());
+          }
+          auto reply = std::move(sent).value();
+          return std::async::http::response(reply.status(), reply.headers(), reply.body());
+        });
+    if (!finished) {
+      return unexpected(std::http::errc::client_creation_failed);
+    }
+    return std::move(finished).value();
+  }
+
+  /// GET `url`.
+  async expected<std::async::http::response, std::http::errc> get(std::string_view url) {
+    return await std::async::http::send(std::http::request(std::http::method::get, url));
+  }
+
+  /// POST `body` to `url`.
+  async expected<std::async::http::response, std::http::errc> post(std::string_view url, std::string_view body) {
+    mut std::http::request request = std::http::request(std::http::method::post, url);
+    request.set_body(body);
+    return await std::async::http::send(std::move(request));
+  }
+
+  /// PUT `body` to `url`.
+  async expected<std::async::http::response, std::http::errc> put(std::string_view url, std::string_view body) {
+    mut std::http::request request = std::http::request(std::http::method::put, url);
+    request.set_body(body);
+    return await std::async::http::send(std::move(request));
+  }
+
+  /// PATCH `url` with `body`.
+  async expected<std::async::http::response, std::http::errc> patch(std::string_view url, std::string_view body) {
+    mut std::http::request request = std::http::request(std::http::method::patch, url);
+    request.set_body(body);
+    return await std::async::http::send(std::move(request));
+  }
+
+  /// DELETE `url`.
+  async expected<std::async::http::response, std::http::errc> delete_(std::string_view url) {
+    return await std::async::http::send(std::http::request(std::http::method::delete_, url));
+  }
+
+  /// HEAD `url`.
+  async expected<std::async::http::response, std::http::errc> head(std::string_view url) {
+    return await std::async::http::send(std::http::request(std::http::method::head, url));
+  }
+
+  /// One HTTP/1.1 server connection over an async socket: the awaitable twin
+  /// of `std::http::server_connection`. It keeps the stream's unread input
+  /// for the codec across requests. Operations take and return owned values,
+  /// so a response body moves in and a request body chunk moves out.
+  class server_connection {
+    mut std::async::tcp::stream transport;
+    mut std::http::server_codec codec;
+    mut std::vector<uint8_t> outgoing;
+    mut bool terminal = false;
+
+    server_connection(std::async::tcp::stream stream, std::http::server_codec codec)
+        : transport(std::move(stream)), codec(std::move(codec)), outgoing(std::vector<uint8_t>()) {}
+
+    // Receives more input for `phase`; false at the peer's end of stream.
+    async expected<bool, std::http::server_error> refill(std::http::server_phase phase) mut {
+      auto received = await this.transport.receive();
+      if (!received) {
+        this.terminal = true;
+        return unexpected(std::http::server_error(
+            std::tcp::detail::io_error(received.error(), std::io_errc::read_failed), phase));
+      }
+      if (received.value() == std::size_t(0)) {
+        this.terminal = true;
+        auto ended = this.codec.end_input();
+        if (!ended) {
+          return unexpected(ended.error());
+        }
+        return false;
+      }
+      return true;
+    }
+
+    // Writes the codec's pending output, taking body bytes from `outgoing`,
+    // through the next flush.
+    async expected<std::http::disposition, std::http::server_error> write_pending() mut {
+      mut std::size_t offset = 0;
+      while (true) {
+        mut std::size_t count = 0;
+        mut bool flush = false;
+        {
+          auto pending = this.codec.next_output();
+          if (!pending) {
+            this.terminal = true;
+            return unexpected(pending.error());
+          }
+          switch (pending.value()) {
+          case std::http::output_step<_>::framing(auto& bytes):
+            this.transport.write(bytes);
+            count = bytes.size();
+            break;
+          case std::http::output_step<_>::body(remaining):
+            auto all = this.outgoing.as_span();
+            auto data = all.subspan(offset, remaining);
+            this.transport.write(data);
+            count = remaining;
+            offset += remaining;
+            break;
+          case std::http::output_step<_>::flush:
+            flush = true;
+            break;
+          }
+        }
+        if (flush) {
+          auto flushed = await this.transport.flush_output();
+          if (!flushed) {
+            this.terminal = true;
+            return unexpected(std::http::server_error(
+                std::tcp::detail::io_error(flushed.error(), std::io_errc::write_failed),
+                std::http::server_phase::output));
+          }
+          auto finished = this.codec.finish_flush();
+          if (!finished) {
+            this.terminal = true;
+            return unexpected(finished.error());
+          }
+          this.terminal = finished.value() == std::http::disposition::close;
+          return finished.value();
+        }
+        auto advanced = this.codec.advance_output(count);
+        if (!advanced) {
+          this.terminal = true;
+          return unexpected(advanced.error());
+        }
+      }
+    }
+
+  public:
+    server_connection(server_connection& other) = delete;
+    server_connection(server_connection&& other) = default;
+
+    /// Validates `limits` and takes over `stream`, without any I/O.
+    static expected<server_connection, std::http::server_error> open(
+        std::async::tcp::stream stream, std::http::server_limits limits) {
+      auto codec = std::http::server_codec::open(limits);
+      if (!codec) {
+        return unexpected(codec.error());
+      }
+      return server_connection(std::move(stream), std::move(codec).value());
+    }
+
+    /// The next request head; an empty optional at the peer's orderly end of
+    /// stream between requests.
+    async expected<std::optional<std::http::request_head>, std::http::server_error> read_head() mut {
+      if (this.terminal) {
+        return unexpected(std::http::server_error(std::http::server_errc::wrong_state,
+                                                  std::http::server_phase::head));
+      }
+      while (true) {
+        mut std::size_t consumed = 0;
+        mut std::optional<std::http::request_head> head{};
+        {
+          auto input = this.transport.buffered();
+          mut auto parsed = this.codec.parse_head(input);
+          if (!parsed) {
+            return unexpected(parsed.error());
+          }
+          consumed = parsed.value().consumed;
+          if (parsed.value().head.has_value()) {
+            mut auto step = std::move(parsed).value();
+            head = std::move(step.head);
+          }
+        }
+        this.transport.consume(consumed);
+        if (head.has_value()) {
+          return std::move(head);
+        }
+        bool available = ?await this.refill(std::http::server_phase::head);
+        if (!available) {
+          return std::optional<std::http::request_head>();
+        }
+      }
+    }
+
+    /// Up to `limit` decoded body bytes (4096 when zero); an empty chunk
+    /// means the body is complete.
+    async expected<std::vector<uint8_t>, std::http::server_error> read_body(std::size_t limit) mut {
+      if (this.terminal) {
+        return unexpected(std::http::server_error(std::http::server_errc::wrong_state,
+                                                  std::http::server_phase::body));
+      }
+      mut std::vector<uint8_t> chunk{};
+      chunk.resize(limit == std::size_t(0) ? std::size_t(4096) : limit);
+      while (true) {
+        mut std::size_t consumed = 0;
+        mut std::size_t written = 0;
+        mut bool ended = false;
+        {
+          auto input = this.transport.buffered();
+          mut auto dst = chunk.as_mutable_span();
+          auto step = this.codec.parse_body(input, dst);
+          if (!step) {
+            return unexpected(step.error());
+          }
+          consumed = step.value().consumed;
+          written = step.value().written;
+          ended = step.value().state == std::http::body_state::body_end;
+        }
+        this.transport.consume(consumed);
+        if (written > std::size_t(0) || ended) {
+          chunk.resize(written);
+          return std::move(chunk);
+        }
+        bool available = ?await this.refill(std::http::server_phase::body);
+        if (!available) {
+          return unexpected(std::http::server_error(std::http::server_errc::truncated,
+                                                    std::http::server_phase::body));
+        }
+      }
+    }
+
+    /// Sends `100 Continue`.
+    async expected<void, std::http::server_error> send_continue() mut {
+      if (this.terminal) {
+        return unexpected(std::http::server_error(std::http::server_errc::wrong_state,
+                                                  std::http::server_phase::output));
+      }
+      ?this.codec.begin_continue();
+      this.outgoing.clear();
+      ?await this.write_pending();
+      return;
+    }
+
+    /// Sends a response with `body` as its representation.
+    async expected<std::http::disposition, std::http::server_error> send(
+        std::http::response_head head, std::vector<uint8_t> body, std::http::connection_policy policy) mut {
+      if (this.terminal) {
+        return unexpected(std::http::server_error(std::http::server_errc::wrong_state,
+                                                  std::http::server_phase::output));
+      }
+      ?this.codec.begin_response(head, body.size(), policy);
+      this.outgoing = std::move(body);
+      return await this.write_pending();
+    }
+
+    /// Sends one minimal closing error response.
+    async expected<void, std::http::server_error> send_error(uint16_t status) mut {
+      if (this.terminal) {
+        return unexpected(std::http::server_error(std::http::server_errc::wrong_state,
+                                                  std::http::server_phase::output));
+      }
+      ?this.codec.begin_error(status);
+      this.outgoing.clear();
+      ?await this.write_pending();
+      return;
+    }
+  };
+}

@@ -1,0 +1,5 @@
+// An import path cannot begin with 'async', and no component may be 'await'.
+//@ check-fail
+import async.io;  //~ ERROR GTI-I0012 'async' is a keyword and cannot begin an import path
+import std.await;  //~ ERROR GTI-I0012 'await' is a keyword and cannot name a module
+int main() { return 0; }

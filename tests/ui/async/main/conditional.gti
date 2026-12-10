@@ -1,0 +1,17 @@
+// An async entry point may be selected by a compile-time condition.
+//@ run-pass
+//@ exit-code: 0
+import std.async;
+
+#if target.os != "never"
+#if target.os == "never"
+int main() { return 1; }
+#else
+async int main() {
+  await std::async::yield_now();
+  return 0;
+}
+#endif
+#else
+int main() { return 2; }
+#endif

@@ -1,0 +1,7 @@
+// 'async' and 'await' are keywords and cannot name a declaration.
+//@ parse-fail
+int32_t async = 1;  //~ ERROR GTI-P0002 'async' is a keyword reserved for async functions
+struct Holder {
+  int32_t await;  //~ ERROR GTI-P0002 'await' is a keyword reserved for async functions
+};
+void probe(int32_t await) {}  //~ ERROR GTI-P0002 'await' is a keyword reserved for async functions

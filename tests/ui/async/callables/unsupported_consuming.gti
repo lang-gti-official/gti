@@ -1,0 +1,15 @@
+// A callable that a call consumes cannot return a task yet.
+import std.async;
+
+async int32_t twice(int32_t n) {
+  await std::async::yield_now();
+  return n * 2;
+}
+
+class Once {
+public:
+  Once() = default;
+  std::task<int32_t> operator()(int32_t n) && { return twice(n); }  //~ ERROR GTI-S2022 //~ ERROR GTI-S2022
+};
+
+int main() { return 0; }

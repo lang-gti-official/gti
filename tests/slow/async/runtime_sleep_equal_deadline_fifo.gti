@@ -1,0 +1,58 @@
+// Sleepers with one deadline wake in the order they went to sleep, and a
+// shared deadline expires for all of them at once, so what they do after
+// waking interleaves in that order too.
+//@ slow
+//@ run-pass
+//@ stdout: wake 4
+//@ stdout: wake 2
+//@ stdout: wake 3
+//@ stdout: wake 1
+//@ stdout: after 4
+//@ stdout: after 2
+//@ stdout: after 3
+//@ stdout: after 1
+import std.async;
+import std.chrono;
+
+struct Waiter {
+  int32_t id;
+  std::chrono::steady_time_point deadline;
+};
+
+async expected<void, std::async::wait_error> waiter(Waiter who) {
+  ?await std::async::sleep_until(who.deadline);
+  std::print("wake ");
+  std::println(who.id);
+  await std::async::yield_now();
+  std::print("after ");
+  std::println(who.id);
+  return;
+}
+
+async expected<void, std::async::wait_error> all(std::chrono::steady_time_point at) {
+  Waiter four{.id = 4, .deadline = at};
+  Waiter two{.id = 2, .deadline = at};
+  Waiter three{.id = 3, .deadline = at};
+  Waiter one{.id = 1, .deadline = at};
+  auto a = waiter(four);
+  auto b = waiter(two);
+  auto c = waiter(three);
+  auto d = waiter(one);
+  auto ra = await a;
+  auto rb = await b;
+  auto rc = await c;
+  auto rd = await d;
+  ?ra;
+  ?rb;
+  ?rc;
+  ?rd;
+  return;
+}
+
+int main() {
+  auto now = std::chrono::steady_clock::now().value();
+  auto delay = std::chrono::nanoseconds(3000000);
+  auto at = std::chrono::steady_time_point(
+      std::chrono::nanoseconds(now.time_since_origin().count() + delay.count()));
+  return std::async::run(all(at)).has_value() ? 0 : 1;
+}

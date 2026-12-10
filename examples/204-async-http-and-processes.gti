@@ -1,0 +1,125 @@
+// An HTTP service and its clients in one program (draft RFC 0015, slice 5).
+// The server drives std::http's codec over std.async.tcp on the scheduler's
+// thread; its /run route answers with the output of a child process started
+// through std.async.process, so the server keeps serving while the child
+// runs. The two clients use std.async.http, whose transfers run on worker
+// threads through std::async::blocking. Build with
+// --execution-profile concurrent.
+import std.async;
+import std.async.http;
+import std.async.process;
+import std.async.tcp;
+import std.http;
+import std.iostream;
+import std.process;
+import std.string;
+import std.string_view;
+import std.tcp;
+import std.vector;
+
+std::vector<uint8_t> bytes_of(std::string_view text) {
+  mut std::vector<uint8_t> bytes{};
+  for (auto c : text) {
+    bytes.push_back(uint8_t(c));
+  }
+  return std::move(bytes);
+}
+
+// The response body for one request target.
+async std::string answer(std::string target) {
+  if (target.view() != "/run") {
+    return std::string("hello\n");
+  }
+  mut std::process::command child{"/bin/echo"};
+  child.arg("from a child process");
+  auto captured = await std::async::process::output(std::move(child));
+  if (!captured) {
+    return std::string("the child could not run\n");
+  }
+  auto output = std::move(captured).value();
+  return std::string(output.stdout_text());
+}
+
+// Serves every request on one connection.
+async expected<int32_t, std::http::server_error> serve(std::async::tcp::stream stream) {
+  mut auto connection = ?std::async::http::server_connection::open(
+      std::move(stream), std::http::server_limits());
+  mut int32_t served = 0;
+  while (true) {
+    auto head = ?await connection.read_head();
+    if (!head.has_value()) {
+      return served;
+    }
+    std::string text = await answer(std::string(head.value().raw_target()));
+    mut auto reply = ?std::http::response_head::create(uint16_t(200));
+    ?reply.add_header("Content-Type", "text/plain");
+    auto done = ?await connection.send(std::move(reply), bytes_of(text.view()),
+                                       std::http::connection_policy::automatic);
+    served += 1;
+    if (done == std::http::disposition::close) {
+      return served;
+    }
+  }
+}
+
+// Accepts `count` connections and serves each in a group member.
+async int32_t accept_all(mut std::async::tcp::listener& listener, int32_t count) {
+  mut std::async::task_group<expected<int32_t, std::http::server_error>> connections{};
+  for (mut int32_t i = 0; i < count; i++) {
+    auto accepted = await listener.accept();
+    if (!accepted) {
+      break;
+    }
+    connections.spawn(serve(std::move(accepted).value()));
+  }
+  mut int32_t served = 0;
+  while (true) {
+    auto finished = await connections.next();
+    if (!finished.has_value()) {
+      break;
+    }
+    if (finished.value()) {
+      served += finished.value().value();
+    }
+  }
+  await std::move(connections);
+  return served;
+}
+
+async std::string fetch(std::string url) {
+  auto reply = await std::async::http::get(url.view());
+  if (!reply) {
+    return std::string("(no response)\n");
+  }
+  return std::string(reply.value().body());
+}
+
+async int32_t main_task() {
+  auto bound = std::async::tcp::listen("127.0.0.1", uint16_t(0), 8);
+  if (!bound) {
+    return 1;
+  }
+  mut auto listener = std::move(bound).value();
+  std::string base = std::string("http://127.0.0.1:") +
+                     std::to_string(int32_t(listener.local_address().value().port()));
+  auto serving = accept_all(listener, 2);
+  // Both requests are in flight at once.
+  auto greeting = fetch(base + std::string("/"));
+  auto program = fetch(base + std::string("/run"));
+  std::string first = await greeting;
+  std::string second = await program;
+  if (first.view() == "(no response)\n") {
+    // No HTTP client backend on this host: stop waiting for connections.
+    [[discard]] await std::async::cancel(std::move(serving));
+    std::print("the HTTP client backend is unavailable\n");
+    return 0;
+  }
+  int32_t served = await serving;
+  std::print(first);
+  std::print(second);
+  return served == 2 ? 0 : 1;
+}
+
+int main() {
+  return std::async::run(main_task());
+}

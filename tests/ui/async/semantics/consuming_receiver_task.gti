@@ -1,0 +1,82 @@
+// A consuming ('&&') member takes ownership of its receiver exactly as a
+// by-value parameter takes its argument: the caller's obligation ends at the
+// call, so inside the member the tasks and task groups the receiver's fields
+// own must be finished (moved out to an owner that awaits them) before every
+// normal return (GTI-S2137), and a '?' exit from the synchronous member
+// cannot wait for them (GTI-S2138). Any other member called on a moved
+// receiver only uses it; the receiver is destroyed when that call ends, so
+// a task it still owns is GTI-S2137 at the call.
+//@ diagnostic-note: The receiver owns a task in this field.
+//@ diagnostic-note: The moved receiver is declared here.
+import std.async;
+
+async int32_t compute(int32_t value) {
+  await std::async::yield_now();
+  return value * 2;
+}
+
+expected<int32_t, int32_t> check(int32_t value) {
+  if (value > 0) return value;
+  return unexpected(value);
+}
+
+class Pending {
+public:
+  mut std::task<int32_t> work;
+  Pending(std::task<int32_t> work) : work(std::move(work)) {}
+  // Drops the running task with the receiver.
+  int32_t forget() && { return 0; }  //~ ERROR GTI-S2137
+  // A consuming operator is the same receiver capability.
+  int32_t operator+(int32_t other) && { return other; }  //~ ERROR GTI-S2137
+  // Finishes the task on one path only.
+  int32_t maybe(bool run) && {
+    if (run) {
+      return std::async::run(std::move(this.work));
+    }
+    return 0;  //~ ERROR GTI-S2137
+  }
+  // A synchronous member has no frame to wait in.
+  expected<int32_t, int32_t> early(int32_t value) && {
+    int32_t checked = ?check(value);  //~ ERROR GTI-S2138
+    return std::async::run(std::move(this.work)) + checked;
+  }
+  int32_t peek() { return 1; }
+};
+
+class Pool {
+public:
+  mut std::async::task_group<int32_t> group;
+  Pool() : group(std::async::task_group<int32_t>()) {}
+  int32_t forget() && { return 0; }  //~ ERROR GTI-S2137
+};
+
+// A receiver with active cleanup stays in a caller temporary the call only
+// aliases; the consuming member still owns its tasks.
+class Tracked {
+  int32_t id;
+public:
+  Tracked(int32_t id) : id(id) {}
+  Tracked(Tracked&& other) = default;
+  ~Tracked() {}
+};
+
+class Labeled {
+public:
+  Tracked tag;
+  mut std::task<int32_t> work;
+  Labeled(std::task<int32_t> work) : tag(Tracked(1)), work(std::move(work)) {}
+  int32_t forget() && { return 0; }  //~ ERROR GTI-S2137
+  int32_t peek() { return 1; }
+};
+
+async int32_t labeled_peek() {
+  Labeled labeled{compute(4)};
+  return std::move(labeled).peek();  //~ ERROR GTI-S2137
+}
+
+async int32_t calls_peek() {
+  Pending pending{compute(3)};
+  return std::move(pending).peek();  //~ ERROR GTI-S2137
+}
+
+int main() { return 0; }

@@ -2886,6 +2886,25 @@ auto SemanticVisitor::Impl::classifyExpression(const Expr &expr,
       return expressionInfo(std::move(type), ValueCategory::Place,
                             plan->output.borrowAccess);
   }
+  if (const auto *unary = exprAs<Unary>(&expr);
+      unary != nullptr && unary->oper().kind == TokenKind::AWAIT) {
+    const SemanticType *task = semanticModel.findType(*unary->right());
+    if (task != nullptr && isAsyncTaskType(*task) &&
+        task->arguments.size() == 1) {
+      const SemanticType &result = task->arguments.front();
+      if (result.kind == SemanticType::Reference)
+        return expressionInfo(std::move(type), ValueCategory::Place,
+                              result.referenceAccess);
+      const ResolvedAwaitInfo *plan = semanticModel.findAwait(*unary);
+      if (plan != nullptr &&
+          plan->resume.borrowOrigin == BorrowOriginKind::Argument) {
+        if (borrowedTextType(type))
+          return ownerDependentTextInfo(std::move(type));
+        if (textDependentType(type))
+          return textDependentValueInfo(std::move(type));
+      }
+    }
+  }
   if (kind == ExprKind::Binary) {
     const Binary &binary = static_cast<const Binary &>(expr);
     if (binary.oper().kind == TokenKind::COMMA) {
@@ -3712,6 +3731,39 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
         case IntrinsicKind::ThreadSpawn:
         case IntrinsicKind::ThreadJoinable:
         case IntrinsicKind::ThreadResultTake:
+        // Frame operations cannot fail. A frame resumed by AsyncWakerResume
+        // contains its own failures (slice 1 terminates after cleanup).
+        case IntrinsicKind::AsyncTaskReady:
+        case IntrinsicKind::AsyncTaskFrame:
+        case IntrinsicKind::AsyncTaskTake:
+        case IntrinsicKind::AsyncTaskRelease:
+        case IntrinsicKind::AsyncTaskAdopt:
+        case IntrinsicKind::AsyncGroupMake:
+        case IntrinsicKind::AsyncGroupSlot:
+        case IntrinsicKind::AsyncGroupRelease:
+        case IntrinsicKind::AsyncWakerNone:
+        case IntrinsicKind::AsyncWakerIsNone:
+        case IntrinsicKind::AsyncWakerDone:
+        case IntrinsicKind::AsyncWakerNext:
+        case IntrinsicKind::AsyncWakerSetNext:
+        case IntrinsicKind::AsyncWakerWaiter:
+        case IntrinsicKind::AsyncWakerSetWaiter:
+        case IntrinsicKind::AsyncWakerWait:
+        case IntrinsicKind::AsyncWakerSetWait:
+        case IntrinsicKind::AsyncWakerSibling:
+        case IntrinsicKind::AsyncWakerSetSibling:
+        case IntrinsicKind::AsyncWakerFlags:
+        case IntrinsicKind::AsyncWakerSetFlags:
+        case IntrinsicKind::AsyncWakerPark:
+        case IntrinsicKind::AsyncWakerSetPark:
+        case IntrinsicKind::AsyncWakerWaitToken:
+        case IntrinsicKind::AsyncWakerSetWaitToken:
+        case IntrinsicKind::AsyncWakerGroup:
+        case IntrinsicKind::AsyncWakerSetGroup:
+        case IntrinsicKind::AsyncWakerResume:
+        case IntrinsicKind::AsyncReportBegin:
+        case IntrinsicKind::AsyncWakerReport:
+        case IntrinsicKind::AsyncFailureCleanupActive:
         case IntrinsicKind::AtomicLoad:
         case IntrinsicKind::AtomicWait:
         case IntrinsicKind::AtomicNotifyOne:
@@ -4148,6 +4200,20 @@ auto SemanticVisitor::Impl::analyze(const Expr &expr,
   if (const auto *call = exprAs<Call>(&expr);
       call && !expressionAlias && !directInitialization)
     preserveRawCallWrites(*call);
+  // Async slice 3: [[unborrowed(...)]] arguments, once the call is resolved.
+  if (const auto *call = exprAs<Call>(&expr);
+      call && !expressionAlias && !directInitialization) {
+    if (const ResolvedCallInfo *resolved = semanticModel.findCall(*call);
+        resolved != nullptr && resolved->function != 0) {
+      const FunctionInfo *target =
+          semanticModel.findFunction(resolved->function);
+      if (target == nullptr && instanceBaseModel != nullptr)
+        target = instanceBaseModel->findFunction(resolved->function);
+      if (target != nullptr && target->declaration != nullptr &&
+          target->declaration->hasFunctionAttribute("unborrowed"))
+        checkUnborrowedArguments(*call, *target, call->arguments());
+    }
+  }
   if (const auto *call = exprAs<Call>(&expr);
       call && !expressionAlias && !directInitialization)
     invalidateRawCallOrigins(call);
@@ -4672,6 +4738,22 @@ auto SemanticVisitor::Impl::analyzeExpectedCallableResult(
         std::vector{operatorResultUseStep(OverloadedOperator::ContextualBool)},
         ResultUseAccess::ReadOnly);
   const Call *call = directCall(expr);
+  SemanticType resultType = expectedType;
+  bool awaited = false;
+  if (call == nullptr) {
+    // The result of `await f()` is the value of the task `f` returns.
+    const Expr *operand = expr.get();
+    while (const auto *group = exprAs<Grouping>(operand))
+      operand = group->expression().get();
+    if (const auto *unary = exprAs<Unary>(operand);
+        unary != nullptr && unary->oper().kind == TokenKind::AWAIT &&
+        !inferFromInstantiation && asyncTaskClass() != 0) {
+      call = directCall(unary->right());
+      awaited = true;
+      if (resultType != SemanticType::Unknown)
+        resultType = asyncTaskType(expectedType);
+    }
+  }
   if (call == nullptr) {
     return analyze(expr);
   }
@@ -4679,8 +4761,9 @@ auto SemanticVisitor::Impl::analyzeExpectedCallableResult(
       contextualCallableResult;
   contextualCallableResult = ContextualCallableResult{
       .call = call,
-      .type = expectedType,
-      .inferResultFromInstantiation = inferFromInstantiation};
+      .type = resultType,
+      .inferResultFromInstantiation = inferFromInstantiation,
+      .awaited = awaited};
   const SemanticType result = analyze(expr);
   contextualCallableResult = enclosingResult;
   return result;
@@ -5038,6 +5121,14 @@ auto SemanticVisitor::Impl::isSimdLibraryUnit(SourceUnitId sourceUnit) const
       sourceGraph == nullptr ? nullptr : sourceGraph->findUnit(sourceUnit);
   return unit != nullptr && unit->role == SourceUnitRole::StandardLibrary &&
          unit->standardLibraryName == "std/simd";
+}
+
+auto SemanticVisitor::Impl::isAsyncLibraryUnit(SourceUnitId sourceUnit) const
+    -> bool {
+  const SourceUnit *unit =
+      sourceGraph == nullptr ? nullptr : sourceGraph->findUnit(sourceUnit);
+  return unit != nullptr && unit->role == SourceUnitRole::StandardLibrary &&
+         unit->standardLibraryName == "std/async";
 }
 
 auto SemanticVisitor::Impl::isFunctionPointerLibraryUnit(
@@ -7278,6 +7369,8 @@ auto SemanticVisitor::Impl::resolveQualified(const NamePath &path) const
     -> const Symbol * {
   if (const Symbol *test = resolveGeneratedTestReference(path))
     return test;
+  if (const Symbol *run = resolveAsyncEntryReference(path))
+    return run;
   if (path.segments.size() < 2) {
     return resolve(path.last());
   }
@@ -9173,7 +9266,11 @@ auto SemanticVisitor::Impl::freshTemporaryMethodSupported(
        (function.returnType.kind == SemanticType::Reference &&
         function.returnType.referenceAccess == AccessMode::ReadOnly &&
         !textReference));
+  // A task reads the receiver it borrows until it finishes. One awaited in
+  // the receiver's own full expression finishes before the temporary ends;
+  // the borrow-origin checks reject one that is kept.
   return readObservation || freshTemporaryMutableArrow(function) ||
+         isAsyncTaskType(function.returnType) ||
          receiverClassRegionRelay(function) ||
          (function.returnType.kind != SemanticType::Reference &&
           function.returnBorrowOrigin == BorrowOriginKind::None &&

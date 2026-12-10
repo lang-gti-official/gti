@@ -1,0 +1,45 @@
+// A task that a callable started cannot leave the owner of its text behind.
+import std.async;
+import std.functional;
+import std.string;
+
+using handler = std::function<std::task<int32_t>(std::string_view)>;
+
+async int32_t length(std::string_view text) {
+  await std::async::yield_now();
+  return int32_t(text.size());
+}
+
+interface measure {
+  std::task<int32_t> size(std::string_view text);
+};
+
+std::task<int32_t> local(handler& call) {
+  std::string owner{"a text that is long enough to allocate"};
+  return call(owner.view());  //~ ERROR GTI-S2017
+}
+std::task<int32_t> parameter(handler& call, std::string owner) {
+  return call(owner.view());  //~ ERROR GTI-S2017
+}
+std::task<int32_t> wrapper(std::string_view text) {
+  handler call{length};
+  return call(text);  //~ ERROR GTI-S2017
+}
+std::task<int32_t> dispatched(measure& unit) {
+  std::string owner{"a text that is long enough to allocate"};
+  return unit.size(owner.view());  //~ ERROR GTI-S2017
+}
+std::task<int32_t> generic<F>(F call) {
+  std::string owner{"a text that is long enough to allocate"};
+  return call(owner.view());  //~ ERROR GTI-S2017
+}
+async int32_t temporary() {
+  handler call{length};
+  std::task<int32_t> pending = call(std::string("a temporary").view());  //~ ERROR GTI-S2045
+  return await pending;
+}
+
+async int main() {
+  auto pending = generic(length);
+  return await pending;
+}

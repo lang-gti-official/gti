@@ -1,0 +1,27 @@
+// An override cannot return a task that borrows what ends with the call.
+import std.async;
+import std.string;
+
+interface Step {
+  std::task<int32_t> local();
+  std::task<int32_t> by_value(std::string text);
+};
+
+async int32_t length(std::string& text) {
+  await std::async::yield_now();
+  return int32_t(text.size());
+}
+
+class Length : public Step {
+public:
+  Length() = default;
+  std::task<int32_t> local() override {
+    std::string text{"abc"};
+    return length(text);  //~ ERROR GTI-S2017
+  }
+  std::task<int32_t> by_value(std::string text) override {
+    return length(text);  //~ ERROR GTI-S2017
+  }
+};
+
+int main() { return 0; }

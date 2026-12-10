@@ -1,0 +1,8 @@
+// A channel needs the concurrent execution profile.
+//@ check-fail
+import std.async.channel;
+
+int main() {
+  mut auto ends = std::async::make_channel<int32_t>();  //~ ERROR GTI-S2084
+  return ends.tx.send(1) ? 0 : 1;
+}

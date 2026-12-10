@@ -1,0 +1,32 @@
+// A finished task owns its result until it is awaited, and the awaiting task
+// resumes later, so `std::task<Guard>` is itself such a value: it cannot be
+// held at an await, its own included. Synchronous code may still take the
+// result with std::async::run.
+//@ snapshot: diagnostics
+import std.async;
+
+[[not_across_await]] class Guard {
+  mut int32_t value;
+public:
+  Guard(int32_t value) : value(value) {}
+  Guard(Guard& other) = delete;
+  Guard(Guard&& other) = default;
+  ~Guard() { this.value = 0; }
+  int32_t peek() { return this.value; }
+};
+async Guard lock() {
+  await std::async::yield_now();
+  return Guard(1);
+}
+
+async int32_t direct() {
+  Guard guard = await lock();  //~ ERROR GTI-S2141 a task is still live
+  return guard.peek();
+}
+async int32_t stored() {
+  auto pending = lock();
+  Guard guard = await pending;  //~ ERROR GTI-S2141 'pending'
+  return guard.peek();
+}
+
+int main() { return std::async::run(lock()).peek(); }

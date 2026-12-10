@@ -852,6 +852,10 @@ private:
          .codegenAttributes = declaration.codegenAttributes,
          .cThreadOperation = declaration.cThreadOperation,
          .threadConfinedCallback = declaration.threadConfinedCallback,
+         .unborrowedParameters =
+             declaration.declaration
+                 ? declaration.declaration->unborrowedParameters()
+                 : std::vector<std::size_t>{},
          .processMemoryOperation = declaration.processMemoryOperation,
          .linkage = declaration.linkage,
          .externalSymbol = declaration.externalSymbol,
@@ -860,6 +864,17 @@ private:
          .pureVirtual = declaration.pureVirtual,
          .overrideMethod = declaration.overrideMethod,
          .virtualRoots = declaration.virtualRoots});
+    if (declaration.isAsync) {
+      HirFunctionInstance &instance = output.program.functions[id - 1];
+      instance.async = true;
+      if (instance.returnType.kind == SemanticType::Class &&
+          instance.returnType.arguments.size() == 1)
+        instance.asyncResultType = instance.returnType.arguments.front();
+      else
+        lifecycleValid = false;
+      const auto completion = asyncCompletionTarget();
+      output.program.functions[id - 1].asyncCompletionTarget = completion;
+    }
     if (declaration.entryKind == ProgramEntryKind::OwnedArguments) {
       const FunctionInfo *append =
           baseModel->findFunction(declaration.entryArgumentAppendFunction);
@@ -1291,10 +1306,20 @@ private:
   // seeded exactly as complete seeding does for every declaration.
   void seedTemplateSignature(const SemanticType &returnType,
                              const std::vector<SemanticType> &parameters) {
-    seedConcreteDeclarationType(returnType);
-    for (const SemanticType &parameter : parameters) {
-      seedConcreteDeclarationType(parameter);
-    }
+    // An async waker is a frame-header handle whose representation the
+    // backend owns; naming it in a signature requests no class layout.
+    const auto seed = [&](const SemanticType &type) {
+      if (type.kind == SemanticType::Class) {
+        const ClassTypeInfo *info = baseModel->findClassType(type.classId);
+        if (info != nullptr &&
+            info->compilerCapability == CompilerCapabilityTypeKind::AsyncWaker)
+          return;
+      }
+      seedConcreteDeclarationType(type);
+    };
+    seed(returnType);
+    for (const SemanticType &parameter : parameters)
+      seed(parameter);
   }
 
   void seedRootDeclarations(const StmtList &declarations,
@@ -1357,7 +1382,9 @@ private:
           continue;
         }
         if (templateContext || !info->genericParameters.empty()) {
-          if (!executableRootsOnly)
+          // A compiler intrinsic is never emitted as a template, so its
+          // signature requests no class layout of its own.
+          if (!executableRootsOnly && info->intrinsic == IntrinsicKind::None)
             seedTemplateSignature(info->returnType, info->parameterTypes);
           continue;
         }
@@ -3959,6 +3986,8 @@ private:
     case HirValueKind::Conversion:
     case HirValueKind::DirectInitializer:
     case HirValueKind::Propagation:
+    case HirValueKind::Await:
+    case HirValueKind::AsyncCurrentWaker:
     case HirValueKind::Grouping:
     case HirValueKind::Lambda:
     case HirValueKind::Literal:
@@ -4252,6 +4281,30 @@ private:
       }
       if (lifecycleValid && !expressionKey.empty())
         expressionCache->remember(std::move(expressionKey), body);
+    }
+    // A `?` exit's generated waits are not operands of the propagation: each
+    // is its own full expression of the propagation's statement, evaluated
+    // only on the residual path after that statement's temporaries end.
+    for (std::size_t index = 0; index < body.values.size(); ++index) {
+      if (!body.values[index].propagation ||
+          body.values[index].propagation->exitWaits.empty())
+        continue;
+      const HirFullExpressionId owner = body.values[index].fullExpression;
+      if (owner == 0 || owner > body.fullExpressions.size() ||
+          body.fullExpressions[owner - 1].statement == 0) {
+        lifecycleValid = false;
+        continue;
+      }
+      const HirStatementId statement =
+          body.fullExpressions[owner - 1].statement;
+      const std::vector<HirValueId> waits =
+          body.values[index].propagation->exitWaits;
+      for (const HirValueId wait : waits) {
+        appendFullExpression(body, {wait}, statement);
+        std::unordered_set<HirValueId> visited;
+        assignFullExpression(body, lookup, wait, body.fullExpressions.size(),
+                             visited);
+      }
     }
 
     // Initializer bodies contain both externally owned storage and ordinary
@@ -5075,9 +5128,34 @@ private:
         .returnBorrowOrigin = info->returnBorrowOrigin,
         .returnBorrowParameter = info->returnBorrowParameter,
         .returnBorrowAccess = info->returnBorrowAccess,
+        .async = info->async,
+        .returnBorrowParameters = info->returnBorrowParameters,
         .body = std::move(body),
     };
+    if (info->async) {
+      HirLambda &lowered = output.program.lambdas[id - 1];
+      if (lowered.returnType.kind == SemanticType::Class &&
+          lowered.returnType.arguments.size() == 1)
+        lowered.asyncResultType = lowered.returnType.arguments.front();
+      else
+        lifecycleValid = false;
+      const auto completion = asyncCompletionTarget();
+      output.program.lambdas[id - 1].asyncCompletionTarget = completion;
+    }
     return id;
+  }
+
+  // The scheduler's completion hook, bound by trusted declaration identity.
+  // A program without the run queue keeps the target absent; code generation
+  // then reports it.
+  [[nodiscard]] std::optional<HirFunctionInstanceId> asyncCompletionTarget() {
+    const FunctionInfo *completion = baseModel->asyncCompletionFunction();
+    if (completion == nullptr)
+      return std::nullopt;
+    const HirFunctionInstanceId target =
+        enqueueFunction(*completion, {}, {}, {}, {}, completion->returnType,
+                        completion->parameterTypes);
+    return target == 0 ? std::nullopt : std::optional{target};
   }
 
   [[nodiscard]] bool orderedValueParameterType(const SemanticType &type) const {
@@ -6158,6 +6236,15 @@ private:
       body.values.push_back(std::move(residualReturn));
     }
 
+    std::vector<HirValueId> exitWaits;
+    if (!plan.exitWaits.empty()) {
+      const std::optional<std::vector<HirValueId>> waits =
+          lowerPropagationExitWaits(plan, site, body);
+      if (!waits)
+        return std::nullopt;
+      exitWaits = *waits;
+    }
+
     std::vector<HirValueId> operands{*operand, *test, *success, *residual};
     if (residualReturnId != 0) {
       operands.push_back(residualReturnId);
@@ -6176,7 +6263,8 @@ private:
                                .output = *success,
                                .residual = *residual,
                                .residualReturn = residualReturnId,
-                               .consumesOperand = plan.consumesOperand}});
+                               .consumesOperand = plan.consumesOperand,
+                               .exitWaits = std::move(exitWaits)}});
     if (outputDependencies) {
       body.values.back().borrowDependencies = *outputDependencies;
       for (auto &dependency :
@@ -6184,6 +6272,361 @@ private:
         dependency.place = qualifyPlace(dependency.place, body.placeDomain);
     }
     output.program.sourceValueIds[&expression].push_back(id);
+    return id;
+  }
+
+  // A `?` exit's generated waits (RFC 0015 Q4): `await_cancel(x)` for every
+  // selected task binding, then `await std::move(x)` for each, in the
+  // semantic plan's reverse declaration order. Each reads or moves the whole
+  // binding exactly as a written statement would; none has a source.
+  [[nodiscard]] std::optional<std::vector<HirValueId>>
+  lowerPropagationExitWaits(const ResolvedTryablePropagationInfo &plan,
+                            const SourceSpan &site, HirBody &body) {
+    const auto target = [&](const ResolvedCallInfo &call)
+        -> std::optional<HirFunctionInstanceId> {
+      const FunctionInfo *function = baseModel->findFunction(call.function);
+      if (function == nullptr)
+        return std::nullopt;
+      const HirFunctionInstanceId instance = enqueueFunction(
+          *function, {}, {}, call.typeArguments, call.valueArguments,
+          call.returnType, call.parameterTypes, site);
+      if (instance == 0)
+        return std::nullopt;
+      (void)enqueueClass(call.returnType);
+      return instance;
+    };
+    std::vector<HirValueId> cancels;
+    std::vector<HirValueId> awaits;
+    for (const auto &wait : plan.exitWaits) {
+      const auto binding =
+          std::find_if(body.bindings.begin(), body.bindings.end(),
+                       [&](const HirBinding &candidate) {
+                         return candidate.info.symbol == wait.binding &&
+                                (candidate.variable != nullptr ||
+                                 candidate.parameter != nullptr);
+                       });
+      const std::optional<HirFunctionInstanceId> cancelTarget =
+          target(wait.cancel);
+      const std::optional<HirFunctionInstanceId> suspendTarget =
+          target(wait.suspend);
+      const bool take = wait.resume.intrinsic == IntrinsicKind::AsyncTaskTake;
+      if (binding == body.bindings.end() ||
+          binding->info.type != wait.taskType || !cancelTarget ||
+          !suspendTarget || (!take && !target(wait.resume)) ||
+          wait.cancel.parameterTypes.size() != 1) {
+        lifecycleValid = false;
+        return std::nullopt;
+      }
+      const BindingInfo info = binding->info;
+      const PlaceKey place =
+          qualifyPlace(PlaceKey{.root = wait.binding}, body.placeDomain);
+      const auto variable = [&](OwnershipEventKind event) {
+        const HirValueId id = nextValueId++;
+        body.values.push_back(
+            {.id = id,
+             .kind = HirValueKind::Variable,
+             .info = {.type = info.type,
+                      .category = ValueCategory::Place,
+                      .access = info.access,
+                      .traits = info.traits},
+             .symbol = wait.binding,
+             .place = place,
+             .ownership = OwnershipEvent{.kind = event, .place = place}});
+        return id;
+      };
+
+      // await_cancel(x): a read borrow of the binding.
+      const HirValueId cancelled = variable(OwnershipEventKind::Read);
+      const std::optional<std::vector<HirCallArgument>> cancelArguments =
+          orderedArguments({cancelled}, wait.cancel.parameterTypes, body);
+      if (!cancelArguments || cancelArguments->size() != 1 ||
+          cancelArguments->front().kind != HirCallInputKind::ReadBorrow) {
+        lifecycleValid = false;
+        return std::nullopt;
+      }
+      const HirValueId cancel = nextValueId++;
+      body.values.push_back(
+          {.id = cancel,
+           .kind = HirValueKind::Call,
+           .info = {.type = SemanticType::Void,
+                    .category = ValueCategory::Value,
+                    .access = AccessMode::ReadOnly,
+                    .traits = instanceProvider->traitsFor(SemanticType::Void)},
+           .operands = {cancelled},
+           .definedFailure = {.propagation =
+                                  FailurePropagationKind::DirectCall},
+           .dispatch = CallDispatch::Static,
+           .callPlan = HirCallPlan{.receiver = std::nullopt,
+                                   .arguments = *cancelArguments},
+           .functionTarget = *cancelTarget});
+      cancels.push_back(cancel);
+
+      // await std::move(x): the binding's move, as `await x` lowers.
+      const HirValueId awaited = variable(OwnershipEventKind::Read);
+      const HirValueId moved = nextValueId++;
+      body.values.push_back(
+          {.id = moved,
+           .kind = HirValueKind::Move,
+           .info = {.type = info.type,
+                    .category = ValueCategory::Value,
+                    .access = AccessMode::ReadOnly,
+                    .traits = info.traits},
+           .operands = {awaited},
+           .intrinsic = IntrinsicKind::Move,
+           .place = place,
+           .ownership = OwnershipEvent{.kind = OwnershipEventKind::Move,
+                                       .place = place,
+                                       .before = OwnershipStateSet::Available,
+                                       .after = OwnershipStateSet::Moved}});
+      const bool reference =
+          wait.resume.returnType.kind == SemanticType::Reference;
+      const SemanticType &resultType =
+          reference ? wait.resume.returnType.arguments.front()
+                    : wait.resume.returnType;
+      const std::optional<HirValueId> await = buildAwait(
+          moved, awaited,
+          ExpressionInfo{.type = resultType,
+                         .category = reference ? ValueCategory::Place
+                                               : ValueCategory::Value,
+                         .access = reference
+                                       ? wait.resume.returnType.referenceAccess
+                                       : AccessMode::ReadOnly,
+                         .traits = instanceProvider->traitsFor(resultType)},
+          wait.suspend, wait.resume, site, plan.location, nullptr, body);
+      if (!await)
+        return std::nullopt;
+      awaits.push_back(*await);
+    }
+    cancels.insert(cancels.end(), awaits.begin(), awaits.end());
+    return cancels;
+  }
+
+  // Prefix `await` through `std::awaitable` (draft RFC 0015). The operand is
+  // evaluated once and owned: a temporary in place, or a named local through
+  // the move semantics recorded. await_suspend borrows it with the frame's
+  // waker; await_resume consumes it. MIR schedules the branch and the
+  // suspension; both steps are ordinary block calls.
+  [[nodiscard]] std::optional<HirValueId>
+  lowerAwait(const Unary &expression, const ResolvedAwaitInfo &plan,
+             const SemanticModel &model,
+             const std::vector<SemanticType> &classArguments,
+             const std::vector<CompileTimeValue> &classValueArguments,
+             HirBody &body) {
+    const std::optional<HirValueId> operand =
+        plan.movesLocal
+            ? lowerReturnExpression(expression.right(), model, classArguments,
+                                    classValueArguments, body)
+            : lowerExpression(expression.right(), model, classArguments,
+                              classValueArguments, body);
+    const HirValue *operandValue = operand ? body.findValue(*operand) : nullptr;
+    const ExpressionInfo *resultInfo = model.findExpression(expression);
+    if (!operand || operandValue == nullptr || resultInfo == nullptr ||
+        operandValue->info.type != plan.operandType ||
+        operandValue->info.category != ValueCategory::Value ||
+        resultInfo->type != plan.resultType ||
+        plan.suspend.parameterTypes.size() != 2 ||
+        plan.resume.parameterTypes.size() !=
+            (plan.resume.intrinsic == IntrinsicKind::None ? 2 : 1)) {
+      lifecycleValid = false;
+      return std::nullopt;
+    }
+    const SourceSpan site = tokenSpan(expression.oper());
+    HirValueId movedPlace = 0;
+    if (plan.movesLocal) {
+      if (operandValue->kind != HirValueKind::Move ||
+          operandValue->operands.size() != 1) {
+        lifecycleValid = false;
+        return std::nullopt;
+      }
+      movedPlace = operandValue->operands.front();
+    } else if (operandValue->kind == HirValueKind::Move &&
+               operandValue->operands.size() == 1) {
+      // `await std::move(owner.field)` moves a place explicitly, as `?` does:
+      // the place stays put while the test borrows it, and the resume step
+      // receives the move. A temporary would need the moved value
+      // materialized before the test, which a place move never is.
+      const HirValue *place = body.findValue(operandValue->operands.front());
+      if (place != nullptr && place->info.category == ValueCategory::Place &&
+          place->place)
+        movedPlace = place->id;
+    }
+    const std::optional<HirValueId> id =
+        buildAwait(*operand, movedPlace, *resultInfo, plan.suspend, plan.resume,
+                   site, plan.location, &expression, body);
+    if (id)
+      output.program.sourceValueIds[&expression].push_back(*id);
+    return id;
+  }
+
+  // The await steps over an owned operand: `operand` is the moved local's
+  // Move of `movedPlace`, or a temporary when `movedPlace` is zero. A
+  // source-less await is a `?` exit's generated wait.
+  [[nodiscard]] std::optional<HirValueId> buildAwait(
+      HirValueId operandId, HirValueId movedPlace,
+      const ExpressionInfo &resultInfo, const ResolvedCallInfo &suspendStep,
+      const ResolvedCallInfo &resumeStep, const SourceSpan &site,
+      const CallerLocationOrigin &location, const Expr *source, HirBody &body) {
+    const std::optional<HirValueId> operand = operandId;
+    const HirValue *operandValue = body.findValue(operandId);
+    if (operandValue == nullptr) {
+      lifecycleValid = false;
+      return std::nullopt;
+    }
+    const struct {
+      const ResolvedCallInfo &suspend;
+      const ResolvedCallInfo &resume;
+    } plan{suspendStep, resumeStep};
+    const HirValue movedOperand = *operandValue;
+    const auto target = [&](const ResolvedCallInfo &call)
+        -> std::optional<HirFunctionInstanceId> {
+      const FunctionInfo *function = baseModel->findFunction(call.function);
+      if (function == nullptr)
+        return std::nullopt;
+      const HirFunctionInstanceId instance = enqueueFunction(
+          *function, {}, {}, call.typeArguments, call.valueArguments,
+          call.returnType, call.parameterTypes, site);
+      if (instance == 0)
+        return std::nullopt;
+      (void)enqueueClass(call.returnType);
+      return instance;
+    };
+    const auto blockCall = [&](const ResolvedCallInfo &call,
+                               std::vector<HirValueId> arguments,
+                               std::vector<HirCallArgument> ordered) {
+      HirValue value{
+          .id = nextValueId++,
+          .kind = HirValueKind::Call,
+          .info = {.type = call.returnType,
+                   .category = ValueCategory::Value,
+                   .access = AccessMode::ReadOnly,
+                   .traits = instanceProvider->traitsFor(call.returnType)},
+          .operands = std::move(arguments),
+          .definedFailure = {.propagation = FailurePropagationKind::DirectCall},
+          .dispatch = CallDispatch::Static,
+          .callPlan = HirCallPlan{.receiver = std::nullopt,
+                                  .arguments = std::move(ordered)},
+      };
+      return value;
+    };
+
+    // await_suspend(operand&, waker): a read borrow of the moved local, or of
+    // the materialized temporary, and the frame's waker by value.
+    const std::optional<HirFunctionInstanceId> suspendTarget =
+        target(plan.suspend);
+    // A task's result is taken straight from its frame.
+    const bool take = plan.resume.intrinsic == IntrinsicKind::AsyncTaskTake;
+    const std::optional<HirFunctionInstanceId> resumeTarget =
+        take ? std::nullopt : target(plan.resume);
+    if (!suspendTarget || (!take && !resumeTarget)) {
+      lifecycleValid = false;
+      return std::nullopt;
+    }
+    const SemanticType wakerType = plan.suspend.parameterTypes[1];
+    if (!take && plan.resume.parameterTypes[1] != wakerType) {
+      lifecycleValid = false;
+      return std::nullopt;
+    }
+    const auto currentWaker = [&] {
+      const HirValueId id = nextValueId++;
+      body.values.push_back(
+          {.id = id,
+           .kind = HirValueKind::AsyncCurrentWaker,
+           .info = {.type = wakerType,
+                    .category = ValueCategory::Value,
+                    .access = AccessMode::ReadOnly,
+                    .traits = instanceProvider->traitsFor(wakerType)}});
+      return id;
+    };
+    const HirValueId waker = currentWaker();
+    const HirValueId borrowed = movedPlace != 0 ? movedPlace : *operand;
+    std::optional<std::vector<HirCallArgument>> suspendArguments =
+        orderedArguments({borrowed, waker}, plan.suspend.parameterTypes, body);
+    if (!suspendArguments || suspendArguments->size() != 2 ||
+        suspendArguments->front().kind != HirCallInputKind::ReadBorrow) {
+      lifecycleValid = false;
+      return std::nullopt;
+    }
+    if (movedPlace != 0) {
+      // The borrow reads the local before the resume step moves it; give
+      // this occurrence the exact checked place, not the move's event.
+      const auto source = std::find_if(body.values.begin(), body.values.end(),
+                                       [&](const HirValue &candidate) {
+                                         return candidate.id == movedPlace;
+                                       });
+      if (source == body.values.end() || !source->place) {
+        lifecycleValid = false;
+        return std::nullopt;
+      }
+      source->ownership = OwnershipEvent{.kind = OwnershipEventKind::Read,
+                                         .place = *source->place};
+    } else {
+      suspendArguments->front().kind = HirCallInputKind::ReadTemporaryBorrow;
+    }
+    HirValue suspend = blockCall(plan.suspend, {borrowed, waker},
+                                 std::move(*suspendArguments));
+    suspend.functionTarget = *suspendTarget;
+    const HirValueId suspendId = suspend.id;
+    body.values.push_back(std::move(suspend));
+
+    // await_resume(operand, waker): the moved local's move, or a move out of
+    // the temporary the suspend step materialized, and the frame's waker
+    // read again after the suspension, so no waker value crosses it.
+    HirValueId consumed = *operand;
+    if (movedPlace == 0) {
+      consumed = nextValueId++;
+      body.values.push_back({.id = consumed,
+                             .kind = HirValueKind::Move,
+                             .info = {.type = movedOperand.info.type,
+                                      .category = ValueCategory::Value,
+                                      .access = AccessMode::ReadOnly,
+                                      .traits = movedOperand.info.traits},
+                             .operands = {*operand},
+                             .intrinsic = IntrinsicKind::Move});
+    }
+    const HirValueId resumeWaker = take ? 0 : currentWaker();
+    std::vector<HirValueId> resumeOperands{consumed};
+    if (!take)
+      resumeOperands.push_back(resumeWaker);
+    const std::optional<std::vector<HirCallArgument>> resumeArguments =
+        orderedArguments(resumeOperands, plan.resume.parameterTypes, body);
+    if (!resumeArguments || resumeArguments->size() != resumeOperands.size()) {
+      lifecycleValid = false;
+      return std::nullopt;
+    }
+    HirValue resume = blockCall(plan.resume, resumeOperands, *resumeArguments);
+    if (take) {
+      resume.info = resultInfo;
+      resume.intrinsic = IntrinsicKind::AsyncTaskTake;
+      resume.definedFailure = {};
+      resume.callPlan.reset();
+      resume.parameterTypes = plan.resume.parameterTypes;
+      resume.borrowOrigin = plan.resume.borrowOrigin;
+      resume.borrowAccess = plan.resume.borrowAccess;
+      (void)enqueueClass(resultInfo.type);
+    } else {
+      resume.functionTarget = *resumeTarget;
+    }
+    const HirValueId resumeId = resume.id;
+    body.values.push_back(std::move(resume));
+    std::vector<HirValueId> steps{*operand, waker, suspendId};
+    if (!take)
+      steps.push_back(resumeWaker);
+    steps.push_back(resumeId);
+
+    const HirValueId id = nextValueId++;
+    body.values.push_back({.id = id,
+                           .kind = HirValueKind::Await,
+                           .source = source,
+                           .info = resultInfo,
+                           .operands = std::move(steps),
+                           .operation = TokenKind::AWAIT,
+                           .await = HirAwaitPlan{.operand = *operand,
+                                                 .movedPlace = movedPlace,
+                                                 .waker = waker,
+                                                 .suspend = suspendId,
+                                                 .resumeWaker = resumeWaker,
+                                                 .resume = resumeId,
+                                                 .location = location}});
     return id;
   }
 
@@ -6585,6 +7028,14 @@ private:
         return lowerPropagation(*unary, *propagation, model, classArguments,
                                 classValueArguments, body);
       }
+      lifecycleValid = false;
+      return std::nullopt;
+    }
+    if (const auto *unary = dynamic_cast<const Unary *>(&expression);
+        unary != nullptr && unary->oper().kind == TokenKind::AWAIT) {
+      if (const ResolvedAwaitInfo *await = model.findAwait(*unary))
+        return lowerAwait(*unary, *await, model, classArguments,
+                          classValueArguments, body);
       lifecycleValid = false;
       return std::nullopt;
     }
@@ -7747,6 +8198,7 @@ private:
         value.borrowOrigin = resolved->borrowOrigin;
         value.borrowArgument = resolved->borrowArgument;
         value.borrowAccess = resolved->borrowAccess;
+        value.borrowArguments = resolved->borrowArguments;
         // The callee is an explicit receiver even when a final pack prevents
         // formation of the fixed-arity call plan. MIR stages it before the
         // expanded arguments rather than losing the closure environment.

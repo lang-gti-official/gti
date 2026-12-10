@@ -1,0 +1,41 @@
+// Where a task that a type-erased callable started may not go, and a call
+// that would consume the callable its task needs.
+import std.async;
+import std.functional;
+
+using handler = std::function<std::task<int32_t>(int32_t)>;
+
+async int32_t twice(int32_t n) {
+  await std::async::yield_now();
+  return n * 2;
+}
+
+async int32_t grouped() {
+  handler f{twice};
+  mut std::async::task_group<int32_t> group{};
+  group.spawn(f(3));  //~ ERROR GTI-S2140
+  await std::move(group);
+  return 0;
+}
+async int32_t discarded() {
+  handler f{twice};
+  f(3);  //~ ERROR GTI-S2136
+  return 0;
+}
+async int32_t consumed() {
+  handler f{twice};
+  return await std::move(f)(3);  //~ ERROR GTI-S2131 borrows the object it is called on
+}
+
+class Counter {
+  int32_t value = 3;
+public:
+  Counter() = default;
+  async int32_t read() { return this.value; }
+};
+async int32_t consumed_member() {
+  Counter counter{};
+  return await std::move(counter).read();  //~ ERROR GTI-S2131 borrows the object it is called on
+}
+
+int main() { return 0; }

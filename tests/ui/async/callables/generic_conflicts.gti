@@ -1,0 +1,28 @@
+// A generic callable's task holds the callable and its reference arguments
+// in each instance.
+import std.async;
+import std.string;
+
+async int32_t length(std::string& text) {
+  await std::async::yield_now();
+  return int32_t(text.size());
+}
+
+async int32_t argument<F>(F f) {
+  mut std::string text{"abc"};
+  std::task<int32_t> task = f(text);
+  text = std::string("x");  //~ ERROR GTI-S2017
+  return await task;
+}
+std::task<int32_t> start<F>(F& f) { return f(3); }
+async int32_t relayed(int32_t by) {
+  auto f = async [by](int32_t n) -> int32_t { return n * by; };
+  auto task = start(f);
+  auto g = std::move(f);  //~ ERROR GTI-S2017
+  return await task;
+}
+
+async int main() {
+  int32_t a = await argument(length);
+  return a + await relayed(1);
+}

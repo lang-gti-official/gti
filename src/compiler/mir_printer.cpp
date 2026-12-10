@@ -286,7 +286,7 @@ public:
     const bool classAliases = std::any_of(
         program.classInstances().begin(), program.classInstances().end(),
         [](const auto &instance) { return !instance.typeAliases.empty(); });
-    output << "mir-v121 valid=" << program.valid() << '\n';
+    output << "mir-v125 valid=" << program.valid() << '\n';
     if (program.requiresNativeObjectLayout())
       output << "native-object-layout\n";
     for (const auto &storage : program.foreignStorageDeclarations()) {
@@ -763,7 +763,14 @@ public:
              << static_cast<unsigned>(instance.cThreadOperation)
              << " process-memory-operation="
              << static_cast<unsigned>(instance.processMemoryOperation);
+      if (!instance.unborrowedParameters.empty()) {
+        output << " unborrowed=[";
+        list(instance.unborrowedParameters);
+        output << ']';
+      }
       effectSummary(instance.effectSummary);
+      if (instance.asyncCompletionTarget)
+        output << " async-completion=" << *instance.asyncCompletionTarget;
       output << " roots=[";
       list(instance.virtualRoots);
       output << "] callables=[";
@@ -773,6 +780,8 @@ public:
         callableParameter(instance.callableParameters[index]);
       }
       output << "]\n";
+      if (instance.async)
+        asyncFunction(*instance.async);
       body(instance.body, instance.id);
     }
 
@@ -938,7 +947,16 @@ public:
       output << "] lifecycle-bound-borrow-carrier="
              << instance.lifecycleBoundBorrowCarrier;
       effectSummary(instance.effectSummary);
+      if (instance.body.async) {
+        output << " async-borrow=" << number(instance.returnBorrowOrigin) << ':'
+               << number(instance.returnBorrowAccess) << ":[";
+        list(instance.returnBorrowParameters);
+        output << "] async-completion=";
+        optional(instance.asyncCompletionTarget);
+      }
       output << '\n';
+      if (instance.async)
+        asyncFunction(*instance.async);
       body(instance.body, instance.id);
     }
     if (program.hostedStartupPlan() && program.hostedStartup() != nullptr) {
@@ -947,8 +965,80 @@ public:
     }
   }
 
+  void asyncCallee(MirBodyAddress callee) {
+    output << (callee.kind == MirBodyKind::Lambda ? '@' : '#') << callee.owner;
+  }
+
+  void asyncFunction(const MirAsyncFunction &value) {
+    output << "async-frame result=";
+    type(value.resultType);
+    output << " completion=";
+    optional(value.completionTarget);
+    output << " dispatch=bb" << value.frame.dispatchBlock << " initial=bb"
+           << value.frame.initialBlock << " ramp-parameters=[";
+    list(value.ramp.parameterSlots);
+    output << "] states=[";
+    for (std::size_t index = 0; index < value.frame.states.size(); ++index) {
+      separator(index);
+      const MirAsyncState &state = value.frame.states[index];
+      output << '{' << state.index << ":await=v" << state.await << ",suspend=bb"
+             << state.suspendBlock << ",resume=bb" << state.resumeBlock << '}';
+    }
+    output << "] slots=[";
+    for (std::size_t index = 0; index < value.frame.slots.size(); ++index) {
+      separator(index);
+      const MirAsyncSlot &slot = value.frame.slots[index];
+      switch (slot.kind) {
+      case MirAsyncSlotKind::Parameter:
+        output << "{parameter:b" << slot.binding << ",p" << slot.place;
+        break;
+      case MirAsyncSlotKind::Place:
+        output << "{place:p" << slot.place;
+        break;
+      case MirAsyncSlotKind::Loan:
+        output << "{loan:loan" << slot.loan;
+        break;
+      case MirAsyncSlotKind::Value:
+        output << "{value:%" << slot.value;
+        break;
+      case MirAsyncSlotKind::ChildFrame:
+        output << "{child-frame:";
+        asyncCallee(slot.callee);
+        output << ",i" << slot.instruction;
+        break;
+      }
+      output << ",storage=" << slot.storage << ",type=";
+      type(slot.type);
+      output << '}';
+    }
+    output << "] calls=[";
+    for (std::size_t index = 0; index < value.frame.calls.size(); ++index) {
+      separator(index);
+      const MirAsyncCall &call = value.frame.calls[index];
+      output << "{bb" << call.block << ":i" << call.instruction << ',';
+      asyncCallee(call.callee);
+      output << ',';
+      switch (call.placement) {
+      case MirAsyncPlacement::Inline:
+        output << "inline,slot=" << call.slot;
+        break;
+      case MirAsyncPlacement::Moved:
+        output << "heap:moved";
+        break;
+      case MirAsyncPlacement::Recursive:
+        output << "heap:recursive";
+        break;
+      case MirAsyncPlacement::External:
+        output << "heap:external";
+        break;
+      }
+      output << '}';
+    }
+    output << "]\n";
+  }
+
   void print(const MirBody &value) {
-    output << "mir-body-v93\n";
+    output << "mir-body-v96\n";
     body(value, 0);
   }
 
@@ -1572,7 +1662,10 @@ private:
       output << '-';
     }
     output << " foreign-storage=" << value.foreignStorage;
-    output << " initially-available=" << value.initiallyAvailable << '\n';
+    output << " initially-available=" << value.initiallyAvailable;
+    if (value.frameSlot)
+      output << " frame-slot=" << *value.frameSlot;
+    output << '\n';
   }
 
   void loan(const MirLoan &value) {
@@ -2064,7 +2157,22 @@ private:
     output << "body kind=" << number(value.kind) << " owner=" << owner
            << " caller-parameter=" << value.hasCallerLocation
            << " compiler-trusted-synchronization="
-           << value.compilerTrustedSynchronization << " domain=";
+           << value.compilerTrustedSynchronization;
+    if (value.async)
+      output << " async=1";
+    if (value.asyncResume)
+      output << " async-resume=1";
+    if (!value.awaitLocations.empty()) {
+      output << " await-locations=[";
+      for (std::size_t index = 0; index < value.awaitLocations.size();
+           ++index) {
+        separator(index);
+        const MirAwaitLocation &row = value.awaitLocations[index];
+        output << 'v' << row.await << ":u" << row.sourceUnit << ':' << row.line;
+      }
+      output << ']';
+    }
+    output << " domain=";
     placeDomain(value.placeDomain);
     output << " entry=bb" << value.entry << " return=";
     type(value.returnType);
@@ -2275,6 +2383,12 @@ std::string MirPrinter::print(const MirProgram &program) const {
 std::string MirPrinter::print(const MirBody &body) const {
   std::ostringstream output;
   Printer(output).print(body);
+  return output.str();
+}
+
+std::string MirPrinter::print(const MirAsyncFunction &frame) const {
+  std::ostringstream output;
+  Printer(output).asyncFunction(frame);
   return output.str();
 }
 

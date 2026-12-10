@@ -1,0 +1,49 @@
+// A combinator's task holds the loans of both of its tasks until it is
+// consumed: the caller cannot write to an owner that a held `race`,
+// `all` or `timeout` task borrows through either task (GTI-S2017, as for
+// the tasks themselves).
+import std.async;
+import std.chrono;
+
+struct Buffer {
+  mut int32_t size;
+};
+
+async int32_t fill(mut Buffer& buffer) {
+  await std::async::yield_now();
+  buffer.size += 1;
+  return buffer.size;
+}
+
+async int32_t peek(Buffer& buffer) {
+  await std::async::yield_now();
+  return buffer.size;
+}
+
+async int32_t write_under_race() {
+  mut Buffer buffer{.size = 0};
+  Buffer other{.size = 1};
+  auto pending = std::async::race(peek(buffer), peek(other));
+  buffer.size = 4;  //~ ERROR GTI-S2017
+  auto raced = await pending;
+  return 0;
+}
+
+async int32_t write_under_all() {
+  mut Buffer buffer{.size = 0};
+  Buffer other{.size = 1};
+  auto pending = std::async::all(peek(other), peek(buffer));
+  buffer.size = 4;  //~ ERROR GTI-S2017
+  auto both = await pending;
+  return both.first;
+}
+
+async int32_t write_under_timeout() {
+  mut Buffer buffer{.size = 0};
+  auto pending = std::async::timeout(peek(buffer), std::chrono::milliseconds(5));
+  buffer.size = 4;  //~ ERROR GTI-S2017
+  auto timed = await pending;
+  return 0;
+}
+
+int main() { return 0; }

@@ -1,0 +1,73 @@
+// A task taking a reference to another task borrows that task itself until
+// it is consumed: awaiting, moving or using the referenced task in a
+// conflicting way while the borrowing task lives is a borrow conflict
+// (accepted, and unsound, before), including on a `?` exit, which waits for a
+// task mutably borrowed by another live task only after it was asked to
+// cancel.
+import std.async;
+
+async int32_t one() {
+  await std::async::yield_now();
+  return 1;
+}
+
+async int32_t look(std::task<int32_t>& task) {
+  await std::async::yield_now();
+  return 2;
+}
+
+async int32_t drive(mut std::task<int32_t>& task) {
+  await std::async::yield_now();
+  return 3;
+}
+
+void peek(std::task<int32_t>& task) {}
+void poke(mut std::task<int32_t>& task) {}
+
+expected<int32_t, int32_t> check(int32_t value) {
+  if (value > 0)
+    return value;
+  return unexpected(value);
+}
+
+async int32_t awaited_first() {
+  std::task<int32_t> first = one();
+  auto second = look(first);
+  int32_t a = await first;  //~ ERROR GTI-S2017
+  return a + await second;
+}
+
+async int32_t moved() {
+  std::task<int32_t> first = one();
+  auto second = look(first);
+  std::task<int32_t> taken = std::move(first);  //~ ERROR GTI-S2017
+  int32_t b = await second;
+  return b + await taken;
+}
+
+async int32_t read_while_driven() {
+  mut std::task<int32_t> first = one();
+  auto second = drive(first);
+  peek(first);  //~ ERROR GTI-S2017
+  int32_t b = await second;
+  return b + await first;
+}
+
+async int32_t poked_while_read() {
+  mut std::task<int32_t> first = one();
+  auto second = look(first);
+  poke(first);  //~ ERROR GTI-S2017
+  int32_t b = await second;
+  return b + await first;
+}
+
+async expected<int32_t, int32_t> exit_cancels_driven(int32_t input) {
+  mut std::task<int32_t> first = one();
+  auto second = drive(first);
+  int32_t value = ?check(input);  //~ ERROR GTI-S2017
+  int32_t b = await second;
+  int32_t a = await first;
+  return value + a + b;
+}
+
+int main() { return 0; }

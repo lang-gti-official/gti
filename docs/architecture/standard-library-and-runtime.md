@@ -1726,6 +1726,26 @@ Mixed outcomes retain their other cleanup edges. Combined source-family,
 corpus and performance acceptance passed for S-ALLOC-08/09 in 0.397.0; see
 [verification](verification.md#source-prefix-ownership-and-allocation-abort-acceptance-03970).
 
+A failure that ends a running async task also reports the awaits pending on it
+(RFC 0015 question 16). `std::async::run` calls
+`gti_rt_async_report_begin_v1` with the program's constant
+`gti_async_report_v1`, which the runtime keeps per thread: a table of every
+async function (resume function, name, and the source location of the await of
+each state) and a function that names the frames. At the first terminal entry
+on that thread, before thread-local cleanup, the runtime calls that function
+once. It calls `std.async`'s completion hook with a header whose `group` is all
+ones and whose other fields are zero, which no frame has; the hook then walks
+from the frame `run` resumed to the frame waiting for it, and so on, and passes
+each one's resume function and state to `gti_rt_async_report_frame_v1`. Only
+`std.async` reads the scheduler's fields, so only it decides what counts as a
+pending await. The runtime stores the first 33 frames in thread-local storage,
+counts the rest, and prints them after the report line; it never allocates. The
+walk only reads frames, which no failure frees, is bounded, and cannot run
+twice. A managed worker that hands its failure to its joiner drops its own
+description, so one thread's awaits are never printed for another's failure.
+A run that does not fail pays one call in `run` and one thread-local store per
+resumption.
+
 `gti_rt_contract_terminate_v1` ends a broken native or private runtime contract
 that is not a GTI failure: a foreign exception reaching a GTI callback
 boundary, a thread-confined callback bound on a second thread, or a malformed

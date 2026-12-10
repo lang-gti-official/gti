@@ -1,0 +1,53 @@
+// A task started on a temporary callable cannot be kept beyond the full
+// expression that ends the temporary.
+import std.async;
+import std.functional;
+
+class Counter {
+  int32_t value = 2;
+
+public:
+  Counter() = default;
+  async int32_t read() {
+    await std::async::yield_now();
+    return this.value;
+  }
+  std::task<int32_t> operator()() { return this.read(); }
+};
+Counter make() { return Counter(); }
+
+async int32_t twice(int32_t n) {
+  await std::async::yield_now();
+  return n * 2;
+}
+using handler = std::function<std::task<int32_t>(int32_t)>;
+std::task<int32_t> relay(std::task<int32_t> task) { return task; }
+
+async int32_t functor() {
+  auto task = make()();  //~ ERROR GTI-S2045
+  return await task;
+}
+async int32_t erased_lambda(int32_t base) {
+  auto task = handler(async [base](int32_t n) -> int32_t {
+    await std::async::yield_now();
+    return base + n;
+  })(3);  //~ ERROR GTI-S2045
+  return await task;
+}
+async int32_t relayed() {
+  auto task = relay(handler(twice)(3));  //~ ERROR GTI-S2045
+  return await task;
+}
+async int32_t combined() {
+  auto task = std::async::all(Counter().read(), handler(twice)(3));  //~ ERROR GTI-S2045
+  auto both = await std::move(task);
+  return 0;
+}
+std::task<int32_t> returned() {
+  return Counter()();  //~ ERROR GTI-S2045
+}
+std::task<int32_t> returned_erased() {
+  return handler(twice)(3);  //~ ERROR GTI-S2045
+}
+
+int main() { return 0; }

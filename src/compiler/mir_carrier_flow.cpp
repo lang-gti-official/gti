@@ -1473,6 +1473,54 @@ bool hasScalarLayout(AnalysisContext &context, const SemanticType &type) {
   return false;
 }
 
+bool asyncTaskType(const MirProgram &program, const SemanticType &type) {
+  return type.kind == SemanticType::Class &&
+         std::any_of(program.classInstances().begin(),
+                     program.classInstances().end(), [&](const auto &record) {
+                       return record.type == type &&
+                              record.compilerCapability ==
+                                  CompilerCapabilityTypeKind::AsyncTask;
+                     });
+}
+
+// Whether an owned value of this type may hold text.
+bool textHolding(const MirProgram &program, const SemanticType &type) {
+  if (type.kind != SemanticType::Class && type.kind != SemanticType::Enum &&
+      type.kind != SemanticType::Array)
+    return false;
+  return mir_detail::textReach(program, type) != mir_detail::TextReach::None;
+}
+
+// The loan of a call that starts a task, if the task's owned result holds
+// none of it: only references and borrowed state lend more than text, and
+// text in a value's own fields never comes from those.
+bool taskTextLoan(const MirProgram &program, const MirBody &body,
+                  const MirLoan &loan, bool inlineText) {
+  const MirInstruction *start = nullptr;
+  for (const MirBlock &block : body.blocks)
+    for (const MirInstruction &instruction : block.instructions)
+      if (!instruction.tombstone &&
+          instruction.kind == MirInstructionKind::Call &&
+          instruction.loan == loan.id)
+        start = &instruction;
+  if (start == nullptr || start->info.category != ValueCategory::Value ||
+      !asyncTaskType(program, start->info.type))
+    return false;
+  if (inlineText)
+    return true;
+  if (start->borrowOrigin != BorrowOriginKind::Argument)
+    return false;
+  const auto suppliers = start->borrowArguments.empty()
+                             ? std::vector<std::size_t>{start->borrowArgument}
+                             : start->borrowArguments;
+  return std::all_of(
+      suppliers.begin(), suppliers.end(), [&](std::size_t index) {
+        return index < start->parameterTypes.size() &&
+               (start->parameterTypes[index].kind == SemanticType::StringView ||
+                start->parameterTypes[index].kind == SemanticType::CString);
+      });
+}
+
 // Whether code given a value of `root` could store a checked borrow where the
 // giver can still read it. `writable` says whether it may write the value
 // itself; a reference, pointer or owner inside it states its own permission.
@@ -2384,6 +2432,9 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       switch (end.kind) {
       case MirTerminatorKind::Goto:
       case MirTerminatorKind::ContinueFailure:
+      case MirTerminatorKind::Suspend:
+      case MirTerminatorKind::ResumeDispatch:
+      case MirTerminatorKind::SuspendReturn:
         next.push_back(end.target);
         break;
       case MirTerminatorKind::Branch:
@@ -2505,6 +2556,32 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
     };
     std::optional<InvokeSnapshot> beforeInvoke;
     const MirInstruction *invoked = nullptr;
+    // A task, or the result taken from one, that its producer puts straight
+    // into temporary storage fills that storage without a store of its own.
+    const auto materialize = [&](State &into, const MirInstruction &producer,
+                                 const std::vector<MirLifecycleEvent> &events) {
+      if (!producer.result || !program ||
+          (!mir_detail::taskTake(producer) &&
+           !asyncTaskType(*program, producer.info.type)))
+        return;
+      for (const MirLifecycleEvent &event : events) {
+        const auto *drop = event.kind == MirLifecycleEventKind::Initialize
+                               ? body.findDropObligation(event.target)
+                               : nullptr;
+        const auto *place = drop ? body.findPlace(drop->place) : nullptr;
+        if (!place || place->root != MirPlaceRootKind::Temporary ||
+            !place->projections.empty() || place->type != producer.info.type)
+          continue;
+        const Root root{place->root, place->temporary};
+        const auto held = into.values.find(*producer.result);
+        into.roots[root] =
+            held == into.values.end() ? Fact{} : Fact{held->second};
+        const auto expired = into.expiredValues.find(*producer.result);
+        into.expiredRoots[root] = expired == into.expiredValues.end()
+                                      ? Fact{}
+                                      : Fact{expired->second};
+      }
+    };
     for (const auto &instruction : block->instructions) {
       if (instruction.tombstone)
         continue;
@@ -4038,6 +4115,12 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             // This uses the checked loan source, never arbitrary call inputs.
             const auto retainSource = [&](MirPlaceId place) {
               const auto *origin = body.findPlace(place);
+              // A carrier that no input supplies is its own origin.
+              if (origin && origin->root == MirPlaceRootKind::Value &&
+                  origin->value == *instruction.result &&
+                  origin->projections.empty() && program &&
+                  asyncTaskType(*program, instruction.info.type))
+                return;
               const SemanticType *contents = origin ? &origin->type : nullptr;
               if (contents && contents->kind == SemanticType::Reference &&
                   contents->arguments.size() == 1)
@@ -4183,6 +4266,27 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                     rename(value.id);
           }
         }
+        // A task holds the text it is given for a result that may hold it.
+        if (!symbolicSummary && program && produced &&
+            instruction.kind == MirInstructionKind::Call &&
+            instruction.info.category == ValueCategory::Value &&
+            instruction.info.type.arguments.size() == 1 &&
+            asyncTaskType(*program, instruction.info.type) &&
+            textHolding(*program, instruction.info.type.arguments.front()))
+          for (std::size_t index = 0;
+               index < std::min(instruction.operands.size(),
+                                instruction.parameterTypes.size());
+               ++index) {
+            const SemanticType &type = instruction.parameterTypes[index];
+            if (type.kind == SemanticType::Reference ||
+                mir_detail::textReach(*program, type) ==
+                    mir_detail::TextReach::None)
+              continue;
+            join(produced,
+                 operandFact(body, state, instruction.operands[index]));
+            join(expiredProduced,
+                 operandFact(body, state, instruction.operands[index], true));
+          }
         state.unavailable.erase(*instruction.loan);
       }
       // Reading an argument does not prove that the result carries its
@@ -4253,6 +4357,38 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             produced = empty();
             expiredProduced = empty();
           }
+        }
+        // Only a frame that borrows nothing is released and adopted again.
+        // Taking a result yields what its task holds: a taken result that
+        // holds anything has a loan of its own.
+        if (!produced &&
+            instruction.intrinsic == IntrinsicKind::AsyncTaskAdopt) {
+          produced = empty();
+          expiredProduced = empty();
+        }
+        if (instruction.intrinsic == IntrinsicKind::AsyncTaskTake && program &&
+            instruction.operands.size() == 1) {
+          const auto reach =
+              mir_detail::textReach(*program, instruction.info.type);
+          const MirOperand &task = instruction.operands.front();
+          produced = operandFact(body, state, task);
+          expiredProduced = operandFact(body, state, task, true);
+          if (reach == mir_detail::TextReach::None &&
+              !instruction.info.traits.containsBorrowedState) {
+            produced = empty();
+            expiredProduced = empty();
+          }
+          // A result holds no more of what its task borrows than it can: its
+          // own fields take text from text alone.
+          for (Fact *held : {&produced, &expiredProduced})
+            if (*held)
+              std::erase_if(**held, [&](MirLoanId id) {
+                const auto *loan = body.findLoan(id);
+                return loan &&
+                       (mirSelfOriginLoan(body, *loan) ||
+                        taskTextLoan(*program, body, *loan,
+                                     reach == mir_detail::TextReach::Inline));
+              });
         }
         // Syntax inspection copies its text into an owning constant in the
         // verified-MIR executor and lends no view into the input arena (see
@@ -4474,6 +4610,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           record(result.stores, instruction.id, retained);
         }
       }
+      materialize(state, instruction, instruction.lifecycle);
       // A constructor publishes a field's staged dependency as the escaping
       // field loan the caller keeps, which never retires on a successful
       // construction. The receiver now holds that loan in place of the staged
@@ -4672,6 +4809,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           incoming.expiredValues[*invoked->result].reset();
           incoming.aliases[*invoked->result].reset();
         }
+      } else if (invoked && ordinal == 0) {
+        materialize(incoming, *invoked, block->terminator.successLifecycle);
       }
       // Edge parameters bind simultaneously, including loop-carried swaps.
       // Their facts are read from the full state before pruning below.
@@ -4712,6 +4851,9 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
     switch (end.kind) {
     case MirTerminatorKind::Goto:
     case MirTerminatorKind::ContinueFailure:
+    case MirTerminatorKind::Suspend:
+    case MirTerminatorKind::ResumeDispatch:
+    case MirTerminatorKind::SuspendReturn:
       edge(end.target, 0, end.targetArguments);
       break;
     case MirTerminatorKind::Branch:
@@ -5887,6 +6029,18 @@ bool MirCarrierAnalysis::packageDestructor(HirDestructorInstanceId id) {
     return false;
   solveCallEffects(destructor->body, context);
   return privateDestructor(id, context);
+}
+
+bool mirSelfOriginLoan(const MirBody &body, const MirLoan &loan) {
+  const auto *source = body.findPlace(loan.source);
+  if (!source || source->root != MirPlaceRootKind::Value ||
+      !source->projections.empty() || loan.parent || loan.storedDependency ||
+      !loan.additionalDependencies.empty())
+    return false;
+  const auto *producer = mir_detail::definitionFor(body, source->value);
+  return producer && producer->kind == MirInstructionKind::Call &&
+         producer->borrowOrigin == BorrowOriginKind::Global &&
+         producer->loan == loan.id;
 }
 
 MirCarrierFlow deriveMirCarrierFlow(const MirBody &body,

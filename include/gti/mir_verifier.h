@@ -45,6 +45,8 @@ enum class MirBorrowRejectionKind {
   GuardedRetention,
   // A stored value has an external owner where a boundary requires none.
   OwnerlessRequirement,
+  // What an awaited result borrows cannot be followed to its owners.
+  AwaitedBorrow,
   // Storage that outlives a body keeps text borrowed within it.
   CallerRetention,
   // A body stores one input in another that its signature's lifetimes do not

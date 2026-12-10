@@ -1,0 +1,109 @@
+// A socket stays registered with the host between waits, so a task must not
+// miss bytes that arrive while nothing waits for them, bytes left unread by a
+// short receive, or room that opens after a write filled the socket's buffer.
+// A descriptor number reused by a later connection is waited on as a new one.
+//@ slow
+//@ run-pass
+//@ exit-code: 0
+import std.async;
+import std.async.tcp;
+import std.chrono;
+import std.tcp;
+
+using status = expected<void, std::tcp::errc>;
+
+struct pair {
+  mut std::async::tcp::stream left;
+  mut std::async::tcp::stream right;
+  pair(std::async::tcp::stream left, std::async::tcp::stream right)
+      : left(std::move(left)), right(std::move(right)) {}
+  pair(pair& other) = delete;
+  pair(pair&& other) = default;
+};
+
+// A connected pair; the right end receives at most four bytes at a time.
+async expected<pair, std::tcp::errc> connected() {
+  auto any = std::tcp::socket_address(std::tcp::ipv4_address::loopback(), uint16_t(0));
+  mut auto server = ?std::async::tcp::listener::bind(any);
+  auto endpoint = ?server.local_address();
+  std::async::tcp::stream left = ?await std::async::tcp::connect(endpoint);
+  std::async::tcp::stream accepted = ?await server.accept();
+  std::tcp::stream plain = ?std::move(accepted).into_blocking();
+  std::async::tcp::stream right =
+      ?std::async::tcp::stream::from_blocking(std::move(plain), std::size_t(4));
+  return pair(std::move(left), std::move(right));
+}
+
+async status send(mut std::async::tcp::stream& to, int32_t count) {
+  for (mut int32_t i = 0; i < count; i++) {
+    to.write_text("0123456789");
+  }
+  return await to.flush_output();
+}
+
+// Receives `count` bytes, then pauses without waiting on the socket.
+async status take(mut std::async::tcp::stream& from, int64_t count) {
+  mut int64_t left = count;
+  while (left > int64_t(0)) {
+    std::size_t got = ?await from.fill();
+    if (got == std::size_t(0)) {
+      return unexpected(std::tcp::errc::connection_reset);
+    }
+    from.consume(got);
+    left -= int64_t(got);
+  }
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(2));
+  return;
+}
+
+async status unread_and_late_bytes() {
+  mut pair ends = ?await connected();
+  // The receiver waits first; it wakes, and takes ten bytes in short reads.
+  {
+    auto waiting = take(ends.right, int64_t(10));
+    ?await send(ends.left, 1);
+    ?await waiting;
+  }
+  // Bytes arrive while the receiver sleeps; it then empties the socket and
+  // waits for the rest, three times over.
+  for (mut int32_t round = 0; round < 3; round++) {
+    auto pausing = std::async::sleep(std::chrono::milliseconds(4));
+    ?await send(ends.left, 2);
+    [[discard]] await std::move(pausing);
+    auto waiting = take(ends.right, int64_t(30));
+    [[discard]] await std::async::sleep(std::chrono::milliseconds(2));
+    ?await send(ends.left, 1);
+    ?await waiting;
+  }
+  return;
+}
+
+async status full_buffer() {
+  mut pair ends = ?await connected();
+  for (mut int32_t round = 0; round < 2; round++) {
+    auto sending = send(ends.right, 200000);
+    [[discard]] await std::async::sleep(std::chrono::milliseconds(4));
+    ?await take(ends.left, int64_t(2000000));
+    ?await sending;
+  }
+  return;
+}
+
+async status reused_descriptors() {
+  for (mut int32_t round = 0; round < 40; round++) {
+    mut pair ends = ?await connected();
+    auto waiting = take(ends.right, int64_t(10));
+    ?await send(ends.left, 1);
+    ?await waiting;
+  }
+  return;
+}
+
+async int32_t drive() {
+  if (!(await unread_and_late_bytes())) { return 1; }
+  if (!(await full_buffer())) { return 2; }
+  if (!(await reused_descriptors())) { return 3; }
+  return 0;
+}
+
+int main() { return std::async::run(drive()); }

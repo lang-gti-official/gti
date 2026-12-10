@@ -1,0 +1,27 @@
+// A failure inside 'async main' destroys its locals, reports, and ends the
+// process as a failure in a synchronous entry does.
+//@ slow
+//@ run-fail
+//@ exit-code: 70
+//@ stdout: dropped
+//@ stderr-contains: division_by_zero
+import std.async;
+
+class Noisy {
+public:
+  Noisy() {}
+  ~Noisy() { std::println("dropped"); }
+};
+
+async int32_t zero() {
+  await std::async::yield_now();
+  return 0;
+}
+
+int32_t quotient(int32_t left, int32_t right) { return left / right; }
+
+async int main() {
+  Noisy noisy{};
+  await std::async::yield_now();
+  return quotient(4, await zero());
+}

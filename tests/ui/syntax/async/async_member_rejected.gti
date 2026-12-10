@@ -1,0 +1,19 @@
+// Async member forms that are not supported yet: a virtual member and a
+// consuming (`&&`) member. A member taking a reference or borrowing
+// parameter is accepted: its task borrows both its receiver and the argument.
+import std.async;
+import std.span;
+
+class Shape {
+public:
+  virtual async int32_t area() { return 0; }  //~ ERROR GTI-S2131
+};
+
+struct Counter {
+  int32_t value;
+  async int32_t take() && { return this.value; }  //~ ERROR GTI-S2131 //~ ERROR GTI-S2022
+  async int32_t add(int32_t& other) { return this.value + other; }
+  async int32_t sum(std::span<int32_t> values) { return this.value; }
+};
+
+int main() { return 0; }

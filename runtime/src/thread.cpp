@@ -11,6 +11,7 @@
 #include <mutex>
 #include <new>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 struct gti_thread_state_v1 {
@@ -768,6 +769,11 @@ gti_rt_thread_quarantine_v1(gti_thread_state_v1 **state) noexcept {
 extern "C" uint32_t
 gti_rt_thread_program_storage_retirement_ready_v1() noexcept {
   return programStoragePinned.load(std::memory_order_acquire) ? 0U : 1U;
+}
+
+extern "C" uint32_t gti_rt_thread_processors_v1() noexcept {
+  const unsigned count = std::thread::hardware_concurrency();
+  return count == 0 ? 1U : count;
 }
 
 extern "C" void

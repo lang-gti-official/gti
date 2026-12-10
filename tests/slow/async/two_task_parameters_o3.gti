@@ -1,0 +1,92 @@
+// An async function with two by-value task parameters holds both tasks'
+// loans in its own task (async slice 3a): each task keeps its own access, the
+// first at the call's exclusive access. Unborrowed, moved, writing, reading
+// and mixed tasks are awaited inside the callee in both orders, including
+// tasks moved out of bindings straight into an awaited call.
+//@ slow
+//@ opt: O3
+//@ reason: optimized frames must keep the unoptimized program's results and borrows
+//@ run-pass
+//@ stdout: 3
+//@ stdout: 3
+//@ stdout: 3
+//@ stdout: 15
+//@ stdout: 15
+//@ stdout: 6
+//@ stdout: 18
+//@ stdout: 4
+//@ stdout: 13
+//@ stdout: 5
+import std.async;
+
+struct Buffer {
+  mut int32_t size;
+};
+
+async int32_t one(int32_t value) {
+  await std::async::yield_now();
+  return value;
+}
+
+async int32_t peek(Buffer& buffer) {
+  await std::async::yield_now();
+  return buffer.size;
+}
+
+async int32_t bump(mut Buffer& buffer) {
+  await std::async::yield_now();
+  buffer.size += 1;
+  return buffer.size;
+}
+
+async int32_t forward(std::task<int32_t> first, std::task<int32_t> second) {
+  int32_t a = await first;
+  int32_t b = await second;
+  return a + b;
+}
+
+async int32_t backward(std::task<int32_t> first, std::task<int32_t> second) {
+  int32_t b = await second;
+  int32_t a = await first;
+  return a + b;
+}
+
+async int32_t unborrowed() {
+  int32_t a = await forward(one(1), one(2));
+  int32_t b = await backward(one(1), one(2));
+  std::println(a);
+  std::println(b);
+  std::task<int32_t> first = one(1);
+  std::task<int32_t> second = one(2);
+  int32_t c = await forward(std::move(first), std::move(second));
+  std::println(c);
+  return a + b + c;
+}
+
+async int32_t borrowing() {
+  mut Buffer x{.size = 3};
+  mut Buffer y{.size = 10};
+  // Two writers of different owners.
+  std::println(await forward(bump(x), bump(y)));
+  std::println(await backward(bump(x), bump(y)) - 2);
+  // Two readers of one owner.
+  Buffer shared{.size = 3};
+  std::println(await backward(peek(shared), peek(shared)));
+  // A reader first and a writer second, then the owners are free again.
+  int32_t mixed = await forward(peek(x), bump(y));
+  std::println(mixed);
+  x.size -= 1;
+  std::println(x.size);
+  std::println(y.size);
+  // The second task only reads: its owner stays readable meanwhile.
+  auto pending = forward(bump(x), peek(y));
+  int32_t seen = y.size;
+  std::println(await pending - seen);
+  return mixed;
+}
+
+int main() {
+  int32_t a = std::async::run(unborrowed());
+  int32_t b = std::async::run(borrowing());
+  return a == 9 && b == 18 ? 0 : 1;
+}

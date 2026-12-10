@@ -1,0 +1,9 @@
+// Constructors and destructors cannot be async; each member is still
+// consumed so the next one parses.
+//@ parse-fail
+struct Session {
+  int32_t id;
+  async Session(int32_t value) : id(value) {}  //~ ERROR GTI-P0001 A constructor cannot be async
+  async ~Session() {}  //~ ERROR GTI-P0001 A destructor cannot be async
+  int32_t current() { return this.id; }
+};

@@ -1,0 +1,26 @@
+// A task field cannot be moved out of its aggregate for `await` while
+// another task still borrows the aggregate.
+import std.async;
+
+class Job {
+public:
+  int32_t id;
+  mut std::task<int32_t> work;
+  Job(int32_t id, std::task<int32_t> work) : id(id), work(std::move(work)) {}
+};
+async int32_t compute(int32_t value) {
+  await std::async::yield_now();
+  return value * 2;
+}
+async int32_t label(Job& job) {
+  await std::async::yield_now();
+  return job.id;
+}
+async int32_t top() {
+  mut Job job{7, compute(5)};
+  auto reader = label(job);
+  int32_t result = await std::move(job.work);  //~ ERROR GTI-S2017 Cannot move storage while an overlapping borrow may still be live
+  int32_t id = await reader;
+  return id + result;
+}
+int main() { return 0; }

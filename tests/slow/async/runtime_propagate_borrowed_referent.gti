@@ -1,0 +1,91 @@
+// Tasks that borrow storage keep their loans until the exit's waits consume
+// them: a task borrowing a frame local writes into it before the local is
+// destroyed, and the caller may use the buffer it lent again as soon as the
+// error arrives.
+//@ slow
+//@ run-pass
+//@ stdout: filled after cancel 2 at 3000000
+//@ stdout: filled after cancel 1 at 3000000
+//@ stdout: drop buffer 2 holding 7
+//@ stdout: caller sees 5
+//@ stdout: cleared to 0
+//@ stdout: drop buffer 1 holding 0
+import std.async;
+import std.chrono;
+
+enum job_error { interrupted, invalid };
+
+for concept std::from<job_error, std::async::wait_error> {
+  job_error from(std::async::wait_error error) {
+    return job_error::interrupted;
+  }
+};
+
+thread_local mut int64_t origin = 0;
+
+int64_t elapsed() {
+  return std::async::now().time_since_origin().count() - origin;
+}
+
+expected<int32_t, job_error> check(int32_t value) {
+  if (value > 0) {
+    return value;
+  }
+  return unexpected(job_error::invalid);
+}
+
+class Buffer {
+public:
+  mut int32_t size;
+  int32_t id;
+  Buffer(int32_t id) : size(0), id(id) {}
+  ~Buffer() {
+    std::print("drop buffer ");
+    std::print(this.id);
+    std::print(" holding ");
+    std::println(this.size);
+  }
+  void clear() mut { this.size = 0; }
+};
+
+// Writes through its loan after its sleep, cancelled or not.
+async int32_t fill(mut Buffer& buffer, int32_t amount) {
+  auto slept = await std::async::sleep(std::chrono::seconds(10));
+  buffer.size += amount;
+  std::print(slept.has_value() ? "filled " : "filled after cancel ");
+  std::print(buffer.id);
+  std::print(" at ");
+  std::println(elapsed());
+  return buffer.size;
+}
+
+// One task borrows the caller's buffer, the other a frame local. The exit
+// waits for both before the local is destroyed, so the task's last write
+// lands in live storage, and the caller may use its buffer again.
+async expected<int32_t, job_error> parent(mut Buffer& shared, int32_t input) {
+  mut Buffer local{2};
+  auto outside = fill(shared, 5);
+  auto inside = fill(local, 7);
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(3));
+  int32_t value = ?check(input);
+  int32_t a = await inside;
+  int32_t b = await outside;
+  return value + a + b;
+}
+
+async int32_t top() {
+  await std::async::yield_now();
+  origin = std::async::now().time_since_origin().count();
+  mut Buffer shared{1};
+  auto result = await parent(shared, 0);
+  std::print("caller sees ");
+  std::println(shared.size);
+  shared.clear();
+  std::print("cleared to ");
+  std::println(shared.size);
+  return result.has_value() ? 1 : 0;
+}
+
+int main() {
+  return std::async::run_with_virtual_clock(top());
+}

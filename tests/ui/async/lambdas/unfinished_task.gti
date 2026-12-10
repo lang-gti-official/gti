@@ -1,0 +1,23 @@
+// A task of an async lambda is owned like any other: it must be awaited.
+import std.async;
+
+async int32_t unfinished(int32_t n) {
+  auto f = async [n]() -> int32_t {
+    await std::async::yield_now();
+    return n;
+  };
+  auto pending = f();  //~ ERROR GTI-S2137
+  return 0;
+}
+
+// The same holds inside a lambda's body.
+async int32_t inside(int32_t n) {
+  auto f = async [n]() -> int32_t {
+    auto g = async [n]() -> int32_t { return n; };
+    auto pending = g();  //~ ERROR GTI-S2137
+    return 1;
+  };
+  return await f();
+}
+
+int main() { return 0; }

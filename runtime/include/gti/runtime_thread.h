@@ -181,6 +181,8 @@ void gti_rt_thread_quarantine_v1(gti_thread_state_v1 **state)
     GTI_THREAD_SINK_NOEXCEPT;
 uint32_t gti_rt_thread_program_storage_retirement_ready_v1(void)
     GTI_THREAD_SINK_NOEXCEPT;
+/* How many threads the host runs at once, or 1 when it does not say. */
+uint32_t gti_rt_thread_processors_v1(void) GTI_THREAD_SINK_NOEXCEPT;
 
 #undef GTI_THREAD_SINK_NOEXCEPT
 

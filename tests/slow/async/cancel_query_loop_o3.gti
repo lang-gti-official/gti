@@ -1,0 +1,55 @@
+// `await std::async::cancellation_requested()` never suspends and reports
+// whether the awaiting task has been asked to cancel, so a computation that
+// only yields can poll it between steps and stop with partial work. It is
+// false in a task nobody asked, and asking one task does not affect another.
+//@ slow
+//@ opt: O3
+//@ reason: optimized frames must keep the unoptimized program's cancellation order, wake times and destructor counts
+//@ run-pass
+//@ stdout: other task not requested
+//@ stdout: stopped after 4 steps
+//@ stdout: other task still not requested
+import std.async;
+
+async int32_t counter() {
+  mut int32_t steps = 0;
+  while (!(await std::async::cancellation_requested())) {
+    steps += 1;
+    await std::async::yield_now();
+  }
+  return steps;
+}
+
+async int32_t bystander() {
+  bool before = await std::async::cancellation_requested();
+  if (!before) {
+    std::println("other task not requested");
+  }
+  for (mut int32_t i = 0; i < 6; i += 1) {
+    await std::async::yield_now();
+  }
+  bool after = await std::async::cancellation_requested();
+  if (!after) {
+    std::println("other task still not requested");
+  }
+  return before || after ? 1 : 0;
+}
+
+async int32_t parent() {
+  auto count = counter();
+  auto other = bystander();
+  for (mut int32_t i = 0; i < 3; i += 1) {
+    await std::async::yield_now();
+  }
+  int32_t steps = await std::async::cancel(std::move(count));
+  std::print("stopped after ");
+  std::print(steps);
+  std::println(" steps");
+  int32_t status = await other;
+  bool self = await std::async::cancellation_requested();
+  return steps == 4 && status == 0 && !self ? 0 : 1;
+}
+
+int main() {
+  return std::async::run(parent());
+}

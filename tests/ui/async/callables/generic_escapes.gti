@@ -1,0 +1,15 @@
+// A generic function cannot return a task of an argument that it owns.
+import std.async;
+import std.string;
+
+async int32_t length(std::string& text) {
+  await std::async::yield_now();
+  return int32_t(text.size());
+}
+
+std::task<int32_t> local<F>(F f) {
+  std::string text{"abc"};
+  return f(text);  //~ ERROR GTI-S2017
+}
+
+async int main() { return await local(length); }

@@ -1,0 +1,15 @@
+// std::async::blocking starts a thread: it requires the concurrent execution
+// profile, reported at the program's call even though nothing in its
+// signature names a thread type.
+//@ check-fail
+import std.async;
+import std.async.blocking;
+
+async int32_t go() {
+  auto job = await std::async::blocking([]() -> int32_t { return 1; });
+  return job ? job.value() : 0;
+}
+
+int main() {
+  return std::async::run(go());  //~ ERROR GTI-S2084
+}

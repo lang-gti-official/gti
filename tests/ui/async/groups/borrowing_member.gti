@@ -1,0 +1,40 @@
+// A group member must borrow nothing (GTI-S2140): `spawn` keeps the task
+// beyond the call, past the end of the caller's loans. A task whose call
+// received a reference, or a value of a user-defined type that borrows,
+// is rejected, directly or through a local. Awaiting such a task directly
+// stays valid.
+import std.async;
+
+struct Counter {
+  mut int32_t value;
+};
+
+// A user-defined borrowing type: it stores a reference.
+class CounterView {
+  Counter& counter;
+public:
+  CounterView(Counter& counter) : counter(counter) {}
+  int32_t value() { return this.counter.value; }
+};
+
+async int32_t read(Counter& counter) { return counter.value; }
+async int32_t read_view(CounterView view) { return view.value(); }
+async int32_t owned(int32_t value) { return value; }
+
+async int32_t drive() {
+  Counter counter{.value = 3};
+  mut std::async::task_group<int32_t> group{};
+  group.spawn(read(counter));  //~ ERROR GTI-S2140
+  CounterView view{counter};
+  group.spawn(read_view(view));  //~ ERROR GTI-S2140
+  std::task<int32_t> later = read(counter);
+  group.spawn(std::move(later));  //~ ERROR GTI-S2140
+  std::task<int32_t> free = owned(4);
+  group.spawn(std::move(free));
+  group.spawn(owned(counter.value));
+  int32_t direct = await read(counter);
+  await std::move(group);
+  return direct;
+}
+
+int main() { return 0; }

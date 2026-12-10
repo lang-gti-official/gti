@@ -3030,6 +3030,16 @@
             "named": true
           }
         ]
+      },
+      "parameter": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
       }
     },
     "children": {
@@ -3047,6 +3057,16 @@
     "type": "function_declaration",
     "named": true,
     "fields": {
+      "async": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "async",
+            "named": false
+          }
+        ]
+      },
       "attribute": {
         "multiple": true,
         "required": false,
@@ -3990,6 +4010,16 @@
     "type": "lambda_expression",
     "named": true,
     "fields": {
+      "async": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "async",
+            "named": false
+          }
+        ]
+      },
       "body": {
         "multiple": false,
         "required": true,
@@ -4539,6 +4569,16 @@
     "type": "method_declaration",
     "named": true,
     "fields": {
+      "async": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "async",
+            "named": false
+          }
+        ]
+      },
       "attribute": {
         "multiple": true,
         "required": false,
@@ -6485,6 +6525,10 @@
             "named": false
           },
           {
+            "type": "await",
+            "named": false
+          },
+          {
             "type": "~",
             "named": false
           }
@@ -6971,7 +7015,15 @@
     "named": false
   },
   {
+    "type": "async",
+    "named": false
+  },
+  {
     "type": "auto",
+    "named": false
+  },
+  {
+    "type": "await",
     "named": false
   },
   {
@@ -7333,6 +7385,10 @@
   },
   {
     "type": "uint8_t",
+    "named": false
+  },
+  {
+    "type": "unborrowed",
     "named": false
   },
   {

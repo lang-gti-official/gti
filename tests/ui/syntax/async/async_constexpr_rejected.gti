@@ -1,0 +1,4 @@
+// 'async' cannot combine with 'constexpr' or 'consteval', in either order.
+//@ parse-fail
+constexpr async int32_t first() { return 1; }  //~ ERROR GTI-P0001 An async function cannot be 'constexpr'
+async consteval int32_t second() { return 2; }  //~ ERROR GTI-P0001 An async function cannot be 'consteval'

@@ -1,0 +1,22 @@
+// An aggregate that owns a task cannot be destroyed while the task may still
+// be running: its frame could later write through the loan that destroying
+// the aggregate would end (GTI-S2137, as for a task local).
+struct Buffer {
+  mut int32_t size;
+};
+class Pending {
+public:
+  std::task<int32_t> task;
+  Pending(std::task<int32_t> task) : task(std::move(task)) {}
+};
+async int32_t fill(mut Buffer& buffer) {
+  buffer.size += 1;
+  return buffer.size;
+}
+int32_t abandon(mut Buffer& buffer) {
+  {
+    Pending pending{fill(buffer)};  //~ ERROR GTI-S2137
+  }
+  return buffer.size;
+}
+int main() { return 0; }

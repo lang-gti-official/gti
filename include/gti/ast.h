@@ -1561,10 +1561,11 @@ class Lambda final : public ExprOfKind<ExprKind::Lambda> {
 public:
   Lambda(Token bracket, std::vector<LambdaCapture> captures,
          std::vector<Parameter> parameters, Token arrow, TypeRef returnType,
-         StmtList body)
+         StmtList body, std::optional<Token> asyncKeyword = std::nullopt)
       : bracket_(std::move(bracket)), captures_(std::move(captures)),
         parameters_(std::move(parameters)), arrow_(std::move(arrow)),
-        returnType_(std::move(returnType)), body_(std::move(body)) {}
+        returnType_(std::move(returnType)), body_(std::move(body)),
+        asyncKeyword_(std::move(asyncKeyword)) {}
   Lambda(Lambda &&) = default;
   Lambda(const Lambda &) = delete;
   Lambda &operator=(Lambda &&) = default;
@@ -1585,6 +1586,12 @@ public:
   [[nodiscard]] const Token &arrow() const { return arrow_; }
   [[nodiscard]] const TypeRef &returnType() const { return returnType_; }
   [[nodiscard]] const StmtList &body() const { return body_; }
+  // `async [captures](parameters) -> T { ... }` (RFC 0015 question 12): the
+  // body returns the written T and a call produces std::task<T>.
+  [[nodiscard]] const std::optional<Token> &asyncKeyword() const {
+    return asyncKeyword_;
+  }
+  [[nodiscard]] bool isAsync() const { return asyncKeyword_.has_value(); }
 
   // Only a lambda outside a named body needs its own declaration projection.
   const std::shared_ptr<const SourceSpan> &interfaceBodySpan() const {
@@ -1604,6 +1611,7 @@ private:
   Token arrow_;
   TypeRef returnType_;
   StmtList body_;
+  std::optional<Token> asyncKeyword_;
   std::shared_ptr<const SourceSpan> interfaceBodySpan_;
 };
 
@@ -2621,6 +2629,16 @@ public:
   [[nodiscard]] const std::optional<Token> &implicitKeyword() const {
     return implicitKeyword_;
   }
+  // The `async` declaration specifier (draft RFC 0015).
+  void setAsyncKeyword(Token keyword) { asyncKeyword_ = std::move(keyword); }
+  [[nodiscard]] const std::optional<Token> &asyncKeyword() const {
+    return asyncKeyword_;
+  }
+  [[nodiscard]] bool isAsync() const { return asyncKeyword_.has_value(); }
+  // The synchronous program entry the parser generates for `async int main`:
+  // it passes the async body's task to the standard scheduler.
+  void markAsyncProgramEntry() { asyncProgramEntry_ = true; }
+  [[nodiscard]] bool asyncProgramEntry() const { return asyncProgramEntry_; }
 
   void accept(StmtVisitor &visitor) const override {
     visitor.visitFunctionDecl(*this);
@@ -2719,6 +2737,20 @@ public:
   [[nodiscard]] bool hasFunctionAttribute(std::string_view name) const {
     return findFunctionAttribute(name) != nullptr;
   }
+  // Async slice 3: `[[unborrowed(name)]]` names a parameter whose argument
+  // must carry no borrow (std-only until RFC 0004). The indices of the named
+  // parameters, ascending; a name that matches no parameter is omitted (the
+  // attribute check reports it).
+  [[nodiscard]] std::vector<std::size_t> unborrowedParameters() const {
+    std::vector<std::size_t> result;
+    for (std::size_t index = 0; index < parameters().size(); ++index)
+      for (const FunctionAttribute &attribute : functionAttributes_)
+        if (attribute.name.lexeme == "unborrowed" && attribute.argument &&
+            attribute.argument->lexeme == parameters()[index].name.lexeme &&
+            (result.empty() || result.back() != index))
+          result.push_back(index);
+    return result;
+  }
   // Typed macros share signature syntax and lookup with functions, but are
   // source declarations, not an attribute or an executable callable body.
   void setMacroKeyword(Token keyword) { macroKeyword_ = std::move(keyword); }
@@ -2772,9 +2804,11 @@ private:
   std::vector<FunctionAttribute> functionAttributes_;
   std::optional<TypeRef> definitionOwner_;
   bool generatedTestEntry_ = false;
+  bool asyncProgramEntry_ = false;
   std::string generatedTestCaseName_;
   const FunctionDecl *generatedTestCaseTarget_ = nullptr;
   std::optional<Token> implicitKeyword_;
+  std::optional<Token> asyncKeyword_;
   std::optional<Token> macroKeyword_;
   std::optional<Token> proceduralMacro_;
 };

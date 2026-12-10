@@ -1,0 +1,38 @@
+// A pool's job may move out and change what it owns.
+//@ slow
+//@ run-pass
+//@ execution-profile: concurrent
+import std.async;
+import std.async.pool;
+import std.memory;
+import std.string;
+
+async int main() {
+  auto started = std::async::pool::start(2);
+  if (!started) {
+    return 1;
+  }
+  auto workers = std::move(started).value();
+  auto owner = std::make_unique<int32_t>(7);
+  auto job = async [owner = std::move(owner)]() -> std::unique_ptr<int32_t> {
+    await std::async::yield_now();
+    return std::move(owner);
+  };
+  auto first = await workers.run(std::move(job));
+  auto second = await workers.run(async [mut total = 1](int32_t more) -> int32_t {
+    total += more;
+    await std::async::yield_now();
+    total += more;
+    return total;
+  }, 4);
+  auto third = std::make_unique<int32_t>(1);
+  auto spawned = workers.spawn(async [third = std::move(third)]() -> void {
+    auto last = std::move(third);
+    await std::async::yield_now();
+  });
+  await std::async::pool::close(std::move(workers));
+  if (!first || !second || !spawned) {
+    return 2;
+  }
+  return *first.value() == 7 && second.value() == 9 ? 0 : 3;
+}

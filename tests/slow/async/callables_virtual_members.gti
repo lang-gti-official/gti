@@ -1,0 +1,128 @@
+// A virtual member's task borrows its object and arguments, whatever the
+// override does, so a user-defined type can erase what starts a task.
+//@ slow
+//@ run-pass
+import std.async;
+import std.io;
+import std.polymorphic;
+import std.string;
+
+interface Step {
+  std::task<int32_t> run(int32_t n);
+};
+
+async int32_t twice(int32_t n) {
+  await std::async::yield_now();
+  return n * 2;
+}
+
+class Free : public Step {
+public:
+  Free() = default;
+  std::task<int32_t> run(int32_t n) override { return twice(n); }
+};
+
+class Scale : public Step {
+  int32_t by;
+public:
+  Scale(int32_t by) : by(by) {}
+  async int32_t scaled(int32_t n) {
+    await std::async::yield_now();
+    return n * this.by;
+  }
+  std::task<int32_t> run(int32_t n) override { return this.scaled(n); }
+};
+
+async int32_t use(Step& step, int32_t n) {
+  auto task = step.run(n);
+  return await task;
+}
+
+interface Target<R> {
+  R call(int32_t n);
+};
+class Model<F, R> : public Target<R> {
+  F f;
+public:
+  Model(F f) : f(std::move(f)) {}
+  R call(int32_t n) override { return this.f(n); }
+};
+class Fixture : public Target<std::task<int32_t>> {
+  int32_t by = 5;
+public:
+  Fixture() = default;
+  async int32_t scaled(int32_t n) { return n * this.by; }
+  std::task<int32_t> call(int32_t n) override { return this.scaled(n); }
+};
+async int32_t direct(Target<std::task<int32_t>>& target) {
+  auto task = target.call(4);
+  return await task;
+}
+class Erased {
+  mut std::inline_polymorphic<Target<std::task<int32_t>>, 32, 8> target{};
+public:
+  Erased<F>(F f) { this.target.replace(Model<F, std::task<int32_t>>(std::move(f))); }
+  std::task<int32_t> start(int32_t n) { return this.target.get().call(n); }
+};
+async int32_t call(Erased& erased, int32_t n) {
+  auto first = erased.start(n);
+  auto second = erased.start(n + 1);
+  return await first + await second;
+}
+
+interface Measure {
+  std::task<int32_t> measure(std::string& text);
+};
+async int32_t length(std::string& text) {
+  await std::async::yield_now();
+  return int32_t(text.size());
+}
+class Length : public Measure {
+public:
+  Length() = default;
+  std::task<int32_t> measure(std::string& text) override { return length(text); }
+};
+class Fixed : public Measure {
+  int32_t value = 7;
+public:
+  Fixed() = default;
+  async int32_t fixed() { return this.value; }
+  std::task<int32_t> measure(std::string& text) override { return this.fixed(); }
+};
+async int32_t measured(Measure& target) {
+  mut std::string text{"abc"};
+  auto task = target.measure(text);
+  int32_t result = await task;
+  text = std::string("done");
+  return result;
+}
+
+async int main() {
+  Free free{};
+  Scale scale{4};
+  int32_t a = await use(free, 3);
+  int32_t b = await use(scale, 3);
+  auto kept = free.run(5);
+  std::println(a);
+  std::println(b);
+  std::println(await kept);
+
+  Length length_of{};
+  Fixed fixed{};
+  int32_t c = await measured(length_of);
+  int32_t d = await measured(fixed);
+  std::println(c);
+  std::println(d);
+
+  int32_t one = 1;
+  auto add = async [one](int32_t n) -> int32_t {
+    await std::async::yield_now();
+    return n + one;
+  };
+  Erased erased{std::move(add)};
+  int32_t e = await call(erased, 1);
+  std::println(e);
+  Fixture fixture{};
+  std::println(await direct(fixture));
+  return 0;
+}

@@ -48,5 +48,5 @@ void verifyCompiledEmbeddedFiles(const CompiledTemplateModule &,
 std::string encodeTemplateModule(const CompiledTemplateModule &);
 CompiledTemplateModule decodeTemplateModule(std::string_view);
 inline constexpr std::string_view compiledTemplateMagic =
-    "gti.template-unit.3\n";
+    "gti.template-unit.5\n";
 } // namespace lang

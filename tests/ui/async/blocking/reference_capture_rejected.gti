@@ -1,0 +1,16 @@
+// A blocking job crosses to another thread, so it must own everything it
+// uses: a job that captures a reference is rejected.
+//@ check-fail
+//@ execution-profile: concurrent
+import std.async;
+import std.async.blocking;
+
+async int32_t go() {
+  int32_t local = 3;
+  auto job = await std::async::blocking([&local]() -> int32_t { return local; });  //~ ERROR GTI-S2046
+  return job ? job.value() : 0;
+}
+
+int main() {
+  return std::async::run(go());
+}

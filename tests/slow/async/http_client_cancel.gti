@@ -1,0 +1,59 @@
+// Cancelling an in-flight request aborts its transfer: the server here never
+// answers, and the request ends with errc::cancelled once the timeout asks it
+// to stop (libcurl notices within about a second). A host without the
+// libcurl backend skips the client side.
+//@ slow
+//@ reason: compiles std.http; the transfer abort takes about a second
+//@ run-pass
+//@ execution-profile: concurrent
+//@ exit-code: 0
+import std.async;
+import std.async.http;
+import std.async.tcp;
+import std.chrono;
+import std.http;
+import std.string;
+import std.tcp;
+
+// Accepts one connection and reads until the client hangs up.
+async int32_t stall(mut std::async::tcp::listener& server) {
+  auto accepted = await server.accept();
+  if (!accepted) {
+    return -1;
+  }
+  mut auto connection = std::move(accepted).value();
+  while (true) {
+    auto got = await connection.fill();
+    if (!got || got.value() == std::size_t(0)) {
+      return 0;
+    }
+    connection.consume(got.value());
+  }
+}
+
+async int32_t main_task() {
+  mut auto server = std::async::tcp::listen("127.0.0.1", uint16_t(0), 8).value();
+  uint16_t port = server.local_address().value().port();
+  auto stalled = stall(server);
+  std::string url = std::string("http://127.0.0.1:") + std::to_string(int32_t(port)) + std::string("/never");
+  auto request = std::async::http::get(url.view());
+  mut int32_t outcome = 9;
+  switch (await std::async::timeout(std::move(request), std::chrono::milliseconds(50))) {
+  case std::async::timed<expected<std::async::http::response, std::http::errc>>::finished(value):
+    outcome = !value.has_value() && value.error() == std::http::errc::backend_unavailable ? 0 : 1;
+    break;
+  case std::async::timed<expected<std::async::http::response, std::http::errc>>::expired(value):
+    outcome = !value.has_value() && value.error() == std::http::errc::cancelled ? 0 : 2;
+    break;
+  }
+  if (outcome == 0) {
+    [[discard]] await std::async::cancel(std::move(stalled));
+  } else {
+    [[discard]] await stalled;
+  }
+  return outcome;
+}
+
+int main() {
+  return std::async::run(main_task());
+}

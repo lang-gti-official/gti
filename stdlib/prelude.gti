@@ -26,6 +26,17 @@ namespace gti_internal {
   class c_ptrdiff_t {};
   class c_intptr_t {};
   class c_uintptr_t {};
+  // The wake handle of a suspended async frame (RFC 0015): a copyable,
+  // possibly empty reference to the frame header. Bound like the types above.
+  class async_waker {};
+  // What a task's borrows designate (RFC 0015): the referents of its
+  // call's reference and borrowed-state arguments. Never constructed.
+  class async_borrows {};
+  // The must-finish token of a task group (async slice 3): one slot of the
+  // std.async group registry. Like a task it cannot be dropped on a normal
+  // path, so the group that owns it must be awaited; unlike a task it holds
+  // no loans. Bound like the types above.
+  class async_group {};
 
   // The identity-bound public logical-size check raises index_out_of_bounds
   // when `index >= size`, so container indexing reports the logical bound
@@ -262,6 +273,21 @@ namespace std {
     To from(From value);
   };
 
+  /// The running or finished body of a call to an `async` function returning
+  /// `T` (RFC 0015). A task is move-only and stays on the thread that
+  /// started it; it must be awaited before its scope ends. Its representation
+  /// is the compiler-owned frame. The task holds the borrows of its call's
+  /// reference and borrowed-state arguments until it is consumed; the one
+  /// stored reference below is the path those loans designate. It is never
+  /// initialized or read: the frame keeps the references themselves.
+  [[no_transfer, no_share]] class task<T> {
+    mut gti_internal::async_borrows& borrows;
+    task(mut gti_internal::async_borrows& borrows) : borrows(borrows) {}
+  public:
+    task(task<T>& other) = delete;
+    ~task() = default;
+  };
+
   /// Writes `value` to standard output without adding a newline.
   [[track_caller]]
   void print(string_view value) {
@@ -375,6 +401,62 @@ namespace std {
     print(value);
     print("\n");
   }
+}
+
+// Async frames (RFC 0015). The intrinsics operate on compiler-owned
+// frames: each is a fixed-offset read or write of the frame header and
+// cannot fail. Every scheduling policy (the run queue, who is woken and
+// when) is ordinary `std.async` source over these fields; the compiler only
+// calls that unit's completion hook when a body returns.
+namespace gti_internal {
+  bool async_task_ready<T>(std::task<T>& task);
+  // The task's frame as a non-owning handle.
+  gti_internal::async_waker async_task_frame<T>(std::task<T>& task);
+  // Moves the finished result out and releases the frame.
+  T async_task_take<T>(std::task<T> task);
+  // Ends the task's obligation without completing it and returns its frame,
+  // which keeps running. Sound only for a task that holds no loan: std.async
+  // releases tasks only through an [[unborrowed(...)]] parameter.
+  gti_internal::async_waker async_task_release<T>(std::task<T> task);
+  // Re-wraps a released frame that std.async knows holds a `T` result.
+  std::task<T> async_task_adopt<T>(gti_internal::async_waker frame);
+  // A group token for registry slot `slot`, its slot, and the end of its
+  // obligation (it returns the slot).
+  gti_internal::async_group async_group_make(uint64_t slot);
+  uint64_t async_group_slot(gti_internal::async_group& group);
+  uint64_t async_group_release(gti_internal::async_group group);
+  gti_internal::async_waker async_waker_none();
+  bool async_waker_is_none(gti_internal::async_waker waker);
+  // Whether the frame's body has returned.
+  bool async_waker_done(gti_internal::async_waker waker);
+  gti_internal::async_waker async_waker_next(gti_internal::async_waker waker);
+  void async_waker_set_next(gti_internal::async_waker waker, gti_internal::async_waker next);
+  // Header fields that only std.async reads and writes; the compiler
+  // zero-initializes them when it creates a frame.
+  gti_internal::async_waker async_waker_waiter(gti_internal::async_waker waker);
+  void async_waker_set_waiter(gti_internal::async_waker waker, gti_internal::async_waker waiter);
+  gti_internal::async_waker async_waker_wait(gti_internal::async_waker waker);
+  void async_waker_set_wait(gti_internal::async_waker waker, gti_internal::async_waker wait);
+  gti_internal::async_waker async_waker_sibling(gti_internal::async_waker waker);
+  void async_waker_set_sibling(gti_internal::async_waker waker, gti_internal::async_waker sibling);
+  uint8_t async_waker_flags(gti_internal::async_waker waker);
+  void async_waker_set_flags(gti_internal::async_waker waker, uint8_t flags);
+  uint8_t async_waker_park(gti_internal::async_waker waker);
+  void async_waker_set_park(gti_internal::async_waker waker, uint8_t park);
+  uint64_t async_waker_wait_token(gti_internal::async_waker waker);
+  void async_waker_set_wait_token(gti_internal::async_waker waker, uint64_t token);
+  uint64_t async_waker_group(gti_internal::async_waker waker);
+  void async_waker_set_group(gti_internal::async_waker waker, uint64_t group);
+  // Runs the frame until it next suspends or completes.
+  void async_waker_resume(gti_internal::async_waker waker);
+  // Makes a failure report on this thread call std.async's completion hook
+  // as a report request, which names the frames to list with `async_waker_report`:
+  // first the running frame, then each frame with a pending `await`,
+  // innermost first.
+  void async_report_begin();
+  void async_waker_report(gti_internal::async_waker waker);
+  // Whether this thread is running failure cleanup.
+  bool async_failure_cleanup_active();
 }
 
 // Results are ordinary source classes in the global prelude vocabulary.

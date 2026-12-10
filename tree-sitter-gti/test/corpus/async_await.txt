@@ -1,0 +1,161 @@
+==================
+Async declarations and prefix await
+==================
+
+async int32_t answer() { return 42; }
+struct Client {
+  static async int32_t fetch(int32_t id) { return ?await answer(); }
+};
+
+---
+
+(source_file
+  (function_declaration
+    (type
+      (primitive_type))
+    (identifier)
+    (parameter_clause)
+    (block
+      (return_statement
+        (initializer_expression
+          (primary_expression
+            (literal
+              (integer_literal)))))))
+  (class_declaration
+    (identifier)
+    (class_body
+      (method_declaration
+        (type
+          (primitive_type))
+        (identifier)
+        (parameter_clause
+          (parameter
+            (type
+              (primitive_type))
+            (identifier)))
+        (block
+          (return_statement
+            (initializer_expression
+              (unary_expression
+                (unary_expression
+                  (call_expression
+                    (primary_expression
+                      (identifier))
+                    (argument_list)))))))))))
+
+==================
+Async as a later path segment
+==================
+
+import std.async;
+namespace lib::async {}
+async int32_t run() { return std::async::run(lib::async::answer()); }
+
+---
+
+(source_file
+  (import_declaration
+    (module_name
+      (identifier)
+      (identifier)))
+  (namespace_declaration
+    (identifier)
+    (identifier)
+    (namespace_body))
+  (function_declaration
+    (type
+      (primitive_type))
+    (identifier)
+    (parameter_clause)
+    (block
+      (return_statement
+        (initializer_expression
+          (call_expression
+            (primary_expression
+              (scoped_identifier
+                (scoped_identifier
+                  (identifier)
+                  (identifier))
+                (identifier)))
+            (argument_list
+              (call_expression
+                (primary_expression
+                  (scoped_identifier
+                    (scoped_identifier
+                      (identifier)
+                      (identifier))
+                    (identifier)))
+                (argument_list)))))))))
+
+==================
+Async in a module header
+==================
+
+export module lib.async;
+import lib.async.io;
+
+---
+
+(source_file
+  (module_declaration
+    (module_name
+      (identifier)
+      (identifier)))
+  (import_declaration
+    (module_name
+      (identifier)
+      (identifier)
+      (identifier))))
+
+==================
+Async lambdas
+==================
+
+async void demo(int32_t n) {
+  auto f = async [n](int32_t b) -> int32_t { return n; };
+  await async [] () -> void {}();
+}
+
+---
+
+(source_file
+  (function_declaration
+    (type)
+    (identifier)
+    (parameter_clause
+      (parameter
+        (type
+          (primitive_type))
+        (identifier)))
+    (block
+      (variable_declaration
+        (type)
+        (identifier)
+        (initializer_expression
+          (primary_expression
+            (lambda_expression
+              (lambda_capture_list
+                (lambda_capture
+                  (identifier)))
+              (parameter_clause
+                (parameter
+                  (type
+                    (primitive_type))
+                  (identifier)))
+              (type
+                (primitive_type))
+              (block
+                (return_statement
+                  (initializer_expression
+                    (primary_expression
+                      (identifier)))))))))
+      (expression_statement
+        (unary_expression
+          (call_expression
+            (primary_expression
+              (lambda_expression
+                (lambda_capture_list)
+                (parameter_clause)
+                (type)
+                (block)))
+            (argument_list)))))))

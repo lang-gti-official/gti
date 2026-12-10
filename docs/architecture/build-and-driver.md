@@ -3913,7 +3913,7 @@ checks an independent packaging receipt covering its
 complete bytes before the source loader can resolve its imports. The full
 artifact digest also participates in the consumer's build identity.
 
-The inner `gti.template-unit.3` recipe also snapshots `embed_bytes` inputs.
+The inner `gti.template-unit.5` recipe also snapshots `embed_bytes` inputs.
 Each record retains its authored keyword offset and literal spelling; repeated
 uses share one archived payload. Records must be ordered and bounded; aliases
 refer only to earlier validated storage. The source loader supplies producer bytes

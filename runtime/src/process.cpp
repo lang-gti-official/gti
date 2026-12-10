@@ -1,4 +1,5 @@
 #include "gti/runtime.h"
+#include "gti/tcp.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -169,12 +170,35 @@ extern "C" gti_process_error_v1 gti_rt_process_run_v1(
     (void)close(errorPipe[0]);
 
     int status = 0;
-    while (waitpid(child, &status, 0) == -1) {
-      if (errno == EINTR) {
-        continue;
+    bool cancelled = false;
+    const int stopDescriptor = gti_rt_tcp_job_stop_descriptor_v1();
+    while (stopDescriptor >= 0 && !cancelled) {
+      // A blocking job checks its stop descriptor while the child runs.
+      const pid_t observed = waitpid(child, &status, WNOHANG);
+      if (observed == child)
+        break;
+      if (observed == -1 && errno != EINTR) {
+        *nativeCode = errno;
+        return GTI_PROCESS_WAIT_FAILED_V1;
       }
-      *nativeCode = errno;
-      return GTI_PROCESS_WAIT_FAILED_V1;
+      pollfd stop{stopDescriptor, POLLIN, 0};
+      if (poll(&stop, 1, 10) > 0 &&
+          (stop.revents & (POLLIN | POLLHUP | POLLERR))) {
+        cancelled = true;
+        (void)kill(child, SIGKILL);
+      }
+    }
+    if (stopDescriptor < 0 || cancelled) {
+      while (waitpid(child, &status, 0) == -1) {
+        if (errno == EINTR) {
+          continue;
+        }
+        *nativeCode = errno;
+        return GTI_PROCESS_WAIT_FAILED_V1;
+      }
+    }
+    if (cancelled) {
+      return GTI_PROCESS_CANCELLED_V1;
     }
     if (!readSucceeded) {
       *nativeCode = pipeError;
@@ -408,6 +432,7 @@ gti_rt_process_output_v1(gti_c_string_view arguments,
     for (auto &p : pipes)
       p.closeEnd(1);
     const auto start = std::chrono::steady_clock::now();
+    const int stopDescriptor = gti_rt_tcp_job_stop_descriptor_v1();
     bool observed = false;
     int executeError = 0;
     std::size_t errorSize = 0;
@@ -434,20 +459,27 @@ gti_rt_process_output_v1(gti_c_string_view arguments,
         child.stop();
         break;
       }
-      pollfd fds[3]{};
+      pollfd fds[4]{};
       bool open = false;
       for (int i = 0; i < 3; ++i) {
         fds[i] = {pipes[i].ends[0], POLLIN, 0};
         open |= fds[i].fd >= 0;
       }
+      // A blocking job's stop descriptor ends the capture like a timeout.
+      fds[3] = {stopDescriptor, POLLIN, 0};
       if (!open && observed)
         break;
-      int ready = poll(fds, 3, 10);
+      int ready = poll(fds, 4, 10);
       if (ready < 0) {
         if (errno == EINTR)
           continue;
         *nativeCode = errno;
         return GTI_PROCESS_WAIT_FAILED_V1;
+      }
+      if (fds[3].fd >= 0 && (fds[3].revents & (POLLIN | POLLHUP | POLLERR))) {
+        result->stopped = 3;
+        child.stop();
+        break;
       }
       for (int i = 0; i < 3; ++i) {
         if (fds[i].fd < 0 ||
@@ -501,6 +533,8 @@ gti_rt_process_output_v1(gti_c_string_view arguments,
       return GTI_PROCESS_WAIT_FAILED_V1;
     }
     child.owned = false;
+    if (result->stopped == 3)
+      return GTI_PROCESS_CANCELLED_V1;
     if (errorSize) {
       if (errorSize != sizeof(executeError))
         return GTI_PROCESS_WAIT_FAILED_V1;

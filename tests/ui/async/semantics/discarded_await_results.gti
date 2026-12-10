@@ -1,0 +1,26 @@
+// An 'await' statement follows the call rule for results: a non-void awaited
+// result must be used or explicitly discarded with '[[discard]]' (GTI-S2009),
+// whether it comes from a task or another awaitable. '[[discard]]' still
+// needs a call or an 'await' with a non-void result.
+import std.async;
+import std.chrono;
+
+struct Reply {
+  int32_t code;
+};
+async Reply answer() {
+  Reply reply{.code = 42};
+  return reply;
+}
+async void notify() {}
+async int32_t ignored() {
+  await answer();  //~ ERROR GTI-S2009 The result of 'await' must be used
+  (await answer());  //~ ERROR GTI-S2009
+  std::task<Reply> later = answer();
+  await later;  //~ ERROR GTI-S2009
+  await std::async::sleep(std::chrono::milliseconds(1));  //~ ERROR GTI-S2009
+  [[discard]] await notify();  //~ ERROR GTI-S2000 cannot be applied to a void 'await'
+  [[discard]] 1 + 2;  //~ ERROR GTI-S2000 a function call or an 'await'
+  return 0;
+}
+int main() { return 0; }

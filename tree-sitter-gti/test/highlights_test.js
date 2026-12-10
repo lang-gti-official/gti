@@ -839,3 +839,13 @@ const codegenRow = fixtureLines.findIndex((line) => line.includes("int hinted_hi
 requireCapture(codegenRow, "inline", "attribute");
 requireCapture(codegenRow, "cold", "attribute");
 requireCapture(fixtureLines.findIndex((line) => line.includes("int boundary_highlight")), "noinline", "attribute");
+
+// Draft RFC 0015 keywords: the declaration specifier and the prefix operator.
+const asyncRow = fixtureLines.findIndex((line) => line.includes("int32_t awaited_highlight"));
+requireCapture(asyncRow, "async", "keyword.coroutine");
+requireCapture(asyncRow, "await", "keyword.coroutine");
+requireCapture(asyncRow, "awaited_highlight", "function");
+// A later path segment spelled `async` is a namespace name, not the keyword.
+const asyncPathRow = fixtureLines.findIndex((line) => line.includes("async_path_highlight"));
+requireCaptureCount(asyncPathRow, "async", "keyword.coroutine", 1);
+requireCaptureCount(asyncPathRow, "async", "module", 1);

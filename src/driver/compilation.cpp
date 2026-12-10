@@ -237,6 +237,61 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
     result.optimizationReport = optimizedProgram.report;
   }
 
+  // Draft RFC 0015: a completing frame calls the scheduler's completion
+  // hook, which `std.async` declares.
+  // Synchronous code consumes a task only through `std::async::run`, so an
+  // executable whose async bodies are reachable imports that module. A frame
+  // without the target (an async body kept for a program that lacks the run
+  // queue) stops here with a source diagnostic instead of reaching a backend.
+  std::vector<Diagnostic> asyncStops;
+  const auto asyncStop = [&](std::optional<SourceSpan> span) {
+    if (!span) {
+      const SourceUnit *entryUnit =
+          std::as_const(frontend.sourceGraph)
+              .findUnit(frontend.sourceGraph.entryUnit());
+      span = SourceSpan{entryUnit ? entryUnit->path.string()
+                                  : request.entry().string(),
+                        0, 0, 1};
+    }
+    asyncStops.push_back(makeDiagnostic(
+        "GTI-S2131", DiagnosticPhase::Semantics, *span,
+        "An async function in a program needs the task run queue: import "
+        "std.async and start the outermost task with std::async::run."));
+  };
+  for (const MirLambdaInstance &instance :
+       optimizedProgram.mir.lambdaInstances()) {
+    if (!instance.async || instance.async->completionTarget)
+      continue;
+    const HirLambda *source = frontend.hir.findLambda(instance.id);
+    asyncStop(source != nullptr && source->source != nullptr &&
+                      source->source->asyncKeyword()
+                  ? std::optional{tokenSpan(*source->source->asyncKeyword())}
+                  : std::nullopt);
+  }
+  for (const MirFunctionInstance &instance :
+       optimizedProgram.mir.functionInstances()) {
+    if (!instance.async || instance.async->completionTarget)
+      continue;
+    std::optional<SourceSpan> span;
+    if (const HirFunctionInstance *source =
+            instance.id <= frontend.hir.functionInstances().size()
+                ? &frontend.hir.functionInstances()[instance.id - 1]
+                : nullptr;
+        source != nullptr && source->id == instance.id &&
+        source->source != nullptr)
+      span = tokenSpan(source->source->name());
+    asyncStop(std::move(span));
+  }
+  if (!asyncStops.empty()) {
+    result.status = CompilationStatus::FrontendFailure;
+    result.sources = std::move(frontend.sources);
+    result.diagnostics = std::move(frontend.diagnostics);
+    result.diagnostics.insert(result.diagnostics.end(),
+                              std::make_move_iterator(asyncStops.begin()),
+                              std::make_move_iterator(asyncStops.end()));
+    return result;
+  }
+
   std::string backendName = "unknown";
   try {
     backendName = backend.name();
