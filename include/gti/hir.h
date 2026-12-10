@@ -588,6 +588,8 @@ struct HirEnumerator {
   std::vector<SemanticType> payloadTypes;
   std::vector<SymbolId> payloadSymbols;
   std::vector<bool> payloadRequiresActiveCleanup;
+  // By payload: written `std::string_view<static>` (L-OWN-02).
+  std::vector<bool> payloadStaticText;
 };
 
 struct HirEnum {
@@ -609,6 +611,8 @@ struct HirClassField {
   std::optional<HirValueId> initializer;
   BindingInfo info;
   bool requiresActiveCleanup = false;
+  // Written `std::string_view<static>`: holds only ownerless text (L-OWN-02).
+  bool staticText = false;
 };
 
 struct HirBaseInstance {

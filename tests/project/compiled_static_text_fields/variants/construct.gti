@@ -1,0 +1,9 @@
+// A local owner's text cannot reach a compiled package's static text field.
+import styles;
+import std.format;
+import std.string;
+int main() {
+  std::string owner = std::format("{}deg", 30);
+  styles::Item item = styles::Item(owner.view());
+  return int(item.text.size());
+}

@@ -2307,6 +2307,8 @@ auto SemanticVisitor::Impl::resolveEnumPayloads() -> void {
       payloadTypes.reserve(enumerator.payload.size());
       std::vector<SymbolId> payloadSymbols;
       payloadSymbols.reserve(enumerator.payload.size());
+      std::vector<bool> payloadStaticText;
+      payloadStaticText.reserve(enumerator.payload.size());
       std::unordered_set<std::string> payloadNames;
       for (const Parameter &parameter : enumerator.payload) {
         validateType(parameter.type);
@@ -2350,6 +2352,10 @@ auto SemanticVisitor::Impl::resolveEnumPayloads() -> void {
             qualifiedName(info.namespaceScope, info.name.lexeme) +
                 "::" + enumerator.name.lexeme + "::" + parameter.name.lexeme,
             type, parameter.mutability == Mutability::Mutable));
+        payloadStaticText.push_back(
+            staticTextDeclaration(parameter.type, type));
+        if (payloadStaticText.back())
+          staticTextSymbols.insert(payloadSymbols.back());
       }
       if (found != info.enumerators.end()) {
         found->second.payloadTypes = payloadTypes;
@@ -2361,7 +2367,8 @@ auto SemanticVisitor::Impl::resolveEnumPayloads() -> void {
            .explicitValue = enumerator.initializer != nullptr,
            .variantIndex = variantIndex,
            .payloadTypes = std::move(payloadTypes),
-           .payloadSymbols = std::move(payloadSymbols)});
+           .payloadSymbols = std::move(payloadSymbols),
+           .payloadStaticText = std::move(payloadStaticText)});
     }
     semanticModel.recordEnumType(
         *info.declaration,
@@ -11244,12 +11251,19 @@ auto SemanticVisitor::Impl::recordClassTypes() -> void {
       // Field projections cross concrete-analysis snapshots. Establish their
       // declaration identity before any body/query worker can allocate a
       // snapshot-local symbol for a not-yet-visited class declaration.
+      SymbolId symbol = 0;
       if (member != owner.members.end())
-        toolingSymbolFor(member->second.symbol);
-      fields.push_back({.declaration = field.declaration,
-                        .type = member == owner.members.end()
+        symbol = toolingSymbolFor(member->second.symbol);
+      const SemanticType type = member == owner.members.end()
                                     ? SemanticType::Unknown
-                                    : member->second.symbol.type});
+                                    : member->second.symbol.type;
+      const bool staticText =
+          staticTextDeclaration(field.declaration->type(), type);
+      if (staticText && symbol != 0)
+        staticTextSymbols.insert(symbol);
+      fields.push_back({.declaration = field.declaration,
+                        .type = type,
+                        .staticText = staticText});
     }
     staticFields.reserve(owner.staticFields.size());
     for (const FieldInfo &field : owner.staticFields) {

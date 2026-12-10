@@ -1384,6 +1384,9 @@ struct MirClassFieldInfo {
   AccessMode access = AccessMode::ReadOnly;
   DropKind dropKind = DropKind::Trivial;
   bool requiresActiveCleanup = false;
+  // Written `std::string_view<static>`: every write into it is a checked
+  // ownerless text write, so it holds no owner dependency (L-OWN-02).
+  bool staticText = false;
 
   friend bool operator==(const MirClassFieldInfo &,
                          const MirClassFieldInfo &) = default;
@@ -2008,6 +2011,12 @@ struct MirPayloadEnumVariant {
   std::vector<SemanticType> payloadTypes;
   std::vector<SymbolId> payloadSymbols;
   std::vector<bool> payloadRequiresActiveCleanup;
+  // By payload: written `std::string_view<static>` (L-OWN-02).
+  std::vector<bool> payloadStaticText;
+
+  [[nodiscard]] bool staticTextPayload(std::size_t index) const {
+    return index < payloadStaticText.size() && payloadStaticText[index];
+  }
 
   friend bool operator==(const MirPayloadEnumVariant &,
                          const MirPayloadEnumVariant &) = default;

@@ -8127,8 +8127,10 @@ auto SemanticVisitor::Impl::analyzePayloadConstruction(
         isOwnerDependentTextExpression(call.arguments()[index]) &&
         std::find(inputs.begin(), inputs.end(),
                   call.arguments()[index].get()) == inputs.end()) {
+      // A static text payload holds only ownerless text (L-OWN-02).
       const SymbolId payload =
-          publishable && index < variant->payloadSymbols.size()
+          publishable && index < variant->payloadSymbols.size() &&
+                  !staticTextSymbol(variant->payloadSymbols[index])
               ? variant->payloadSymbols[index]
               : 0;
       const auto dependencies =
@@ -8145,9 +8147,23 @@ auto SemanticVisitor::Impl::analyzePayloadConstruction(
                                .origin = BorrowOriginKind::Argument,
                                .parameter = index,
                                .access = AccessMode::ReadOnly});
-      else
+      else if (const bool staticPayload =
+                   enumeration && variant != enumeration->enumerators.end() &&
+                   index < variant->payloadSymbols.size() &&
+                   staticTextSymbol(variant->payloadSymbols[index]);
+               staticPayload &&
+               requireOwnerlessTextParameter(call.arguments()[index])) {
+        // A formal stored in a static text payload requires ownerless text
+        // at every call instead (L-OWN-02).
+      } else {
         reportOwnerDependentTextStorage(call.arguments()[index],
                                         "stored in a payload-enum field");
+        if (staticPayload)
+          diagnostics.back().hints.insert(
+              diagnostics.back().hints.begin(),
+              "The payload is declared 'std::string_view<static>', so it "
+              "holds only ownerless text such as a literal-backed view.");
+      }
     }
     if (actual != SemanticType::Unknown &&
         !callArgumentMatches(enumerator.payloadTypes[index], actual,

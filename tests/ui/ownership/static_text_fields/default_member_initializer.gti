@@ -1,0 +1,21 @@
+// A default member initializer of a std::string_view<static> field requires
+// ownerless text; a literal is accepted.
+import std.string;
+
+std::string global_text{"global"};
+
+struct Dynamic {
+  std::string_view<static> text = global_text.view();  //~ ERROR GTI-S2045
+  Dynamic() = default;
+};
+
+struct Literal {
+  std::string_view<static> text = "literal";
+  Literal() = default;
+};
+
+int main() {
+  Dynamic dynamic{};
+  Literal literal{};
+  return int(dynamic.text.size() + literal.text.size());
+}

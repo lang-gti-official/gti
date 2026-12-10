@@ -1,0 +1,28 @@
+// A constructor that stores a view in a std::string_view<static> field
+// requires ownerless text at every call: a local owner's view is rejected,
+// a literal or a std::string_view<static> parameter is accepted.
+import std.format;
+import std.string;
+
+struct Item {
+  std::string_view<static> text;
+  Item(std::string_view<static> text) : text(text) {}
+};
+
+Item make(std::string_view<static> text) { return Item(text); }
+
+int main() {
+  std::string owner = std::format("{}deg", 30);
+  Item dynamic = Item(owner.view());  //~ ERROR GTI-S2045
+  std::string_view view = owner.view();
+  Item viewed = Item(view);  //~ ERROR GTI-S2045
+  Item forwarded = make(owner.view());  //~ ERROR GTI-S2045
+  Item literal = Item("literal");
+  Item made = make("made");
+  std::println(dynamic.text);
+  std::println(viewed.text);
+  std::println(forwarded.text);
+  std::println(literal.text);
+  std::println(made.text);
+  return 0;
+}

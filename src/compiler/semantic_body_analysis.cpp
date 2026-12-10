@@ -11047,9 +11047,18 @@ auto SemanticVisitor::Impl::analyzeDesignatedInitializer(
                                .origin = BorrowOriginKind::Argument,
                                .parameter = index,
                                .access = AccessMode::ReadOnly});
+      } else if (staticTextSymbol(field) &&
+                 requireOwnerlessTextParameter(expr.arguments()[i])) {
+        // A formal stored in a static text field requires ownerless text at
+        // every call instead (L-OWN-02).
       } else {
         reportOwnerDependentTextStorage(expr.arguments()[i],
                                         "stored in a field");
+        if (staticTextSymbol(field))
+          diagnostics.back().hints.insert(
+              diagnostics.back().hints.begin(),
+              "The field is declared 'std::string_view<static>', so it holds "
+              "only ownerless text such as a literal-backed view.");
         if (restrictedOwner)
           diagnostics.back().hints.insert(
               diagnostics.back().hints.begin(),
@@ -14245,6 +14254,11 @@ auto SemanticVisitor::Impl::visitSetExpr(const Set &expr) -> void {
       isOwnerDependentTextExpression(expr.value()) &&
       !requireOwnerlessTextParameter(expr.value())) {
     reportOwnerDependentTextStorage(expr.value(), "stored in a field");
+    if (staticTextSymbol(toolingSymbolFor(resolvedMember)))
+      diagnostics.back().hints.insert(
+          diagnostics.back().hints.begin(),
+          "The field is declared 'std::string_view<static>', so it holds "
+          "only ownerless text such as a literal-backed view.");
   }
   const bool directSelfMove =
       samePlace(targetPlace, movedSourcePlace(expr.value()));

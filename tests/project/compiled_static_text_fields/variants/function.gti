@@ -1,0 +1,10 @@
+// A compiled function that stores its parameter in a static text field
+// requires ownerless text at each call.
+import styles;
+import std.format;
+import std.string;
+int main() {
+  std::string owner = std::format("{}deg", 30);
+  styles::Utility utility = styles::make(owner.view());
+  return int(utility.item.text.size());
+}

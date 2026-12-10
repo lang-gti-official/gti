@@ -406,11 +406,12 @@ MirLowerer::lowerProgram(const HirProgram &source,
                                enumeration.requiresActiveCleanup};
     lowered.variants.reserve(enumeration.enumerators.size());
     for (const HirEnumerator &variant : enumeration.enumerators) {
-      lowered.variants.push_back({.variantIndex = variant.variantIndex,
-                                  .payloadTypes = variant.payloadTypes,
-                                  .payloadSymbols = variant.payloadSymbols,
-                                  .payloadRequiresActiveCleanup =
-                                      variant.payloadRequiresActiveCleanup});
+      lowered.variants.push_back(
+          {.variantIndex = variant.variantIndex,
+           .payloadTypes = variant.payloadTypes,
+           .payloadSymbols = variant.payloadSymbols,
+           .payloadRequiresActiveCleanup = variant.payloadRequiresActiveCleanup,
+           .payloadStaticText = variant.payloadStaticText});
     }
     result.program.payloadEnums_.push_back(std::move(lowered));
   }
@@ -463,7 +464,8 @@ MirLowerer::lowerProgram(const HirProgram &source,
            .type = field.info.type,
            .access = field.info.access,
            .dropKind = field.info.traits.drop,
-           .requiresActiveCleanup = field.requiresActiveCleanup});
+           .requiresActiveCleanup = field.requiresActiveCleanup,
+           .staticText = field.staticText});
       if (field.info.traits.drop != DropKind::Lexical) {
         continue;
       }

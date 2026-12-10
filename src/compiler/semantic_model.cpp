@@ -338,6 +338,18 @@ SemanticAnalysisSeal makeSemanticAnalysisSeal(const Program &program,
   return result;
 }
 
+bool staticTextDeclaration(const TypeRef &written,
+                           const SemanticType &resolved) {
+  // Only the direct view spelling: a lifetime inside a generic argument, an
+  // alias or another lifetime keeps the ordinary text field rules.
+  return resolved.kind == SemanticType::StringView &&
+         written.lifetimeArguments.size() == 1 &&
+         written.lifetimeArguments.front().name.segments.size() == 1 &&
+         written.lifetimeArguments.front().name.last().lexeme == "static" &&
+         !written.reference && written.pointers.empty() &&
+         written.arrayExtents.empty() && !written.packExpansion;
+}
+
 bool SemanticAnalysisSeal::matchesProgram(const Program &program,
                                           const TargetInfo &candidate) const {
   if (!matchesTarget(candidate)) {

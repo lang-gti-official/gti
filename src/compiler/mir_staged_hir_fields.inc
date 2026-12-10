@@ -24,7 +24,7 @@ MIR_RECEIPT_FIELDS(HirCallableSignature, source, returnType, parameterTypes,
                    requiredCapability, selectedCapability, functionTarget,
                    lambdaTarget, nativeCalleeType)
 MIR_RECEIPT_FIELDS(HirClassField, declaration, binding, initializer, info,
-                   requiresActiveCleanup)
+                   requiresActiveCleanup, staticText)
 MIR_RECEIPT_FIELDS(
     HirClassInstance, id, sourceUnit, declaration, source, typeArguments,
     valueArguments, instantiationSite, type, traits, compilerCapability,
@@ -68,7 +68,7 @@ MIR_RECEIPT_FIELDS(HirEnum, declaration, type, sourceUnit, source,
                    requiresActiveCleanup, payload)
 #define HIR_ENUMERATOR_MEMBERS(idOf) \
   source, value, variantIndex, payloadTypes, idOf(Symbol, payloadSymbols), \
-      payloadRequiresActiveCleanup
+      payloadRequiresActiveCleanup, payloadStaticText
 MIR_LABELED_RECORD(HirEnumerator, HIR_ENUMERATOR_MEMBERS)
 #undef HIR_ENUMERATOR_MEMBERS
 MIR_RECEIPT_FIELDS(HirFullExpression, id, statement, constructorInitializer,

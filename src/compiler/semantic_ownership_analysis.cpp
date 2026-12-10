@@ -1968,6 +1968,10 @@ auto SemanticVisitor::Impl::textPublicationOwner(const SemanticType &type) const
          owner->bases.empty() && !owner->polymorphic;
 }
 
+auto SemanticVisitor::Impl::staticTextSymbol(SymbolId symbol) const -> bool {
+  return symbol != 0 && staticTextSymbols.contains(symbol);
+}
+
 auto SemanticVisitor::Impl::holdsText(const SemanticType &type) const -> bool {
   return type.kind == SemanticType::StringView ||
          type.kind == SemanticType::CString || nestedTextClass(type);
@@ -1992,6 +1996,10 @@ auto SemanticVisitor::Impl::nestedTextClass(const SemanticType &type,
             : owner->members.find(field.declaration->name().lexeme);
     if (member == owner->members.end() || member->second.symbol.staticMember)
       continue;
+    // A static text field or payload holds only ownerless text (L-OWN-02).
+    if (staticTextSymbol(
+            symbolForDeclaration(member->second.symbol.declaration)))
+      continue;
     const auto fieldType =
         substituteType(member->second.symbol.type, classSubstitution(type));
     if (text(fieldType))
@@ -2001,8 +2009,10 @@ auto SemanticVisitor::Impl::nestedTextClass(const SemanticType &type,
       continue;
     const auto substitution = enumSubstitution(fieldType);
     for (const auto &variant : enumeration->enumerators)
-      for (const auto &payload : variant.payloadTypes)
-        if (text(substituteType(payload, substitution)))
+      for (std::size_t index = 0; index < variant.payloadTypes.size(); ++index)
+        if ((index >= variant.payloadSymbols.size() ||
+             !staticTextSymbol(variant.payloadSymbols[index])) &&
+            text(substituteType(variant.payloadTypes[index], substitution)))
           return true;
   }
   return false;
@@ -2652,7 +2662,9 @@ auto SemanticVisitor::Impl::directTextFieldSymbols(const SemanticType &type,
       continue;
     const SymbolId field =
         symbolForDeclaration(member->second.symbol.declaration);
-    if (field != 0 &&
+    // A static text field holds only ownerless text: it never carries a
+    // published owner dependency (L-OWN-02).
+    if (field != 0 && !staticTextSymbol(field) &&
         inlineTextStorage(
             substituteType(member->second.symbol.type, substitution),
             conditional))
@@ -3409,7 +3421,8 @@ auto SemanticVisitor::Impl::directTextField(const SemanticType &type,
                                             SymbolId field,
                                             bool conditional) const -> bool {
   const ClassInfo *owner = classInfo(type);
-  if (owner == nullptr || field == 0)
+  // A static text field holds only ownerless text (L-OWN-02).
+  if (owner == nullptr || field == 0 || staticTextSymbol(field))
     return false;
   const bool hasField = std::any_of(
       owner->fields.begin(), owner->fields.end(), [&](const FieldInfo &entry) {
@@ -3462,8 +3475,10 @@ auto SemanticVisitor::Impl::textFieldInitializerDependencies(
 auto SemanticVisitor::Impl::directTextPayload(const SemanticType &type,
                                               SymbolId payload) const -> bool {
   const auto enumeration = enumTypeFor(type);
+  // A static text payload holds only ownerless text (L-OWN-02).
   if (!enumeration || !enumeration->payload || payload == 0 ||
-      containsOpenTypeParameter(type) || containsBorrowedState(type))
+      staticTextSymbol(payload) || containsOpenTypeParameter(type) ||
+      containsBorrowedState(type))
     return false;
   const auto substitution = enumSubstitution(type);
   for (const auto &variant : enumeration->enumerators)
@@ -3988,6 +4003,10 @@ auto SemanticVisitor::Impl::hasMirRetainingReceiver(
              place.projections.begin(), place.projections.end(),
              [&](const auto &projection) {
                if (projection.kind == PlaceProjectionKind::Field) {
+                 // A static text field keeps the ownerless obligation: it
+                 // never holds a receiver-retained owner (L-OWN-02).
+                 if (staticTextSymbol(projection.field))
+                   return false;
                  const auto *field =
                      semanticModel.database().findSymbol(projection.field);
                  return field == nullptr ||
@@ -4034,8 +4053,10 @@ auto SemanticVisitor::Impl::relayReturnedTextFormal(
   const Expr *returned = contextualReturnValue;
   while (const auto *group = exprAs<Grouping>(returned))
     returned = group->expression() ? group->expression().get() : nullptr;
-  if (returned != &result || field == 0 || lambdaDepth != 0 ||
-      constructorDepth != 0 || destructorDepth != 0)
+  // A static text field publishes nothing, so its formal keeps the
+  // ownerless requirement (L-OWN-02).
+  if (returned != &result || field == 0 || staticTextSymbol(field) ||
+      lambdaDepth != 0 || constructorDepth != 0 || destructorDepth != 0)
     return false;
   auto index = ownerlessTextForwardingParameter(argument);
   const auto *function = currentFunctionInfo();
@@ -4754,6 +4775,13 @@ auto SemanticVisitor::Impl::relayConstructorTextField(
           : owner->members.find(input.initializer->target.name.last().lexeme);
   if (source == dependencies.end() || owner == nullptr ||
       member == owner->members.end())
+    return;
+  // A static text field or payload holds only ownerless text, so it never
+  // re-roots a dependency: the dependent argument stays unconsumed and is
+  // rejected (L-OWN-02).
+  if (input.payload != 0
+          ? staticTextSymbol(input.payload)
+          : staticTextSymbol(toolingSymbolFor(member->second.symbol)))
     return;
   std::vector<SymbolId> path{toolingSymbolFor(member->second.symbol)};
   if (input.payload != 0)
