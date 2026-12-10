@@ -805,7 +805,7 @@ Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
 Fact scalarReferenceFieldOwners(const MirBody &body, const State &state,
                                 MirPlaceId id, bool expired) {
   const auto *place = body.findPlace(id);
-  if (!place || place->foreignStorage ||
+  if (!place || place->foreignStorage || place->capture ||
       (place->root != MirPlaceRootKind::Binding &&
        place->root != MirPlaceRootKind::This) ||
       mirTypeMayHoldDependencies(place->type, place->traits) ||
