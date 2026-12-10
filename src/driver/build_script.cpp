@@ -91,6 +91,14 @@ scriptIdentity(const ProjectBuildPlan &project, const BuildScriptPlan &plan,
   for (const std::string &argument : plan.command) {
     identity.add("argv", argument);
   }
+  // Which packages the program imports, and through which aliases. Their
+  // file contents reach the program's own input record when it is compiled.
+  for (const PackageSourceRoot &root : plan.programSources) {
+    identity.add("program-source", root.identity);
+    for (const PackageSourceDependency &edge : root.dependencies)
+      identity.add("program-import", root.identity + ":" + edge.alias + "=" +
+                                         edge.targetIdentity);
+  }
 
   struct InputEntry {
     std::filesystem::path absolute;
@@ -621,17 +629,29 @@ std::optional<std::vector<std::string>> buildScriptCommand(
         .projectModelIdentity =
             "gti-build-script-host-v1:" + script.packageIdentity,
     };
+    for (const PackageSourceRoot &root : script.programSources)
+      for (const PackageSourceDependency &edge : root.dependencies)
+        hostCache->projectModelIdentity += "\nimport:" + root.identity + ":" +
+                                           edge.alias + "=" +
+                                           edge.targetIdentity;
   }
   const ExecutableBuildResult built = buildExecutable(ExecutableBuildRequest(
       CompilationRequest(*script.source, options.hostToolchain->standardLibrary,
                          TargetInfo::host(), OptimizationLevel::O0,
                          CppStandard::Cpp20)
           .withBackend(project.backend())
-          .withPackageSources({{.identity = script.packageIdentity,
-                                .name = script.packageName,
-                                .packageRoot = script.packageRoot,
-                                .sourceRoot = script.packageRoot,
-                                .packageVersion = script.packageVersion}}),
+          .withPackageSources(
+              script.programSources.empty()
+                  ? std::vector<PackageSourceRoot>{{.identity =
+                                                        script.packageIdentity,
+                                                    .name = script.packageName,
+                                                    .packageRoot =
+                                                        script.packageRoot,
+                                                    .sourceRoot =
+                                                        script.packageRoot,
+                                                    .packageVersion =
+                                                        script.packageVersion}}
+                  : script.programSources),
       *options.hostToolchain, generated, executable, options.hostCppCompiler,
       {}, false, true, options.verbose,
       ManagedOutputPolicy{.trustedRoot = project.workspaceRoot(),

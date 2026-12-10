@@ -2163,7 +2163,10 @@ ProjectAnalysisInputs resolveProjectAnalysisInputs(
         result.configuration.configurationFlags(),
         result.configuration.declaredConfigurationFlags());
   }
-  result.packageSourceRoots = facts.packageSourceRoots();
+  // A build program imports its build dependencies, not the program's.
+  const auto *buildProgram = facts.buildProgramSourceRoots(entryPath);
+  result.packageSourceRoots =
+      buildProgram ? *buildProgram : facts.packageSourceRoots();
   result.rawPointerAudit =
       rawPointerAuditOverride.value_or(profile->rawPointerAudit);
   result.rawPointerAuditLibraryFindings =

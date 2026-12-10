@@ -93,11 +93,12 @@ bool ResolvedProjectPackage::selectable() const {
   return membership != ProjectPackageMembership::Dependency;
 }
 
-ProjectWorkspace::ProjectWorkspace(std::filesystem::path root,
-                                   std::vector<ResolvedProjectPackage> packages,
-                                   std::string selectedIdentity,
-                                   bool declaredWorkspace)
+ProjectWorkspace::ProjectWorkspace(
+    std::filesystem::path root, std::vector<ResolvedProjectPackage> packages,
+    std::string selectedIdentity, bool declaredWorkspace,
+    std::vector<ResolvedProjectPackage> buildOnly)
     : workspaceRoot(std::move(root)), resolvedPackages(std::move(packages)),
+      buildOnlyResolvedPackages(std::move(buildOnly)),
       selectedPackageIdentity(std::move(selectedIdentity)),
       explicitWorkspace(declaredWorkspace) {}
 
@@ -111,6 +112,11 @@ const std::vector<ResolvedProjectPackage> &ProjectWorkspace::packages() const {
   return resolvedPackages;
 }
 
+const std::vector<ResolvedProjectPackage> &
+ProjectWorkspace::buildOnlyPackages() const {
+  return buildOnlyResolvedPackages;
+}
+
 const ResolvedProjectPackage &ProjectWorkspace::selectedPackage() const {
   return *findPackage(selectedPackageIdentity);
 }
@@ -122,7 +128,14 @@ ProjectWorkspace::findPackage(std::string_view identity) const {
                    [identity](const ResolvedProjectPackage &package) {
                      return package.identity() == identity;
                    });
-  return found == resolvedPackages.end() ? nullptr : &*found;
+  if (found != resolvedPackages.end())
+    return &*found;
+  const auto buildOnly = std::find_if(
+      buildOnlyResolvedPackages.begin(), buildOnlyResolvedPackages.end(),
+      [identity](const ResolvedProjectPackage &package) {
+        return package.identity() == identity;
+      });
+  return buildOnly == buildOnlyResolvedPackages.end() ? nullptr : &*buildOnly;
 }
 
 ProjectWorkspace
@@ -194,10 +207,14 @@ bool buildScriptApprovalCovers(const TransitiveBuildScriptApproval &approval,
              std::next(request.resolved.begin()), request.resolved.end());
 }
 
-std::vector<PackageSourceRoot> ProjectWorkspace::packageSourceRoots() const {
+namespace {
+std::vector<PackageSourceRoot>
+sourceRootsOf(const std::vector<const ResolvedProjectPackage *> &packages,
+              const std::filesystem::path &workspaceRoot) {
   std::vector<PackageSourceRoot> roots;
-  roots.reserve(resolvedPackages.size());
-  for (const ResolvedProjectPackage &package : resolvedPackages) {
+  roots.reserve(packages.size());
+  for (const ResolvedProjectPackage *owner : packages) {
+    const ResolvedProjectPackage &package = *owner;
     PackageSourceRoot root{
         .identity = package.identity(),
         .name = package.manifest.package().name,
@@ -247,6 +264,57 @@ std::vector<PackageSourceRoot> ProjectWorkspace::packageSourceRoots() const {
     for (auto &owner : generated)
       roots.push_back(std::move(owner));
   }
+  return roots;
+}
+} // namespace
+
+std::vector<PackageSourceRoot> ProjectWorkspace::packageSourceRoots() const {
+  std::vector<const ResolvedProjectPackage *> packages;
+  packages.reserve(resolvedPackages.size());
+  for (const ResolvedProjectPackage &package : resolvedPackages)
+    packages.push_back(&package);
+  return sourceRootsOf(packages, workspaceRoot);
+}
+
+std::vector<const ResolvedProjectPackage *>
+ProjectWorkspace::buildDependencyClosure(
+    const ResolvedProjectPackage &owner) const {
+  std::set<std::string> reachable;
+  std::vector<const ResolvedProjectPackage *> pending;
+  for (const auto &edge : owner.buildDependencies)
+    if (const auto *target = findPackage(edge.targetIdentity))
+      pending.push_back(target);
+  while (!pending.empty()) {
+    const auto *package = pending.back();
+    pending.pop_back();
+    if (!reachable.insert(package->identity()).second)
+      continue;
+    for (const auto &edge : package->dependencies)
+      if (const auto *child = findPackage(edge.targetIdentity))
+        pending.push_back(child);
+  }
+  std::vector<const ResolvedProjectPackage *> closure;
+  for (const auto *list : {&resolvedPackages, &buildOnlyResolvedPackages})
+    for (const auto &package : *list)
+      if (reachable.contains(package.identity()))
+        closure.push_back(&package);
+  return closure;
+}
+
+std::vector<PackageSourceRoot> ProjectWorkspace::buildProgramSourceRoots(
+    const ResolvedProjectPackage &owner) const {
+  PackageSourceRoot program{.identity = owner.identity(),
+                            .name = owner.manifest.package().name,
+                            .packageRoot = owner.manifest.packageRoot(),
+                            .sourceRoot = owner.manifest.packageRoot(),
+                            .packageVersion = owner.manifest.package().version};
+  for (const auto &edge : owner.buildDependencies)
+    program.dependencies.push_back(
+        {.alias = edge.alias, .targetIdentity = edge.targetIdentity});
+  std::vector<PackageSourceRoot> roots{std::move(program)};
+  auto closure = sourceRootsOf(buildDependencyClosure(owner), workspaceRoot);
+  roots.insert(roots.end(), std::make_move_iterator(closure.begin()),
+               std::make_move_iterator(closure.end()));
   return roots;
 }
 
@@ -484,7 +552,13 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
   std::optional<DependencyLockLoadResult> lockLoad;
   bool lockDiagnosticsReported = false;
   std::string gitExecutable;
-  std::vector<std::pair<std::size_t, ProjectDependency>> registryRequests;
+  // `build` marks a `[build-dependencies]` edge.
+  struct RegistryRequest {
+    std::size_t parent;
+    ProjectDependency dependency;
+    bool build = false;
+  };
+  std::vector<RegistryRequest> registryRequests;
   const auto dependencyLock = [&]() -> const DependencyLockLoadResult & {
     if (!lockLoad) {
       lockLoad = loadDependencyLock(workspaceRoot);
@@ -503,217 +577,224 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
       continue;
     }
 
-    std::set<std::string> dependencyRoots;
-    const std::vector<ProjectDependency> dependencies =
-        packages[packageIndex].manifest.dependencies();
-    for (const ProjectDependency &dependency : dependencies) {
-      if (dependency.registry) {
-        registryRequests.emplace_back(packageIndex, dependency);
-        continue;
-      }
-      std::filesystem::path targetRoot = dependency.packageRoot;
-      std::optional<GitSourceKey> gitSource;
-      std::string gitChecksum;
-      const LockedGitPackage *locked = nullptr;
-      if (dependency.git) {
-        const GitSourceKey key{.url = dependency.git->url,
-                               .revision = dependency.git->revision};
-        if (!dependencyRoots.insert("git+" + key.url + "#" + key.revision)
-                 .second) {
+    for (const bool build : {false, true}) {
+      std::set<std::string> dependencyRoots;
+      const std::vector<ProjectDependency> dependencies =
+          build ? packages[packageIndex].manifest.buildDependencies()
+                : packages[packageIndex].manifest.dependencies();
+      for (const ProjectDependency &dependency : dependencies) {
+        if (dependency.registry) {
+          registryRequests.push_back({packageIndex, dependency, build});
+          continue;
+        }
+        std::filesystem::path targetRoot = dependency.packageRoot;
+        std::optional<GitSourceKey> gitSource;
+        std::string gitChecksum;
+        const LockedGitPackage *locked = nullptr;
+        if (dependency.git) {
+          const GitSourceKey key{.url = dependency.git->url,
+                                 .revision = dependency.git->revision};
+          if (!dependencyRoots.insert("git+" + key.url + "#" + key.revision)
+                   .second) {
+            result.diagnostics.push_back(workspaceDiagnostic(
+                "GTI-B1602", dependency.pathDeclaration,
+                "Dependency alias '" + dependency.alias +
+                    "' resolves to a package already declared by this "
+                    "package."));
+            continue;
+          }
+
+          if (dependencyPolicy.requireLock) {
+            const DependencyLockLoadResult &lock = dependencyLock();
+            if (lock.status == DependencyLockLoadStatus::Missing) {
+              Diagnostic diagnostic = workspaceDiagnostic(
+                  "GTI-B1701", dependency.pathDeclaration,
+                  "Git dependency '" + dependency.alias +
+                      "' is declared, but the workspace has no gti.lock.");
+              diagnostic.hints.push_back(
+                  "Run `gti fetch` to acquire pinned git dependencies and "
+                  "write gti.lock.");
+              result.diagnostics.push_back(std::move(diagnostic));
+              continue;
+            }
+            if (!lock.succeeded()) {
+              if (!lockDiagnosticsReported) {
+                result.diagnostics.insert(result.diagnostics.end(),
+                                          lock.diagnostics.begin(),
+                                          lock.diagnostics.end());
+                lockDiagnosticsReported = true;
+              }
+              continue;
+            }
+            locked = lock.lock.find(key);
+            if (locked == nullptr) {
+              Diagnostic diagnostic = workspaceDiagnostic(
+                  "GTI-B1701", dependency.pathDeclaration,
+                  "gti.lock does not record git dependency '" +
+                      dependency.alias + "' at " + key.url + "#" +
+                      key.revision + ".");
+              diagnostic.hints.push_back(
+                  "The manifest changed after the last `gti fetch`; run it "
+                  "again to update gti.lock.");
+              result.diagnostics.push_back(std::move(diagnostic));
+              continue;
+            }
+          }
+
+          const std::filesystem::path checkout =
+              gitCheckoutPath(workspaceRoot, key);
+          std::string checksum;
+          std::error_code checkoutError;
+          if (!dependencyPolicy.requireLock) {
+            // Fetch mode re-derives truth from the immutable object database
+            // even for materialized checkouts, so a locally modified tree can
+            // never launder its content into a freshly written lock.
+            if (gitExecutable.empty()) {
+              gitExecutable = discoverGitExecutable();
+            }
+            const GitFetchResult fetched =
+                fetchGitSource(workspaceRoot, key, gitExecutable,
+                               !dependencyPolicy.allowAcquisition);
+            if (!fetched.succeeded()) {
+              result.diagnostics.push_back(workspaceDiagnostic(
+                  "GTI-B1705", dependency.pathDeclaration,
+                  "Cannot acquire git dependency '" + dependency.alias +
+                      "' from " + key.url + ": " + fetched.detail + "."));
+              continue;
+            }
+            checksum = fetched.checksum;
+          } else if (std::filesystem::is_directory(checkout, checkoutError) &&
+                     !checkoutError) {
+            std::string checksumError;
+            const std::optional<std::string> verified =
+                checkoutChecksum(checkout, checksumError);
+            if (!verified) {
+              result.diagnostics.push_back(workspaceDiagnostic(
+                  "GTI-B1704", dependency.pathDeclaration,
+                  "Cannot verify the stored checkout for git dependency '" +
+                      dependency.alias + "': " + checksumError + "."));
+              continue;
+            }
+            checksum = *verified;
+          } else if (!dependencyPolicy.allowAcquisition) {
+            Diagnostic diagnostic = workspaceDiagnostic(
+                "GTI-B1703", dependency.pathDeclaration,
+                "Git dependency '" + dependency.alias + "' at " + key.url +
+                    "#" + key.revision +
+                    " is not materialized, and this command does not acquire "
+                    "dependencies.");
+            diagnostic.hints.push_back(
+                "Run `gti fetch` first, or rerun without --offline/--locked.");
+            result.diagnostics.push_back(std::move(diagnostic));
+            continue;
+          } else {
+            if (gitExecutable.empty()) {
+              gitExecutable = discoverGitExecutable();
+            }
+            const GitFetchResult fetched =
+                fetchGitSource(workspaceRoot, key, gitExecutable);
+            if (!fetched.succeeded()) {
+              result.diagnostics.push_back(workspaceDiagnostic(
+                  "GTI-B1705", dependency.pathDeclaration,
+                  "Cannot acquire git dependency '" + dependency.alias +
+                      "' from " + key.url + ": " + fetched.detail + "."));
+              continue;
+            }
+            checksum = fetched.checksum;
+          }
+
+          if (locked != nullptr && checksum != locked->checksum) {
+            Diagnostic diagnostic = workspaceDiagnostic(
+                "GTI-B1704", dependency.pathDeclaration,
+                "Git dependency '" + dependency.alias +
+                    "' does not match its gti.lock checksum; refusing to load "
+                    "unverified source.");
+            diagnostic.hints.push_back(
+                "Delete build/gti/deps and run `gti fetch` to re-acquire, or "
+                "investigate how the stored tree changed.");
+            result.diagnostics.push_back(std::move(diagnostic));
+            continue;
+          }
+          targetRoot = checkout;
+          gitSource = key;
+          gitChecksum = checksum;
+        } else if (!dependencyRoots.insert(dependency.packageRoot.string())
+                        .second) {
           result.diagnostics.push_back(workspaceDiagnostic(
               "GTI-B1602", dependency.pathDeclaration,
               "Dependency alias '" + dependency.alias +
-                  "' resolves to a package already declared by this "
-                  "package."));
+                  "' resolves to a package already declared by this package."));
           continue;
         }
 
-        if (dependencyPolicy.requireLock) {
-          const DependencyLockLoadResult &lock = dependencyLock();
-          if (lock.status == DependencyLockLoadStatus::Missing) {
-            Diagnostic diagnostic = workspaceDiagnostic(
-                "GTI-B1701", dependency.pathDeclaration,
-                "Git dependency '" + dependency.alias +
-                    "' is declared, but the workspace has no gti.lock.");
-            diagnostic.hints.push_back(
-                "Run `gti fetch` to acquire pinned git dependencies and "
-                "write gti.lock.");
-            result.diagnostics.push_back(std::move(diagnostic));
-            continue;
-          }
-          if (!lock.succeeded()) {
-            if (!lockDiagnosticsReported) {
-              result.diagnostics.insert(result.diagnostics.end(),
-                                        lock.diagnostics.begin(),
-                                        lock.diagnostics.end());
-              lockDiagnosticsReported = true;
-            }
-            continue;
-          }
-          locked = lock.lock.find(key);
-          if (locked == nullptr) {
-            Diagnostic diagnostic = workspaceDiagnostic(
-                "GTI-B1701", dependency.pathDeclaration,
-                "gti.lock does not record git dependency '" + dependency.alias +
-                    "' at " + key.url + "#" + key.revision + ".");
-            diagnostic.hints.push_back(
-                "The manifest changed after the last `gti fetch`; run it "
-                "again to update gti.lock.");
-            result.diagnostics.push_back(std::move(diagnostic));
-            continue;
-          }
-        }
-
-        const std::filesystem::path checkout =
-            gitCheckoutPath(workspaceRoot, key);
-        std::string checksum;
-        std::error_code checkoutError;
-        if (!dependencyPolicy.requireLock) {
-          // Fetch mode re-derives truth from the immutable object database
-          // even for materialized checkouts, so a locally modified tree can
-          // never launder its content into a freshly written lock.
-          if (gitExecutable.empty()) {
-            gitExecutable = discoverGitExecutable();
-          }
-          const GitFetchResult fetched =
-              fetchGitSource(workspaceRoot, key, gitExecutable,
-                             !dependencyPolicy.allowAcquisition);
-          if (!fetched.succeeded()) {
-            result.diagnostics.push_back(workspaceDiagnostic(
-                "GTI-B1705", dependency.pathDeclaration,
-                "Cannot acquire git dependency '" + dependency.alias +
-                    "' from " + key.url + ": " + fetched.detail + "."));
-            continue;
-          }
-          checksum = fetched.checksum;
-        } else if (std::filesystem::is_directory(checkout, checkoutError) &&
-                   !checkoutError) {
-          std::string checksumError;
-          const std::optional<std::string> verified =
-              checkoutChecksum(checkout, checksumError);
-          if (!verified) {
-            result.diagnostics.push_back(workspaceDiagnostic(
-                "GTI-B1704", dependency.pathDeclaration,
-                "Cannot verify the stored checkout for git dependency '" +
-                    dependency.alias + "': " + checksumError + "."));
-            continue;
-          }
-          checksum = *verified;
-        } else if (!dependencyPolicy.allowAcquisition) {
+        // A fetched package's own path dependencies must stay inside its
+        // verified checkout; escaping the store would load unlocked source.
+        if (!dependency.git && packages[packageIndex].gitSource &&
+            !pathIsWithin(packages[packageIndex].manifest.packageRoot(),
+                          targetRoot)) {
           Diagnostic diagnostic = workspaceDiagnostic(
-              "GTI-B1703", dependency.pathDeclaration,
-              "Git dependency '" + dependency.alias + "' at " + key.url + "#" +
-                  key.revision +
-                  " is not materialized, and this command does not acquire "
-                  "dependencies.");
+              "GTI-B1707", dependency.pathDeclaration,
+              "Path dependency '" + dependency.alias +
+                  "' of a git-sourced package escapes its own checkout.");
           diagnostic.hints.push_back(
-              "Run `gti fetch` first, or rerun without --offline/--locked.");
+              "A fetched package may only use path dependencies contained in "
+              "its repository; declare external packages as git dependencies "
+              "with pinned revisions.");
           result.diagnostics.push_back(std::move(diagnostic));
           continue;
-        } else {
-          if (gitExecutable.empty()) {
-            gitExecutable = discoverGitExecutable();
-          }
-          const GitFetchResult fetched =
-              fetchGitSource(workspaceRoot, key, gitExecutable);
-          if (!fetched.succeeded()) {
-            result.diagnostics.push_back(workspaceDiagnostic(
-                "GTI-B1705", dependency.pathDeclaration,
-                "Cannot acquire git dependency '" + dependency.alias +
-                    "' from " + key.url + ": " + fetched.detail + "."));
-            continue;
-          }
-          checksum = fetched.checksum;
         }
 
-        if (locked != nullptr && checksum != locked->checksum) {
+        std::optional<std::size_t> dependencyIndex;
+        if (const auto existing = packageByRoot.find(targetRoot.string());
+            existing != packageByRoot.end()) {
+          dependencyIndex = existing->second;
+        } else {
+          dependencyIndex = addLoadedManifest(
+              load(targetRoot / manifestFilename),
+              ProjectPackageMembership::Dependency, targetRoot,
+              dependency.pathDeclaration,
+              dependency.git ? "Git dependency" : "Path dependency");
+        }
+        if (!dependencyIndex) {
+          continue;
+        }
+        const ProjectManifest &target = packages[*dependencyIndex].manifest;
+        if (locked != nullptr &&
+            (target.package().name != locked->name ||
+             target.package().version != locked->version)) {
           Diagnostic diagnostic = workspaceDiagnostic(
               "GTI-B1704", dependency.pathDeclaration,
-              "Git dependency '" + dependency.alias +
-                  "' does not match its gti.lock checksum; refusing to load "
-                  "unverified source.");
+              "Git dependency '" + dependency.alias + "' resolves to package " +
+                  target.package().name + "@" + target.package().version +
+                  ", but gti.lock records " + locked->name + "@" +
+                  locked->version + ".");
           diagnostic.hints.push_back(
-              "Delete build/gti/deps and run `gti fetch` to re-acquire, or "
-              "investigate how the stored tree changed.");
+              "Run `gti fetch` to update gti.lock for the pinned revision's "
+              "actual package identity.");
           result.diagnostics.push_back(std::move(diagnostic));
           continue;
         }
-        targetRoot = checkout;
-        gitSource = key;
-        gitChecksum = checksum;
-      } else if (!dependencyRoots.insert(dependency.packageRoot.string())
-                      .second) {
-        result.diagnostics.push_back(workspaceDiagnostic(
-            "GTI-B1602", dependency.pathDeclaration,
-            "Dependency alias '" + dependency.alias +
-                "' resolves to a package already declared by this package."));
-        continue;
+        if (gitSource) {
+          packages[*dependencyIndex].gitSource = std::move(gitSource);
+          packages[*dependencyIndex].gitChecksum = std::move(gitChecksum);
+        }
+        std::error_code error;
+        if (!std::filesystem::is_directory(target.package().sourceRoot,
+                                           error) ||
+            error) {
+          result.diagnostics.push_back(workspaceDiagnostic(
+              "GTI-B1601", dependency.pathDeclaration,
+              "Dependency package '" + target.package().name +
+                  "' has no existing source root at '" +
+                  target.package().sourceRoot.string() + "'."));
+        }
+        (build ? packages[packageIndex].buildDependencies
+               : packages[packageIndex].dependencies)
+            .push_back({.alias = dependency.alias,
+                        .targetIdentity = packages[*dependencyIndex].identity(),
+                        .targetRoot = targetRoot,
+                        .declaration = dependency.pathDeclaration});
       }
-
-      // A fetched package's own path dependencies must stay inside its
-      // verified checkout; escaping the store would load unlocked source.
-      if (!dependency.git && packages[packageIndex].gitSource &&
-          !pathIsWithin(packages[packageIndex].manifest.packageRoot(),
-                        targetRoot)) {
-        Diagnostic diagnostic = workspaceDiagnostic(
-            "GTI-B1707", dependency.pathDeclaration,
-            "Path dependency '" + dependency.alias +
-                "' of a git-sourced package escapes its own checkout.");
-        diagnostic.hints.push_back(
-            "A fetched package may only use path dependencies contained in "
-            "its repository; declare external packages as git dependencies "
-            "with pinned revisions.");
-        result.diagnostics.push_back(std::move(diagnostic));
-        continue;
-      }
-
-      std::optional<std::size_t> dependencyIndex;
-      if (const auto existing = packageByRoot.find(targetRoot.string());
-          existing != packageByRoot.end()) {
-        dependencyIndex = existing->second;
-      } else {
-        dependencyIndex = addLoadedManifest(
-            load(targetRoot / manifestFilename),
-            ProjectPackageMembership::Dependency, targetRoot,
-            dependency.pathDeclaration,
-            dependency.git ? "Git dependency" : "Path dependency");
-      }
-      if (!dependencyIndex) {
-        continue;
-      }
-      const ProjectManifest &target = packages[*dependencyIndex].manifest;
-      if (locked != nullptr && (target.package().name != locked->name ||
-                                target.package().version != locked->version)) {
-        Diagnostic diagnostic = workspaceDiagnostic(
-            "GTI-B1704", dependency.pathDeclaration,
-            "Git dependency '" + dependency.alias + "' resolves to package " +
-                target.package().name + "@" + target.package().version +
-                ", but gti.lock records " + locked->name + "@" +
-                locked->version + ".");
-        diagnostic.hints.push_back(
-            "Run `gti fetch` to update gti.lock for the pinned revision's "
-            "actual package identity.");
-        result.diagnostics.push_back(std::move(diagnostic));
-        continue;
-      }
-      if (gitSource) {
-        packages[*dependencyIndex].gitSource = std::move(gitSource);
-        packages[*dependencyIndex].gitChecksum = std::move(gitChecksum);
-      }
-      std::error_code error;
-      if (!std::filesystem::is_directory(target.package().sourceRoot, error) ||
-          error) {
-        result.diagnostics.push_back(workspaceDiagnostic(
-            "GTI-B1601", dependency.pathDeclaration,
-            "Dependency package '" + target.package().name +
-                "' has no existing source root at '" +
-                target.package().sourceRoot.string() + "'."));
-      }
-      packages[packageIndex].dependencies.push_back(
-          {.alias = dependency.alias,
-           .targetIdentity = packages[*dependencyIndex].identity(),
-           .targetRoot = targetRoot,
-           .declaration = dependency.pathDeclaration});
     }
   }
 
@@ -727,7 +808,7 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
     } else {
       try {
         std::vector<RegistryDependency> roots;
-        for (const auto &[parent, dependency] : registryRequests) {
+        for (const auto &[parent, dependency, build] : registryRequests) {
           const auto &source = *dependency.registry;
           roots.push_back({dependency.alias,
                            {source.registry, source.package},
@@ -769,7 +850,7 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
               roots.empty()
                   ? std::nullopt
                   : std::optional<SourceSpan>(
-                        registryRequests.front().second.pathDeclaration),
+                        registryRequests.front().dependency.pathDeclaration),
               "Registry dependency");
           if (!index) {
             continue;
@@ -777,10 +858,10 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
           packages[*index].registrySource = std::move(source);
           selectedIndices.emplace(key, *index);
           for (const auto &dep : packages[*index].manifest.dependencies()) {
-            registryRequests.emplace_back(*index, dep);
+            registryRequests.push_back({*index, dep});
           }
         }
-        for (const auto &[parent, dependency] : registryRequests) {
+        for (const auto &[parent, dependency, build] : registryRequests) {
           const auto &source = *dependency.registry;
           const auto found =
               selectedIndices.find({source.registry, source.package});
@@ -788,7 +869,8 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
             continue;
           }
           const auto &target = packages[found->second];
-          auto &edges = packages[parent].dependencies;
+          auto &edges = build ? packages[parent].buildDependencies
+                              : packages[parent].dependencies;
           if (std::any_of(edges.begin(), edges.end(), [&](const auto &edge) {
                 return edge.targetIdentity == target.identity();
               })) {
@@ -804,7 +886,7 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
         }
       } catch (const RegistryError &error) {
         auto diagnostic = workspaceDiagnostic(
-            error.code, registryRequests.front().second.pathDeclaration,
+            error.code, registryRequests.front().dependency.pathDeclaration,
             error.what());
         diagnostic.hints.push_back(
             error.code == "GTI-B1713"
@@ -818,7 +900,7 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
         result.diagnostics.push_back(std::move(diagnostic));
       } catch (const std::filesystem::filesystem_error &) {
         result.diagnostics.push_back(workspaceDiagnostic(
-            "GTI-B1722", registryRequests.front().second.pathDeclaration,
+            "GTI-B1722", registryRequests.front().dependency.pathDeclaration,
             "Cannot safely access the registry package cache."));
       }
     }
@@ -860,8 +942,12 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
   std::function<void(std::size_t)> visit = [&](std::size_t index) {
     colors[index] = 1;
     stack.push_back(index);
-    for (const ResolvedProjectDependency &dependency :
-         packages[index].dependencies) {
+    // A build program's imports join the cycle check: a package cannot be
+    // needed to build itself.
+    std::vector<ResolvedProjectDependency> edges = packages[index].dependencies;
+    edges.insert(edges.end(), packages[index].buildDependencies.begin(),
+                 packages[index].buildDependencies.end());
+    for (const ResolvedProjectDependency &dependency : edges) {
       const auto target = packageByIdentity.find(dependency.targetIdentity);
       if (target == packageByIdentity.end()) {
         continue;
@@ -948,15 +1034,53 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
         }
         return left.manifest.packageRoot() < right.manifest.packageRoot();
       });
-  result.workspace = ProjectWorkspace(workspaceRoot, std::move(packages),
-                                      selectedIdentity, declaredWorkspace);
+  // Packages no root or member reaches through ordinary edges serve only
+  // build programs; keep them out of every program graph.
+  std::set<std::string> programPackages;
+  {
+    std::unordered_map<std::string, const ResolvedProjectPackage *> byIdentity;
+    std::vector<const ResolvedProjectPackage *> pending;
+    for (const auto &package : packages) {
+      byIdentity.emplace(package.identity(), &package);
+      if (package.selectable())
+        pending.push_back(&package);
+    }
+    while (!pending.empty()) {
+      const auto *package = pending.back();
+      pending.pop_back();
+      if (!programPackages.insert(package->identity()).second)
+        continue;
+      for (const auto &edge : package->dependencies)
+        if (const auto found = byIdentity.find(edge.targetIdentity);
+            found != byIdentity.end())
+          pending.push_back(found->second);
+    }
+  }
+  std::vector<ResolvedProjectPackage> buildOnly;
+  for (auto iterator = packages.begin(); iterator != packages.end();) {
+    if (programPackages.contains(iterator->identity())) {
+      ++iterator;
+      continue;
+    }
+    buildOnly.push_back(std::move(*iterator));
+    iterator = packages.erase(iterator);
+  }
+  result.workspace =
+      ProjectWorkspace(workspaceRoot, std::move(packages), selectedIdentity,
+                       declaredWorkspace, std::move(buildOnly));
   result.status = WorkspaceResolutionStatus::Success;
   return result;
 }
 
 DependencyLock lockFromWorkspace(const ProjectWorkspace &workspace) {
   DependencyLock lock;
-  for (const ResolvedProjectPackage &package : workspace.packages()) {
+  std::vector<const ResolvedProjectPackage *> packages;
+  for (const auto *list :
+       {&workspace.packages(), &workspace.buildOnlyPackages()})
+    for (const auto &package : *list)
+      packages.push_back(&package);
+  for (const ResolvedProjectPackage *entry : packages) {
+    const ResolvedProjectPackage &package = *entry;
     if (package.registrySource) {
       lock.registryPackages.push_back(*package.registrySource);
       continue;
