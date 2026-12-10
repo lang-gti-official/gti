@@ -1,9 +1,12 @@
 #include "mir_declared_stores.h"
 
 #include "mir_carrier_flow.h"
+#include "mir_text_contracts.h"
 #include "mir_verification_queries.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <set>
@@ -29,6 +32,7 @@ public:
   MirVerificationResult verify() {
     for (const auto &function : program.functionInstances()) {
       verifyDeclaredStores(function);
+      verifyDispatchedStores(function);
       verifyReferentStores(function.body, function.id);
     }
     for (const auto &constructor : program.constructorInstances())
@@ -208,6 +212,210 @@ private:
                  .borrow = {.kind = MirBorrowRejectionKind::UnresolvedStore}});
             return;
           }
+      }
+  }
+
+  // The type an input root names in `function`: its receiver's class or one
+  // of its formals.
+  const SemanticType *inputType(const MirFunctionInstance &function,
+                                const MirCarrierRoot &root) const {
+    if (root.kind == MirPlaceRootKind::This) {
+      const auto *record =
+          function.owner ? program.findClassInstance(*function.owner) : nullptr;
+      return record ? &record->type : nullptr;
+    }
+    const auto index =
+        mirRetainingParameterIndex(function.body, function.parameterTypes,
+                                   function.parameterBindings, root);
+    return index && *index < function.parameterTypes.size()
+               ? &function.parameterTypes[*index]
+               : nullptr;
+  }
+
+  // Whether every virtual call that can reach `function` is told of a store
+  // from input `sourceInput` into input `destinationInput` (numbered as in
+  // DeclaredStore) by the lifetimes of the method it names: this one, or one
+  // it overrides. A referent store also needs each method to let the body
+  // keep a borrow of the referent.
+  bool dispatchDeclares(const MirFunctionInstance &function,
+                        std::size_t destination, std::size_t source,
+                        bool referent) {
+    if (!function.owner)
+      return false;
+    const auto declares = [&](const MirFunctionInstance &method) {
+      return std::any_of(method.declaredStores.begin(),
+                         method.declaredStores.end(), [&](const auto &store) {
+                           return store.destination == destination &&
+                                  store.source == source && store.permitted &&
+                                  store.assumed &&
+                                  (!referent || store.referent);
+                         });
+    };
+    if (!declares(function))
+      return false;
+    std::set<HirClassInstanceId> ancestors;
+    std::vector<HirClassInstanceId> pending{*function.owner};
+    while (!pending.empty()) {
+      const auto *record = program.findClassInstance(pending.back());
+      pending.pop_back();
+      if (!record)
+        return false;
+      for (const auto *bases : {&record->bases, &record->structuralBases})
+        for (const auto &base : *bases)
+          if (ancestors.insert(base.instance).second)
+            pending.push_back(base.instance);
+    }
+    // A root missing here may still be called from another package.
+    std::set<FunctionId> roots(function.virtualRoots.begin(),
+                               function.virtualRoots.end());
+    roots.erase(function.declaration);
+    for (const auto &method : program.functionInstances()) {
+      if (method.id == function.id || !method.owner ||
+          !ancestors.contains(*method.owner))
+        continue;
+      const bool related =
+          roots.contains(method.declaration) ||
+          std::any_of(method.virtualRoots.begin(), method.virtualRoots.end(),
+                      [&](FunctionId root) {
+                        return std::find(function.virtualRoots.begin(),
+                                         function.virtualRoots.end(),
+                                         root) != function.virtualRoots.end();
+                      });
+      if (!related)
+        continue;
+      if (!declares(method))
+        return false;
+      roots.erase(method.declaration);
+    }
+    return roots.empty();
+  }
+
+  // A virtual call cannot tell which override it reaches, so a borrow one
+  // keeps has no owner its caller could hold unchanged, unless every method
+  // the call may name declares that store in its signature (RFC 0004). Text
+  // is a borrow like any other here (L-OWN-02 phase 4).
+  void verifyDispatchedStores(const MirFunctionInstance &function) {
+    if ((!function.virtualMethod && !function.overrideMethod) ||
+        function.definitionKind != MirDefinitionKind::Source ||
+        program.checkedPackageDefinition(function.id))
+      return;
+    for (const auto &store : function.declaredStores)
+      if (store.referent &&
+          !dispatchDeclares(function, store.destination, store.source, true)) {
+        result.errors.push_back(
+            {.bodyKind = function.body.kind,
+             .owner = function.id,
+             .block = function.body.entry,
+             .message = "override keeps a referent its base does not declare",
+             .borrow = {.kind = MirBorrowRejectionKind::DispatchedRetention}});
+        return;
+      }
+    const auto input =
+        [&](const MirCarrierRoot &root) -> std::optional<std::size_t> {
+      if (root.kind == MirPlaceRootKind::This)
+        return 0;
+      const auto index =
+          mirRetainingParameterIndex(function.body, function.parameterTypes,
+                                     function.parameterBindings, root);
+      return index ? std::optional{*index + 1} : std::nullopt;
+    };
+    const auto report = [&](MirBlockId block, MirInstructionId instruction) {
+      result.errors.push_back(
+          {.bodyKind = function.body.kind,
+           .owner = function.id,
+           .block = block,
+           .instruction = instruction,
+           .message = "override keeps a borrow its virtual callers passed",
+           .borrow = {.kind = MirBorrowRejectionKind::DispatchedRetention}});
+    };
+    const auto &retained = retainedBy(function);
+    std::set<MirCarrierRoot> destinations;
+    for (const auto &effect : retained.effects) {
+      if (effect.source == effect.destination)
+        continue;
+      const auto destination = input(effect.destination);
+      const auto source = input(effect.source);
+      const auto *type = inputType(function, effect.source);
+      if (!type || !mirTypeMayCarryTextOrReference(program, *type))
+        continue;
+      if (destination && source &&
+          dispatchDeclares(function, *destination, *source, false))
+        continue;
+      destinations.insert(effect.destination);
+    }
+    const auto outer =
+        destinations.empty()
+            ? MirOuterStores{}
+            : carrierAnalysis.outerStores(
+                  function.body, function.parameterTypes,
+                  function.parameterBindings,
+                  function.staticMember ? std::nullopt : function.owner);
+    std::set<MirInstructionId> reported;
+    for (const auto &store : outer.stores)
+      if (destinations.contains(store.target) &&
+          reported.insert(store.instruction).second)
+        report(store.block, store.instruction);
+    if (!destinations.empty() && reported.empty())
+      report(function.body.entry, 0);
+    if (retained.complete)
+      return;
+    // A call whose stores are not resolved may keep a borrow it is passed
+    // into storage the override's caller supplied. The flow's retaining
+    // inputs say what each such argument holds; one known to hold nothing
+    // cannot be kept.
+    const auto &flow = carriers(function.body);
+    for (const auto &block : function.body.blocks)
+      for (const auto &instruction : block.instructions) {
+        const auto *target =
+            !instruction.tombstone &&
+                    instruction.kind == MirInstructionKind::Call &&
+                    instruction.dispatch == CallDispatch::Static &&
+                    instruction.functionTarget
+                ? program.findFunctionInstance(*instruction.functionTarget)
+                : nullptr;
+        if (!target || reported.contains(instruction.id) ||
+            target->parameterBindings.size() != target->parameterTypes.size())
+          continue;
+        const auto &effects = retainedBy(*target);
+        const auto stored = flow.storeTargets.find(instruction.id);
+        // A resolved store into this body's own locals keeps nothing.
+        if (effects.complete &&
+            (stored == flow.storeTargets.end() ||
+             std::none_of(stored->second.begin(), stored->second.end(),
+                          [&](const MirCarrierRoot &root) {
+                            return mirCallerStorage(function.body, root) ||
+                                   mirMovedFormal(function.body, root);
+                          })))
+          continue;
+        const auto inputs = flow.retainingInputs.find(instruction.id);
+        for (std::size_t index = 0; index < target->parameterTypes.size() &&
+                                    index < instruction.operands.size();
+             ++index) {
+          // A by-value view the callee may keep; references to storage are
+          // destinations, and a carrier's contents move with its summary.
+          const auto kind = target->parameterTypes[index].kind;
+          if ((kind != SemanticType::StringView &&
+               kind != SemanticType::CString) ||
+              (effects.complete &&
+               std::none_of(effects.effects.begin(), effects.effects.end(),
+                            [&](const auto &effect) {
+                              return mirRetainingParameterIndex(
+                                         target->body, target->parameterTypes,
+                                         target->parameterBindings,
+                                         effect.source) == index;
+                            })))
+            continue;
+          if (inputs != flow.retainingInputs.end())
+            if (const auto held =
+                    inputs->second.find({MirPlaceRootKind::Binding,
+                                         target->parameterBindings[index]});
+                held != inputs->second.end() && held->second &&
+                held->second->empty())
+              continue;
+          report(block.id, instruction.id);
+          reported.insert(instruction.id);
+          break;
+        }
       }
   }
 
