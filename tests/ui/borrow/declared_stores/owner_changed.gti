@@ -1,0 +1,43 @@
+// An owner stays borrowed while something a function stored it in is used.
+import std.string;
+import std.vector;
+
+class View<lifetime x> {
+public:
+  int&<x> value;
+  View(int&<x> v) : value(v) {}
+};
+void keep<lifetime a>(mut std::vector<std::string_view<a>>& list, std::string&<a> owner) { list.push_back(owner.view()); }
+void number<lifetime a>(mut std::vector<View<a>>& list, int&<a> value) { list.push_back(View(value)); }
+
+uint64_t changed() {
+  mut std::string owner{"a text long enough to be on the heap"};
+  mut std::vector<std::string_view> list{};
+  keep(list, owner);
+  owner.clear(); //~ ERROR GTI-S2017
+  return list[0u64].size();
+}
+uint64_t moved_list() {
+  mut std::string owner{"a text long enough to be on the heap"};
+  mut std::vector<std::string_view> list{};
+  keep(list, owner);
+  auto other = std::move(list);
+  owner.clear(); //~ ERROR GTI-S2017
+  return other[0u64].size();
+}
+uint64_t ended() {
+  mut std::vector<std::string_view> list{};
+  {
+    std::string owner{"a text long enough to be on the heap"};
+    keep(list, owner);
+  }
+  return list[0u64].size(); //~ ERROR GTI-S2017
+}
+int assigned() {
+  mut int value = 1;
+  mut std::vector<View> list{};
+  number(list, value);
+  value = 2; //~ ERROR GTI-S2017
+  return list[0u64].value;
+}
+int main() { return int(changed() + moved_list() + ended()) + assigned(); }

@@ -1,0 +1,61 @@
+// A function stores an argument only where its signature's lifetimes allow.
+import std.string;
+import std.vector;
+
+class View<lifetime x> {
+public:
+  int&<x> value;
+  View(int&<x> v) : value(v) {}
+};
+
+void different<lifetime a, lifetime b>(mut std::vector<std::string_view<a>>& list, std::string_view<b> text) {
+  list.push_back(text); //~ ERROR GTI-S2127 This stores 'text' in 'list'
+}
+
+void shorter<lifetime a, lifetime b>(mut std::vector<std::string_view<a>>& list, std::string_view<b> text) requires outlives<a, b> {
+  list.push_back(text); //~ ERROR GTI-S2127
+}
+
+void unnamed<lifetime a>(mut std::vector<std::string_view<a>>& list, std::string_view text) {
+  list.push_back(text); //~ ERROR GTI-S2127
+}
+
+void not_static(mut std::vector<std::string_view<static>>& list, std::string_view text) {
+  list.push_back(text); //~ ERROR GTI-S2127
+}
+
+void record<lifetime a, lifetime b>(mut std::vector<View<a>>& list, View<b> item) {
+  list.push_back(item); //~ ERROR GTI-S2127
+}
+
+void put(mut std::vector<std::string_view>& list, std::string_view text) { list.push_back(text); }
+void through_helper<lifetime a, lifetime b>(mut std::vector<std::string_view<a>>& list, std::string_view<b> text) {
+  put(list, text); //~ ERROR GTI-S2127
+}
+
+void one_branch<lifetime a, lifetime b>(mut std::vector<std::string_view<a>>& list, std::string_view<a> x,
+                                        std::string_view<b> y, bool second) {
+  mut std::string_view chosen = x;
+  if (second) { chosen = y; }
+  list.push_back(chosen); //~ ERROR GTI-S2127 This stores 'y' in 'list'
+}
+
+void assigned<lifetime a, lifetime b>(mut std::string_view<a>& to, std::string_view<b> from) {
+  to = from; //~ ERROR GTI-S2127
+}
+
+class Log<lifetime a> {
+  mut std::vector<std::string_view<a>> lines;
+public:
+  Log() : lines(std::vector<std::string_view<a>>()) {}
+  void add(std::string_view text) mut {
+    this.lines.push_back(text); //~ ERROR GTI-S2127 This stores 'text' in 'this'
+  }
+};
+
+interface Sink<lifetime a> { void add(std::string_view<a> text) mut; };
+void through_interface<lifetime a, lifetime b>(mut Sink<a>& sink, std::string_view<b> text) {
+  sink.add(text); //~ ERROR GTI-S2127
+}
+
+int main() { return 0; }

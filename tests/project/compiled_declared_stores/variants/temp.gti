@@ -1,0 +1,4 @@
+import keeper;
+import std.string;
+import std.vector;
+int main() { mut std::vector<std::string_view> l{}; keeper::keep_owner(l, std::string("a text that is long enough for the heap")); return int(l[0u64].size()); }

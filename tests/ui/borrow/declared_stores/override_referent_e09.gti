@@ -1,0 +1,16 @@
+// An override cannot keep a referent that a base method reaching it does not declare (e09).
+import std.string;
+import std.vector;
+void keep<lifetime a>(mut std::vector<std::string_view<a>>& list, std::string&<a> owner) { list.push_back(owner.view()); }
+interface Filler { void fill(mut std::vector<std::string_view>& out, std::string& owner); };
+class F : public Filler {
+public:
+  F() {}
+  void fill<lifetime a>(mut std::vector<std::string_view<a>>& out, std::string&<a> owner) override { keep(out, owner); }  //~ ERROR GTI-S2045
+};
+int main() {
+  F f{};
+  Filler& fr = f;
+  mut std::vector<std::string_view> l{};
+  { std::string o{"a text long enough to be on the heap for sure"}; fr.fill(l, o); }
+  std::println(l[0u64]); return 0; }

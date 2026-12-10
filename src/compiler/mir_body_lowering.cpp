@@ -290,6 +290,16 @@ public:
         valid = false;
     }
     output.hasCallerLocation = function != nullptr && function->tracksCaller;
+    if (function != nullptr &&
+        function->parameterBindings.size() == function->parameterTypes.size())
+      for (const auto &store : function->declaredStores)
+        if (store.referent)
+          output.referentStores.push_back(
+              {.destination =
+                   store.destination == 0
+                       ? 0
+                       : function->parameterBindings[store.destination - 1],
+               .source = function->parameterBindings[store.source - 1]});
     output.placeDomain = source.placeDomain;
     captureSourceDebug();
     output.returnType = std::move(returnType);
@@ -11173,7 +11183,6 @@ private:
                                              const SemanticType &parameter,
                                              MirOperand operand) {
       if (!retainingProgram || !value.functionTarget ||
-          value.dispatch != CallDispatch::Static ||
           parameter.kind != SemanticType::Reference ||
           parameter.referenceAccess != AccessMode::ReadOnly ||
           parameter.arguments.size() != 1 ||
@@ -11183,24 +11192,62 @@ private:
           retainingProgram->findFunctionInstance(*value.functionTarget);
       const auto *place = output.findPlace(operand.place);
       const auto *expression = findValue(input);
+      // The referent of a read-only reference parameter, reached by fields:
+      // its caller keeps it alive, and a kept borrow still names it.
+      // A local destination may later leave this body, so the store must be
+      // visible there. Caller storage is checked against this signature.
+      const auto localDestination = [&](std::size_t destination) {
+        const std::optional<HirValueId> argument =
+            destination == 0 ? receiverValue(value)
+            : destination <= arguments.size()
+                ? std::optional{arguments[destination - 1]}
+                : std::nullopt;
+        const auto *stored =
+            argument ? output.findPlace(placeForValue(*argument)) : nullptr;
+        const auto *owner = stored && stored->root == MirPlaceRootKind::Binding
+                                ? findBinding(stored->binding)
+                                : nullptr;
+        return owner && owner->info.type.kind != SemanticType::Reference;
+      };
+      const bool referent =
+          target && value.intrinsic == IntrinsicKind::None &&
+          std::any_of(target->declaredStores.begin(),
+                      target->declaredStores.end(),
+                      [&](const auto &store) {
+                        return store.referent && store.source == index + 1 &&
+                               localDestination(store.destination);
+                      }) &&
+          place && place->root == MirPlaceRootKind::Binding &&
+          !place->projections.empty() &&
+          place->projections.front().kind == MirProjectionKind::Dereference &&
+          mirReferentFormalPlace(output, operand.place).has_value();
       if (!target || !place || !expression ||
           place->root != MirPlaceRootKind::Binding ||
           place->type != parameter.arguments.front() ||
-          std::any_of(place->projections.begin(), place->projections.end(),
-                      [](const auto &part) {
+          std::any_of(place->projections.begin() + (referent ? 1 : 0),
+                      place->projections.end(), [](const auto &part) {
                         return part.kind != MirProjectionKind::Field;
                       }))
         return operand;
       const auto *binding = findBinding(place->binding);
-      if (!binding || binding->info.type.kind == SemanticType::Reference)
+      if (!binding ||
+          (binding->info.type.kind == SemanticType::Reference && !referent))
         return operand;
-      const auto &effects = callRetention(*target);
-      if (!effects.complete ||
-          std::none_of(effects.effects.begin(), effects.effects.end(),
-                       [&](const auto &effect) {
-                         return effects.parameter(effect.source) == index;
-                       }))
-        return operand;
+      // A signature that declares the store needs no body to prove it.
+      if (std::none_of(target->declaredStores.begin(),
+                       target->declaredStores.end(), [&](const auto &store) {
+                         return store.referent && store.source == index + 1;
+                       })) {
+        if (value.dispatch != CallDispatch::Static)
+          return operand;
+        const auto &effects = callRetention(*target);
+        if (!effects.complete ||
+            std::none_of(effects.effects.begin(), effects.effects.end(),
+                         [&](const auto &effect) {
+                           return effects.parameter(effect.source) == index;
+                         }))
+          return operand;
+      }
       const auto source = operand.place;
       const auto retained =
           createLoan(MirLoanKind::Stored, source, AccessMode::ReadOnly, input);
@@ -12257,8 +12304,12 @@ private:
               output.loans[originLoan - 1].parent != 0 &&
               parentAccess == AccessMode::ReadOnly &&
               value.borrowAccess == AccessMode::ReadOnly) ||
+             // An exclusive borrow taken through shared access is a root
+             // loan here too, never a child of a read-only stored group.
              (output.loans[originLoan - 1].kind == MirLoanKind::Stored &&
-              isLifecycleBoundBorrowCarrier(value.info.type)) ||
+              isLifecycleBoundBorrowCarrier(value.info.type) &&
+              (parentAccess == AccessMode::Mutable ||
+               value.borrowAccess == AccessMode::ReadOnly)) ||
              (output.loans[originLoan - 1].kind == MirLoanKind::Stored &&
               output.loans[originLoan - 1].storedDependency != 0 &&
               value.info.traits.copyable &&
@@ -15725,6 +15776,9 @@ private:
                           bool replacementStore, bool widen = false) {
     if (retained.groups.empty())
       return;
+    // Only what this store writes replaces anything. Contents the binding
+    // already held keep their own endpoints.
+    const auto written = retained.groups;
     if (widen)
       if (const auto previous = bindingLoans.find(binding);
           previous != bindingLoans.end())
@@ -15749,7 +15803,8 @@ private:
     for (const auto id : retained.groups) {
       auto *loan = &output.loans[id - 1];
       auto groupScope = *retentionScope;
-      if (replacementStore)
+      const bool replaced = replacementStore && written.contains(id);
+      if (replaced)
         rootGroup(*loan);
       // A store into an outer binding must not retire its new dependency with
       // the inner expression's scope. Normal MIR liveness can end it earlier;
@@ -15776,7 +15831,7 @@ private:
       // Otherwise late endpoint recovery could resurrect that loan after
       // its normal liveness-derived end. Only an actual replacement store
       // requires recovery for snapshots preceding a repeated producer.
-      if (replacementStore && !loan->entry && !loan->parent &&
+      if (replaced && !loan->entry && !loan->parent &&
           !loan->storedDependency && !loan->lifecycleBound && !loan->twoPhase &&
           std::all_of(
               loan->additionalDependencies.begin(),
@@ -16032,9 +16087,9 @@ private:
   // this does not create permission or infer retention from a nominal type.
   void retainCallStores(const HirValue &value,
                         const std::vector<HirValueId> &arguments) {
-    if (!retainingProgram || value.dispatch != CallDispatch::Static)
+    if (!retainingProgram)
       return;
-    if (value.lambdaTarget)
+    if (value.lambdaTarget && value.dispatch == CallDispatch::Static)
       if (const auto *target =
               retainingProgram->findLambda(*value.lambdaTarget))
         retainAssumedStores(value, arguments, *target, [&] {
@@ -16044,8 +16099,13 @@ private:
       return;
     const auto *target =
         retainingProgram->findFunctionInstance(*value.functionTarget);
-    if (!target || (target->definitionKind != MirDefinitionKind::Source &&
-                    !retainingProgram->checkedPackageDefinition(target->id)))
+    // An interface call stores what its signature declares.
+    const bool declared = target && !target->declaredStores.empty();
+    if (value.dispatch != CallDispatch::Static && !declared)
+      return;
+    if (!target ||
+        (!declared && target->definitionKind != MirDefinitionKind::Source &&
+         !retainingProgram->checkedPackageDefinition(target->id)))
       return;
     const auto actual = [&](MirCarrierRoot root) -> std::optional<HirValueId> {
       if (root.kind == MirPlaceRootKind::This)

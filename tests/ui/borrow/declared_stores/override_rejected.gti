@@ -1,0 +1,36 @@
+// Every base method that can reach an override must declare what it keeps.
+import std.string;
+import std.vector;
+interface Sink<lifetime a> { void put(std::string_view<a> text) mut; };
+interface Plain { void put(std::string_view text) mut; };
+
+class FromPlain<lifetime a> : public Plain {
+  mut std::vector<std::string_view<a>> lines;
+public:
+  FromPlain() : lines(std::vector<std::string_view<a>>()) {}
+  void put(std::string_view<a> text) mut override {
+    this.lines.push_back(text); //~ ERROR GTI-S2045
+  }
+};
+class Both<lifetime a> : public Sink<a>, public Plain {
+  mut std::vector<std::string_view<a>> lines;
+public:
+  Both() : lines(std::vector<std::string_view<a>>()) {}
+  void put(std::string_view<a> text) mut override {
+    this.lines.push_back(text); //~ ERROR GTI-S2045
+  }
+};
+class Middle<lifetime a> : public Sink<a> {
+public:
+  Middle() {}
+  void put(std::string_view text) mut override {}
+};
+class Last<lifetime a> : public Middle<a> {
+  mut std::vector<std::string_view<a>> lines;
+public:
+  Last() : Middle<a>(), lines(std::vector<std::string_view<a>>()) {}
+  void put(std::string_view<a> text) mut override {
+    this.lines.push_back(text); //~ ERROR GTI-S2045
+  }
+};
+int main() { return 0; }

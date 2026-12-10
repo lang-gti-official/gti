@@ -1,0 +1,49 @@
+// A lambda that writes nothing outside itself returns at most what its
+// by-value captures and its arguments hold. A closure over ownerless text
+// returns ownerless text, so its results stay readable after a local owner
+// changes; one over a view of that owner, copied or nested, returns that view.
+//@ run-pass
+//@ stdout: fixed
+//@ stdout: literal
+//@ stdout: noted
+//@ stdout: fixed
+import std.string;
+struct Note {
+  std::string_view text;
+  int line;
+};
+class Printer {
+public:
+  mut int printed;
+  Printer() : printed(0) {}
+  void show<F>(F view) mut {
+    std::string_view shown = view();
+    this.printed += int(shown.size());
+  }
+};
+int main() {
+  mut std::string owner{"a heap text that is long enough to allocate"};
+  std::string_view view = owner.view();
+  auto captured = [view]() -> std::string_view { return view; };
+  auto again = captured;
+  auto nested = [again]() -> std::string_view { return again(); };
+  mut Printer printer{};
+  printer.show(nested);
+  bool same = captured() == nested() && again() == view;
+  std::string_view fixedText = "fixed";
+  auto fixed = [fixedText]() -> std::string_view { return fixedText; };
+  auto literal = []() -> std::string_view { return "literal"; };
+  Note note{.text = "noted", .line = 1};
+  auto noted = [note]() -> std::string_view { return note.text; };
+  std::string_view a = fixed();
+  std::string_view b = literal();
+  std::string_view c = noted();
+  auto copiedFixed = fixed;
+  std::string_view d = copiedFixed();
+  owner.append(" and more");
+  std::println(a);
+  std::println(b);
+  std::println(c);
+  std::println(d);
+  return same && printer.printed == 43 ? 0 : 1;
+}
