@@ -2491,6 +2491,47 @@ int main(int argc, std::vector<std::string> argv) {
 }
 ```
 
+### Build dependencies
+
+A GTI build program may import packages listed in the package's
+`[build-dependencies]` table, which takes the same registry, path and pinned
+Git forms as `[dependencies]`. A library can then ship the code a build step
+needs, and each consumer's program stays a few lines:
+
+```toml
+[package.build-script]
+source = "build.gti"
+inputs = ["app"]
+
+[build-dependencies]
+routes = "^0.1.0"
+```
+
+```gti
+import routes;
+
+int main() { return routes::generate("app", "generated") ? 0 : 1; }
+```
+
+Build dependencies are resolved, acquired and recorded in `gti.lock` with the
+rest of the graph; registry versions are unified with ordinary dependencies
+of the same package. The build program sees only its build dependencies and
+their ordinary dependency closure: its own package's `[dependencies]` are not
+imported into it, and packages reached only through `[build-dependencies]`
+never join a program, library or native group of the package being built —
+importing one there reports an unknown alias (`GTI-I0012`). The program and
+its imports compile from source for the build host; changing a build
+dependency rebuilds and reruns the program. Editor analysis of the build
+program's source file uses the same source graph. A build dependency cycle is
+a dependency cycle (`GTI-B1603`).
+
+The first version supports plain GTI packages. `GTI-B2006` rejects a build
+dependency whose closure contains a build program, `[bindgen]` imports or
+package native code, since nothing builds those for the host, and
+`[build-dependencies]` on a package whose build script is a `command`.
+`gti publish` rejects `[build-dependencies]` (`GTI-B1710`) until registry
+metadata can record them, so for now they belong to consuming projects.
+
 The output tree is managed below
 `build/gti/build-scripts/<package>/<version>/<target>/<profile>/<project-target>`.
 The cache identity includes the command or GTI source, host/target/profile,

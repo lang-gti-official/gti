@@ -1,0 +1,6 @@
+import "generated/greeting.gti";
+
+int main() {
+    std::println(greeting());
+    return 0;
+}

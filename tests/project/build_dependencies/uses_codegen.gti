@@ -1,0 +1,4 @@
+// Build dependencies are not visible to the program the build produces.
+import codegen;
+
+int main() { return 0; }
