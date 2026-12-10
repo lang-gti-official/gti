@@ -7,6 +7,7 @@
 #include "gti/optimization/safety.h"
 #include "gti/optimization/sccp.h"
 #include "mir_carrier_flow.h"
+#include "mir_declared_stores.h"
 #include "mir_function_summary.h"
 #include "mir_storage_effects.h"
 #include "mir_text_contracts.h"
@@ -10636,6 +10637,7 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
   // omit an external dependency. No caller-supplied flag grants this fact.
   MirVerificationResult result =
       mir_detail::verifyOwnerlessTextContracts(program);
+  appendVerification(result, mir_detail::verifyMirDeclaredStores(program));
   if (!result.valid())
     return result;
   appendVerification(result,
