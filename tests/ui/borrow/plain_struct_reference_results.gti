@@ -1,0 +1,53 @@
+// A plain-data struct's own reference result still protects the struct,
+// although a copy of the struct's bytes carries no borrow.
+//@ check-fail
+
+struct P {
+  mut float x;
+
+  P(float x) : x(x) {}
+  float& get() { return this.x; }
+};
+
+class Holder {
+public:
+  float& value;
+
+  Holder(float& value) : value(value) {}
+};
+
+class Copy {
+  mut P kept_ = P(0.0);
+  mut float value_ = 0.0;
+
+public:
+  Copy() = default;
+  void keep(P& p) mut {
+    this.kept_ = p;
+    this.value_ = p.get();
+  }
+};
+
+float mutated() {
+  mut P p = P(1.0);
+  float& kept = p.get();
+  p = P(2.0);  //~ ERROR GTI-S2017
+  return kept;
+}
+
+float dropped() {
+  P outer = P(0.0);
+  mut Holder holder = Holder(outer.get());
+  {
+    P inner = P(1.0);
+    holder = Holder(inner.get());
+  }
+  return holder.value;  //~ ERROR GTI-S2017
+}
+
+int main() {
+  mut Copy copy{};
+  P p = P(3.0);
+  copy.keep(p);
+  return 0;
+}
