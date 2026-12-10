@@ -1,0 +1,24 @@
+// A closure's text result keeps the owner of the text its captures hold: using it after that owner ends is rejected (#961).
+import std.string;
+import std.string_view;
+import std.vector;
+
+class Shelf {
+public:
+  mut std::vector<std::string_view> names{};
+  Shelf() = default;
+};
+
+int main() {
+  mut std::string_view kept = "";
+  {
+    std::string owner{"a text long enough to live on the heap"};
+    mut Shelf shelf{};
+    shelf.names.push_back(owner.view());
+    auto first = [shelf = std::move(shelf)]() -> std::string_view {
+      return shelf.names[std::size_t(0)];
+    };
+    kept = first();
+  }
+  return int(kept.size()); //~ ERROR GTI-S2017
+}

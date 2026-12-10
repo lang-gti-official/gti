@@ -3266,6 +3266,14 @@ auto SemanticVisitor::Impl::classifyExpression(const Expr &expr,
         return expressionInfo(std::move(type), ValueCategory::Place,
                               callableResult->referenceAccess);
       }
+      // A lambda's text result over its captured text views that text's
+      // owner, as a relay of an owner's text does (L-OWN-02): it holds
+      // borrowed state though no name of the owner reaches here.
+      if (const ResolvedLambdaCallInfo *lambdaCall =
+              semanticModel.findLambdaCall(call);
+          lambdaCall != nullptr && lambdaCall->capturedTextResult &&
+          borrowedTextType(type))
+        return ownerDependentTextInfo(std::move(type));
     }
     // Moving a dependent text value transfers its owner dependency.
     if (textDependentType(type) && call.arguments().size() == 1 &&

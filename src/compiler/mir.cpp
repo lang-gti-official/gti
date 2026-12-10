@@ -15437,6 +15437,20 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           source->type.referenceAccess == loan.access &&
           loan.kind == MirLoanKind::Parameter && loan.producedBy == 0 &&
           loan.parent == 0 && !loan.escapes && loan.carriers.empty();
+      // A by-value capture holding text (a view, or a closure over one)
+      // keeps the caller's text owners as an abstract read-only entry.
+      const bool capturedText =
+          body.kind == MirBodyKind::Lambda && source &&
+          source->root == MirPlaceRootKind::Symbol && source->capture != 0 &&
+          source->symbol != 0 && source->projections.empty() &&
+          source->initiallyAvailable &&
+          (source->type.kind == SemanticType::StringView ||
+           source->type.kind == SemanticType::CString ||
+           source->type.kind == SemanticType::Lambda) &&
+          loan.kind == MirLoanKind::Stored &&
+          loan.access == AccessMode::ReadOnly && loan.producedBy == 0 &&
+          loan.parent == 0 && !loan.escapes && !loan.lifecycleBound &&
+          loan.designatedFields.empty() && loan.additionalDependencies.empty();
       // A pack-element entry is admitted by its structure alone: entry loans
       // have no parent, the check below requires no producer and the formal
       // binding among the carriers, and the program verifier pins the exact
@@ -15459,6 +15473,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
             loan.additionalDependencies.empty() && loan.storedDependency == 0 &&
             !loan.lifecycleBound));
       if (!abstractStoredEntry(body, loan) && !capturedReference &&
+          !capturedText &&
           (loan.producedBy != 0 || source == nullptr ||
            source->root != MirPlaceRootKind::Binding ||
            (!source->projections.empty() && !packElement) ||
