@@ -526,6 +526,9 @@ struct State {
   bool captureRoots = false;
   // The program, in concrete flow only.
   const MirProgram *program = nullptr;
+  // The program in concrete and symbolic flow alike, for questions about
+  // type layout only. Absent without a program.
+  const MirProgram *types = nullptr;
   // Only while asking what a lambda's results hold: the captures, by index,
   // that hold contents of the closure its caller keeps for the call.
   const std::vector<bool> *closureContents = nullptr;
@@ -803,6 +806,15 @@ std::optional<Storage> storage(const MirBody &body, const State &state,
         return enclosing;
       }
   return std::nullopt;
+}
+// A primitive scalar or a payload-free enum: copying one copies an integer,
+// which carries no borrow of what it was read through. The type-only
+// mirTypeMayHoldDependencies cannot tell a payload-free enum from one whose
+// payload may hold a borrow; the program can.
+bool isPassiveScalarValue(const MirProgram &program, const SemanticType &type) {
+  return isPassiveScalarValueType(type) ||
+         (type.kind == SemanticType::Enum &&
+          program.findIntegralEnum(type) != nullptr);
 }
 // Whether storage of `root` may hold a borrow. With `ownerlessText`, text
 // counts as holding none: a caller states that only ownerless text reaches it.
@@ -1113,7 +1125,8 @@ Fact operandFact(const MirBody &body, const State &state,
   // Its independent scalar value carries no loan, just like a scalar SSA
   // result. The physical access itself is accounted for by operandRead.
   if (operand.type.kind != SemanticType::Unknown &&
-      !mirTypeMayHoldDependencies(operand.type, {}))
+      (!mirTypeMayHoldDependencies(operand.type, {}) ||
+       (state.types && isPassiveScalarValue(*state.types, operand.type))))
     return empty();
   return held;
 }
@@ -2203,6 +2216,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         context.textStorage->erase(symbol);
     }
     initial.textStorage = &*context.textStorage;
+    initial.types = program;
   }
   if (!symbolicSummary && program) {
     if (!context.referenceFields) {

@@ -1,0 +1,1 @@
+Accept copying a payload-free `enum class` value out of a reference into storage that outlives the function, such as `this.mode_ = mode` for a `Mode&` parameter or a `switch` payload binding. Like a `bool`, such a copy keeps no borrow; payload enums that can hold a borrow are still checked.

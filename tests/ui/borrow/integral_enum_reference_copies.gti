@@ -1,0 +1,65 @@
+// A payload-free enum copied out of a reference into a field keeps no borrow,
+// like a bool; a payload enum holding text copied the same way still does.
+import std.string_view;
+
+enum class Mode { A, B };
+
+enum class Decl {
+  Set(Mode mode),
+  Flag(bool flag),
+  Plain
+};
+
+class Computed {
+  mut Mode mode_ = Mode::A;
+  mut bool flag_ = false;
+public:
+  Computed() = default;
+  void set(Mode& mode) mut { this.mode_ = mode; }
+  void apply(Decl& decl) mut {
+    switch (decl) {
+    case Decl::Set(mode):
+      this.mode_ = mode;
+      break;
+    case Decl::Flag(flag):
+      this.flag_ = flag;
+      break;
+    default:
+      break;
+    }
+  }
+};
+
+class Style {
+  mut Computed base_{};
+public:
+  Style() = default;
+  void set(Mode mode) mut { this.base_.set(mode); }
+  void apply(Decl decl) mut { this.base_.apply(decl); }
+};
+
+enum class Label {
+  Text(std::string_view text),
+  None
+};
+
+class Labelled {
+  mut Label label_ = Label::None;
+public:
+  Labelled() = default;
+  void set(Label& label) mut { this.label_ = label; }
+};
+
+class Card {
+  mut Labelled base_{};
+public:
+  Card() = default;
+  void set(Label label) mut { this.base_.set(label); } //~ ERROR GTI-S2045
+};
+
+int main() {
+  mut Style style{};
+  style.set(Mode::B);
+  style.apply(Decl::Set(Mode::B));
+  return 0;
+}
