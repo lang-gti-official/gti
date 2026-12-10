@@ -9777,6 +9777,31 @@ and the remaining container/cleanup boundaries from the historical phases below.
       - *Unknown reads.* Text read back out of carriers, pointers, captures,
         swaps and records is left unknown, and unknown is accepted. These are
         the unproven-borrows campaign's remaining places, closed by slice 1.
+  - *Progress and ordering (2026-12-10, umbrella PR #971).*
+    - Done: closure text owners (#964, merged); virtual-call text results
+      bounded by their inputs; declared stores, override stores, moved
+      borrows and held borrows checked by `mir_declared_stores.cpp` on loans,
+      not text provenance; stores through a guard reach the guarded storage;
+      static storage has a carrier-flow root and keeps every body borrow out
+      (this also closed a hole for non-text borrows stored into globals).
+    - The remaining text checks (`verifyViewedText`, the inferred ownerless
+      contracts, the semantic GTI-S2045 sites) are what reject text wherever
+      the loan model's facts are unknown. Retiring them depends on two
+      general prerequisites, for every borrow kind:
+      - capturing lambdas need store summaries: a store through a
+        by-reference capture has no storage root inside the lambda body
+        today, so its effects are unknown;
+      - an unknown read after a stored borrow ended must become a rejection,
+        which first needs the unproven-borrows campaign's remaining places
+        (83 on the corpus) closed, or each becomes a false error.
+    - So the order is: the slices that need no unknown facts (done above),
+      then the unproven places, then rejection of unknown reads, then the
+      text checks and semantic sites, then diagnostics.
+    - Text-only static storage (`mirTextOnlyType`) keeps its ownerless check
+      until stored views stop reading as ownerless (slice 3). A virtual
+      call's text result is bounded by its inputs only while overrides must
+      return ownerless or input-derived text; when that contract goes, the
+      result must also borrow the receiver, as Rust's `&self` elision does.
   - *Validation per slice:*
     - the unproven-borrow report (#912) before and after, on a tree at
       current `main`;
