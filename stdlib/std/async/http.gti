@@ -285,7 +285,7 @@ export namespace std::async::http {
       }
       ?this.codec.begin_continue();
       this.outgoing.clear();
-      [[discard]] ?await this.write_pending();
+      ?await this.write_pending();
       return;
     }
 
@@ -309,7 +309,7 @@ export namespace std::async::http {
       }
       ?this.codec.begin_error(status);
       this.outgoing.clear();
-      [[discard]] ?await this.write_pending();
+      ?await this.write_pending();
       return;
     }
   };
