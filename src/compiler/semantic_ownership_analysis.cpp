@@ -4456,6 +4456,17 @@ auto SemanticVisitor::Impl::reportOwnerDependentTextStorage(
     message = "This " + text + " borrows '" + namedOwner->name().lexeme +
               "', so it cannot be " + std::string(destination) +
               ": stored text must not borrow a local owner.";
+  else if (const auto *variable = exprAs<Variable>(ungroup(&expression));
+           variable != nullptr && resolve(variable->name()) != nullptr &&
+           resolve(variable->name())->parameterDeclaration != nullptr)
+    // A formal's text belongs to the caller; nothing here represents its
+    // owner, so the store has no lifetime to check against.
+    message = "This " + text +
+              " parameter's owner is the caller's, and nothing represents "
+              "it once the text is " +
+              std::string(destination) +
+              ". Store a copy, such as a std::string, or construct the "
+              "value in the caller.";
   else
     message = (cString ? "An owner-dependent c_string"
                        : "A std::string_view that borrows a local owner") +

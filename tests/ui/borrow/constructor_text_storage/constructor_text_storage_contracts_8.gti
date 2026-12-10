@@ -1,4 +1,4 @@
-// Constructor text storage contracts: stored view rejection relates the initializer and offers no unsafe automatic ownership rewrite.
+// Constructor text storage contracts: a function that stores its text formal in a local value keeps no borrow past the call, so a local owner's text may be passed (L-OWN-02 phase 4).
 import std.string;
 import std.utility;
 import std.memory;
@@ -21,4 +21,4 @@ struct Borrowed {
 };
 void caller(std::string_view input) { Label saved{input}; }
 int main() { std::string owner = std::string("abc");
-  caller(owner.view()); return 0; }  //~ ERROR GTI-S2045
+  caller(owner.view()); return 0; }

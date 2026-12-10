@@ -1,4 +1,6 @@
-// Inherited text fields: a function forwarding to that constructor requires ownerless text.
+// Inherited text fields: a function that forwards its text parameter to a
+// constructor storing it in an inherited field is rejected there: no relay
+// represents the caller's owner in a base field (L-OWN-02 phase 4).
 import std.string;
 class Base {
 public:
@@ -24,10 +26,10 @@ public:
   Special(T value) : Holder<T>("special", value) {}
   std::string_view name() override { return this.text; }
 };
-Derived make(std::string_view text) { return Derived(text); }
+Derived make(std::string_view text) { return Derived(text); }  //~ ERROR GTI-S2045
 
 int main() {
   std::string owner{"dynamic"};
-  Derived derived = make(owner.view());  //~ ERROR GTI-S2045
+  Derived derived = make(owner.view());
   return int(derived.plain().size());
 }

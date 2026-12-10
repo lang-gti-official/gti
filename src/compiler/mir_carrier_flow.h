@@ -91,6 +91,8 @@ struct MirCarrierFlow {
   // Receiver-only reads preserve the distinction from other call arguments
   // for direct operator calls without a separate CallInput instruction.
   std::map<MirInstructionId, MirCarriedLoans> receiverReads;
+  // What a call's arguments read, without its receiver's contents.
+  std::map<MirInstructionId, MirCarriedLoans> argumentReads;
   std::map<MirInstructionId, MirCarriedLoans> unavailableReceiverReads;
   // Contents of each local that a staged read through a reference field passes
   // through: the carrier, and the locals its references reach.

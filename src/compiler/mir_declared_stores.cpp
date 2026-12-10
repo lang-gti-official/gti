@@ -676,6 +676,24 @@ private:
       const auto read = flow.reads.find(instructionId);
       if (read == flow.reads.end() || !holdsEntry(read->second))
         continue;
+      // A receiver whose contents are unknown (the caller's storage) does not
+      // make the arguments unknown: judge them, and a known receiver, apart.
+      if (const auto arguments = flow.argumentReads.find(instructionId);
+          arguments != flow.argumentReads.end() && arguments->second &&
+          std::none_of(arguments->second->begin(), arguments->second->end(),
+                       [&](MirLoanId held) {
+                         return std::find(entries.begin(), entries.end(),
+                                          held) != entries.end();
+                       }))
+        if (const auto receiver = flow.receiverReads.find(instructionId);
+            receiver != flow.receiverReads.end() &&
+            (!receiver->second ||
+             std::none_of(receiver->second->begin(), receiver->second->end(),
+                          [&](MirLoanId held) {
+                            return std::find(entries.begin(), entries.end(),
+                                             held) != entries.end();
+                          })))
+          continue;
       const MirInstruction *call = nullptr;
       for (const auto &block : body.blocks)
         for (const auto &candidate : block.instructions)

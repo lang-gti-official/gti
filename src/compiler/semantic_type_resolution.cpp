@@ -3020,8 +3020,10 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
       // A formal stored where no relay represents it, such as a field a
       // base initializer stores, is checked like any other borrow of an
       // owner: callers are not asked to supply ownerless text (L-OWN-02
-      // phase 4), so the store is rejected here unless it is ownerless.
-      (void)potentialPackView;
+      // phase 4), so the store is rejected here unless it is ownerless. A
+      // consteval constructor's argument is a constant, checked as such.
+      if (selected.constructor->declaration->isConsteval())
+        continue;
       // An open non-forwarding expression is checked when its exact text
       // instantiation is analyzed; no reusable caller obligation was proved.
       if (conditionalText)

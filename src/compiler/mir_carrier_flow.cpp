@@ -2808,6 +2808,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         join(expiredRead, knownExpired(operand));
         join(read, knownRead(operand));
       }
+      if (instruction.receiver)
+        record(result.argumentReads, instruction.id, read);
       if (instruction.receiver) {
         const auto receiverRead = knownRead(*instruction.receiver);
         const auto expiredReceiverRead = knownExpired(*instruction.receiver);
@@ -4939,8 +4941,9 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
   result.complete = result.complete && solved.converged();
   result.effectsComplete = result.effectsComplete && solved.converged();
   for (auto *facts :
-       {&result.reads, &result.receiverReads, &result.resultSourceContents,
-        &result.stores, &result.storeInputs, &result.copiedCallResults})
+       {&result.reads, &result.receiverReads, &result.argumentReads,
+        &result.resultSourceContents, &result.stores, &result.storeInputs,
+        &result.copiedCallResults})
     for (auto &[id, fact] : *facts)
       fact = ownLoans(fact);
   for (auto *facts : {&result.storeInputsByTarget, &result.retainingInputs})

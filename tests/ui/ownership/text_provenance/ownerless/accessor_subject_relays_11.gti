@@ -18,6 +18,6 @@ public:
 std::string_view leak() {
   std::string input{"freed"};
   Line line = Line(input.view());
-  return line.first();  //~ ERROR GTI-S2045
+  return line.first();  //~ ERROR GTI-S2017
 }
 int main() { return leak().size() == 5 ? 0 : 1; }

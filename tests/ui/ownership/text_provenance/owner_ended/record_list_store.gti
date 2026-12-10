@@ -1,0 +1,18 @@
+// A method that keeps its text in a list of records may keep it in the receiver: a local owner's text is rejected at the call, since no summary represents that store.
+import std.string;
+import std.utility;
+import std.vector;
+struct Named { mut std::string_view name = ""; Named() {} };
+class Store {
+  mut std::vector<Named> names{};
+public:
+  Store() = default;
+  void add(std::string_view name) mut { mut Named named{}; named.name = name; this.names.push_back(std::move(named)); }
+  std::string_view first() { return this.names[0].name; }
+};
+int main() {
+  mut Store store{};
+  { std::string local = std::string("text on the heap, long enough to be there"); store.add(local.view()); }  //~ ERROR GTI-S2045
+  std::println(store.first());
+  return 0;
+}

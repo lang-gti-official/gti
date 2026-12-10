@@ -16,7 +16,7 @@ class Rules {
 public:
   Rules() = default;
   void add(std::span<Rule> rules) mut {
-    for (auto& rule : rules) this.list.insert(uint64_t(0), rule);  //~ ERROR GTI-S2045
+    for (auto& rule : rules) this.list.insert(uint64_t(0), rule);
   }
 };
 

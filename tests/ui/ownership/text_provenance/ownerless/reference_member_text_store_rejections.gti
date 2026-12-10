@@ -1,5 +1,6 @@
-// Reference member text stores: text that borrows a local owner cannot reach
-// a formal that a method stores through a reference member.
+// Reference member text stores: text a method stores through a reference
+// member keeps its owner's borrow, so reading it after the owner ends is
+// rejected (L-OWN-02 phase 4).
 import std.string;
 
 struct Holder {
@@ -22,11 +23,11 @@ void forward(mut Context& context, std::string_view text) {
 int main() {
   mut Holder holder{};
   {
-    mut std::string owner{"dynamic"};
+    std::string owner{"dynamic"};
     mut Context context{holder};
-    context.store(owner.view());  //~ ERROR GTI-S2045
-    forward(context, owner.view());  //~ ERROR GTI-S2045
+    context.store(owner.view());
+    forward(context, owner.view());
   }
-  std::println(holder.text);
+  std::println(holder.text);  //~ ERROR GTI-S2017
   return 0;
 }

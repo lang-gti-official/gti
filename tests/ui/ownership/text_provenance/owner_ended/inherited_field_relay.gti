@@ -1,0 +1,11 @@
+// A function that forwards its text parameter to a constructor storing it in an inherited field is rejected there: no relay represents the caller's owner in a base field.
+import std.string;
+class Base { public: std::string_view text; Base(std::string_view text) : text(text) {} };
+class Derived : public Base { public: Derived(std::string_view text) : Base(text) {} std::string_view plain() { return this.text; } };
+Derived make(std::string_view text) { return Derived(text); }  //~ ERROR GTI-S2045
+int main() {
+  mut std::string_view out = "";
+  { std::string owner{"dynamic"}; Derived derived = make(owner.view()); out = derived.plain(); }
+  std::println(out);
+  return 0;
+}

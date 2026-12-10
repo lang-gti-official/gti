@@ -24,7 +24,6 @@ public:
   Special(T value) : Holder<T>("special", value) {}
   std::string_view name() override { return this.text; }
 };
-Derived make(std::string_view text) { return Derived(text); }
 
 int main() {
   std::string owner{"dynamic"};
