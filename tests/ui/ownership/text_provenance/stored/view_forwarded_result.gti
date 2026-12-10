@@ -1,0 +1,28 @@
+// A helper cannot store, for the caller, a result holding text reached through a view of what another argument owns.
+import std.span;
+import std.string;
+import std.string_view;
+import std.vector;
+
+void add(mut std::vector<std::string_view>& list, std::span<std::string_view> texts) {
+  for (auto& text : texts) list.push_back(text);
+}
+
+std::vector<std::string_view> relayed(std::span<std::string_view> texts) {
+  mut std::vector<std::string_view> list{};
+  add(list, texts);
+  return list;
+}
+
+void through_result(mut std::vector<std::string_view>& list, std::vector<std::string_view>& source) {
+  list = relayed(source.as_span()); //~ ERROR GTI-S2045
+}
+
+int main() {
+  std::string owner{"text"};
+  mut std::vector<std::string_view> source{};
+  source.push_back(owner.view());
+  mut std::vector<std::string_view> list{};
+  through_result(list, source);
+  return int(list.size());
+}

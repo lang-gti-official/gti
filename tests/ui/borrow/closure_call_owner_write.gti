@@ -1,0 +1,13 @@
+// A copied or nested closure over a view of a local owner returns that view,
+// so its result stays a borrow of the owner.
+import std.string;
+int main() {
+  mut std::string owner{"a heap text that is long enough to allocate"};
+  std::string_view view = owner.view();
+  auto captured = [view]() -> std::string_view { return view; };
+  auto again = captured;
+  auto nested = [again]() -> std::string_view { return again(); };
+  std::string_view result = nested();
+  owner.append(" and more");  //~ ERROR GTI-S2017
+  return int(result.size());
+}
