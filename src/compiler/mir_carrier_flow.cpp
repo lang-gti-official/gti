@@ -526,6 +526,9 @@ struct State {
   bool captureRoots = false;
   // The program, in concrete flow only.
   const MirProgram *program = nullptr;
+  // The program in every flow, symbolic summaries included, for structural
+  // type queries such as recognising a guard.
+  const MirProgram *types = nullptr;
   // Only while asking what a lambda's results hold: the captures, by index,
   // that hold contents of the closure its caller keeps for the call.
   const std::vector<bool> *closureContents = nullptr;
@@ -700,6 +703,21 @@ std::optional<Storage> storage(const MirBody &body, const State &state,
     }
   if (place->root == MirPlaceRootKind::Loan) {
     const auto *loan = body.findLoan(place->loan);
+    // A guard's accessor reaches the storage the guard points to, not the
+    // guard: what the guard holds a borrow of (L-OWN-02 phase 4).
+    if (loan && loan->kind == MirLoanKind::CallResult && state.types &&
+        loan->additionalDependencies.empty())
+      if (const auto *guard = body.findPlace(loan->source);
+          guard && guard->type.kind != SemanticType::Reference &&
+          mir_detail::mirGuardType(*state.types, guard->type)) {
+        const auto container = storage(body, state, guard, depth + 1);
+        if (!container)
+          return std::nullopt;
+        auto result = referents(body, state, *container, depth + 1);
+        if (result)
+          result->exact = false;
+        return result;
+      }
     auto result =
         loan ? storage(body, state, loan->source, depth + 1) : std::nullopt;
     if (!result)
@@ -2219,6 +2237,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       initial.expiredRoots.emplace(callerReach, empty());
     }
   }
+  initial.types = program;
   if (!symbolicSummary && program)
     initial.program = program;
   // A closure-result query (#938) answers for each capture itself, with its
