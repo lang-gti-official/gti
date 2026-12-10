@@ -1366,8 +1366,10 @@ bool holdsNoBorrow(const MirProgram &program, const SemanticType &root) {
       if (!record)
         return false;
       for (const auto &variant : record->variants)
-        for (const auto &payload : variant.payloadTypes)
-          pending.push_back(&payload);
+        for (std::size_t index = 0; index < variant.payloadTypes.size();
+             ++index)
+          if (!variant.staticTextPayload(index))
+            pending.push_back(&variant.payloadTypes[index]);
       continue;
     }
     case SemanticType::Class: {
@@ -1393,7 +1395,8 @@ bool holdsNoBorrow(const MirProgram &program, const SemanticType &root) {
       for (const auto &argument : type->arguments)
         pending.push_back(&argument);
       for (const auto &field : record->declaredFields)
-        pending.push_back(&field.type);
+        if (!field.staticText)
+          pending.push_back(&field.type);
       for (const auto &base : record->bases) {
         const auto *parent = program.findClassInstance(base.instance);
         if (!parent)
@@ -1530,9 +1533,12 @@ bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
         return true;
       for (const auto &argument : type->arguments)
         pending.emplace_back(&argument, true);
+      // A static text payload holds only ownerless text (L-OWN-02).
       for (const auto &variant : record->variants)
-        for (const auto &payload : variant.payloadTypes)
-          pending.emplace_back(&payload, write);
+        for (std::size_t index = 0; index < variant.payloadTypes.size();
+             ++index)
+          if (!variant.staticTextPayload(index))
+            pending.emplace_back(&variant.payloadTypes[index], write);
       continue;
     }
     case SemanticType::Class: {
@@ -1563,11 +1569,13 @@ bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
       // does not name them, and can write there through a shared reference.
       for (const auto &argument : type->arguments)
         pending.emplace_back(&argument, true);
-      // So a field addressing untyped memory adds no contents of its own.
+      // So a field addressing untyped memory adds no contents of its own,
+      // and a static text field holds only ownerless text (L-OWN-02).
       for (const auto &field : record->declaredFields)
-        if (field.type.kind != SemanticType::RawPointer ||
-            field.type.arguments.size() != 1 ||
-            field.type.arguments.front().kind != SemanticType::Void)
+        if (!field.staticText &&
+            (field.type.kind != SemanticType::RawPointer ||
+             field.type.arguments.size() != 1 ||
+             field.type.arguments.front().kind != SemanticType::Void))
           pending.emplace_back(&field.type, write);
       for (const auto &base : record->bases) {
         const auto *parent = program.findClassInstance(base.instance);
@@ -1894,9 +1902,12 @@ StoredTypes storedTypes(const MirProgram &program, const SemanticType &root,
         return std::nullopt;
       for (const auto &argument : type->arguments)
         pending.push_back(&argument);
+      // A static text payload stores no borrow (L-OWN-02).
       for (const auto &variant : record->variants)
-        for (const auto &payload : variant.payloadTypes)
-          pending.push_back(&payload);
+        for (std::size_t index = 0; index < variant.payloadTypes.size();
+             ++index)
+          if (!variant.staticTextPayload(index))
+            pending.push_back(&variant.payloadTypes[index]);
       continue;
     }
     case SemanticType::Class: {
@@ -1908,11 +1919,13 @@ StoredTypes storedTypes(const MirProgram &program, const SemanticType &root,
         return std::nullopt;
       for (const auto &argument : type->arguments)
         pending.push_back(&argument);
-      // Untyped memory holds the generic arguments.
+      // Untyped memory holds the generic arguments; a static text field
+      // stores no borrow (L-OWN-02).
       for (const auto &field : record->declaredFields)
-        if (field.type.kind != SemanticType::RawPointer ||
-            field.type.arguments.size() != 1 ||
-            field.type.arguments.front().kind != SemanticType::Void)
+        if (!field.staticText &&
+            (field.type.kind != SemanticType::RawPointer ||
+             field.type.arguments.size() != 1 ||
+             field.type.arguments.front().kind != SemanticType::Void))
           pending.push_back(&field.type);
       for (const auto &base : record->bases) {
         const auto *parent = program.findClassInstance(base.instance);

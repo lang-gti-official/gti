@@ -2797,6 +2797,8 @@ private:
   // Whether a payload or field of `type` holds text: it is text, or a
   // nested text class.
   [[nodiscard]] bool holdsText(const SemanticType &type) const;
+  // A field or payload written `std::string_view<static>` (L-OWN-02).
+  [[nodiscard]] bool staticTextSymbol(SymbolId symbol) const;
   // Notes `expression` when it is a contract formal's reference relay to a
   // nested text class, or a field of one, of type `type`.
   void noteContractRelayUse(const Expr &expression, const SemanticType &type);
@@ -7607,6 +7609,9 @@ private:
     std::vector<ExactClassSpecialization> exactClassSpecializations;
     std::vector<RegisteredConformance> conformances;
     std::vector<EnumInfo> enums;
+    // Field and payload symbols written `std::string_view<static>`
+    // (staticTextDeclaration): they hold only ownerless text (L-OWN-02).
+    std::unordered_set<SymbolId> staticTextSymbols;
     std::unordered_set<const VariableDecl *> predeclaredVariables;
     std::unordered_map<const VariableDecl *, const Token *>
         mutableFieldGroupOrigins;
@@ -8352,6 +8357,8 @@ private:
   // once preceding source-defined constexpr predicates are available.
   std::vector<ConformanceTypeCheck> conformanceTypeChecks;
   std::vector<EnumInfo> &enums = requestSession.catalog.enums;
+  std::unordered_set<SymbolId> &staticTextSymbols =
+      requestSession.catalog.staticTextSymbols;
   std::vector<std::unordered_map<std::string, SemanticType>>
       &typeParameterScopes = requestSession.typeParameterScopes;
   std::vector<std::unordered_map<std::string, CompileTimeValue>>

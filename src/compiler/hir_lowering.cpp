@@ -1167,7 +1167,8 @@ private:
                             .value = enumerator.value,
                             .variantIndex = enumerator.variantIndex,
                             .payloadTypes = enumerator.payloadTypes,
-                            .payloadSymbols = enumerator.payloadSymbols};
+                            .payloadSymbols = enumerator.payloadSymbols,
+                            .payloadStaticText = enumerator.payloadStaticText};
       for (const SemanticType &payload : enumerator.payloadTypes) {
         variant.payloadRequiresActiveCleanup.push_back(
             instanceProvider->requiresActiveCleanupFor(payload));
@@ -2235,7 +2236,8 @@ private:
                         .initializer = initializer,
                         .info = info,
                         .requiresActiveCleanup =
-                            instanceProvider->requiresActiveCleanupFor(type)});
+                            instanceProvider->requiresActiveCleanupFor(type),
+                        .staticText = field.staticText});
       if (field.declaration && initializer)
         appendInitializerSourceDebug(*model, *field.declaration,
                                      fieldInitializers, {*initializer});

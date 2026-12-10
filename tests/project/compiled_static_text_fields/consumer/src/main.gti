@@ -1,0 +1,15 @@
+// Copies values whose text is in a compiled package's static text fields out
+// of a borrowed span into a list.
+import styles;
+import std.span;
+import std.vector;
+void keep(mut std::vector<styles::Utility>& list, std::span<styles::Utility> items) {
+  for (auto& item : items) list.push_back(item);
+}
+int main() {
+  mut std::vector<styles::Utility> list{};
+  mut std::vector<styles::Utility> source{};
+  source.push_back(styles::make("rotate(30deg)"));
+  keep(list, source.as_span());
+  return int(list[0u64].item.text.size()) - 13;
+}

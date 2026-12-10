@@ -32,6 +32,26 @@ bool inlineTextType(const SemanticType &type) {
   return textType(*element);
 }
 
+// A field of `record` written `std::string_view<static>` (L-OWN-02): every
+// write into it is a checked ownerless text write, so it holds no owner
+// dependency.
+bool staticTextField(const MirClassInstance &record, SymbolId field) {
+  return field != 0 &&
+         std::any_of(record.declaredFields.begin(), record.declaredFields.end(),
+                     [&](const MirClassFieldInfo &entry) {
+                       return entry.symbol == field && entry.staticText;
+                     });
+}
+
+// The same for a payload of a payload enum.
+bool staticTextPayload(const MirPayloadEnum &enumeration, SymbolId payload) {
+  for (const auto &variant : enumeration.variants)
+    for (std::size_t index = 0; index < variant.payloadSymbols.size(); ++index)
+      if (variant.payloadSymbols[index] == payload)
+        return variant.staticTextPayload(index);
+  return false;
+}
+
 // Follow the finite graph of represented field and payload types. A cycle
 // alone adds no storage; another branch can still lead to text or an unknown
 // layout. Owning bytes alone never retain the input view. With `references`,
@@ -80,8 +100,10 @@ bool mayStoreText(const MirProgram &program, const SemanticType &root,
       if (found->compilerCapability != CompilerCapabilityTypeKind::None)
         for (const auto &argument : type->arguments)
           pending.push_back(&argument);
+      // A static text field holds only ownerless text (L-OWN-02).
       for (const auto &field : found->declaredFields)
-        pending.push_back(&field.type);
+        if (!field.staticText)
+          pending.push_back(&field.type);
       for (const auto &base : found->bases) {
         const auto *record = program.findClassInstance(base.instance);
         if (!record)
@@ -91,8 +113,10 @@ bool mayStoreText(const MirProgram &program, const SemanticType &root,
     }
     if (const auto *enumeration = program.findPayloadEnum(*type))
       for (const auto &variant : enumeration->variants)
-        for (const auto &payload : variant.payloadTypes)
-          pending.push_back(&payload);
+        for (std::size_t index = 0; index < variant.payloadTypes.size();
+             ++index)
+          if (!variant.staticTextPayload(index))
+            pending.push_back(&variant.payloadTypes[index]);
   }
   return false;
 }
@@ -275,13 +299,18 @@ bool nestedTextClass(const MirProgram &program, const SemanticType &type,
             nestedTextClass(program, candidate, depth + 1));
   };
   for (const auto &field : instance->declaredFields) {
+    // A static text field or payload holds only ownerless text (L-OWN-02).
+    if (field.staticText)
+      continue;
     if (text(field.type))
       return true;
     if (const MirPayloadEnum *enumeration = program.findPayloadEnum(field.type);
         enumeration != nullptr && !enumeration->traits.containsBorrowedState)
       for (const auto &variant : enumeration->variants)
-        for (const auto &payload : variant.payloadTypes)
-          if (text(payload))
+        for (std::size_t index = 0; index < variant.payloadTypes.size();
+             ++index)
+          if (!variant.staticTextPayload(index) &&
+              text(variant.payloadTypes[index]))
             return true;
   }
   return false;
@@ -780,7 +809,8 @@ private:
     if (instance == program.classInstances().end())
       return fields;
     for (const auto &field : instance->declaredFields) {
-      if (inlineTextType(field.type))
+      // A static text field holds only ownerless text (L-OWN-02).
+      if (inlineTextType(field.type) && !field.staticText)
         fields.push_back({.receiver = formal.receiver,
                           .parameter = formal.parameter,
                           .field = field.symbol});
@@ -2796,6 +2826,13 @@ private:
                                  source.parameters.end());
       for (const auto parameter : source.parameters)
         ++uses[parameter];
+      // A static text payload publishes nothing (L-OWN-02).
+      if (variant.staticTextPayload(index)) {
+        for (const auto &field : source.fields)
+          if (!field.receiver && field.payload == 0)
+            ++fieldUses[{field.parameter, field.field}];
+        continue;
+      }
       if (source.known && source.parameters.size() == 1 && !readBack &&
           initializer.field != 0 && index < variant.payloadSymbols.size())
         inputs.fields.emplace(
@@ -5763,6 +5800,15 @@ auto TextContracts::initializerTextInputs(
                                source.parameters.end());
     for (const auto parameter : source.parameters)
       ++uses[parameter];
+    // A static text field publishes nothing: its formal keeps the ownerless
+    // requirement, and a formal's field it reads keeps its own (L-OWN-02).
+    const auto *owner = program.findClassInstance(constructor.owner);
+    if (owner != nullptr && staticTextField(*owner, initializer.field)) {
+      for (const auto &field : source.fields)
+        if (!field.receiver && field.payload == 0)
+          ++fieldUses[{field.parameter, field.field}];
+      continue;
+    }
     if (source.known && source.parameters.size() == 1 && initializer.field != 0)
       inputs.fields.emplace(*source.parameters.begin(),
                             TextFieldPath{initializer.field});
@@ -6479,6 +6525,19 @@ bool isOwnerlessTextStorageProjection(const MirProgram &program,
     }
   }
   for (const auto &projection : place.projections) {
+    // A static text field's every writer is a checked ownerless text write,
+    // whatever its class's methods retain elsewhere (L-OWN-02).
+    if (projection.kind == MirProjectionKind::Field &&
+        &projection == &place.projections.back()) {
+      if (const auto *record =
+              findMirClassByType(program, *current, MirClassTypeMatch::First);
+          record != nullptr && staticTextField(*record, projection.field))
+        return true;
+      if (const auto *enumeration = program.findPayloadEnum(*current);
+          enumeration != nullptr &&
+          staticTextPayload(*enumeration, projection.field))
+        return true;
+    }
     if (projection.kind == MirProjectionKind::Field) {
       for (const auto &record : program.classInstances()) {
         if (record.type != *current)
@@ -6580,7 +6639,7 @@ bool directTextField(const MirProgram &program, const SemanticType &type,
          !instance->traits.containsBorrowedState &&
          std::any_of(instance->declaredFields.begin(),
                      instance->declaredFields.end(), [&](const auto &entry) {
-                       return entry.symbol == field &&
+                       return entry.symbol == field && !entry.staticText &&
                               inlineTextType(entry.type);
                      });
 }
@@ -6598,7 +6657,8 @@ bool directTextPayload(const MirProgram &program, const SemanticType &type,
                                 index < variant.payloadTypes.size();
          ++index)
       if (variant.payloadSymbols[index] == payload)
-        return textType(variant.payloadTypes[index]);
+        return !variant.staticTextPayload(index) &&
+               textType(variant.payloadTypes[index]);
   return false;
 }
 
@@ -6617,7 +6677,7 @@ bool directTextPath(const MirProgram &program, const SemanticType &type,
         instance->traits.containsBorrowedState)
       return false;
     for (const auto &entry : instance->declaredFields)
-      if (entry.symbol == path.front())
+      if (entry.symbol == path.front() && !entry.staticText)
         next = entry.type;
   } else if (const MirPayloadEnum *enumeration =
                  type.kind == SemanticType::Enum ? program.findPayloadEnum(type)
@@ -6628,7 +6688,8 @@ bool directTextPath(const MirProgram &program, const SemanticType &type,
       for (std::size_t index = 0; index < variant.payloadSymbols.size() &&
                                   index < variant.payloadTypes.size();
            ++index)
-        if (variant.payloadSymbols[index] == path.front())
+        if (variant.payloadSymbols[index] == path.front() &&
+            !variant.staticTextPayload(index))
           next = variant.payloadTypes[index];
   }
   if (!next)

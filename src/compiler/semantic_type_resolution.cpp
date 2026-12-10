@@ -3066,6 +3066,17 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
                : "This initializer stores the view by value and requires an "
                  "ownerless argument."});
       diagnostics.back().hints.clear();
+      // A static text field or payload never holds a local owner's text
+      // (L-OWN-02).
+      if (const auto member =
+              owner.members.find(initializer->target.name.last().lexeme);
+          !baseInitializer && member != owner.members.end() &&
+          (input.payload != 0
+               ? staticTextSymbol(input.payload)
+               : staticTextSymbol(toolingSymbolFor(member->second.symbol))))
+        diagnostics.back().hints.emplace_back(
+            "The field is declared 'std::string_view<static>', so it holds "
+            "only ownerless text such as a literal-backed view.");
       if (restrictedOwner || baseInitializer)
         diagnostics.back().hints.emplace_back(
             "A class with a destructor, a base class or virtual methods keeps "

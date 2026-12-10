@@ -1,0 +1,24 @@
+// A std::string_view<static> enum payload requires ownerless text where the
+// value is constructed, directly or through a function's parameter.
+import std.format;
+import std.string;
+
+enum class Decl {
+  Text(std::string_view<static> value),
+  Count(int value)
+};
+
+Decl make(std::string_view<static> value) { return Decl::Text(value); }
+
+int main() {
+  std::string owner = std::format("{}deg", 30);
+  Decl dynamic = Decl::Text(owner.view());  //~ ERROR GTI-S2045
+  Decl forwarded = make(owner.view());  //~ ERROR GTI-S2045
+  Decl literal = Decl::Text("literal");
+  Decl made = make("made");
+  switch (literal) {
+  case Decl::Text(value): std::println(value); break;
+  case Decl::Count(value): break;
+  }
+  return 0;
+}

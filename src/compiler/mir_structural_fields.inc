@@ -286,7 +286,7 @@ MIR_RECEIPT_FIELDS(MirCallableSignature, returnType, parameterTypes,
                    requiredCapability, selectedCapability, functionTarget,
                    lambdaTarget, nativeCalleeType)
 MIR_RECEIPT_FIELDS(MirClassFieldInfo, field, symbol, type, access, dropKind,
-                   requiresActiveCleanup)
+                   requiresActiveCleanup, staticText)
 MIR_RECEIPT_FIELDS(MirClassFieldLifecycle, field, symbol, type, dropKind,
                    requiresActiveCleanup)
 MIR_RECEIPT_FIELDS(MirClassInstance, id, sourceUnit, declaration, type, traits,
@@ -372,7 +372,7 @@ MIR_RECEIPT_FIELDS(MirPayloadEnum, declaration, sourceUnit, type, traits,
                    variants, requiresActiveCleanup)
 #define MIR_PAYLOAD_ENUM_VARIANT_MEMBERS(idOf) \
   variantIndex, payloadTypes, idOf(Symbol, payloadSymbols), \
-      payloadRequiresActiveCleanup
+      payloadRequiresActiveCleanup, payloadStaticText
 MIR_LABELED_RECORD(MirPayloadEnumVariant, MIR_PAYLOAD_ENUM_VARIANT_MEMBERS)
 #undef MIR_PAYLOAD_ENUM_VARIANT_MEMBERS
 #define MIR_PROGRAM_INITIALIZATION_LOCAL_MEMBERS(idOf) \

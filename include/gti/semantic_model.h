@@ -1079,9 +1079,18 @@ struct LambdaCaptureLink {
   LambdaCaptureMode mode = LambdaCaptureMode::Copy;
 };
 
+// A class field or payload-enum payload whose written type is
+// `std::string_view<static>`: a static text field. Every write into it is
+// proved ownerless, so it never holds a local owner's text and a value whose
+// text is all in such fields holds no borrowed text (L-OWN-02).
+[[nodiscard]] bool staticTextDeclaration(const TypeRef &written,
+                                         const SemanticType &resolved);
+
 struct ClassFieldTypeInfo {
   const VariableDecl *declaration = nullptr;
   SemanticType type = SemanticType::Unknown;
+  // Written `std::string_view<static>` (staticTextDeclaration).
+  bool staticText = false;
 };
 
 struct StoredReferenceInfo {
@@ -1236,6 +1245,8 @@ struct EnumeratorInfo {
   // Stable source declaration identities, distinct across alternatives.
   // Borrow paths use these identities rather than inventing class fields.
   std::vector<SymbolId> payloadSymbols;
+  // By payload: written `std::string_view<static>` (staticTextDeclaration).
+  std::vector<bool> payloadStaticText;
 };
 
 struct EnumTypeInfo {

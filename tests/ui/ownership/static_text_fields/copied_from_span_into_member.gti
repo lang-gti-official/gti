@@ -1,0 +1,27 @@
+// A struct whose only text is a std::string_view<static> field holds no
+// borrowed text, so copying it out of a borrowed span into a member is valid.
+import std.span;
+import std.vector;
+
+struct Item {
+  std::string_view<static> text;
+  Item(std::string_view<static> text) : text(text) {}
+};
+
+class Keep {
+  mut std::vector<Item> items{};
+
+public:
+  Keep() = default;
+  void add_all(std::span<Item> items) mut {
+    for (auto& item : items) this.items.push_back(item);
+  }
+};
+
+int main() {
+  mut Keep keep{};
+  mut std::vector<Item> source{};
+  source.push_back(Item("literal"));
+  keep.add_all(source.as_span());
+  return 0;
+}
