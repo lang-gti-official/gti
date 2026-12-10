@@ -18,6 +18,11 @@ verifyOwnerlessTextContracts(const MirProgram &program);
 // represented fields and payloads.
 [[nodiscard]] bool mirTypeMayCarryTextOrReference(const MirProgram &program,
                                                   const SemanticType &type);
+// Whether a function has a destination that may receive and keep a borrow:
+// a mutable receiver or a mutable reference formal.
+[[nodiscard]] bool
+mirHasMutableRetainingDestination(const MirProgram &program,
+                                  const MirFunctionInstance &function);
 
 // By position: the constructors that neither store nor require text from an
 // argument, so a caller reads no text contract from the body.

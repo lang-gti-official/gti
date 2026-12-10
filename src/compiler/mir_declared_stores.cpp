@@ -34,18 +34,29 @@ public:
       verifyDeclaredStores(function);
       verifyDispatchedStores(function);
       verifyReferentStores(function.body, function.id);
+      verifyMovedBorrows(function.body, function.id, &function);
     }
-    for (const auto &constructor : program.constructorInstances())
+    for (const auto &constructor : program.constructorInstances()) {
       verifyReferentStores(constructor.body, constructor.id);
-    for (const auto &destructor : program.destructorInstances())
+      verifyMovedBorrows(constructor.body, constructor.id, nullptr);
+    }
+    for (const auto &destructor : program.destructorInstances()) {
       verifyReferentStores(destructor.body, destructor.id);
-    for (const auto &lambda : program.lambdaInstances())
+      verifyMovedBorrows(destructor.body, destructor.owner, nullptr);
+    }
+    for (const auto &lambda : program.lambdaInstances()) {
       verifyReferentStores(lambda.body, lambda.id);
+      verifyMovedBorrows(lambda.body, lambda.id, nullptr);
+    }
     for (const auto &instance : program.classInstances()) {
       verifyReferentStores(instance.fieldInitializers, instance.id);
       verifyReferentStores(instance.staticFieldInitializers, instance.id);
+      verifyMovedBorrows(instance.fieldInitializers, instance.id, nullptr);
+      verifyMovedBorrows(instance.staticFieldInitializers, instance.id,
+                         nullptr);
     }
     verifyReferentStores(program.module(), 0);
+    verifyMovedBorrows(program.module(), 0, nullptr);
     for (const auto &storage : program.threadLocalStorage())
       verifyReferentStores(storage.initializer, storage.symbol);
     return std::move(result);
@@ -414,6 +425,78 @@ private:
               continue;
           report(block.id, instruction.id);
           reported.insert(instruction.id);
+          break;
+        }
+      }
+  }
+
+  // Borrows that an object carries move with it. A callee whose stores are
+  // not resolved may keep the object, and this body would no longer know it.
+  // `function` is the body's function, when it is one: its inferred ownerless
+  // text formals carry nothing of this body (until phase 4 retires them).
+  void verifyMovedBorrows(const MirBody &body, std::size_t owner,
+                          const MirFunctionInstance *function) {
+    const auto stored = [&](const MirLoan &loan) {
+      const auto *source = loan.entry ? body.findPlace(loan.source) : nullptr;
+      const auto index =
+          function && source && source->projections.empty() &&
+                  source->root == MirPlaceRootKind::Binding &&
+                  (source->type.kind == SemanticType::StringView ||
+                   source->type.kind == SemanticType::CString)
+              ? mirRetainingParameterIndex(body, function->parameterTypes,
+                                           function->parameterBindings,
+                                           {source->root, source->binding})
+              : std::nullopt;
+      return loan.kind == MirLoanKind::Stored &&
+             !(index &&
+               std::find(function->ownerlessTextParameters.begin(),
+                         function->ownerlessTextParameters.end(),
+                         *index) != function->ownerlessTextParameters.end());
+    };
+    if (std::none_of(body.loans.begin(), body.loans.end(), stored))
+      return;
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.tombstone ||
+            instruction.kind != MirInstructionKind::Call ||
+            instruction.dispatch != CallDispatch::Static ||
+            !instruction.functionTarget)
+          continue;
+        const auto *target =
+            program.findFunctionInstance(*instruction.functionTarget);
+        if (!target || retainedBy(*target).complete)
+          continue;
+        for (std::size_t index = 0; index < target->parameterTypes.size() &&
+                                    index < instruction.operands.size();
+             ++index) {
+          if (target->parameterTypes[index].kind != SemanticType::Class)
+            continue;
+          const auto &operand = instruction.operands[index];
+          const auto *producer = operand.kind == MirOperandKind::Value
+                                     ? definition(body, operand.value)
+                                     : nullptr;
+          if (!producer)
+            continue;
+          const auto &flow = carriers(body);
+          const auto read = flow.reads.find(producer->id);
+          if (read == flow.reads.end() || !read->second ||
+              std::none_of(read->second->begin(), read->second->end(),
+                           [&](MirLoanId id) {
+                             const auto *loan = body.findLoan(id);
+                             return loan && stored(*loan);
+                           }) ||
+              !mirTypeMayCarryTextOrReference(program,
+                                              target->parameterTypes[index]) ||
+              !mirHasMutableRetainingDestination(program, *target))
+            continue;
+          result.errors.push_back(
+              {.bodyKind = body.kind,
+               .owner = owner,
+               .block = block.id,
+               .instruction = instruction.id,
+               .message = "moved borrow crosses unresolved retaining effects",
+               .borrow = {.kind =
+                              MirBorrowRejectionKind::UnrepresentedRetention}});
           break;
         }
       }

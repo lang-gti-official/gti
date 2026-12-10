@@ -3042,68 +3042,6 @@ private:
     return effect->second;
   }
 
-  // Text that an object carries moves with it. A callee whose stores are not
-  // resolved may keep the object, and this body would no longer know it.
-  void verifyMovedText(const TextBody &context, std::size_t owner,
-                       MirBlockId block, const MirInstruction &instruction) {
-    if (instruction.kind != MirInstructionKind::Call ||
-        instruction.dispatch != CallDispatch::Static ||
-        !instruction.functionTarget)
-      return;
-    // Callers pass only ownerless text where a formal requires it.
-    const auto stored = [&](const MirLoan &loan) {
-      const auto *source =
-          loan.entry ? context.body.findPlace(loan.source) : nullptr;
-      const auto index =
-          context.function && source && source->projections.empty() &&
-                  source->root == MirPlaceRootKind::Binding &&
-                  textType(source->type)
-              ? mirRetainingParameterIndex(context.body,
-                                           context.function->parameterTypes,
-                                           context.function->parameterBindings,
-                                           {source->root, source->binding})
-              : std::nullopt;
-      return loan.kind == MirLoanKind::Stored &&
-             !(index &&
-               std::find(context.function->ownerlessTextParameters.begin(),
-                         context.function->ownerlessTextParameters.end(),
-                         *index) !=
-                   context.function->ownerlessTextParameters.end());
-    };
-    if (std::none_of(context.body.loans.begin(), context.body.loans.end(),
-                     stored))
-      return;
-    const auto *target =
-        program.findFunctionInstance(*instruction.functionTarget);
-    if (!target)
-      return;
-    for (std::size_t index = 0; index < target->parameterTypes.size() &&
-                                index < instruction.operands.size();
-         ++index) {
-      if (target->parameterTypes[index].kind != SemanticType::Class)
-        continue;
-      const auto &operand = instruction.operands[index];
-      const auto *producer = operand.kind == MirOperandKind::Value
-                                 ? definition(context.body, operand.value)
-                                 : nullptr;
-      if (!producer || retainedBy(*target).complete)
-        continue;
-      const auto &flow = carriers(context.body);
-      const auto read = flow.reads.find(producer->id);
-      if (read == flow.reads.end() || !read->second ||
-          std::none_of(read->second->begin(), read->second->end(),
-                       [&](MirLoanId id) {
-                         const auto *loan = context.body.findLoan(id);
-                         return loan && stored(*loan);
-                       }) ||
-          !storesText(target->parameterTypes[index]) ||
-          !hasMutableRetainingDestination(program, *target))
-        continue;
-      unrepresentedRetention(context, owner, block, instruction,
-                             "moved text crosses unresolved retaining effects");
-    }
-  }
-
   // Whether a function may leave a text input somewhere that outlives the call,
   // following that input alone. Other things the function does may be unknown.
   bool mayKeep(const MirFunctionInstance &function, std::size_t input) {
@@ -4892,7 +4830,6 @@ private:
           }
         }
         if (diagnose) {
-          verifyMovedText(context, owner, block.id, instruction);
           verifyContractRecords(context, owner, block.id, instruction);
         }
         if (diagnose && instruction.constructorTarget &&
@@ -6211,6 +6148,11 @@ bool mirGuardType(const MirProgram &program, const SemanticType &type) {
 bool mirTypeMayCarryTextOrReference(const MirProgram &program,
                                     const SemanticType &type) {
   return mayStoreText(program, type, true);
+}
+
+bool mirHasMutableRetainingDestination(const MirProgram &program,
+                                       const MirFunctionInstance &function) {
+  return hasMutableRetainingDestination(program, function);
 }
 
 MirVerificationResult verifyOwnerlessTextContracts(const MirProgram &program) {
