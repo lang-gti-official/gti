@@ -1,0 +1,44 @@
+// The task of a job on a pool owns what it waits for, so it can join a task
+// group.
+//@ slow
+//@ run-pass
+//@ execution-profile: concurrent
+//@ stdout: 2550
+import std.async;
+import std.async.pool;
+
+async int64_t triangle(int64_t n) {
+  mut int64_t total = 0;
+  for (mut int64_t i = 0; i <= n; i++) {
+    total += i;
+  }
+  return total;
+}
+
+async int main() {
+  auto started = std::async::pool::start(2);
+  if (!started) {
+    return 1;
+  }
+  auto workers = std::move(started).value();
+  mut std::async::task_group<expected<int64_t, std::async::pool_errc>> group{};
+  for (mut int64_t n = 0; n < 24; n++) {
+    group.spawn(workers.run(triangle, n));
+  }
+  group.spawn(workers.run(async []() -> int64_t { return 250; }));
+  mut int64_t total = 0;
+  while (true) {
+    auto next = await group.next();
+    if (!next.has_value()) {
+      break;
+    }
+    auto result = std::move(next).value();
+    if (result) {
+      total += result.value();
+    }
+  }
+  await std::move(group);
+  std::println(total);
+  await std::async::pool::close(std::move(workers));
+  return 0;
+}

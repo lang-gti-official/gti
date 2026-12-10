@@ -1,0 +1,66 @@
+// One task serves a connection while another talks to it, both on one
+// thread: the client's connect, the server's accept, each side's fill and
+// flush suspend on the std.async reactor until the socket is ready. After the
+// server finishes its output, the client's fill reports end of stream.
+//@ slow
+//@ run-pass
+//@ exit-code: 0
+import std.async;
+import std.async.tcp;
+import std.tcp;
+import std.span;
+import std.vector;
+
+async expected<void, std::tcp::errc> serve(mut std::async::tcp::listener& server) {
+  mut std::async::tcp::incoming client = ?await server.accept_from();
+  std::size_t frame = ?await client.connection.fill_until(uint8_t(10));
+  // The input buffer cannot be queued on its own stream while borrowed, so
+  // the line is copied out first.
+  mut std::vector<uint8_t> line = std::vector<uint8_t>();
+  {
+    auto received = client.connection.buffered();
+    for (mut std::size_t i = 0; i < frame; i++) {
+      line.push_back(received[i]);
+    }
+  }
+  client.connection.consume(frame);
+  auto reply = line.as_span();
+  client.connection.write(reply);
+  client.connection.write_text("bye\n");
+  ?await client.connection.finish_output();
+  return;
+}
+
+async expected<int32_t, std::tcp::errc> talk(std::tcp::socket_address endpoint) {
+  mut std::async::tcp::stream conn = ?await std::async::tcp::connect(endpoint);
+  conn.write_text("hi\n");
+  if (conn.unflushed() != std::size_t(3)) { return 10; }
+  ?await conn.flush_output();
+  if (conn.unflushed() != std::size_t(0)) { return 11; }
+  std::size_t frame = ?await conn.fill_until(uint8_t(10));
+  if (frame != std::size_t(3)) { return 12; }
+  {
+    auto bytes = conn.buffered();
+    if (bytes[0] != uint8_t(104) || bytes[1] != uint8_t(105)) { return 13; }
+  }
+  conn.consume(frame);
+  std::size_t second = ?await conn.fill_until(uint8_t(10));
+  if (second != std::size_t(4)) { return 14; }
+  conn.consume(second);
+  // The server shut down its write direction: end of stream.
+  if (?await conn.fill() != std::size_t(0)) { return 15; }
+  ?conn.close();
+  return 0;
+}
+
+async int32_t drive() {
+  auto any = std::tcp::socket_address(std::tcp::ipv4_address::loopback(), uint16_t(0));
+  mut auto server = std::async::tcp::listener::bind(any).expect("bind");
+  auto endpoint = server.local_address().expect("address");
+  auto both = await std::async::all(serve(server), talk(endpoint));
+  if (!both.first) { return 1; }
+  if (!both.second) { return 2; }
+  return both.second.value();
+}
+
+int main() { return std::async::run(drive()); }

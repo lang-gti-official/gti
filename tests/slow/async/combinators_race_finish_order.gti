@@ -1,0 +1,58 @@
+// The first task to finish wins even when both have finished before `race`
+// looks: tasks that finish while they are created (the first argument is
+// created, and finishes, first); a second task that finished earlier while
+// both were held in locals; and two sleeps with one deadline, which finish
+// in timer order within one scheduler round, before `race` runs again.
+//@ slow
+//@ run-pass
+//@ stdout: ready: first 1
+//@ stdout: held: second 2
+//@ stdout: same deadline: first 3
+//@ stdout: same deadline, reversed: second 6
+import std.async;
+import std.chrono;
+
+async int32_t ready(int32_t value) { return value; }
+
+async int32_t after(int64_t milliseconds, int32_t value) {
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(milliseconds));
+  return value;
+}
+
+void report(std::async::either<int32_t, int32_t> outcome) {
+  switch (outcome) {
+  case std::async::either<int32_t, int32_t>::first(value):
+    std::print("first ");
+    std::println(value);
+    break;
+  case std::async::either<int32_t, int32_t>::second(value):
+    std::print("second ");
+    std::println(value);
+    break;
+  }
+}
+
+async int32_t drive() {
+  std::print("ready: ");
+  report(await std::async::race(ready(1), ready(2)));
+
+  auto slow = after(20, 1);
+  auto fast = after(10, 2);
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(30));
+  std::print("held: ");
+  report(await std::async::race(std::move(slow), std::move(fast)));
+
+  std::print("same deadline: ");
+  report(await std::async::race(after(10, 3), after(10, 4)));
+
+  // The second argument's timer is created first, so it fires first.
+  auto early = after(10, 6);
+  auto late = after(10, 5);
+  std::print("same deadline, reversed: ");
+  report(await std::async::race(std::move(late), std::move(early)));
+  return 0;
+}
+
+int main() {
+  return std::async::run_with_virtual_clock(drive());
+}

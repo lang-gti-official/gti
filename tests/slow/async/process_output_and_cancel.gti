@@ -1,0 +1,67 @@
+// std::async::process runs a child while the scheduler keeps resuming other
+// tasks. A captured run returns the child's output; cancelling a run (here
+// through a timeout) kills and reaps the child, and the operation ends with
+// errc::cancelled long before the child would have finished.
+//@ slow
+//@ run-pass
+//@ execution-profile: concurrent
+//@ exit-code: 0
+import std.async;
+import std.async.process;
+import std.chrono;
+import std.process;
+
+async int32_t ticker() {
+  mut int32_t ticks = 0;
+  for (mut int32_t i = 0; i < 3; i++) {
+    auto slept = await std::async::sleep(std::chrono::milliseconds(5));
+    if (!slept) {
+      return -1;
+    }
+    ticks += 1;
+  }
+  return ticks;
+}
+
+async int32_t main_task() {
+  auto ticks = ticker();
+  mut std::process::command echo{"/bin/echo"};
+  echo.arg("hello async");
+  auto captured = await std::async::process::output(std::move(echo));
+  int32_t counted = await ticks;
+  if (!captured) {
+    return 1;
+  }
+  auto out = std::move(captured).value();
+  if (!out.success() || out.stdout_text() != "hello async\n") {
+    return 2;
+  }
+  if (counted != 3) {
+    return 3;
+  }
+
+  mut std::process::command exits{"/bin/sh"};
+  exits.arg("-c");
+  exits.arg("exit 7");
+  auto status = await std::async::process::run(std::move(exits));
+  if (!status || status.value().exit_code() != 7) {
+    return 4;
+  }
+
+  mut std::process::command slow{"/bin/sleep"};
+  slow.arg("30");
+  auto running = std::async::process::run(std::move(slow));
+  switch (await std::async::timeout(std::move(running), std::chrono::milliseconds(50))) {
+  case std::async::timed<expected<std::process::exit_status, std::process::errc>>::finished(value):
+    return 5;
+  case std::async::timed<expected<std::process::exit_status, std::process::errc>>::expired(value):
+    if (value.has_value()) {
+      return 6;
+    }
+    return value.error() == std::process::errc::cancelled ? 0 : 7;
+  }
+}
+
+int main() {
+  return std::async::run(main_task());
+}

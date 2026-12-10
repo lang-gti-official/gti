@@ -3896,7 +3896,7 @@
       ],
       "test_paths": [
         "tests/slow/async/blocking_stop_request.gti",
-        "tests/ui/async/blocking/results_and_interleaving.gti"
+        "tests/slow/async/blocking_results_and_interleaving.gti"
       ],
       "required_instantiations": [
         "two jobs returning an integer and an owned string while another task runs",
@@ -3929,17 +3929,17 @@
         "std::async::cancellation_requested"
       ],
       "test_paths": [
-        "tests/ui/async/runtime/cancel_before_first_sleep.gti",
-        "tests/ui/async/runtime/cancel_every_suspend_point.gti",
+        "tests/slow/async/runtime_cancel_before_first_sleep.gti",
+        "tests/slow/async/runtime_cancel_every_suspend_point.gti",
         "tests/ui/async/runtime/cancel_finished_task.gti",
-        "tests/ui/async/runtime/cancel_forwarded_chain.gti",
-        "tests/ui/async/runtime/cancel_ignored.gti",
+        "tests/slow/async/runtime_cancel_forwarded_chain.gti",
+        "tests/slow/async/runtime_cancel_ignored.gti",
         "tests/ui/async/runtime/cancel_query_loop.gti",
-        "tests/ui/async/runtime/cancel_real_clock.gti",
-        "tests/ui/async/runtime/cancel_sleeping_task.gti",
-        "tests/ui/async/runtime/cancel_timer_heap_many.gti",
-        "tests/ui/async/runtime/cancel_timer_heap_middle.gti",
-        "tests/ui/async/runtime/cancel_twice.gti"
+        "tests/slow/async/runtime_cancel_real_clock.gti",
+        "tests/slow/async/runtime_cancel_sleeping_task.gti",
+        "tests/slow/async/runtime_cancel_timer_heap_many.gti",
+        "tests/slow/async/runtime_cancel_timer_heap_middle.gti",
+        "tests/slow/async/runtime_cancel_twice.gti"
       ],
       "required_instantiations": [
         "a sleeping task resuming at once with wait_error::cancelled at the exact virtual time of the request",
@@ -3974,10 +3974,10 @@
       ],
       "test_paths": [
         "tests/slow/async/channel_cancelled.gti",
-        "tests/ui/async/channel/across_threads.gti",
-        "tests/ui/async/channel/between_schedulers.gti",
-        "tests/ui/async/channel/closing.gti",
-        "tests/ui/async/channel/fairness.gti"
+        "tests/slow/async/channel_across_threads.gti",
+        "tests/slow/async/channel_between_schedulers.gti",
+        "tests/slow/async/channel_closing.gti",
+        "tests/slow/async/channel_fairness.gti"
       ],
       "required_instantiations": [
         "move-only values from several threads to one task",
@@ -4010,14 +4010,14 @@
         "std::async::timeout_at"
       ],
       "test_paths": [
-        "tests/ui/async/combinators/all_results.gti",
-        "tests/ui/async/combinators/borrowing_tasks.gti",
-        "tests/ui/async/combinators/cancel_forwarded.gti",
-        "tests/ui/async/combinators/nested.gti",
-        "tests/ui/async/combinators/race_finish_order.gti",
-        "tests/ui/async/combinators/race_loser_ignores_cancel.gti",
-        "tests/ui/async/combinators/race_winner.gti",
-        "tests/ui/async/combinators/timeout_outcomes.gti"
+        "tests/slow/async/combinators_all_results.gti",
+        "tests/slow/async/combinators_borrowing_tasks.gti",
+        "tests/slow/async/combinators_cancel_forwarded.gti",
+        "tests/slow/async/combinators_nested.gti",
+        "tests/slow/async/combinators_race_finish_order.gti",
+        "tests/slow/async/combinators_race_loser_ignores_cancel.gti",
+        "tests/slow/async/combinators_race_winner.gti",
+        "tests/slow/async/combinators_timeout_outcomes.gti"
       ],
       "required_instantiations": [
         "all(first, second) returning both results in argument order whichever finishes first, with exact virtual times and destructor counts",
@@ -4094,7 +4094,7 @@
         "tests/slow/async/pool_results.gti",
         "tests/slow/async/pool_serve_connections.gti",
         "tests/slow/async/pool_worker_failure.gti",
-        "tests/ui/async/pool/runs_on_workers.gti"
+        "tests/slow/async/pool_runs_on_workers.gti"
       ],
       "required_instantiations": [
         "jobs with and without an argument, returning nothing, an integer and an owned string",
@@ -4121,7 +4121,7 @@
       ],
       "test_paths": [
         "tests/slow/async/process_captured_cancel.gti",
-        "tests/ui/async/process/output_and_cancel.gti"
+        "tests/slow/async/process_output_and_cancel.gti"
       ],
       "required_instantiations": [
         "captured output while a timer task runs",
@@ -4152,7 +4152,7 @@
       ],
       "test_paths": [
         "tests/slow/async/tcp_cancel_fill.gti",
-        "tests/ui/async/tcp/many_connections.gti"
+        "tests/slow/async/tcp_many_connections.gti"
       ],
       "required_instantiations": [
         "frames parked on many sockets woken by one host wait",
@@ -4165,7 +4165,7 @@
         "stdlib/std/async.gti",
         "tests/slow/async/tcp_cancel_fill_o3.gti",
         "tests/slow/async/tcp_many_connections_o3.gti",
-        "tests/ui/async/blocking/results_and_interleaving.gti"
+        "tests/slow/async/blocking_results_and_interleaving.gti"
       ]
     },
     {
@@ -4233,15 +4233,15 @@
         "std::async::task_group"
       ],
       "test_paths": [
-        "tests/ui/async/groups/all_results.gti",
-        "tests/ui/async/groups/await_destroys_results.gti",
-        "tests/ui/async/groups/cancel_group.gti",
-        "tests/ui/async/groups/empty_and_void.gti",
-        "tests/ui/async/groups/moved_group.gti",
-        "tests/ui/async/groups/next_completion_order.gti",
+        "tests/slow/async/groups_all_results.gti",
+        "tests/slow/async/groups_await_destroys_results.gti",
+        "tests/slow/async/groups_cancel_group.gti",
+        "tests/slow/async/groups_empty_and_void.gti",
+        "tests/slow/async/groups_moved_group.gti",
+        "tests/slow/async/groups_next_completion_order.gti",
         "tests/ui/async/groups/owned_members.gti",
-        "tests/ui/async/groups/owner_cancel_forwarded.gti",
-        "tests/ui/async/groups/propagate_waits_for_group.gti"
+        "tests/slow/async/groups_owner_cancel_forwarded.gti",
+        "tests/slow/async/groups_propagate_waits_for_group.gti"
       ],
       "required_instantiations": [
         "next() producing results in completion order at exact virtual times, then an empty optional",
@@ -4307,11 +4307,11 @@
         "std::async::tcp::stream::write_text"
       ],
       "test_paths": [
-        "tests/ui/async/tcp/blocking_conversion.gti",
+        "tests/slow/async/tcp_blocking_conversion.gti",
         "tests/slow/async/tcp_cancel_fill.gti",
-        "tests/ui/async/tcp/connect_refused.gti",
-        "tests/ui/async/tcp/echo_round_trip.gti",
-        "tests/ui/async/tcp/many_connections.gti"
+        "tests/slow/async/tcp_connect_refused.gti",
+        "tests/slow/async/tcp_echo_round_trip.gti",
+        "tests/slow/async/tcp_many_connections.gti"
       ],
       "required_instantiations": [
         "loopback echo between two tasks on one thread",
@@ -4353,16 +4353,16 @@
         "std::async::wait_error"
       ],
       "test_paths": [
-        "tests/ui/async/runtime/sleep_deadline_order.gti",
-        "tests/ui/async/runtime/sleep_elapsed.gti",
-        "tests/ui/async/runtime/sleep_equal_deadline_fifo.gti",
-        "tests/ui/async/runtime/sleep_loop.gti",
-        "tests/ui/async/runtime/sleep_only_timers.gti",
-        "tests/ui/async/runtime/sleep_propagation.gti",
-        "tests/ui/async/runtime/sleep_ready_first.gti",
-        "tests/ui/async/runtime/sleep_resume.gti",
-        "tests/ui/async/runtime/sleep_until_past.gti",
-        "tests/ui/async/runtime/sleep_with_yield.gti"
+        "tests/slow/async/runtime_sleep_deadline_order.gti",
+        "tests/slow/async/runtime_sleep_elapsed.gti",
+        "tests/slow/async/runtime_sleep_equal_deadline_fifo.gti",
+        "tests/slow/async/runtime_sleep_loop.gti",
+        "tests/slow/async/runtime_sleep_only_timers.gti",
+        "tests/slow/async/runtime_sleep_propagation.gti",
+        "tests/slow/async/runtime_sleep_ready_first.gti",
+        "tests/slow/async/runtime_sleep_resume.gti",
+        "tests/slow/async/runtime_sleep_until_past.gti",
+        "tests/slow/async/runtime_sleep_with_yield.gti"
       ],
       "required_instantiations": [
         "sleepers waking in deadline order regardless of start order",
@@ -4392,12 +4392,12 @@
         "std::async::run_with_virtual_clock"
       ],
       "test_paths": [
-        "tests/ui/async/runtime/virtual_clock_auto_advance.gti",
-        "tests/ui/async/runtime/virtual_clock_deadline_order.gti",
-        "tests/ui/async/runtime/virtual_clock_elapsed.gti",
-        "tests/ui/async/runtime/virtual_clock_equal_deadline_fifo.gti",
+        "tests/slow/async/runtime_virtual_clock_auto_advance.gti",
+        "tests/slow/async/runtime_virtual_clock_deadline_order.gti",
+        "tests/slow/async/runtime_virtual_clock_elapsed.gti",
+        "tests/slow/async/runtime_virtual_clock_equal_deadline_fifo.gti",
         "tests/ui/async/runtime/virtual_clock_nested.gti",
-        "tests/ui/async/runtime/virtual_clock_real_clock.gti"
+        "tests/slow/async/runtime_virtual_clock_real_clock.gti"
       ],
       "required_instantiations": [
         "sleepers waking in deadline order at exact virtual deadlines",
@@ -8194,7 +8194,7 @@
         "tests/process_runtime_test.py",
         "tests/unit/runtime_process_tests.cpp",
         "tests/unit/runtime_capture.cpp",
-        "tests/ui/async/process/output_and_cancel.gti"
+        "tests/slow/async/process_output_and_cancel.gti"
       ],
       "test_paths": [
         "tests/slow/testing/subprocess_capture.gti",
@@ -9449,9 +9449,9 @@
         "gti_internal::runtime::gti_rt_tcp_reactor_watch_v1"
       ],
       "test_paths": [
-        "tests/ui/async/blocking/results_and_interleaving.gti",
-        "tests/ui/async/tcp/many_connections.gti",
-        "tests/ui/async/tcp/wait_again.gti",
+        "tests/slow/async/blocking_results_and_interleaving.gti",
+        "tests/slow/async/tcp_many_connections.gti",
+        "tests/slow/async/tcp_wait_again.gti",
         "tests/ui/stdlib/tcp/poller/readiness.gti"
       ],
       "required_instantiations": [
