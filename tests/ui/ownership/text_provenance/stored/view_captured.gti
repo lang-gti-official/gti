@@ -1,4 +1,5 @@
-// A lambda or a constructor's body cannot keep text reached through a view it is passed.
+// A constructor's body cannot keep text reached through a view it is passed. A
+// lambda's store is checked where it is called: here the owner outlives the list.
 import std.span;
 import std.string;
 import std.string_view;
@@ -22,7 +23,7 @@ int main() {
   source.push_back(owner.view());
   mut std::vector<std::string_view> list{};
   mut auto store = [mut &list](std::span<std::string_view> texts) -> void {
-    add(list, texts); //~ ERROR GTI-S2045
+    add(list, texts);
   };
   store(source.as_span());
   Names names{source.as_span()}; //~ ERROR GTI-S2045

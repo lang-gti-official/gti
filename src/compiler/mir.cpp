@@ -5680,10 +5680,24 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                                  return place.capture &&
                                         place.symbol == target.identity;
                                });
-              if ((!text && !global &&
-                   !bodyReference(instruction, target, loan) &&
-                   !keptReferent(loan)) ||
-                  mirDeclaredReferentStore(body, target, loan))
+              // Text-only static storage holds ownerless text: only a body
+              // owner's text is kept out of it until stored views stop
+              // reading as ownerless (L-OWN-02 phase 4, slice 3).
+              const bool textOnly =
+                  target.kind == MirPlaceRootKind::Symbol &&
+                  std::any_of(body.places.begin(), body.places.end(),
+                              [&](const MirPlace &place) {
+                                return place.root == MirPlaceRootKind::Symbol &&
+                                       !place.capture &&
+                                       place.symbol == target.identity &&
+                                       place.projections.empty() &&
+                                       mirTextOnlyType(place.type);
+                              });
+              if (textOnly ? !text
+                           : ((!text && !global &&
+                               !bodyReference(instruction, target, loan) &&
+                               !keptReferent(loan)) ||
+                              mirDeclaredReferentStore(body, target, loan)))
                 continue;
               auto rejected =
                   failure(body, owner,
