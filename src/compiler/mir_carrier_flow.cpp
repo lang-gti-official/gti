@@ -5,6 +5,7 @@
 #include "mir_flow_array.h"
 #include "mir_flow_map.h"
 #include "mir_function_summary.h"
+#include "mir_text_contracts.h"
 #include "mir_verification_queries.h"
 
 #include <limits>
@@ -523,6 +524,8 @@ struct State {
   const std::unordered_set<SymbolId> *textStorage = nullptr;
   // Concrete flow names a lambda capture's storage by its symbol.
   bool captureRoots = false;
+  // The program, in concrete flow only.
+  const MirProgram *program = nullptr;
   // Only while asking what a lambda's results hold: the captures, by index,
   // that hold contents of the closure its caller keeps for the call.
   const std::vector<bool> *closureContents = nullptr;
@@ -801,6 +804,11 @@ std::optional<Storage> storage(const MirBody &body, const State &state,
       }
   return std::nullopt;
 }
+// Whether storage of `root` may hold a borrow. With `ownerlessText`, text
+// counts as holding none: a caller states that only ownerless text reaches it.
+bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
+                    bool writable, bool exactRoot = false,
+                    bool ownerlessText = false);
 Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
                bool expired = false) {
   const auto &roots = expired ? state.expiredRoots : state.roots;
@@ -829,6 +837,31 @@ Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
     if (found != values.end())
       return found->second;
   }
+  // Storage reached through a guard's accessor result holds no loan when
+  // only text could carry one there. A guard is built over storage whose
+  // contents are live, holds it exclusively, and carries what is stored
+  // through it until its cleanup, which rejects any stored text that has
+  // become unavailable (GTI-S2045). A mutex's guard is excluded: a mutex's
+  // contents are moved in at construction, where their text is not yet
+  // checked (#956).
+  if (state.program && place->root == MirPlaceRootKind::Loan &&
+      place->type.kind != SemanticType::Unknown &&
+      !mayStoreBorrow(*state.program, place->type, true, false, true))
+    if (const auto *loan = body.findLoan(place->loan);
+        loan && loan->kind == MirLoanKind::CallResult &&
+        loan->additionalDependencies.empty())
+      if (const auto *guard = body.findPlace(loan->source);
+          guard && mir_detail::mirGuardType(*state.program, guard->type)) {
+        const SemanticType &held =
+            guard->type.kind == SemanticType::Reference &&
+                    guard->type.arguments.size() == 1
+                ? guard->type.arguments.front()
+                : guard->type;
+        const auto *record =
+            findMirClassByType(*state.program, held, MirClassTypeMatch::First);
+        if (record && !record->mutexGuardBorrowCarrier)
+          return empty();
+      }
   // Global, static and thread-local text holds only ownerless text:
   // semantics admits only ownerless initializers and stores into it, wherever
   // they are (a callee, a reference to it, another thread), and every MIR
@@ -1423,8 +1456,8 @@ bool hasScalarLayout(AnalysisContext &context, const SemanticType &type) {
 // handles and untyped memory.
 // With `exactRoot`, `root` is a by-value object, so its dynamic type is
 // exactly its static type: being polymorphic alone adds no hidden storage.
-bool mayStoreBorrowUncached(const MirProgram &program, const SemanticType &root,
-                            bool writable, bool exactRoot) {
+bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
+                    bool writable, bool exactRoot, bool ownerlessText) {
   std::vector<std::pair<const SemanticType *, bool>> pending{{&root, writable}};
   std::set<std::pair<const SemanticType *, bool>> visited;
   while (!pending.empty()) {
@@ -1440,7 +1473,7 @@ bool mayStoreBorrowUncached(const MirProgram &program, const SemanticType &root,
       continue;
     case SemanticType::StringView:
     case SemanticType::CString:
-      if (write)
+      if (write && !ownerlessText)
         return true;
       continue;
     case SemanticType::Lambda:
@@ -1538,7 +1571,7 @@ bool mayStoreBorrow(AnalysisContext &context, const SemanticType &root,
       found != context.storeBorrows.end())
     return found->second;
   const bool result =
-      mayStoreBorrowUncached(*context.program, root, writable, exactRoot);
+      mayStoreBorrow(*context.program, root, writable, exactRoot);
   context.storeBorrows.emplace(std::move(key), result);
   return result;
 }
@@ -2115,6 +2148,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       initial.expiredRoots.emplace(callerReach, empty());
     }
   }
+  if (!symbolicSummary && program)
+    initial.program = program;
   // A closure-result query (#938) answers for each capture itself, with its
   // own exclusions; it reads captures through `closureContents` instead.
   if (!symbolicSummary && !closureContents &&
@@ -4252,6 +4287,22 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               state.roots[root] = produced;
               state.expiredRoots[root] = expiredProduced;
             }
+      // A temporary of a conditional arm or a short-circuit operand lives in
+      // a hidden slot; the producer that materializes it there writes what
+      // its result holds to that slot, as an Initialize would.
+      if (instruction.result && instruction.destination)
+        if (const auto *slot = body.findPlace(*instruction.destination);
+            slot && slot->root == MirPlaceRootKind::Temporary && [&] {
+              const auto found = findMirTemporaryMaterialization(
+                  body, *slot, slot->sourceValue);
+              return found && found.producer->id == instruction.id;
+            }())
+          if (const auto target = storage(body, state, slot->id);
+              target && target->exact)
+            for (const auto &root : target->roots) {
+              state.roots[root] = produced;
+              state.expiredRoots[root] = expiredProduced;
+            }
       if (instruction.result) {
         state.values[*instruction.result] = produced;
         state.expiredValues[*instruction.result] = expiredProduced;
@@ -5404,7 +5455,7 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
 } // namespace
 
 bool mirTypeMayHoldBorrow(const MirProgram &program, const SemanticType &type) {
-  return mayStoreBorrowUncached(program, type, true, false);
+  return mayStoreBorrow(program, type, true);
 }
 
 struct MirCarrierAnalysis::Impl {
