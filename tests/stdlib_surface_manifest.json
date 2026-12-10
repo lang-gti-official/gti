@@ -3931,10 +3931,10 @@
       "test_paths": [
         "tests/slow/async/runtime_cancel_before_first_sleep.gti",
         "tests/slow/async/runtime_cancel_every_suspend_point.gti",
-        "tests/ui/async/runtime/cancel_finished_task.gti",
+        "tests/slow/async/runtime_cancel_finished_task.gti",
         "tests/slow/async/runtime_cancel_forwarded_chain.gti",
         "tests/slow/async/runtime_cancel_ignored.gti",
-        "tests/ui/async/runtime/cancel_query_loop.gti",
+        "tests/slow/async/runtime_cancel_query_loop.gti",
         "tests/slow/async/runtime_cancel_real_clock.gti",
         "tests/slow/async/runtime_cancel_sleeping_task.gti",
         "tests/slow/async/runtime_cancel_timer_heap_many.gti",
@@ -4189,12 +4189,12 @@
         "std::awaitable"
       ],
       "test_paths": [
-        "tests/ui/async/codegen/frame_header_completion.gti",
-        "tests/ui/async/runtime/await_order.gti",
-        "tests/ui/async/runtime/fifo_order.gti",
-        "tests/ui/async/runtime/nested_run.gti",
-        "tests/ui/async/runtime/sequential_awaits.gti",
-        "tests/ui/async/runtime/void_result.gti"
+        "tests/slow/async/codegen_frame_header_completion.gti",
+        "tests/slow/async/runtime_await_order.gti",
+        "tests/slow/async/runtime_fifo_order.gti",
+        "tests/slow/async/runtime_nested_run.gti",
+        "tests/slow/async/runtime_sequential_awaits.gti",
+        "tests/slow/async/runtime_void_result.gti"
       ],
       "required_instantiations": [
         "FIFO wakeups interleaving three tasks through yield_now",
@@ -4239,7 +4239,7 @@
         "tests/slow/async/groups_empty_and_void.gti",
         "tests/slow/async/groups_moved_group.gti",
         "tests/slow/async/groups_next_completion_order.gti",
-        "tests/ui/async/groups/owned_members.gti",
+        "tests/slow/async/groups_owned_members.gti",
         "tests/slow/async/groups_owner_cancel_forwarded.gti",
         "tests/slow/async/groups_propagate_waits_for_group.gti"
       ],
@@ -4396,7 +4396,7 @@
         "tests/slow/async/runtime_virtual_clock_deadline_order.gti",
         "tests/slow/async/runtime_virtual_clock_elapsed.gti",
         "tests/slow/async/runtime_virtual_clock_equal_deadline_fifo.gti",
-        "tests/ui/async/runtime/virtual_clock_nested.gti",
+        "tests/slow/async/runtime_virtual_clock_nested.gti",
         "tests/slow/async/runtime_virtual_clock_real_clock.gti"
       ],
       "required_instantiations": [
@@ -7928,8 +7928,8 @@
         "std::task"
       ],
       "test_paths": [
-        "tests/ui/async/runtime/await_finished_task.gti",
-        "tests/ui/async/runtime/await_order.gti"
+        "tests/slow/async/runtime_await_finished_task.gti",
+        "tests/slow/async/runtime_await_order.gti"
       ],
       "required_instantiations": [
         "a task of an async function returning an integer, awaited after it finished",

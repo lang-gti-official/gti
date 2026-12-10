@@ -1,0 +1,27 @@
+// A generic async function instantiated for two result types.
+//@ slow
+//@ run-pass
+//@ stdout: 42
+//@ stdout: 9
+import std.async;
+
+struct Pair {
+  int32_t left;
+  int32_t right;
+};
+
+async T echo<T>(T value) {
+  await std::async::yield_now();
+  return value;
+}
+
+async int32_t both() {
+  int32_t number = await echo(42);
+  Pair input{.left = 4, .right = 5};
+  Pair pair = await echo(input);
+  std::println(number);
+  std::println(pair.left + pair.right);
+  return 0;
+}
+
+int main() { return std::async::run(both()); }

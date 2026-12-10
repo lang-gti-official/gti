@@ -1,0 +1,37 @@
+// An async function lowers to a ramp and a resume function without LLVM
+// coroutines. The ramp allocates the frame, writes its header, moves the
+// parameter in, runs the body to its first suspension and returns the task.
+// The resume function keeps in the frame only storage that may be live
+// across a suspension: its failure channel, which no suspension crosses,
+// stays a stack slot. It dispatches on the stored state and returns to its
+// resumer at each suspension.
+//@ slow
+//@ run-pass
+//@ opt: O0
+//@ snapshot: llvm-ir
+// CHECK: define {{.*}} ; twice
+// CHECK: call noalias ptr @gti_rt_malloc_v1(
+// CHECK: store ptr @__gti_native_v1_resume_{{[0-9]+}}, ptr
+// CHECK: store i32 0, ptr
+// CHECK: store i32 %{{[0-9]+}}, ptr
+// CHECK-NEXT: call void @__gti_native_v1_resume_{{[0-9]+}}(ptr
+// CHECK-NEXT: store ptr
+// CHECK-NEXT: ret i1 true
+// CHECK: define internal void @__gti_native_v1_resume_{{[0-9]+}}(ptr nonnull %0) {{.*}} ; twice
+// CHECK: alloca %gti.failure_channel.v1
+// CHECK: store i32 1, ptr
+// CHECK-NEXT: ret void
+// CHECK-NOT: llvm.coro
+// CHECK: switch i32
+// CHECK-NEXT: i32 0, label %async.start
+// CHECK-NEXT: i32 1, label %bb
+import std.async;
+
+async int32_t answer(int32_t base) { return base + 1; }
+
+async int32_t twice(int32_t base) {
+  int32_t first = await answer(base);
+  return first + 1;
+}
+
+int main() { return std::async::run(twice(40)) == 42 ? 0 : 1; }

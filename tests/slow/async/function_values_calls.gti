@@ -1,0 +1,51 @@
+// An async function is a value like any other function: calling it, where it
+// is held or in generic code, starts its task.
+//@ slow
+//@ run-pass
+import std.async;
+import std.format;
+import std.io;
+import std.string;
+
+async int32_t doubled(int32_t n) {
+  await std::async::yield_now();
+  return n * 2;
+}
+
+async int32_t length(std::string& text) {
+  await std::async::yield_now();
+  return int32_t(text.size());
+}
+
+async void append(mut std::string& text, std::string_view more) {
+  await std::async::yield_now();
+  text += more;
+}
+
+async int32_t apply<F>(F f, int32_t n) { return await f(n); }
+
+async int32_t twice<F>(F f, int32_t n) {
+  int32_t once = await f(n);
+  return await f(once);
+}
+
+async int32_t over<F>(F f, std::string& text) { return await f(text); }
+
+async int main() {
+  auto start = doubled;
+  std::println("{}", await start(4));
+  auto kept = start(5);
+  auto other = start(6);
+  std::println("{} {}", await std::move(kept), await std::move(other));
+  std::println("{} {}", await apply(doubled, 7), await twice(start, 8));
+
+  mut std::string text = "hello";
+  auto measure = length;
+  auto measuring = measure(text);
+  std::println("{}", await std::move(measuring));
+  std::println("{}", await over(length, text));
+  auto extend = append;
+  await extend(text, " there");
+  std::println("{}", text);
+  return 0;
+}
