@@ -2280,6 +2280,9 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         other.insert(storage.symbol);
       for (const auto symbol : other)
         context.textStorage->erase(symbol);
+      // Declared text from HIR, known before the storage places are lowered.
+      for (const auto symbol : program->textStaticSymbols())
+        context.textStorage->insert(symbol);
     }
     initial.textStorage = &*context.textStorage;
   }
@@ -3576,6 +3579,26 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                {.kind = MirOperandKind::Loan,
                                 .loan = *instruction.loan}));
       record(result.reads, instruction.id, read);
+      if (!read && !symbolicSummary) {
+        const auto text = [](const MirOperand &operand) {
+          return operand.type.kind == SemanticType::StringView ||
+                 operand.type.kind == SemanticType::CString;
+        };
+        const bool readsText =
+            std::any_of(instruction.operands.begin(),
+                        instruction.operands.end(), text) ||
+            (instruction.receiver && text(*instruction.receiver));
+        if (readsText &&
+            std::any_of(body.loans.begin(), body.loans.end(),
+                        [&](const MirLoan &loan) {
+                          return loan.kind == MirLoanKind::Stored &&
+                                 !loan.entry &&
+                                 state.unavailable.contains(loan.id);
+                        }) &&
+            (result.unknownTextReadsAfterEnd.empty() ||
+             result.unknownTextReadsAfterEnd.back() != instruction.id))
+          result.unknownTextReadsAfterEnd.push_back(instruction.id);
+      }
       if (instruction.kind == MirInstructionKind::CallInput &&
           instruction.operands.size() == 1 &&
           (instruction.operands.front().kind == MirOperandKind::BorrowRead ||

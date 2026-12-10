@@ -9,6 +9,7 @@
 #include "mir_source_debug.h"
 #include "mir_verification_session.h"
 #include "mir_verification_support.h"
+#include <unordered_map>
 
 #include <utility>
 
@@ -385,6 +386,17 @@ MirLowerer::lowerProgram(const HirProgram &source,
   result.program.executionProfile_ = source.executionProfile();
   result.program.programKind_ = source.programKind();
   result.program.foreignStorage_ = source.foreignStorageDeclarations();
+  {
+    std::unordered_map<HirBindingId, const HirBinding *> globals;
+    for (const auto &binding : source.module().bindings)
+      globals.emplace(binding.id, &binding);
+    for (const auto &step : source.programInitializationPlan().steps)
+      if (const auto found = globals.find(step.binding);
+          found != globals.end() &&
+          (found->second->info.type.kind == SemanticType::StringView ||
+           found->second->info.type.kind == SemanticType::CString))
+        result.program.textStaticSymbols_.push_back(step.symbol);
+  }
   result.program.target_ = source.analysisSeal().target;
   result.program.semanticSnapshot_ = source.analysisSeal().programSnapshot;
   result.program.nativeObjectLayout_ = source.requiresNativeObjectLayout();

@@ -85,6 +85,9 @@ struct MirCarrierFlow {
   // Carried values used before their producer or after EndBorrow on a path.
   // Absence of an expired group is not an independent permission proof.
   std::map<MirInstructionId, MirCarriedLoans> unavailableReads;
+  // Reads of text whose owners are unknown at a point where a Stored loan
+  // of this body has already ended: the borrow check cannot show them valid.
+  std::vector<MirInstructionId> unknownTextReadsAfterEnd;
   // Receiver-only reads preserve the distinction from other call arguments
   // for direct operator calls without a separate CallInput instruction.
   std::map<MirInstructionId, MirCarriedLoans> receiverReads;

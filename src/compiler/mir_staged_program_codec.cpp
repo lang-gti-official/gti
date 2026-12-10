@@ -384,21 +384,22 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
   auto &[foreignStorage, nativeObjectLayout, semanticSnapshot, valid,
          sourceDebugProfile, target, executionProfile, programKind,
          failureMetadata, embeddingPlan, programInitialization,
-         hostedStartupPlan, hostedStartupBody, moduleBody, threadLocalStorage,
-         payloadEnums, integralEnums, classes, noAmbientStorageImports,
-         checkedPackageDefinitions, packageRetentions, packageConstructors,
-         packageDestructors, functions, nativeCallbacks, threadTasks,
-         constructors, destructors, lambdas] = program;
+         textStaticSymbols, hostedStartupPlan, hostedStartupBody, moduleBody,
+         threadLocalStorage, payloadEnums, integralEnums, classes,
+         noAmbientStorageImports, checkedPackageDefinitions, packageRetentions,
+         packageConstructors, packageDestructors, functions, nativeCallbacks,
+         threadTasks, constructors, destructors, lambdas] = program;
   // A staged payload must never confer checked package provenance.
   if (!checkedPackageDefinitions.empty() || !packageRetentions.empty() ||
       !packageConstructors.empty() || !packageDestructors.empty())
     throw BadArchive{};
   archive.fields(foreignStorage, nativeObjectLayout, valid, sourceDebugProfile,
                  executionProfile, programKind, embeddingPlan,
-                 programInitialization, hostedStartupPlan, hostedStartupBody,
-                 moduleBody, threadLocalStorage, payloadEnums, integralEnums,
-                 classes, noAmbientStorageImports, functions, nativeCallbacks,
-                 threadTasks, constructors, destructors, lambdas);
+                 programInitialization, textStaticSymbols, hostedStartupPlan,
+                 hostedStartupBody, moduleBody, threadLocalStorage,
+                 payloadEnums, integralEnums, classes, noAmbientStorageImports,
+                 functions, nativeCallbacks, threadTasks, constructors,
+                 destructors, lambdas);
 }
 
 std::string StagedProgramCodec::encode(const MirProgram &program,

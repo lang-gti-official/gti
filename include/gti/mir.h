@@ -2143,6 +2143,13 @@ public:
     return programInitialization;
   }
 
+  // The initialized globals and statics whose declared type is text, known
+  // from HIR before any body is lowered, so that analyses running during
+  // lowering see them although their storage places do not exist yet.
+  [[nodiscard]] const std::vector<SymbolId> &textStaticSymbols() const {
+    return textStaticSymbols_;
+  }
+
   [[nodiscard]] const std::optional<MirHostedStartupPlan> &
   hostedStartupPlan() const {
     return hostedStartupPlan_;
@@ -2294,6 +2301,7 @@ private:
   FailureMetadata failureMetadata_;
   std::optional<MirEmbeddingPlan> embeddingPlan_;
   MirProgramInitializationPlan programInitialization;
+  std::vector<SymbolId> textStaticSymbols_;
   std::optional<MirHostedStartupPlan> hostedStartupPlan_;
   std::optional<MirBody> hostedStartupBody;
   MirBody moduleBody;
