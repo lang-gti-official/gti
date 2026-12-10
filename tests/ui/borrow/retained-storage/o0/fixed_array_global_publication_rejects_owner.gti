@@ -7,6 +7,6 @@ void publish(std::string_view values[2]) { escaped = values[0]; }
 int main() {
   std::string owner{"dynamic"};
   std::string_view values[2] = {owner.view(), "literal"};
-  publish(values);  //~ ERROR GTI-S2017 This storage or call requires an ownerless value, but the supplied value retains an external owner.
+  publish(values);  //~ ERROR GTI-S2045 This stores text in something that outlives this function
   return 0;
 }

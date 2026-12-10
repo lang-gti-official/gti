@@ -3309,7 +3309,11 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             record(result.retainingInputs[instruction.id], effect.source,
                    input ? inputFact(*input, false) : Fact{});
             auto destination =
-                target ? operandStorage(body, state, *target) : std::nullopt;
+                effect.destination.kind == MirPlaceRootKind::Symbol
+                    ? std::optional<Storage>{Storage{{effect.destination},
+                                                     false}}
+                : target ? operandStorage(body, state, *target)
+                         : std::nullopt;
             if (!destination || !input) {
               checkedCallEffects = false;
               mappedWrites = false;
@@ -5203,9 +5207,18 @@ deriveSourceEffects(const MirBody &input,
                    returned.end());
   }
   viewParts = true;
+  // Static storage is the same root in every body: a store there is an
+  // effect its callers see, as a store into an input is.
+  const auto global = [&](Root root) {
+    return root.kind == MirPlaceRootKind::Symbol &&
+           std::none_of(body.places.begin(), body.places.end(),
+                        [&](const MirPlace &place) {
+                          return place.capture && place.symbol == root.identity;
+                        });
+  };
   for (const auto &[instruction, writes] : flow.storeInputsByTarget) {
     for (const auto &[target, input] : writes) {
-      if (!boundary(target))
+      if (!boundary(target) && !global(target))
         continue;
       if (target.kind == MirPlaceRootKind::Binding) {
         const auto index = mirRetainingParameterIndex(

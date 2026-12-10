@@ -3635,132 +3635,6 @@ private:
     return visit(visit, operand);
   }
 
-  // What a guard points to outlives the guard, and no borrow of the guard lasts
-  // as long. So nothing borrowed may be stored there.
-  void verifyGuardedStores(const TextBody &context, std::size_t owner) {
-    const auto &body = context.body;
-    if (std::none_of(body.places.begin(), body.places.end(),
-                     [&](const auto &place) { return guardType(place.type); }))
-      return;
-    const auto reportGuarded = [&](MirBlockId block,
-                                   MirInstructionId instruction) {
-      // This explains any other rejection of the same store.
-      std::erase_if(result.errors, [&](const auto &error) {
-        return error.bodyKind == body.kind && error.owner == owner &&
-               error.block == block && error.instruction == instruction &&
-               error.borrow.kind ==
-                   MirBorrowRejectionKind::UnrepresentedRetention;
-      });
-      result.errors.push_back(
-          {.bodyKind = body.kind,
-           .owner = owner,
-           .block = block,
-           .instruction = instruction,
-           .message = "guarded storage keeps a borrow",
-           .borrow = {.kind = MirBorrowRejectionKind::GuardedRetention}});
-    };
-    for (const auto &block : body.blocks)
-      for (const auto &instruction : block.instructions) {
-        // A whole object assigned there must be known to hold no borrow. Text
-        // itself has its own contract.
-        if (!instruction.tombstone &&
-            instruction.kind == MirInstructionKind::Assign &&
-            instruction.destination && instruction.operands.size() == 1) {
-          const auto *place = body.findPlace(*instruction.destination);
-          const auto &input = instruction.operands.front();
-          const auto &stored = carriers(body).storeInputs;
-          const auto held = stored.find(instruction.id);
-          if (place && !textType(place->type) &&
-              place->type.kind != SemanticType::Reference &&
-              storesText(place->type, true) &&
-              (place->root == MirPlaceRootKind::Loan ||
-               !place->projections.empty()) &&
-              guardedStorage(body, {.kind = MirOperandKind::Copy,
-                                    .place = *instruction.destination}) &&
-              (held == stored.end() || !held->second ||
-               !held->second->empty()) &&
-              mayBorrow(body, input) && !guardedStorage(body, input) &&
-              !contractRecord(context, input)) {
-            reportGuarded(block.id, instruction.id);
-            continue;
-          }
-        }
-        const auto *callee =
-            !instruction.tombstone &&
-                    instruction.kind == MirInstructionKind::Call &&
-                    instruction.dispatch == CallDispatch::Static &&
-                    instruction.functionTarget
-                ? program.findFunctionInstance(*instruction.functionTarget)
-                : nullptr;
-        if (!callee)
-          continue;
-        const auto actual = [&](const MirCarrierRoot &root) {
-          if (root.kind == MirPlaceRootKind::This)
-            return instruction.receiver ? &*instruction.receiver : nullptr;
-          const auto index =
-              mirRetainingParameterIndex(callee->body, callee->parameterTypes,
-                                         callee->parameterBindings, root);
-          return index && *index < instruction.operands.size()
-                     ? &instruction.operands[*index]
-                     : nullptr;
-        };
-        const auto mayLend = [&](const MirCarrierRoot &root) {
-          const auto *input = actual(root);
-          const auto *type = inputType(*callee, root);
-          if (!input || !type || !storesText(*type, true))
-            return false;
-          if (textType(*type)) {
-            const auto origin = sources(context, *input);
-            return !origin.known || !origin.parameters.empty() ||
-                   !origin.fields.empty();
-          }
-          if (contractRecord(context, *input))
-            return false;
-          // What another guard points to holds nothing borrowed either.
-          return mayBorrow(body, *input) && !guardedStorage(body, *input);
-        };
-        const auto &retained = retainedBy(*callee);
-        bool stores = std::any_of(
-            retained.effects.begin(), retained.effects.end(),
-            [&](const auto &effect) {
-              const auto *destination = actual(effect.destination);
-              const auto *type = inputType(*callee, effect.destination);
-              return effect.source != effect.destination && destination &&
-                     type && storesText(*type, true) &&
-                     mayLend(effect.source) &&
-                     guardedStorage(body, *destination);
-            });
-        // A callee whose stores are not resolved may store any of its text.
-        if (!stores && !retained.complete &&
-            hasMutableRetainingDestination(program, *callee)) {
-          std::vector<MirCarrierRoot> inputs;
-          bool text = false;
-          for (std::size_t index = 0;
-               index < callee->parameterBindings.size() &&
-               index < callee->parameterTypes.size();
-               ++index) {
-            const MirCarrierRoot root{MirPlaceRootKind::Binding,
-                                      callee->parameterBindings[index]};
-            inputs.push_back(root);
-            const auto &type = callee->parameterTypes[index];
-            text = text ||
-                   (textType(type)
-                        ? mayLend(root) && mayKeep(*callee, index)
-                        : type.kind == SemanticType::Class && mayLend(root));
-          }
-          inputs.push_back({MirPlaceRootKind::This, 0});
-          stores =
-              text &&
-              std::any_of(inputs.begin(), inputs.end(), [&](const auto &root) {
-                const auto *input = actual(root);
-                return input && guardedStorage(body, *input);
-              });
-        }
-        if (stores)
-          reportGuarded(block.id, instruction.id);
-      }
-  }
-
   // Whether a modeled store can put text where its effect says. An object with
   // a text field elsewhere need not keep text in the part a helper writes:
   // follow the helpers to the storage they actually write.
@@ -5214,7 +5088,6 @@ MirVerificationResult TextContracts::verify() {
     (void)scan(context, function.id, true);
     verifyDependentTextCarriers(context, function.id);
     verifyTextCallBorrowedState(context, function.id);
-    verifyGuardedStores(context, function.id);
     // A function's relays are what its returns derive (L-OWN-02); a caller
     // publishes nothing a callee does not derive, and a derived relay must be
     // declared or the caller would treat that text as ownerless.
@@ -5307,7 +5180,6 @@ MirVerificationResult TextContracts::verify() {
   (void)scan({program.module(), {}, {}}, 0, true);
   verifyDependentTextCarriers({program.module(), {}, {}}, 0);
   verifyTextCallBorrowedState({program.module(), {}, {}}, 0);
-  verifyGuardedStores({program.module(), {}, {}}, 0);
   for (const auto &instance : program.classInstances()) {
     (void)scan({instance.fieldInitializers, {}, {}}, instance.id, true);
     (void)scan({instance.staticFieldInitializers, {}, {}}, instance.id, true);
@@ -5317,11 +5189,8 @@ MirVerificationResult TextContracts::verify() {
                                 instance.id);
     verifyTextCallBorrowedState({instance.fieldInitializers, {}, {}},
                                 instance.id);
-    verifyGuardedStores({instance.fieldInitializers, {}, {}}, instance.id);
     verifyTextCallBorrowedState({instance.staticFieldInitializers, {}, {}},
                                 instance.id);
-    verifyGuardedStores({instance.staticFieldInitializers, {}, {}},
-                        instance.id);
   }
   std::vector<std::set<std::size_t>> constructorBodyNeeds;
   for (const auto &constructor : program.constructorInstances()) {
@@ -5336,7 +5205,6 @@ MirVerificationResult TextContracts::verify() {
     constructorBodyFieldNeeds.push_back(std::move(fieldNeeds));
     verifyDependentTextCarriers(context, constructor.id);
     verifyTextCallBorrowedState(context, constructor.id);
-    verifyGuardedStores(context, constructor.id);
     if (!std::includes(constructorRequirements[constructor.id - 1].begin(),
                        constructorRequirements[constructor.id - 1].end(),
                        needed.begin(), needed.end()))
@@ -5349,7 +5217,6 @@ MirVerificationResult TextContracts::verify() {
     (void)scan({destructor.body, {}, {}}, destructor.owner, true);
     verifyDependentTextCarriers({destructor.body, {}, {}}, destructor.owner);
     verifyTextCallBorrowedState({destructor.body, {}, {}}, destructor.owner);
-    verifyGuardedStores({destructor.body, {}, {}}, destructor.owner);
   }
   for (const auto &lambda : program.lambdaInstances()) {
     const TextBody context{.body = lambda.body,
@@ -5358,7 +5225,6 @@ MirVerificationResult TextContracts::verify() {
                            .lambda = &lambda};
     verifyDependentTextCarriers(context, lambda.id);
     verifyTextCallBorrowedState(context, lambda.id);
-    verifyGuardedStores(context, lambda.id);
     if (!scan(context, lambda.id, true).empty())
       fail(context, lambda.id, nullptr,
            "lambda requires an unrepresented ownerless text input contract");
