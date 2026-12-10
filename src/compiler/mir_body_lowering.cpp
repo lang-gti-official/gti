@@ -8307,6 +8307,51 @@ private:
                : 0;
   }
 
+  // The plain read-only stored groups of what a closure value captures by
+  // value: the owners its captured text and carriers depend on.
+  [[nodiscard]] BindingLoanSet captureGroupsOf(const HirValue &closure) const {
+    BindingLoanSet result;
+    const auto *target = closure.lambdaTarget
+                             ? program.findLambda(*closure.lambdaTarget)
+                             : nullptr;
+    for (std::size_t index = 0;
+         target != nullptr && index < target->captures.size() &&
+         index < closure.operands.size();
+         ++index) {
+      const HirValue *captured = findValue(closure.operands[index]);
+      if (isBorrowingCapture(target->captures[index].mode) ||
+          captured == nullptr ||
+          captured->info.type.kind == SemanticType::Lambda)
+        continue;
+      for (const auto group : valueLoansOf(closure.operands[index]).groups)
+        if (const auto *loan = output.findLoan(group);
+            loan && loan->access == AccessMode::ReadOnly &&
+            !loan->lifecycleBound && !loan->escapes &&
+            loan->kind == MirLoanKind::Stored)
+          result.groups.insert(group);
+    }
+    return result;
+  }
+
+  // The capture groups recorded for a closure the receiver value names.
+  [[nodiscard]] BindingLoanSet closureGroupsFor(HirValueId receiver) const {
+    const HirValue *value = findValue(receiver);
+    if (value == nullptr)
+      return {};
+    if (value->kind == HirValueKind::Lambda)
+      return captureGroupsOf(*value);
+    if (value->kind != HirValueKind::Variable)
+      return {};
+    const auto local = localSymbols.find(value->symbol);
+    if (local == localSymbols.end())
+      return {};
+    const auto found = closureCaptureGroups.find(local->second);
+    return found == closureCaptureGroups.end() ? BindingLoanSet{}
+                                               : found->second;
+  }
+
+  std::unordered_map<HirBindingId, BindingLoanSet> closureCaptureGroups;
+
   [[nodiscard]] BindingLoanSet loansForValue(HirValueId id) const {
     BindingLoanSet result = valueLoansOf(id);
     // A closure also carries the plain read-only stored groups of the values
@@ -12225,19 +12270,22 @@ private:
         BindingLoanSet contents = copiedContentsForValue(*value.receiver);
         for (const auto argument : arguments)
           contents.groups.merge(copiedContentsForValue(argument).groups);
+        contents.groups.merge(closureGroupsFor(*value.receiver).groups);
         const bool textResult =
             value.info.type.kind == SemanticType::StringView ||
             value.info.type.kind == SemanticType::CString;
         if (textResult) {
           // The text names its real owners, as an owner's view does: a Stored
           // result loan over the places the copied groups protect.
+          // Every group the closure carries names owners its text may view:
+          // a moved-in capture's stored owners, or what the closure's own
+          // loan protects. Naming too many is conservative; naming none
+          // where some exist would leave the result unchecked.
           std::vector<MirPlaceId> owners;
           bool plain = !contents.groups.empty();
           for (const auto id : contents.groups) {
             const auto *held = output.findLoan(id);
-            if (!held || held->kind != MirLoanKind::Stored ||
-                held->access != AccessMode::ReadOnly || held->lifecycleBound ||
-                held->source == 0) {
+            if (!held || held->source == 0) {
               plain = false;
               break;
             }
@@ -20068,6 +20116,13 @@ private:
   }
 
   [[nodiscard]] MirInstructionId lowerVariable(const HirStatement &statement) {
+    // A closure binding remembers the stored owners its by-value captures
+    // brought in, which its own loan (if any) does not name (#961).
+    if (statement.binding && statement.value)
+      if (const HirValue *initial = findValue(*statement.value);
+          initial != nullptr && initial->kind == HirValueKind::Lambda)
+        closureCaptureGroups.insert_or_assign(*statement.binding,
+                                              captureGroupsOf(*initial));
     if (!statement.binding) {
       return 0;
     }
