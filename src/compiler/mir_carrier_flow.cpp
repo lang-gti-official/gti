@@ -527,7 +527,7 @@ struct State {
   // The program, in concrete flow only.
   const MirProgram *program = nullptr;
   // The program in concrete and symbolic flow alike, for questions about
-  // type layout only. Absent without a program.
+  // type layout only, such as holdsNoBorrow. Absent without a program.
   const MirProgram *types = nullptr;
   // Only while asking what a lambda's results hold: the captures, by index,
   // that hold contents of the closure its caller keeps for the call.
@@ -807,20 +807,14 @@ std::optional<Storage> storage(const MirBody &body, const State &state,
       }
   return std::nullopt;
 }
-// A primitive scalar or a payload-free enum: copying one copies an integer,
-// which carries no borrow of what it was read through. The type-only
-// mirTypeMayHoldDependencies cannot tell a payload-free enum from one whose
-// payload may hold a borrow; the program can.
-bool isPassiveScalarValue(const MirProgram &program, const SemanticType &type) {
-  return isPassiveScalarValueType(type) ||
-         (type.kind == SemanticType::Enum &&
-          program.findIntegralEnum(type) != nullptr);
-}
 // Whether storage of `root` may hold a borrow. With `ownerlessText`, text
 // counts as holding none: a caller states that only ownerless text reaches it.
 bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
                     bool writable, bool exactRoot = false,
                     bool ownerlessText = false);
+// Whether no object of this type can hold a checked borrow. A copy of such a
+// value carries none of what it was read through, as a scalar's does.
+bool holdsNoBorrow(const MirProgram &program, const SemanticType &root);
 Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
                bool expired = false) {
   const auto &roots = expired ? state.expiredRoots : state.roots;
@@ -1126,7 +1120,7 @@ Fact operandFact(const MirBody &body, const State &state,
   // result. The physical access itself is accounted for by operandRead.
   if (operand.type.kind != SemanticType::Unknown &&
       (!mirTypeMayHoldDependencies(operand.type, {}) ||
-       (state.types && isPassiveScalarValue(*state.types, operand.type))))
+       (state.types && holdsNoBorrow(*state.types, operand.type))))
     return empty();
   return held;
 }
