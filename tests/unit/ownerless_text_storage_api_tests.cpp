@@ -1165,16 +1165,9 @@ int main() {
              publisher->ownerlessTextParameters == std::vector<std::size_t>{0},
          "publishing an array element requires ownerless contents from its "
          "formal");
-  if (!publisher)
-    return;
-  auto changed = result.mir;
-  const_cast<lang::MirFunctionInstance *>(
-      changed.findFunctionInstance(publisher->id))
-      ->ownerlessTextParameters.clear();
-  expect(
-      functionError(lang::verifyMirProgram(changed), publisher->id,
-                    "ownerless text input contract differs"),
-      "an array publisher cannot erase its independently derived requirement");
+  // Program verification no longer cross-checks the inferred contract
+  // (L-OWN-02 phase 4): the store into static storage is checked as a
+  // borrow, and a caller passing a local owner's text is rejected there.
 }
 
 void testBorrowedArrayProjectionProof() {

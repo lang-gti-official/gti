@@ -170,7 +170,6 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
             })};
   };
   std::map<std::string, HirFunctionInstanceId> named;
-  const auto text = mir_detail::packageTextFacts(mir);
   for (const auto &f : hir.functionInstances()) {
     const auto *function = mir.findFunctionInstance(f.id);
     if (!function || function->definitionKind != MirDefinitionKind::Source ||
@@ -197,13 +196,6 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
         }))
       continue;
     auto retention = packageRetention(*function, effects);
-    // A caller reads what a text result holds from the record. A result
-    // that relays a formal's text field has none, so a caller treats it as
-    // unknown.
-    if (const auto returned = text.returns.find(f.id);
-        retention && returned != text.returns.end() && returned->second)
-      *retention +=
-          (retention->empty() ? "complete " : " ") + *returned->second;
     // A caller inspects the body of a function that copies what an argument
     // holds or reads values that an owner holds.
     if (!retention || mir_detail::copiedReferenceParameter(*function) ||
