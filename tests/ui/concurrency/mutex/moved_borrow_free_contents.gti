@@ -1,0 +1,27 @@
+// A mutex of contents that hold no borrow is locked and changed as before.
+//@ run-pass
+//@ execution-profile: concurrent
+import std.mutex;
+import std.vector;
+
+class Count {
+public:
+  mut int value = 0;
+  Count() = default;
+};
+
+int main() {
+  std::mutex<std::vector<int>> numbers{std::vector<int>()};
+  {
+    mut auto guard = numbers.lock();
+    guard.get().push_back(4);
+  }
+  std::mutex<Count> count{Count()};
+  {
+    mut auto guard = count.lock();
+    guard.get().value = 3;
+  }
+  mut auto first = numbers.lock();
+  mut auto second = count.lock();
+  return first.get()[std::size_t(0)] + second.get().value - 7;
+}

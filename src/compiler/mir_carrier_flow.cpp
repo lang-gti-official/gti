@@ -473,6 +473,8 @@ struct State {
   const std::unordered_set<SymbolId> *referenceFields = nullptr;
   // Program storage whose declared type is text. Absent without a program.
   const std::unordered_set<SymbolId> *textStorage = nullptr;
+  // Concrete flow names a lambda capture's storage by its symbol.
+  bool captureRoots = false;
   // Only while asking what a lambda's results hold: the captures, by index,
   // that hold contents of the closure its caller keeps for the call.
   const std::vector<bool> *closureContents = nullptr;
@@ -616,7 +618,10 @@ std::optional<Storage> storage(const MirBody &body, const State &state,
 }
 std::optional<Storage> storage(const MirBody &body, const State &state,
                                const MirPlace *place, std::size_t depth) {
-  if (!place || depth > body.loans.size() || place->capture)
+  if (!place || depth > body.loans.size() ||
+      (place->capture &&
+       !(state.captureRoots && place->root == MirPlaceRootKind::Symbol &&
+         place->symbol != 0)))
     return std::nullopt;
   if (state.referenceFields &&
       mirTypeMayHoldDependencies(place->type, place->traits))
@@ -706,6 +711,12 @@ std::optional<Storage> storage(const MirBody &body, const State &state,
                            part.kind == MirProjectionKind::RawIndex;
                   }))
     return std::nullopt;
+  // A capture names the closure's storage, which its caller owns: the
+  // captured value, or the referent a by-reference capture reaches.
+  if (state.captureRoots && place->capture &&
+      place->root == MirPlaceRootKind::Symbol && place->symbol != 0)
+    return Storage{{{MirPlaceRootKind::Symbol, place->symbol}},
+                   place->projections.empty()};
   if (place->root == MirPlaceRootKind::Binding) {
     Root root{place->root, place->binding};
     if (!place->projections.empty() &&
@@ -1357,8 +1368,10 @@ bool hasScalarLayout(AnalysisContext &context, const SemanticType &type) {
 // Follows the finite graph of represented types and answers yes for any type
 // whose contents are not represented: captures, polymorphic objects, native
 // handles and untyped memory.
+// With `exactRoot`, `root` is a by-value object, so its dynamic type is
+// exactly its static type: being polymorphic alone adds no hidden storage.
 bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
-                    bool writable) {
+                    bool writable, bool exactRoot = false) {
   std::vector<std::pair<const SemanticType *, bool>> pending{{&root, writable}};
   std::set<std::pair<const SemanticType *, bool>> visited;
   while (!pending.empty()) {
@@ -1417,10 +1430,12 @@ bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
     case SemanticType::Class: {
       const auto *record =
           findMirClassByType(program, *type, MirClassTypeMatch::First);
-      if (!record || record->polymorphic || record->abstract ||
+      const bool exact = exactRoot && type == &root;
+      if (!record || (record->polymorphic && !exact) || record->abstract ||
           record->cOpaqueHandle || record->unionLayout ||
           record->lifecycleBoundBorrowCarrier ||
-          record->mutexGuardBorrowCarrier || !record->virtualDispatch.empty() ||
+          record->mutexGuardBorrowCarrier ||
+          (!record->virtualDispatch.empty() && !exact) ||
           !record->structuralBases.empty())
         return true;
       switch (record->compilerCapability) {
@@ -2021,6 +2036,29 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       initial.expiredRoots.emplace(callerReach, empty());
     }
   }
+  // A closure-result query (#938) answers for each capture itself, with its
+  // own exclusions; it reads captures through `closureContents` instead.
+  if (!symbolicSummary && !closureContents &&
+      body.kind == MirBodyKind::Lambda) {
+    initial.captureRoots = true;
+    for (const auto &place : body.places) {
+      if (!place.capture || place.root != MirPlaceRootKind::Symbol ||
+          place.symbol == 0 || !place.projections.empty())
+        continue;
+      const SemanticType *contents =
+          place.type.kind == SemanticType::Reference &&
+                  place.type.arguments.size() == 1
+              ? &place.type.arguments.front()
+              : &place.type;
+      if (!mirTypeMayHoldDependencies(*contents, {}))
+        continue;
+      const Root root{MirPlaceRootKind::Symbol, place.symbol};
+      if (initial.roots
+              .emplace(root, Fact{std::vector<MirLoanId>{callerContents}})
+              .second)
+        initial.expiredRoots.emplace(root, empty());
+    }
+  }
   if (!symbolicSummary)
     for (const auto &place : body.places) {
       const bool receiver = place.root == MirPlaceRootKind::This &&
@@ -2389,6 +2427,40 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           const auto &roots = expired ? state.expiredRoots : state.roots;
           const auto held = roots.find({place->root, place->binding});
           return held == roots.end() ? Fact{} : held->second;
+        }
+        // Through a reference stored in a field of a local carrier: the
+        // carrier holds the loan of whatever that reference refers to.
+        if (place->root == MirPlaceRootKind::Binding &&
+            place->projections.size() >= 2 &&
+            place->projections.front().kind == MirProjectionKind::Field) {
+          std::size_t deref = 0;
+          while (deref < place->projections.size() &&
+                 place->projections[deref].kind == MirProjectionKind::Field)
+            ++deref;
+          // Every whole place of the binding is an owned value: a reference
+          // binding's root holds what it points through instead.
+          const auto whole = [&](const MirPlace &candidate) {
+            return candidate.root == MirPlaceRootKind::Binding &&
+                   candidate.binding == place->binding &&
+                   candidate.projections.empty();
+          };
+          const bool owned =
+              std::any_of(body.places.begin(), body.places.end(), whole) &&
+              std::none_of(body.places.begin(), body.places.end(),
+                           [&](const MirPlace &candidate) {
+                             return whole(candidate) &&
+                                    (candidate.capture ||
+                                     candidate.type.kind ==
+                                         SemanticType::Reference);
+                           });
+          if (owned && deref < place->projections.size() &&
+              place->projections[deref].kind ==
+                  MirProjectionKind::Dereference &&
+              later(deref + 1)) {
+            const auto &roots = expired ? state.expiredRoots : state.roots;
+            const auto held = roots.find({place->root, place->binding});
+            return held == roots.end() ? Fact{} : held->second;
+          }
         }
         return std::nullopt;
       };
@@ -4044,7 +4116,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           (instruction.info.category == ValueCategory::Value ||
            directPayload) &&
           instruction.info.type.kind != SemanticType::Unknown &&
-          !mayStoreBorrow(*program, instruction.info.type, true))
+          !mayStoreBorrow(*program, instruction.info.type, true,
+                          instruction.info.category == ValueCategory::Value))
         produced = empty();
       // Symbolic summaries track which input values flow into results and
       // stores, including plain records. Only concrete loan flow discards
@@ -4058,12 +4131,25 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
            instruction.kind == MirInstructionKind::Call ||
            instruction.kind == MirInstructionKind::Construct) &&
           (hasScalarLayout(context, instruction.info.type) ||
-           !mayStoreBorrow(*program, instruction.info.type, true)))
+           !mayStoreBorrow(*program, instruction.info.type, true, true)))
         produced = empty();
       if (produced && produced->empty())
         expiredProduced = empty();
       if (!produced)
         expiredProduced.reset();
+      // An argument checkpoint initializes, or reparents its source into, its
+      // caller-owned prepared-parameter place, which holds the argument until
+      // the invocation takes it.
+      if (instruction.kind == MirInstructionKind::CallInput &&
+          instruction.preparedParameterDrop)
+        if (const auto *obligation =
+                body.findDropObligation(*instruction.preparedParameterDrop))
+          if (const auto target = storage(body, state, obligation->place);
+              target && target->exact)
+            for (const auto &root : target->roots) {
+              state.roots[root] = produced;
+              state.expiredRoots[root] = expiredProduced;
+            }
       // A call whose result its success lifecycle materializes into a cleanup
       // obligation's place (a temporary of a full expression) writes that
       // place, as an Initialize would. On failure the place is never dropped,
@@ -4905,6 +4991,31 @@ deriveConstructorEffectsUncached(const MirConstructorInstance &constructor,
   context.activeConstructors.erase(constructor.id);
   if (!result.complete)
     return result;
+  // A compiler-owned storage class keeps its constructor's inputs in storage
+  // its MIR body does not show: the body only retires the moved parameter.
+  // The constructed object holds whatever each input held.
+  if (const auto *owner = context.program ? context.program->findClassInstance(
+                                                constructor.owner)
+                                          : nullptr;
+      owner && owner->compilerCapability != CompilerCapabilityTypeKind::None)
+    for (std::size_t index = 0; index < constructor.parameterTypes.size() &&
+                                index < constructor.parameterBindings.size();
+         ++index) {
+      const auto &type = constructor.parameterTypes[index];
+      const SemanticType &held =
+          type.kind == SemanticType::Reference && type.arguments.size() == 1
+              ? type.arguments.front()
+              : type;
+      if (!mayStoreBorrow(*context.program, held, true))
+        continue;
+      const MirRetainingStoreEffect effect{
+          .destination = {MirPlaceRootKind::This, 0},
+          .source = {MirPlaceRootKind::Binding,
+                     constructor.parameterBindings[index]}};
+      if (std::find(result.effects.begin(), result.effects.end(), effect) ==
+          result.effects.end())
+        result.effects.push_back(effect);
+    }
   // Reference fields publish through the constructor's initializer schedule,
   // not an Initialize instruction. Recover each exact escaping publication;
   // the declared summary alone is not evidence that the initializer stores it.
