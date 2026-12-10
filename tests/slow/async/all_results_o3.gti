@@ -30,6 +30,7 @@ async Reading measure(int32_t value, int64_t ms) {
 }
 
 async int32_t drive() {
+  await std::async::yield_now();
   origin = std::async::now().time_since_origin().count();
   mut std::async::task_group<Reading> group{};
   group.spawn(measure(10, 15));

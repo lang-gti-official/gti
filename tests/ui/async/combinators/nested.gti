@@ -52,6 +52,7 @@ using pair_or_one = std::async::either<std::pair<Tracked, Tracked>, Tracked>;
 using two = std::async::either<Tracked, Tracked>;
 
 async int32_t drive() {
+  await std::async::yield_now();
   origin = std::async::now().time_since_origin().count();
   switch (await std::async::race(
       std::async::all(worker(10, 1), worker(40, 2)), worker(15, 3))) {

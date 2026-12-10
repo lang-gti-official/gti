@@ -71,6 +71,7 @@ async expected<int32_t, job_error> parent(int32_t input) {
 }
 
 async int32_t top() {
+  await std::async::yield_now();
   origin = std::async::now().time_since_origin().count();
   auto failed = await parent(0);
   std::print(elapsed_ms());

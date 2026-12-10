@@ -59,6 +59,7 @@ async Tracked worker(int64_t milliseconds, int32_t id) {
 }
 
 async int32_t drive() {
+  await std::async::yield_now();
   origin = std::async::now().time_since_origin().count();
   // In time.
   switch (await std::async::timeout(fetch(10, 1),

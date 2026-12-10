@@ -34,6 +34,7 @@ async int32_t peek(Buffer& buffer, int64_t milliseconds) {
 }
 
 async int32_t drive() {
+  await std::async::yield_now();
   origin = std::async::now().time_since_origin().count();
   mut Buffer written{.size = 3};
   mut Buffer read{.size = 9};

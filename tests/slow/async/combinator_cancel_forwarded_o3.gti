@@ -53,6 +53,7 @@ async expected<int32_t, int32_t> exits() {
 }
 
 async int32_t drive() {
+  await std::async::yield_now();
   origin = std::async::now().time_since_origin().count();
   auto both = std::async::all(worker(30, 1), worker(40, 2));
   [[discard]] await std::async::sleep(std::chrono::milliseconds(10));

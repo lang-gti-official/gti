@@ -51,6 +51,7 @@ std::async::task_group<Result> started() {
 }
 
 async int32_t drive() {
+  await std::async::yield_now();
   origin = std::async::now().time_since_origin().count();
   std::async::task_group<Result> first = started();
   mut std::async::task_group<Result> second = std::move(first);

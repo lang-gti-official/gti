@@ -38,6 +38,7 @@ async int32_t stubborn() {
 }
 
 async int32_t drive() {
+  await std::async::yield_now();
   origin = std::async::now().time_since_origin().count();
   switch (await std::async::race(winner(), stubborn())) {
   case std::async::either<int32_t, int32_t>::first(value):

@@ -66,6 +66,7 @@ void report(std::async::either<Tracked, Tracked> outcome) {
 }
 
 async int32_t drive() {
+  await std::async::yield_now();
   origin = std::async::now().time_since_origin().count();
   report(await std::async::race(worker(10, 1), worker(30, 2)));
   report(await std::async::race(worker(30, 3), worker(10, 4)));

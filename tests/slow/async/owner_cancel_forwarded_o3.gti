@@ -60,6 +60,7 @@ async int32_t owner() {
 }
 
 async int32_t top() {
+  await std::async::yield_now();
   origin = std::async::now().time_since_origin().count();
   std::task<int32_t> running = owner();
   [[discard]] await std::async::sleep(std::chrono::milliseconds(5));
