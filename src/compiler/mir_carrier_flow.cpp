@@ -853,7 +853,14 @@ Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
   const auto *place = body.findPlace(id);
   if (!place)
     return std::nullopt;
-  if (const auto key = storage(body, state, id)) {
+  // Text-only static storage holds ownerless text until stored views stop
+  // reading as ownerless (L-OWN-02 phase 4, slice 3): its root only records
+  // stores, and a read follows the static text rule below.
+  const bool staticText = place->root == MirPlaceRootKind::Symbol &&
+                          !place->capture && !place->foreignStorage &&
+                          mirTextOnlyType(place->type);
+  if (const auto key =
+          staticText ? std::optional<Storage>{} : storage(body, state, id)) {
     Fact held = empty();
     bool known = true;
     for (const auto &root : key->roots) {
@@ -2292,6 +2299,18 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
     }
   }
   initial.types = program;
+  // Static storage holds no borrow of any live body: a store of this body's
+  // borrows there is rejected, and a callee's store of its caller's borrows
+  // there is rejected at that caller through its summary. Its root starts
+  // empty, so reads of it, and of borrows of it, are known.
+  for (const auto &place : body.places)
+    if (place.root == MirPlaceRootKind::Symbol && !place.capture &&
+        !place.foreignStorage && place.symbol != 0) {
+      initial.roots.emplace(Root{MirPlaceRootKind::Symbol, place.symbol},
+                            empty());
+      initial.expiredRoots.emplace(Root{MirPlaceRootKind::Symbol, place.symbol},
+                                   empty());
+    }
   if (!symbolicSummary && program)
     initial.program = program;
   // A closure-result query (#938) answers for each capture itself, with its
