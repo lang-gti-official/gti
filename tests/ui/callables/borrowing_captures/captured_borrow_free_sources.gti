@@ -15,7 +15,7 @@ public:
 };
 
 int main() {
-  mut Counter counter = Counter(4);
+  Counter counter = Counter(4);
   int[3] items = {1, 2, 3};
   auto total = [&counter, &items]() -> int {
     Cursor cursor = Cursor(counter.slot());
