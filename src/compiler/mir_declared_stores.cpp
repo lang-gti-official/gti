@@ -35,28 +35,35 @@ public:
       verifyDispatchedStores(function);
       verifyReferentStores(function.body, function.id);
       verifyMovedBorrows(function.body, function.id, &function);
+      verifyHeldBorrows(function.body, function.id);
     }
     for (const auto &constructor : program.constructorInstances()) {
       verifyReferentStores(constructor.body, constructor.id);
       verifyMovedBorrows(constructor.body, constructor.id, nullptr);
+      verifyHeldBorrows(constructor.body, constructor.id);
     }
     for (const auto &destructor : program.destructorInstances()) {
       verifyReferentStores(destructor.body, destructor.id);
       verifyMovedBorrows(destructor.body, destructor.owner, nullptr);
+      verifyHeldBorrows(destructor.body, destructor.owner);
     }
     for (const auto &lambda : program.lambdaInstances()) {
       verifyReferentStores(lambda.body, lambda.id);
       verifyMovedBorrows(lambda.body, lambda.id, nullptr);
+      verifyHeldBorrows(lambda.body, lambda.id);
     }
     for (const auto &instance : program.classInstances()) {
       verifyReferentStores(instance.fieldInitializers, instance.id);
       verifyReferentStores(instance.staticFieldInitializers, instance.id);
       verifyMovedBorrows(instance.fieldInitializers, instance.id, nullptr);
+      verifyHeldBorrows(instance.fieldInitializers, instance.id);
+      verifyHeldBorrows(instance.staticFieldInitializers, instance.id);
       verifyMovedBorrows(instance.staticFieldInitializers, instance.id,
                          nullptr);
     }
     verifyReferentStores(program.module(), 0);
     verifyMovedBorrows(program.module(), 0, nullptr);
+    verifyHeldBorrows(program.module(), 0);
     for (const auto &storage : program.threadLocalStorage())
       verifyReferentStores(storage.initializer, storage.symbol);
     return std::move(result);
@@ -499,6 +506,71 @@ private:
                               MirBorrowRejectionKind::UnrepresentedRetention}});
           break;
         }
+      }
+  }
+
+  // Whether a loan borrows something for an object to hold, for this body only.
+  static bool heldHere(const MirBody &body, MirLoanId id) {
+    const auto *loan = body.findLoan(id);
+    return loan && loan->kind == MirLoanKind::Stored && !loan->entry &&
+           loan->access == AccessMode::ReadOnly && mirBodyDependency(body, id);
+  }
+
+  // Text or a reference must stay borrowed for as long as something holds it.
+  // That needs the holder's contents to be known, or the loan to name it.
+  void verifyHeldBorrows(const MirBody &body, std::size_t owner) {
+    if (std::none_of(
+            body.loans.begin(), body.loans.end(),
+            [&](const MirLoan &loan) { return heldHere(body, loan.id); }))
+      return;
+    const auto &flow = carriers(body);
+    const auto holds = [&](const MirCarriedLoans &held) {
+      return held && std::any_of(held->begin(), held->end(), [&](MirLoanId id) {
+               return heldHere(body, id);
+             });
+    };
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.tombstone)
+          continue;
+        bool lost = false;
+        if (const auto hidden = flow.hiddenStores.find(instruction.id);
+            hidden != flow.hiddenStores.end())
+          for (const auto &[root, held] : hidden->second)
+            lost = lost ||
+                   (root.kind == MirPlaceRootKind::Binding && held &&
+                    std::any_of(held->begin(), held->end(), [&](MirLoanId id) {
+                      const auto *loan = body.findLoan(id);
+                      return heldHere(body, id) &&
+                             std::find(loan->carriers.begin(),
+                                       loan->carriers.end(),
+                                       root.identity) == loan->carriers.end();
+                    }));
+        // An object moved into a result whose contents are unknown.
+        if (!lost && !instruction.loan &&
+            std::find(flow.unknownResults.begin(), flow.unknownResults.end(),
+                      instruction.id) != flow.unknownResults.end() &&
+            mirTypeMayCarryTextOrReference(program, instruction.info.type))
+          for (const auto &operand : instruction.operands) {
+            const auto *producer = operand.kind == MirOperandKind::Value
+                                       ? definition(body, operand.value)
+                                       : nullptr;
+            if (!producer || operand.type.kind != SemanticType::Class)
+              continue;
+            const auto read = flow.reads.find(producer->id);
+            lost =
+                lost || (read != flow.reads.end() && holds(read->second) &&
+                         mirTypeMayCarryTextOrReference(program, operand.type));
+          }
+        if (lost)
+          result.errors.push_back(
+              {.bodyKind = body.kind,
+               .owner = owner,
+               .block = block.id,
+               .instruction = instruction.id,
+               .message = "held borrow is hidden by unknown contents",
+               .borrow = {.kind =
+                              MirBorrowRejectionKind::UnrepresentedRetention}});
       }
   }
 

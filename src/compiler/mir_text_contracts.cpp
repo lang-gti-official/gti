@@ -3433,58 +3433,6 @@ private:
            loan->access == AccessMode::ReadOnly && mirBodyDependency(body, id);
   }
 
-  // Text or a reference must stay borrowed for as long as something holds it.
-  // That needs the holder's contents to be known, or the loan to name it.
-  void verifyHeldBorrows(const TextBody &context, std::size_t owner) {
-    const auto &body = context.body;
-    if (std::none_of(
-            body.loans.begin(), body.loans.end(),
-            [&](const MirLoan &loan) { return heldHere(body, loan.id); }))
-      return;
-    const auto &flow = carriers(body);
-    const auto holds = [&](const MirCarriedLoans &held) {
-      return held && std::any_of(held->begin(), held->end(), [&](MirLoanId id) {
-               return heldHere(body, id);
-             });
-    };
-    for (const auto &block : body.blocks)
-      for (const auto &instruction : block.instructions) {
-        if (instruction.tombstone)
-          continue;
-        bool lost = false;
-        if (const auto hidden = flow.hiddenStores.find(instruction.id);
-            hidden != flow.hiddenStores.end())
-          for (const auto &[root, held] : hidden->second)
-            lost = lost ||
-                   (root.kind == MirPlaceRootKind::Binding && held &&
-                    std::any_of(held->begin(), held->end(), [&](MirLoanId id) {
-                      const auto *loan = body.findLoan(id);
-                      return heldHere(body, id) &&
-                             std::find(loan->carriers.begin(),
-                                       loan->carriers.end(),
-                                       root.identity) == loan->carriers.end();
-                    }));
-        // An object moved into a result whose contents are unknown.
-        if (!lost && !instruction.loan &&
-            std::find(flow.unknownResults.begin(), flow.unknownResults.end(),
-                      instruction.id) != flow.unknownResults.end() &&
-            storesText(instruction.info.type, true))
-          for (const auto &operand : instruction.operands) {
-            const auto *producer = operand.kind == MirOperandKind::Value
-                                       ? definition(body, operand.value)
-                                       : nullptr;
-            if (!producer || operand.type.kind != SemanticType::Class)
-              continue;
-            const auto read = flow.reads.find(producer->id);
-            lost = lost || (read != flow.reads.end() && holds(read->second) &&
-                            storesText(operand.type, true));
-          }
-        if (lost)
-          unrepresentedRetention(context, owner, block.id, instruction,
-                                 "held borrow is hidden by unknown contents");
-      }
-  }
-
   // An object whose only borrow would be text in a field of its own.
   bool textRecord(const SemanticType &root) const {
     if (root.kind != SemanticType::Class || !root.arguments.empty())
@@ -5453,7 +5401,6 @@ MirVerificationResult TextContracts::verify() {
                      function.staticMember ? std::nullopt : function.owner);
     verifyDependentTextCarriers(context, function.id);
     verifyTextCallBorrowedState(context, function.id);
-    verifyHeldBorrows(context, function.id);
     verifyGuardedStores(context, function.id);
     // A function's relays are what its returns derive (L-OWN-02); a caller
     // publishes nothing a callee does not derive, and a derived relay must be
@@ -5547,7 +5494,6 @@ MirVerificationResult TextContracts::verify() {
   (void)scan({program.module(), {}, {}}, 0, true);
   verifyDependentTextCarriers({program.module(), {}, {}}, 0);
   verifyTextCallBorrowedState({program.module(), {}, {}}, 0);
-  verifyHeldBorrows({program.module(), {}, {}}, 0);
   verifyGuardedStores({program.module(), {}, {}}, 0);
   for (const auto &instance : program.classInstances()) {
     (void)scan({instance.fieldInitializers, {}, {}}, instance.id, true);
@@ -5558,11 +5504,9 @@ MirVerificationResult TextContracts::verify() {
                                 instance.id);
     verifyTextCallBorrowedState({instance.fieldInitializers, {}, {}},
                                 instance.id);
-    verifyHeldBorrows({instance.fieldInitializers, {}, {}}, instance.id);
     verifyGuardedStores({instance.fieldInitializers, {}, {}}, instance.id);
     verifyTextCallBorrowedState({instance.staticFieldInitializers, {}, {}},
                                 instance.id);
-    verifyHeldBorrows({instance.staticFieldInitializers, {}, {}}, instance.id);
     verifyGuardedStores({instance.staticFieldInitializers, {}, {}},
                         instance.id);
   }
@@ -5580,7 +5524,6 @@ MirVerificationResult TextContracts::verify() {
     constructorBodyFieldNeeds.push_back(std::move(fieldNeeds));
     verifyDependentTextCarriers(context, constructor.id);
     verifyTextCallBorrowedState(context, constructor.id);
-    verifyHeldBorrows(context, constructor.id);
     verifyGuardedStores(context, constructor.id);
     if (!std::includes(constructorRequirements[constructor.id - 1].begin(),
                        constructorRequirements[constructor.id - 1].end(),
@@ -5594,7 +5537,6 @@ MirVerificationResult TextContracts::verify() {
     (void)scan({destructor.body, {}, {}}, destructor.owner, true);
     verifyDependentTextCarriers({destructor.body, {}, {}}, destructor.owner);
     verifyTextCallBorrowedState({destructor.body, {}, {}}, destructor.owner);
-    verifyHeldBorrows({destructor.body, {}, {}}, destructor.owner);
     verifyGuardedStores({destructor.body, {}, {}}, destructor.owner);
   }
   for (const auto &lambda : program.lambdaInstances()) {
@@ -5605,7 +5547,6 @@ MirVerificationResult TextContracts::verify() {
     verifyDependentTextCarriers(context, lambda.id);
     verifyViewedText(context, lambda.id, std::nullopt);
     verifyTextCallBorrowedState(context, lambda.id);
-    verifyHeldBorrows(context, lambda.id);
     verifyGuardedStores(context, lambda.id);
     if (!scan(context, lambda.id, true).empty())
       fail(context, lambda.id, nullptr,
