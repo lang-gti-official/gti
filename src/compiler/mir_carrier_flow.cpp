@@ -806,7 +806,8 @@ Fact scalarReferenceFieldOwners(const MirBody &body, const State &state,
                                 MirPlaceId id, bool expired) {
   const auto *place = body.findPlace(id);
   if (!place || place->foreignStorage ||
-      place->root != MirPlaceRootKind::Binding ||
+      (place->root != MirPlaceRootKind::Binding &&
+       place->root != MirPlaceRootKind::This) ||
       mirTypeMayHoldDependencies(place->type, place->traits) ||
       place->projections.size() < 2 ||
       place->projections.back().kind != MirProjectionKind::Dereference ||
@@ -816,7 +817,9 @@ Fact scalarReferenceFieldOwners(const MirBody &body, const State &state,
                    }))
     return std::nullopt;
   const auto &roots = expired ? state.expiredRoots : state.roots;
-  const auto held = roots.find({place->root, place->binding});
+  const auto held =
+      roots.find({place->root,
+                  place->root == MirPlaceRootKind::This ? 0 : place->binding});
   return held == roots.end() ? Fact{} : held->second;
 }
 // A reference field of a local carrier reaches what the carrier holds, and what
