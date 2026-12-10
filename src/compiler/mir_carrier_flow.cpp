@@ -1368,8 +1368,10 @@ bool hasScalarLayout(AnalysisContext &context, const SemanticType &type) {
 // Follows the finite graph of represented types and answers yes for any type
 // whose contents are not represented: captures, polymorphic objects, native
 // handles and untyped memory.
+// With `exactRoot`, `root` is a by-value object, so its dynamic type is
+// exactly its static type: being polymorphic alone adds no hidden storage.
 bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
-                    bool writable) {
+                    bool writable, bool exactRoot = false) {
   std::vector<std::pair<const SemanticType *, bool>> pending{{&root, writable}};
   std::set<std::pair<const SemanticType *, bool>> visited;
   while (!pending.empty()) {
@@ -1428,10 +1430,12 @@ bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
     case SemanticType::Class: {
       const auto *record =
           findMirClassByType(program, *type, MirClassTypeMatch::First);
-      if (!record || record->polymorphic || record->abstract ||
+      const bool exact = exactRoot && type == &root;
+      if (!record || (record->polymorphic && !exact) || record->abstract ||
           record->cOpaqueHandle || record->unionLayout ||
           record->lifecycleBoundBorrowCarrier ||
-          record->mutexGuardBorrowCarrier || !record->virtualDispatch.empty() ||
+          record->mutexGuardBorrowCarrier ||
+          (!record->virtualDispatch.empty() && !exact) ||
           !record->structuralBases.empty())
         return true;
       switch (record->compilerCapability) {
@@ -4112,7 +4116,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           (instruction.info.category == ValueCategory::Value ||
            directPayload) &&
           instruction.info.type.kind != SemanticType::Unknown &&
-          !mayStoreBorrow(*program, instruction.info.type, true))
+          !mayStoreBorrow(*program, instruction.info.type, true,
+                          instruction.info.category == ValueCategory::Value))
         produced = empty();
       // Symbolic summaries track which input values flow into results and
       // stores, including plain records. Only concrete loan flow discards
@@ -4126,7 +4131,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
            instruction.kind == MirInstructionKind::Call ||
            instruction.kind == MirInstructionKind::Construct) &&
           (hasScalarLayout(context, instruction.info.type) ||
-           !mayStoreBorrow(*program, instruction.info.type, true)))
+           !mayStoreBorrow(*program, instruction.info.type, true, true)))
         produced = empty();
       if (produced && produced->empty())
         expiredProduced = empty();
