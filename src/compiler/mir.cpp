@@ -15,6 +15,7 @@
 #include "mir_verification_queries.h"
 #include "mir_verification_session.h"
 #include "mir_verification_support.h"
+#include <cstdlib>
 
 #include <algorithm>
 #include <cstdint>
@@ -5591,6 +5592,22 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
       const bool passiveCleanup = cleanup && !observingCleanup &&
                                   instruction.operands.empty() &&
                                   !instruction.receiver;
+      // Text is a borrow like any other: a read of text whose owners the
+      // carrier flow does not know, after one of this body's stored borrows
+      // ended, cannot be shown valid, so it is rejected rather than trusted
+      // (L-OWN-02 phase 4).
+      if (!instruction.tombstone && !passiveCleanup &&
+          std::find(carried.unknownTextReadsAfterEnd.begin(),
+                    carried.unknownTextReadsAfterEnd.end(),
+                    instruction.id) != carried.unknownTextReadsAfterEnd.end()) {
+        auto rejected = failure(body, owner,
+                                "text read has unknown owners after a stored "
+                                "borrow ended",
+                                block.id, instruction.id);
+        rejected.errors.back().borrow = {
+            .kind = MirBorrowRejectionKind::UnrepresentedRetention};
+        return rejected;
+      }
       if (!instruction.tombstone && !passiveCleanup)
         if (const auto read = carried.unavailableReads.find(instruction.id);
             read != carried.unavailableReads.end() && read->second)
