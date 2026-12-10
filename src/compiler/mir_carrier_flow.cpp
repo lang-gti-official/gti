@@ -828,8 +828,9 @@ Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
 Fact scalarReferenceFieldOwners(const MirBody &body, const State &state,
                                 MirPlaceId id, bool expired) {
   const auto *place = body.findPlace(id);
-  if (!place || place->foreignStorage ||
-      place->root != MirPlaceRootKind::Binding ||
+  if (!place || place->foreignStorage || place->capture ||
+      (place->root != MirPlaceRootKind::Binding &&
+       place->root != MirPlaceRootKind::This) ||
       mirTypeMayHoldDependencies(place->type, place->traits) ||
       place->projections.size() < 2 ||
       place->projections.back().kind != MirProjectionKind::Dereference ||
@@ -839,7 +840,9 @@ Fact scalarReferenceFieldOwners(const MirBody &body, const State &state,
                    }))
     return std::nullopt;
   const auto &roots = expired ? state.expiredRoots : state.roots;
-  const auto held = roots.find({place->root, place->binding});
+  const auto held =
+      roots.find({place->root,
+                  place->root == MirPlaceRootKind::This ? 0 : place->binding});
   return held == roots.end() ? Fact{} : held->second;
 }
 // A reference field of a local carrier reaches what the carrier holds, and what
@@ -1380,8 +1383,10 @@ bool hasScalarLayout(AnalysisContext &context, const SemanticType &type) {
 // Follows the finite graph of represented types and answers yes for any type
 // whose contents are not represented: captures, polymorphic objects, native
 // handles and untyped memory.
+// With `exactRoot`, `root` is a by-value object, so its dynamic type is
+// exactly its static type: being polymorphic alone adds no hidden storage.
 bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
-                    bool writable) {
+                    bool writable, bool exactRoot = false) {
   std::vector<std::pair<const SemanticType *, bool>> pending{{&root, writable}};
   std::set<std::pair<const SemanticType *, bool>> visited;
   while (!pending.empty()) {
@@ -1440,10 +1445,12 @@ bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
     case SemanticType::Class: {
       const auto *record =
           findMirClassByType(program, *type, MirClassTypeMatch::First);
-      if (!record || record->polymorphic || record->abstract ||
+      const bool exact = exactRoot && type == &root;
+      if (!record || (record->polymorphic && !exact) || record->abstract ||
           record->cOpaqueHandle || record->unionLayout ||
           record->lifecycleBoundBorrowCarrier ||
-          record->mutexGuardBorrowCarrier || !record->virtualDispatch.empty() ||
+          record->mutexGuardBorrowCarrier ||
+          (!record->virtualDispatch.empty() && !exact) ||
           !record->structuralBases.empty())
         return true;
       switch (record->compilerCapability) {
@@ -4153,7 +4160,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           (instruction.info.category == ValueCategory::Value ||
            directPayload) &&
           instruction.info.type.kind != SemanticType::Unknown &&
-          !mayStoreBorrow(*program, instruction.info.type, true))
+          !mayStoreBorrow(*program, instruction.info.type, true,
+                          instruction.info.category == ValueCategory::Value))
         produced = empty();
       // Symbolic summaries track which input values flow into results and
       // stores, including plain records. Only concrete loan flow discards
@@ -4167,7 +4175,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
            instruction.kind == MirInstructionKind::Call ||
            instruction.kind == MirInstructionKind::Construct) &&
           (hasScalarLayout(context, instruction.info.type) ||
-           !mayStoreBorrow(*program, instruction.info.type, true)))
+           !mayStoreBorrow(*program, instruction.info.type, true, true)))
         produced = empty();
       if (produced && produced->empty())
         expiredProduced = empty();
