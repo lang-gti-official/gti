@@ -1,0 +1,19 @@
+// An override cannot keep a referent that a base method reaching it does not declare (e12).
+import std.vector;
+class View<lifetime x> { public: int&<x> value; View(int&<x> v) : value(v) {} };
+interface Sink<lifetime a> { void put(int& v) mut; };
+class Log<lifetime a> : public Sink<a> {
+public:
+  mut std::vector<View<a>> items;
+  int first() { return this.items[0u64].value; }
+  Log() : items(std::vector<View<a>>()) {}
+  void put(int&<a> v) mut override { this.items.push_back(View(v)); }  //~ ERROR GTI-S2045
+};
+void go(mut Sink& s) { int x = 42; s.put(x); }
+int clob() { mut std::vector<int> v{}; v.push_back(1); v.push_back(2); v.push_back(3); return v[0u64]; }
+int main() {
+  mut Log log{};
+  go(log);
+  int z = clob();
+  return log.first();
+}

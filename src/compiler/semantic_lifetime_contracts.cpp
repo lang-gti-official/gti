@@ -317,6 +317,110 @@ auto SemanticVisitor::Impl::explicitLifetimeResult(
   return result;
 }
 
+auto SemanticVisitor::Impl::declaredStores(const FunctionDecl &syntax,
+                                           ClassId ownerClass) const
+    -> std::vector<DeclaredStore> {
+  const auto &parameters = syntax.parameters();
+  // A pack's lanes have no fixed index here; its callee's body still answers.
+  if (std::any_of(parameters.begin(), parameters.end(),
+                  [](const Parameter &parameter) { return parameter.pack; }))
+    return {};
+  struct Input {
+    // Regions of what the input holds, and of the reference that passes it.
+    std::vector<std::string> held;
+    std::optional<std::string> reference;
+    // Type parameters carry regions of their own.
+    std::vector<std::string> types;
+    bool destination = false;
+    bool readOnly = false;
+  };
+  const ClassDecl *owner =
+      ownerClass != 0 ? classInfo(ownerClass).declaration : nullptr;
+  std::vector<std::string> generic;
+  const auto addGeneric = [&](const auto &declared) {
+    for (const auto &parameter : declared)
+      if (!parameter.lifetimeKeyword && !parameter.valueType)
+        generic.push_back(parameter.name.lexeme);
+  };
+  addGeneric(syntax.genericParameters());
+  if (owner != nullptr)
+    addGeneric(owner->genericParameters());
+  const auto typeNames = [&](const auto &self, const TypeRef &type,
+                             std::vector<std::string> &names) -> void {
+    if (type.name.segments.size() == 1 &&
+        contains(generic, type.name.last().lexeme))
+      names.push_back(type.name.last().lexeme);
+    for (const TypeRef &argument : type.arguments)
+      self(self, argument, names);
+  };
+  std::vector<Input> inputs(parameters.size() + 1);
+  if (owner != nullptr && !syntax.isStatic()) {
+    Input &receiver = inputs.front();
+    for (const auto &parameter : owner->lifetimeParameters())
+      receiver.held.push_back(parameter.name.lexeme);
+    for (const auto &pattern : owner->genericArgumentPatterns())
+      collectRegionNames(pattern, receiver.held);
+    for (const auto &parameter : owner->genericParameters())
+      if (!parameter.lifetimeKeyword && !parameter.valueType)
+        receiver.types.push_back(parameter.name.lexeme);
+    receiver.destination =
+        syntax.receiverMutability() == ReceiverMutability::Mutable;
+  }
+  for (std::size_t index = 0; index < parameters.size(); ++index) {
+    Input &input = inputs[index + 1];
+    TypeRef type = parameters[index].type;
+    input.reference = writtenReferenceRegion(type.referenceLifetime);
+    type.referenceLifetime.reset();
+    collectRegionNames(type, input.held);
+    std::erase(input.held, "_");
+    typeNames(typeNames, type, input.types);
+    input.readOnly =
+        type.reference && parameters[index].mutability == Mutability::Immutable;
+    input.destination =
+        type.reference && parameters[index].mutability == Mutability::Mutable;
+  }
+  const auto alternatives =
+      declaredOutlivesAlternatives(syntax.requiresClause());
+  const auto covers = [&](const std::string &source, const Input &destination) {
+    return std::any_of(destination.held.begin(), destination.held.end(),
+                       [&](const std::string &held) {
+                         return std::all_of(
+                             alternatives.begin(), alternatives.end(),
+                             [&](const Relations &relations) {
+                               return outlivesUnder(relations, source, held);
+                             });
+                       });
+  };
+  std::vector<DeclaredStore> stores;
+  for (std::size_t to = 0; to < inputs.size(); ++to) {
+    const Input &destination = inputs[to];
+    if (!destination.destination || destination.held.empty())
+      continue;
+    for (std::size_t from = 0; from < inputs.size(); ++from) {
+      // A destination may always rearrange what it already holds.
+      if (from == to)
+        continue;
+      const Input &source = inputs[from];
+      const bool held = std::any_of(source.held.begin(), source.held.end(),
+                                    [&](const std::string &region) {
+                                      return covers(region, destination);
+                                    });
+      const bool typed = std::any_of(source.types.begin(), source.types.end(),
+                                     [&](const std::string &name) {
+                                       return contains(destination.types, name);
+                                     });
+      const bool borrowed =
+          source.reference && covers(*source.reference, destination);
+      stores.push_back({.destination = to,
+                        .source = from,
+                        .permitted = held || typed || borrowed,
+                        .assumed = held || borrowed,
+                        .referent = borrowed && source.readOnly});
+    }
+  }
+  return stores;
+}
+
 auto SemanticVisitor::Impl::resultBorrowsOnlyStoredRegions(
     const FunctionDecl &syntax, ClassId ownerClass, bool elidedPositions) const
     -> bool {

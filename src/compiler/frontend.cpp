@@ -754,6 +754,9 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       continue;
     if (error.borrow.kind == MirBorrowRejectionKind::UnrepresentedRetention ||
         error.borrow.kind == MirBorrowRejectionKind::CallerRetention ||
+        error.borrow.kind == MirBorrowRejectionKind::UndeclaredStore ||
+        error.borrow.kind == MirBorrowRejectionKind::UnprotectedStore ||
+        error.borrow.kind == MirBorrowRejectionKind::UnresolvedStore ||
         error.borrow.kind == MirBorrowRejectionKind::CallerReference ||
         error.borrow.kind == MirBorrowRejectionKind::ErasedRetention ||
         error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention ||
@@ -781,6 +784,47 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
             "locals or parameters to borrow, or return an owned value.");
         continue;
       }
+      // A rejection of a whole override names the function.
+      if (!span &&
+          error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention &&
+          error.body.kind == MirBodyKind::Function)
+        if (const auto *instance = hir.findFunctionInstance(error.body.owner);
+            instance != nullptr && instance->source != nullptr)
+          span = tokenSpan(instance->source->name());
+      if (span &&
+          error.borrow.kind == MirBorrowRejectionKind::UnresolvedStore) {
+        add(*span,
+            "This call might store an argument where the function's lifetimes "
+            "do not allow it. What it stores could not be determined.",
+            "GTI-S2127");
+        continue;
+      }
+      if (span &&
+          error.borrow.kind == MirBorrowRejectionKind::UndeclaredStore) {
+        const auto name = [&](std::size_t input) -> std::string {
+          if (input == 0)
+            return "this";
+          for (const auto &candidate : hir.functionInstances())
+            if (candidate.id == error.body.owner &&
+                candidate.source != nullptr &&
+                input <= candidate.source->parameters().size())
+              return candidate.source->parameters()[input - 1].name.lexeme;
+          return "parameter " + std::to_string(input);
+        };
+        const std::string destination = name(error.borrow.storeDestination);
+        const std::string source = name(error.borrow.storeSource);
+        const std::size_t before = check.diagnostics.size();
+        add(*span,
+            "This stores '" + source + "' in '" + destination +
+                "', but the function's lifetimes do not say that '" + source +
+                "' lives as long as what '" + destination + "' holds.",
+            "GTI-S2127");
+        if (check.diagnostics.size() > before)
+          check.diagnostics.back().hints.emplace_back(
+              "Give '" + source + "' the lifetime that '" + destination +
+              "' holds, or require 'outlives' between their lifetimes.");
+        continue;
+      }
       if (span &&
           error.borrow.kind == MirBorrowRejectionKind::GuardedRetention) {
         addGuarded(*span);
@@ -793,6 +837,11 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                 ? "This callable type cannot represent the input lifetimes "
                   "retained by its target. Use a direct call that preserves "
                   "the target's retention contract."
+            : error.borrow.kind == MirBorrowRejectionKind::UnprotectedStore
+                ? "The called function's lifetimes let it keep a borrow of an "
+                  "argument here, but nothing keeps that argument's owner "
+                  "unchanged. Pass a local variable kept in another local, or "
+                  "a reference parameter with a matching lifetime."
             : error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention
                 ? "An override cannot keep text or references it was passed, "
                   "because a call through the base type cannot tell that it "
@@ -811,7 +860,8 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         if (error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention &&
             check.diagnostics.size() > before)
           check.diagnostics.back().hints.emplace_back(
-              "Store a copy instead, such as a std::string.");
+              "Store a copy instead, such as a std::string, or give the base "
+              "method and the override lifetimes that allow the store.");
         continue;
       }
     }

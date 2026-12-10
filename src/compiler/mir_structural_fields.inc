@@ -101,8 +101,8 @@ MIR_RECEIPT_FIELDS(MirBody, kind, hasCallerLocation,
                    awaitLocations, placeDomain, entry,
                    returnType, blocks, places, loans, fullExpressions,
                    cleanupBoundaries, dropObligations, failureRecords,
-                   programConstantSubstitutions, rangeIterations, values,
-                   valueUses, sourceDebug)
+                   programConstantSubstitutions, rangeIterations, referentStores,
+                   values, valueUses, sourceDebug)
 #define MIR_BODY_ADDRESS_MEMBERS(idOf) kind, idOf(BodyOwner, owner)
 MIR_LABELED_RECORD(MirBodyAddress, MIR_BODY_ADDRESS_MEMBERS)
 #undef MIR_BODY_ADDRESS_MEMBERS
@@ -350,7 +350,8 @@ MIR_RECEIPT_FIELDS(MirFieldDrop, field, symbol, type, requiresActiveCleanup)
 MIR_RECEIPT_FIELDS(
     MirFunctionContract, id, declaration, typeArguments, valueArguments, owner,
     returnType, parameterTypes, ownerlessTextParameters, ownerlessTextFields,
-    publishedTextFields, dependentTextReturn, parameterBindings, entryKind,
+    publishedTextFields, declaredStores, dependentTextReturn, parameterBindings,
+    entryKind,
     entryArgumentAppendTarget, staticMember, receiverMutability,
     overloadedOperator, constexprFunction, proceduralFunction, requiresUnsafe,
     neverReturns, tracksCaller, codegenAttributes, cThreadOperation,
@@ -421,6 +422,9 @@ MIR_RECEIPT_FIELDS(MirUnionFieldLayout, field, type, sizeBytes,
 MIR_RECEIPT_FIELDS(MirUnionLayout, sizeBytes, abiAlignmentBytes, fields)
 MIR_RECEIPT_FIELDS(OwnedPointeeProjection, fields, borrowIntrinsic)
 MIR_RECEIPT_FIELDS(OwnerlessTextField, receiver, parameter, field, payload)
+MIR_RECEIPT_FIELDS(DeclaredStore, destination, source, permitted, assumed,
+                   referent)
+MIR_RECEIPT_FIELDS(MirReferentStore, destination, source)
 MIR_RECEIPT_FIELDS(PublishedTextField, parameter, field)
 MIR_RECEIPT_FIELDS(ForeignStorageInfo, symbol, type, access, externalSymbol)
 MIR_RECEIPT_FIELDS(TargetInfo, os, vendor, arch, dataLayout, executionProfile,

@@ -1,0 +1,12 @@
+// A lambda cannot hide a store that the lifetimes forbid.
+import std.vector;
+class View<lifetime x> {
+public:
+  int&<x> value;
+  View(int&<x> v) : value(v) {}
+};
+void add<lifetime a, lifetime b>(mut std::vector<View<a>>& list, View<b> item) {
+  auto store = [](mut std::vector<View>& to, View from) -> void { to.push_back(from); };
+  store(list, item); //~ ERROR GTI-S2127
+}
+int main() { return 0; }
