@@ -9754,6 +9754,29 @@ and the remaining container/cleanup boundaries from the historical phases below.
        diagnostics, with text-specific wording (owner, view and escape) in
        place of GTI-S2045, except at static storage. Update the affected UI
        expectations in the same slice.
+  - *Measured scope (2026-12-10).* With `verifyOwnerlessTextContracts`
+    switched off, 38 of 8,723 UI tests change, and every one compiles
+    without errors. They form three families:
+    - **Declared-store checks (13 tests, GTI-S2127).**
+      `verifyDeclaredStores` lives in `mir_text_contracts.cpp` but is not
+      about text. Move it out unchanged.
+    - **Static storage (5 tests).** Text published into global or static
+      storage keeps its ownerless requirement.
+    - **Text the loan model must reject itself (21 tests).** This family
+      splits again:
+      - *Lambda and erased-callable stores.* A function storing its text
+        parameter is accepted, and the inferred contract obliges its callers
+        to pass ownerless text. A lambda doing the same is rejected outright,
+        even when called directly. The loan-model replacement:
+        - lambdas get body-inferred store summaries like functions, which
+          direct calls map, as closure results already do (#938);
+        - a body whose effects its callers cannot see (an erased
+          `function_ptr`) may not store one parameter's borrows into
+          another. This is Rust's rule that an erased `fn` type states its
+          lifetime relations, which GTI erased signatures cannot.
+      - *Unknown reads.* Text read back out of carriers, pointers, captures,
+        swaps and records is left unknown, and unknown is accepted. These are
+        the unproven-borrows campaign's remaining places, closed by slice 1.
   - *Validation per slice:*
     - the unproven-borrow report (#912) before and after, on a tree at
       current `main`;
