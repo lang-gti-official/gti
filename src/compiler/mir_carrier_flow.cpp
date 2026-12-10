@@ -336,13 +336,22 @@ struct AnalysisContext {
   std::set<HirFunctionInstanceId> activeStores;
   std::set<HirLambdaId> activeLambdaStores;
   std::set<HirLambdaId> activeClosureResults;
-  std::size_t recursionCutoffs = 0;
+  // Each activation is numbered in entry order; each cutoff records the
+  // number of the activation it cut.
+  std::size_t entries = 0;
+  std::map<std::pair<const void *, std::size_t>, std::size_t> activations;
+  std::vector<std::size_t> cutoffs;
 
-  // A summary that observes a cutoff may depend on its enclosing call stack.
+  // A summary that cuts off an activation entered before it began depends
+  // on its enclosing call stack; one that only cuts off its own does not.
   bool enter(std::set<std::size_t> &active, std::size_t id) {
-    if (active.insert(id).second)
+    const std::pair<const void *, std::size_t> key{&active, id};
+    if (active.insert(id).second) {
+      activations[key] = ++entries;
       return true;
-    ++recursionCutoffs;
+    }
+    const auto found = activations.find(key);
+    cutoffs.push_back(found == activations.end() ? 0 : found->second);
     return false;
   }
   // Public queries solve the reachable call graph before consuming these
@@ -417,14 +426,20 @@ struct AnalysisContext {
   }
 };
 // Records the call summaries read while one summary is computed.
+// `entered`: the summary's own activation was the last one entered. A
+// summary that cuts off only its own activation or later ones holds wherever
+// it is asked: without that, a recursive callee would leave every summary
+// above it uncached, and each call site would derive the callee again.
 struct SummaryReads {
   AnalysisContext &context;
   std::size_t generation;
   std::size_t initialCutoffs;
+  std::size_t floor;
   std::set<HirFunctionInstanceId> reads;
-  explicit SummaryReads(AnalysisContext &context)
+  explicit SummaryReads(AnalysisContext &context, bool entered = false)
       : context(context), generation(context.generation),
-        initialCutoffs(context.recursionCutoffs) {
+        initialCutoffs(context.cutoffs.size()),
+        floor(entered ? context.entries : context.entries + 1) {
     context.reading.push_back(&reads);
   }
   ~SummaryReads() { context.reading.pop_back(); }
@@ -433,8 +448,11 @@ struct SummaryReads {
   template <class Value>
   void remember(std::map<std::size_t, AnalysisContext::Cached<Value>> &cache,
                 std::size_t id, const Value &value) {
-    if (initialCutoffs == context.recursionCutoffs &&
-        context.unchangedSince(generation, reads))
+    for (auto cut = context.cutoffs.begin() + initialCutoffs;
+         cut != context.cutoffs.end(); ++cut)
+      if (*cut < floor)
+        return;
+    if (context.unchangedSince(generation, reads))
       cache[id] = {generation, reads, value};
   }
 };
@@ -1090,7 +1108,7 @@ bool privateDynamicCleanup(HirClassInstanceId view, AnalysisContext &context) {
     return *cached;
   if (!context.enter(context.activeDynamicCleanups, view))
     return false;
-  SummaryReads reads(context);
+  SummaryReads reads(context, true);
   const auto *selected = context.selections().recipes(*context.program, view);
   bool admitted = selected != nullptr;
   if (selected) {
@@ -1122,7 +1140,7 @@ bool privateDestructor(HirDestructorInstanceId target,
       destructor->body.kind != MirBodyKind::Destructor ||
       !context.enter(context.activeDestructors, target))
     return false;
-  SummaryReads reads(context);
+  SummaryReads reads(context, true);
   const auto cleanup = deriveFlow(destructor->body, context);
   context.activeDestructors.erase(target);
   const auto remember = [&](bool admitted) {
@@ -1161,7 +1179,7 @@ bool localConstructor(const MirConstructorInstance &constructor,
       constructor.body.kind != MirBodyKind::Constructor ||
       !context.enter(context.activeConstructors, constructor.id))
     return false;
-  SummaryReads reads(context);
+  SummaryReads reads(context, true);
   const auto construction = deriveFlow(constructor.body, context);
   context.activeConstructors.erase(constructor.id);
   const auto remember = [&](bool admitted) {
@@ -1549,7 +1567,7 @@ OuterTargets cachedTargets(
     return *cached;
   if (!context.enter(active, id))
     return std::nullopt;
-  SummaryReads reads(context);
+  SummaryReads reads(context, true);
   auto result = outerTargets(callable->body, context);
   active.erase(id);
   reads.remember(cache, id, result);
@@ -1602,7 +1620,7 @@ std::optional<bool> closureResult(const MirLambdaInstance &lambda,
           instruction.kind != MirInstructionKind::EndBorrow)
         if (const auto index = capture(*instruction.destination))
           contents[index - 1] = false;
-  SummaryReads reads(context);
+  SummaryReads reads(context, true);
   std::optional<bool> result;
   const auto flow = deriveFlow(body, context, false, {}, &contents);
   if (flow.effectsComplete && !flow.returned.empty()) {
