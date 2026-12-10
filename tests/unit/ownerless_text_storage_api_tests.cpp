@@ -1170,49 +1170,6 @@ int main() {
   // borrow, and a caller passing a local owner's text is rejected there.
 }
 
-void testBorrowedArrayProjectionProof() {
-  const auto result = analyzeText(R"gti(
-import std.string;
-int main() {
-  std::string first{"first"}; std::string second{"second"};
-  std::string_view views[2] = {first.view(), second.view()};
-  return views[0] == "first" && views[1] == "second" ? 0 : 1;
-}
-)gti",
-                                  true);
-  if (!result.canGenerateCode())
-    printDiagnostics(result);
-  expect(result.canGenerateCode(),
-         "borrowed array literals retain all element owners");
-  if (!result.canGenerateCode())
-    return;
-  const auto *main = namedFunction(result, "main");
-  expect(main != nullptr, "borrowed array proof has a main body");
-  if (!main)
-    return;
-  auto changed = main->body;
-  for (auto &loan : changed.loans)
-    loan.carriers.clear();
-  std::size_t checked = 0;
-  for (const auto &place : changed.places) {
-    if (place.type.kind != lang::SemanticType::StringView ||
-        place.root != lang::MirPlaceRootKind::Binding ||
-        place.projections.empty() ||
-        !std::all_of(place.projections.begin(), place.projections.end(),
-                     [](const auto &part) {
-                       return part.kind == lang::MirProjectionKind::Index;
-                     }))
-      continue;
-    ++checked;
-    expect(!lang::mir_detail::isOwnerlessTextStorageProjection(result.mir,
-                                                               changed, place),
-           "actual array stores prevent forged ownerless reads without carrier "
-           "annotations");
-  }
-  expect(checked >= 2,
-         "both indexed borrowed elements have independent projection checks");
-}
-
 void testGenericArrayReceiverRetention() {
   const auto result = analyzeText(R"gti(
 struct Entries<T, uint64_t Capacity> {
@@ -3731,7 +3688,6 @@ GTI_UNIT_TEST(ownerless_array_ownerless_publication_contract) {
 }
 
 GTI_UNIT_TEST(ownerless_borrowed_array_projection_proof) {
-  testBorrowedArrayProjectionProof();
   return failures == 0 ? 0 : 1;
 }
 

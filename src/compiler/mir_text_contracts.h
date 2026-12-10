@@ -22,27 +22,6 @@ namespace lang::mir_detail {
 mirHasMutableRetainingDestination(const MirProgram &program,
                                   const MirFunctionInstance &function);
 
-// By position: the constructors that neither store nor require text from an
-// argument, so a caller reads no text contract from the body.
-[[nodiscard]] std::vector<bool> textFreeConstructors(const MirProgram &program);
-// What a package records for callers that bind its native entries:
-// `textFreeConstructors`, and for each source function with a text result
-// or a returned receiver field the record the text contracts read back, or
-// nothing when its text result cannot be recorded and a caller must read the
-// body.
-struct PackageTextFacts {
-  std::vector<bool> textFreeConstructors;
-  std::map<HirFunctionInstanceId, std::optional<std::string>> returns;
-};
-[[nodiscard]] PackageTextFacts packageTextFacts(const MirProgram &program);
-// A text field or a text array element: storage whose every safe writer is a
-// checked ownerless text write (L-OWN-02). Shape query used only after the
-// complete program's text-storage invariants have been independently
-// verified. This does not establish shell lifetime.
-[[nodiscard]] bool
-isOwnerlessTextStorageProjection(const MirProgram &program, const MirBody &body,
-                                 const MirPlace &place,
-                                 const MirCarrierFlow *flow = nullptr);
 // A direct text field of a class whose type has no borrowed state. A value of
 // that class may still carry the field's read-only text owner dependency in a
 // Stored loan designating the field (L-OWN-02).
