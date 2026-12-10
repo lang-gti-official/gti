@@ -3580,9 +3580,12 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                 .loan = *instruction.loan}));
       record(result.reads, instruction.id, read);
       if (!read && !symbolicSummary) {
-        const auto text = [](const MirOperand &operand) {
-          return operand.type.kind == SemanticType::StringView ||
-                 operand.type.kind == SemanticType::CString;
+        // Text whose own owners are unknown, not text passed alongside an
+        // unknown receiver or other input.
+        const auto text = [&](const MirOperand &operand) {
+          return (operand.type.kind == SemanticType::StringView ||
+                  operand.type.kind == SemanticType::CString) &&
+                 !operandFact(body, state, operand);
         };
         const bool readsText =
             std::any_of(instruction.operands.begin(),
@@ -4537,6 +4540,16 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           (hasScalarLayout(context, instruction.info.type) ||
            !mayStoreBorrow(context, instruction.info.type, true, true)))
         produced = empty();
+      // A procedural request's syntax text (token spelling, kind, decoded
+      // literal value) lives for the whole request, as a literal's bytes do:
+      // it holds no owner of the body.
+      if (!produced && instruction.kind == MirInstructionKind::Call &&
+          (instruction.intrinsic == IntrinsicKind::SyntaxText ||
+           instruction.intrinsic == IntrinsicKind::SyntaxKind ||
+           instruction.intrinsic == IntrinsicKind::SyntaxStringValue)) {
+        produced = empty();
+        expiredProduced = empty();
+      }
       if (produced && produced->empty())
         expiredProduced = empty();
       if (!produced)
