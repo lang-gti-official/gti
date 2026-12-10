@@ -1,0 +1,52 @@
+// Reads through a user-defined guard of storage whose type holds no borrow but text.
+//@ run-pass
+import std.string_view;
+import std.vector;
+
+class Cell {
+public:
+  mut std::vector<std::string_view> items{};
+  mut int borrows = 0;
+  Cell() = default;
+};
+
+class Guard {
+  mut Cell& owner;
+  std::vector<std::string_view>* items = nullptr;
+public:
+  Guard(mut Cell& owner) : owner(owner), items(&owner.items) {
+    owner.borrows = owner.borrows + 1;
+  }
+  mut std::vector<std::string_view>&<this> get() mut { unsafe { return *this.items; } }
+  mut std::vector<std::string_view>&<this> operator->() mut { unsafe { return *this.items; } }
+  ~Guard() { owner.borrows = owner.borrows - 1; }
+};
+
+Guard open(mut Cell& cell) { return Guard(cell); }
+
+class Holder {
+  int& value;
+public:
+  Holder(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+int main() {
+  mut Cell cell{};
+  {
+    int seed = 3;
+    Holder held{seed};
+    if (held.read() != 3) return 2;
+  }
+  {
+    mut Guard guard{cell};
+    guard.get().push_back("four");
+    guard.get().push_back("five");
+    mut std::size_t total = 0;
+    for (std::string_view item : guard.get()) total += item.size();
+    if (total != std::size_t(8) || guard.get().size() != std::size_t(2)) return 1;
+  }
+  open(cell)->push_back("six");
+  if (open(cell)->size() != std::size_t(3)) return 3;
+  return cell.borrows;
+}

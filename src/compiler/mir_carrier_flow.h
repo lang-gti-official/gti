@@ -276,6 +276,10 @@ public:
   functionTargets(HirFunctionInstanceId function);
   [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
   lambdaTargets(HirLambdaId lambda);
+  // Whether a call of this lambda returns at most what its closure and
+  // arguments hold: true if a result may hold some of it, false if none does.
+  // Nullopt when that is unknown.
+  [[nodiscard]] std::optional<bool> closureRelays(HirLambdaId lambda);
   [[nodiscard]] MirOuterStores
   outerStores(const MirBody &body,
               const std::vector<SemanticType> &parameterTypes,

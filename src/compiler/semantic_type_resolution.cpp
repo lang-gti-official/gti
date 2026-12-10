@@ -5982,6 +5982,8 @@ auto SemanticVisitor::Impl::validateOwnerDependentTextReturn(
          .value = value.get(),
          .kind = currentLambdaReturn ? LocalTextEscapeKind::LambdaReturn
                                      : LocalTextEscapeKind::Return});
+  if (sources.captured && currentLambdaReturn)
+    return;
   const FunctionInfo *function = currentFunctionInfo();
   const bool cString = info->type.kind == SemanticType::CString;
   const std::string description =
