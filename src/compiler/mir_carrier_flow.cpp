@@ -793,6 +793,15 @@ Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
       (place->type.kind == SemanticType::StringView ||
        place->type.kind == SemanticType::CString))
     return empty();
+  // The referent of a closure captured by reference: what that closure held.
+  if (place->capture && state.closureContents &&
+      place->capture <= state.closureContents->size() &&
+      (*state.closureContents)[place->capture - 1] &&
+      place->projections.size() == 1 &&
+      place->projections.front().kind == MirProjectionKind::Dereference &&
+      place->type.kind == SemanticType::Lambda &&
+      !place->traits.containsBorrowedState)
+    return expired ? empty() : Fact{std::vector<MirLoanId>{callerContents}};
   if (std::any_of(place->projections.begin(), place->projections.end(),
                   [](const auto &part) {
                     return part.kind == MirProjectionKind::Dereference ||
@@ -1590,8 +1599,17 @@ std::optional<bool> closureResult(const MirLambdaInstance &lambda,
   std::vector<bool> contents(lambda.captureTypes.size());
   for (std::size_t index = 0; index < contents.size(); ++index) {
     const auto kind = lambda.captureTypes[index].kind;
-    contents[index] = !isBorrowingCapture(lambda.captureModes[index]) &&
-                      kind != SemanticType::Reference &&
+    // A closure captured by reference lends its own contents for the call:
+    // the caller keeps that closure, unchanged, while it lends it.
+    if (isBorrowingCapture(lambda.captureModes[index])) {
+      const auto &type = lambda.captureTypes[index];
+      contents[index] =
+          type.kind == SemanticType::Lambda ||
+          (type.kind == SemanticType::Reference && type.arguments.size() == 1 &&
+           type.arguments.front().kind == SemanticType::Lambda);
+      continue;
+    }
+    contents[index] = kind != SemanticType::Reference &&
                       kind != SemanticType::RawPointer &&
                       kind != SemanticType::SharedPointer &&
                       kind != SemanticType::UniqueOwner;

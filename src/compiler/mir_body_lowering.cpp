@@ -8319,9 +8319,19 @@ private:
          index < closure.operands.size();
          ++index) {
       const HirValue *captured = findValue(closure.operands[index]);
-      if (isBorrowingCapture(target->captures[index].mode) ||
-          captured == nullptr ||
-          captured->info.type.kind == SemanticType::Lambda)
+      if (captured == nullptr)
+        continue;
+      // A captured closure, by value or by reference, brings the owners its
+      // own captures brought in.
+      if (captured->info.type.kind == SemanticType::Lambda ||
+          (captured->info.type.kind == SemanticType::Reference &&
+           captured->info.type.arguments.size() == 1 &&
+           captured->info.type.arguments.front().kind ==
+               SemanticType::Lambda)) {
+        result.groups.merge(closureGroupsFor(closure.operands[index]).groups);
+        continue;
+      }
+      if (isBorrowingCapture(target->captures[index].mode))
         continue;
       for (const auto group : valueLoansOf(closure.operands[index]).groups)
         if (const auto *loan = output.findLoan(group);
@@ -8340,8 +8350,14 @@ private:
       return {};
     if (value->kind == HirValueKind::Lambda)
       return captureGroupsOf(*value);
+    // A borrow, move or grouping of the closure names the same closure.
     if (value->kind != HirValueKind::Variable)
-      return {};
+      return value->operands.size() == 1 &&
+                     (value->kind == HirValueKind::Unary ||
+                      value->kind == HirValueKind::Grouping ||
+                      value->kind == HirValueKind::Move)
+                 ? closureGroupsFor(value->operands.front())
+                 : BindingLoanSet{};
     const auto local = localSymbols.find(value->symbol);
     if (local == localSymbols.end())
       return {};
@@ -8353,28 +8369,7 @@ private:
   std::unordered_map<HirBindingId, BindingLoanSet> closureCaptureGroups;
 
   [[nodiscard]] BindingLoanSet loansForValue(HirValueId id) const {
-    BindingLoanSet result = valueLoansOf(id);
-    // A closure also carries the plain read-only stored groups of the values
-    // it captures by value: they move into its environment with them.
-    // A closure with its own loan carries its captures' owners through it.
-    if (const HirValue *value = findValue(id);
-        value != nullptr && value->kind == HirValueKind::Lambda &&
-        value->lambdaTarget && result.groups.empty())
-      if (const auto *target = program.findLambda(*value->lambdaTarget))
-        for (std::size_t index = 0;
-             index < target->captures.size() && index < value->operands.size();
-             ++index) {
-          if (isBorrowingCapture(target->captures[index].mode))
-            continue;
-          for (const auto group : valueLoansOf(value->operands[index]).groups)
-            if (const auto *loan = output.findLoan(group);
-                loan && loan->access == AccessMode::ReadOnly &&
-                !loan->lifecycleBound && !loan->escapes &&
-                (loan->kind == MirLoanKind::Stored ||
-                 loan->kind == MirLoanKind::CallResult))
-              result.groups.insert(group);
-        }
-    return result;
+    return valueLoansOf(id);
   }
 
   [[nodiscard]] BindingLoanSet valueLoansOf(HirValueId id) const {
@@ -12274,7 +12269,23 @@ private:
         const bool textResult =
             value.info.type.kind == SemanticType::StringView ||
             value.info.type.kind == SemanticType::CString;
-        if (textResult) {
+        // Caller-owned groups only (this body's captures' or formals' entry
+        // loans): the text belongs to whoever supplied the closure, as a text
+        // parameter's does, so the result carries those entry groups.
+        const bool entryOnly =
+            !contents.groups.empty() &&
+            std::all_of(contents.groups.begin(), contents.groups.end(),
+                        [&](auto id) {
+                          const auto *held = output.findLoan(id);
+                          return held && held->entry &&
+                                 held->access == AccessMode::ReadOnly;
+                        });
+        if (textResult && entryOnly) {
+          copiedCallContents.insert_or_assign(value.id, contents);
+          copiesReferenceContents = true;
+          contents.groups.clear();
+        }
+        if (textResult && !contents.groups.empty()) {
           // The text names its real owners, as an owner's view does: a Stored
           // result loan over the places the copied groups protect.
           // Every group the closure carries names owners its text may view:
@@ -12289,6 +12300,16 @@ private:
               plain = false;
               break;
             }
+            // A closure's own borrow of what it captures by reference names
+            // the closure, not text; the owners come from its stored groups.
+            if (held->kind != MirLoanKind::Stored)
+              continue;
+            // Nor does a stored borrow of a closure the receiver captured by
+            // reference: the text views that closure's owners, not the
+            // closure, and those owners arrive as their own groups.
+            if (const auto *source = output.findPlace(held->source);
+                source != nullptr && source->type.kind == SemanticType::Lambda)
+              continue;
             for (const auto source : [&] {
                    std::vector<MirPlaceId> all{held->source};
                    for (const auto &extra : held->additionalDependencies)
