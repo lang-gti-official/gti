@@ -8,6 +8,8 @@
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <mutex>
 #include <set>
 
 namespace lang::driver {
@@ -126,6 +128,53 @@ registryPackageSource(const LockedRegistryPackage &package) {
   return registryPackageCache({package.registry, package.package},
                               package.version, package.checksum) /
          "source";
+}
+std::optional<std::string> registrySourceDisplayPath(std::string_view path) {
+  static std::mutex mutex;
+  static std::map<std::filesystem::path, std::optional<std::string>> packages;
+  std::filesystem::path root;
+  try {
+    root = registryCacheRoot();
+  } catch (const RegistryError &) {
+    return std::nullopt;
+  }
+  const auto file = std::filesystem::path(path).lexically_normal();
+  if (!file.is_absolute())
+    return std::nullopt;
+  const auto relative = file.lexically_relative(root);
+  // <version key>/<checksum>/source/<path in the package>
+  auto part = relative.begin();
+  std::filesystem::path package = root;
+  for (int i = 0; i < 3; ++i, ++part) {
+    if (part == relative.end() || part->empty() || *part == "." ||
+        *part == "..")
+      return std::nullopt;
+    package /= *part;
+  }
+  if (package.filename() != "source" || part == relative.end())
+    return std::nullopt;
+  std::filesystem::path inside;
+  for (; part != relative.end(); ++part) {
+    if (*part == "..")
+      return std::nullopt;
+    inside /= *part;
+  }
+  std::optional<std::string> label;
+  {
+    const std::lock_guard lock(mutex);
+    auto [found, fresh] = packages.try_emplace(package);
+    if (fresh) {
+      const auto loaded = loadProjectManifest(package / "gti.toml");
+      if (loaded.succeeded() && !loaded.manifest->workspace() &&
+          !loaded.manifest->package().name.empty())
+        found->second = loaded.manifest->package().name + "@" +
+                        loaded.manifest->package().version;
+    }
+    label = found->second;
+  }
+  if (!label)
+    return std::nullopt;
+  return *label + "/" + inside.generic_string();
 }
 namespace detail {
 void validateRegistryManifest(const std::filesystem::path &root,
