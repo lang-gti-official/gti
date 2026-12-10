@@ -1,0 +1,35 @@
+// A std::ref_cell's guards may be payloads, and end their borrows with the enum.
+//@ run-pass
+import std.ref_cell;
+import std.string;
+import std.vector;
+
+using Names = std::vector<std::string>;
+
+enum Lock {
+  none,
+  reading(std::ref_cell_guard<Names> guard),
+  writing(std::ref_cell_mut_guard<Names> guard)
+};
+
+Lock read(std::ref_cell<Names>& cell) { return Lock::reading(cell.borrow()); }
+Lock write(std::ref_cell<Names>& cell) { return Lock::writing(cell.borrow_mut()); }
+
+int main() {
+  std::ref_cell<Names> cell{Names()};
+  {
+    mut auto lock = write(cell);
+    switch (lock) {
+      case Lock::writing(mut auto& guard):
+        guard->push_back(std::string("one"));
+        break;
+      default: return 1;
+    }
+  }
+  auto first = read(cell);
+  auto second = read(cell);
+  switch (first) {
+    case Lock::reading(auto& guard): return int((*guard)[0].size()) - 3;
+    default: return 2;
+  }
+}

@@ -1,0 +1,61 @@
+// What a payload borrows stays borrowed while the enum is in use.
+class Cell {
+public:
+  mut int value = 3;
+  Cell() = default;
+};
+
+class Guard {
+public:
+  Cell& cell;
+  Guard(Cell& cell) : cell(cell) {}
+  Guard(Guard& other) = delete;
+  Guard(Guard&& other) = default;
+  int get() { return this.cell.value; }
+  ~Guard() {}
+};
+
+enum Maybe { none, some(Guard guard) };
+
+Maybe lock(Cell& cell) { return Maybe::some(Guard(cell)); }
+
+int read(Maybe& maybe) {
+  switch (maybe) {
+    case Maybe::none: return 0;
+    case Maybe::some(auto& guard): return guard.get();
+  }
+}
+
+int constructed() {
+  mut Cell cell{};
+  auto maybe = Maybe::some(Guard(cell));
+  cell.value = 4; //~ ERROR GTI-S2017
+  return read(maybe);
+}
+
+int returned() {
+  mut Cell cell{};
+  auto maybe = lock(cell);
+  cell.value = 4; //~ ERROR GTI-S2017
+  return read(maybe);
+}
+
+int matched() {
+  mut Cell cell{};
+  auto maybe = lock(cell);
+  switch (maybe) {
+    case Maybe::none: return 0;
+    case Maybe::some(auto& guard):
+      cell.value = 4; //~ ERROR GTI-S2017
+      return guard.get();
+  }
+}
+
+// Its destructor still uses the cell.
+void dropped() {
+  mut Cell cell{};
+  auto maybe = lock(cell);
+  cell.value = 4; //~ ERROR GTI-S2017
+}
+
+int main() { return constructed() + returned() + matched(); }
