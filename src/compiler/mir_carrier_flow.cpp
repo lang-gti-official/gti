@@ -526,6 +526,9 @@ struct State {
   bool captureRoots = false;
   // The program, in concrete flow only.
   const MirProgram *program = nullptr;
+  // The program in concrete and symbolic flow alike, for questions about
+  // type layout only. Absent without a program.
+  const MirProgram *types = nullptr;
   // Only while asking what a lambda's results hold: the captures, by index,
   // that hold contents of the closure its caller keeps for the call.
   const std::vector<bool> *closureContents = nullptr;
@@ -809,6 +812,20 @@ std::optional<Storage> storage(const MirBody &body, const State &state,
 bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
                     bool writable, bool exactRoot = false,
                     bool ownerlessText = false);
+// Whether no object of this type can hold a checked borrow: everything it is
+// made of is represented, and none of it is a reference, text or a capture.
+bool holdsNoBorrow(const MirProgram &program, const SemanticType &root);
+// A primitive scalar or a payload-free enum: copying one copies an integer,
+// which carries no borrow of what it was read through. The type-only
+// mirTypeMayHoldDependencies cannot tell a payload-free enum from one whose
+// payload may hold a borrow; the program can. Unlike holdsNoBorrow, this
+// admits no class: a class operand may be a borrowed receiver whose results
+// depend on the object itself.
+bool isPassiveScalarValue(const MirProgram &program, const SemanticType &type) {
+  return isPassiveScalarValueType(type) ||
+         (type.kind == SemanticType::Enum &&
+          program.findIntegralEnum(type) != nullptr);
+}
 Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
                bool expired = false) {
   const auto &roots = expired ? state.expiredRoots : state.roots;
@@ -1113,7 +1130,8 @@ Fact operandFact(const MirBody &body, const State &state,
   // Its independent scalar value carries no loan, just like a scalar SSA
   // result. The physical access itself is accounted for by operandRead.
   if (operand.type.kind != SemanticType::Unknown &&
-      !mirTypeMayHoldDependencies(operand.type, {}))
+      (!mirTypeMayHoldDependencies(operand.type, {}) ||
+       (state.types && isPassiveScalarValue(*state.types, operand.type))))
     return empty();
   return held;
 }
@@ -2264,6 +2282,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         context.textStorage->erase(symbol);
     }
     initial.textStorage = &*context.textStorage;
+    initial.types = program;
   }
   if (!symbolicSummary && program) {
     if (!context.referenceFields) {
@@ -4580,7 +4599,19 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           if (!scalarStore)
             incompleteEffects();
         } else {
-          record(result.storeInputs, instruction.id, producedInputs);
+          // Storage whose type holds no checked borrow anywhere receives
+          // plain bytes: none of what the value was read through, whatever
+          // reference or receiver reached it. The read itself still uses
+          // those loans (see `read`), and a reference, text or capture slot
+          // keeps its contents.
+          const auto *written = body.findPlace(*instruction.destination);
+          const bool borrowFree = program && written && !written->capture &&
+                                  !written->foreignStorage &&
+                                  written->type.kind != SemanticType::Unknown &&
+                                  holdsNoBorrow(*program, written->type);
+          const Fact stored = borrowFree ? empty() : producedInputs;
+          const Fact storedExpired = borrowFree ? empty() : expiredInputs;
+          record(result.storeInputs, instruction.id, stored);
           auto &targets = result.storeTargets[instruction.id];
           targets.insert(targets.end(), destination->roots.begin(),
                          destination->roots.end());
@@ -4589,20 +4620,19 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                         targets.end());
           Fact retained = empty();
           for (const auto &root : destination->roots) {
-            record(result.storeInputsByTarget[instruction.id], root,
-                   producedInputs);
+            record(result.storeInputsByTarget[instruction.id], root, stored);
             auto [found, inserted] = state.roots.emplace(
                 root, destination->exact ? empty() : Fact{});
             (void)inserted;
             auto [invalid, _] = state.expiredRoots.emplace(
                 root, destination->exact ? empty() : Fact{});
             if (destination->exact) {
-              found->second = producedInputs;
-              invalid->second = expiredInputs;
+              found->second = stored;
+              invalid->second = storedExpired;
             } else {
-              join(found->second, producedInputs);
-              hidden(root, producedInputs, found->second);
-              join(invalid->second, expiredInputs);
+              join(found->second, stored);
+              hidden(root, stored, found->second);
+              join(invalid->second, storedExpired);
             }
             join(retained, found->second);
           }
