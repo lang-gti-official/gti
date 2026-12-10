@@ -84,13 +84,13 @@ int main() {
   std::println(pair.first);
   std::println(pair.second);
 
-  // A returned field view holds what the value holds in that field: the
-  // owner's text for the published field, ownerless text for the other.
+  // A returned field view borrows what the value holds, as its signature
+  // says: both results keep the owner's text, so they stay local.
   std::string_view returned = firstOf(pair);
   std::println(returned);
   std::println(token.name().size());
-  kept = secondOf(pair);
-  std::println(kept);
+  std::string_view second = secondOf(pair);
+  std::println(second);
 
   // A payload holds the owner's text too; observing it binds a view of it.
   Lexeme lexeme = Lexeme::word(input.view());

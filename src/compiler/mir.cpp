@@ -5697,9 +5697,9 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                                  return place.capture &&
                                         place.symbol == target.identity;
                                });
-              // Text-only static storage holds ownerless text: only a body
-              // owner's text is kept out of it until stored views stop
-              // reading as ownerless (L-OWN-02 phase 4, slice 3).
+              // Text-only static storage keeps no borrow of this body: neither
+              // a body owner's text nor a borrow of a body value that holds
+              // it, such as an accessor's receiver (L-OWN-02 phase 4).
               const bool textOnly =
                   target.kind == MirPlaceRootKind::Symbol &&
                   std::any_of(body.places.begin(), body.places.end(),
@@ -5710,7 +5710,10 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                                        place.projections.empty() &&
                                        mirTextOnlyType(place.type);
                               });
-              if (textOnly ? !text
+              // A reference a call may keep is not text: the text its referent
+              // holds reaches the destination as its own loans.
+              const bool ownerBorrow = !passedToKeep.contains(loan);
+              if (textOnly ? !(text || (global && ownerBorrow))
                            : ((!text && !global &&
                                !bodyReference(instruction, target, loan) &&
                                !keptReferent(loan)) ||

@@ -3017,8 +3017,11 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
                                       toolingSymbolFor(member->second.symbol)))
             continue;
         }
-      if (!potentialPackView && requireOwnerlessTextParameter(*argument))
-        continue;
+      // A formal stored where no relay represents it, such as a field a
+      // base initializer stores, is checked like any other borrow of an
+      // owner: callers are not asked to supply ownerless text (L-OWN-02
+      // phase 4), so the store is rejected here unless it is ownerless.
+      (void)potentialPackView;
       // An open non-forwarding expression is checked when its exact text
       // instantiation is analyzed; no reusable caller obligation was proved.
       if (conditionalText)

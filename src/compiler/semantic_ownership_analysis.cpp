@@ -3074,15 +3074,10 @@ auto SemanticVisitor::Impl::requireOwnerlessTextField(
                                      : semanticModel.findFunction(*declaration);
   if (function == nullptr || function->declaration == nullptr)
     return false;
-  const auto &fields = function->ownerlessTextFields;
-  const auto at = std::lower_bound(fields.begin(), fields.end(), field);
-  if (at != fields.end() && *at == field)
-    return false;
-  FunctionInfo updated = *function;
-  updated.ownerlessTextFields.insert(
-      updated.ownerlessTextFields.begin() + (at - fields.begin()), field);
-  semanticModel.record(*updated.declaration, std::move(updated));
-  return true;
+  // As for a formal: the store is checked as a borrow, and no ownerless
+  // field obligation is inferred (L-OWN-02 phase 4).
+  (void)field;
+  return false;
 }
 
 auto SemanticVisitor::Impl::recordTextFieldCall(const Call &call,
@@ -4013,15 +4008,9 @@ auto SemanticVisitor::Impl::requireOwnerlessTextParameter(
       function->virtualMethod || function->overrideMethod ||
       function->linkage != LanguageLinkage::Gti)
     return false;
-  FunctionInfo updated = *function;
-  if (std::find(updated.ownerlessTextParameters.begin(),
-                updated.ownerlessTextParameters.end(),
-                *index) == updated.ownerlessTextParameters.end()) {
-    updated.ownerlessTextParameters.push_back(*index);
-    std::sort(updated.ownerlessTextParameters.begin(),
-              updated.ownerlessTextParameters.end());
-    semanticModel.record(*updated.declaration, std::move(updated));
-  }
+  // The store is checked as a borrow (L-OWN-02 phase 4): callers are told
+  // by the function's store summary, as for any borrow, and no ownerless
+  // obligation is inferred for them.
   return true;
 }
 

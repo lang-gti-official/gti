@@ -5,8 +5,6 @@
 #include "mir_verification_queries.h"
 
 #include <algorithm>
-#include <cstdio>
-#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <set>
@@ -34,40 +32,39 @@ public:
       verifyDeclaredStores(function);
       verifyDispatchedStores(function);
       verifyReferentStores(function.body, function.id);
-      verifyMovedBorrows(function.body, function.id, &function);
+      verifyMovedBorrows(function.body, function.id);
       verifyHeldBorrows(function.body, function.id);
       verifyUnknownCallStores(function.body, function.id);
       verifyErasedStores(function.body, function.id);
     }
     for (const auto &constructor : program.constructorInstances()) {
       verifyReferentStores(constructor.body, constructor.id);
-      verifyMovedBorrows(constructor.body, constructor.id, nullptr);
+      verifyMovedBorrows(constructor.body, constructor.id);
       verifyHeldBorrows(constructor.body, constructor.id);
       verifyErasedStores(constructor.body, constructor.id);
     }
     for (const auto &destructor : program.destructorInstances()) {
       verifyReferentStores(destructor.body, destructor.id);
-      verifyMovedBorrows(destructor.body, destructor.owner, nullptr);
+      verifyMovedBorrows(destructor.body, destructor.owner);
       verifyHeldBorrows(destructor.body, destructor.owner);
       verifyErasedStores(destructor.body, destructor.owner);
     }
     for (const auto &lambda : program.lambdaInstances()) {
       verifyReferentStores(lambda.body, lambda.id);
-      verifyMovedBorrows(lambda.body, lambda.id, nullptr);
+      verifyMovedBorrows(lambda.body, lambda.id);
       verifyHeldBorrows(lambda.body, lambda.id);
       verifyErasedStores(lambda.body, lambda.id);
     }
     for (const auto &instance : program.classInstances()) {
       verifyReferentStores(instance.fieldInitializers, instance.id);
       verifyReferentStores(instance.staticFieldInitializers, instance.id);
-      verifyMovedBorrows(instance.fieldInitializers, instance.id, nullptr);
+      verifyMovedBorrows(instance.fieldInitializers, instance.id);
       verifyHeldBorrows(instance.fieldInitializers, instance.id);
       verifyHeldBorrows(instance.staticFieldInitializers, instance.id);
-      verifyMovedBorrows(instance.staticFieldInitializers, instance.id,
-                         nullptr);
+      verifyMovedBorrows(instance.staticFieldInitializers, instance.id);
     }
     verifyReferentStores(program.module(), 0);
-    verifyMovedBorrows(program.module(), 0, nullptr);
+    verifyMovedBorrows(program.module(), 0);
     verifyHeldBorrows(program.module(), 0);
     verifyErasedStores(program.module(), 0);
     for (const auto &storage : program.threadLocalStorage())
@@ -445,26 +442,11 @@ private:
 
   // Borrows that an object carries move with it. A callee whose stores are
   // not resolved may keep the object, and this body would no longer know it.
-  // `function` is the body's function, when it is one: its inferred ownerless
-  // text formals carry nothing of this body (until phase 4 retires them).
-  void verifyMovedBorrows(const MirBody &body, std::size_t owner,
-                          const MirFunctionInstance *function) {
+  void verifyMovedBorrows(const MirBody &body, std::size_t owner) {
+    // Borrows the caller supplied (entry loans) are the caller's: it sees
+    // this body's summary, incomplete where the callee's is.
     const auto stored = [&](const MirLoan &loan) {
-      const auto *source = loan.entry ? body.findPlace(loan.source) : nullptr;
-      const auto index =
-          function && source && source->projections.empty() &&
-                  source->root == MirPlaceRootKind::Binding &&
-                  (source->type.kind == SemanticType::StringView ||
-                   source->type.kind == SemanticType::CString)
-              ? mirRetainingParameterIndex(body, function->parameterTypes,
-                                           function->parameterBindings,
-                                           {source->root, source->binding})
-              : std::nullopt;
-      return loan.kind == MirLoanKind::Stored &&
-             !(index &&
-               std::find(function->ownerlessTextParameters.begin(),
-                         function->ownerlessTextParameters.end(),
-                         *index) != function->ownerlessTextParameters.end());
+      return loan.kind == MirLoanKind::Stored && !loan.entry;
     };
     if (std::none_of(body.loans.begin(), body.loans.end(), stored))
       return;
@@ -749,21 +731,80 @@ private:
                      : true;
         };
         bool callerDestination = false;
+        std::vector<MirCarrierRoot> localDestinations;
         bool borrowInput = false;
         std::size_t operandIndex = 0;
         for (const auto &operand : instruction.operands) {
           const std::size_t index = operandIndex++;
           const auto root = operandRoot(body, operand, 8);
           if (operand.type.kind == SemanticType::Reference &&
-              operand.type.referenceAccess == AccessMode::Mutable && root &&
-              mirCallerStorage(body, *root))
-            callerDestination = true;
-          else if ((operand.type.kind == SemanticType::StringView ||
-                    operand.type.kind == SemanticType::CString) &&
-                   mayKeepText(index))
+              operand.type.referenceAccess == AccessMode::Mutable && root) {
+            if (mirCallerStorage(body, *root))
+              callerDestination = true;
+            else
+              localDestinations.push_back(*root);
+          } else if ((operand.type.kind == SemanticType::StringView ||
+                      operand.type.kind == SemanticType::CString) &&
+                     mayKeepText(index))
             borrowInput = true;
         }
-        if (!callerDestination || !borrowInput)
+        // A mutable receiver is a destination like a mutable reference.
+        const auto *target =
+            instruction.functionTarget
+                ? program.findFunctionInstance(*instruction.functionTarget)
+                : nullptr;
+        if (instruction.receiver && target &&
+            target->receiverMutability == ReceiverMutability::Mutable)
+          if (const auto root = operandRoot(body, *instruction.receiver, 8);
+              root && !mirCallerStorage(body, *root))
+            localDestinations.push_back(*root);
+        // Storage this body owns may keep the text too, and no summary tells
+        // the loan check, so text that borrows this body's own owners is
+        // rejected there as well. A callee whose lifetimes declare its
+        // stores is checked by them; entry and ownerless text, and borrows of
+        // the destination itself, are not kept from it.
+        // Text whose owner may be this body's: not a literal, and not text
+        // the caller supplied (an entry loan or a formal).
+        const auto bodyText = [&](const auto &self, const MirOperand &operand,
+                                  std::size_t depth) -> bool {
+          if (depth == 0)
+            return true;
+          if (operand.kind == MirOperandKind::Loan) {
+            const auto *loan = body.findLoan(operand.loan);
+            return !loan || !loan->entry;
+          }
+          if (operand.kind == MirOperandKind::Value) {
+            const auto *producer = definition(body, operand.value);
+            if (!producer)
+              return true;
+            if (producer->literal)
+              return false;
+            // An argument passes on what its one operand holds.
+            if ((producer->kind == MirInstructionKind::CallInput ||
+                 producer->kind == MirInstructionKind::Load) &&
+                producer->operands.size() == 1)
+              return self(self, producer->operands.front(), depth - 1);
+            return true;
+          }
+          const auto *place = body.findPlace(operand.place);
+          const auto *function = program.findFunctionInstance(owner);
+          return !place || place->root != MirPlaceRootKind::Binding ||
+                 !place->projections.empty() || !function ||
+                 std::find(function->parameterBindings.begin(),
+                           function->parameterBindings.end(),
+                           place->binding) == function->parameterBindings.end();
+        };
+        const bool bodyBorrow =
+            target && target->declaredStores.empty() &&
+            !localDestinations.empty() &&
+            std::any_of(instruction.operands.begin(),
+                        instruction.operands.end(), [&](const auto &operand) {
+                          return (operand.type.kind ==
+                                      SemanticType::StringView ||
+                                  operand.type.kind == SemanticType::CString) &&
+                                 bodyText(bodyText, operand, 8);
+                        });
+        if (!borrowInput || !(callerDestination || bodyBorrow))
           continue;
         result.errors.push_back(
             {.bodyKind = body.kind,

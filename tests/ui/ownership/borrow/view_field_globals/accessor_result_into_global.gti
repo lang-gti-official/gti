@@ -1,0 +1,29 @@
+// An accessor's text result borrows its receiver: a receiver over a local
+// owner's text cannot let that text reach a global.
+import std.string;
+
+enum Word { text(std::string_view value), none };
+
+class Line {
+public:
+  Word word;
+  Line(std::string_view value) : word(Word::text(value)) {}
+  Word& pick() { return this.word; }
+  std::string_view first() {
+    switch (this.pick()) {
+    case Word::text(v): return v;
+    case Word::none: return "";
+    }
+  }
+};
+
+mut std::string_view kept = "";
+
+int run() {
+  std::string input{"input"};
+  Line line = Line(input.view());
+  kept = line.first();  //~ ERROR GTI-S2045
+  return 0;
+}
+
+int main() { return run(); }
