@@ -5236,10 +5236,6 @@ bool mirHasMutableRetainingDestination(const MirProgram &program,
   return hasMutableRetainingDestination(program, function);
 }
 
-MirVerificationResult verifyOwnerlessTextContracts(const MirProgram &program) {
-  return TextContracts(program).verify();
-}
-
 std::vector<bool> textFreeConstructors(const MirProgram &program) {
   TextContracts contracts(program);
   if (!contracts.verify().valid())

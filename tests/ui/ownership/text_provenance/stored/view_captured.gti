@@ -1,5 +1,6 @@
-// A constructor's body cannot keep text reached through a view it is passed. A
-// lambda's store is checked where it is called: here the owner outlives the list.
+// A constructor's body and a lambda keep text reached through a view they are
+// passed; their callers are checked: here the owner outlives the list.
+//@ check-pass
 import std.span;
 import std.string;
 import std.string_view;
@@ -26,6 +27,6 @@ int main() {
     add(list, texts);
   };
   store(source.as_span());
-  Names names{source.as_span()}; //~ ERROR GTI-S2045
+  Names names{source.as_span()};
   return int(names.list.size());
 }

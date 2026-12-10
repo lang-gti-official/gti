@@ -12,8 +12,6 @@ struct MirCarrierFlow;
 }
 
 namespace lang::mir_detail {
-[[nodiscard]] MirVerificationResult
-verifyOwnerlessTextContracts(const MirProgram &program);
 // Whether a value of `type` may carry text or a reference, through its
 // represented fields and payloads.
 [[nodiscard]] bool mirTypeMayCarryTextOrReference(const MirProgram &program,

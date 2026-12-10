@@ -36,6 +36,7 @@ public:
       verifyReferentStores(function.body, function.id);
       verifyMovedBorrows(function.body, function.id, &function);
       verifyHeldBorrows(function.body, function.id);
+      verifyUnknownCallStores(function.body, function.id);
       verifyErasedStores(function.body, function.id);
     }
     for (const auto &constructor : program.constructorInstances()) {
@@ -591,6 +592,10 @@ private:
             instruction.intrinsic != IntrinsicKind::FunctionPointerFromItem)
           continue;
         bool erases = false;
+        // Where a lambda target's store is written: its first instruction.
+        const MirLambdaInstance *lambdaTarget = nullptr;
+        MirBlockId lambdaBlock = 0;
+        MirInstructionId lambdaInstruction = 0;
         if (instruction.functionPointerFunctionTarget) {
           if (const auto *target = program.findFunctionInstance(
                   *instruction.functionPointerFunctionTarget)) {
@@ -606,16 +611,169 @@ private:
                              }) &&
                  mirHasMutableRetainingDestination(program, *target));
           }
+        } else if (instruction.functionPointerLambdaTarget) {
+          // A lambda's stores are known from its body. One that performs an
+          // unsafe operation answers for what it keeps, as unsafe code does.
+          const auto *target =
+              program.findLambda(*instruction.functionPointerLambdaTarget);
+          const auto targets =
+              target ? carrierAnalysis.lambdaTargets(
+                           *instruction.functionPointerLambdaTarget)
+                     : std::nullopt;
+          bool unsafeBody = false;
+          if (target)
+            for (const auto &lambdaBlockRow : target->body.blocks)
+              for (const auto &step : lambdaBlockRow.instructions) {
+                if (step.tombstone)
+                  continue;
+                unsafeBody = unsafeBody ||
+                             step.unsafeOperation != UnsafeOperationKind::None;
+                if (!lambdaInstruction) {
+                  lambdaBlock = lambdaBlockRow.id;
+                  lambdaInstruction = step.id;
+                }
+              }
+          const bool input =
+              target &&
+              std::any_of(
+                  target->parameterTypes.begin(), target->parameterTypes.end(),
+                  [&](const SemanticType &type) {
+                    return mirTypeMayCarryTextOrReference(program, type);
+                  });
+          erases = targets && !targets->empty() && input && !unsafeBody &&
+                   lambdaInstruction != 0;
+          lambdaTarget = target;
         }
+        // The lambda is where the store is written: report it there, not in
+        // the generic conversion that erases it.
         if (erases)
           result.errors.push_back(
-              {.bodyKind = body.kind,
-               .owner = owner,
-               .block = block.id,
-               .instruction = instruction.id,
+              {.bodyKind = lambdaTarget ? lambdaTarget->body.kind : body.kind,
+               .owner = lambdaTarget ? lambdaTarget->id : owner,
+               .block = lambdaTarget ? lambdaBlock : block.id,
+               .instruction = lambdaTarget ? lambdaInstruction : instruction.id,
                .message = "callable conversion erases a retaining-input "
                           "contract",
                .borrow = {.kind = MirBorrowRejectionKind::ErasedRetention}});
+      }
+  }
+
+  // Whether a source function may keep its text formal `index` somewhere
+  // its caller cannot see: only where one of its own unknown-effect
+  // instructions reads that formal's entry (or unknown contents). A static
+  // source callee is followed; a virtual call keeps only what its named
+  // method declares, which every override is checked to respect; an opaque
+  // call that never sees the text keeps none.
+  bool keepsTextInput(HirFunctionInstanceId id, std::size_t index,
+                      std::set<std::pair<std::size_t, std::size_t>> &visited) {
+    if (!visited.insert({id, index}).second)
+      return false; // A recursive path adds no store of its own.
+    const auto *function = program.findFunctionInstance(id);
+    if (!function || function->definitionKind != MirDefinitionKind::Source ||
+        index >= function->parameterBindings.size() ||
+        function->parameterBindings.size() != function->parameterTypes.size())
+      return true;
+    const auto &body = function->body;
+    const auto binding = function->parameterBindings[index];
+    std::vector<MirLoanId> entries;
+    for (const auto &loan : body.loans)
+      if (loan.entry)
+        if (const auto *source = body.findPlace(loan.source);
+            source && source->root == MirPlaceRootKind::Binding &&
+            source->binding == binding)
+          entries.push_back(loan.id);
+    const auto holdsEntry = [&](const MirCarriedLoans &fact) {
+      return !fact ||
+             std::any_of(fact->begin(), fact->end(), [&](MirLoanId held) {
+               return std::find(entries.begin(), entries.end(), held) !=
+                      entries.end();
+             });
+    };
+    const auto &flow = carriers(body);
+    for (const auto instructionId : flow.incompleteEffectInstructions) {
+      const auto read = flow.reads.find(instructionId);
+      if (read == flow.reads.end() || !holdsEntry(read->second))
+        continue;
+      const MirInstruction *call = nullptr;
+      for (const auto &block : body.blocks)
+        for (const auto &candidate : block.instructions)
+          if (candidate.id == instructionId)
+            call = &candidate;
+      if (!call || call->kind != MirInstructionKind::Call ||
+          !call->functionTarget)
+        return true;
+      const auto *target = program.findFunctionInstance(*call->functionTarget);
+      if (!target)
+        return true;
+      for (std::size_t operand = 0; operand < call->operands.size();
+           ++operand) {
+        if (call->dispatch == CallDispatch::Virtual) {
+          if (std::any_of(
+                  target->declaredStores.begin(), target->declaredStores.end(),
+                  [&](const DeclaredStore &store) {
+                    return store.permitted && store.source == operand + 1;
+                  }))
+            return true;
+          continue;
+        }
+        if (keepsTextInput(*call->functionTarget, operand, visited))
+          return true;
+      }
+    }
+    return false;
+  }
+
+  // A call whose stores are unknown may keep the text it is passed in any
+  // storage it is passed. Where it is passed both storage its caller
+  // supplied and text, the store would escape the caller's view: no summary
+  // states it, so it is rejected, as the text contracts once did.
+  void verifyUnknownCallStores(const MirBody &body, std::size_t owner) {
+    const auto &flow = carriers(body);
+    if (flow.incompleteEffectInstructions.empty())
+      return;
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.tombstone ||
+            instruction.kind != MirInstructionKind::Call ||
+            std::find(flow.incompleteEffectInstructions.begin(),
+                      flow.incompleteEffectInstructions.end(),
+                      instruction.id) ==
+                flow.incompleteEffectInstructions.end())
+          continue;
+        const auto mayKeepText = [&](std::size_t index) {
+          std::set<std::pair<std::size_t, std::size_t>> visited;
+          return instruction.dispatch == CallDispatch::Static &&
+                         instruction.functionTarget
+                     ? keepsTextInput(*instruction.functionTarget, index,
+                                      visited)
+                     : true;
+        };
+        bool callerDestination = false;
+        bool borrowInput = false;
+        std::size_t operandIndex = 0;
+        for (const auto &operand : instruction.operands) {
+          const std::size_t index = operandIndex++;
+          const auto root = operandRoot(body, operand, 8);
+          if (operand.type.kind == SemanticType::Reference &&
+              operand.type.referenceAccess == AccessMode::Mutable && root &&
+              mirCallerStorage(body, *root))
+            callerDestination = true;
+          else if ((operand.type.kind == SemanticType::StringView ||
+                    operand.type.kind == SemanticType::CString) &&
+                   mayKeepText(index))
+            borrowInput = true;
+        }
+        if (!callerDestination || !borrowInput)
+          continue;
+        result.errors.push_back(
+            {.bodyKind = body.kind,
+             .owner = owner,
+             .block = block.id,
+             .instruction = instruction.id,
+             .message = "unresolved stores may keep a borrow in caller storage",
+             .borrow = {.kind =
+                            MirBorrowRejectionKind::UnrepresentedRetention}});
+        break;
       }
   }
 

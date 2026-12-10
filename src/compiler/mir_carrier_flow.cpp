@@ -2029,11 +2029,10 @@ assumedWrites(AnalysisContext &context, const MirBody &body, const State &state,
                                                           : input.type);
     if (!mayStoreBorrow(context, type, true))
       continue;
+    // Text is a borrow like any other: what it holds may be stored.
     if (type.kind == SemanticType::StringView ||
-        type.kind == SemanticType::CString) {
+        type.kind == SemanticType::CString)
       text = true;
-      continue;
-    }
     if (!take(operandFact(body, state, input),
               operandFact(body, state, input, true)))
       return std::nullopt;
@@ -3539,6 +3538,11 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           std::sort(changed.begin(), changed.end());
           changed.erase(std::unique(changed.begin(), changed.end()),
                         changed.end());
+        } else if (targets && !targets->empty()) {
+          // The callee writes outside itself, but what it writes there is
+          // not known here: its effects are incomplete, for the checks that
+          // answer for unresolved stores.
+          unmappedWrites = true;
         }
       }
       if (unmappedWrites && !assumedEffects)

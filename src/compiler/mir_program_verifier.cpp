@@ -10639,9 +10639,9 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
         &emptyReturn) {
   // Establish the storage invariant before allowing a text-field shell to
   // omit an external dependency. No caller-supplied flag grants this fact.
-  MirVerificationResult result =
-      mir_detail::verifyOwnerlessTextContracts(program);
-  appendVerification(result, mir_detail::verifyMirDeclaredStores(program));
+  // Text is checked as a borrow like any other (L-OWN-02 phase 4): stores by
+  // the declared-store checks, reads and escapes by the borrow check.
+  MirVerificationResult result = mir_detail::verifyMirDeclaredStores(program);
   if (!result.valid())
     return result;
   appendVerification(result,
