@@ -9687,13 +9687,85 @@ and the remaining container/cleanup boundaries from the historical phases below.
       (`std::move(failure).error()`) into a guarded payload.
     - `expected<int, Entry&>` built from `unexpected(entry)` copies the entry
       (`GTI-S2003`), the reference-error profile the owner placed here.
-- **Phase 4 (retire special cases):**
-  - the ownerless text contracts for fields (`ownerlessTextParameters`,
-    `recordOwnerlessTextCall`, and the field writes in
-    `verifyOwnerlessTextContracts`); static storage keeps them;
-  - the rule that a stored view reads as ownerless;
-  - the separate dynamic-text return summary, folded into
-    `FunctionBorrowDependencySummary`.
+- **Phase 4 (text as ordinary MIR loans; owner direction 2026-12-10):**
+  - *Goal.* One borrow model for text. A `std::string_view` or `c_string`
+    value carries MIR loans on its owners, like any other borrow, and the
+    carrier flow and MIR verifier check it. Today a separate provenance
+    layer tracks text: semantic owner-dependent and ownerless text, the
+    `capturedTextResult` local-use rule and the text contracts
+    (`mir_text_contracts.cpp`, about 6,700 lines). It overlaps the loan
+    model without agreeing with it. The end state follows Rust: text is
+    `&'a str`, and its owner's lifetime decides every use, store and
+    return.
+  - *Why now (unproven-borrows campaign, 2026-12).* The remaining unproven
+    reads concentrate where the two models meet. Each fix that touched one
+    model exposed a mismatch in the other:
+    - closure text results (issue #961, draft PR #964) needed coordinated
+      edits in semantics, lowering, the carrier flow and two verifiers, and
+      still regressed;
+    - a constructor's text store changed from GTI-S2045 to GTI-S2017 once
+      the constructor's stores were tracked (#951);
+    - reads through guards rely on trusting a text-contract rule (#955)
+      instead of tracking the text.
+    About 42 places remain after the 2026-12 queue. Most are text results,
+    text stores and self-sourced call results, which this phase subsumes.
+  - *Retired at the end:*
+    - the ownerless text contracts for fields (`ownerlessTextParameters`,
+      `recordOwnerlessTextCall`, the field writes in
+      `verifyOwnerlessTextContracts`); static storage keeps an ownerless
+      requirement;
+    - the rule that a stored view reads as ownerless;
+    - the separate dynamic-text return summary, folded into
+      `FunctionBorrowDependencySummary`;
+    - the `capturedTextResult` local-use-only rule for lambdas;
+    - the #955 trust rule for reads through guards.
+  - *Slices.* Each slice ships alone, measured and reviewed; none changes a
+    program's outcome except the intended rejections and acceptances named
+    in it.
+    1. **Every text value has loan facts.** Give each text producer a known
+       loan in MIR:
+       - `owner.view()`-style results, which already have one;
+       - text formals, through entry loans;
+       - by-value text captures and text-holding closure parameters,
+         through caller-owned entry loans;
+       - closure text results, through a captured-owner result loan carried
+         by the binding that holds it and ended like a view's (#964's
+         design, with its review findings fixed).
+
+       Acceptance: no carrier-flow read of text is unknown on the corpus;
+       issue #961's use-after-free is rejected and its valid uses stay
+       accepted.
+    2. **Text stores are ordinary stores.** A store of text into a field,
+       container element, guard or capture is a borrow store, checked by the
+       general caller-storage and expired-dependency checks. Callee
+       summaries (`retainingStores`, `FunctionBorrowDependencySummary`)
+       carry text like other dependencies. Retire the field text contracts
+       and the dynamic-text return summary. Static storage keeps its
+       ownerless check.
+    3. **Reads follow loans.** Retire the stored-view-reads-as-ownerless
+       rule and the semantic owner-dependent and ownerless distinction where
+       MIR loans now decide. A view read from a carrier names that carrier's
+       owners.
+    4. **Lambdas and guards.** Replace `capturedTextResult` with ordinary
+       result loans (a closure's text result keeps its real owner, as in
+       Rust), and remove the #955 guard trust rule: guarded storage holds
+       loans like any other storage.
+    5. **Diagnostics.** Report text misuse through the general borrow
+       diagnostics, with text-specific wording (owner, view and escape) in
+       place of GTI-S2045, except at static storage. Update the affected UI
+       expectations in the same slice.
+  - *Validation per slice:*
+    - the unproven-borrow report (#912) before and after, on a tree at
+      current `main`;
+    - the full UI suite (all nine `gti_test_ui` shards) and unit tests;
+    - the corpus outcome diff and the 6,328-program misuse grid (0 holes);
+    - an independent adversarial review.
+  - *Risks.*
+    - The lowering reads carrier-flow facts while it builds loans. Changing
+      text facts can break loan construction (seen in #961's prototypes), so
+      slices 1 and 4 change the lowering and the flow together.
+    - Diagnostics move between codes; each move must be deliberate and
+      covered by tests.
 - **Non-goals:** mutable views, reseating a dependency, lifetime inference from
   emitted C++, and any library-name rule. `StringView` and `CString` are
   already compiler-owned text types.
