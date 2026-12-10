@@ -3985,6 +3985,34 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             produced = empty();
             expiredProduced = empty();
           }
+        // Any override may run, and each returns text derived only from
+        // literals and from its inputs: the text contracts check every
+        // override's body as they check a static callee's. Its result holds
+        // at most what the receiver and the arguments hold (L-OWN-02).
+        if (!produced && program && instruction.functionTarget &&
+            instruction.dispatch == CallDispatch::Virtual &&
+            instruction.borrowOrigin == BorrowOriginKind::None &&
+            instruction.borrowFields.empty() && instruction.receiver &&
+            (instruction.info.type.kind == SemanticType::StringView ||
+             instruction.info.type.kind == SemanticType::CString))
+          if (const auto *declared =
+                  program->findFunctionInstance(*instruction.functionTarget);
+              declared && declared->returnType == instruction.info.type &&
+              declared->returnBorrowOrigin == BorrowOriginKind::None &&
+              declared->returnBorrowFields.empty() &&
+              !declared->completeReturnBorrow) {
+            Fact held = operandFact(body, state, *instruction.receiver);
+            Fact expired =
+                operandFact(body, state, *instruction.receiver, true);
+            for (const auto &operand : instruction.operands) {
+              join(held, operandFact(body, state, operand));
+              join(expired, operandFact(body, state, operand, true));
+            }
+            if (held && expired) {
+              produced = held;
+              expiredProduced = expired;
+            }
+          }
         // A text view whose declared borrow origin is by-value text arguments
         // refers into their referents. When every such argument is known to
         // hold no owner, as a slice of a literal or of ownerless text does,
