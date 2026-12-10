@@ -4182,6 +4182,22 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                   contents->type.kind != SemanticType::Unknown &&
                   !mayStoreBorrow(context, contents->type, true))
                 return;
+              // An owner held as a value, not in storage, holds what its
+              // value holds; this call's own result is no such owner.
+              if (const auto *owner = body.findPlace(place);
+                  owner && owner->root == MirPlaceRootKind::Value &&
+                  owner->projections.empty() &&
+                  !(instruction.result &&
+                    owner->value == *instruction.result)) {
+                const auto held = state.values.find(owner->value);
+                const auto expired = state.expiredValues.find(owner->value);
+                join(produced,
+                     held == state.values.end() ? Fact{} : held->second);
+                join(expiredProduced, expired == state.expiredValues.end()
+                                          ? Fact{}
+                                          : expired->second);
+                return;
+              }
               const auto source = storage(body, state, place);
               if (!source) {
                 produced.reset();
