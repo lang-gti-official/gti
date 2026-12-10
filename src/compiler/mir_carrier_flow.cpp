@@ -2299,6 +2299,17 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
     }
   }
   initial.types = program;
+  // A hidden temporary slot holds nothing until its producer materializes
+  // it, so a path on which that producer did not run (a later short-circuit
+  // operand, a conditional arm) carries it empty, not unknown, into a join.
+  for (const auto &place : body.places)
+    if (place.root == MirPlaceRootKind::Temporary &&
+        place.projections.empty()) {
+      initial.roots.emplace(Root{MirPlaceRootKind::Temporary, place.temporary},
+                            empty());
+      initial.expiredRoots.emplace(
+          Root{MirPlaceRootKind::Temporary, place.temporary}, empty());
+    }
   // Static storage holds no borrow of any live body: a store of this body's
   // borrows there is rejected, and a callee's store of its caller's borrows
   // there is rejected at that caller through its summary. Its root starts
