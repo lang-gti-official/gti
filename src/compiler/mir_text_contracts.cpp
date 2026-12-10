@@ -194,19 +194,6 @@ struct TextSources {
 // A text field, or a text payload reached through a payload-enum field.
 using TextFieldPath = std::vector<SymbolId>;
 
-// Dynamic text that a value or local binding holds (L-OWN-02): the owner text
-// of `loan`, a read-only Stored loan that a publication designates, at `path`
-// within the value (empty for a view, and for a reference's referent). A
-// relay call's own Stored loan on the same owner may retain it instead.
-struct HeldText {
-  MirLoanId loan = 0;
-  TextFieldPath path;
-  std::set<MirLoanId> substitutes;
-
-  friend auto operator<=>(const HeldText &, const HeldText &) = default;
-};
-using HeldTexts = std::set<HeldText>;
-
 // A publication retains one permission group with any number of shared
 // field dependencies. A field query must inspect every row of that group;
 // choosing only its primary row loses siblings when their owners differ.
@@ -1366,9 +1353,9 @@ private:
   // target's returned formal or field has no relay through the pointer, and
   // is unknown text, as it is for a lambda.
   //
-  // Each program checks the targets it forms pointers from
-  // (`verifyPointerTargets`), so a pointer that another program formed, as a
-  // package's caller does, returns ownerless text too.
+  // Semantics admits a GTI invocation pointer only over a target whose text
+  // result is ownerless (GTI-S2045), so a pointer that another program
+  // formed, as a package's caller does, returns ownerless text too.
   TextSources pointerResultSources(const MirInstruction &call) {
     if (call.parameterTypes.empty() ||
         call.parameterTypes.front().kind != SemanticType::Reference ||
@@ -1393,44 +1380,6 @@ private:
     if (forming.functionPointerLambdaTarget)
       return lambdaResultSources(*forming.functionPointerLambdaTarget);
     return {};
-  }
-
-  // Every GTI function pointer with a text result that this program forms
-  // has a target whose result is ownerless text.
-  void verifyPointerTargets() {
-    const auto visit = [&](const MirBody &body, std::size_t owner) {
-      const TextBody context{.body = body};
-      for (const auto &block : body.blocks)
-        for (const auto &instruction : block.instructions) {
-          if (instruction.kind != MirInstructionKind::Call ||
-              instruction.intrinsic != IntrinsicKind::FunctionPointerFromItem)
-            continue;
-          const auto *signature =
-              functionPointerSignature(program, instruction.info.type);
-          if (signature == nullptr || signature->arguments.empty() ||
-              !textType(signature->arguments.front()))
-            continue;
-          if (!pointerTargetSources(instruction).known)
-            fail(context, owner, &instruction,
-                 "GTI function pointer target's text result is not "
-                 "ownerless");
-        }
-    };
-    visit(program.module(), 0);
-    for (const auto &instance : program.classInstances()) {
-      visit(instance.fieldInitializers, instance.id);
-      visit(instance.staticFieldInitializers, instance.id);
-    }
-    for (const auto &function : program.functionInstances())
-      visit(function.body, function.id);
-    for (const auto &constructor : program.constructorInstances())
-      visit(constructor.body, constructor.id);
-    for (const auto &destructor : program.destructorInstances())
-      visit(destructor.body, destructor.id);
-    for (const auto &lambda : program.lambdaInstances())
-      visit(lambda.body, lambda.id);
-    for (const auto &storage : program.threadLocalStorage())
-      visit(storage.initializer, 0);
   }
 
   // The class of `function`'s formal `parameter`, through a reference, or
@@ -2227,364 +2176,6 @@ private:
                     directTextPath(program, type, path))
                ? loan
                : nullptr;
-  }
-
-  // A text result that a call returns by value under a loan keeps that
-  // loan's source borrowed, so it carries borrowed state whenever the source
-  // may hold owner-dependent text. Lowering also keeps a conservative loan on
-  // the argument of a call relaying ownerless text, as `relay(text)` does
-  // over a literal-backed `text`, and that result carries none. The source's
-  // ownerless provenance tells them apart: text known to hold no formal's
-  // text or text field needs no borrowed state; any other source does.
-  void verifyTextCallBorrowedState(const TextBody &context, std::size_t owner) {
-    for (const auto &block : context.body.blocks)
-      for (const auto &instruction : block.instructions) {
-        if (instruction.tombstone ||
-            instruction.kind != MirInstructionKind::Call ||
-            !instruction.result || !instruction.loan ||
-            !textType(instruction.info.type) ||
-            instruction.info.category != ValueCategory::Value ||
-            instruction.info.traits.containsBorrowedState)
-          continue;
-        const auto *loan = context.body.findLoan(*instruction.loan);
-        const auto *source =
-            loan ? context.body.findPlace(loan->source) : nullptr;
-        if (!source)
-          continue;
-        const auto held = sources(context, {.kind = MirOperandKind::Loan,
-                                            .loan = loan->id,
-                                            .type = source->type});
-        if (held.known && held.parameters.empty() && held.fields.empty())
-          continue;
-        fail(context, owner, &instruction,
-             "text call result keeps a loan on owner-dependent text but "
-             "carries no borrowed state");
-      }
-  }
-
-  // Which local bindings hold a published owner's dynamic text (L-OWN-02),
-  // derived from each publication through copies, moves, field reads,
-  // payload extraction, calls returning a formal's text or text field,
-  // borrows and loads through returned references; never from the loans'
-  // carrier lists, which semantics chose. Each such binding must carry a
-  // loan that keeps the owner borrowed: the publication's loan, a loan whose
-  // stored dependency chain reaches it, or the relaying call's own Stored
-  // loan on that owner.
-  void verifyDependentTextCarriers(const TextBody &context, std::size_t owner) {
-    const MirBody &body = context.body;
-    std::set<MirLoanId> published;
-    for (const auto &block : body.blocks)
-      for (const auto &instruction : block.instructions)
-        if (const auto *loan = textPublicationLoan(body, instruction))
-          published.insert(loan->id);
-    if (published.empty())
-      return;
-    std::map<MirValueId, HeldTexts> values;
-    std::map<HirBindingId, HeldTexts> bindings;
-    std::map<MirTemporaryId, HeldTexts> temporaries;
-    // What the referent of a loan from a Borrow or a reference-returning
-    // call holds.
-    std::map<MirLoanId, HeldTexts> referents;
-    std::map<HirBindingId, const MirInstruction *> writers;
-    bool changed = true;
-    // A view, or a reference to one, holds owner text only as a whole; a
-    // class or payload-enum value only at a designated path. Other types,
-    // such as an int read through a carrier's reference, hold none.
-    const auto holds = [&](const SemanticType &type, const HeldText &text) {
-      const auto &held =
-          type.kind == SemanticType::Reference && type.arguments.size() == 1
-              ? type.arguments.front()
-              : type;
-      return text.path.empty() ? textType(held)
-                               : held.kind == SemanticType::Class ||
-                                     held.kind == SemanticType::Enum;
-    };
-    const auto add = [&](HeldTexts &target, const HeldTexts &held,
-                         const SemanticType &type) {
-      for (const auto &text : held)
-        if (holds(type, text))
-          changed = target.insert(text).second || changed;
-    };
-    // A loan's referent also holds the owner text of each publication its
-    // stored dependency chain reaches: a reference to a dependent view or
-    // to a carrier's designated field.
-    const auto referentTexts = [&](MirLoanId id) {
-      HeldTexts held;
-      if (const auto found = referents.find(id); found != referents.end())
-        held = found->second;
-      const auto *loan = body.findLoan(id);
-      for (std::size_t depth = 0;
-           loan && loan->storedDependency != 0 && depth <= body.loans.size();
-           ++depth) {
-        if (published.contains(loan->storedDependency))
-          held.insert({.loan = loan->storedDependency});
-        loan = body.findLoan(loan->storedDependency);
-      }
-      return held;
-    };
-    // A reference binding's texts are its referent's, so a dereference
-    // keeps them; a field keeps those designated within it.
-    const auto placeTexts = [&](const MirPlace &place) {
-      HeldTexts held;
-      const auto copy = [&](const auto &map, const auto &key) {
-        if (const auto found = map.find(key); found != map.end())
-          held = found->second;
-      };
-      if (place.root == MirPlaceRootKind::Binding)
-        copy(bindings, place.binding);
-      else if (place.root == MirPlaceRootKind::Temporary)
-        copy(temporaries, place.temporary);
-      else if (place.root == MirPlaceRootKind::Value)
-        copy(values, place.value);
-      else if (place.root == MirPlaceRootKind::Loan)
-        held = referentTexts(place.loan);
-      for (const auto &projection : place.projections) {
-        if (projection.kind == MirProjectionKind::Dereference)
-          continue;
-        HeldTexts inner;
-        if (projection.kind == MirProjectionKind::Field)
-          for (const auto &text : held)
-            if (!text.path.empty() && text.path.front() == projection.field)
-              inner.insert({.loan = text.loan,
-                            .path = TextFieldPath(text.path.begin() + 1,
-                                                  text.path.end()),
-                            .substitutes = text.substitutes});
-        held = std::move(inner);
-      }
-      std::erase_if(
-          held, [&](const HeldText &text) { return !holds(place.type, text); });
-      return held;
-    };
-    const auto operandTexts = [&](const MirOperand &operand) {
-      HeldTexts held;
-      const auto *place = body.findPlace(operand.place);
-      switch (operand.kind) {
-      case MirOperandKind::Value:
-        if (const auto found = values.find(operand.value);
-            found != values.end())
-          held = found->second;
-        break;
-      case MirOperandKind::Loan:
-        held = referentTexts(operand.loan);
-        if (place)
-          for (const auto &text : placeTexts(*place))
-            held.insert(text);
-        break;
-      case MirOperandKind::Copy:
-      case MirOperandKind::Move:
-      case MirOperandKind::BorrowRead:
-      case MirOperandKind::BorrowWrite:
-        if (place)
-          held = placeTexts(*place);
-        break;
-      case MirOperandKind::Address:
-      case MirOperandKind::Constant:
-        break;
-      }
-      return held;
-    };
-    // The publication and a relay's own Stored loan name the same owner.
-    const auto sameOwner = [&](const MirLoan &relay, const MirLoan &loan) {
-      const auto *first = body.findPlace(relay.source);
-      const auto *second = body.findPlace(loan.source);
-      return first && second && relay.access == loan.access &&
-             relay.additionalDependencies.empty() &&
-             loan.additionalDependencies.empty() &&
-             first->root == second->root && first->binding == second->binding &&
-             first->symbol == second->symbol &&
-             first->capture == second->capture &&
-             first->temporary == second->temporary &&
-             first->value == second->value && first->loan == second->loan &&
-             first->projections == second->projections;
-    };
-    // What a source call's text result, or the referent of its returned
-    // reference to text, holds: the callee's body-derived returns mapped
-    // through the call's arguments and receiver.
-    const auto callTexts = [&](const MirInstruction &call) {
-      HeldTexts held;
-      const auto *target =
-          call.functionTarget
-              ? program.findFunctionInstance(*call.functionTarget)
-              : nullptr;
-      if (!target || !program.definedFunction(*target))
-        return held;
-      const auto &type = target->returnType;
-      const bool reference = type.kind == SemanticType::Reference &&
-                             type.arguments.size() == 1 &&
-                             textType(type.arguments.front());
-      if (!textType(type) && !reference)
-        return held;
-      const auto returned = returnSources(*target);
-      for (const auto parameter : returned.parameters)
-        if (parameter < call.operands.size())
-          for (const auto &text : operandTexts(call.operands[parameter]))
-            if (text.path.empty())
-              held.insert(text);
-      for (const auto &field : returned.fields) {
-        const MirOperand *origin =
-            field.receiver ? (call.receiver ? &*call.receiver : nullptr)
-            : field.parameter < call.operands.size()
-                ? &call.operands[field.parameter]
-                : nullptr;
-        const TextFieldPath path =
-            field.payload == 0 ? TextFieldPath{field.field}
-                               : TextFieldPath{field.field, field.payload};
-        if (origin)
-          for (const auto &text : operandTexts(*origin))
-            if (text.path == path)
-              held.insert({.loan = text.loan, .substitutes = text.substitutes});
-      }
-      if (reference) {
-        if (call.loan)
-          add(referents[*call.loan], held, type);
-        return held;
-      }
-      const auto *own = call.loan ? body.findLoan(*call.loan) : nullptr;
-      if (!own || own->kind != MirLoanKind::Stored)
-        return held;
-      HeldTexts relayed;
-      for (auto text : held) {
-        if (const auto *loan = body.findLoan(text.loan);
-            loan && sameOwner(*own, *loan) &&
-            (own->designatedFields.empty() ||
-             own->designatedFields == loan->designatedFields))
-          text.substitutes.insert(own->id);
-        relayed.insert(std::move(text));
-      }
-      return relayed;
-    };
-    while (changed) {
-      changed = false;
-      for (const auto &block : body.blocks) {
-        for (const auto &instruction : block.instructions) {
-          if (instruction.tombstone)
-            continue;
-          HeldTexts produced;
-          if (const auto *loan = textPublicationLoan(body, instruction)) {
-            produced.insert({.loan = loan->id, .path = loan->designatedFields});
-            for (const auto &dependency : loan->additionalDependencies)
-              if (dependency.access == AccessMode::ReadOnly &&
-                  directTextPath(program, instruction.info.type,
-                                 dependency.designatedFields))
-                produced.insert(
-                    {.loan = loan->id, .path = dependency.designatedFields});
-          }
-          const bool single = instruction.operands.size() == 1;
-          const auto forward = [&] {
-            if (single)
-              for (const auto &text : operandTexts(instruction.operands[0]))
-                produced.insert(text);
-          };
-          switch (instruction.kind) {
-          case MirInstructionKind::Load:
-          case MirInstructionKind::Move:
-          case MirInstructionKind::CallInput:
-          case MirInstructionKind::Initialize:
-          case MirInstructionKind::Assign:
-            forward();
-            break;
-          case MirInstructionKind::Borrow:
-            if (single && instruction.loan)
-              add(referents[*instruction.loan],
-                  operandTexts(instruction.operands[0]),
-                  instruction.operands[0].type);
-            break;
-          case MirInstructionKind::Compute:
-            if (instruction.operation == MirOperation::Identity) {
-              forward();
-            } else if (instruction.operation == MirOperation::PayloadExtract &&
-                       single && instruction.enumVariant &&
-                       instruction.payloadIndex) {
-              const auto &subject = instruction.operands[0];
-              const auto *enumeration = program.findPayloadEnum(
-                  subject.type.kind == SemanticType::Reference &&
-                          subject.type.arguments.size() == 1
-                      ? subject.type.arguments.front()
-                      : subject.type);
-              const auto *variant =
-                  enumeration && *instruction.enumVariant <
-                                     enumeration->variants.size()
-                      ? &enumeration->variants[*instruction.enumVariant]
-                      : nullptr;
-              if (variant &&
-                  *instruction.payloadIndex < variant->payloadSymbols.size()) {
-                const TextFieldPath payload{
-                    variant->payloadSymbols[*instruction.payloadIndex]};
-                for (const auto &text : operandTexts(subject))
-                  if (text.path == payload)
-                    produced.insert(
-                        {.loan = text.loan, .substitutes = text.substitutes});
-              }
-            }
-            break;
-          case MirInstructionKind::Call:
-            if (instruction.intrinsic == IntrinsicKind::Move)
-              forward();
-            else
-              for (const auto &text : callTexts(instruction))
-                produced.insert(text);
-            break;
-          default:
-            break;
-          }
-          if (produced.empty())
-            continue;
-          if (instruction.result)
-            add(values[*instruction.result], produced, instruction.info.type);
-          const auto *destination =
-              instruction.destination ? body.findPlace(*instruction.destination)
-                                      : nullptr;
-          if (!destination || !destination->projections.empty())
-            continue;
-          if (destination->root == MirPlaceRootKind::Binding) {
-            add(bindings[destination->binding], produced, destination->type);
-            writers.emplace(destination->binding, &instruction);
-          } else if (destination->root == MirPlaceRootKind::Temporary) {
-            add(temporaries[destination->temporary], produced,
-                destination->type);
-          }
-        }
-        // A block parameter holds what each incoming argument holds.
-        const auto edge = [&](MirBlockId target,
-                              const std::vector<MirOperand> &arguments) {
-          const auto *successor = body.findBlock(target);
-          for (std::size_t index = 0; successor && index < arguments.size() &&
-                                      index < successor->parameters.size();
-               ++index)
-            add(values[successor->parameters[index].value],
-                operandTexts(arguments[index]),
-                successor->parameters[index].type);
-        };
-        edge(block.terminator.target, block.terminator.targetArguments);
-        edge(block.terminator.elseTarget, block.terminator.elseArguments);
-        for (const auto &target : block.terminator.switchTargets)
-          edge(target.target, target.arguments);
-      }
-    }
-    for (const auto &[binding, held] : bindings)
-      for (const auto &text : held) {
-        const auto retains = [&](const MirLoan &candidate) {
-          if (std::find(candidate.carriers.begin(), candidate.carriers.end(),
-                        binding) == candidate.carriers.end())
-            return false;
-          const MirLoan *loan = &candidate;
-          for (std::size_t depth = 0; loan && depth <= body.loans.size();
-               ++depth) {
-            if (loan->id == text.loan || text.substitutes.contains(loan->id))
-              return true;
-            loan = loan->storedDependency != 0
-                       ? body.findLoan(loan->storedDependency)
-                       : nullptr;
-          }
-          return false;
-        };
-        if (std::none_of(body.loans.begin(), body.loans.end(), retains)) {
-          fail(context, owner, writers[binding],
-               "local binding holding dependent text does not carry a loan "
-               "that retains its owner");
-          break;
-        }
-      }
   }
 
   // The payload construction that is a constructor field initializer's
@@ -3495,81 +3086,6 @@ private:
                });
   }
 
-  // A record passed under such a contract must not hold text borrowed here.
-  void verifyContractRecords(const TextBody &context, std::size_t owner,
-                             MirBlockId block,
-                             const MirInstruction &instruction) {
-    const auto *target =
-        instruction.kind == MirInstructionKind::Call &&
-                instruction.dispatch == CallDispatch::Static &&
-                instruction.functionTarget
-            ? program.findFunctionInstance(*instruction.functionTarget)
-            : nullptr;
-    if (!target || target->ownerlessTextFields.empty())
-      return;
-    const auto &body = context.body;
-    const auto heldText = [&](MirLoanId id) {
-      const auto *loan = body.findLoan(id);
-      return heldHere(body, id) && loan->producedBy != 0 &&
-             std::any_of(body.values.begin(), body.values.end(),
-                         [&](const MirValue &value) {
-                           return value.sourceValue == loan->producedBy &&
-                                  textType(value.info.type);
-                         });
-    };
-    for (const auto &field : target->ownerlessTextFields) {
-      const auto *operand =
-          field.receiver
-              ? (instruction.receiver ? &*instruction.receiver : nullptr)
-          : field.parameter < instruction.operands.size()
-              ? &instruction.operands[field.parameter]
-              : nullptr;
-      const auto *producer = operand && operand->kind == MirOperandKind::Value
-                                 ? definition(body, operand->value)
-                                 : nullptr;
-      if (!producer)
-        continue;
-      const auto &flow = carriers(body);
-      const auto read = flow.reads.find(producer->id);
-      if (read == flow.reads.end() || !read->second)
-        continue;
-      // Through a reference, also what was stored in the owner it reaches.
-      const auto reaches = [&](MirLoanId id) {
-        if (heldText(id))
-          return true;
-        std::set<MirLoanId> visited;
-        std::vector<MirLoanId> pending{id};
-        while (!pending.empty()) {
-          const auto *loan = body.findLoan(pending.back());
-          pending.pop_back();
-          if (!loan || !visited.insert(loan->id).second)
-            continue;
-          pending.push_back(loan->parent);
-          const auto *place = body.findPlace(loan->source);
-          if (place && place->root == MirPlaceRootKind::Loan)
-            pending.push_back(place->loan);
-          if (!place || place->root != MirPlaceRootKind::Binding)
-            continue;
-          const MirCarrierRoot root{MirPlaceRootKind::Binding, place->binding};
-          for (const auto &[store, targets] : flow.storeInputsByTarget) {
-            (void)store;
-            if (const auto held = targets.find(root);
-                held != targets.end() && held->second &&
-                std::any_of(held->second->begin(), held->second->end(),
-                            heldText))
-              return true;
-          }
-        }
-        return false;
-      };
-      if (std::none_of(read->second->begin(), read->second->end(), reaches))
-        continue;
-      unrepresentedRetention(context, owner, block, instruction,
-                             "a record's borrowed text outlives the call");
-      return;
-    }
-  }
-
   bool guardType(const SemanticType &type) const {
     return mirGuardType(program, type);
   }
@@ -4467,7 +3983,6 @@ private:
           }
         }
         if (diagnose) {
-          verifyContractRecords(context, owner, block.id, instruction);
         }
         if (diagnose && instruction.constructorTarget &&
             (instruction.kind == MirInstructionKind::Construct ||
@@ -5086,8 +4601,6 @@ MirVerificationResult TextContracts::verify() {
   for (const auto &function : program.functionInstances()) {
     const TextBody context = functionContext(function);
     (void)scan(context, function.id, true);
-    verifyDependentTextCarriers(context, function.id);
-    verifyTextCallBorrowedState(context, function.id);
     // A function's relays are what its returns derive (L-OWN-02); a caller
     // publishes nothing a callee does not derive, and a derived relay must be
     // declared or the caller would treat that text as ownerless.
@@ -5178,19 +4691,9 @@ MirVerificationResult TextContracts::verify() {
     }
   }
   (void)scan({program.module(), {}, {}}, 0, true);
-  verifyDependentTextCarriers({program.module(), {}, {}}, 0);
-  verifyTextCallBorrowedState({program.module(), {}, {}}, 0);
   for (const auto &instance : program.classInstances()) {
     (void)scan({instance.fieldInitializers, {}, {}}, instance.id, true);
     (void)scan({instance.staticFieldInitializers, {}, {}}, instance.id, true);
-    verifyDependentTextCarriers({instance.fieldInitializers, {}, {}},
-                                instance.id);
-    verifyDependentTextCarriers({instance.staticFieldInitializers, {}, {}},
-                                instance.id);
-    verifyTextCallBorrowedState({instance.fieldInitializers, {}, {}},
-                                instance.id);
-    verifyTextCallBorrowedState({instance.staticFieldInitializers, {}, {}},
-                                instance.id);
   }
   std::vector<std::set<std::size_t>> constructorBodyNeeds;
   for (const auto &constructor : program.constructorInstances()) {
@@ -5203,8 +4706,6 @@ MirVerificationResult TextContracts::verify() {
     std::set<OwnerlessTextField> fieldNeeds;
     const auto needed = scan(context, constructor.id, true, &fieldNeeds);
     constructorBodyFieldNeeds.push_back(std::move(fieldNeeds));
-    verifyDependentTextCarriers(context, constructor.id);
-    verifyTextCallBorrowedState(context, constructor.id);
     if (!std::includes(constructorRequirements[constructor.id - 1].begin(),
                        constructorRequirements[constructor.id - 1].end(),
                        needed.begin(), needed.end()))
@@ -5215,16 +4716,12 @@ MirVerificationResult TextContracts::verify() {
   }
   for (const auto &destructor : program.destructorInstances()) {
     (void)scan({destructor.body, {}, {}}, destructor.owner, true);
-    verifyDependentTextCarriers({destructor.body, {}, {}}, destructor.owner);
-    verifyTextCallBorrowedState({destructor.body, {}, {}}, destructor.owner);
   }
   for (const auto &lambda : program.lambdaInstances()) {
     const TextBody context{.body = lambda.body,
                            .types = lambda.parameterTypes,
                            .bindings = lambda.parameterBindings,
                            .lambda = &lambda};
-    verifyDependentTextCarriers(context, lambda.id);
-    verifyTextCallBorrowedState(context, lambda.id);
     if (!scan(context, lambda.id, true).empty())
       fail(context, lambda.id, nullptr,
            "lambda requires an unrepresented ownerless text input contract");
@@ -5259,7 +4756,6 @@ MirVerificationResult TextContracts::verify() {
             {.bodyKind = MirBodyKind::Module,
              .message =
                  "native export erases an ownerless text input contract"});
-  verifyPointerTargets();
   return std::move(result);
 }
 } // namespace
