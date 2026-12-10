@@ -1,0 +1,17 @@
+export module codegen;
+
+import std.string;
+import std.string_view;
+
+export namespace codegen {
+    std::string_view punctuation() { return "!"; }
+
+    // GTI source for a module whose greeting() returns `text`.
+    std::string greeting_module(std::string_view text) {
+        mut std::string result{"export module generated.greeting;\n\nimport std.string_view;\n\nexport std::string_view greeting() { return \""};
+        result.append(text);
+        result.append(punctuation());
+        result.append("\"; }\n");
+        return result;
+    }
+}

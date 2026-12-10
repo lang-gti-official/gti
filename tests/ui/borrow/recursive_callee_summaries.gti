@@ -1,0 +1,97 @@
+// A recursive callee leaves the store summaries of the functions above it
+// valid. Each level calls the next twice, so deriving them again at every
+// call site took time exponential in the depth.
+//@ check-pass
+import std.string;
+import std.string_view;
+
+class Sink {
+public:
+  Sink() {}
+  virtual void take(std::string_view text) mut {}
+};
+
+void level0(mut Sink& sink, std::string_view text, int32_t n) {
+  sink.take(text);
+  if (n > 0) {
+    level0(sink, text, n - 1);
+  }
+}
+void level1(mut Sink& sink, std::string_view text) {
+  level0(sink, text, 1);
+  level0(sink, text, 2);
+}
+void level2(mut Sink& sink, std::string_view text) {
+  level1(sink, text);
+  level1(sink, text);
+}
+void level3(mut Sink& sink, std::string_view text) {
+  level2(sink, text);
+  level2(sink, text);
+}
+void level4(mut Sink& sink, std::string_view text) {
+  level3(sink, text);
+  level3(sink, text);
+}
+void level5(mut Sink& sink, std::string_view text) {
+  level4(sink, text);
+  level4(sink, text);
+}
+void level6(mut Sink& sink, std::string_view text) {
+  level5(sink, text);
+  level5(sink, text);
+}
+void level7(mut Sink& sink, std::string_view text) {
+  level6(sink, text);
+  level6(sink, text);
+}
+void level8(mut Sink& sink, std::string_view text) {
+  level7(sink, text);
+  level7(sink, text);
+}
+void level9(mut Sink& sink, std::string_view text) {
+  level8(sink, text);
+  level8(sink, text);
+}
+void level10(mut Sink& sink, std::string_view text) {
+  level9(sink, text);
+  level9(sink, text);
+}
+void level11(mut Sink& sink, std::string_view text) {
+  level10(sink, text);
+  level10(sink, text);
+}
+void level12(mut Sink& sink, std::string_view text) {
+  level11(sink, text);
+  level11(sink, text);
+}
+void level13(mut Sink& sink, std::string_view text) {
+  level12(sink, text);
+  level12(sink, text);
+}
+void level14(mut Sink& sink, std::string_view text) {
+  level13(sink, text);
+  level13(sink, text);
+}
+void level15(mut Sink& sink, std::string_view text) {
+  level14(sink, text);
+  level14(sink, text);
+}
+void level16(mut Sink& sink, std::string_view text) {
+  level15(sink, text);
+  level15(sink, text);
+}
+void level17(mut Sink& sink, std::string_view text) {
+  level16(sink, text);
+  level16(sink, text);
+}
+void level18(mut Sink& sink, std::string_view text) {
+  level17(sink, text);
+  level17(sink, text);
+}
+int main() {
+  std::string text = "x";
+  mut Sink sink{};
+  level18(sink, text.view());
+  return 0;
+}

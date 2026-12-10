@@ -262,6 +262,16 @@ void testResolution(const std::filesystem::path &cache) {
   (void)materializeRegistryPackage(graph.at({entry.registry, entry.package}),
                                    provider, {.allowMaterialization = true},
                                    &entry);
+  expect(registrySourceDisplayPath((source / "src/unit.gti").string()) ==
+             "gti-a@0.2.0/src/unit.gti",
+         "a cached package source is shown by package name and version");
+  expect(!registrySourceDisplayPath(source.string()) &&
+             !registrySourceDisplayPath(
+                 (project.root / "src/unit.gti").string()) &&
+             !registrySourceDisplayPath("src/unit.gti") &&
+             !registrySourceDisplayPath(
+                 (source / ".." / ".." / "src/unit.gti").string()),
+         "other paths keep their own spelling");
   write(source / "src/unit.gti", "changed");
   rejects(
       [&] {

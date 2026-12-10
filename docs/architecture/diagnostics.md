@@ -503,6 +503,14 @@ and wide Unicode scalars, and escape non-printable or malformed bytes as
 terminal's font or multi-scalar emoji shaping. Exact source bytes and diagnostic
 spans are unchanged, and LSP ranges still use UTF-16 rather than display cells.
 
+A heading or note in a registry package's cached source names the package
+rather than the cache's content-addressed directories:
+`glazier@0.3.0/src/div.gti:833:35`. The driver recognizes only the
+`<cache>/<version key>/<checksum>/source/` layout and reads the name and version
+from that package's verified `gti.toml`; every other path, including workspace
+and path dependencies, is printed as before. This is terminal display only:
+spans, the LSP, and tools that resolve the file keep its absolute path.
+
 The bounded ownership explanations answer what failed in the primary message,
 why it failed through existing semantic facts, where that cause occurred through
 related spans, and what intentional alternatives remain through hints:

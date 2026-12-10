@@ -129,6 +129,12 @@ registryPackageCache(const RegistryPackageKey &key, std::string_view version,
     RegistryCachePolicy policy, const LockedRegistryPackage *locked = nullptr);
 [[nodiscard]] std::filesystem::path
 registryPackageSource(const LockedRegistryPackage &package);
+// A source file inside a cached registry package, shown as
+// `name@version/<path in the package>`. Nullopt for any other path, including
+// one that only resembles the cache layout. Display only: diagnostics keep the
+// absolute path everywhere a tool or editor resolves it.
+[[nodiscard]] std::optional<std::string>
+registrySourceDisplayPath(std::string_view path);
 
 struct PackageArchiveEntry {
   std::string path;
