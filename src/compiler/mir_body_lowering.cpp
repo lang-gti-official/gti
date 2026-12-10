@@ -8307,6 +8307,14 @@ private:
                : 0;
   }
 
+  // A closure, or a reference to one.
+  [[nodiscard]] static bool isClosureType(const SemanticType &type) {
+    return type.kind == SemanticType::Lambda ||
+           (type.kind == SemanticType::Reference &&
+            type.arguments.size() == 1 &&
+            type.arguments.front().kind == SemanticType::Lambda);
+  }
+
   // The plain read-only stored groups of what a closure value captures by
   // value: the owners its captured text and carriers depend on.
   [[nodiscard]] BindingLoanSet captureGroupsOf(const HirValue &closure) const {
@@ -8323,11 +8331,7 @@ private:
         continue;
       // A captured closure, by value or by reference, brings the owners its
       // own captures brought in.
-      if (captured->info.type.kind == SemanticType::Lambda ||
-          (captured->info.type.kind == SemanticType::Reference &&
-           captured->info.type.arguments.size() == 1 &&
-           captured->info.type.arguments.front().kind ==
-               SemanticType::Lambda)) {
+      if (isClosureType(captured->info.type)) {
         result.groups.merge(closureGroupsFor(closure.operands[index]).groups);
         continue;
       }
@@ -12308,7 +12312,7 @@ private:
             // reference: the text views that closure's owners, not the
             // closure, and those owners arrive as their own groups.
             if (const auto *source = output.findPlace(held->source);
-                source != nullptr && source->type.kind == SemanticType::Lambda)
+                source != nullptr && isClosureType(source->type))
               continue;
             for (const auto source : [&] {
                    std::vector<MirPlaceId> all{held->source};
@@ -20139,11 +20143,14 @@ private:
   [[nodiscard]] MirInstructionId lowerVariable(const HirStatement &statement) {
     // A closure binding remembers the stored owners its by-value captures
     // brought in, which its own loan (if any) does not name (#961).
+    // So does a copy, move or reference binding of such a closure.
     if (statement.binding && statement.value)
       if (const HirValue *initial = findValue(*statement.value);
-          initial != nullptr && initial->kind == HirValueKind::Lambda)
-        closureCaptureGroups.insert_or_assign(*statement.binding,
-                                              captureGroupsOf(*initial));
+          initial != nullptr && isClosureType(initial->info.type))
+        if (auto groups = closureGroupsFor(*statement.value);
+            !groups.groups.empty())
+          closureCaptureGroups.insert_or_assign(*statement.binding,
+                                                std::move(groups));
     if (!statement.binding) {
       return 0;
     }

@@ -799,8 +799,7 @@ Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
       (*state.closureContents)[place->capture - 1] &&
       place->projections.size() == 1 &&
       place->projections.front().kind == MirProjectionKind::Dereference &&
-      place->type.kind == SemanticType::Lambda &&
-      !place->traits.containsBorrowedState)
+      place->type.kind == SemanticType::Lambda)
     return expired ? empty() : Fact{std::vector<MirLoanId>{callerContents}};
   if (std::any_of(place->projections.begin(), place->projections.end(),
                   [](const auto &part) {
@@ -814,7 +813,9 @@ Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
   if (place->capture && state.closureContents &&
       place->capture <= state.closureContents->size() &&
       (*state.closureContents)[place->capture - 1] &&
-      !place->traits.containsBorrowedState)
+      (!place->traits.containsBorrowedState ||
+       (place->projections.empty() &&
+        place->type.kind == SemanticType::Lambda)))
     return expired ? empty() : Fact{std::vector<MirLoanId>{callerContents}};
   // So does what a call returns by reference into such a capture.
   if (state.closureContents && place->root == MirPlaceRootKind::Loan &&
@@ -1584,6 +1585,44 @@ OuterTargets cachedTargets(
 // the closure and the arguments held at the call: true if some result may,
 // false if none holds anything. A borrowing capture, a write, an unknown
 // read or a body loan in a result leaves the result unknown (nullopt).
+// A closure (or a reference to one) whose captures borrow nothing but other
+// such closures and capture no references or pointers by value.
+bool closureBorrowsOnlyClosures(const MirProgram &program,
+                                const SemanticType &type,
+                                std::size_t depth = 0) {
+  if (depth > 16)
+    return false;
+  if (type.kind == SemanticType::Reference && type.arguments.size() == 1)
+    return type.arguments.front().kind == SemanticType::Lambda &&
+           closureBorrowsOnlyClosures(program, type.arguments.front(),
+                                      depth + 1);
+  if (type.kind != SemanticType::Lambda)
+    return false;
+  const auto &lambdas = program.lambdaInstances();
+  const auto found =
+      std::find_if(lambdas.begin(), lambdas.end(), [&](const auto &candidate) {
+        return candidate.type == type;
+      });
+  if (found == lambdas.end() ||
+      found->captureModes.size() != found->captureTypes.size())
+    return false;
+  for (std::size_t index = 0; index < found->captureTypes.size(); ++index) {
+    const auto &captured = found->captureTypes[index];
+    if (isBorrowingCapture(found->captureModes[index]) ||
+        captured.kind == SemanticType::Lambda ||
+        captured.kind == SemanticType::Reference) {
+      if (!closureBorrowsOnlyClosures(program, captured, depth + 1))
+        return false;
+      continue;
+    }
+    if (captured.kind == SemanticType::RawPointer ||
+        captured.kind == SemanticType::SharedPointer ||
+        captured.kind == SemanticType::UniqueOwner)
+      return false;
+  }
+  return true;
+}
+
 std::optional<bool> closureResult(const MirLambdaInstance &lambda,
                                   HirLambdaId id, AnalysisContext &context) {
   if (lambda.capability != CallableInvocationCapability::Read ||
@@ -1601,12 +1640,14 @@ std::optional<bool> closureResult(const MirLambdaInstance &lambda,
     const auto kind = lambda.captureTypes[index].kind;
     // A closure captured by reference lends its own contents for the call:
     // the caller keeps that closure, unchanged, while it lends it.
-    if (isBorrowingCapture(lambda.captureModes[index])) {
-      const auto &type = lambda.captureTypes[index];
-      contents[index] =
-          type.kind == SemanticType::Lambda ||
-          (type.kind == SemanticType::Reference && type.arguments.size() == 1 &&
-           type.arguments.front().kind == SemanticType::Lambda);
+    // A captured closure, by value or by reference, relays its contents only
+    // when every borrow it holds is of another such closure: the caller then
+    // supplies the owners behind them all.
+    if (isBorrowingCapture(lambda.captureModes[index]) ||
+        kind == SemanticType::Lambda) {
+      contents[index] = context.program &&
+                        closureBorrowsOnlyClosures(*context.program,
+                                                   lambda.captureTypes[index]);
       continue;
     }
     contents[index] = kind != SemanticType::Reference &&

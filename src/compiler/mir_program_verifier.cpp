@@ -6504,14 +6504,37 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
                                           canonical(candidate.source));
               });
         };
+        // A closure's text result views what its captures hold, never a
+        // closure: closures among the receiver's sources are not owners of
+        // the text, and the lowering names the owners behind them, which this
+        // receiver-shaped model cannot see. Every other source stays required.
+        const bool closureText =
+            instruction.kind == MirInstructionKind::Call &&
+            instruction.lambdaTarget &&
+            instruction.borrowOrigin == BorrowOriginKind::Receiver &&
+            loan->kind == MirLoanKind::Stored &&
+            loan->access == AccessMode::ReadOnly &&
+            (instruction.info.type.kind == SemanticType::StringView ||
+             instruction.info.type.kind == SemanticType::CString);
+        if (closureText)
+          std::erase_if(expectedSources, [&](const auto &source) {
+            const auto *place = body.findPlace(source.source);
+            const auto &type = place ? place->type : instruction.info.type;
+            return place &&
+                   (type.kind == SemanticType::Lambda ||
+                    (type.kind == SemanticType::Reference &&
+                     type.arguments.size() == 1 &&
+                     type.arguments.front().kind == SemanticType::Lambda));
+          });
         if (std::any_of(expectedSources.begin(), expectedSources.end(),
                         [&](const auto &source) {
                           return !includes(actualSources, source);
                         }) ||
-            std::any_of(actualSources.begin(), actualSources.end(),
-                        [&](const auto &source) {
-                          return !includes(expectedSources, source);
-                        })) {
+            (!closureText &&
+             std::any_of(actualSources.begin(), actualSources.end(),
+                         [&](const auto &source) {
+                           return !includes(expectedSources, source);
+                         }))) {
           const auto describe =
               [](const std::vector<MirLoanDependency> &sources) {
                 std::string text;
