@@ -4852,6 +4852,9 @@ private:
         // the latter remains an internal verification failure. Read the
         // operand's own producer, never all the other arguments of this call.
         MirLoanId dependent = 0;
+        // A known read with no retained input still reads borrowed text:
+        // reject it without naming a loan rather than fail as internal.
+        bool callerText = false;
         const auto *producer = operand.kind == MirOperandKind::Value
                                    ? definition(context.body, operand.value)
                                    : nullptr;
@@ -4878,8 +4881,16 @@ private:
               !read->second->empty() &&
               std::all_of(read->second->begin(), read->second->end(), external))
             dependent = *read->second->begin();
+          if (!dependent && read != flow.reads.end() && read->second) {
+            const auto found = std::find_if(read->second->begin(),
+                                            read->second->end(), external);
+            if (found != read->second->end())
+              dependent = *found;
+            else
+              callerText = true;
+          }
         }
-        if (dependent) {
+        if (dependent || callerText) {
           MirBlockId site = 0;
           for (const auto &block : context.body.blocks)
             if (std::any_of(block.instructions.begin(),
