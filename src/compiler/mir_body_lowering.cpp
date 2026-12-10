@@ -8308,6 +8308,31 @@ private:
   }
 
   [[nodiscard]] BindingLoanSet loansForValue(HirValueId id) const {
+    BindingLoanSet result = valueLoansOf(id);
+    // A closure also carries the plain read-only stored groups of the values
+    // it captures by value: they move into its environment with them.
+    // A closure with its own loan carries its captures' owners through it.
+    if (const HirValue *value = findValue(id);
+        value != nullptr && value->kind == HirValueKind::Lambda &&
+        value->lambdaTarget && result.groups.empty())
+      if (const auto *target = program.findLambda(*value->lambdaTarget))
+        for (std::size_t index = 0;
+             index < target->captures.size() && index < value->operands.size();
+             ++index) {
+          if (isBorrowingCapture(target->captures[index].mode))
+            continue;
+          for (const auto group : valueLoansOf(value->operands[index]).groups)
+            if (const auto *loan = output.findLoan(group);
+                loan && loan->access == AccessMode::ReadOnly &&
+                !loan->lifecycleBound && !loan->escapes &&
+                (loan->kind == MirLoanKind::Stored ||
+                 loan->kind == MirLoanKind::CallResult))
+              result.groups.insert(group);
+        }
+    return result;
+  }
+
+  [[nodiscard]] BindingLoanSet valueLoansOf(HirValueId id) const {
     if (const auto contents = copiedCallContents.find(id);
         contents != copiedCallContents.end())
       return contents->second;
@@ -9581,6 +9606,38 @@ private:
                          : paths.front().reference.referenceAccess;
   }
 
+  // Whether a value of `type` may hold text: text itself, or a closure, an
+  // array or a record that holds some.
+  [[nodiscard]] bool holdsText(const SemanticType &type,
+                               std::size_t depth) const {
+    if (depth > 8)
+      return true;
+    if (type.kind == SemanticType::StringView ||
+        type.kind == SemanticType::CString)
+      return true;
+    if (type.kind == SemanticType::Array)
+      return type.arguments.size() == 1 &&
+             holdsText(type.arguments.front(), depth + 1);
+    if (type.kind == SemanticType::Lambda) {
+      for (const auto &capture : type.lambdaCaptureTypes())
+        if (holdsText(capture, depth + 1))
+          return true;
+      return false;
+    }
+    if (type.kind == SemanticType::Class)
+      for (const auto &owner : program.classInstances())
+        if (owner.type == type) {
+          for (const auto &field : owner.fields)
+            if (holdsText(field.info.type, depth + 1))
+              return true;
+          for (const auto &argument : type.arguments)
+            if (holdsText(argument, depth + 1))
+              return true;
+          return false;
+        }
+    return false;
+  }
+
   // The entry loans of one carrier, in the order they are created: a stored
   // dependency precedes the reference entry it describes. `summarized` marks
   // the formal a borrowed result is declared to come from.
@@ -9620,8 +9677,12 @@ private:
         stored(type, true, false);
       return result;
     case EntryCarrier::ValueCapture:
+      // A by-value text capture keeps the caller's text owner, as a
+      // receiver's text does: an abstract caller-owned stored entry.
       if (!storedReferenceEntries(type).empty())
         stored(type, false, false);
+      else if (isText(type))
+        stored(type, true, false);
       return result;
     case EntryCarrier::BorrowCapture: {
       if (type.kind != SemanticType::Reference || type.arguments.size() != 1)
@@ -9651,7 +9712,11 @@ private:
     while (textLeaf->kind == SemanticType::Array &&
            textLeaf->arguments.size() == 1)
       textLeaf = &textLeaf->arguments.front();
-    const bool dynamicText = isText(*textLeaf);
+    // A by-value closure that holds text keeps its text's caller-owned
+    // owners, as a by-value text parameter does.
+    const bool dynamicText =
+        isText(*textLeaf) ||
+        (!reference && type.kind == SemanticType::Lambda && holdsText(type, 0));
     const bool storedValue = !storedReferenceEntries(type).empty() ||
                              dynamicText || (!reference && conditional);
     if (!reference && !storedValue)
@@ -12146,6 +12211,83 @@ private:
         }
       }
     }
+    // A closure call whose result holds at most what the closure and its
+    // arguments hold carries their read-only stored groups, as a copied
+    // reference parameter's call does.
+    if (!copiesReferenceContents && retainingAnalysis && value.lambdaTarget &&
+        value.receiver && value.dispatch == CallDispatch::Static &&
+        !temporaryReceiverValue(value.id) &&
+        value.info.category == ValueCategory::Value &&
+        mirTypeMayHoldDependencies(value.info.type, value.info.traits))
+      if (const auto relays =
+              retainingAnalysis->closureRelays(*value.lambdaTarget);
+          relays && *relays) {
+        BindingLoanSet contents = copiedContentsForValue(*value.receiver);
+        for (const auto argument : arguments)
+          contents.groups.merge(copiedContentsForValue(argument).groups);
+        const bool textResult =
+            value.info.type.kind == SemanticType::StringView ||
+            value.info.type.kind == SemanticType::CString;
+        if (textResult) {
+          // The text names its real owners, as an owner's view does: a Stored
+          // result loan over the places the copied groups protect.
+          std::vector<MirPlaceId> owners;
+          bool plain = !contents.groups.empty();
+          for (const auto id : contents.groups) {
+            const auto *held = output.findLoan(id);
+            if (!held || held->kind != MirLoanKind::Stored ||
+                held->access != AccessMode::ReadOnly || held->lifecycleBound ||
+                held->source == 0) {
+              plain = false;
+              break;
+            }
+            for (const auto source : [&] {
+                   std::vector<MirPlaceId> all{held->source};
+                   for (const auto &extra : held->additionalDependencies)
+                     all.push_back(extra.source);
+                   return all;
+                 }())
+              if (std::find(owners.begin(), owners.end(), source) ==
+                  owners.end())
+                owners.push_back(source);
+          }
+          if (plain && !owners.empty()) {
+            const MirLoanId loan =
+                createLoan(MirLoanKind::Stored, owners.front(),
+                           AccessMode::ReadOnly, value.id, 0, 0, 0, false);
+            for (std::size_t index = 1; index < owners.size(); ++index)
+              output.loans[loan - 1].additionalDependencies.push_back(
+                  {.source = owners[index], .access = AccessMode::ReadOnly});
+            call.loan = loan;
+            valueLoans.insert_or_assign(value.id, loan);
+            // As for inline field sources: MIR establishes that this result
+            // holds its owners, so it carries borrowed state.
+            call.info.traits.containsBorrowedState = true;
+            // The closure is the call's receiver; its result relays what the
+            // closure's captures hold (closureRelays).
+            call.borrowOrigin = BorrowOriginKind::Receiver;
+            call.borrowAccess = AccessMode::ReadOnly;
+            if (call.result)
+              output.values[*call.result - 1]
+                  .info.traits.containsBorrowedState = true;
+            if (!scopes.empty())
+              scopes.back().loans.push_back(loan);
+            copiesReferenceContents = true;
+          }
+          contents.groups.clear();
+        }
+        if (!contents.groups.empty() &&
+            std::all_of(contents.groups.begin(), contents.groups.end(),
+                        [&](auto id) {
+                          const auto *held = output.findLoan(id);
+                          return held && held->kind == MirLoanKind::Stored &&
+                                 held->access == AccessMode::ReadOnly &&
+                                 !held->lifecycleBound;
+                        })) {
+          copiedCallContents.insert_or_assign(value.id, std::move(contents));
+          copiesReferenceContents = true;
+        }
+      }
     // Opaque owning results can carry input contents without a source-visible
     // reference field. Reuse the independently derived source-return relation
     // rather than treating an absent signature loan as an ownerless result.
@@ -22467,7 +22609,11 @@ private:
                                             function->returnBorrowParameter,
                                             function->returnBorrowFields) &&
                 contractTextFieldCopy(*statement.value);
-            if (!fieldRelay &&
+            const bool capturedTextReturn =
+                output.kind == MirBodyKind::Lambda &&
+                (value->info.type.kind == SemanticType::StringView ||
+                 value->info.type.kind == SemanticType::CString);
+            if (!fieldRelay && !capturedTextReturn &&
                 (output.returnType.kind != SemanticType::Class ||
                  !value->info.traits.copyable || contents.groups.size() < 2 ||
                  !std::all_of(

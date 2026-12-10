@@ -807,6 +807,18 @@ Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
       (*state.closureContents)[place->capture - 1] &&
       !place->traits.containsBorrowedState)
     return expired ? empty() : Fact{std::vector<MirLoanId>{callerContents}};
+  // So does what a call returns by reference into such a capture.
+  if (state.closureContents && place->root == MirPlaceRootKind::Loan &&
+      !place->traits.containsBorrowedState)
+    if (const auto *loan = body.findLoan(place->loan);
+        loan && loan->kind == MirLoanKind::CallResult &&
+        loan->additionalDependencies.empty())
+      if (const auto *source = body.findPlace(loan->source);
+          source && source->capture &&
+          source->root == MirPlaceRootKind::Symbol &&
+          source->capture <= state.closureContents->size() &&
+          (*state.closureContents)[source->capture - 1])
+        return expired ? empty() : Fact{std::vector<MirLoanId>{callerContents}};
   return mirTypeMayHoldDependencies(place->type, place->traits) ? Fact{}
                                                                 : empty();
 }
@@ -3106,11 +3118,30 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                 inputs.push_back(nullptr);
               for (const auto &operand : instruction.operands)
                 inputs.push_back(&operand);
+              // A closure borrowed for the call relays what it holds, not the
+              // borrow that reaches it.
+              const auto held = [&](const MirOperand *input,
+                                    bool expired) -> Fact {
+                if (!input)
+                  return Fact{};
+                if (input == (instruction.receiver ? &*instruction.receiver
+                                                   : nullptr) &&
+                    input->kind == MirOperandKind::Value)
+                  if (const auto *borrow =
+                          mir_detail::definitionFor(body, input->value);
+                      borrow && borrow->kind == MirInstructionKind::CallInput &&
+                      (borrow->callInputKind == HirCallInputKind::ReadBorrow ||
+                       borrow->callInputKind ==
+                           HirCallInputKind::ReadTemporaryBorrow) &&
+                      borrow->operands.size() == 1 &&
+                      borrow->operands.front().place)
+                    return placeFact(body, state,
+                                     borrow->operands.front().place, expired);
+                return operandFact(body, state, *input, expired);
+              };
               for (const auto *input : inputs) {
-                join(callReturned,
-                     input ? operandFact(body, state, *input) : Fact{});
-                join(expiredCallReturned,
-                     input ? operandFact(body, state, *input, true) : Fact{});
+                join(callReturned, held(input, false));
+                join(expiredCallReturned, held(input, true));
               }
             }
           }
@@ -3783,8 +3814,18 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                  prior->additionalDependencies.end(), covers);
             });
           }
-          join(produced, retained);
-          join(expiredProduced, expiredCallReturned);
+          // A closure's text result loan names the owners of the text its
+          // captures hold (#961); the closure's own groups end with it.
+          const bool capturedOwnerResult =
+              instruction.lambdaTarget && represented &&
+              (represented->kind == MirLoanKind::CallResult ||
+               represented->kind == MirLoanKind::Stored) &&
+              (instruction.info.type.kind == SemanticType::StringView ||
+               instruction.info.type.kind == SemanticType::CString);
+          if (!capturedOwnerResult) {
+            join(produced, retained);
+            join(expiredProduced, expiredCallReturned);
+          }
         }
         if (!symbolicSummary && instruction.result &&
             instruction.info.category == ValueCategory::Value &&
@@ -5522,6 +5563,14 @@ MirCarrierAnalysis::lambdaTargets(HirLambdaId id) {
   solveCallEffects(lambda->body, context);
   return cachedTargets(lambda, id, context.activeLambdaStores,
                        context.lambdaTargets, context);
+}
+
+std::optional<bool> MirCarrierAnalysis::closureRelays(HirLambdaId id) {
+  auto &context = implementation->context;
+  const auto *lambda = context.program->findLambda(id);
+  if (!lambda)
+    return std::nullopt;
+  return closureResult(*lambda, id, context);
 }
 
 MirOuterStores

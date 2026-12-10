@@ -5938,8 +5938,18 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
                authority->source == *expectedSource &&
                loan->parent == authority->id;
       };
+      // A closure's text result names the owner of the text its captures
+      // hold (#961): no receiver or argument of this call is that source.
+      const bool capturedOwner =
+          instruction.lambdaTarget &&
+          (loan->kind == MirLoanKind::CallResult ||
+           loan->kind == MirLoanKind::Stored) &&
+          loan->access == AccessMode::ReadOnly &&
+          (instruction.info.type.kind == SemanticType::StringView ||
+           instruction.info.type.kind == SemanticType::CString);
       if (!exactSource && !sameCanonicalPlace(expectedPlace, actualPlace) &&
-          !selectedTextField() && !storedReferentOfReceiver()) {
+          !selectedTextField() && !storedReferentOfReceiver() &&
+          !capturedOwner) {
         const std::string expected =
             expectedSource ? std::to_string(*expectedSource) : "unresolved";
         return verificationFailure(
@@ -8040,12 +8050,22 @@ verifyStoredEntryPaths(const MirProgram &program, const MirBody &body,
         // nominal carrier, text's external owner has no source-visible field
         // path. Retain a separate read-only entry witness, never an invented
         // field, a mutable authority, or an unchecked carrier publication.
+        // A by-value text capture's entry has no formal to publish through:
+        // the closure's caller supplied the text (#961).
+        const bool textCapture =
+            lambda && source->root == MirPlaceRootKind::Symbol &&
+            source->capture != 0 &&
+            source->capture <= lambda->captureTypes.size() &&
+            source->capture <= lambda->captureSymbols.size() &&
+            source->symbol == lambda->captureSymbols[source->capture - 1] &&
+            source->type == lambda->captureTypes[source->capture - 1];
         if (loan.access != AccessMode::ReadOnly ||
             !loan.designatedFields.empty() ||
             !loan.additionalDependencies.empty() ||
-            parameterBindings == nullptr ||
-            !exactAbstractStoredCarrierPublications(
-                program, body, *parameterBindings, loan, carrierType))
+            (!textCapture &&
+             (parameterBindings == nullptr ||
+              !exactAbstractStoredCarrierPublications(
+                  program, body, *parameterBindings, loan, carrierType))))
           return verificationFailure(
               body, owner,
               "text reference entry has an invalid owner dependency");
