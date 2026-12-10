@@ -4225,39 +4225,6 @@ private:
             fail(context, owner, &instruction,
                  "text storage write lacks one exact source operand");
         }
-        // An invocation pointer's current signature carries no input-store
-        // relation. A proven retaining target must not lose that obligation
-        // when converted, even if this particular invocation uses literals.
-        if (diagnose &&
-            instruction.intrinsic == IntrinsicKind::FunctionPointerFromItem &&
-            instruction.functionPointerFunctionTarget) {
-          const auto *target = program.findFunctionInstance(
-              *instruction.functionPointerFunctionTarget);
-          if (target) {
-            auto [effect, fresh] = retainingWrites.try_emplace(target->id);
-            if (fresh)
-              effect->second = carrierAnalysis.retainingStores(target->id);
-            const bool textInput =
-                std::any_of(target->parameterTypes.begin(),
-                            target->parameterTypes.end(), textType);
-            const bool mutableCarrier =
-                hasMutableRetainingDestination(program, *target);
-            // Unknown effects are not evidence of non-retention. For a
-            // signature that can move text into mutable caller storage, the
-            // target needs a complete no-retention proof before erasure.
-            if (!effect->second.effects.empty() ||
-                (!effect->second.complete && textInput && mutableCarrier))
-              result.errors.push_back(
-                  {.bodyKind = context.body.kind,
-                   .owner = owner,
-                   .block = block.id,
-                   .instruction = instruction.id,
-                   .message =
-                       "callable conversion erases a retaining-input contract",
-                   .borrow = {.kind =
-                                  MirBorrowRejectionKind::ErasedRetention}});
-          }
-        }
         if (diagnose && instruction.operation == MirOperation::FunctionItem &&
             instruction.functionTarget && *instruction.functionTarget != 0 &&
             *instruction.functionTarget <= requirements.size() &&

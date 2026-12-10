@@ -36,21 +36,25 @@ public:
       verifyReferentStores(function.body, function.id);
       verifyMovedBorrows(function.body, function.id, &function);
       verifyHeldBorrows(function.body, function.id);
+      verifyErasedStores(function.body, function.id);
     }
     for (const auto &constructor : program.constructorInstances()) {
       verifyReferentStores(constructor.body, constructor.id);
       verifyMovedBorrows(constructor.body, constructor.id, nullptr);
       verifyHeldBorrows(constructor.body, constructor.id);
+      verifyErasedStores(constructor.body, constructor.id);
     }
     for (const auto &destructor : program.destructorInstances()) {
       verifyReferentStores(destructor.body, destructor.id);
       verifyMovedBorrows(destructor.body, destructor.owner, nullptr);
       verifyHeldBorrows(destructor.body, destructor.owner);
+      verifyErasedStores(destructor.body, destructor.owner);
     }
     for (const auto &lambda : program.lambdaInstances()) {
       verifyReferentStores(lambda.body, lambda.id);
       verifyMovedBorrows(lambda.body, lambda.id, nullptr);
       verifyHeldBorrows(lambda.body, lambda.id);
+      verifyErasedStores(lambda.body, lambda.id);
     }
     for (const auto &instance : program.classInstances()) {
       verifyReferentStores(instance.fieldInitializers, instance.id);
@@ -64,6 +68,7 @@ public:
     verifyReferentStores(program.module(), 0);
     verifyMovedBorrows(program.module(), 0, nullptr);
     verifyHeldBorrows(program.module(), 0);
+    verifyErasedStores(program.module(), 0);
     for (const auto &storage : program.threadLocalStorage())
       verifyReferentStores(storage.initializer, storage.symbol);
     return std::move(result);
@@ -571,6 +576,46 @@ private:
                .message = "held borrow is hidden by unknown contents",
                .borrow = {.kind =
                               MirBorrowRejectionKind::UnrepresentedRetention}});
+      }
+  }
+
+  // An invocation pointer's signature carries no input-store relation, as
+  // Rust's erased `fn` types state none beyond their own lifetimes. A named
+  // target that keeps one input's borrows in another, or whose stores are
+  // unknown while it could keep text, cannot be converted to one: callers
+  // through the pointer would not know to keep that input borrowed.
+  void verifyErasedStores(const MirBody &body, std::size_t owner) {
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.tombstone ||
+            instruction.intrinsic != IntrinsicKind::FunctionPointerFromItem)
+          continue;
+        bool erases = false;
+        if (instruction.functionPointerFunctionTarget) {
+          if (const auto *target = program.findFunctionInstance(
+                  *instruction.functionPointerFunctionTarget)) {
+            const auto &effects = retainedBy(*target);
+            erases =
+                !effects.effects.empty() ||
+                (!effects.complete &&
+                 std::any_of(target->parameterTypes.begin(),
+                             target->parameterTypes.end(),
+                             [&](const SemanticType &type) {
+                               return type.kind == SemanticType::StringView ||
+                                      type.kind == SemanticType::CString;
+                             }) &&
+                 mirHasMutableRetainingDestination(program, *target));
+          }
+        }
+        if (erases)
+          result.errors.push_back(
+              {.bodyKind = body.kind,
+               .owner = owner,
+               .block = block.id,
+               .instruction = instruction.id,
+               .message = "callable conversion erases a retaining-input "
+                          "contract",
+               .borrow = {.kind = MirBorrowRejectionKind::ErasedRetention}});
       }
   }
 
