@@ -5368,8 +5368,7 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
                     item.intrinsic == IntrinsicKind::AsyncTaskTake) {
                   const auto reads = carried.reads.find(item.id);
                   return reads != carried.reads.end() && reads->second &&
-                         std::find(reads->second->begin(),
-                                   reads->second->end(),
+                         std::find(reads->second->begin(), reads->second->end(),
                                    group) != reads->second->end();
                 }
             return false;

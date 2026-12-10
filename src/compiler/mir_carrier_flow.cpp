@@ -494,8 +494,8 @@ soleReferencePath(const MirProgram &program, const SemanticType &type,
   const auto visit = [&](const auto &self,
                          const SemanticType &current) -> bool {
     if (current.kind == SemanticType::Reference) {
-      if (current.referenceAccess != access ||
-          current.arguments.size() != 1 || path.empty())
+      if (current.referenceAccess != access || current.arguments.size() != 1 ||
+          path.empty())
         return false;
       selected = path;
       return ++count == 1;
