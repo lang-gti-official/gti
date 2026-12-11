@@ -517,6 +517,9 @@ struct State {
   FlatMap<Root, Fact> expiredRoots;
   FlatMap<MirValueId, Fact> expiredValues;
   SharedIdSet<MirLoanId> unavailable;
+  // Loans that an EndBorrow ended on some path here, as opposed to loans not
+  // yet produced: a read after one of these is a read after a borrow ended.
+  SharedIdSet<MirLoanId> ended;
   // The fields that store references, when a place may be followed through
   // them. A symbolic summary cannot name what they refer to.
   const std::unordered_set<SymbolId> *referenceFields = nullptr;
@@ -616,8 +619,9 @@ bool join(State &into, const State &from) {
   const bool expiredRoots = mergePaths(into.expiredRoots, from.expiredRoots);
   const bool expiredValues = mergePaths(into.expiredValues, from.expiredValues);
   const bool unavailable = into.unavailable.unionWith(from.unavailable);
+  const bool ended = into.ended.unionWith(from.ended);
   return mergePaths(into.aliases, from.aliases) || values || roots ||
-         expiredRoots || expiredValues || unavailable;
+         expiredRoots || expiredValues || unavailable || ended;
 }
 
 struct Storage {
@@ -2220,6 +2224,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
   // path-sensitive for direct operands; carried copies retain their own
   // validity so absence on another predecessor does not taint a valid value.
   initial.unavailable = SharedIdSet<MirLoanId>(body.loans.size());
+  initial.ended = SharedIdSet<MirLoanId>(body.loans.size());
   for (const auto &loan : body.loans)
     if (!loan.entry)
       initial.unavailable.insert(loan.id);
@@ -2599,6 +2604,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       FlatMap<Root, Fact> roots;
       FlatMap<Root, Fact> expiredRoots;
       SharedIdSet<MirLoanId> unavailable;
+      SharedIdSet<MirLoanId> ended;
     };
     std::optional<InvokeSnapshot> beforeInvoke;
     const MirInstruction *invoked = nullptr;
@@ -2623,7 +2629,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           block->terminator.invokeInstruction == instruction.id) {
         beforeInvoke = InvokeSnapshot{.roots = state.roots,
                                       .expiredRoots = state.expiredRoots,
-                                      .unavailable = state.unavailable};
+                                      .unavailable = state.unavailable,
+                                      .ended = state.ended};
         invoked = &instruction;
       }
       Fact callReturned;
@@ -3610,8 +3617,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             std::any_of(body.loans.begin(), body.loans.end(),
                         [&](const MirLoan &loan) {
                           return loan.kind == MirLoanKind::Stored &&
-                                 !loan.entry &&
-                                 state.unavailable.contains(loan.id);
+                                 !loan.entry && state.ended.contains(loan.id);
                         }) &&
             (result.unknownTextReadsAfterEnd.empty() ||
              result.unknownTextReadsAfterEnd.back() != instruction.id))
@@ -4363,6 +4369,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           }
         }
         state.unavailable.erase(*instruction.loan);
+        state.ended.erase(*instruction.loan);
       }
       // Reading an argument does not prove that the result carries its
       // dependencies. A call without a represented result loan may return
@@ -4772,6 +4779,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           instruction.loan) {
         const auto ended = *instruction.loan;
         state.unavailable.insert(ended);
+        state.ended.insert(ended);
         const auto expire = [&](const auto &held, auto &invalid) {
           // Most entries already record what this end implies. Both maps
           // are ordered by the same key, so one pass finds the entries that
@@ -4887,6 +4895,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         // A failed producer cannot authorize direct uses of the new group.
         // Existing carried versions keep the validity of their own path.
         incoming.unavailable.unionWith(beforeInvoke->unavailable);
+        incoming.ended.unionWith(beforeInvoke->ended);
         if (invoked->result) {
           incoming.values[*invoked->result].reset();
           incoming.expiredValues[*invoked->result].reset();
