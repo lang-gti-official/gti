@@ -9812,8 +9812,11 @@ and the remaining container/cleanup boundaries from the historical phases below.
         storage has a root and rejects any borrow of a body owner, including
         text a constructed value, an accessor result or a designating field
         loan holds;
-      - an unknown text read after one of the body's stored borrows ended
-        is rejected;
+      - an unknown read of any value that can hold a borrow, after one of
+        the body's stored borrows ended, is rejected; a value whose type
+        cannot hold a borrow (by-value closures, unique owners of
+        polymorphic classes, polymorphic objects held by value) is never
+        unknown;
       - the MIR text-contract verifier is retired
         (`mir_text_contracts.cpp` 6,733 to 3,267 lines; the constructor
         field-relay analysis the view-field verifier uses remains); package
@@ -9847,8 +9850,13 @@ and the remaining container/cleanup boundaries from the historical phases below.
         stores (`reportUnrepresentedTextStorage`);
       - declared lifetimes do not yet let a constructor keep a view of a
         reference parameter's referent (gti#976);
-      - the unknown-read rejection covers text only; it must cover non-text
-        borrows too;
+      - the unknown-read rejection follows stored borrows only. Following
+        every ended borrow (prototyped: the UI suite passes) still rejects
+        valid programs where a call drops a polymorphic object: dynamic
+        cleanup has no outer-write summary, so the call's mutable inputs
+        become unknown. Cleanup must be bounded by what the dropped object
+        holds, as Rust's `Drop` is bounded by `self`
+        (`llvm_dispatch_exchanged_transfers.gti`);
       - slice 5, diagnostics.
   - *Validation per slice:*
     - the unproven-borrow report (#912) before and after, on a tree at

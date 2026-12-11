@@ -3648,9 +3648,15 @@ no longer infers "ownerless text" obligations for parameters or fields.
   `GTI-S2045`; literal and parameter text are exempt. A value that can hold a
   borrow (text or any other), read with unknown owners after one of the
   body's stored borrows has ended, is rejected as well, because nothing
-  proves it valid. Reads through a raw dereference, which `unsafe` code
-  answers for, and of storage the caller supplied through a reference
-  parameter are not counted.
+  proves it valid. Reads through a raw dereference, which `unsafe` code answers for,
+  and of storage the caller supplied through a reference parameter are not
+  counted. A value whose type cannot hold a borrow is never unknown, however
+  it was made, as a Rust value of a `'static` type outlives the borrows it
+  was made from. That covers a closure that captures only such values by
+  copy or move, and a unique owner of a polymorphic class whose own members
+  hold no borrow: a unique allocation cannot keep borrowed state
+  (`GTI-S2018`), so a derived object behind it adds none, as a Rust
+  `Box<dyn Trait>` is `'static`.
 
 ```gti
 struct Label { std::string_view text; Label(std::string_view text) : text(text) {} };

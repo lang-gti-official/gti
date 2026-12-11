@@ -1,4 +1,5 @@
 #include "mir_carrier_flow.h"
+
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 #include "gti/optimization/dataflow.h"
@@ -7,6 +8,7 @@
 #include "mir_function_summary.h"
 #include "mir_text_contracts.h"
 #include "mir_verification_queries.h"
+#include <cstdlib>
 
 #include <limits>
 #include <llvm/Support/thread.h>
@@ -1386,17 +1388,28 @@ bool passiveObject(const MirProgram &program, const SemanticType &type) {
 
 // Whether no object of this type can hold a checked borrow: everything it is
 // made of is represented, and none of it is a reference, text or a capture.
-bool holdsNoBorrow(const MirProgram &program, const SemanticType &root) {
+// An object held by value (`exactRoot`, and the fields, elements and bases of
+// such an object) is exactly its class, so a polymorphic class is judged by
+// its own members there; behind a reference or pointer, a derived object may
+// add members.
+bool holdsNoBorrow(const MirProgram &program, const SemanticType &root,
+                   bool ownedPolymorphic = false, bool exactRoot = false);
+bool holdsNoBorrow(const MirProgram &program, const SemanticType &root,
+                   bool ownedPolymorphic, bool exactRoot) {
   std::vector<const SemanticType *> pending{&root};
   std::set<const SemanticType *> visited;
+  std::set<const SemanticType *> inexact;
+  if (!exactRoot)
+    inexact.insert(&root);
   while (!pending.empty()) {
     const auto *type = pending.back();
     pending.pop_back();
     if (isPassiveScalarValueType(*type) || !visited.insert(type).second)
       continue;
     switch (type->kind) {
-    // A function type or signature names code, and a null pointer names
-    // nothing; neither carries state.
+    // A function type or signature names code, and a null pointer or a
+    // void argument names nothing; none carries state.
+    case SemanticType::Void:
     case SemanticType::Function:
     case SemanticType::FunctionSignature:
     case SemanticType::NullPtr:
@@ -1406,13 +1419,40 @@ bool holdsNoBorrow(const MirProgram &program, const SemanticType &root) {
     case SemanticType::UniqueOwner:
       if (type->arguments.size() != 1)
         return false;
+      // A unique allocation cannot keep checked borrowed state (GTI-S2018),
+      // so a derived object behind an owner of a polymorphic class adds no
+      // borrow to what that class's own members hold, as a Rust
+      // Box<dyn Trait> is 'static.
+      if (type->kind == SemanticType::UniqueOwner && !ownedPolymorphic &&
+          type->arguments.front().kind == SemanticType::Class) {
+        if (!holdsNoBorrow(program, type->arguments.front(), true))
+          return false;
+        continue;
+      }
       // Untyped memory is its owner's: a class names what it keeps there
       // among its generic arguments.
-      if (type->arguments.front().kind != SemanticType::Void)
+      if (type->arguments.front().kind != SemanticType::Void) {
         pending.push_back(&type->arguments.front());
-      else if (type == &root)
+        if (type->kind != SemanticType::Array || inexact.contains(type))
+          inexact.insert(&type->arguments.front());
+      } else if (type == &root)
         return false;
       continue;
+    // A closure holds what it captures by value; a borrowing capture is a
+    // borrow, as a Rust closure's environment is.
+    case SemanticType::Lambda: {
+      const auto *closure = program.findLambdaForType(*type);
+      if (!closure || closure->lifecycleBoundBorrowCarrier ||
+          closure->captureModes.size() != closure->captureTypes.size())
+        return false;
+      for (std::size_t index = 0; index < closure->captureTypes.size();
+           ++index) {
+        if (isBorrowingCapture(closure->captureModes[index]))
+          return false;
+        pending.push_back(&closure->captureTypes[index]);
+      }
+      continue;
+    }
     case SemanticType::Enum: {
       if (program.findIntegralEnum(*type))
         continue;
@@ -1428,10 +1468,12 @@ bool holdsNoBorrow(const MirProgram &program, const SemanticType &root) {
       const auto record = std::find_if(
           program.classInstances().begin(), program.classInstances().end(),
           [&](const auto &candidate) { return candidate.type == *type; });
-      if (record == program.classInstances().end() || record->polymorphic ||
-          record->abstract || record->cOpaqueHandle || record->unionLayout ||
+      if (record == program.classInstances().end() ||
+          ((record->polymorphic || record->abstract) && !ownedPolymorphic &&
+           inexact.contains(type)) ||
+          record->cOpaqueHandle || record->unionLayout ||
           record->lifecycleBoundBorrowCarrier ||
-          record->mutexGuardBorrowCarrier || !record->structuralBases.empty())
+          record->mutexGuardBorrowCarrier)
         return false;
       switch (record->compilerCapability) {
       case CompilerCapabilityTypeKind::None:
@@ -1449,16 +1491,31 @@ bool holdsNoBorrow(const MirProgram &program, const SemanticType &root) {
       default:
         return false;
       }
-      for (const auto &argument : type->arguments)
-        pending.push_back(&argument);
+      // A generic argument the class holds only behind its own unique owner
+      // field is judged there, where an owned polymorphic class holds what
+      // its own members hold; any other argument may name what the class
+      // keeps in storage its field types do not show.
       for (const auto &field : record->declaredFields)
         pending.push_back(&field.type);
-      for (const auto &base : record->bases) {
-        const auto *parent = program.findClassInstance(base.instance);
-        if (!parent)
-          return false;
-        pending.push_back(&parent->type);
-      }
+      for (const auto &argument : type->arguments)
+        if (argument.kind != SemanticType::Class ||
+            std::none_of(record->declaredFields.begin(),
+                         record->declaredFields.end(), [&](const auto &field) {
+                           return field.type.kind ==
+                                      SemanticType::UniqueOwner &&
+                                  field.type.arguments.size() == 1 &&
+                                  field.type.arguments.front() == argument;
+                         })) {
+          pending.push_back(&argument);
+          inexact.insert(&argument);
+        }
+      for (const auto *bases : {&record->bases, &record->structuralBases})
+        for (const auto &base : *bases) {
+          const auto *parent = program.findClassInstance(base.instance);
+          if (!parent)
+            return false;
+          pending.push_back(&parent->type);
+        }
       continue;
     }
     default:
@@ -2372,12 +2429,21 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                   place.type.arguments.size() == 1
               ? &place.type.arguments.front()
               : &place.type;
-      if ((!receiver &&
+      // An element of a parameter pack is a parameter too.
+      const bool packElement =
+          place.root == MirPlaceRootKind::Binding && place.initiallyAvailable &&
+          place.projections.size() == 1 &&
+          place.projections.front().kind == MirProjectionKind::PackElement &&
+          place.projections.front().constantIndex &&
+          mirConcretePackElementType(body, place);
+      if ((!receiver && !packElement &&
            (place.root != MirPlaceRootKind::Binding ||
             !place.initiallyAvailable || !place.projections.empty())) ||
           place.capture || !mirTypeMayHoldDependencies(*contents, {}))
         continue;
-      const Root root{place.root, receiver ? 0 : place.binding};
+      Root root{place.root, receiver ? 0 : place.binding};
+      if (packElement)
+        root.packElement = *place.projections.front().constantIndex;
       if (initial.roots
               .emplace(root, Fact{std::vector<MirLoanId>{callerContents}})
               .second)
@@ -3201,7 +3267,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             if (!symbolicSummary && !instruction.loan && callReturned &&
                 !callReturned->empty() &&
                 instruction.info.category == ValueCategory::Value &&
-                holdsNoBorrow(*program, instruction.info.type)) {
+                holdsNoBorrow(*program, instruction.info.type, false, true)) {
               callReturned = empty();
               expiredCallReturned = empty();
             }
@@ -3695,32 +3761,33 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               return self(self, producer->operands.front(), depth - 1);
           return false;
         };
-        // Text whose own owners are unknown, not text passed alongside an
-        // unknown receiver or other input.
-        // A value that can hold a borrow, read with unknown loans: text first,
-        // now any borrow (L-OWN-02 phase 4, step 3). A reference is judged
-        // by its referent: its own loan is checked where it is used.
-        const auto text = [&](const MirOperand &operand) {
+        // A value that can hold a borrow, read while its loans are unknown
+        // after a borrow of this body ended, is rejected: the borrow check
+        // cannot prove it outlives that end. A reference is judged by its
+        // referent, as its own loan is checked where it is used.
+        const auto unknown = [&](const MirOperand &operand) {
           if (rawReached(rawReached, operand, 8))
             return false;
           return context.program &&
                  !holdsNoBorrow(*context.program,
-                                withoutReference(operand.type)) &&
+                                withoutReference(operand.type), false,
+                                operand.type.kind != SemanticType::Reference) &&
                  !operandFact(body, state, operand);
         };
-        const bool readsText =
+        const bool readsUnknown =
             std::any_of(instruction.operands.begin(),
-                        instruction.operands.end(), text) ||
-            (instruction.receiver && text(*instruction.receiver));
-        if (readsText &&
+                        instruction.operands.end(), unknown) ||
+            (instruction.receiver && unknown(*instruction.receiver));
+        if (readsUnknown &&
             std::any_of(body.loans.begin(), body.loans.end(),
                         [&](const MirLoan &loan) {
                           return loan.kind == MirLoanKind::Stored &&
                                  !loan.entry && state.ended.contains(loan.id);
                         }) &&
             (result.unknownTextReadsAfterEnd.empty() ||
-             result.unknownTextReadsAfterEnd.back() != instruction.id))
+             result.unknownTextReadsAfterEnd.back() != instruction.id)) {
           result.unknownTextReadsAfterEnd.push_back(instruction.id);
+        }
       }
       if (instruction.kind == MirInstructionKind::CallInput &&
           instruction.operands.size() == 1 &&
@@ -4743,6 +4810,21 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           (hasScalarLayout(context, instruction.info.type) ||
            !mayStoreBorrow(context, instruction.info.type, true, true)))
         produced = empty();
+      // A value of a type that cannot hold a borrow holds none, however it
+      // was made: a Rust value of a 'static type outlives every input borrow
+      // it was made from, so its fact is known even when its inputs' are not.
+      if (!symbolicSummary && program && instruction.result &&
+          !instruction.loan &&
+          instruction.info.category == ValueCategory::Value &&
+          (instruction.kind == MirInstructionKind::Load ||
+           instruction.kind == MirInstructionKind::Move ||
+           instruction.kind == MirInstructionKind::Compute ||
+           instruction.kind == MirInstructionKind::Call ||
+           instruction.kind == MirInstructionKind::Construct) &&
+          holdsNoBorrow(*program, instruction.info.type, false, true)) {
+        produced = empty();
+        expiredProduced = empty();
+      }
       // A procedural request's syntax text (token spelling, kind, decoded
       // literal value) lives for the whole request, as a literal's bytes do:
       // it holds no owner of the body. A caller's source file and function

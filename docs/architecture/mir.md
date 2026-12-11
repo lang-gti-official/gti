@@ -2433,8 +2433,12 @@ and `ownerlessTextFields`, are retired, as are `verifyViewedText` and
   through virtual calls, whose overrides keep only what the named method
   declares. Assumed writes take text inputs' loans, and a callee whose
   outside writes are unknown leaves the call's effects incomplete.
-- A read of text whose owners the carrier flow does not know, at a point
-  where one of the body's stored borrows has ended, is rejected. Syntax text
+- A read of a value that can hold a borrow, whose owners the carrier flow
+  does not know, at a point where one of the body's stored borrows has
+  ended (`MirCarrierFlow`'s `ended` set), is rejected. A result whose type cannot
+  hold a borrow (`holdsNoBorrow`: by-value closure captures, owned
+  polymorphic classes judged by their own members, and a polymorphic object
+  held by value, which is exactly its class) has an empty fact. Syntax text
   of a procedural request and a caller's source file and function names hold
   no owner.
 - An erased function pointer's target may not keep one input's borrows in
