@@ -1850,15 +1850,8 @@ auto SemanticVisitor::Impl::retainDependentTextInitializer(
            "out of its value.",
            "GTI-S2045");
   } else if (ownerDependentValue) {
+    // Global and field storage are checked as borrows (L-OWN-02 phase 4).
     consumeTextDependentValue(initializer);
-    if (globalStorage || instanceField) {
-      report(stmt.name(),
-             globalStorage
-                 ? "A value holding dynamic text cannot have global or static "
-                   "storage duration because its owner dependency is local."
-                 : "A value holding dynamic text cannot be stored in a field.",
-             "GTI-S2045");
-    }
   }
 
   // A reference local bound to a call's dependent reference result, or to
@@ -1871,12 +1864,7 @@ auto SemanticVisitor::Impl::retainDependentTextInitializer(
       isTextDependentValue(*initializerInfo) &&
       initializerInfo->type == declaredType.arguments.front()) {
     consumeTextDependentValue(initializer);
-    if (globalStorage || instanceField)
-      report(stmt.name(),
-             "A reference into a value holding dynamic text cannot be "
-             "stored because the value's owner dependency is local.",
-             "GTI-S2045");
-    else
+    if (!globalStorage && !instanceField)
       dependentReferenceAliases[&stmt] = initializer.get();
   }
 
@@ -1920,20 +1908,9 @@ auto SemanticVisitor::Impl::finalizeTextDependentValues() -> void {
       found->second.consumed = true;
       continue;
     }
+    // The callee's store summary answers for what it keeps (L-OWN-02
+    // phase 4).
     found->second.diagnosed = true;
-    const std::size_t before = diagnostics.size();
-    report(found->second.location,
-           "This value holds dynamic text from a local owner, and '" +
-               callee->declaration->name().lexeme +
-               "' stores or returns that text as ownerless text.",
-           "GTI-S2045");
-    if (diagnostics.size() > before) {
-      diagnostics.back().related.push_back(
-          {tokenSpan(callee->declaration->name()),
-           "This function lets the field's text outlive the call."});
-      diagnostics.back().hints.emplace_back(
-          "Pass a value over ownerless text, or keep this use local.");
-    }
   }
   for (const Expr *expression : requestSession.textDependentValueOrder) {
     auto &use = requestSession.textDependentValues.at(expression);

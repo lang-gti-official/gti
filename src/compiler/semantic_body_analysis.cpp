@@ -7761,16 +7761,8 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
       initializerInfo->traits.containsBorrowedState;
   if (ownerDependentText) {
     const bool cString = declaredType.kind == SemanticType::CString;
-    if (globalStorage) {
-      report(stmt.name(),
-             cString ? "An owner-dependent c_string cannot have "
-                       "global or static storage duration because "
-                       "its owner dependency is local."
-                     : "A dynamic std::string_view cannot have "
-                       "global or static storage duration because "
-                       "its owner dependency is local.",
-             "GTI-S2045");
-    } else if (instanceField) {
+    // Global storage is checked as a borrow (L-OWN-02 phase 4).
+    if (instanceField && !globalStorage) {
       Diagnostic diagnostic = makeDiagnostic(
           "GTI-S2045", DiagnosticPhase::Semantics, stmt.name(),
           cString ? "A c_string field cannot be initialized with text that "
@@ -11858,14 +11850,18 @@ auto SemanticVisitor::Impl::analyzeCaptureValue(const LambdaCapture &capture)
   if (const ExpressionInfo *info = semanticModel.findExpression(*initializer);
       info != nullptr && info->traits.containsBorrowedState &&
       !containsBorrowedState(type)) {
+    // An expression's own view is a temporary loan that ends with the
+    // statement; MIR cannot yet extend it to the closure, so it is rejected
+    // here until it can.
     if (exprAs<Variable>(initializer.get()) == nullptr) {
       report(expressionToken(initializer),
              "Lambda capture '" + capture.name.lexeme +
                  "' cannot hold text that borrows a local owner.",
              "GTI-S2045");
-      diagnostics.back().hints.emplace_back(
-          "Name the view with a local first, or capture an owning "
-          "std::string.");
+      if (!diagnostics.empty())
+        diagnostics.back().hints.emplace_back(
+            "Name the view with a local first, or capture an owning "
+            "std::string.");
     }
     return type;
   }
@@ -18020,11 +18016,6 @@ auto SemanticVisitor::Impl::analyzeInferredVariable(
              "This field holds dynamic text from a local owner; a switch on "
              "the field can observe it, but it cannot yet be copied or moved "
              "out of its value.",
-             "GTI-S2045");
-    if (!local || declaration.isStatic() || declaration.isThreadLocal())
-      report(declaration.name(),
-             "A value holding dynamic text cannot have global or static "
-             "storage duration because its owner dependency is local.",
              "GTI-S2045");
   }
   if (rangeOwnerReference) {
