@@ -3627,9 +3627,68 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                 .loan = *instruction.loan}));
       record(result.reads, instruction.id, read);
       if (!read && !symbolicSummary) {
+        // Data reached through a raw dereference is the unsafe code's
+        // obligation, as in Rust: the borrow check does not track it.
+        const auto rawReached = [&](const auto &self, const MirOperand &operand,
+                                    std::size_t depth) -> bool {
+          if (depth == 0)
+            return false;
+          const auto placeRaw = [&](MirPlaceId id, std::size_t limit) {
+            for (std::size_t step = 0; step < limit; ++step) {
+              const auto *place = body.findPlace(id);
+              if (!place)
+                return false;
+              if (std::any_of(place->projections.begin(),
+                              place->projections.end(), [](const auto &part) {
+                                return part.kind ==
+                                       MirProjectionKind::RawDereference;
+                              }))
+                return true;
+              if (place->root != MirPlaceRootKind::Loan)
+                return false;
+              const auto *loan = body.findLoan(place->loan);
+              if (!loan)
+                return false;
+              id = loan->source;
+            }
+            return false;
+          };
+          if (operand.place && placeRaw(operand.place, depth))
+            return true;
+          // A reference binding a raw dereference initialized.
+          if (operand.place)
+            if (const auto *place = body.findPlace(operand.place);
+                place && place->root == MirPlaceRootKind::Binding)
+              for (const auto &block : body.blocks)
+                for (const auto &init : block.instructions) {
+                  if (init.kind != MirInstructionKind::Initialize ||
+                      !init.destination || init.operands.size() != 1)
+                    continue;
+                  const auto *target = body.findPlace(*init.destination);
+                  if (target && target->root == MirPlaceRootKind::Binding &&
+                      target->binding == place->binding &&
+                      target->projections.empty() &&
+                      target->type.kind == SemanticType::Reference &&
+                      self(self, init.operands.front(), depth - 1))
+                    return true;
+                }
+          if (operand.kind == MirOperandKind::Loan)
+            if (const auto *loan = body.findLoan(operand.loan))
+              return placeRaw(loan->source, depth);
+          if (operand.kind == MirOperandKind::Value)
+            if (const auto *producer =
+                    mir_detail::definitionFor(body, operand.value);
+                producer && producer->operands.size() == 1 &&
+                (producer->kind == MirInstructionKind::Load ||
+                 producer->kind == MirInstructionKind::CallInput))
+              return self(self, producer->operands.front(), depth - 1);
+          return false;
+        };
         // Text whose own owners are unknown, not text passed alongside an
         // unknown receiver or other input.
         const auto text = [&](const MirOperand &operand) {
+          if (rawReached(rawReached, operand, 8))
+            return false;
           return (operand.type.kind == SemanticType::StringView ||
                   operand.type.kind == SemanticType::CString) &&
                  !operandFact(body, state, operand);
@@ -4341,6 +4400,17 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                           : expired->second);
                 return;
               }
+              // A call with no arguments and no receiver cannot return a
+              // borrow of anything its caller holds, only static storage,
+              // as a Rust function without reference inputs returns only
+              // 'static borrows: its result, its own source, holds nothing.
+              if (const auto *self = body.findPlace(place);
+                  self && self->root == MirPlaceRootKind::Value &&
+                  self->projections.empty() && instruction.result &&
+                  self->value == *instruction.result &&
+                  instruction.kind == MirInstructionKind::Call &&
+                  instruction.operands.empty() && !instruction.receiver)
+                return;
               const auto source = storage(body, state, place);
               if (!source) {
                 produced.reset();
