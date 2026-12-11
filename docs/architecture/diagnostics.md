@@ -1266,7 +1266,10 @@ fix changes ownership intent. The LSP publishes these same frontend records.
   element place and a reflected `get_mut` access require a writable owning
   binding (`GTI-S2018` and `GTI-S2112`), so each counts as a use of that
   binding even when the access only reads; moving a whole binding needs no
-  `mut` and does not count. It does not inspect compiler-trusted
+  `mut` and does not count. A range-for with a `mut` element reference binds
+  its hidden owner as a mutable reference to the range place, so it counts as a
+  use of that place's binding for every range protocol, including fixed
+  arrays, whether or not the body writes. It does not inspect compiler-trusted
   standard-library implementation locals or infer warnings for
   generated/range/reference bindings. It carries group `unused-mut`, the LSP
   `Unnecessary` tag, and one preferred fix that removes exactly the `mut` token
