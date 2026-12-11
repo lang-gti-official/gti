@@ -2134,14 +2134,6 @@ assumedWrites(AnalysisContext &context, const MirBody &body, const State &state,
     // whose text cannot be followed leaves the destination unknown.
     if (text && !parts)
       return std::nullopt;
-    // Text written into storage the caller supplied stays unknown: the
-    // unresolved-store checks answer for it, as text contracts once did.
-    if ((root == callerReach || mirCallerStorage(body, root)) && parts &&
-        std::any_of(parts->begin(), parts->end(), [](const auto *part) {
-          return part->kind == SemanticType::StringView ||
-                 part->kind == SemanticType::CString;
-        }))
-      return std::nullopt;
     // Text there may view any owner a held loan protects.
     const bool holdsText =
         parts &&
