@@ -5785,6 +5785,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                   (callResult && !passedToKeep.contains(loan)) ||
                   (designating && !designating->designatedFields.empty() &&
                    (instruction.kind == MirInstructionKind::Call ||
+                    instruction.kind == MirInstructionKind::Construct ||
                     (readField != 0 &&
                      std::find(designating->designatedFields.begin(),
                                designating->designatedFields.end(),
