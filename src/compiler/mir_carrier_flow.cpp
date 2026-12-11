@@ -1395,6 +1395,12 @@ bool holdsNoBorrow(const MirProgram &program, const SemanticType &root) {
     if (isPassiveScalarValueType(*type) || !visited.insert(type).second)
       continue;
     switch (type->kind) {
+    // A function type or signature names code, and a null pointer names
+    // nothing; neither carries state.
+    case SemanticType::Function:
+    case SemanticType::FunctionSignature:
+    case SemanticType::NullPtr:
+      continue;
     case SemanticType::Array:
     case SemanticType::RawPointer:
     case SemanticType::UniqueOwner:
@@ -1434,6 +1440,11 @@ bool holdsNoBorrow(const MirProgram &program, const SemanticType &root) {
       case CompilerCapabilityTypeKind::AtomicStorage:
       case CompilerCapabilityTypeKind::UninitializedStorage:
       case CompilerCapabilityTypeKind::NativeCScalar:
+      // A shared owner holds what its pointee type can hold, as Rust's
+      // Rc<T> is bounded by T's lifetimes: its arguments name the pointee.
+      case CompilerCapabilityTypeKind::SharedOwner:
+      // A function pointer names code and carries no state.
+      case CompilerCapabilityTypeKind::FunctionPointer:
         break;
       default:
         return false;
