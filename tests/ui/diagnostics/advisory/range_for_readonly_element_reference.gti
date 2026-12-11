@@ -1,0 +1,14 @@
+// A read-only element reference in a range-for keeps the unnecessary-mut warning on the array it iterates.
+//@ check-pass
+struct Cell {
+  mut int value;
+  Cell(int value) : value(value) {}
+};
+int main() {
+  mut Cell cells[2] = {Cell(1), Cell(2)};  //~ WARN GTI-S2096
+  mut int total = 0;
+  for (Cell& cell : cells) {
+    total += cell.value;
+  }
+  return total;
+}

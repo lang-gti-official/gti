@@ -18388,6 +18388,11 @@ auto SemanticVisitor::Impl::analyzeInferredVariable(
   if (rangeOwnerReference && declaration.initializer()) {
     validateReferenceBinding(inferredType, initializerType,
                              declaration.initializer());
+    // A mutable element loop binds its hidden owner as a mutable reference
+    // to the range place, exactly like a written `mut auto&` local, so the
+    // place's binding is used mutably whatever protocol the range selects.
+    if (declaration.isMutable())
+      recordMutableBindingUse(declaration.initializer());
   }
   const auto *inferredLambda =
       inferredType.kind == SemanticType::Lambda
