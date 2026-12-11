@@ -3655,6 +3655,17 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           };
           if (operand.place && placeRaw(operand.place, depth))
             return true;
+          // Storage the caller supplied through a parameter reference holds
+          // what the caller answers for; this body's borrows stored there
+          // are rejected where they are stored.
+          if (operand.place)
+            if (const auto *place = body.findPlace(operand.place);
+                place && place->root == MirPlaceRootKind::Binding &&
+                !place->projections.empty() &&
+                place->projections.front().kind ==
+                    MirProjectionKind::Dereference &&
+                mirCallerStorage(body, {place->root, place->binding}))
+              return true;
           // A reference binding a raw dereference initialized.
           if (operand.place)
             if (const auto *place = body.findPlace(operand.place);
@@ -3686,11 +3697,15 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         };
         // Text whose own owners are unknown, not text passed alongside an
         // unknown receiver or other input.
+        // A value that can hold a borrow, read with unknown loans: text first,
+        // now any borrow (L-OWN-02 phase 4, step 3). A reference is judged
+        // by its referent: its own loan is checked where it is used.
         const auto text = [&](const MirOperand &operand) {
           if (rawReached(rawReached, operand, 8))
             return false;
-          return (operand.type.kind == SemanticType::StringView ||
-                  operand.type.kind == SemanticType::CString) &&
+          return context.program &&
+                 !holdsNoBorrow(*context.program,
+                                withoutReference(operand.type)) &&
                  !operandFact(body, state, operand);
         };
         const bool readsText =

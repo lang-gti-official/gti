@@ -48,7 +48,7 @@ int main() {
   mut std::string owner{"text"};
   mut Names names{};
   names.push_back(owner.view());
-  Cell moved{std::move(names)}; //~ ERROR GTI-S2045
+  Cell moved{std::move(names)};
   owner.clear();
-  return int(moved.borrow()->size());
+  return int(moved.borrow()->size());  //~ ERROR GTI-S2045
 }

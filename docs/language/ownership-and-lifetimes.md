@@ -3645,9 +3645,12 @@ no longer infers "ownerless text" obligations for parameters or fields.
   returns once that rule is retired.
 - A call whose stores are unknown and that receives both a mutable
   destination this body owns and text borrowing this body's owners is
-  `GTI-S2045`; literal and parameter text are exempt. Text read with unknown
-  owners after one of the body's stored borrows has ended is rejected as
-  well, because nothing proves it valid.
+  `GTI-S2045`; literal and parameter text are exempt. A value that can hold a
+  borrow (text or any other), read with unknown owners after one of the
+  body's stored borrows has ended, is rejected as well, because nothing
+  proves it valid. Reads through a raw dereference, which `unsafe` code
+  answers for, and of storage the caller supplied through a reference
+  parameter are not counted.
 
 ```gti
 struct Label { std::string_view text; Label(std::string_view text) : text(text) {} };
