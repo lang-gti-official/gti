@@ -3413,14 +3413,13 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
          matches(site.instructions.back());
 }
 
-[[nodiscard]] MirVerificationResult
-verifyMirLoanState(const MirBody &body, std::size_t owner,
-                   const MirCarrierFlow &carried,
-                   std::span<const MirPersistentStorageAccess> hidden,
-                   std::vector<MirPersistentStorageAccess> *direct,
-                   const MirPersistentStorageEffectQuery *query,
-                   std::span<const SymbolId> persistent,
-                   MirPlaceObservationSink *observations) {
+[[nodiscard]] MirVerificationResult verifyMirLoanState(
+    const MirBody &body, std::size_t owner, const MirCarrierFlow &carried,
+    std::span<const MirPersistentStorageAccess> hidden,
+    std::vector<MirPersistentStorageAccess> *direct,
+    const MirPersistentStorageEffectQuery *query,
+    std::span<const SymbolId> persistent, MirPlaceObservationSink *observations,
+    const MirProgram *program = nullptr) {
   std::unordered_set<MirLoanId> baseCarrierLoans;
   if (body.kind == MirBodyKind::Constructor)
     for (const auto &block : body.blocks)
@@ -5700,19 +5699,53 @@ verifyMirLoanState(const MirBody &body, std::size_t owner,
               // Text-only static storage keeps no borrow of this body: neither
               // a body owner's text nor a borrow of a body value that holds
               // it, such as an accessor's receiver (L-OWN-02 phase 4).
+              // The program's text statics name it even where this body
+              // stores into it only through a callee.
               const bool textOnly =
                   target.kind == MirPlaceRootKind::Symbol &&
-                  std::any_of(body.places.begin(), body.places.end(),
-                              [&](const MirPlace &place) {
-                                return place.root == MirPlaceRootKind::Symbol &&
-                                       !place.capture &&
-                                       place.symbol == target.identity &&
-                                       place.projections.empty() &&
-                                       mirTextOnlyType(place.type);
-                              });
-              // A reference a call may keep is not text: the text its referent
-              // holds reaches the destination as its own loans.
-              const bool ownerBorrow = !passedToKeep.contains(loan);
+                  ((program && std::find(program->textStaticSymbols().begin(),
+                                         program->textStaticSymbols().end(),
+                                         target.identity) !=
+                                   program->textStaticSymbols().end()) ||
+                   std::any_of(body.places.begin(), body.places.end(),
+                               [&](const MirPlace &place) {
+                                 return place.root ==
+                                            MirPlaceRootKind::Symbol &&
+                                        !place.capture &&
+                                        place.symbol == target.identity &&
+                                        place.projections.empty() &&
+                                        mirTextOnlyType(place.type);
+                               }));
+              // A call's text result borrows what its signature ties it to,
+              // such as the whole receiver; a field read keeps only what that
+              // field holds. A reference a call may keep is not text: the
+              // text its referent holds reaches the destination as its own
+              // loans.
+              const bool callResult =
+                  instruction.kind != MirInstructionKind::Call &&
+                  (!instruction.operands.empty() &&
+                   instruction.operands.front().kind == MirOperandKind::Value &&
+                   [&] {
+                     const auto *value =
+                         body.findValue(instruction.operands.front().value);
+                     const auto *block =
+                         value ? body.findBlock(value->definitionBlock)
+                               : nullptr;
+                     if (!block)
+                       return false;
+                     for (const auto &candidate : block->instructions)
+                       if (candidate.id == value->definition)
+                         return candidate.kind == MirInstructionKind::Call;
+                     return false;
+                   }());
+              // A callee that stores what an argument holds stores the owner
+              // dependency of the text its fields hold: a loan designating
+              // those fields. A direct field read keeps only its own field.
+              const auto *designating = body.findLoan(loan);
+              const bool ownerBorrow =
+                  (callResult && !passedToKeep.contains(loan)) ||
+                  (instruction.kind == MirInstructionKind::Call &&
+                   designating && !designating->designatedFields.empty());
               if (textOnly ? !(text || (global && ownerBorrow))
                            : ((!text && !global &&
                                !bodyReference(instruction, target, loan) &&
@@ -8075,7 +8108,7 @@ verifyMirLoanFlow(const MirBody &body, std::size_t owner,
       return {};
   }
   auto result = verifyMirLoanState(body, owner, carried, hidden, direct, query,
-                                   persistent, observations);
+                                   persistent, observations, program);
   if (!loanKey.empty() && result.valid())
     reuse->rememberVerifiedFunction(std::move(loanKey));
   return result;

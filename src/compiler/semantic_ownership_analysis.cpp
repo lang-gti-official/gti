@@ -1906,19 +1906,15 @@ auto SemanticVisitor::Impl::finalizeTextDependentValues() -> void {
         (!semanticModel.hasAnalyzedFunctionBody(*callee->bodyDeclaration()) &&
          !boundPackageBody(*callee->bodyDeclaration())))
       continue;
-    // A contract names a text field or a payload-enum field's text payload;
-    // a path through a nested class field has none, so it may escape.
+    // A path names a text field or a payload-enum field's text payload; a
+    // path through a nested class field has none, so it may escape.
     SemanticType argumentType = semanticModel.typeOf(*relay.argument);
     if (argumentType.kind == SemanticType::Reference &&
         argumentType.arguments.size() == 1)
       argumentType = SemanticType(argumentType.arguments.front());
     const auto required = std::find_if(
         relay.paths.begin(), relay.paths.end(), [&](const auto &path) {
-          const auto entry =
-              contractPrefix(argumentType, path, relay.calleeFormal);
-          return !entry ||
-                 std::binary_search(callee->ownerlessTextFields.begin(),
-                                    callee->ownerlessTextFields.end(), *entry);
+          return !contractPrefix(argumentType, path, relay.calleeFormal);
         });
     if (required == relay.paths.end()) {
       found->second.consumed = true;
@@ -3291,26 +3287,6 @@ auto SemanticVisitor::Impl::finalizeTextFieldContracts() -> void {
              .field = symbolForDeclaration(member->second.symbol.declaration)});
       }
   }
-  // Finite monotone closure over exact (formal, field) pairs.
-  bool changed = true;
-  while (changed) {
-    changed = false;
-    for (const auto &use : requestSession.textFieldForwardUses) {
-      const FunctionInfo *callee = semanticModel.findFunction(use.callee);
-      if (callee == nullptr)
-        continue;
-      const auto fields = callee->ownerlessTextFields;
-      for (const auto &field : fields)
-        if (field.receiver == use.calleeFormal.receiver &&
-            (field.receiver || field.parameter == use.calleeFormal.parameter))
-          changed = requireOwnerlessTextField(
-                        use.caller, {.receiver = use.callerFormal.receiver,
-                                     .parameter = use.callerFormal.parameter,
-                                     .field = field.field,
-                                     .payload = field.payload}) ||
-                    changed;
-    }
-  }
 }
 
 auto SemanticVisitor::Impl::readsConstructedObject(
@@ -4311,101 +4287,11 @@ auto SemanticVisitor::Impl::recordOwnerlessTextCall(
 }
 
 auto SemanticVisitor::Impl::finalizeOwnerlessTextContracts() -> void {
-  // A relayed nested text value used other than through a field projection
-  // may let any text under the formal's prefix escape (L-OWN-02 phase 3).
-  for (const Expr *expression : requestSession.contractRelayOrder) {
-    auto &use = requestSession.contractRelayUses.at(expression);
-    if (!use.projected && use.function != nullptr)
-      (void)requireOwnerlessTextField(use.function, use.prefix);
-    use.projected = true;
-  }
+  // A relayed nested text value is checked as a borrow where it is used
+  // (L-OWN-02 phase 4); no field obligation is inferred for its callers.
+  for (const Expr *expression : requestSession.contractRelayOrder)
+    requestSession.contractRelayUses.at(expression).projected = true;
   finalizeTextFieldContracts();
-  const auto required = [&](const auto &use) {
-    const auto *target = semanticModel.findFunction(use.callee);
-    if (!target && instanceBaseModel)
-      target = instanceBaseModel->findFunction(use.callee);
-    return target &&
-           std::find(target->ownerlessTextParameters.begin(),
-                     target->ownerlessTextParameters.end(),
-                     use.parameter) != target->ownerlessTextParameters.end();
-  };
-  // Finite monotone closure over exact source formal indices. There is no
-  // recursive path expansion or declaration visitation order in this lattice.
-  bool changed = true;
-  while (changed) {
-    changed = false;
-    for (const auto &use : requestSession.ownerlessTextCallUses) {
-      if (!use.caller || !use.forwardedParameter || !required(use))
-        continue;
-      const auto *caller = semanticModel.findFunction(*use.caller);
-      if (!caller || caller->virtualMethod || caller->overrideMethod ||
-          caller->linkage != LanguageLinkage::Gti ||
-          std::find(caller->ownerlessTextParameters.begin(),
-                    caller->ownerlessTextParameters.end(),
-                    *use.forwardedParameter) !=
-              caller->ownerlessTextParameters.end())
-        continue;
-      if (*use.forwardedParameter >= caller->parameterTypes.size() ||
-          caller->parameterTypes[*use.forwardedParameter] != use.callerFormal)
-        continue;
-      FunctionInfo updated = *caller;
-      updated.ownerlessTextParameters.push_back(*use.forwardedParameter);
-      std::sort(updated.ownerlessTextParameters.begin(),
-                updated.ownerlessTextParameters.end());
-      semanticModel.record(*updated.declaration, std::move(updated));
-      changed = true;
-    }
-  }
-  for (auto &use : requestSession.ownerlessTextCallUses) {
-    if (use.diagnosed || use.ownerless || !required(use))
-      continue;
-    // The requirement is conditional on the selected concrete formal being
-    // text. Open bodies retain the obligation; their concrete instances are
-    // reanalyzed and independently verified rather than treating an unknown
-    // payload as a dynamic text view.
-    if (containsOpenTypeParameter(use.type))
-      continue;
-    const auto *caller =
-        use.caller ? semanticModel.findFunction(*use.caller) : nullptr;
-    if (caller && use.forwardedParameter &&
-        (*use.forwardedParameter >= caller->parameterTypes.size() ||
-         caller->parameterTypes[*use.forwardedParameter] != use.callerFormal))
-      continue;
-    if (caller && use.forwardedParameter &&
-        std::find(caller->ownerlessTextParameters.begin(),
-                  caller->ownerlessTextParameters.end(),
-                  *use.forwardedParameter) !=
-            caller->ownerlessTextParameters.end())
-      continue;
-    if (use.argument) {
-      const std::size_t before = diagnostics.size();
-      reportOwnerDependentTextStorage(
-          *use.argument, "passed to a function requiring ownerless text input",
-          use.capturedText);
-      // Name the formal whose body stores or forwards the view, so the
-      // obligation can be traced to its source.
-      const auto *callee = semanticModel.findFunction(use.callee);
-      if (diagnostics.size() > before && callee && callee->declaration &&
-          use.parameter < callee->declaration->parameters().size())
-        diagnostics.back().related.push_back(
-            {tokenSpan(callee->declaration->parameters()[use.parameter].name),
-             "This parameter requires ownerless text because the function "
-             "stores or forwards it."});
-    }
-    use.diagnosed = true;
-  }
-  for (auto &use : requestSession.ownerlessTextCallableUses) {
-    const auto *target = semanticModel.findFunction(use.target);
-    if (!target && instanceBaseModel)
-      target = instanceBaseModel->findFunction(use.target);
-    if (use.diagnosed || !target || target->ownerlessTextParameters.empty())
-      continue;
-    report(use.location,
-           "This callable conversion cannot preserve its ownerless text "
-           "input requirement; call the function directly.",
-           "GTI-S2045");
-    use.diagnosed = true;
-  }
 }
 
 auto SemanticVisitor::Impl::reportOwnerDependentTextStorage(

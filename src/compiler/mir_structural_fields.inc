@@ -334,7 +334,7 @@ MIR_RECEIPT_FIELDS(MirEmbeddingPlan, abiVersion, exports)
 MIR_RECEIPT_FIELDS(MirFieldDrop, field, symbol, type, requiresActiveCleanup)
 MIR_RECEIPT_FIELDS(
     MirFunctionContract, id, declaration, typeArguments, valueArguments, owner,
-    returnType, parameterTypes, ownerlessTextParameters, ownerlessTextFields,
+    returnType, parameterTypes,
     publishedTextFields, declaredStores, dependentTextReturn, parameterBindings,
     entryKind,
     entryArgumentAppendTarget, staticMember, receiverMutability,

@@ -3121,10 +3121,7 @@ bool isOwnerlessTextStorageProjection(const MirProgram &program,
           bool dependentInput = false;
           for (std::size_t parameter = 0;
                parameter < function.parameterTypes.size(); ++parameter)
-            if (textType(function.parameterTypes[parameter]) &&
-                std::find(function.ownerlessTextParameters.begin(),
-                          function.ownerlessTextParameters.end(),
-                          parameter) == function.ownerlessTextParameters.end())
+            if (textType(function.parameterTypes[parameter]))
               dependentInput = true;
           if (!dependentInput)
             continue;
@@ -3136,17 +3133,8 @@ bool isOwnerlessTextStorageProjection(const MirProgram &program,
             if (effect.destination.kind != MirPlaceRootKind::This ||
                 effect.source.kind != MirPlaceRootKind::Binding)
               continue;
-            const auto binding = std::find(function.parameterBindings.begin(),
-                                           function.parameterBindings.end(),
-                                           effect.source.identity);
-            if (binding == function.parameterBindings.end())
-              return false;
-            const auto parameter = static_cast<std::size_t>(
-                binding - function.parameterBindings.begin());
-            if (std::find(function.ownerlessTextParameters.begin(),
-                          function.ownerlessTextParameters.end(),
-                          parameter) == function.ownerlessTextParameters.end())
-              return false;
+            // A method may store a formal's text in the receiver.
+            return false;
           }
         }
       }

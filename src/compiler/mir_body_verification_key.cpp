@@ -445,8 +445,7 @@ private:
     fields(p.source(), p.contract());
   }
   void write(const SemanticOwnerlessTextContractProof &p) {
-    fields(p.source(), p.function(), p.parameters(), p.required(),
-           p.requiredFields(), p.published());
+    fields(p.source(), p.function(), p.parameters(), p.published());
     proofSnapshot(p.snapshot());
   }
   void write(const SemanticNoNormalBorrowResultProof &p) {

@@ -11071,12 +11071,6 @@ auto SemanticVisitor::Impl::publishCallableDeclaration(
     auto row = unit->checkedFunctions->find(function.name().position);
     if (row != unit->checkedFunctions->end()) {
       projected.requiresCThreadRuntime |= row->second.requiresCThreadRuntime;
-      for (auto index : row->second.ownerlessTextParameters) {
-        auto &required = projected.ownerlessTextParameters;
-        auto it = std::lower_bound(required.begin(), required.end(), index);
-        if (it == required.end() || *it != index)
-          required.insert(it, index);
-      }
     }
   }
   requestSession.hasCThreadRequirements |= projected.requiresCThreadRuntime;

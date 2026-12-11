@@ -244,8 +244,7 @@ std::string encodePackage(const PackageArchive &archive) {
                                   int(function.nativeEntry) << 1 |
                                   int(function.accessesStorage) << 2));
       field(bytes, function.borrowContract);
-      for (auto index : function.ownerlessTextParameters)
-        field(bytes, std::to_string(index));
+      // The retired ownerless text parameter list (L-OWN-02 phase 4): empty.
       field(bytes, "");
     }
     field(bytes, "");
@@ -492,7 +491,8 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
                    std::string::npos))
             throw std::invalid_argument("invalid checked borrow contract");
         }
-        auto &formals = row->second.ownerlessTextParameters;
+        // Retired ownerless text parameters, validated and discarded.
+        std::vector<std::size_t> formals;
         for (;;) {
           auto formal = takeField(bytes);
           if (formal.empty())
@@ -754,17 +754,12 @@ std::optional<CheckedPackageFunction> checkedFunction(const FunctionInfo &fn) {
     if (contract.empty())
       return std::nullopt;
   }
-  if (!fn.ownerlessTextFields.empty() || !fn.publishedTextFields.empty() ||
-      fn.returnedTextReference || fn.dependentTextReturn ||
-      !fn.rawBorrowContracts.empty() || fn.returnBorrowPlace ||
-      fn.restoresReferenceResult || !fn.restoredBorrowFields.empty() ||
-      fn.ownedPointeeProjection ||
-      (!fn.ownerlessTextParameters.empty() &&
-       fn.ownerlessTextParameters.back() >= 65536))
+  if (!fn.publishedTextFields.empty() || fn.returnedTextReference ||
+      fn.dependentTextReturn || !fn.rawBorrowContracts.empty() ||
+      fn.returnBorrowPlace || fn.restoresReferenceResult ||
+      !fn.restoredBorrowFields.empty() || fn.ownedPointeeProjection)
     return std::nullopt;
-  return CheckedPackageFunction{fn.requiresCThreadRuntime,
-                                fn.ownerlessTextParameters,
-                                std::move(contract)};
+  return CheckedPackageFunction{fn.requiresCThreadRuntime, std::move(contract)};
 }
 
 bool checkedFunctionSuffices(const FunctionInfo &fn,
@@ -792,8 +787,7 @@ bool checkedFunctionSuffices(const FunctionInfo &fn,
   return fn.bodyDeclaration() && fn.genericParameters.empty() &&
          !fn.parameterPack && !fn.virtualMethod && !fn.tracksCaller &&
          !fn.constexprFunction && fn.linkage == LanguageLinkage::Gti &&
-         fn.callableParameters.empty() && fn.ownerlessTextParameters.empty() &&
-         fn.ownerlessTextFields.empty() && fn.publishedTextFields.empty() &&
+         fn.callableParameters.empty() && fn.publishedTextFields.empty() &&
          !fn.dependentTextReturn &&
          std::ranges::none_of(instance.parameterTypes, text) && !movedResult;
 }
@@ -842,8 +836,7 @@ void collectCheckedFunctions(PackageArchive &archive,
         const auto *home = frontend.sourceGraph.findUnit(
             frontend.sourceGraph.sourceUnitForPath(body->name().source.text()));
         if (!home || !code.sourceScopes.contains(home->id) ||
-            fn->virtualMethod || row->requiresCThreadRuntime ||
-            !row->ownerlessTextParameters.empty())
+            fn->virtualMethod || row->requiresCThreadRuntime)
           continue;
         file =
             home->path.lexically_relative(owner.packageRoot).generic_string();

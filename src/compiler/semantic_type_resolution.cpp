@@ -24,8 +24,7 @@ bool compatibleExternCFunctions(const FunctionInfo &left,
          left.returnBorrowFields == right.returnBorrowFields &&
          left.completeReturnBorrow == right.completeReturnBorrow &&
          left.returnBorrowPlace == right.returnBorrowPlace &&
-         left.rawBorrowContracts == right.rawBorrowContracts &&
-         left.ownerlessTextParameters == right.ownerlessTextParameters;
+         left.rawBorrowContracts == right.rawBorrowContracts;
 }
 } // namespace
 

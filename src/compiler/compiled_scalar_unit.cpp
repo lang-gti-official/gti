@@ -418,9 +418,7 @@ std::string compiledScalarSymbol(std::string_view key) {
 }
 namespace {
 CompiledBorrowContract borrowContract(const MirFunctionInstance &function) {
-  if (!function.ownerlessTextParameters.empty() ||
-      !function.ownerlessTextFields.empty() ||
-      !function.publishedTextFields.empty() || function.dependentTextReturn ||
+  if (!function.publishedTextFields.empty() || function.dependentTextReturn ||
       function.returnBorrowPlace || function.restoresReferenceResult ||
       !function.restoredBorrowFields.empty() ||
       function.ownedPointeeProjection ||

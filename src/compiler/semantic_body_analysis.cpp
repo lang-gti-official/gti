@@ -695,11 +695,7 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
   concreteFunction.completeReturnBorrow.reset();
   concreteFunction.restoresReferenceResult = false;
   concreteFunction.restoredBorrowFields.clear();
-  // A generic formal's ownerless-text obligation binds only text-view
-  // instantiations; this concrete body records its own requirements and
-  // relays.
-  concreteFunction.ownerlessTextParameters.clear();
-  concreteFunction.ownerlessTextFields.clear();
+  // This concrete body records its own relays.
   concreteFunction.publishedTextFields.clear();
   const GenericSubstitution substitution{.types = instanceTypeSubstitution,
                                          .values = instanceValueSubstitution};
@@ -707,49 +703,6 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
       substituteType(concreteFunction.returnType, substitution);
   for (SemanticType &parameter : concreteFunction.parameterTypes) {
     parameter = substituteType(parameter, substitution);
-  }
-  // A generic class method's open field requirements bind exactly the fields
-  // that are text in this instance (L-OWN-02).
-  if (function->ownerClass != 0 &&
-      !classInfo(function->ownerClass).genericParameters.empty()) {
-    const SemanticType owner =
-        substituteType(openClassType(function->ownerClass), substitution);
-    for (const OwnerlessTextField &field : function->ownerlessTextFields) {
-      SemanticType type =
-          field.receiver ? owner
-          : field.parameter < concreteFunction.parameterTypes.size()
-              ? concreteFunction.parameterTypes[field.parameter]
-              : SemanticType::Unknown;
-      if (type.kind == SemanticType::Reference && type.arguments.size() == 1)
-        type = SemanticType(type.arguments.front());
-      if (contractTextPath(type, field))
-        concreteFunction.ownerlessTextFields.push_back(field);
-    }
-    // A type-parameter formal is opaque to the open analysis, so any use of
-    // it may let the whole value escape, as storing it in a container does:
-    // every text field and payload of a publishable instance type is
-    // required.
-    for (std::size_t index = 0; index < concreteFunction.parameterTypes.size();
-         ++index) {
-      if (!typeParameterFormal(*function, index) ||
-          function->bodyDeclaration() == nullptr ||
-          !readOnlyTextFieldFormal(*function->bodyDeclaration(),
-                                   concreteFunction.parameterTypes, index))
-        continue;
-      SemanticType type = concreteFunction.parameterTypes[index];
-      if (type.kind == SemanticType::Reference && type.arguments.size() == 1)
-        type = SemanticType(type.arguments.front());
-      if (!textPublicationOwner(type))
-        continue;
-      for (const SymbolId field : directTextFieldSymbols(type))
-        concreteFunction.ownerlessTextFields.push_back(
-            {.parameter = index, .field = field});
-      for (const auto &payload : textPayloadFields(type, {.parameter = index}))
-        concreteFunction.ownerlessTextFields.push_back(payload);
-    }
-    auto &fields = concreteFunction.ownerlessTextFields;
-    std::sort(fields.begin(), fields.end());
-    fields.erase(std::unique(fields.begin(), fields.end()), fields.end());
   }
   for (AppliedConceptRequirement &requirement : concreteFunction.requirements) {
     for (SemanticType &argument : requirement.arguments) {
