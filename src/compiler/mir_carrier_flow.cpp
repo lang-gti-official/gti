@@ -3690,9 +3690,58 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           !intrinsicEffects.invokesRuntime && !intrinsicEffects.allocates &&
           !intrinsicEffects.dropsValue && !intrinsicEffects.maySynchronize;
       const bool scalarMemoryAccess = scalarStore || scalarRead;
+      // A base initializer runs the base constructor on the base subobject:
+      // what that constructor keeps of its parameters reaches the subobject
+      // (this object) or a global, as at a construction (L-OWN-02 phase 4).
+      const bool modeledBase = [&] {
+        if (instruction.kind != MirInstructionKind::InitializeBase ||
+            !program || !instruction.constructorTarget ||
+            !instruction.destination)
+          return false;
+        const auto *base =
+            program->findConstructorInstance(*instruction.constructorTarget);
+        if (!base || instruction.operands.size() != base->parameterTypes.size())
+          return false;
+        const auto effects = deriveConstructorEffects(*base, context);
+        if (!effects.complete)
+          return false;
+        const auto destination = storage(body, state, *instruction.destination);
+        if (!destination)
+          return false;
+        std::vector<std::pair<std::vector<Root>, Fact>> writes;
+        for (const auto &effect : effects.effects) {
+          if (effect.source.kind == MirPlaceRootKind::This)
+            continue;
+          const auto index = mirRetainingParameterIndex(
+              base->body, base->parameterTypes, base->parameterBindings,
+              effect.source);
+          if (!index || *index >= instruction.operands.size())
+            return false;
+          const auto held =
+              operandFact(body, state, instruction.operands[*index]);
+          if (!held)
+            return false;
+          if (effect.destination.kind == MirPlaceRootKind::This)
+            writes.emplace_back(destination->roots, held);
+          else if (effect.destination.kind == MirPlaceRootKind::Symbol)
+            writes.emplace_back(std::vector<Root>{effect.destination}, held);
+          else
+            return false;
+        }
+        for (const auto &[roots, held] : writes) {
+          record(result.storeInputs, instruction.id, held);
+          for (const auto &root : roots) {
+            record(result.storeInputsByTarget[instruction.id], root, held);
+            join(state.roots.emplace(root, Fact{}).first->second, held);
+            result.storeTargets[instruction.id].push_back(root);
+          }
+        }
+        return true;
+      }();
       if (instruction.rawMemoryAccess ||
           instruction.kind == MirInstructionKind::CallBody ||
-          instruction.kind == MirInstructionKind::InitializeBase ||
+          (instruction.kind == MirInstructionKind::InitializeBase &&
+           !modeledBase) ||
           instruction.kind == MirInstructionKind::AllocateObject ||
           instruction.kind == MirInstructionKind::Modify ||
           instruction.kind == MirInstructionKind::EnsureThreadLocal ||
