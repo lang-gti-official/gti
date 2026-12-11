@@ -1,4 +1,4 @@
-// Captured text borrows owner: captured text escapes are rejected at source.
+// Captured text borrows owner: a closure's text result keeps its owner; a use after the owner ends is rejected (L-OWN-02 phase 4).
 import std.string;
 import std.functional;
 struct Note {
@@ -27,7 +27,7 @@ std::string_view call<F>(F view) { return view(); }
 int sameScope(std::string_view v) {
   auto f = [v]() -> std::string_view { return v; };
   mut std::string_view later = "";
-  later = f();  //~ ERROR GTI-S2045
+  later = f();
   return int(later.size());
 }
 int outerScope() {
@@ -36,8 +36,8 @@ int outerScope() {
     std::string inner{"temporary"};
     std::string_view w = inner.view();
     auto h = [w]() -> std::string_view { return w; };
-    outer = h();  //~ ERROR GTI-S2045
+    outer = h();
   }
-  return int(outer.size());
+  return int(outer.size());  //~ ERROR GTI-S2017
 }
 int main() { return sameScope("x") + outerScope(); }

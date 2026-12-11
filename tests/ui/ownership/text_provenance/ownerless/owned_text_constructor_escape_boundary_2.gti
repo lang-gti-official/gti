@@ -1,17 +1,17 @@
-// Owned text constructor escape boundary: raw construction also cannot publish an escaping dynamic text input.
+// Owned text constructor escape boundary: raw construction through a constructor that stores its text in a global is rejected at the construction with a local owner's text (L-OWN-02 phase 4).
 import std.memory;
 import std.string;
 mut std::string_view escaped = "";
 struct Label {
   std::string_view text;
-  Label(std::string_view input) : text(input) { escaped = input; }  //~ ERROR GTI-S2045
+  Label(std::string_view input) : text(input) { escaped = input; }
 };
 int main() {
   std::string owner{"borrowed"};
   mut std::uninitialized<Label> storage{};
   unsafe {
     Label* address = storage.data();
-    std::construct_at<Label, std::string_view>(address, owner.view());
+    std::construct_at<Label, std::string_view>(address, owner.view());  //~ ERROR GTI-S2045
   }
   return escaped == "borrowed" ? 0 : 1;
 }

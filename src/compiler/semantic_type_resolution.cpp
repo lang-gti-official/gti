@@ -3060,8 +3060,11 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
           constructedClass->members.find(
               initializer->target.name.last().lexeme) ==
               constructedClass->members.end();
-      reportOwnerDependentTextStorage(
-          *argument, "passed to a constructor that stores it in a field");
+      const std::size_t before = diagnostics.size();
+      reportUnrepresentedTextStorage(
+          **argument, "passed to a constructor that stores it in a field");
+      if (diagnostics.size() == before)
+        continue;
       diagnostics.back().related.push_back(
           {tokenSpan(initializer->target.name.last()),
            baseInitializer

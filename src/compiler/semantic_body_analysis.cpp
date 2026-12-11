@@ -2711,17 +2711,6 @@ auto SemanticVisitor::Impl::visitConstructorDecl(const ConstructorDecl &stmt)
                           LocalTextEscapeKind::Storage,
                           "stored in a constructor field");
     if (field != nullptr && initializer.arguments.size() == 1 &&
-        (fieldType.kind == SemanticType::StringView ||
-         fieldType.kind == SemanticType::CString) &&
-        isOwnerDependentTextExpression(initializer.arguments.front()) &&
-        std::none_of(ownerlessInputs.begin(), ownerlessInputs.end(),
-                     [&](const auto &input) {
-                       return input.initializer == &initializer;
-                     })) {
-      reportOwnerDependentTextStorage(initializer.arguments.front(),
-                                      "stored in a constructor field");
-    }
-    if (field != nullptr && initializer.arguments.size() == 1 &&
         fieldType.kind == SemanticType::Reference) {
       forceProgramStorageBoundaryAccess(initializer.arguments.front());
       validateReferenceBinding(fieldType, valueType,
@@ -8178,11 +8167,8 @@ auto SemanticVisitor::Impl::visitAssignExpr(const Assign &expr) -> void {
   const bool textTarget =
       simpleAssignment && (targetType.kind == SemanticType::StringView ||
                            targetType.kind == SemanticType::CString);
-  if (textTarget && !capturedTextViews(expr.value().get()).empty())
-    reportOwnerDependentTextStorage(expr.value(),
-                                    "assigned into an existing binding");
-  else if (const auto targetView =
-               simpleAssignment ? localTextView(symbol) : std::nullopt)
+  if (const auto targetView =
+          simpleAssignment ? localTextView(symbol) : std::nullopt)
     noteLocalTextFlow(expr.value(), *targetView);
   else if (textTarget)
     noteLocalTextEscape(expr.value(), LocalTextEscapeKind::Storage,
@@ -8194,39 +8180,6 @@ auto SemanticVisitor::Impl::visitAssignExpr(const Assign &expr) -> void {
   // matches a local value.
   const bool trackedTextSlot =
       textTarget && !symbol.lambdaCapture && localTextView(symbol).has_value();
-  const bool requiresOwnerlessFormal =
-      textTarget && !trackedTextSlot &&
-      requireOwnerlessTextParameter(expr.value());
-  // A source call may select a text element from an inline array whose
-  // actual contents are all ownerless. Its argument relation describes
-  // capacity, not the caller's current contents. MIR reconstructs the
-  // returned element and independently checks this persistent store.
-  const bool mirArrayResult = [&] {
-    if (!textTarget || trackedTextSlot)
-      return false;
-    const Expr *value = expr.value().get();
-    while (const auto *group = exprAs<Grouping>(value))
-      value = group->expression().get();
-    const auto *call = exprAs<Call>(value);
-    const auto *resolved = call ? semanticModel.findCall(*call) : nullptr;
-    const auto *target =
-        resolved ? semanticModel.findFunction(resolved->function) : nullptr;
-    if (!resolved || !target || !target->bodyDeclaration() ||
-        target->linkage != LanguageLinkage::Gti || target->virtualMethod ||
-        target->overrideMethod ||
-        resolved->borrowOrigin != BorrowOriginKind::Argument ||
-        !resolved->borrowFields.empty() ||
-        resolved->borrowArgument >= resolved->parameterTypes.size())
-      return false;
-    const auto &formal = resolved->parameterTypes[resolved->borrowArgument];
-    return formal.kind == SemanticType::Array;
-  }();
-  if (textTarget && !trackedTextSlot &&
-      isOwnerDependentTextExpression(expr.value()) &&
-      !requiresOwnerlessFormal && !mirArrayResult) {
-    reportOwnerDependentTextStorage(expr.value(),
-                                    "assigned into an existing binding");
-  }
   // Recursive RHS analysis can merge short-circuit branch scopes and move
   // their Symbol storage. Re-resolve the assignment place before retaining
   // or comparing any pointer-backed SemanticPlace state.
@@ -8490,11 +8443,7 @@ auto SemanticVisitor::Impl::analyzeCollectionInitializer(
     }
     if ((elementType.kind == SemanticType::StringView ||
          elementType.kind == SemanticType::CString) &&
-        isOwnerDependentTextExpression(element)) {
-      reportOwnerDependentTextStorage(element, "stored in a collection");
-      valid = false;
-    } else if (elementType.kind == SemanticType::StringView ||
-               elementType.kind == SemanticType::CString) {
+        !isOwnerDependentTextExpression(element)) {
       noteLocalTextEscape(element, LocalTextEscapeKind::Storage,
                           "stored in a collection");
     }
@@ -8571,17 +8520,10 @@ auto SemanticVisitor::Impl::visitArrayInitializerExpr(
 
   for (const ExprPtr &element : expr.elements()) {
     const SemanticType valueType = analyzeInitializer(element, elementType);
+    // MIR retains an aggregate's complete owner set (L-OWN-02 phase 4).
     if ((elementType.kind == SemanticType::StringView ||
          elementType.kind == SemanticType::CString) &&
-        isOwnerDependentTextExpression(element)) {
-      // Executable function bodies retain the aggregate's complete owner
-      // set in MIR. Initializer/default-argument contexts still require the
-      // existing ownerless contract; lexical nesting alone grants no escape.
-      if (!currentFunctionDeclaration || functionDepth == 0 ||
-          analyzingFieldInitializer || analyzingDefaultArgument)
-        reportOwnerDependentTextStorage(element, "nested in a fixed array");
-    } else if (elementType.kind == SemanticType::StringView ||
-               elementType.kind == SemanticType::CString) {
+        !isOwnerDependentTextExpression(element)) {
       noteLocalTextEscape(element, LocalTextEscapeKind::Storage,
                           "nested in a fixed array");
     }
@@ -11000,16 +10942,6 @@ auto SemanticVisitor::Impl::analyzeDesignatedInitializer(
                                .origin = BorrowOriginKind::Argument,
                                .parameter = index,
                                .access = AccessMode::ReadOnly});
-      } else {
-        reportOwnerDependentTextStorage(expr.arguments()[i],
-                                        "stored in a field");
-        if (restrictedOwner)
-          diagnostics.back().hints.insert(
-              diagnostics.back().hints.begin(),
-              "A struct with a destructor, or a field default that reads the "
-              "object, keeps its text fields ownerless, because that code "
-              "reads them outside the body that created the value.");
-        valid = false;
       }
     }
     semanticModel.recordOccurrence(
@@ -11201,14 +11133,6 @@ auto SemanticVisitor::Impl::visitDereferenceSetExpr(const DereferenceSet &expr)
        valueTarget.kind == SemanticType::CString))
     noteLocalTextEscape(expr.value(), LocalTextEscapeKind::Storage,
                         "assigned through a checked reference");
-  if (simpleAssignment && ownerType.kind != SemanticType::RawPointer &&
-      (valueTarget.kind == SemanticType::StringView ||
-       valueTarget.kind == SemanticType::CString) &&
-      isOwnerDependentTextExpression(expr.value()) &&
-      !requireOwnerlessTextParameter(expr.value())) {
-    reportOwnerDependentTextStorage(expr.value(),
-                                    "assigned through a checked reference");
-  }
   if (!mutableTarget) {
     report(expr.dereference(),
            ownerType.kind == SemanticType::RawPointer
@@ -11281,14 +11205,6 @@ auto SemanticVisitor::Impl::visitPlaceSetExpr(const PlaceSet &expr) -> void {
                            targetType.kind == SemanticType::CString))
     noteLocalTextEscape(expr.value(), LocalTextEscapeKind::Storage,
                         "assigned through a checked reference");
-  if (simpleAssignment &&
-      (targetType.kind == SemanticType::StringView ||
-       targetType.kind == SemanticType::CString) &&
-      isOwnerDependentTextExpression(expr.value()) &&
-      !requireOwnerlessTextParameter(expr.value())) {
-    reportOwnerDependentTextStorage(expr.value(),
-                                    "assigned through a checked reference");
-  }
   if (targetType == SemanticType::Unknown) {
     currentType = SemanticType::Unknown;
     return;
@@ -11832,15 +11748,6 @@ auto SemanticVisitor::Impl::visitIndexSetExpr(const IndexSet &expr) -> void {
        elementType.kind == SemanticType::CString))
     noteLocalTextEscape(expr.value(), LocalTextEscapeKind::Storage,
                         "assigned through a checked index");
-  if (simpleAssignment && !retainingReceiver &&
-      objectType.kind != SemanticType::RawPointer &&
-      (elementType.kind == SemanticType::StringView ||
-       elementType.kind == SemanticType::CString) &&
-      isOwnerDependentTextExpression(expr.value()) &&
-      !requireOwnerlessTextParameter(expr.value())) {
-    reportOwnerDependentTextStorage(expr.value(),
-                                    "assigned through a checked index");
-  }
   if (simpleAssignment && !valueAssignable) {
     report(expressionToken(expr.value()),
            "Cannot assign a value of type '" + typeSpelling(valueType) +
@@ -14192,13 +14099,6 @@ auto SemanticVisitor::Impl::visitSetExpr(const Set &expr) -> void {
                            targetType.kind == SemanticType::CString))
     noteLocalTextEscape(expr.value(), LocalTextEscapeKind::Storage,
                         "stored in a field");
-  if (simpleAssignment && !retainingReceiver &&
-      (targetType.kind == SemanticType::StringView ||
-       targetType.kind == SemanticType::CString) &&
-      isOwnerDependentTextExpression(expr.value()) &&
-      !requireOwnerlessTextParameter(expr.value())) {
-    reportOwnerDependentTextStorage(expr.value(), "stored in a field");
-  }
   const bool directSelfMove =
       samePlace(targetPlace, movedSourcePlace(expr.value()));
   if (directSelfMove) {

@@ -1,4 +1,6 @@
-// Constructor text storage contracts: constructor field storage cannot erase a dynamic text owner.
+// Constructor text storage contracts: a constructor cannot yet keep a view of
+// a reference parameter's referent in a text field; even declared lifetimes do
+// not represent that store (gti#976).
 import std.string;
 import std.utility;
 import std.memory;
@@ -20,3 +22,4 @@ struct Borrowed {
   std::size_t size() { return this.text.size(); }
 };
 struct Computed { std::string_view text; Computed(std::string& owner) : text(owner.view()) {} };  //~ ERROR GTI-S2045
+int main() { std::string owner{"text"}; Computed computed{owner}; return int(computed.text.size()) - 4; }

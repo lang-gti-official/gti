@@ -5733,19 +5733,66 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                                : nullptr;
                      if (!block)
                        return false;
-                     for (const auto &candidate : block->instructions)
-                       if (candidate.id == value->definition)
-                         return candidate.kind == MirInstructionKind::Call;
+                     for (const auto &candidate : block->instructions) {
+                       if (candidate.id != value->definition)
+                         continue;
+                       if (candidate.kind == MirInstructionKind::Call)
+                         return true;
+                       // A read through a reference a call returned, such
+                       // as an accessor's `T&`, reads that call's result.
+                       if (candidate.kind != MirInstructionKind::Load ||
+                           candidate.operands.size() != 1)
+                         return false;
+                       const auto *read =
+                           body.findPlace(candidate.operands.front().place);
+                       const auto *through =
+                           read && read->root == MirPlaceRootKind::Loan
+                               ? body.findLoan(read->loan)
+                               : nullptr;
+                       return through &&
+                              through->kind == MirLoanKind::CallResult;
+                     }
                      return false;
                    }());
               // A callee that stores what an argument holds stores the owner
               // dependency of the text its fields hold: a loan designating
               // those fields. A direct field read keeps only its own field.
               const auto *designating = body.findLoan(loan);
+              // The field a direct read stores, through a load or a copy.
+              const auto readField = [&]() -> SymbolId {
+                if (instruction.operands.empty())
+                  return 0;
+                const MirOperand *operand = &instruction.operands.front();
+                if (operand->kind == MirOperandKind::Value)
+                  if (const auto *value = body.findValue(operand->value))
+                    if (const auto *block =
+                            body.findBlock(value->definitionBlock))
+                      for (const auto &candidate : block->instructions)
+                        if (candidate.id == value->definition &&
+                            candidate.kind == MirInstructionKind::Load &&
+                            candidate.operands.size() == 1)
+                          operand = &candidate.operands.front();
+                const auto *place = operand->kind != MirOperandKind::Value
+                                        ? body.findPlace(operand->place)
+                                        : nullptr;
+                return place && !place->projections.empty() &&
+                               place->projections.back().kind ==
+                                   MirProjectionKind::Field
+                           ? place->projections.back().field
+                           : 0;
+              }();
               const bool ownerBorrow =
                   (callResult && !passedToKeep.contains(loan)) ||
-                  (instruction.kind == MirInstructionKind::Call &&
-                   designating && !designating->designatedFields.empty());
+                  (designating && !designating->designatedFields.empty() &&
+                   (instruction.kind == MirInstructionKind::Call ||
+                    (readField != 0 &&
+                     std::find(designating->designatedFields.begin(),
+                               designating->designatedFields.end(),
+                               readField) !=
+                         designating->designatedFields.end()) ||
+                    // A whole text value's loans are its text's owners.
+                    (readField == 0 && !instruction.operands.empty() &&
+                     mirTextOnlyType(instruction.operands.front().type))));
               if (textOnly ? !(text || (global && ownerBorrow))
                            : ((!text && !global &&
                                !bodyReference(instruction, target, loan) &&

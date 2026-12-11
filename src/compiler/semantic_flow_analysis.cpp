@@ -8145,9 +8145,6 @@ auto SemanticVisitor::Impl::analyzePayloadConstruction(
                                .origin = BorrowOriginKind::Argument,
                                .parameter = index,
                                .access = AccessMode::ReadOnly});
-      else
-        reportOwnerDependentTextStorage(call.arguments()[index],
-                                        "stored in a payload-enum field");
     }
     if (actual != SemanticType::Unknown &&
         !callArgumentMatches(enumerator.payloadTypes[index], actual,

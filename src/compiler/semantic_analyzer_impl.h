@@ -3038,12 +3038,11 @@ private:
                                    const ExprPtr &argument,
                                    SymbolId payload = 0);
 
-  void reportOwnerDependentTextStorage(const ExprPtr &expression,
-                                       std::string_view destination,
-                                       bool capturedText = false);
-  void reportOwnerDependentTextStorage(const Expr &expression,
-                                       std::string_view destination,
-                                       bool capturedText = false);
+  // A store of text that no MIR relay represents yet, such as a field a base
+  // initializer stores: rejected at source until it is represented.
+  void reportUnrepresentedTextStorage(const Expr &expression,
+                                      std::string_view destination,
+                                      bool capturedText = false);
   // Whether rejected text is a lambda's text over its captures, whose owner
   // has no name, and the hint and return diagnostic that say so.
   [[nodiscard]] bool capturedTextValue(const Expr &expression) const;

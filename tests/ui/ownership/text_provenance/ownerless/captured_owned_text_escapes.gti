@@ -7,7 +7,7 @@ mut std::string_view last = "";
 
 void fromFormal(std::string_view input) {
   std::string_view copy = input;
-  auto global = [copy]() -> void { last = copy; };  //~ ERROR GTI-S2045
+  auto global = [copy]() -> void { last = copy; };
   global();
 }
 
@@ -20,7 +20,7 @@ std::string_view relay(std::string_view input) {
 int main() {
   mut std::string_view changed = "literal";
   changed = "other";
-  auto keep = [changed]() -> void { last = changed; };  //~ ERROR GTI-S2045
+  auto keep = [changed]() -> void { last = changed; };
   keep();
   fromFormal("literal");
   std::println(relay("x"));

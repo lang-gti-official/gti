@@ -2107,6 +2107,11 @@ assumedWrites(AnalysisContext &context, const MirBody &body, const State &state,
       destinations.insert(referent->roots.begin(), referent->roots.end());
       continue;
     }
+    // A global the callee stores into is that global here as well.
+    if (target.kind == MirPlaceRootKind::Symbol) {
+      destinations.insert(target);
+      continue;
+    }
     const auto *input = actual(target);
     const auto storage =
         input ? operandStorage(body, state, *input) : std::nullopt;
@@ -3445,7 +3450,11 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       if (noStoreDestination && instruction.kind == MirInstructionKind::Call)
         checkedCallEffects = true;
       bool assumedEffects = false;
-      if (program && !symbolicSummary &&
+      // A symbolic summary models a closure call's stores too: they are
+      // the enclosing function's own (L-OWN-02 phase 4).
+      if (program &&
+          (!symbolicSummary || (instruction.kind == MirInstructionKind::Call &&
+                                instruction.lambdaTarget)) &&
           ((instruction.kind == MirInstructionKind::Call &&
             (!checkedCallEffects || unmappedWrites)) ||
            instruction.kind == MirInstructionKind::Drop) &&

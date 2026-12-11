@@ -3756,7 +3756,7 @@ auto SemanticVisitor::Impl::finalizeCapturedText() -> bool {
       continue;
     switch (escape.kind) {
     case LocalTextEscapeKind::Storage:
-      reportOwnerDependentTextStorage(*escape.value, escape.destination);
+      // A store is checked as a borrow in MIR (L-OWN-02 phase 4).
       break;
     case LocalTextEscapeKind::Return:
       reportCapturedTextReturn(*escape.value);
@@ -4213,12 +4213,8 @@ auto SemanticVisitor::Impl::publishTextCallResult(const Call &call,
         argument == nullptr ||
         (!conditionalText && !isOwnerDependentTextExpression(*argument)))
       continue;
-    if (provisional) {
-      if (!requireOwnerlessTextParameter(*argument) && !conditionalText)
-        reportOwnerDependentTextStorage(
-            *argument, "passed to a recursive call whose result may hold it");
+    if (provisional)
       continue;
-    }
     for (const auto &entry : callee.publishedTextFields) {
       if (entry.parameter != parameter ||
           !directTextField(resolved.returnType, entry.field, conditionalText))
@@ -4226,13 +4222,9 @@ auto SemanticVisitor::Impl::publishTextCallResult(const Call &call,
       if (relayReturnedTextFormal(call, resolved.returnType, nullptr, *argument,
                                   entry.field))
         continue;
-      if (requireOwnerlessTextParameter(*argument) || conditionalText)
+      if (requireOwnerlessTextParameter(*argument) || conditionalText ||
+          textFieldOwnerDependency(*argument, entry.field).empty())
         break;
-      if (textFieldOwnerDependency(*argument, entry.field).empty()) {
-        reportOwnerDependentTextStorage(
-            *argument, "passed to a function that returns it in a field");
-        break;
-      }
       published.push_back({.resultFields = {entry.field},
                            .origin = BorrowOriginKind::Argument,
                            .parameter = parameter,
@@ -4294,14 +4286,7 @@ auto SemanticVisitor::Impl::finalizeOwnerlessTextContracts() -> void {
   finalizeTextFieldContracts();
 }
 
-auto SemanticVisitor::Impl::reportOwnerDependentTextStorage(
-    const ExprPtr &expression, std::string_view destination, bool capturedText)
-    -> void {
-  if (expression)
-    reportOwnerDependentTextStorage(*expression, destination, capturedText);
-}
-
-auto SemanticVisitor::Impl::reportOwnerDependentTextStorage(
+auto SemanticVisitor::Impl::reportUnrepresentedTextStorage(
     const Expr &expression, std::string_view destination, bool capturedText)
     -> void {
   const ExpressionInfo *info = semanticModel.findExpression(expression);
@@ -13990,12 +13975,6 @@ auto SemanticVisitor::Impl::analyzeRestoringIntrinsicCall(
     return;
   }
   for (const ExprPtr &argument : expr.arguments()) {
-    if (isOwnerDependentTextExpression(argument)) {
-      reportOwnerDependentTextStorage(argument,
-                                      "exchanged through a mutable reference");
-      currentType = SemanticType::Unknown;
-      return;
-    }
     noteLocalTextEscape(argument, LocalTextEscapeKind::Storage,
                         "exchanged through a mutable reference");
   }
@@ -14550,10 +14529,7 @@ auto SemanticVisitor::Impl::analyzeIntrinsicCall(
                                  element.kind == SemanticType::CString)) {
         for (std::size_t index = argumentOffset;
              index < expr.arguments().size(); ++index) {
-          if (isOwnerDependentTextExpression(expr.arguments()[index])) {
-            reportOwnerDependentTextStorage(expr.arguments()[index],
-                                            "nested in raw storage");
-          } else {
+          {
             noteLocalTextEscape(expr.arguments()[index],
                                 LocalTextEscapeKind::Storage,
                                 "nested in raw storage");
@@ -16065,13 +16041,8 @@ auto SemanticVisitor::Impl::analyzeOptionalStorageIntrinsicCall(
   }
 
   if (constructing) {
-    if ((elementType.kind == SemanticType::StringView ||
-         elementType.kind == SemanticType::CString) &&
-        isOwnerDependentTextExpression(expr.arguments()[1])) {
-      reportOwnerDependentTextStorage(expr.arguments()[1],
-                                      "nested in optional storage");
-    } else if (elementType.kind == SemanticType::StringView ||
-               elementType.kind == SemanticType::CString) {
+    if (elementType.kind == SemanticType::StringView ||
+        elementType.kind == SemanticType::CString) {
       noteLocalTextEscape(expr.arguments()[1], LocalTextEscapeKind::Storage,
                           "nested in optional storage");
     }

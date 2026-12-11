@@ -533,7 +533,9 @@ int main() {
   }
   Two two = Two::both(input.view(), "fixed");
   switch (two) {
-  case Two::both(first, second): kept = second; size = size + first.size(); break;
+  // Both payloads share the value's owner (one lifetime, as in Rust), so the
+  // literal one stays local too.
+  case Two::both(first, second): size = size + first.size() + second.size() - 5; break;
   case Two::none: break;
   }
   Word literal = Word::text("literal");
@@ -612,8 +614,9 @@ int main() {
        "GTI-S2045", "a reference cannot yet bind a dependent payload"},
       {"Word word = Word::text(input.view()); take(word);", "GTI-S2045",
        "a dependent payload value cannot be passed"},
-      {"Word word = Word::text(std::string(\"x\").view());", "GTI-S2045",
-       "a temporary owner cannot outlive its payload"},
+      {"Word word = Word::text(std::string(\"x\").view()); switch (word) { "
+       "case Word::text(value): break; case Word::count(value): break; }",
+       "GTI-S2017", "a temporary owner cannot outlive its payload"},
       {"Two two = Two::both(input.view(), other.view());", "GTI-S2045",
        "a payload value holds dynamic text from one owner"},
       {"Word word = Word::text(input.view()); switch (std::move(word)) { case "

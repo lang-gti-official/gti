@@ -1,4 +1,4 @@
-// Text reference relays: a relayed view is checked at source: kept = t.ref();.
+// Text reference relays: text read through a returned reference borrows the receiver, so a local owner's text cannot reach a global: kept = t.ref();.
 import std.string;
 mut std::string_view kept = "";
 class Token {
@@ -19,5 +19,5 @@ public:
 };
 void keep(Token& token) { kept = token.ref(); }
 uint64_t width(Token& token) { return token.ref().size(); }
-int run() { mut std::string input{"input"}; Token t = Token(input.view(), 1); kept = t.ref(); return 0; }  //~ ERROR GTI-S2045
+int run() { std::string input{"input"}; Token t = Token(input.view(), 1); kept = t.ref(); return 0; } //~ ERROR GTI-S2045
 int main() { return run(); }
