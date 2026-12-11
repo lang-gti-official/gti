@@ -38,6 +38,12 @@ mirHasMutableRetainingDestination(const MirProgram &program,
 [[nodiscard]] bool directTextPath(const MirProgram &program,
                                   const SemanticType &type,
                                   std::span<const SymbolId> path);
+// Whether a constructor stores text a formal holds in a field of its object,
+// directly or through a class formal: its clients verify those relays
+// against its field initializers.
+[[nodiscard]] bool
+constructorStoresTextInputs(const MirProgram &program,
+                            const MirConstructorInstance &constructor);
 // The formal that alone initializes the text field path `path` of the
 // constructor's class, when that formal reaches no other text initializer.
 [[nodiscard]] std::optional<std::size_t>

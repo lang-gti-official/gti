@@ -94,8 +94,17 @@ projectPackageEntries(const SourceGraph &graph, const SemanticModel &model,
         function ? packageRetention(*function, carriers.retainingStores(f.id))
                  : std::nullopt;
     // A caller inspects the body of a function that copies what an argument
-    // holds or returns a reference to a value that an owner holds.
+    // holds or returns a reference to a value that an owner holds, and of one
+    // that relays text into its result, whose relays it verifies.
     if (!retention || mir_detail::copiedReferenceParameter(*function) ||
+        !function->publishedTextFields.empty() ||
+        function->dependentTextReturn ||
+        mir_detail::mirTypeMayCarryTextOrReference(mir, function->returnType) ||
+        std::ranges::any_of(function->parameterTypes,
+                            [&](const auto &type) {
+                              return mir_detail::mirTypeMayCarryTextOrReference(
+                                  mir, type);
+                            }) ||
         ((function->returnType.kind == SemanticType::Reference ||
           function->returnBorrowOrigin != BorrowOriginKind::None) &&
          std::ranges::any_of(function->body.loans, [&](const auto &loan) {
@@ -143,10 +152,20 @@ projectPackageEntries(const SourceGraph &graph, const SemanticModel &model,
     if (c.definitionKind != MirDefinitionKind::Source ||
         !c.mayRaiseDefinedFailure || c.dispatchState ||
         !silent(summaries.constructors, c.id, c.owner, c.body) ||
-        std::ranges::any_of(c.parameterTypes, [](const auto &type) {
-          return type.kind == SemanticType::Lambda ||
-                 type.kind == SemanticType::FunctionItem;
-        }))
+        std::ranges::any_of(c.parameterTypes,
+                            [](const auto &type) {
+                              return type.kind == SemanticType::Lambda ||
+                                     type.kind == SemanticType::FunctionItem;
+                            }) ||
+        // A constructor that stores a formal's text in a field, or builds a
+        // value that can carry text (its copy and move included): a client
+        // verifies text relays against its field initializers, so it stays
+        // a source body there.
+        mir_detail::constructorStoresTextInputs(mir, c) || [&] {
+          const auto *owner = mir.findClassInstance(c.owner);
+          return !owner ||
+                 mir_detail::mirTypeMayCarryTextOrReference(mir, owner->type);
+        }())
       continue;
     const auto retention = carriers.packageConstructor(c.id);
     if (!retention)

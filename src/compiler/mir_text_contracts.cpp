@@ -3002,6 +3002,14 @@ dependentTextRelayPath(const MirProgram &program,
   return std::nullopt;
 }
 
+bool constructorStoresTextInputs(const MirProgram &program,
+                                 const MirConstructorInstance &constructor) {
+  TextContracts contracts(program);
+  const auto inputs = contracts.initializerTextInputs(constructor, false);
+  return !inputs.requirements.empty() || !inputs.fields.empty() ||
+         !inputs.fieldRelays.empty();
+}
+
 std::optional<std::size_t>
 dependentTextFieldFormal(const MirProgram &program,
                          const MirConstructorInstance &constructor,
