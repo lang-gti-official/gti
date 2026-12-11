@@ -1305,14 +1305,15 @@ ordinary lookup. Private homonyms in unrelated modules cannot select a different
 stored origin or ownerless-text contract; scoped context restoration also keeps
 recursive summaries and later caller analysis independent of import order.
 
-`ownerlessTextConstructorInputs`, the pre-body input contract checked at each
-construction, includes a base initializer that passes a formal to a base
-constructor storing that parameter. The derived class keeps its text fields
-ownerless (`textPublicationOwner`), so a dynamic argument there is
-`GTI-S2045`, related to the base initializer. A function that forwards to such
-a constructor inherits the requirement. Because no construction can then
-publish into an inherited field, a derived method reads one as ownerless
-text.
+`ownerlessTextConstructorInputs`, the pre-body input facts read at each
+construction, include a base initializer that passes a formal to a base
+constructor storing that parameter. No relay represents an owner in an
+inherited field (`textPublicationOwner` refuses the derived class), so a
+constructor argument stored there is rejected at the construction
+(`GTI-S2045`, `reportUnrepresentedTextStorage`); when the argument is a
+parameter of the enclosing function, the message names that parameter. This
+is a representation limit, not an inferred caller obligation: since L-OWN-02
+phase 4 no requirement is passed on to that function's callers.
 
 `FunctionInfo::completeReturnBorrow` is a separate complete result contract,
 not an inferred owner for an empty alternative. The current dependency-free
@@ -2700,7 +2701,7 @@ capture binding. Classification, retained-dependency analysis and HIR lowering
 follow that alias, so the backend receives an ordinary checked-reference
 capture rather than rediscovering receiver semantics. The existing
 `lambdaDepth` guard keeps captured receiver text outside the enclosing method's
-formal text contracts. Static contexts and missing receiver captures report
+text-field relay bookkeeping. Static contexts and missing receiver captures report
 `GTI-S2027`; bare `[this]` is rejected by the parser. Tooling presents the
 capture's type and members but never renames the `this` keyword.
 
@@ -3867,23 +3868,34 @@ creating body reads text fields as ownerless, so `noteTextDependentValue`
 records each dependent value. A local initializer, a field read, a grouping, a
 move or a discarded statement consumes it. `finalizeTextDependentValues`
 reports every other use as `GTI-S2045`, so an unsupported context fails closed.
-Publication also requires `constructionKeepsPublishedText`. The constructor
+This confinement rule outlives the retired text contracts (L-OWN-02 phase
+4): a value holding a local owner's dynamic text may initialize a local
+binding, be moved or have its fields read, but cannot yet be passed,
+returned, captured or stored. It still guards cases the MIR loan facts miss,
+such as text reached through a returned reference passed to a storing
+function. Publication also requires `constructionKeepsPublishedText`. The constructor
 body must be empty, because it could read the field back through `this` as
 ownerless text. `readsConstructedObject` must also find no read of the object
 in another initializer or field default; the language rejects such reads
 today, and any expression form the check does not inspect counts as a read.
 
-A function in a field-contract scope (`textFieldContractScope`) carries a
-field-level contract, `FunctionInfo::ownerlessTextFields`, beside
-`ownerlessTextParameters`. Such a scope is a non-generic, non-virtual GTI
-function or method body, including a method of a generic class, outside
-lambdas, constructors and destructors. Inside it:
+A function in a field-contract scope (`textFieldContractScope`) tracks the
+text fields of its formals and receiver for relays. Such a scope is a
+non-generic, non-virtual GTI function or method body, including a method of
+a generic class, outside lambdas, constructors and destructors. The ownerless
+obligations it used to infer for callers (`FunctionInfo::ownerlessTextFields`
+and `ownerlessTextParameters`) are retired (L-OWN-02 phase 4):
+`requireOwnerlessTextParameter` and `requireOwnerlessTextField` record
+nothing, and a store of a formal's text is checked as a borrow by MIR, whose
+store summary tells callers what the function keeps. The bookkeeping below
+still decides relays; where it says "requires", no obligation results.
+Inside the scope:
 - A text-field read through a formal, `this` or an implicit member of a
   publishable class is an owner-dependent view.
-- A sink that already requires ownerless text records (formal or receiver,
-  field) through `requireOwnerlessTextParameter`. So does a return that the
-  function's field-sourced result does not name; the read is then re-recorded
-  as ownerless.
+- A sink, or a return that the function's field-sourced result does not
+  name, calls `requireOwnerlessTextParameter` on the (formal or receiver,
+  field); it records nothing, and MIR checks the store or return as a
+  borrow.
 - Each other use of such a formal is noted like a dependent value. A field
   read consumes it. During each finalization, whole uses of the same formal
   share one field enumeration. It collects the direct text candidates in one
@@ -3907,8 +3919,8 @@ lambdas, constructors and destructors. Inside it:
   (conditionally, for a type-parameter referent): a call reads it where its
   result is a reference to text, and it lets `recordTextFieldCall` relay a
   dependent receiver before the concrete callee exists.
-- `finalizeTextFieldContracts` turns each unconsumed use into requirements on
-  every text field, then closes forwarding to a fixpoint.
+- `finalizeTextFieldContracts` visits each unconsumed use; it records no
+  requirement since phase 4.
 
 A return of one such field publishes a field-sourced result in the shared
 summary instead of a requirement: `returnBorrowOrigin` is Argument or
@@ -4001,9 +4013,8 @@ Phase 2b publishes through payload-enum fields at a path `[field, payload]`:
   designated field in place; on an accessor designating several it reads
   them all. A text payload bound through any other call whose reference
   result borrows a contract formal (an accessor returning one of several
-  fields, say) is a whole use of that formal (`callBorrowedTextFormal`). MIR
-  derives a requirement through an accessor only where semantics names its
-  fields or records that whole use. In a generic class, a type-parameter payload
+  fields, say) is a whole use of that formal (`callBorrowedTextFormal`). In a
+  generic class, a type-parameter payload
   requires it conditionally. A whole use requires every text payload too
   (`textPayloadFields`), and `contractTextPath` filters open requirements for
   an instance. A relay is decided against each designated path.
@@ -4037,10 +4048,9 @@ returns:
   `relayConstructorTextField` re-roots the argument's dependency at `[f]` to
   the stored path (`BorrowedFieldOrigin::sourceFields = {f}`). The formal must
   be mentioned once and the constructor must keep published text.
-- A consuming receiver is a contract receiver (`contractReceiver`): a write
-  into a text field already requires ownerless text, so a moved field holds
-  what the caller published. Moving a view keeps its source's owner
-  dependence, and `ownerlessTextForwardingField` sees through the move.
+- A consuming receiver is a contract receiver (`contractReceiver`). Moving a
+  view keeps its source's owner dependence, and
+  `ownerlessTextForwardingField` sees through the move.
 - `noteDependentTextReturn` records `FunctionInfo::dependentTextReturn` when
   a returned value's single dependency designates the referent of one
   read-only reference formal: an Argument return summary at the text path.
@@ -4112,13 +4122,12 @@ A function may return a fresh value that holds one of its by-value text
 formals in a direct text field (phase 2a). Its `publishedTextFields` lists
 each such (formal, field) relay; it is a callee fact, not a return-borrow
 summary, so an ownerless call keeps no result borrow.
-- The relay is decided where the ownerless requirement used to be recorded.
-  `relayReturnedTextFormal` runs at a construction of the function's own
+- `relayReturnedTextFormal` runs at a construction of the function's own
   return type, and at a call of another relaying function. It applies when
   the expression is the function's `contextualReturnValue`, the argument is
   exactly the formal, the class is a publication owner, and the constructor
-  stores that formal in one field. Any other use of the formal there keeps
-  `requireOwnerlessTextParameter`.
+  stores that formal in one field. Any other use of the formal there is
+  checked as a borrow by MIR.
 - A generic function decides the relay in its open analysis, which records
   its conditional formal requirements today; an instance re-derives it after
   clearing its contract sets. A call reads the callee's relays from the
@@ -4136,17 +4145,18 @@ summary, so an ownerless call keeps no result borrow.
   `GTI-S2045`, as for constructors.
 - A callee whose body is in `bodiesInProgress` (recursion) may relay formals
   it has not recorded yet into a text field of its result. When the result has
-  one, possibly open, the call is marked `provisionalTextRelays`; a formal
-  argument there is required ownerless and a dynamic one is `GTI-S2045`. A
-  result with no such field is an ordinary call. An instance analysis puts no
-  body in progress, so a generic instance relays through its own recursive
-  call, while callers are checked against the open declaration's requirement.
+  one, possibly open, the call is marked `provisionalTextRelays` and
+  publishes nothing; its text arguments are checked as borrows by MIR (the
+  ownerless requirement the retired text contracts placed on them is gone).
+  A result with no such field is an ordinary call. An instance analysis puts
+  no body in progress, so a generic instance relays through its own
+  recursive call.
 
 A dependent argument or receiver records a `TextDependentRelay` with its
 designated fields, while its scope is live. The request's own finalization
-decides it, once every body that feeds the contracts is analyzed: it consumes
-the relay when the analyzed callee requires none of those fields, and
-otherwise reports `GTI-S2045` related to the callee. A callee that returns a
+consumes it once every body that feeds the relays is analyzed. A callee that
+keeps the text is checked by MIR through its store summary; the semantic
+`GTI-S2045` for a relay into such a callee is retired (L-OWN-02 phase 4). A callee that returns a
 reference to text records a relay only as a receiver relay: its
 `returnedTextReference` names the receiver's direct text field that each of
 its returns designates. `textReferenceReturnSummary` computes it before
@@ -4158,10 +4168,9 @@ switch observes `this.field` directly or through such an accessor, so
 a read of that field: it is a dependent text place when the receiver
 designates the field or is a contract formal, `storedBorrowDependencies`
 gives a copy the receiver's owner dependency, and a contract receiver's
-relay forwards the requirement on the field. Any other reference may
-designate the dependent field without a loan for the view copied from it,
-so it takes no relay, and a contract formal passed to such a callee is not a
-forward but a whole use, which requires each of its text fields. So is a
+relay forwards the field. Any other reference may designate the dependent
+field without a loan for the view copied from it, so it takes no relay, and
+a contract formal passed to such a callee is not a forward but a whole use. So is a
 returned reference that a call borrowed from a contract formal or the
 receiver (`noteReturnedFormalReference`): MIR sees that call's loan rooted
 at the whole formal. An instance analysis
@@ -4184,9 +4193,10 @@ field initializer, and an argument its callee publishes in a field or requires
 ownerless. The tracking is flow-insensitive, as MIR, which sees every write of
 a local, is: a local view that is ever given such text holds it for its whole
 scope. `finalizeCapturedText` decides the escapes when the body completes. A
-store or function return reports `GTI-S2045` with a captured-text hint, an
-argument becomes non-ownerless for `finalizeOwnerlessTextContracts`, and a
-lambda return sets the lambda's `capturedTextResult`, which makes each call of
+function return reports `GTI-S2045` with a captured-text hint; a store is
+checked as a borrow by MIR (L-OWN-02 phase 4); an argument's call use is
+marked as not ownerless; and a lambda return sets the lambda's
+`capturedTextResult`, which makes each call of
 it captured text again. Forming a GTI invocation pointer from such a lambda is
 `GTI-S2045` too: the erased invocation has no result-origin contract that
 could carry the text to its callers.

@@ -763,7 +763,12 @@ This does not yet cover constructors, parameter packs, or operations whose
 stores the borrow checker does not model. A call of unknown effect is refused
 (`GTI-S2127`) only when it receives both a destination and an input that may not
 be stored there. An input naming several lifetimes is accepted if any one of
-them qualifies.
+them qualifies. For text, a call whose stores are unknown and that receives both
+a mutable destination this body owns (a reference or a `mut` receiver) and a
+`std::string_view` or `c_string` borrowing one of this body's owners is
+refused (`GTI-S2045`), because the retention it may perform is not
+represented. Literal text and text the caller supplied (a parameter's) are
+exempt; a callee with declared lifetimes is checked by its lifetimes.
 
 MIR checks every body against signature contracts only, so some programs Rust
 accepts are still rejected, never the reverse:
@@ -2118,8 +2123,8 @@ capture list borrows a named local, parameter, or the current method receiver,
 not a capture of an enclosing lambda. Copy
 and move captures retain any checked dependencies already present in the
 captured value; a lambda's text over a captured view that does not hold
-ownerless text is for local use (see
-[Text a lambda captured](#text-a-lambda-captured)). Shared environments can
+ownerless text borrows what the closure captured and cannot be returned from
+the function (see [Text a lambda captured](#text-a-lambda-captured)). Shared environments can
 be copied when all their other fields can; an exclusive borrowed capture makes
 the environment noncopyable. Moving the environment transfers its dependencies
 without moving their referents. Borrowed environments cannot be assigned or
@@ -3424,7 +3429,9 @@ view: each call then accounts for the text it passes. Text the function
 borrows from another argument or from its own locals has no owner the caller
 can see there and is rejected (`GTI-S2045`), including when the function makes
 a span of that argument and a helper stores what the span reaches; so is
-storing text in a global or through a lambda's capture, passing owned text, or a
+storing such text in a global or through a lambda's capture (a text parameter
+stored in a global is instead checked at each caller, which may pass only text
+that outlives the global), passing owned text, or a
 span that reaches it, to a constructor whose body stores it, and moving a
 container that holds borrowed text into another. `std::swap` and
 `std::exchange` move the borrowed text along with the container, and its owner
@@ -3595,40 +3602,98 @@ The shared-container support does not relax the raw `std::take_at` contract.
 An indexed array parameter can therefore supply a returned view's dependency.
 Nested arrays and array copies preserve the same dependency set. Neither a
 helper call nor a copy permits a reference to outlive its external owner.
-Globals, statics, escaping captures and native boundaries still require an
-ownerless value. Indexed replacement of a text element retains its existing
-ownerless-input restriction; admitting borrowed array initializers does not
-relax every indirect write. These rules are checked before LLVM emission.
+Indexed replacement of a text element is an ordinary store: `slots[0] =
+owner.view()` keeps the owner borrowed while the array is used, and a later use
+after the owner ends is `GTI-S2017`. A global or static may not hold text that
+borrows a local owner of the storing body (`GTI-S2045`); see
+[text views are borrows](#text-views-are-borrows). These rules are checked
+before LLVM emission.
 
-Ordinary constructor field initialization still requires an ownerless argument
-when a constructor directly stores a by-value text parameter in a text field.
+#### Text views are borrows
+
+A `std::string_view` or `c_string` borrows its owner, as `T&` does, and the
+borrow checker checks it like any reference: a use after the owner ends,
+changes or moves is `GTI-S2017`. This is the Rust model (`&'a str`), decided
+by signatures only. Owner direction (2026-12-10, L-OWN-02 phase 4) replaced
+the earlier rule that text kept beyond a call must be ownerless: the compiler
+no longer infers "ownerless text" obligations for parameters or fields.
+
+- Text kept only in locals that the owner outlives is accepted: a function
+  that stores its text parameter in a local struct, a local record holding a
+  local owner's text, or a local text field reassigned through a mutable
+  alias. Reading it after the owner ends is `GTI-S2017`.
+- A function that stores its text parameter somewhere is described by its
+  store summary, and each caller is checked against it. A function, closure
+  or constructor that keeps a parameter's text in a global therefore rejects
+  the caller that passes a local owner's text (`GTI-S2045` at that call),
+  through forwarding functions too; a literal argument is accepted.
+- A global or static may not receive text that borrows an owner of the
+  storing body (`GTI-S2045`), whether directly, through a reference to the
+  global, through an accessor's result (a value or a returned reference),
+  as a whole text value, or through a field read whose field holds the
+  owner's text. A direct read of a field that holds only literal text stays
+  storable.
+- A function's text result, and what a callee keeps from a reference
+  argument, borrows everything that argument holds, not one field of it, as a
+  Rust signature with one lifetime does. `secondOf(pair)` that returns a
+  literal field of a `Pair` also holding an owner's text cannot be kept in a
+  global (`GTI-S2045`).
+- Returning a view of a local owner is `GTI-S2017`. Returning a value that
+  holds a local owner's text (an optional, an expected, a class with a text
+  field, a payload enum) is still rejected at source by the confinement rule
+  below (`GTI-S2045`); the borrow check reports `GTI-S2017` for the same
+  returns once that rule is retired.
+- A call whose stores are unknown and that receives both a mutable
+  destination this body owns and text borrowing this body's owners is
+  `GTI-S2045`; literal and parameter text are exempt. Text read with unknown
+  owners after one of the body's stored borrows has ended is rejected as
+  well, because nothing proves it valid.
+
+```gti
+struct Label { std::string_view text; Label(std::string_view text) : text(text) {} };
+mut std::string_view kept = "";
+void keep(std::string_view text) { kept = text; }
+void local(std::string_view text) { Label saved{text}; }  // local only
+
+void run() {
+  std::string owner{"dynamic"};
+  local(owner.view());  // valid: nothing outlives owner
+  keep(owner.view());   // GTI-S2045: keep stores the text in a global
+  keep("literal");      // valid
+}
+```
+
+Some forms are still rejected because the compiler cannot represent them
+yet, not because a text rule forbids them:
+- a constructor argument stored into a field that a base-class initializer
+  stores (an inherited text field relay) is `GTI-S2045`; when the argument
+  is a parameter, the message names it;
+- copying a dependent field out of its value, a second owner in one value, a
+  reference result into a dependent value that is not to a field, binding a
+  dependent payload by reference, and a value whose owners cannot be named;
+- an init-capture of an unnamed view, `[text = owner.view()]`;
+- a constructor keeping a view of a reference parameter's referent, as in
+  `Computed(std::string& owner) : text(owner.view())`, even with declared
+  lifetimes (gti#976).
+
+A value that holds a local owner's dynamic text in a field is also confined:
+it may initialize a local binding, be moved, have its fields read, or be
+passed to a function that keeps none of its text, but cannot yet be returned,
+captured, stored, or passed where its text may be kept (`GTI-S2045`). The
+confinement still guards cases the loan facts miss, such as text reached
+through a returned reference and passed to a storing function.
+
 Owner-aware final-address construction is a separate checked publication path:
-`std::construct_owned_at` can retain that argument’s external dependencies in
+`std::construct_owned_at` can retain an argument's external dependencies in
 the supplied storage owner, as exercised by `owned_construction_text_field`.
 This path currently excludes classes with user-defined destructors, as described
-under Source-Defined Vector above. The following restrictions apply to ordinary
-construction without that owner-aware publication proof, including generic
-fields after substitution, parenthesized inputs, and explicit movement: moving a view does not move its
-owner. Literal-backed inputs and ownerless defaults remain valid. A computed
-dynamic initializer such as `text(owner.view())` is rejected at its initializer;
-an ordinary view parameter forwarded to a storing constructor is potentially
-dynamic, even if some callers happen to pass literals. Conditional expressions
-cannot erase a dynamic operand's dependency.
+under Source-Defined Vector above. Moving a view does not move its owner, and
+conditional expressions cannot erase a dynamic operand's dependency.
 
-A method that writes a text parameter through one of its receiver's reference
-members, as in `this.holder.text = text` where `holder` is a `mut Holder&`
-member, stores into the referent rather than into the receiver. That parameter
-requires ownerless text at every call, like a store into any storage outside the
-receiver, so passing `owner.view()` reports `GTI-S2045` at the call while a
-literal-backed view is accepted.
-
-A class that holds borrowed state, such as a reference member, does not publish
-text: its own text fields hold only ownerless text. A method that stores a text
-parameter into one of those fields, as in `this.own = text`, therefore requires
-ownerless text at every call in the same way, and a method that returns such a
-field returns ownerless text that the caller may keep after the object is gone.
-A class without borrowed state may instead retain a caller's dynamic text in its
-fields, with the receiver as the result's origin.
+A method that writes a text parameter into its receiver, or through one of its
+receiver's reference members, keeps the caller's text there: the caller's
+owner stays borrowed while the object is used, and a later use after the owner
+ends is `GTI-S2017`.
 
 ### Text a lambda captured
 
@@ -3652,23 +3717,20 @@ mut std::string_view kept = "";
 kept = get();                          // valid: the result is ownerless
 ```
 
-Every other captured view keeps an owner the compiler cannot name. That
-includes a view of an owner, a formal or a local copy of one, and a mutable
-local view, even while it holds a literal. A lambda that returns such text,
-directly, through a local view, through a call that relays it or through
-another lambda over it, therefore produces text whose owner the compiler
-cannot name. Callers use that result locally: in an expression, a local binding
-or a copy of one, and a call that only reads it or relays it back for the same
-local use.
+Every other captured view keeps an owner the compiler cannot name in the
+signature. That includes a view of an owner, a formal or a local copy of one,
+and a mutable local view, even while it holds a literal. A lambda that returns
+such text, directly, through a local view, through a call that relays it or
+through another lambda over it, produces text that borrows what the closure
+captured.
 
 A closure over a dynamic view keeps that view's owner borrowed for each use of
 the closure, and so does each call result, local or copy that holds its
 captured text, exactly as a copy of the view itself would. The owner may
 change once the last of those uses is done; changing, moving or replacing it
-while one is still used reports `GTI-S2017`. Like a dynamic view, such text
-cannot be assigned into an existing binding (`GTI-S2045`), so it can never
-outlive its owner through a binding of a wider scope. Ownerless captured text
-has no owner to keep borrowed and is not restricted this way.
+while one is still used reports `GTI-S2017`. Such text may be assigned into
+an existing binding, including one of a wider scope; a use of that binding
+after the owner ends is `GTI-S2017` (L-OWN-02 phase 4).
 
 ```gti
 mut std::string owner{"dynamic"};
@@ -3677,7 +3739,7 @@ auto name = [view]() -> std::string_view { return view; };
 std::println(name());                  // valid: used in an expression
 std::string_view local = name();       // valid: keeps owner borrowed
 mut std::string_view other = "";
-other = name();                        // GTI-S2045: not reassignable
+other = name();                        // valid: keeps owner borrowed too
 owner.append("!");                     // GTI-S2017: local is used below
 std::println(local);
 
@@ -3689,16 +3751,20 @@ std::string_view leak(std::string_view input) {
 
 Appending after the last use of `local` and of `name` is valid.
 
-Returning it from a function, storing it in a field, an array element
-(`{name()}` included), a payload alternative, an optional, a global or
-thread-local, or through a reference, and passing it to a parameter that
-requires ownerless text each report `GTI-S2045` at that site; so does a lambda
-body that stores a captured view that does not hold ownerless text. A generic function that returns what a
+Returning it from a function reports `GTI-S2045` at the return, because
+no signature names the capture's owner. Storing it, in a local field, array
+element, payload or optional, a global, or through a reference, is checked
+as a borrow store (L-OWN-02 phase 4): a store into a local the owner outlives
+is valid, a store into a global of text borrowing a local owner is
+`GTI-S2045`, and a lambda body that stores its captured view into caller
+storage is checked at each call through the lambda's store summary.
+Constructing a class with it as a text-field argument is `GTI-S2045`, since
+the value's owner cannot be named. A generic function that returns what a
 callable argument returns rejects that return in the instance that receives
 such a lambda, and forming a GTI invocation pointer from it, as
 `std::function_ref` does, is rejected because the erased call has no
 result-origin contract to carry the text. A local view that is ever given such
-text holds it for its whole scope, so an escape of that view is rejected even
+text holds it for its whole scope, so a return of that view is rejected even
 where it precedes the assignment. A lambda that returns a literal or other
 ownerless text, such as a captured record's text field, stays storable and
 returnable.
@@ -3716,6 +3782,9 @@ local use stays sound after the owner changes. A reference or callable view
 of the closure, such as `std::function_ref`, keeps the owner borrowed too. A
 closure copied into owning erased storage, such as `std::function`, a
 container or a field, does not yet keep it borrowed; that remains future work.
+L-OWN-02 phase 4 (2026-12-10) superseded the rule of this decision that such
+results stay in local use and cannot be reassigned: the result is an
+ordinary borrow of what the closure captured, checked wherever it goes.
 
 ### Objects that hold references, in a container
 
@@ -3762,7 +3831,8 @@ used as a method receiver. A value with a dependency:
 - may initialize a local binding, be copied into another local (both carry the
   one dependency) or be moved;
 - yields, when its published field is read, a dynamic view of the same owner;
-  its other text fields stay ownerless;
+  a direct read of another text field that holds literal text stays
+  ownerless;
 - keeps its owner borrowed read-only until its last carrier ends, so the owner
   cannot be mutated, moved or destroyed while the value is live.
 
@@ -3778,16 +3848,14 @@ token.text.size();  // valid
 keep(token);        // GTI-S2045: keep lets the text outlive the call
 ```
 
-Each function's field contract is inferred from its body. A text field of a
-formal or of the receiver requires ownerless text at every call when the
-function:
-- stores it;
-- passes it to a function that requires it;
-- lets the whole formal escape: copies, stores or returns it, captures it, or
-  passes it where no such contract applies.
+A function that keeps a formal's or the receiver's text, by storing it,
+passing it to a function that keeps it, or letting the whole formal escape,
+is described by its store summary, as any borrow is (L-OWN-02 phase 4). Each
+caller is checked against that summary: `keep(token)` would put `input`'s
+text in a global. No ownerless obligation is inferred from the body.
 
-A function that returns one text field instead relays it: the caller's
-result holds whatever the argument or receiver holds in that field.
+A function that returns a text field relays it: the caller's result borrows
+what the argument or receiver holds.
 
 ```gti
 std::string_view first(Token token) { return token.text; }
@@ -3799,17 +3867,14 @@ kept = first(token);                   // GTI-S2045: the result views input
 kept = first(Token("literal", 1));     // valid: the result is ownerless
 ```
 
-The result depends on the owner exactly when the argument's dependency is at
-that field; another field of the same value stays ownerless. The relay applies
-only when every return of the function that may hold dynamic text reads the
-same field of the same formal or receiver, possibly through such a function.
-A function that returns that field beside another source, or two different
-fields, keeps the requirement above instead. A recursive call relays what its
-function relays, so a recursion that returns one field of the same formal or
-the receiver at every depth relays it, as `textOf(Token t, int n)` returning
-`t.text` or `textOf(t, n - 1)` does. A recursion that permutes its formals
-may return any of them, so it relays none and requires ownerless text in
-each:
+The signature decides, as in Rust with one lifetime per argument: the result
+borrows everything the argument holds, not only the field it returns. A
+function returning a literal field of a value that also holds an owner's
+text still keeps that owner, so its result cannot be kept in a global
+(`GTI-S2045`). A recursive call relays what its function relays, as
+`textOf(Token t, int n)` returning `t.text` or `textOf(t, n - 1)` does. A
+recursion that permutes its formals may return any of them, so its result
+borrows every argument's owner:
 
 ```gti
 std::string_view pick(Token a, Token b, int n) {
@@ -3820,11 +3885,10 @@ std::string_view pick(Token a, Token b, int n) {
 }
 
 pick(Token("ab", 1), Token("xyz", 2), 1);  // valid: returns "xyz"
-pick(Token("ab", 1), token, 1);            // GTI-S2045: token views input
+pick(Token("ab", 1), token, 1);            // valid: keeps input borrowed
 ```
 
-Literal-backed values satisfy every contract, so existing calls are
-unaffected. Inside such a function, reading the field gives a dependent view
+Literal-backed values hold no owner, so existing calls are unaffected. Inside such a function, reading the field gives a dependent view
 of whatever the caller passed.
 
 A payload enum's text payload holds a local owner's text the same way. The
@@ -3883,8 +3947,8 @@ kept = made.text;                              // GTI-S2045
 A generic function relays the same way after substitution, as
 `std::make_pair` and `unexpected` do. Using the parameter's value any other
 way inside the function, for example keeping it in a local and returning
-that, still requires ownerless text. So does a recursive call whose result
-has a text field, even when it is returned.
+that, publishes no relay, and neither does a recursive call whose result has
+a text field.
 
 A dependent value still cannot be passed to a lambda, a virtual method or a
 generic function (a method of a generic class is not one, see below), nor
@@ -3893,21 +3957,26 @@ a global, a field, an array or a container. It can be passed to a
 constructor only when the constructor relays one of its text fields, and
 returned only over a reference parameter's referent (see
 [Conversions, field relays and returns](#conversions-field-relays-and-returns)).
-Each of the others is `GTI-S2045`. For the same reason a
-class with a destructor, a base or virtual methods keeps the ownerless field
-rule. So does a constructor with a non-empty body, which could read the
-published field back through `this` as ownerless text. Because a class with a
-base keeps that rule, a derived constructor that passes a formal to a base
-constructor storing it requires ownerless text for that formal (`GTI-S2045`
-where the derived class is constructed), and any method of a derived class,
-virtual or not, reads an inherited view field as ownerless text. A value holds
-dynamic text from at most one owner, and that owner must be a named place: a
-view of a temporary owner is rejected as before.
+Each of the others is `GTI-S2045`; this is the confinement rule that phase
+4 keeps until MIR represents these values. For the same reason a class with
+a destructor, a base or virtual methods publishes no dynamic text field. So
+does a constructor with a non-empty body, which could read the published
+field back through `this`. No relay represents an owner in an inherited
+field, so a derived constructor argument that a base initializer stores is
+rejected (`GTI-S2045`): a function forwarding its own text parameter there,
+as `Derived make(std::string_view text) { return Derived(text); }`, is
+rejected in that function, with a message naming the parameter, and a local
+owner's text passed directly is rejected at the construction. A literal
+passed directly is accepted. A value holds dynamic text from at most one
+owner, and that owner must be a named place: a view of a temporary owner is
+rejected as before.
 
 A method or function that returns a reference to text, such as
 `std::string_view& ref() { return this.text; }`, `T& get()` over a text field,
-or `expected::error()`, gives the text that the reference designates. A value
-that holds ownerless text may store what it reads through the reference. A
+or `expected::error()`, gives the text that the reference designates. Text read through the reference
+borrows the receiver, so a value that holds only literal text may store what
+it reads, and one over a local owner may not store it in a global
+(`GTI-S2045`). A
 temporary cannot yet be the receiver of such an accessor (`GTI-S2081`).
 
 A method of a non-generic class whose returns all designate one text field of
@@ -3929,16 +3998,18 @@ kept = token.ref();                       // GTI-S2045
 
 A method that returns another such accessor's reference of its read-only
 receiver, as `std::string_view& alias() { return this.ref(); }` does, relays
-what that accessor relays. A dependent value still cannot call any other
-reference accessor or be passed to a function that calls one on it,
-`GTI-S2045`.
+what that accessor relays. Since L-OWN-02 phase 4 a dependent value may also
+call other reference accessors, such as `int& kindOf() { return
+this.kindRef(); }`: what they return borrows the receiver. A function that
+stores text read through one into a global still rejects a caller passing a
+value over a local owner (`GTI-S2045`).
 
 The methods of a generic class follow the same rules in each instance whose
 fields are text. A method whose returns all yield one type-parameter field of
-its read-only receiver, by value or by reference, relays that field. Any
-other read of such a field requires it to hold ownerless text, so a value
-over a local owner cannot call that method, while an instance whose field is
-not text is unaffected:
+its read-only receiver, by value or by reference, relays that field. A method
+that stores such a field elsewhere is described by its store summary, which
+its callers are checked against; an instance whose field is not text is
+unaffected:
 
 ```gti
 class Box<T> {
@@ -3987,29 +4058,24 @@ Word word = line.word;                     // GTI-S2045
 A `switch` on the field observes the payload, which binds a dependent view.
 The field cannot yet be copied or moved out of its value. The value may be
 passed to a function or call a method that keeps the payload within the call.
-A function that binds a payload of its formal's or receiver's field in a
-`switch` requires that payload ownerless, unless the binding is a read-only
-reference that the whole arm returns: that relays the payload by reference,
-as an accessor of a text field does. The `switch` may name the field or call
-an accessor that returns a reference to it, a read-only method with no
-arguments whose every return is `this.field` (or another such accessor), as in
-`switch (this.wordRef())`; either form requires or relays the same payload. A
-method returning such an accessor's reference composes the relay, and so do
-overloaded `*` and `->` operators that return it. A method that only tests the
-alternative, without binding the payload, requires nothing, and so does such
-an accessor itself. Any other use of the field than a `switch` on it, such as
-copying or moving it into a local, passing it by value or by reference,
-storing it, or returning a reference to it from a method that is not such an
-accessor, may carry any of its payloads away, so it requires every text payload
-of the field ownerless. Inside the class, a call of the accessor used any
-other way than as a `switch` subject is such a use of the field:
+A read-only reference binding that a whole `switch` arm returns relays the
+payload by reference, as an accessor of a text field does. The `switch` may
+name the field or call an accessor that returns a reference to it, a
+read-only method with no arguments whose every return is `this.field` (or
+another such accessor), as in `switch (this.wordRef())`; either form relays
+the same payload. A method returning such an accessor's reference composes
+the relay, and so do overloaded `*` and `->` operators that return it. A
+method that keeps a payload, by binding it and storing it, or by passing the
+field on to a function that does, is described by its store summary, and a
+caller whose value holds a local owner's text is rejected where that text
+would reach a global (`GTI-S2045`):
 
 ```gti
 class Line {
 public:
   Word word;
   Line(std::string_view text) : word(Word::text(text)) {}
-  void passOut() { keepWord(this.word); }   // requires word's payloads
+  void passOut() { keepWord(this.word); }   // keepWord stores into a global
 };
 
 Line line = Line(input.view());
@@ -4039,7 +4105,8 @@ if (parsed.has_value()) {
 
 An optional or expected over literal text is ownerless and may be returned or
 stored. `std::move(maybe).value()` moves the field and binds its payload by
-value, so it requires ownerless text, as `value_or` does.
+value, which the confinement rule rejects over a local owner, as it does
+`value_or`.
 
 #### Conversions, field relays and returns
 
@@ -4141,8 +4208,9 @@ reference to it, such as `*maybe`, `maybe.value()` and `result.error()`. It
 cannot be copied out of its value (`Diag d = report.diag;` and `Token t =
 *maybe;` are `GTI-S2045`), and storing its text is `GTI-S2045`. A function
 taking an optional or expected of such a class by reference may read its
-text and return a count from it. One that stores the text, or copies the
-nested value out, requires ownerless text there, as for a text payload.
+text and return a count from it. One that stores the text in a global
+rejects a caller passing a local owner's text; copying the nested value out
+is a representation limit (`GTI-S2045`).
 Passing a value whose text sits in a class field, like `Report`, to a
 function is `GTI-S2045` for now.
 
@@ -4175,11 +4243,9 @@ A method whose returns name several fields of its receiver, such as
 `Word& either(bool first) { if (first) { return this.word; } return
 this.other; }`, returns any of them. A `switch` may observe its result in
 place, which is then a dependent value through each field. Inside the class
-or on a formal, a call of such a method reads every field it may return:
-passing the result requires their text payloads ownerless, and so does a
-`switch` on it, since a payload binding cannot name the field it came from. A
-call of a method returning one field reads only that field, so another field
-of the same value may hold a local owner's text.
+or on a formal, a call of such a method reads every field it may return,
+since a payload binding cannot name the field it came from. A function's text result, and what a callee keeps from a reference argument,
+borrows everything that argument holds (L-OWN-02 phase 4).
 
 An adapter that needs to retain dynamic input can instead declare a checked
 `std::string_view&` or `c_string&` field and accept the same reference type in its

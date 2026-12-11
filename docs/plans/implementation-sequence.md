@@ -612,7 +612,7 @@ every composition, target, installed package or performance gate.
 | Scoped borrowing and scalar waiting | `std::parallel_invoke` in [`thread.gti`](../../stdlib/std/thread.gti); `scoped_thread_semantic_tests.cpp`, `runtime_scoped_thread_tests.cpp`, `atomic_wait_runtime_test.py` and the [concurrency contract](../language/concurrency.md). | Guard-aware condition variables, timed/cancellable waiting, pools, foreign-thread entry and broader lifecycle profiles; retain each campaign's exact acceptance record. |
 | Borrowing callbacks and result origins | `semantic_ownership_analysis.cpp`, `borrowing_capture_tests.cpp`, checked erasure/transport tests; L-CALL-03/04 and [ownership](../language/ownership-and-lifetimes.md). | General borrowed escape/storage graphs, owning results through `function_ptr`, inferred API results and cleanup-bearing inline relocation. |
 | Reference payload enums | `reference_payload_semantic_tests.cpp`, `fixtures/reference_payload_tryable.gti`, complete-borrow-summary tests and [payload semantics](../language/static-semantics.md). | Borrowed-value consuming handoffs, additional carrier containment, direct captures/polymorphic/native transport and richer patterns. Do not classify all stored reference alternatives as absent. |
-| Owner-dependent text fields | `view_field_tests.cpp`, nested-value and dependent-reference fixtures; L-OWN-02 phases 1/2 and **3a** are delivered. | Phase 3b's nested reference-carrier payload/results, additional nested copies/field contracts and phase 4 unification; arbitrary borrowed collections remain incomplete. |
+| Owner-dependent text fields | `view_field_tests.cpp`, nested-value and dependent-reference fixtures; L-OWN-02 phases 1/2 and **3a** are delivered. | Phase 3b's nested reference-carrier payload/results, additional nested copies and the rest of phase 4 (the confinement rule, representation limits, base-initializer relays, gti#976); arbitrary borrowed collections remain incomplete. |
 | Constexpr mutation and allocation | `mir_constant_evaluator.cpp`, `tests/ui/constexpr/`, the `constant_evaluation_api` unit case, `constexpr_results.gti`, `constexpr_allocation.gti`; [constant semantics](../language/static-semantics.md#transient-allocation-and-destruction). | Persistent allocation, stored-reference/raw/provider/shared/payload-enum/polymorphic profiles outside the stated evaluator contract, and retirement of remaining AST execution schedules. |
 | Protocol associated types and static queries | `semantic_protocol_concepts.cpp`, `semantic_requirement_expressions.cpp`, `protocol_concept_tests.cpp`, `general_requires_tests.cpp`; [concepts](../language/concepts.md). | Additional expression/relationship families and generic associated families beyond implemented projections; operation borrow contracts and conditional member operators are delivered. |
 | Typed macros and per-thread storage | `semantic_macro.cpp`, `macro_value_tests.cpp`, macro fixtures and `thread_local_{syntax,semantic}_tests.cpp` / `mir_thread_local_tests.cpp`; [static semantics](../language/static-semantics.md) and [concurrency](../language/concurrency.md). | General preprocessing is not the typed-macro contract; ordinary block static and C thread-specific-storage keys remain separate. |
@@ -663,7 +663,7 @@ workflow determine task scope and integration.
 | `L-UP-12` -> `L-UP-18` | inline protocol is a new capability | Reuse delivered allocated final-address construction. Establish inline publication/rollback and structural wrapper lifecycle eligibility before claiming immovable optional support. |
 | `L-UP-14` | delivered | Shared constant-eligible parser and checked immediate argument conversion; explicit runtime APIs retain recoverable dynamic formatting. |
 | `L-UP-15` | implemented | Validity-only non-polymorphic operator requirements, conditional map indexing and pair equality; example 190 and focused operator/ownership tests. |
-| `L-OWN-02` owner-tracked view fields | phases 1/2 and phase 3a nested text values implemented | Phase 3b nested reference-carrier payload/results and phase 4 contract unification remain, along with the named nested-copy/field-contract restrictions. Preserve caller-owned origins, physical carrier lifetime, cleanup and conservative whole-carrier protection. See [`L-OWN-02`](#l-own-02-owner-tracked-view-fields). |
+| `L-OWN-02` owner-tracked view fields | phases 1/2 and phase 3a nested text values implemented | Phase 3b nested reference-carrier payload/results and the rest of phase 4 (MIR text contracts and ownerless inference retired; the confinement rule, representation limits and gti#976 remain) remain, along with the named nested-copy restrictions. Preserve caller-owned origins, physical carrier lifetime, cleanup and conservative whole-carrier protection. See [`L-OWN-02`](#l-own-02-owner-tracked-view-fields). |
 | `L-UP-16` | ready for a bounded new capability | Existing multi-owner carrier facts -> explicit result-projection summary -> independently useful precise read-only projection. Proxy iteration needs a separate yield contract. |
 | `L-UP-17` | ready for a bounded recoverable-owner slice | Typed allocation results and lifetime rollback exist. Preserve selected construction, unpublished ownership and once-only arguments; co-deliver recoverable unique allocation without pretending all packs/immovable cases are covered. |
 | `E-EMBED-01B/C`, `B-LIB-02`, `T-EMBED-01`, `Q-EMBED-01` | infallible LLVM context/wrapper/project-library workflow implemented; full campaign partial | Complete fallible closure containment, editor integration and installed load/call/fail/unload/reload/platform acceptance. Preserve the existing generated header, immutable generations, cache/report/clean and C/C++ host fixtures; see [embedding delivery](#engine-embedding-delivery-campaign). |
@@ -9405,7 +9405,9 @@ and the remaining container/cleanup boundaries from the historical phases below.
   enums and temporaries). Phase 2 is implemented: 2a (published text
   results), 2b (reference accessors, generic class methods and nested
   publication) and 2c (conversions, field relays and returns). Phase 3a nested text values is implemented in 0.468.0; phase 3b
-  nested reference-carrier payload/results and phase 4 unification remain open.
+  nested reference-carrier payload/results remains open. Phase 4 (text as
+  ordinary MIR loans) is in progress: the MIR text contracts and ownerless
+  contract inference are retired; see its progress record below.
 - **Original problem and client (before phase 1):** no field could hold a view of caller-owned text. A
   `std::string_view` or `c_string` field, a payload-enum alternative of either
   type, and the storage of any constructor that keeps a text parameter accept
@@ -9802,6 +9804,52 @@ and the remaining container/cleanup boundaries from the historical phases below.
       call's text result is bounded by its inputs only while overrides must
       return ownerless or input-derived text; when that contract goes, the
       result must also borrow the receiver, as Rust's `&self` elision does.
+  - *Progress (2026-12-11, umbrella PR #971; phase 4 is not complete).*
+    - Done:
+      - capturing lambdas and callees' global stores have store summaries,
+        so `verifyViewedText` and `verifyGuardedStores` are removed;
+      - static storage starts empty in the carrier flow; text-only static
+        storage has a root and rejects any borrow of a body owner, including
+        text a constructed value, an accessor result or a designating field
+        loan holds;
+      - an unknown text read after one of the body's stored borrows ended
+        is rejected;
+      - the MIR text-contract verifier is retired
+        (`mir_text_contracts.cpp` 6,733 to 3,267 lines; the constructor
+        field-relay analysis the view-field verifier uses remains); package
+        exports no longer write text records, and readers discard old ones;
+      - ownerless contract inference is retired (`ownerlessTextParameters`,
+        `ownerlessTextFields`); the HIR cross-check compares only published
+        relays;
+      - the semantic text-storage GTI-S2045 sites (18
+        `reportOwnerDependentTextStorage` sites) and the semantic global,
+        static and callee-relay storage limits are retired; MIR checks each
+        store as a borrow. A constructor's global stores apply at the
+        construction.
+    - Outcomes follow Rust, signature-only: text kept in locals the owner
+      outlives is accepted; a callee that keeps a parameter's text in a
+      global rejects the caller passing a local owner's text, through
+      forwarding functions, closures and constructors; a call with unknown
+      stores given both a mutable destination this body owns and text
+      borrowing this body's owners is rejected; a text result, or what a
+      callee keeps from a reference argument, borrows everything the
+      argument holds.
+    - Remaining:
+      - the semantic confinement rule for a value holding a local owner's
+        dynamic text (it still guards text reached through a returned
+        reference passed to a storing function);
+      - the representation limits kept as source rejections: copying a
+        dependent field out, a second owner in one value, a reference result
+        into a dependent value that is not to a field, binding a dependent
+        payload by reference, a value whose owners cannot be named, and an
+        init-capture of an unnamed view;
+      - a constructor argument relayed into a field a base initializer
+        stores (`reportUnrepresentedTextStorage`);
+      - declared lifetimes do not yet let a constructor keep a view of a
+        reference parameter's referent (gti#976);
+      - the unknown-read rejection covers text only; it must cover non-text
+        borrows too;
+      - slice 5, diagnostics.
   - *Validation per slice:*
     - the unproven-borrow report (#912) before and after, on a tree at
       current `main`;
