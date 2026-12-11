@@ -3352,6 +3352,28 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                                      false}}
                 : target ? operandStorage(body, state, *target)
                          : std::nullopt;
+            // A consuming method that returns its receiver keeps what it
+            // stores there in its result: a moved receiver has no storage of
+            // its own here, so the store reaches the returned object.
+            if (!destination && input && target &&
+                effect.destination.kind == MirPlaceRootKind::This &&
+                target->kind == MirOperandKind::Value &&
+                callee->receiverMutability == ReceiverMutability::Consuming &&
+                modeledCallReturn && effects.returnedOrigins &&
+                std::find(effects.returnedOrigins->begin(),
+                          effects.returnedOrigins->end(),
+                          Root{MirPlaceRootKind::This, 0}) !=
+                    effects.returnedOrigins->end()) {
+              const Fact held = inputFact(*input, false);
+              if (!held) {
+                checkedCallEffects = false;
+                mappedWrites = false;
+                continue;
+              }
+              join(callReturned, held);
+              join(expiredCallReturned, inputFact(*input, true));
+              continue;
+            }
             if (!destination || !input) {
               checkedCallEffects = false;
               mappedWrites = false;

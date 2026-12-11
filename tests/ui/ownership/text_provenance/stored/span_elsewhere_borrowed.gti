@@ -1,4 +1,4 @@
-// A container being viewed elsewhere, a call still cannot store a local owner's text for the caller.
+// A container being viewed elsewhere, a call still cannot return a local owner's text it stored for the caller: the returned value borrows the owner (GTI-S2017).
 import std.string;
 import std.string_view;
 import std.utility;
@@ -35,9 +35,9 @@ public:
     {
       Node node{};
       Rule rule{owner.view()};
-      root = std::move(node).style(rule); //~ ERROR GTI-S2045
+      root = std::move(node).style(rule);
     }
-    return root;
+    return root;  //~ ERROR GTI-S2017
   }
 };
 
