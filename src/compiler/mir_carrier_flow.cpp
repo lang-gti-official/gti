@@ -4548,11 +4548,14 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         produced = empty();
       // A procedural request's syntax text (token spelling, kind, decoded
       // literal value) lives for the whole request, as a literal's bytes do:
-      // it holds no owner of the body.
+      // it holds no owner of the body. A caller's source file and function
+      // names are static program text.
       if (!produced && instruction.kind == MirInstructionKind::Call &&
           (instruction.intrinsic == IntrinsicKind::SyntaxText ||
            instruction.intrinsic == IntrinsicKind::SyntaxKind ||
-           instruction.intrinsic == IntrinsicKind::SyntaxStringValue)) {
+           instruction.intrinsic == IntrinsicKind::SyntaxStringValue ||
+           instruction.intrinsic == IntrinsicKind::SourceFileName ||
+           instruction.intrinsic == IntrinsicKind::SourceFunctionName)) {
         produced = empty();
         expiredProduced = empty();
       }

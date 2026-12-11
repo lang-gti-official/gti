@@ -651,10 +651,28 @@ private:
     if (!visited.insert({id, index}).second)
       return false; // A recursive path adds no store of its own.
     const auto *function = program.findFunctionInstance(id);
-    if (!function || function->definitionKind != MirDefinitionKind::Source ||
-        index >= function->parameterBindings.size() ||
+    if (!function || index >= function->parameterBindings.size() ||
         function->parameterBindings.size() != function->parameterTypes.size())
       return true;
+    // A package-defined function whose body is not here keeps only what its
+    // recorded retention says another input holds afterwards; a body that is
+    // here is judged as a source body.
+    if (function->definitionKind != MirDefinitionKind::Source &&
+        (!program.checkedPackageDefinition(id) ||
+         function->body.blocks.empty())) {
+      if (!program.checkedPackageDefinition(id))
+        return true;
+      const auto &retained = retainedBy(*function);
+      if (!retained.complete)
+        return true;
+      return std::any_of(retained.effects.begin(), retained.effects.end(),
+                         [&](const MirRetainingStoreEffect &effect) {
+                           return mirRetainingParameterIndex(
+                                      function->body, function->parameterTypes,
+                                      function->parameterBindings,
+                                      effect.source) == index;
+                         });
+    }
     const auto &body = function->body;
     const auto binding = function->parameterBindings[index];
     std::vector<MirLoanId> entries;
