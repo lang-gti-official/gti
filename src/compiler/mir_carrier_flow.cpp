@@ -3815,6 +3815,28 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           // below still answers for.
           const auto construction =
               deriveConstructorEffects(*constructor, context);
+          // A global the constructor stores a parameter into holds what the
+          // argument holds, as for a call (L-OWN-02 phase 4).
+          if (construction.complete &&
+              instruction.operands.size() == constructor->parameterTypes.size())
+            for (const auto &effect : construction.effects) {
+              if (effect.destination.kind != MirPlaceRootKind::Symbol)
+                continue;
+              const auto index = mirRetainingParameterIndex(
+                  constructor->body, constructor->parameterTypes,
+                  constructor->parameterBindings, effect.source);
+              if (!index || *index >= instruction.operands.size())
+                continue;
+              const auto held =
+                  operandFact(body, state, instruction.operands[*index]);
+              record(result.storeInputs, instruction.id, held);
+              record(result.storeInputsByTarget[instruction.id],
+                     effect.destination, held);
+              join(
+                  state.roots.emplace(effect.destination, Fact{}).first->second,
+                  held);
+              result.storeTargets[instruction.id].push_back(effect.destination);
+            }
           if (construction.complete && instruction.operands.size() ==
                                            constructor->parameterTypes.size()) {
             produced = empty();
