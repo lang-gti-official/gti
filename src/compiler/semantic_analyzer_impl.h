@@ -613,10 +613,12 @@ public:
   std::optional<std::vector<Diagnostic>>
   diagnoseRegisteredLookup(const Program &, const SourceManager &,
                            const Token &, const FunctionDecl *,
-                           const std::atomic<bool> *cancellation) const;
+                           const std::atomic<bool> *cancellation,
+                           const SourceSpan *requiredLocal) const;
   std::optional<std::vector<Diagnostic>>
   diagnoseEditedBody(const EditedFunctionBody &, const std::atomic<bool> *,
-                     const Token *lookup = nullptr) const;
+                     const Token *lookup = nullptr,
+                     const SourceSpan *requiredLocal = nullptr) const;
   [[nodiscard]] std::unique_ptr<Impl> blankLikeThis() const;
   [[nodiscard]] std::unique_ptr<Impl> freshRequest() const;
   void adoptPreambleState();

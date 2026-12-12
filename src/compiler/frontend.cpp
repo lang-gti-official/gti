@@ -2255,7 +2255,10 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
                   const auto &token = candidate->token;
                   const auto lookup = semantic.diagnoseRegisteredLookup(
                       result.program, result.sources, token,
-                      candidate->function, options.cancellation);
+                      candidate->function, options.cancellation,
+                      options.editedRange && options.editedRange->requiredLocal
+                          ? &*options.editedRange->requiredLocal
+                          : nullptr);
                   if (lookup && (lookup->empty() ? candidate->recheck
                                                  : candidate->uniqueSpelling))
                     observer(DiagnosticStage::Lookup, result, semantic.model(),
