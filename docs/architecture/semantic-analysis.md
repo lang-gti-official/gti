@@ -2496,6 +2496,31 @@ and requires the application-located diagnostics of the complete check, a
 subset of its library diagnostics under bounded analysis and exactly its
 diagnostics under complete analysis.
 
+### Application return reuse
+
+[RFC 0017 stage 4](https://github.com/lang-gti-official/rfcs/pull/18) admits
+a subset of the scalar queries in the stage 3 experiment. The shared
+`analyzeFunctionBody` path asks `analyzeApplicationReturn` after registration,
+signature checks and parameter binding. A hit replaces statement checking
+for a single return. Enclosing flow checks, function contracts, HIR, MIR
+and verification still run. This also covers a concrete function whose
+sole generic type parameter is bound to `int` throughout the signature.
+The general generic declaration is still checked.
+
+| Read | Admission and replay |
+| --- | --- |
+| Request | The semantic context includes target, flags, source owners, program policy and limits. Separate occurrence and definition policies. Completion, recovery with invalid syntax or source, raw audit and lexical debug requests take the ordinary path. |
+| Local inputs | Recheck an explicit integer result and immutable integer parameters, with no packs or defaults. Match unit, function name, concrete mode, parameter names and the ordered expression tree by length-framed token spellings. Each variable must resolve to this function's current parameter. |
+| External demands | Only unsuffixed integer literals, those parameter reads and built-in binary arithmetic qualify. No callee or storage summary is needed. Reject generated tokens, calls, other names and unsupported shapes. A different body with the same typed tree and shifted locations can share this answer. |
+| Output | A clean return records integer constants and contextual operand flags in postorder. Rebuild full-expression membership, types, failure origins and occurrences using current nodes. Parameter reads run in the current scope to bind places and symbol IDs. A successful answer has no diagnostics to relocate. |
+
+The cache retains at most 256 answers with up to 64 expression nodes per
+answer. Larger requests fall back to normal checking. A missing result,
+eviction or `FrontendOptions::reuseApplicationBodies = false` leaves all
+semantic work on the ordinary path. The semantic body census counts fresh
+statement checks. The two application hit counters count restored returns
+separately from whole instance reuse.
+
 ### Instance Reuse Across Snapshots
 
 An editor snapshot re-derives the same library instances on every keystroke:

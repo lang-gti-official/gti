@@ -393,10 +393,10 @@ HIR/MIR, source graph, source text, and diagnostics together. The LSP retains a
 pointers and snapshot-scoped symbol IDs valid while a request reads them.
 Compatible snapshots may share immutable parsed statement trees through the
 frontend cache, and every snapshot constructs a fresh semantic model and
-database. Symbol IDs, semantic records, and pointers into one semantic model
-are never cache values, with one bounded exception: concrete instance deltas
-of compiler-trusted declarations with library-only arguments, which a later
-snapshot reuses only after validating every identity they carry (see
+database. The application cache carries closed return facts without
+syntax pointers or symbol IDs. The separate instance cache can carry
+concrete deltas of compiler-trusted declarations with library-only arguments.
+A later snapshot validates every identity they carry before reuse (see
 "Reusable frontend work").
 
 `LanguageQueries` is declared in `include/gti/language_queries.h`; reusable
@@ -925,6 +925,12 @@ artifact-only dispatcher to the document or expose it through editor queries.
 Written source digests, ranges, diagnostics and generations remain unchanged.
 
 ### Reusable frontend work
+
+The shared frontend can [reuse a checked integer return](semantic-analysis.md#application-return-reuse)
+while checking an unrelated broken body. Trace fields `applicationBodyHits`
+and `applicationInstanceBodyHits` count ordinary and concrete return trees
+restored in that analysis. Diagnostics, references and definitions are
+published from the current snapshot under the usual generation checks.
 
 The process-local frontend cache is a thread-safe LRU. The compiler's generic
 bound is 256 rows and 64 MiB of conservatively estimated input/tree storage;
@@ -1746,10 +1752,9 @@ GTI does not need C++ preambles/PCH, compile-command borrowing, macro
 spelling/expansion locations, background index shards, remote indexes,
 clangd-style full semantic translation-unit AST caches, or one worker per
 translation unit. The analysis pool is a fixed, small set of interchangeable
-workers, not a per-document scheduler. Its bounded exact-content parsed-unit reuse is narrower and
-contains no semantic records; the bounded instance reuse keeps only validated
-library-only instance deltas, never a translation unit's semantic model. Preserve the boundaries that allow measured
-evolution without importing those systems preemptively.
+workers. Parsed units, checked integer returns and library instance deltas
+each have their own admission rules. None of these caches retains a
+translation unit's semantic model.
 
 ### Foreign storage queries
 

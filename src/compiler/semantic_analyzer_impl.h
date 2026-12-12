@@ -3,6 +3,7 @@
 
 #include "gti/semantic_analyzer.h"
 
+#include "application_body_cache.h"
 #include "diagnostic_registry.h"
 #include "gti/ast_clone.h"
 #include "gti/compiled_scalar_signature.h"
@@ -951,6 +952,8 @@ public:
                                                const FunctionInfo &function);
   std::shared_ptr<BlockStmt> payloadEnumEqualBody(const FunctionDecl &function,
                                                   const FunctionInfo &info);
+  ApplicationBodyRequest *applicationBodies = nullptr;
+  bool analyzeApplicationReturn(const FunctionDecl &stmt);
   void analyzeFunctionBody(const FunctionDecl &stmt,
                            const FunctionInfo *functionInfo,
                            bool declarationErrors,

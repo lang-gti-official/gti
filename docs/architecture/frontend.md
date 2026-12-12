@@ -267,9 +267,10 @@ every body they declare.
 ### Reusable lexical and parsed units
 
 `FrontendCache` is an optional frontend input owned by a coordinator such as
-the LSP. It reuses only source text/tokens or immutable parsed statement trees;
-it never retains semantic records, snapshot-local symbol IDs, HIR, MIR, or
-backend state. A unit key contains its canonical path, coordinator-supplied
+the LSP. It holds lexical and parsed units and one immutable generation of
+[application return facts](semantic-analysis.md#application-return-reuse).
+The latter carries no syntax pointers, snapshot-local symbol IDs, HIR, MIR
+or backend state. A unit key contains its canonical path, coordinator-supplied
 source generation, stable exact-content digest, normalized target data layout
 and configuration flags, and an entry completion offset when present. Parsed
 rows additionally key the exact post-directive token-stream digest, including
@@ -289,7 +290,13 @@ can reuse the same unchanged library syntax. Semantic reuse identities still
 include these policies, and each analysis applies its own program request.
 
 The cache uses one process-local, thread-safe least-recently-used policy across
-lexical and parsed rows. The default limits are 256 rows and 64 MiB of
+lexical, parsed and application rows. The application generation counts as
+one row charged for its context, keys and answer vectors. Each semantic
+attempt gets a ticket and reads a compatible generation. Only the latest
+attempt can publish, after clean verified MIR with no suppressed diagnostics
+or observed cancellation. An error leaves the preceding answers available.
+Explicit invalidation drops the generation and invalidates outstanding
+tickets. The default limits are 256 rows and 64 MiB of
 conservatively estimated storage. Coordinators advance only changed source
 generations; older rows become unreachable and are reclaimed by normal
 eviction. This keeps invalidation explicit without allowing a protocol thread

@@ -186,6 +186,18 @@ What still compiles in each program, largest first:
 - semantic analysis of standard-library declarations and constant-evaluated
   bodies, about 0.2 s of the Notes edit.
 
+### Shared frontend application reuse (2026-12-12)
+
+[RFC 0017 stage 4](https://github.com/lang-gti-official/rfcs/pull/18) measures
+fresh semantic body checks with and without the
+[closed return cache](../architecture/semantic-analysis.md#application-return-reuse).
+In the Release `application_body_reuse` fixture the build and editor profiles
+both check 3 instead of 4 bodies on a sibling error, 2 instead of 5 on undo
+and 3 instead of 5 on a distinct repair. The fixture also checks the driver
+entry point. The editor transcript checks the current definition after the
+edit moves its source location. The counters exclude HIR and MIR savings.
+Measure those separately when replaying lowering demands in stage 5.
+
 ## C-TIME-05: work done by a one-body edit (2026-12-06)
 
 A rebuild after an edit is judged by per-body work counts, reported by

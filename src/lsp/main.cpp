@@ -6339,6 +6339,10 @@ private:
          static_cast<std::int64_t>(metrics.semanticPreambleBodies)},
         {"preambleReachedBodies",
          static_cast<std::int64_t>(metrics.semanticPreambleReachedBodies)},
+        {"applicationBodyHits",
+         static_cast<std::int64_t>(metrics.applicationBodyHits)},
+        {"applicationInstanceBodyHits",
+         static_cast<std::int64_t>(metrics.applicationInstanceBodyHits)},
         {"instanceFunctionAnalyses",
          static_cast<std::int64_t>(
              metrics.instanceWork[lang::WorkKind::SemanticFunctionInstance])},

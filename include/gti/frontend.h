@@ -188,6 +188,8 @@ struct FrontendOptions {
   // request for an instance the program-effect sweep already analysed.
   // Test-only off switch: tests turn it off for a baseline without reuse.
   bool reuseInstancesWithinAnalysis = true;
+  // Differential tests can retain parsing while forcing fresh body checks.
+  bool reuseApplicationBodies = true;
   // Analysed trusted prefixes shared across snapshots (see
   // SemanticPreambleCache). With it set, and no raw-pointer audit, an
   // analysis adopts the preamble of its program's leading compiler-trusted

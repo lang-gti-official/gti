@@ -118,9 +118,8 @@ struct CachedParsedUnit {
 };
 
 // A process-local, thread-safe LRU shared by compatible frontend invocations.
-// Rows contain source text/tokens or immutable parsed statement trees only;
-// semantic IDs, semantic records, and snapshot-owned pointers never enter
-// this cache.
+// Besides lexical and parsed rows it can hold one generation of closed
+// application return facts. These retain no semantic IDs or syntax pointers.
 class FrontendCache final {
 public:
   explicit FrontendCache(FrontendCacheLimits limits = {});
@@ -151,6 +150,7 @@ public:
   [[nodiscard]] FrontendCacheStats stats() const;
 
 private:
+  friend class ApplicationBodyRequest;
   class Impl;
   std::unique_ptr<Impl> impl;
 };
