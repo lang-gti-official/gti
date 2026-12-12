@@ -15,10 +15,12 @@ import llvm_coverage_evidence_test as audit
 import mir_census_test as census
 
 
-# Frozen from census() at 798e67db, solely an independent regression oracle.
+# Frozen from census() at 798e67db with the reviewed concurrent example 204,
+# solely an independent regression oracle.
 # Production discovery/profile selection lives only in example_case_context.
 PRE_EXTRACTION_CONCURRENT = {
     "066-managed-threads.gti", "076-scalar-atomics.gti", "175-thread-local-storage.gti",
+    "204-async-http-and-processes.gti",
 }
 
 

@@ -1453,6 +1453,11 @@ reused only when its state also records the content digest of the exact host
 executable that produced it; any other host program reruns. Command build
 programs retain their existing declared-input contract.
 
+Project compilation releases completed semantic analysis contexts on a
+background thread. The project driver drains that queue before returning from
+the command, while those contexts' process-wide dependencies still exist.
+Clients that do not start background release destroy contexts in place.
+
 ### Raw pointer audit policy
 
 Direct compilation and project `build`, `check`, `run`, `test`, and `verify`

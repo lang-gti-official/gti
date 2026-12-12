@@ -1,0 +1,24 @@
+// A constructor and its object may read through the stored mutable reference after publication.
+class Base { public: mut int& slot; Base(mut int& p) : slot(p) {} };
+class Direct {
+public:
+  mut int& slot;
+  Direct(mut int& p) : slot(p) {}
+  int read() { return slot; }
+};
+class Derived : public Base { public: Derived(mut int& p) : Base(p) {} int read() { return slot; } };
+class InBody {
+public:
+  mut int& slot;
+  mut int seen;
+  InBody(mut int& p) : slot(p), seen(0) { this.seen = this.slot; }
+};
+int main() {
+  mut int first = 1;
+  Direct direct{first};
+  mut int second = 2;
+  Derived derived{second};
+  mut int third = 3;
+  InBody body{third};
+  return direct.read() + derived.read() + body.seen == 6 ? 0 : 1;
+}

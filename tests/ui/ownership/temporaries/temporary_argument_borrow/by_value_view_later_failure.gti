@@ -1,0 +1,35 @@
+// A prepared by-value view releases its borrow before full-expression owner cleanup when a later argument fails.
+//@ run-fail
+//@ exit-code: 70
+//@ stdout: 7
+//@ stdout: 99
+//@ stdout: 2
+//@ stdout: 99
+//@ stderr-contains: runtime error[GTI-R0002]: division_by_zero in integer_division
+import std.io;
+
+class View {
+  int& value;
+public:
+  View(int& value) : value(value) {}
+  int read() { return this.value; }
+  ~View() { std::println(this.value); }
+};
+
+class Own {
+public:
+  mut int v;
+  Own(int v) : v(v) {}
+  Own(Own& other) = delete;
+  ~Own() { std::println(99); }
+  View view() { return View(this.v); }
+};
+
+mut int divisor = 0;
+int fail() { return 10 / divisor; }
+int take2(View a, View b, int c) { return a.read() + b.read() + c; }
+
+int main() {
+  Own first = Own(2);
+  return take2(first.view(), Own(7).view(), fail());
+}

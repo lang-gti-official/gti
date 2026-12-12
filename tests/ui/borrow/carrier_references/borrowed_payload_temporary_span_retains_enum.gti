@@ -1,0 +1,20 @@
+// A reference taken through a temporary payload span prevents replacement of its enum owner.
+import std.span;
+import std.utility;
+import std.vector;
+
+enum class E { values(std::vector<int32_t> xs), none };
+
+int main() {
+  mut std::vector<int32_t> values{};
+  values.push_back(7);
+  mut E e = E::values(std::move(values));
+  switch (e) {
+    case E::values(auto& xs): {
+      int32_t& ref = xs.as_span().front();
+      e = E::none;  //~ ERROR GTI-S2017
+      return ref;
+    }
+    case E::none: return 1;
+  }
+}

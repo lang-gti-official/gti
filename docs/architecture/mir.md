@@ -886,6 +886,11 @@ temporaries retain their own full-expression endpoints.
 An immediate temporary carrier receiver retains the same complete dependency
 set. Its materialized shell has a distinct call-only loan, while every stored
 dependency survives through full-expression destruction of owned fields.
+For a by-reference switch payload, the carrier's source may be the exact
+place-valued `PayloadExtract` from a named enum. It has no separate drop: the
+enum owns the selected field. Temporary carrier proof recognizes that exact
+extraction and its enum binding; loan flow still checks replacement and scope
+exit against the derived borrow.
 Independent verification rejects missing dependencies, changed permissions,
 forged shell authority and owner-loan retirement before cleanup. Shared-only
 and mixed carriers use one schedule rather than a separate passive exception.
@@ -900,6 +905,14 @@ result protects the receiver's own storage, lowering and independent verificatio
 select the exact producer-owned temporary and its full-expression drop, retaining
 the external stored dependency separately. An exact stored-field return instead
 selects that external referent; the two sources are not interchangeable.
+A by-value prepared parameter can carry an unbound, cleanup-bound `Stored` loan
+from a temporary owner. On a later argument's failure edge, MIR drops the
+prepared parameter and ends that loan before the owner's drop. After call
+transfer, the caller ends it once the callee has destroyed the parameter; a
+result retaining the dependency prevents retirement. For a value-stage
+receiver, the call-result verifier independently selects the exact produced
+receiver value, materialized place and full-expression drop before accepting a
+loan rooted in that temporary.
 Source prefix-capacity checks are ordinary control flow. Their selected calls,
 ordered inputs and object-lifetime operations remain visible to deterministic
 inspection and replay; the retired private construction-preflight identity is
@@ -911,6 +924,12 @@ initializer whose selected constructor stores reference arguments stages like
 any other base and publishes each stored argument as an escaping `Stored` loan
 with no storage field; the constructor summary and field-origin replay follow
 the base constructor's own origins for the same flattened paths. A reference
+formal transferred into an exclusive stored field or base remains usable while
+its initializer is evaluated. After the field's full-expression marker or the
+base's successful `InitializeBase`, loan flow rejects another access through
+that formal. Access through the constructed object's stored field remains
+valid. Publication state follows CFG joins, so a path that has transferred the
+formal cannot later regain its original exclusive access. A reference
 read out of a stored field through a reference formal transfers that formal's
 abstract `Stored` entry (after its shell ends), and one read out of a local
 composed carrier publishes only the dependency its field path designates.
@@ -4236,13 +4255,15 @@ rejects a body whose semantic entries it did not derive itself.
 A closure's capture dependencies are MIR's too. A borrowing capture lends its
 input place, keyed by what it names (through a reference binding, the
 referent that binding's loan protects; an enclosing closure's by-value
-capture, that capture). A local shell that holds borrowed state, such as a
+capture, that capture). A local shell with a concrete `Stored` owner loan, such as a
 view of an owner, a class holding a reference or a borrowing lambda, carries
 the `Stored` loan protecting its owners rather than its own storage. Borrowing
 it lends the shell as an owned local, with no parent, and adds each owner that
 loan protects, prefixed by the capture's environment field and parented by
 that loan, as a reference to the shell keeps it as its stored dependency. The
-program verifier derives that owner list from the binding's own loan. A copied
+loan itself is evidence even when structural traits omit references stored in
+dynamic contents, such as a vector of views. The program verifier derives the
+owner list from the binding's own loan. A copied
 reference keeps the loan it was copied from. A by-value capture that holds borrowed state carries every owner of
 the captured value's loan, its fields prefixed by the capture's environment
 field; copying reborrows those owners below the source's loan, moving
@@ -4303,7 +4324,10 @@ carrier's references; a reference to a plain field reached through a carrier
 keeps its parent's stored dependency. A shell-stored carrier depends on its
 argument's group, or on the group retaining a loan-free argument's place (a
 receiver). Which loan a reference binding carries is MIR's decision. A
-read-only reference joins the held loan its referent is reached through as one
+result that borrows a named carrier's physical shell has no parent in an
+unrelated `Stored` group protecting the carrier's dynamic contents. The binding
+continues to carry that group independently while the result borrows its shell.
+A read-only reference joins the held loan its referent is reached through as one
 more carrier, taking no loan of its own, when that is a shared reborrow of
 shared authority: the loan is read-only, or every reference holding it is
 read-only (a read-only reference retaining a mutable call result). Such a

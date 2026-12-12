@@ -4120,6 +4120,9 @@ struct WorkCensusReport {
 int runProject(const ProjectOptions &options, const char *driver) {
   const WorkCensusReport workReport{options.verbose};
   lang::BackgroundRelease::start();
+  struct StopBackgroundRelease {
+    ~StopBackgroundRelease() { lang::BackgroundRelease::stop(); }
+  } stopBackgroundRelease;
   lang::BuildInputs::record();
   std::vector<std::filesystem::path> sourceOnlyLibraries;
   while (true) {

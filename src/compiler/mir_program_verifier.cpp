@@ -5904,6 +5904,48 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
             expectedSource = fieldSource = source;
         if (!expectedSource)
           expectedSource = currentCarrierSource(*instruction.receiver);
+        if (!expectedSource &&
+            instruction.receiver->kind == MirOperandKind::Value) {
+          const MirInstruction *stage =
+              definitionFor(body, instruction.receiver->value);
+          if (stage != nullptr &&
+              stage->kind == MirInstructionKind::CallInput &&
+              stage->callInputRole == MirCallInputRole::Receiver &&
+              stage->callInputKind == HirCallInputKind::Value &&
+              stage->callSite == instruction.hirValue &&
+              stage->operands.size() == 1 &&
+              stage->operands.front().kind == MirOperandKind::Value) {
+            const MirOperand &input = stage->operands.front();
+            const MirValue *value = body.findValue(input.value);
+            for (const MirPlace &place : body.places) {
+              if (value == nullptr || place.root != MirPlaceRootKind::Value ||
+                  place.value != value->id ||
+                  place.sourceValue != value->sourceValue ||
+                  !place.projections.empty() || place.type != input.type)
+                continue;
+              const auto materialization = findMirTemporaryMaterialization(
+                  body, place, value->sourceValue);
+              const bool exactDrop =
+                  std::count_if(
+                      body.dropObligations.begin(), body.dropObligations.end(),
+                      [&](const MirDropObligation &drop) {
+                        return drop.kind == MirDropObligationKind::Value &&
+                               drop.value == value->sourceValue &&
+                               drop.place == place.id &&
+                               drop.hirFullExpression != 0;
+                      }) == 1;
+              if (!materialization || materialization.value->id != value->id ||
+                  !exactDrop)
+                continue;
+              if (expectedSource)
+                return verificationFailure(
+                    body, owner,
+                    "value receiver has ambiguous temporary materialization",
+                    block.id, instruction.id);
+              expectedSource = place.id;
+            }
+          }
+        }
       } else if (instruction.borrowOrigin == BorrowOriginKind::Argument) {
         if (instruction.borrowArgument >= instruction.operands.size()) {
           return verificationFailure(

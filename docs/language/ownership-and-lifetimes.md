@@ -941,6 +941,11 @@ call and the borrowed carrier's destruction. For example,
 `std::println("{}", path.filename().view())` retain both temporaries until the
 expression ends. Generic read-only reference parameter packs apply this rule
 to each element, including when forwarding those references to another call.
+An owning temporary may also lend to a by-value view argument of a call in
+that same full expression. The prepared view is destroyed before the owner if
+a later argument fails; after a completed call, the callee has destroyed its
+by-value view before the caller destroys the owner. A returned or stored view
+cannot extend this borrow past the owner's full-expression cleanup.
 Unresolved/native/virtual carrier producers remain excluded. A named carrier continues to use the ordinary stored-borrow
 rules below. A factory called on a complete object protects that complete
 receiver under its existing borrow summary; this feature does not infer a
@@ -1564,6 +1569,11 @@ keep `direct` borrowed while the view is used, so moving or replacing `direct`
 then reports `GTI-S2017`, and doing so after the view's last use is valid.
 
 Reference access and stored-field access are independent. A mutable reference
+parameter stored in a constructed object's field or base transfers its
+exclusive access when that initializer completes. The constructor can use the
+parameter to evaluate the initializer, then must use the stored field to reach
+the referent; reading or writing through the original parameter conflicts
+with the stored borrow. A mutable reference
 to a shared view can mutate its own eligible fields, but cannot turn a stored
 read-only reference into a mutable one. A read-only reference to an exclusive
 view cannot call its mutable methods. Copying a copyable shared view through a

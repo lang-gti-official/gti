@@ -1,0 +1,9 @@
+// Storing a mutable reference in a field ends access through its constructor formal.
+class Holder {
+public:
+  mut int& slot;
+  Holder(mut int& p) : slot(p) {
+    p = 4; //~ ERROR GTI-S2017
+  }
+};
+int main() { mut int value = 1; Holder holder{value}; return holder.slot; }
