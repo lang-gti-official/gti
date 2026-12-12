@@ -906,17 +906,17 @@ private:
     const auto &type = target.parameterTypes[store.source - 1];
     if (!mirTypeMayHoldBorrow(program, type))
       return true;
-    const auto &flow = carriers(body);
-    const auto inputs = flow.retainingInputs.find(call.id);
-    const auto targets = flow.storeTargets.find(call.id);
-    if (inputs == flow.retainingInputs.end() ||
-        targets == flow.storeTargets.end() || targets->second.empty())
+    if (store.destination > target.parameterBindings.size())
       return false;
-    const auto input =
-        inputs->second.find({MirPlaceRootKind::Binding,
-                             target.parameterBindings[store.source - 1]});
-    return input != inputs->second.end() && input->second &&
-           !input->second->empty();
+    const MirCarrierRoot destination =
+        store.destination == 0
+            ? MirCarrierRoot{MirPlaceRootKind::This, 0}
+            : MirCarrierRoot{MirPlaceRootKind::Binding,
+                             target.parameterBindings[store.destination - 1]};
+    return hasResolvedVirtualStore(
+        carriers(body), call.id,
+        {MirPlaceRootKind::Binding, target.parameterBindings[store.source - 1]},
+        destination);
   }
 
   bool referentProtected(const MirBody &body, const MirInstruction &call,
@@ -995,6 +995,23 @@ private:
 };
 
 } // namespace
+
+bool hasResolvedVirtualStore(const MirCarrierFlow &flow, MirInstructionId call,
+                             MirCarrierRoot source,
+                             MirCarrierRoot destination) {
+  const auto stores = flow.mappedVirtualStores.find(call);
+  if (stores == flow.mappedVirtualStores.end())
+    return false;
+  const auto mapped = stores->second.find({source, destination});
+  if (mapped == stores->second.end() || !mapped->second)
+    return false;
+  const auto inputs = flow.retainingInputs.find(call);
+  if (inputs == flow.retainingInputs.end())
+    return false;
+  const auto input = inputs->second.find(source);
+  return input != inputs->second.end() && input->second &&
+         !input->second->empty();
+}
 
 MirVerificationResult verifyMirDeclaredStores(const MirProgram &program) {
   return DeclaredStores(program).verify();

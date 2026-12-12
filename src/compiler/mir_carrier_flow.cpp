@@ -3670,6 +3670,14 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                                      false}}
                 : target ? operandStorage(body, state, *target)
                          : std::nullopt;
+            if (declaredOnly) {
+              auto &stores = result.mappedVirtualStores[instruction.id];
+              const auto key = std::pair{effect.source, effect.destination};
+              const bool mapped =
+                  input && destination && !destination->roots.empty();
+              if (!stores.try_emplace(key, mapped).second && !mapped)
+                stores.at(key) = false;
+            }
             // A consuming method that returns its receiver keeps what it
             // stores there in its result: a moved receiver has no storage of
             // its own here, so the store reaches the returned object.

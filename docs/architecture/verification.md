@@ -152,6 +152,11 @@ the MIR borrow check, store summaries and the carrier flow. Earlier sections
 that mutate `TextContracts`, field contracts or ownerless requirements record
 evidence for those retired checks; those mutations no longer apply.
 
+For each declared virtual store of a borrowed value, MIR checks the formal
+source and destination together. The destination must map to caller storage
+on every visit and the source must have known, nonempty loan provenance.
+Other effects of an override can remain unknown.
+
 Evidence recorded in the branch's commits:
 - Each retirement step kept the UI suite passing and the misuse grid at 0
   holes; retiring the verifier also took the grid from 36 ICEs to 0.

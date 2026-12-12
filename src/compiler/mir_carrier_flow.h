@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace lang {
@@ -138,6 +139,12 @@ struct MirCarrierFlow {
   // when destination resolution prevents applying the write.
   std::map<MirInstructionId, std::map<MirCarrierRoot, MirCarriedLoans>>
       retainingInputs;
+  // For virtual calls, record whether each formal (source, destination)
+  // pair mapped to caller storage on every visit. Other effects of an
+  // override can remain unknown even when a declared store is mapped.
+  std::map<MirInstructionId,
+           std::map<std::pair<MirCarrierRoot, MirCarrierRoot>, bool>>
+      mappedVirtualStores;
   // Dependencies of returned values, distinct from loans merely read at exit.
   std::map<MirBlockId, MirCarriedLoans> returned;
   // Independently reconstructed contents of whole-value copies through a
