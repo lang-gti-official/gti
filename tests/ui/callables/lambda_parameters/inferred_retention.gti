@@ -1,0 +1,16 @@
+// A lambda must propagate the static text store made by a constructor (#987).
+import std.string;
+mut std::string_view saved = "";
+struct Label {
+  std::string_view text;
+  Label(std::string_view input) : text(input) { saved = input; }
+};
+void store(std::string_view input) {
+  auto make = [](view) -> void { Label label{view}; };
+  make(input);
+}
+int main() {
+  std::string owner{"local"};
+  store(owner.view());  //~ ERROR GTI-S2045
+  return 0;
+}

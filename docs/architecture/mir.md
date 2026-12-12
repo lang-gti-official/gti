@@ -3862,6 +3862,12 @@ not by itself an ownerless proof: an unsupported captured result may have lost
 its owner representation. These failures produce a source diagnostic at the
 call. The check keeps each formal's input facts separate before receiver unions.
 
+For a direct lambda call, the absence of a writable receiver or parameter
+does not rule out a write to static storage. Carrier flow checks the target's
+outer writes, including constructor effects. A known static text symbol
+retains the input loans even if the caller has no local place for the symbol.
+The static lifetime check at the caller can then diagnose an owner's view.
+
 Lambda signatures currently publish no retaining-input relationship. A lambda
 may retain a parameter in invocation-local storage, but a store through another
 formal or into an environment requires a represented boundary contract. Likewise,

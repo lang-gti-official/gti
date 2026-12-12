@@ -13803,14 +13803,18 @@ int main() {
 
 
 def test_constructor_text_storage_tooling(executable, root):
-    # Storing a view formal makes it an ownerless-text requirement of `store`;
-    # the caller that passes owner-dependent text is the one rejected.
+    # A constructor can store a view locally. A write through the same
+    # constructor to static storage must reach the caller through a lambda.
     source = '''import std.string;
+mut std::string_view kept = "";
 struct Label {
   std::string_view text;
-  Label(std::string_view input) : text(input) {}
+  Label(std::string_view input) : text(input) { kept = input; }
 };
-void store(std::string_view dynamic) { Label label{dynamic}; }
+void store(std::string_view dynamic) {
+  auto make = [](view) { Label label{view}; };
+  make(dynamic);
+}
 void call() { std::string owned = std::string("x"); /*😀*/ store(owned.view()); }
 '''
     path = root / "constructor-text-storage.gti"
@@ -13835,8 +13839,8 @@ void call() { std::string owned = std::string("x"); /*😀*/ store(owned.view())
         argument = source.index("owned.view()")
         assert diagnostic["range"]["start"]["line"] == lsp_position(source, argument)["line"], diagnostic
         assert lsp_position(source, argument)["character"] <= diagnostic["range"]["start"]["character"], diagnostic
-        assert "requiring ownerless text input" in diagnostic["message"], diagnostic
-        assert any("requires ownerless text" in item["message"]
+        assert "Static storage requires a view with a static lifetime" in diagnostic["message"], diagnostic
+        assert any("retain text in static storage" in item["message"]
                    for item in diagnostic.get("relatedInformation", [])), diagnostic
         fixed = source.replace("store(owned.view())", 'store("literal")')
         session.send({"jsonrpc": "2.0", "method": "textDocument/didChange",
@@ -13847,6 +13851,15 @@ void call() { std::string owned = std::string("x"); /*😀*/ store(owned.view())
             and message["params"].get("uri") == uri
             and message["params"].get("version") == 2)["params"]
         assert not has_error_diagnostics(corrected), corrected
+        local = source.replace("kept = input;", "")
+        session.send({"jsonrpc": "2.0", "method": "textDocument/didChange",
+                      "params": {"textDocument": {"uri": uri, "version": 3},
+                                 "contentChanges": [{"text": local}]}})
+        valid = session.receive_until(lambda message:
+            message.get("method") == "textDocument/publishDiagnostics"
+            and message["params"].get("uri") == uri
+            and message["params"].get("version") == 3)["params"]
+        assert not has_error_diagnostics(valid), valid
     finally:
         session.close()
 

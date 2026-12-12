@@ -2389,7 +2389,13 @@ assumedWrites(AnalysisContext &context, const MirBody &body, const State &state,
     // for the caller's storage. Publish every input loan there (fits below
     // retains them all), so the next caller maps them onto the referents.
     // A concrete destination still needs its own storage inventory.
-    if (text && !parts && root != callerReach)
+    // A closure can name static text that has no place in the caller.
+    // The program inventory establishes the destination. Keep every input
+    // dependency for the static-retention check even without a local layout.
+    if (text && !parts && root != callerReach &&
+        !(root.kind == MirPlaceRootKind::Symbol &&
+          ((state.textStorage && state.textStorage->contains(root.identity)) ||
+           mirStaticTextStorage(program, root.identity))))
       return std::nullopt;
     // Text there may view any owner a held loan protects.
     const bool holdsText =
@@ -3834,6 +3840,9 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       // Its result stays unknown unless a summary above models it.
       const bool noStoreDestination =
           program && ((!checkedCallEffects &&
+                       // A lambda can also write static storage directly or
+                       // through a constructor, even with no writable input.
+                       !instruction.lambdaTarget &&
                        hasNoStoreDestination(context, instruction)) ||
                       dropsNoStoreDestination(context, body, instruction));
       if (noStoreDestination && instruction.kind == MirInstructionKind::Call)
