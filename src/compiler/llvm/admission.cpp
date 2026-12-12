@@ -4,7 +4,6 @@
 #include "gti/mir_effects.h"
 #include "gti/support.h"
 
-#include "../mir_carrier_flow.h"
 #include "../mir_verification_queries.h"
 #include "closure_environment.h"
 #include "constructor_field_publication.h"
@@ -1098,11 +1097,17 @@ public:
     return false;
   }
   bool task(const SemanticType &type) const {
-    const auto *owner =
-        type.kind == SemanticType::Class
-            ? findMirClassByType(program, type, MirClassTypeMatch::First)
-            : nullptr;
-    return owner != nullptr &&
+    if (type.kind != SemanticType::Class)
+      return false;
+    // Admission reads the sealed MIR inventory directly; it has no live
+    // compiler-side carrier analysis to consult.
+    const auto &classes = program.classInstances();
+    const auto owner = std::find_if(
+        classes.begin(), classes.end(), [&](const MirClassInstance &candidate) {
+          return candidate.type.classId == type.classId &&
+                 candidate.type == type;
+        });
+    return owner != classes.end() &&
            owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask;
   }
   // The loan of the task this body returns. A task is a frame address; what
