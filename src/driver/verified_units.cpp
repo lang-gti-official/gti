@@ -1,4 +1,5 @@
 #include "verified_units.h"
+#include "gti/application_comparison.h"
 #include "gti/frontend.h"
 #include "gti/lexer.h"
 #include "gti/staged_dependency_cache.h"
@@ -47,19 +48,11 @@ bool addDeclarations(IdentityBuilder &identity, std::string_view path,
       continue;
     }
     const auto *function = stmtAs<FunctionDecl>(statement.get());
-    if (!function || !function->body() || function->isConstexpr() ||
-        function->isVirtual() || function->isOverride() || function->isPure() ||
-        function->isMacro() || function->isProceduralMacro() ||
-        !function->genericParameters().empty() || function->definitionOwner() ||
-        function->hasCLinkage() || function->operatorName() ||
-        function->runtimeBinding() || function->name().generated ||
-        function->name().expansion)
+    if (!function || !separateApplicationBody(*function))
       continue;
-    const auto &extent = function->body()->extent();
-    if (!extent || extent->source != path || extent->start < cursor ||
-        extent->start >= extent->end || extent->end > source.size() ||
-        source[extent->start] != '{' || source[extent->end - 1] != '}')
+    if (!validApplicationExtent(*function, path, source, cursor))
       return false;
+    const auto &extent = function->body()->extent();
     identity.add("before-body", source.substr(cursor, extent->start - cursor));
     cursor = extent->end;
   }

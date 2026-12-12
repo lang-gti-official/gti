@@ -3,6 +3,7 @@
 #include "compiled_module_archive.h"
 #include "sha256.h"
 
+#include "gti/application_comparison.h"
 #include "gti/ast.h"
 #include "gti/driver/artifact.h"
 #include "gti/instance_identities.h"
@@ -895,9 +896,7 @@ ApplicationRecords::replacement(const FrontendResult &built) {
     // Nothing calls the entry.
     bool same = recorded && was != functions_.end() &&
                 is != now.functions.end() &&
-                (entry ? is->second.mayRaiseDefinedFailure ==
-                             was->second.mayRaiseDefinedFailure
-                       : is->second.facts == was->second.facts);
+                sameApplicationFacts(was->second, is->second, entry);
     if (entry && !same)
       return miss("the program's entry changed"), std::nullopt;
     const auto *info = built.semantics.findFunction(*row.source);
