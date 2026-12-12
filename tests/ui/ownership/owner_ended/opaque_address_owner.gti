@@ -1,0 +1,34 @@
+// An address-only native handle remains usable after an unrelated local borrow ends.
+import std.utility;
+[[c_opaque]] struct NativeHandle;
+extern "C" { NativeHandle* create(NativeHandle* device); void release(NativeHandle* object); }
+struct Handle {
+  mut NativeHandle* raw = nullptr;
+  Handle() = default;
+  ~Handle() { unsafe { if (this.raw != nullptr) release(this.raw); } }
+  bool empty() { return this.raw == nullptr; }
+};
+enum class Error { Bad };
+struct Device {
+  Handle device{};
+  Device() = default;
+  expected<Handle, Error> make() {
+    mut Handle result{};
+    unsafe { result.raw = create(this.device.raw); }
+    if (result.empty()) return unexpected(Error::Bad);
+    return std::move(result);
+  }
+};
+struct App {
+  Device device{};
+  mut Handle handle{};
+  App() = default;
+  expected<void, Error> initialize() mut {
+    this.handle = ?this.device.make();
+    return;
+  }
+};
+int main() {
+  mut App app{};
+  return app.initialize().has_value() ? 0 : 1;
+}

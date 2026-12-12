@@ -1,0 +1,30 @@
+// A callback's reference argument does not become a captured reference.
+//@ run-pass
+import std.memory;
+import std.functional;
+import std.vector;
+using Callback = std::move_only_function<void(mut int&)>;
+struct Node {
+  std::shared_ptr<Callback> handler{};
+  std::vector<Node> children{};
+  Node() = default;
+  Node(std::shared_ptr<Callback> handler) : handler(std::move(handler)) {}
+  std::shared_ptr<Callback> search(bool match) {
+    if (match) return this.handler.clone();
+    for (auto& child : this.children) {
+      auto found = child.search(match);
+      if (found != nullptr) return found;
+    }
+    return std::shared_ptr<Callback>();
+  }
+};
+int main() {
+  auto handler = std::make_shared<Callback>([](mut int& value) -> void {
+    value++;
+  });
+  Node root{std::move(handler)};
+  auto found = root.search(true);
+  mut int value = 41;
+  (*found)(value);
+  return value - 42;
+}

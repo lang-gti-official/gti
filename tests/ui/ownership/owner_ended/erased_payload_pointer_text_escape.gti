@@ -1,0 +1,19 @@
+// A polymorphic payload cannot hide a pointer to a text view.
+import std.polymorphic;
+import std.string;
+
+interface View { int size(); };
+
+class Item : public View {
+  std::string_view* data = nullptr;
+public:
+  Item() = default;
+  int size() override { return 0; }
+};
+
+using Slot = std::inline_polymorphic<View, 64, 8>;
+int main() {
+  mut Slot value{};
+  value.replace(Item());  //~ ERROR GTI-S2019
+  return value.get().size();
+}

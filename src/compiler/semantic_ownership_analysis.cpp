@@ -2016,16 +2016,58 @@ auto SemanticVisitor::Impl::holdsText(const SemanticType &type) const -> bool {
 }
 
 auto SemanticVisitor::Impl::nestedTextClass(const SemanticType &type,
-                                            std::size_t depth) const -> bool {
+                                            std::size_t depth,
+                                            bool includePolymorphic) const
+    -> bool {
   const ClassInfo *owner =
       type.kind == SemanticType::Class ? classInfo(type) : nullptr;
-  if (owner == nullptr || depth > 8 || !textPublicationOwner(type))
+  if (depth > 8)
+    return includePolymorphic;
+  if (owner == nullptr)
+    return includePolymorphic;
+  if (!includePolymorphic && !textPublicationOwner(type))
     return false;
-  const auto text = [&](const SemanticType &candidate) {
-    return candidate.kind == SemanticType::StringView ||
-           candidate.kind == SemanticType::CString ||
-           (candidate.kind == SemanticType::Class &&
-            nestedTextClass(candidate, depth + 1));
+  const auto text = [&](const auto &self, const SemanticType &candidate,
+                        std::size_t level) -> bool {
+    if (candidate.kind == SemanticType::StringView ||
+        candidate.kind == SemanticType::CString)
+      return true;
+    if (level > 8)
+      return includePolymorphic;
+    if (candidate.kind == SemanticType::Array &&
+        candidate.arguments.size() == 1)
+      return self(self, candidate.arguments.front(), level + 1);
+    if (includePolymorphic && candidate.kind == SemanticType::Enum) {
+      const auto enumeration = enumTypeFor(candidate);
+      if (!enumeration)
+        return true;
+      const auto substitution = enumSubstitution(candidate);
+      for (const auto &variant : enumeration->enumerators)
+        for (std::size_t index = 0; index < variant.payloadTypes.size();
+             ++index)
+          if ((index >= variant.payloadSymbols.size() ||
+               !staticTextSymbol(variant.payloadSymbols[index])) &&
+              self(self,
+                   substituteType(variant.payloadTypes[index], substitution),
+                   level + 1))
+            return true;
+      return false;
+    }
+    if (includePolymorphic && candidate.kind == SemanticType::Reference)
+      return true;
+    if (includePolymorphic && candidate.kind == SemanticType::RawPointer) {
+      if (candidate.arguments.size() != 1 ||
+          candidate.arguments.front().kind == SemanticType::Void)
+        return true;
+      const auto &pointee = candidate.arguments.front();
+      const auto *record =
+          pointee.kind == SemanticType::Class ? classInfo(pointee) : nullptr;
+      if (record && record->polymorphic && !record->cOpaqueHandle)
+        return true;
+      return self(self, pointee, level + 1);
+    }
+    return candidate.kind == SemanticType::Class &&
+           nestedTextClass(candidate, level + 1, includePolymorphic);
   };
   for (const FieldInfo &field : owner->fields) {
     const auto member =
@@ -2040,7 +2082,7 @@ auto SemanticVisitor::Impl::nestedTextClass(const SemanticType &type,
       continue;
     const auto fieldType =
         substituteType(member->second.symbol.type, classSubstitution(type));
-    if (text(fieldType))
+    if (text(text, fieldType, depth))
       return true;
     const auto enumeration = enumTypeFor(fieldType);
     if (!enumeration || containsBorrowedState(fieldType))
@@ -2050,9 +2092,15 @@ auto SemanticVisitor::Impl::nestedTextClass(const SemanticType &type,
       for (std::size_t index = 0; index < variant.payloadTypes.size(); ++index)
         if ((index >= variant.payloadSymbols.size() ||
              !staticTextSymbol(variant.payloadSymbols[index])) &&
-            text(substituteType(variant.payloadTypes[index], substitution)))
+            text(text,
+                 substituteType(variant.payloadTypes[index], substitution),
+                 depth))
           return true;
   }
+  if (includePolymorphic)
+    if (const auto *base = concreteBase(*owner))
+      return nestedTextClass(
+          substituteType(base->type, classSubstitution(type)), depth + 1, true);
   return false;
 }
 
@@ -16316,7 +16364,8 @@ auto SemanticVisitor::Impl::inlinePolymorphicPayload(
   const SemanticTypeTraits traits = typeTraits(model);
   const SemanticTypeTraits erased = typeTraits(interface);
   return traits.movable && traits.relocation != RelocationKind::Unavailable &&
-         !traits.containsBorrowedState && !requiresActiveCleanupFor(model) &&
+         !traits.containsBorrowedState && !nestedTextClass(model, 0, true) &&
+         !storesTextLambda(model) && !requiresActiveCleanupFor(model) &&
          (traits.transferCapable || !erased.transferCapable) &&
          (traits.shareCapable || !erased.shareCapable);
 }
@@ -16391,7 +16440,8 @@ auto SemanticVisitor::Impl::analyzePolymorphicStorageIntrinsicCall(
              "concrete class publicly derived from polymorphic '" +
                  typeSpelling(interfaceType) +
                  "', with failure-free relocation, inert cleanup, no checked "
-                 "borrowed state, and no concurrency capability beyond its "
+                 "borrowed state or retained text, and no concurrency "
+                 "capability beyond its "
                  "own; '" +
                  typeSpelling(modelType) + "' does not qualify.",
              "GTI-S2019");

@@ -59,6 +59,10 @@ mappedTextStorageLoan(const MirBody &body, const MirLoan &access,
 [[nodiscard]] bool mirTextOnlyType(const SemanticType &type);
 [[nodiscard]] bool mirTypeMayHoldBorrow(const MirProgram &program,
                                         const SemanticType &type);
+// A concrete polymorphic payload is checked by its stored fields and bases,
+// rather than by type arguments used only in its callable signature.
+[[nodiscard]] bool mirConcretePayloadHasNoBorrow(const MirProgram &program,
+                                                 const MirClassInstance &model);
 
 // A known empty set is ownerless; unknown must never be treated as empty.
 // These are MIR loan groups, not runtime state or lifetime parameter names.
