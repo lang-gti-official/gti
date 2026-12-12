@@ -6544,7 +6544,9 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
   // its definitive constructor set until concrete reanalysis, which performs
   // this same selection and ownership check.
   const bool deferredInitialization =
-      !instanceAnalysisActive && containsOpenTypeParameter(currentReturnType);
+      !instanceAnalysisActive &&
+      (containsOpenTypeParameter(currentReturnType) ||
+       (infer && containsOpenTypeParameter(valueType)));
   if (!contextualInitialization && !deferredInitialization &&
       !isOwnershipAssignable(currentReturnType, valueType, stmt.value())) {
     const ImplicitReturnMoveStatus implicitMove =
@@ -12399,7 +12401,18 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
                : Symbol{.type = analyzeCaptureValue(capture),
                         .sourceUnit = currentSourceUnit,
                         .declaration = capture.name};
-    if (valueCapture && sourceBinding.type == SemanticType::Unknown) {
+    // An inferred local can itself be the result of a dependent call.
+    // Check capture mode and ownership in the concrete body, before forming
+    // any reference to the local's as yet unknown type.
+    const auto *dependentSource =
+        source && !instanceAnalysisActive &&
+                sourceBinding.type == SemanticType::Unknown
+            ? semanticModel.database().findSymbol(
+                  toolingSymbolFor(sourceBinding))
+            : nullptr;
+    if (sourceBinding.type == SemanticType::Unknown &&
+        (valueCapture ||
+         (dependentSource && dependentSource->instanceDependentType))) {
       // A generic body may learn the type only in its instances.
       const SymbolId recoverySymbol = recordBindingOccurrence(
           capture.name, SemanticType::Unknown, mutableCapture,

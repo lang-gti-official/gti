@@ -4,7 +4,15 @@ T read<T>(T& value) {
   auto copy = [](T& input) { return input; };
   return copy(value);
 }
+int choose<T>(T value) {
+  auto select = [](bool first, T n) {
+    if (first) return 42;
+    return n;
+  };
+  return select(false, value);
+}
 int main() {
+  if (choose(7) != 7) return 2;
   int n = 42;
   bool flag = true;
   if (!read(flag)) return 1;

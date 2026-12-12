@@ -1,0 +1,19 @@
+// A deferred capture still has to prove copyability after substitution.
+import std.meta;
+struct Owner {
+  int value;
+  Owner(int n) : value(n) {}
+  Owner(Owner& other) = delete;
+  Owner(Owner&& other) = default;
+};
+int apply<T>(T x) {
+  auto pick = [](T n) {
+    if constexpr (std::meta::is_same<T,int>()) return Owner(3);
+    else return 2;
+  };
+  auto y = pick(x);
+  auto relay = [y]() {};  //~ ERROR GTI-S2027
+  relay();
+  return 0;
+}
+int main() { return apply(3); }

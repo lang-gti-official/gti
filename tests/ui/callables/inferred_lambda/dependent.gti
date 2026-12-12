@@ -10,6 +10,9 @@ int select<T>(T value) {
     }
   };
   auto outer = [number](T n) { return number(n); };
-  return outer(value);
+  auto result = outer(value);
+  auto copy = [result]() { return result; };
+  auto borrow = [&result]() { return result; };
+  return copy() + borrow();
 }
 int main() { return select(true) - select(42); }
