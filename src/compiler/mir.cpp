@@ -4792,19 +4792,21 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             MirLoanId exemptLoan = 0) -> std::optional<MirVerificationResult> {
       const auto opaqueBorrowCarrierAccess = [&](const MirLoan &loan) {
         const MirPlace *accessed = body.findPlace(placeId);
+        const MirPlace *loanSource = body.findPlace(loan.source);
+        const bool transferredReference =
+            published.contains(loan.id) && loan.escapes &&
+            loan.access == AccessMode::Mutable && loanSource != nullptr &&
+            loanSource->type.kind == SemanticType::Reference;
         const bool storedEntryCarrier =
             loan.kind == MirLoanKind::Stored && loan.entry &&
-            body.findPlace(loan.source) != nullptr &&
-            body.findPlace(loan.source)->type.kind != SemanticType::Reference &&
-            accessed != nullptr &&
+            !transferredReference && accessed != nullptr &&
             accessed->root == MirPlaceRootKind::Binding &&
             std::find(loan.carriers.begin(), loan.carriers.end(),
                       accessed->binding) != loan.carriers.end();
         const bool canonicalStoredEntryCarrier =
             loan.kind == MirLoanKind::Stored && loan.entry &&
-            body.findPlace(loan.source) != nullptr &&
-            body.findPlace(loan.source)->type.kind != SemanticType::Reference &&
-            !place.ambiguous && place.root == MirPlaceRootKind::Binding &&
+            !transferredReference && !place.ambiguous &&
+            place.root == MirPlaceRootKind::Binding &&
             std::find(loan.carriers.begin(), loan.carriers.end(),
                       place.binding) != loan.carriers.end();
         const bool externalCarrierTransfer =
