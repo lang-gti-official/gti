@@ -4247,13 +4247,15 @@ rejects a body whose semantic entries it did not derive itself.
 A closure's capture dependencies are MIR's too. A borrowing capture lends its
 input place, keyed by what it names (through a reference binding, the
 referent that binding's loan protects; an enclosing closure's by-value
-capture, that capture). A local shell that holds borrowed state, such as a
+capture, that capture). A local shell with a concrete `Stored` owner loan, such as a
 view of an owner, a class holding a reference or a borrowing lambda, carries
 the `Stored` loan protecting its owners rather than its own storage. Borrowing
 it lends the shell as an owned local, with no parent, and adds each owner that
 loan protects, prefixed by the capture's environment field and parented by
 that loan, as a reference to the shell keeps it as its stored dependency. The
-program verifier derives that owner list from the binding's own loan. A copied
+loan itself is evidence even when structural traits omit references stored in
+dynamic contents, such as a vector of views. The program verifier derives the
+owner list from the binding's own loan. A copied
 reference keeps the loan it was copied from. A by-value capture that holds borrowed state carries every owner of
 the captured value's loan, its fields prefixed by the capture's environment
 field; copying reborrows those owners below the source's loan, moving
@@ -4314,7 +4316,10 @@ carrier's references; a reference to a plain field reached through a carrier
 keeps its parent's stored dependency. A shell-stored carrier depends on its
 argument's group, or on the group retaining a loan-free argument's place (a
 receiver). Which loan a reference binding carries is MIR's decision. A
-read-only reference joins the held loan its referent is reached through as one
+result that borrows a named carrier's physical shell has no parent in an
+unrelated `Stored` group protecting the carrier's dynamic contents. The binding
+continues to carry that group independently while the result borrows its shell.
+A read-only reference joins the held loan its referent is reached through as one
 more carrier, taking no loan of its own, when that is a shared reborrow of
 shared authority: the loan is read-only, or every reference holding it is
 read-only (a read-only reference retaining a mutable call result). Such a

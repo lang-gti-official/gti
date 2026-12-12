@@ -13108,6 +13108,26 @@ private:
                   soleStoredReferencePath(selectedReceiverPlace->type);
               path && path->first == receiverMapping->sourceFields)
             output.loans[carrier.loan->id - 1].designatedFields = path->first;
+      // A result borrowing a named carrier's physical shell is not a child
+      // of a Stored group protecting contents that shell holds elsewhere.
+      // The binding continues to carry that group for its own lifetime; its
+      // borrow result protects the shell without copying the external loan.
+      const MirPlace *resultOrigin = output.findPlace(origin);
+      const MirLoan *candidateParent = output.findLoan(parent);
+      const bool ownedShellWithExternalContents =
+          kind == MirLoanKind::Stored &&
+          value.borrowOrigin == BorrowOriginKind::Receiver &&
+          value.borrowFields.empty() && value.borrowArguments.empty() &&
+          parent != 0 && parent == originLoan &&
+          candidateParent != nullptr &&
+          candidateParent->kind == MirLoanKind::Stored &&
+          !candidateParent->entry && candidateParent->source != origin &&
+          resultOrigin != nullptr &&
+          resultOrigin->root == MirPlaceRootKind::Binding &&
+          resultOrigin->projections.empty() &&
+          resultOrigin->type.kind != SemanticType::Reference;
+      if (ownedShellWithExternalContents)
+        parent = 0;
       const MirLoanId loan = createLoan(kind, origin, value.borrowAccess,
                                         value.id, 0, 0, parent, twoPhase);
       if (shellContract) {
@@ -17609,13 +17629,13 @@ private:
               source->capture == 0 &&
               source->root == MirPlaceRootKind::Binding &&
               source->projections.empty() &&
-              source->traits.containsBorrowedState &&
               operandValue->info.category == ValueCategory::Place &&
               (operandValue->info.type.kind == SemanticType::Class ||
                operandValue->info.type.kind == SemanticType::Lambda ||
                operandValue->info.type.kind == SemanticType::StringView ||
                operandValue->info.type.kind == SemanticType::CString) &&
-              operandValue->info.traits.containsBorrowedState) {
+              source->type == operandValue->info.type &&
+              shell->source != sourcePlace) {
             const auto prefixed = [&](const std::vector<SymbolId> &fields) {
               std::vector<SymbolId> result{capture.bindingSymbol};
               result.insert(result.end(), fields.begin(), fields.end());
