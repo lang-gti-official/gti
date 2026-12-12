@@ -911,6 +911,12 @@ initializer whose selected constructor stores reference arguments stages like
 any other base and publishes each stored argument as an escaping `Stored` loan
 with no storage field; the constructor summary and field-origin replay follow
 the base constructor's own origins for the same flattened paths. A reference
+formal transferred into an exclusive stored field or base remains usable while
+its initializer is evaluated. After the field's full-expression marker or the
+base's successful `InitializeBase`, loan flow rejects another access through
+that formal. Access through the constructed object's stored field remains
+valid. Publication state follows CFG joins, so a path that has transferred the
+formal cannot later regain its original exclusive access. A reference
 read out of a stored field through a reference formal transfers that formal's
 abstract `Stored` entry (after its shell ends), and one read out of a local
 composed carrier publishes only the dependency its field path designates.

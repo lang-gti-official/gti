@@ -1,0 +1,9 @@
+// An inherited stored mutable reference ends access through the derived constructor formal.
+class Base { public: mut int& slot; Base(mut int& p) : slot(p) {} };
+class Derived : public Base {
+public:
+  Derived(mut int& p) : Base(p) {
+    p = 4; //~ ERROR GTI-S2017
+  }
+};
+int main() { mut int value = 1; Derived item{value}; return item.slot; }

@@ -1564,6 +1564,11 @@ keep `direct` borrowed while the view is used, so moving or replacing `direct`
 then reports `GTI-S2017`, and doing so after the view's last use is valid.
 
 Reference access and stored-field access are independent. A mutable reference
+parameter stored in a constructed object's field or base transfers its
+exclusive access when that initializer completes. The constructor can use the
+parameter to evaluate the initializer, then must use the stored field to reach
+the referent; reading or writing through the original parameter conflicts
+with the stored borrow. A mutable reference
 to a shared view can mutate its own eligible fields, but cannot turn a stored
 read-only reference into a mutable one. A read-only reference to an exclusive
 view cannot call its mutable methods. Copying a copyable shared view through a

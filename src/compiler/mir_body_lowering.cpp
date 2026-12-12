@@ -4036,7 +4036,9 @@ private:
     // read. The rebuild and whole-program verification check every body.
     if (!retainingProgram && !retainingAnalysis)
       return;
-    const auto owner = function ? function->id : 0;
+    const auto owner = function      ? function->id
+                       : constructor ? constructor->id
+                                     : 0;
     verification = retainingAnalysis
                        ? verifyMirBody(output, owner, *retainingAnalysis,
                                        verificationSession)
