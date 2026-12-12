@@ -95,7 +95,7 @@ MIR_RECEIPT_FIELDS(HirHostedProgramEntryPlan, semanticEntry,
                    vectorConstructor, stringConstructor, kind, sourceUnit,
                    mainAnchor, validateCount, convertCount)
 MIR_RECEIPT_FIELDS(HirImmediateVoidCompletion, source, completionProof)
-MIR_RECEIPT_FIELDS(HirLambda, id, declaration, source, type, returnType,
+MIR_RECEIPT_FIELDS(HirLambda, id, environment, declaration, source, type, returnType,
                    parameterTypes, parameterBindings, captures, capability,
                    captureRequiresActiveCleanup, traits,
                    lifecycleBoundBorrowCarrier, returnBorrowOrigin,

@@ -1,0 +1,5 @@
+// An inferred parameter cannot introduce a recursive closure argument.
+int main() {
+  auto f = [](x) { return x(x); };  //~ ERROR GTI-S2027
+  return f(f);
+}

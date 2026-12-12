@@ -999,6 +999,12 @@ public:
   void visitIndexSetExpr(const IndexSet &expr) override;
 
   void visitLambdaExpr(const Lambda &expr) override;
+  void checkLambda(const Lambda &expr, const LambdaInfo *environment,
+                   std::shared_ptr<const ExpressionStmt> specialization,
+                   std::vector<SemanticType> deductions);
+  std::optional<LambdaInfo>
+  specializeLambda(const LambdaInfo &environment,
+                   const std::vector<SemanticType> &arguments);
 
   enum class LayoutEvaluationError {
     None,
@@ -6204,6 +6210,8 @@ private:
 
   [[nodiscard]] SourceUnitId statementSourceUnit(const Stmt &statement) const;
 
+  std::span<const StmtPtr> lambdaStatementTail;
+  std::vector<std::pair<SemanticType, LambdaId>> lambdaSpecializations;
   void analyze(const StmtList &statements);
   void analyzeStatementsInRegion(const StmtList &statements, std::size_t region,
                                  std::size_t statementOffset);
@@ -8304,6 +8312,14 @@ private:
     std::size_t programStoragePlaceUseDepth = 0;
     std::vector<const Expr *> foreignAddressPlaces;
     std::unordered_map<std::string, const VariableDecl *> externCVariables;
+    // A signature query shares only its answer with nested requirement
+    // workers. All speculative expressions, effects and loans stay private.
+    struct LambdaSignatureQuery {
+      const Lambda *source;
+      LambdaId id;
+      std::vector<SemanticType> arguments;
+    };
+    std::shared_ptr<LambdaSignatureQuery> lambdaQuery;
     LambdaId nextLambdaId = 1;
     struct SourceLambdaIdentity {
       LambdaId id = 0;

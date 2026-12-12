@@ -2866,13 +2866,28 @@ private:
                                   std::move(attributes));
   }
 
-  std::vector<Parameter> parameterList() {
+  std::vector<Parameter> parameterList(bool lambda = false) {
     std::vector<Parameter> parameters;
     if (!check(TokenKind::RIGHT_PAREN)) {
       do {
         const Mutability mutability = match({TokenKind::MUT})
                                           ? Mutability::Mutable
                                           : Mutability::Immutable;
+        if (lambda && (check(TokenKind::AMPERSAND) ||
+                       (check(TokenKind::IDENTIFIER) &&
+                        (peekAt(1).kind == TokenKind::COMMA ||
+                         peekAt(1).kind == TokenKind::RIGHT_PAREN)))) {
+          std::optional<Token> borrow;
+          if (match({TokenKind::AMPERSAND}))
+            borrow = previous();
+          Token name =
+              consume(TokenKind::IDENTIFIER, "Expect a lambda parameter name.");
+          TypeRef inferred(generatedToken(TokenKind::AUTO, "", name));
+          inferred.reference = std::move(borrow);
+          parameters.emplace_back(std::move(inferred), std::move(name),
+                                  mutability);
+          continue;
+        }
         TypeRef parameterType = parseType();
         std::optional<Token> pack;
         if (match({TokenKind::ELLIPSIS})) {
@@ -5246,7 +5261,7 @@ private:
     }
     consume(TokenKind::RIGHT_BRACKET, "Expect ']' after lambda capture list.");
     consume(TokenKind::LEFT_PAREN, "Expect '(' after lambda capture list.");
-    std::vector<Parameter> parameters = parameterList();
+    std::vector<Parameter> parameters = parameterList(true);
     Token arrow = peek();
     TypeRef returnType(generatedToken(TokenKind::AUTO, "auto", arrow));
     if (!check(TokenKind::LEFT_BRACE)) {

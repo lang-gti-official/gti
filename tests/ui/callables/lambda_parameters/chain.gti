@@ -1,0 +1,7 @@
+// A nested call can supply the argument to another generic lambda.
+//@ run-pass
+int main() {
+  auto first = [](x) { return x; };
+  auto second = [](y) { return y + 1; };
+  return first(second(41)) - 42;
+}

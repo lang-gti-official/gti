@@ -1,0 +1,6 @@
+// A single nominal type keeps its unnamed parameter contract.
+struct Point { Point() = default; };
+int main() {
+  auto f = [](Point) { return 0; };
+  return f(2);  //~ ERROR GTI-S2003
+}

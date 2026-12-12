@@ -2249,10 +2249,38 @@ instances: GTI has no constraint that names a conversion operator.
 
 ## 3.10 Well-Formed Control Flow
 
+### Generic lambda parameters
+
+A lambda parameter without a written type has its own type parameter.
+A bare name takes a value, `&name` reads through a checked reference and
+`mut &name` requires exclusive access. The caller cannot change that mode.
+Written and inferred parameters can appear together. A bare identifier
+that resolves to a type keeps its existing meaning as an unnamed parameter.
+
+```gti
+auto identity = [](x) { return x; };
+auto flag = identity(true);
+auto number = identity(42);
+auto add = [](mut &total, &amount, int offset) {
+  total += amount + offset;
+};
+```
+
+Each concrete argument tuple checks the body and its returns independently.
+All calls share the original captures. Copying a move-only argument, passing
+an immutable place to a mutable parameter, and overlapping incompatible
+borrows are errors. Named function parameters still require types.
+
+The compiler needs an initial argument tuple from a use in the declaring
+block, an expression requirement such as `callback(event, window)`, or a
+single signature argument of a directly initialized wrapper. An unused
+generic lambda needs explicit parameter types. Additional specializations
+are local to the declaring function. When passing the closure to a helper,
+use a callable requirement that describes its intended signature.
+
 ### Lambda result inference
 
-A lambda can omit the entire `-> T` annotation. Its parameter types and
-capture list remain explicit. Each return expression determines its own type
+A lambda can omit the entire `-> T` annotation. Its capture list remains explicit. Each return expression determines its own type
 without a destination type. All returns in the same lambda must agree exactly
 after substitution. An integer return does not widen to match a floating-point
 return or an integer of another width. A bare return and a void expression

@@ -1326,8 +1326,13 @@ private:
         const auto &parameter = node->parameters()[i];
         if (parameter.mutability == Mutability::Mutable)
           append("mut ");
-        append(semantic_spelling::typeRefSpelling(parameter.type));
-        append(" ");
+        if (parameter.infersLambdaType()) {
+          if (parameter.type.reference)
+            append("&");
+        } else {
+          append(semantic_spelling::typeRefSpelling(parameter.type));
+          append(" ");
+        }
         std::string name = parameter.name.lexeme;
         if (const auto *binding = semantics.findBinding(parameter);
             binding && binding->symbol) {

@@ -1,0 +1,8 @@
+// Inferred lambda parameters have a concrete hover type and keep their borrow spelling.
+//@ hover @value: int32_t
+//@ formatting: [](&x) {
+int main() {
+  auto copy = [](&x) { return /*@value*/x; };
+  int n = 2;
+  return copy(n) - 2;
+}

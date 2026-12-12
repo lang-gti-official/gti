@@ -1,0 +1,9 @@
+// An immutable generic reference stays immutable inside the lambda.
+int main() {
+  mut int n = 0;
+  auto set = [](&x) {
+    x = 1;  //~ ERROR GTI-S2002
+  };
+  set(n);
+  return 0;
+}
