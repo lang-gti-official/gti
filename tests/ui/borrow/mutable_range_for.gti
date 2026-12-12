@@ -3,7 +3,7 @@
 import std.vector;
 
 int32_t mutate_fixed_array() {
-  mut int32_t values[4] = {1, 2, 3, 4};  //~ WARN GTI-S2096
+  mut int32_t values[4] = {1, 2, 3, 4};
   int32_t observed[2] = {5, 6};
   mut int32_t total = 0;
   for (mut auto& value : values) {
@@ -16,7 +16,7 @@ int32_t mutate_fixed_array() {
 }
 
 int32_t return_from_mutable_loop() {
-  mut int32_t values[2] = {1, 2};  //~ WARN GTI-S2096
+  mut int32_t values[2] = {1, 2};
   for (mut auto& value : values) {
     value += 1;
     if (value == 3) { return value - 3; }

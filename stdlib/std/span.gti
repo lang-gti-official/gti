@@ -142,14 +142,14 @@ public:
                         size_t begin, size_t end)
       : data(source), current_position(begin), first_position(begin), final_position(end) {
     if (begin > end) { gti_internal::index_bounds_check(begin, end); }
-    if (end > source.length()) { gti_internal::index_bounds_check(end, source.length()); }
+    if (end > this.data.length()) { gti_internal::index_bounds_check(end, this.data.length()); }
   }
   constexpr mutable_span_iterator(mut std::detail::prefix_owner<T>& source,
                         size_t begin, size_t position, size_t end)
       : data(source), current_position(position), first_position(begin), final_position(end) {
     if (begin > position) { gti_internal::index_bounds_check(begin, position); }
     if (position > end) { gti_internal::index_bounds_check(position, end); }
-    if (end > source.length()) { gti_internal::index_bounds_check(end, source.length()); }
+    if (end > this.data.length()) { gti_internal::index_bounds_check(end, this.data.length()); }
   }
   constexpr T& operator*() {
     mut size_t position = this.current_position;

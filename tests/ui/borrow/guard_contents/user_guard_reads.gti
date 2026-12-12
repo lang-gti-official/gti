@@ -12,10 +12,11 @@ public:
 
 class Guard {
   mut Cell& owner;
-  std::vector<std::string_view>* items = nullptr;
+  mut std::vector<std::string_view>* items = nullptr;
 public:
-  Guard(mut Cell& owner) : owner(owner), items(&owner.items) {
-    owner.borrows = owner.borrows + 1;
+  Guard(mut Cell& owner) : owner(owner) {
+    this.items = &this.owner.items;
+    this.owner.borrows = this.owner.borrows + 1;
   }
   mut std::vector<std::string_view>&<this> get() mut { unsafe { return *this.items; } }
   mut std::vector<std::string_view>&<this> operator->() mut { unsafe { return *this.items; } }

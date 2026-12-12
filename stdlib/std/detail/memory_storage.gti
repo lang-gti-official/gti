@@ -977,7 +977,7 @@ export [[unsafe_disjoint]] class sparse_mut_iterator<std::storage_element T, uin
 public:
   sparse_mut_iterator(mut gti_internal::sparse_slots<T>& slots, size_t position)
       : slots(slots), position(position) {
-    gti_internal::require_container_argument(position <= slots.capacity());
+    gti_internal::require_container_argument(position <= this.slots.capacity());
     if constexpr (Reverse != 0) {
       mut size_t previous = this.position;
       this.position = size_t(0);

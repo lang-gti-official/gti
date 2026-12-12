@@ -47,7 +47,7 @@ std::string_view labelled(std::string_view prefix) {
   return labels[0];
 }
 std::string_view throughReferences() {
-  mut std::string_view words[2] = {"a", "bc"};  //~ WARN GTI-S2096
+  mut std::string_view words[2] = {"a", "bc"};
   for (mut std::string_view& word : words) {
     word = "q";
   }
