@@ -17,6 +17,38 @@ shared model instead of building feature-specific semantic systems.
 
 ## Near-Term Priorities
 
+### Reusing verified bodies across open roots — implemented
+
+The [shared frontend proposal](https://github.com/lang-gti-official/rfcs/pull/18)
+targets time to publish and clear diagnostics. The LSP now selects the body
+checker from the edited root's retained snapshot. The regression
+`tests/lsp/diagnostics/retained_body.jsonl` waits for both documents to finish
+analysis before editing the first, waits for the complete error result, then
+requires a distinct repair to clear during body checking and pass full MIR.
+
+For an editor measurement, open Glazier `4d2061b` modules
+`src/transition.gti` and `src/depth_order.gti`. Alternate edits in `mix`
+and `PlaneDepth.at`, introducing an unresolved name and repairing the
+return expression. Measure each change to the first matching versioned
+diagnostics and wait for semantic tokens before the next edit. Report the
+full request time separately. Cold opens, evicted snapshots and roots that
+have never verified still depend on whole-document analysis.
+
+On macOS arm64, Release builds of `7b3ba024e` (A) and this change (B)
+ran in ABBAAB order with default settings. Each process handled eight error
+and repair pairs, alternating modules. Each build had 24 samples per event.
+Times in milliseconds include the client round trip.
+
+| Event | A median | B median | A p95 | B p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Show GTI-S2001 | 241.1 | 4.9 | 601.7 | 6.9 |
+| Clear the error | 350.2 | 5.7 | 377.7 | 9.3 |
+| Tokens after the error | 242.2 | 81.3 | 602.8 | 447.6 |
+| Tokens after repair | 350.9 | 203.1 | 378.7 | 215.1 |
+
+Token times start at the same edit and include waiting for diagnostics.
+The foreground result can arrive while full checking continues.
+
 ### Declaration and statement snippets — implemented
 
 Compiler-owned completion templates now cover class/struct skeletons, generic
