@@ -13803,19 +13803,15 @@ int main() {
 
 
 def test_constructor_text_storage_tooling(executable, root):
-    # A constructor can store a view locally. A write through the same
-    # constructor to static storage must reach the caller through a lambda.
+    # The local store is valid. Changing the owner while the constructed
+    # label is still borrowed is diagnosed at the mutation by MIR.
     source = '''import std.string;
-mut std::string_view kept = "";
 struct Label {
   std::string_view text;
-  Label(std::string_view input) : text(input) { kept = input; }
+  Label(std::string_view input) : text(input) {}
 };
-void store(std::string_view dynamic) {
-  auto make = [](view) { Label label{view}; };
-  make(dynamic);
-}
-void call() { std::string owned = std::string("x"); /*😀*/ store(owned.view()); }
+void store(std::string_view dynamic) { Label label{dynamic}; }
+void call() { mut std::string owned = std::string("x"); /*😀*/ Label label{owned.view()}; owned.clear(); store(label.text); }
 '''
     path = root / "constructor-text-storage.gti"
     path.write_text(source, encoding="utf-8")
@@ -13835,14 +13831,16 @@ void call() { std::string owned = std::string("x"); /*😀*/ store(owned.view())
             and message["params"].get("uri") == uri
             and message["params"].get("version") == 1)["params"]
         diagnostic = next(item for item in published["diagnostics"]
-                          if item.get("code") == "GTI-S2045")
-        argument = source.index("owned.view()")
-        assert diagnostic["range"]["start"]["line"] == lsp_position(source, argument)["line"], diagnostic
-        assert lsp_position(source, argument)["character"] <= diagnostic["range"]["start"]["character"], diagnostic
-        assert "Static storage requires a view with a static lifetime" in diagnostic["message"], diagnostic
-        assert any("retain text in static storage" in item["message"]
-                   for item in diagnostic.get("relatedInformation", [])), diagnostic
-        fixed = source.replace("store(owned.view())", 'store("literal")')
+                          if item.get("code") == "GTI-S2017")
+        assert diagnostic["range"]["start"] == lsp_position(source, source.index("owned.clear")), diagnostic
+        assert "reference borrowed from it may still be live" in diagnostic["message"], diagnostic
+        related = diagnostic.get("relatedInformation", [])
+        assert any("Retained borrow originates here" in item["message"]
+                   and item["location"]["uri"] == uri for item in related), diagnostic
+        assert any("borrowed value is used later" in item["message"]
+                   for item in related), diagnostic
+        fixed = source.replace("owned.clear(); store(label.text);",
+                               "store(label.text); owned.clear();")
         session.send({"jsonrpc": "2.0", "method": "textDocument/didChange",
                       "params": {"textDocument": {"uri": uri, "version": 2},
                                  "contentChanges": [{"text": fixed}]}})
@@ -13851,15 +13849,6 @@ void call() { std::string owned = std::string("x"); /*😀*/ store(owned.view())
             and message["params"].get("uri") == uri
             and message["params"].get("version") == 2)["params"]
         assert not has_error_diagnostics(corrected), corrected
-        local = source.replace("kept = input;", "")
-        session.send({"jsonrpc": "2.0", "method": "textDocument/didChange",
-                      "params": {"textDocument": {"uri": uri, "version": 3},
-                                 "contentChanges": [{"text": local}]}})
-        valid = session.receive_until(lambda message:
-            message.get("method") == "textDocument/publishDiagnostics"
-            and message["params"].get("uri") == uri
-            and message["params"].get("version") == 3)["params"]
-        assert not has_error_diagnostics(valid), valid
     finally:
         session.close()
 

@@ -1,4 +1,5 @@
 // A lambda must propagate the static text store made by a constructor (#987).
+//@ diagnostic-note: This function can retain text in static storage.
 import std.string;
 mut std::string_view saved = "";
 struct Label {

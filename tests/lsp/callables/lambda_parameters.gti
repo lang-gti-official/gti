@@ -6,3 +6,35 @@ int main() {
   int n = 2;
   return copy(n) - 2;
 }
+// --- step 2
+import std.string;
+mut std::string_view saved = "";
+struct Label {
+  std::string_view text;
+  Label(std::string_view input) : text(input) { saved = input; }
+};
+void store(std::string_view input) {
+  auto make = [](view) -> void { Label label{view}; };
+  make(input);
+}
+int main() {
+  std::string owner{"local"};
+  /*😀*/ store(owner.view());  //~ ERROR GTI-S2045 Static storage requires a view
+  return 0;
+}
+// --- step 3
+import std.string;
+mut std::string_view saved = "";
+struct Label {
+  std::string_view text;
+  Label(std::string_view input) : text(input) {  }
+};
+void store(std::string_view input) {
+  auto make = [](view) -> void { Label label{view}; };
+  make(input);
+}
+int main() {
+  std::string owner{"local"};
+  /*😀*/ store(owner.view());
+  return 0;
+}
