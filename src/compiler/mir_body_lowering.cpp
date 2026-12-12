@@ -970,7 +970,7 @@ public:
             !instruction.receiver)
           if (const auto *destination =
                   output.findPlace(*instruction.destination);
-              destination && !lifecycleBoundCarrier(destination->type))
+              destination && !observingCarrier(destination->type))
             // Passive destruction does not observe the carrier's external
             // referents. Keep the established observing-cleanup distinction
             // when adding partial flow uses to conservative liveness.
@@ -3434,12 +3434,50 @@ private:
     return loans;
   }
 
+  // Destructors managing out-of-line storage can destroy their element
+  // type even when the representation contains only a pointer.
+  bool observingCarrier(const SemanticType &type) const {
+    return lifecycleBoundCarrier(type) ||
+           std::any_of(type.arguments.begin(), type.arguments.end(),
+                       [&](const auto &argument) {
+                         return observingCarrier(argument);
+                       });
+  }
+
+  // A stored group can be shared by several carriers. Its last observing
+  // drop may need it, but no cleanup can extend the local owner's lifetime.
+  bool pendingObserver(const Scope &scope, MirLoanId id,
+                       const std::vector<MirDropObligationId> &consumed) const {
+    const auto *loan = output.findLoan(id);
+    if (!loan || loan->kind != MirLoanKind::Stored || loan->carriers.empty())
+      return false;
+    const auto owners = retainedLocalOwners(*loan);
+    for (auto it = scope.drops.rbegin(); it != scope.drops.rend(); ++it) {
+      const auto *place = output.findPlace(*it);
+      if (!place || place->root != MirPlaceRootKind::Binding)
+        continue;
+      if (std::find(owners.begin(), owners.end(), place->binding) !=
+          owners.end())
+        break;
+      if (std::find(loan->carriers.begin(), loan->carriers.end(),
+                    place->binding) != loan->carriers.end() &&
+          std::none_of(consumed.begin(), consumed.end(), [&](auto obligation) {
+            const auto *drop = output.findDropObligation(obligation);
+            return drop && drop->place == place->id;
+          }) &&
+          observingCarrier(place->type))
+        return true;
+    }
+    return false;
+  }
+
   // The loans of `scope` that its cleanup ends now, given the loans already
   // ended on this path: child first, keeping lifecycle-bound loans and their
   // ancestors for the drop of their carrier.
   [[nodiscard]] std::vector<MirLoanId>
   scopeLoansToEnd(const Scope &scope, const std::vector<MirLoanId> &ended,
                   bool failureCleanup,
+                  const std::vector<MirDropObligationId> &consumed,
                   const std::vector<Scope> *scopeState = nullptr) const {
     const auto retained = lifecycleRetainedLoans(ended, scopeState);
     const auto *returned = output.findLoan(pendingReturnLoan);
@@ -3447,6 +3485,7 @@ private:
     for (const auto id :
          childFirstMirLoans(scopeCleanupLoans(scope, scopeState))) {
       if (containsLoan(ended, id) || retained.contains(id) ||
+          pendingObserver(scope, id, consumed) ||
           containsLoan(constructorPublishedLoans, id) ||
           (!failureCleanup && returned != nullptr &&
            returned->storedDependency == id))
@@ -3456,10 +3495,10 @@ private:
     return ending;
   }
 
-  void endScopeLoansBeforeCleanup(const Scope &scope,
-                                  std::vector<MirLoanId> &ended,
-                                  bool failureCleanup) {
-    for (const auto id : scopeLoansToEnd(scope, ended, failureCleanup)) {
+  void
+  endScopeLoansBeforeCleanup(const Scope &scope, std::vector<MirLoanId> &ended,
+                             const std::vector<MirDropObligationId> &consumed) {
+    for (const auto id : scopeLoansToEnd(scope, ended, true, consumed)) {
       (void)appendInstruction(
           {.kind = MirInstructionKind::EndBorrow, .loan = id});
       ended.push_back(id);
@@ -3556,7 +3595,8 @@ private:
   emitFailureScopeCleanup(const Scope &scope,
                           const std::vector<MirDropObligationId> &consumedDrops,
                           std::vector<MirLoanId> &endedLoans) {
-    endScopeLoansBeforeCleanup(scope, endedLoans, true);
+    auto retired = consumedDrops;
+    endScopeLoansBeforeCleanup(scope, endedLoans, retired);
     std::vector<MirDropObligationId> cleanup;
     cleanup.reserve(scope.drops.size());
     for (auto drop = scope.drops.rbegin(); drop != scope.drops.rend(); ++drop) {
@@ -3582,7 +3622,8 @@ private:
               {.kind = MirInstructionKind::EndBorrow, .loan = loan});
           endedLoans.push_back(loan);
         }
-      endScopeLoansBeforeCleanup(scope, endedLoans, true);
+      retired.push_back(obligation);
+      endScopeLoansBeforeCleanup(scope, endedLoans, retired);
       cleanup.push_back(obligation);
     }
     appendFailureCleanupBoundary(std::move(cleanup));
@@ -16538,7 +16579,11 @@ private:
         !mirTypeMayHoldDependencies(value->info.type, value->info.traits))
       return;
     bool projectedOwner = false;
-    if (place->root == MirPlaceRootKind::Loan && place->projections.empty()) {
+    if (place->root == MirPlaceRootKind::Loan &&
+        std::all_of(place->projections.begin(), place->projections.end(),
+                    [](const auto &projection) {
+                      return projection.kind == MirProjectionKind::Field;
+                    })) {
       place = accessorOwner(*place);
       projectedOwner = true;
     }
@@ -19556,6 +19601,9 @@ private:
                           constructorPublishedLoans.end());
     if (const auto *returned = output.findLoan(pendingReturnLoan))
       point.excluded.push_back(returned->storedDependency);
+    for (const auto id : conditionalRetainedLoans)
+      if (pendingObserver(scope, id, state.consumed))
+        point.excluded.push_back(id);
     pendingScopeEndpoints.push_back(std::move(point));
   }
 
@@ -19634,8 +19682,8 @@ private:
         state.ended.push_back(loan);
       }
     };
-    if (const std::vector<MirLoanId> loans =
-            scopeLoansToEnd(scope, state.ended, false, &state.scopes);
+    if (const std::vector<MirLoanId> loans = scopeLoansToEnd(
+            scope, state.ended, false, state.consumed, &state.scopes);
         !loans.empty()) {
       if (!visitor.beginUnit(state, false)) {
         return false;
@@ -19659,7 +19707,8 @@ private:
                     [&](auto loan) { return containsLoan(state.ended, loan); });
       visitor.drop(*drop, place, obligation, lifecycleLoans, state);
       endLoans(lifecycleLoans);
-      endLoans(scopeLoansToEnd(scope, state.ended, false, &state.scopes));
+      endLoans(scopeLoansToEnd(scope, state.ended, false, state.consumed,
+                               &state.scopes));
       visitor.dropped(obligation);
       visitor.endUnit();
     }

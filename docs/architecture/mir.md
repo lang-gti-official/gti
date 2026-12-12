@@ -1558,6 +1558,12 @@ chained array place is checked before accessing the next dimension. The
 verifier rejects missing or displaced bounds origins, early ownership
 publication, unpaired replacement, and altered success routing.
 
+A cleanup that can invoke a source destructor observes the dependencies of
+the old value at both scope exit and replacement. This includes nested
+subobject cleanup and polymorphic dispatch. The ordinary borrow checks apply
+before the old contents are discarded. Passive disposal of a view alone
+does not read its referent.
+
 Program v66/body v58 split represented plain owning assignment into
 `CleanupBeforeAssign` and its paired `Assign`. The preparation carries the
 independently derived destination cleanup recipe, but consumes no RHS ownership

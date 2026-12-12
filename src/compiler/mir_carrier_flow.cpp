@@ -28,6 +28,48 @@
 #include <utility>
 
 namespace lang {
+bool mirCleanupObservesContents(const MirProgram *program, const MirBody &body,
+                                const MirInstruction &instruction) {
+  // Body-only verification has no class inventory. The program pass checks
+  // each destructor against its own receiver, not unrelated sibling fields.
+  if (!program)
+    return false;
+  const auto observes = [&](const auto &self, const MirDropType &step) -> bool {
+    if (step.destructor) {
+      const auto *target = program->findDestructorInstance(*step.destructor);
+      const auto *owner =
+          target ? program->findClassInstance(target->owner) : nullptr;
+      const auto observesElement = [&](const auto &visit,
+                                       const SemanticType &type) -> bool {
+        if (type.kind == SemanticType::Class) {
+          const auto *element =
+              findMirClassByType(*program, type, MirClassTypeMatch::First);
+          if (element && element->lifecycleBoundBorrowCarrier)
+            return true;
+        }
+        return std::any_of(type.arguments.begin(), type.arguments.end(),
+                           [&](const auto &arg) { return visit(visit, arg); });
+      };
+      if (!owner || owner->lifecycleBoundBorrowCarrier ||
+          observesElement(observesElement, owner->type))
+        return true;
+    }
+    return step.polymorphicCleanup ||
+           std::any_of(step.aggregate.begin(), step.aggregate.end(),
+                       [&](const auto &child) { return self(self, child); });
+  };
+  if (instruction.kind == MirInstructionKind::CleanupBeforeAssign)
+    return instruction.replacementCleanup &&
+           observes(observes, *instruction.replacementCleanup);
+  if (instruction.kind == MirInstructionKind::Drop)
+    for (const auto &event : instruction.lifecycle)
+      if (event.kind == MirLifecycleEventKind::Drop)
+        if (const auto *drop = body.findDropObligation(event.source);
+            drop && observes(observes, drop->dropType))
+          return true;
+  return false;
+}
+
 bool mirTypeMayHoldDependencies(const SemanticType &type,
                                 const SemanticTypeTraits &traits) {
   return traits.containsBorrowedState || type.kind == SemanticType::Unknown ||
@@ -1511,6 +1553,25 @@ bool holdsNoBorrow(const MirProgram &program, const SemanticType &root,
           record->lifecycleBoundBorrowCarrier ||
           record->mutexGuardBorrowCarrier)
         return false;
+      // A polymorphic slot contains one concrete object, never the
+      // interface itself. Require every selectable implementation to
+      // be borrow-free, including its text fields and structural bases.
+      if (record->compilerCapability ==
+          CompilerCapabilityTypeKind::PolymorphicStorage) {
+        if (type->arguments.size() != 1)
+          return false;
+        const auto *view = findMirClassByType(program, type->arguments.front(),
+                                              MirClassTypeMatch::First);
+        if (!view)
+          return false;
+        const DynamicCleanupSelections choices(program);
+        const auto found = choices.concrete.find(view->id);
+        if (!choices.complete || found == choices.concrete.end())
+          return false;
+        for (const auto id : found->second)
+          pending.push_back(&program.findClassInstance(id)->type);
+        continue;
+      }
       switch (record->compilerCapability) {
       case CompilerCapabilityTypeKind::None:
       case CompilerCapabilityTypeKind::UniqueOwner:
@@ -2019,14 +2080,40 @@ std::optional<bool> closureResult(const MirLambdaInstance &lambda,
 OuterTargets cleanupTargets(const MirDropType &recipe,
                             AnalysisContext &context) {
   std::vector<Root> targets;
-  const auto dynamic = [&](const auto &self, const MirDropType &step) -> bool {
-    return step.polymorphicCleanup ||
-           std::any_of(step.aggregate.begin(), step.aggregate.end(),
+  // A polymorphic owner selects one complete object. Union the effects
+  // of all possible selections, refusing to infer a bound from a partial set.
+  const auto &program = *context.program;
+  std::set<HirClassInstanceId> visited;
+  const auto complete = [&](const auto &self, const MirDropType &step) -> bool {
+    if (step.polymorphicCleanup) {
+      if (!step.uniquePointeeClass)
+        return false;
+      const auto view = *step.uniquePointeeClass;
+      if (visited.insert(view).second) {
+        const auto &selections = context.selections();
+        const auto *choices = selections.recipes(program, view);
+        if (!choices || choices->empty())
+          return false;
+        const auto &owners = selections.concrete.at(view);
+        for (std::size_t i = 0; i < choices->size(); ++i) {
+          const auto &choice = (*choices)[i];
+          if (choice ? !self(self, *choice)
+                     : !passiveObject(
+                           program, program.findClassInstance(owners[i])->type))
+            return false;
+        }
+      }
+    }
+    return std::all_of(step.aggregate.begin(), step.aggregate.end(),
                        [&](const auto &child) { return self(self, child); });
   };
-  if (dynamic(dynamic, recipe))
+  if (!complete(complete, recipe))
     return std::nullopt;
-  for (const auto id : mirDropDestructorTargets(recipe)) {
+  const auto destructors =
+      visited.empty()
+          ? mirDropDestructorTargets(recipe)
+          : cleanupDestructorReach(program, context.selections(), recipe);
+  for (const auto id : destructors) {
     if (context.program->packageDestructor(id))
       continue; // The producer exports only private ones.
     const auto *destructor = context.program->findDestructorInstance(id);
@@ -3939,16 +4026,22 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         const bool readsUnknown =
             std::any_of(instruction.operands.begin(),
                         instruction.operands.end(), unknown) ||
-            (instruction.receiver && unknown(*instruction.receiver));
+            (instruction.receiver && unknown(*instruction.receiver)) ||
+            (instruction.destination &&
+             mirCleanupObservesContents(program, body, instruction) && [&] {
+               const auto *place = body.findPlace(*instruction.destination);
+               return place && unknown({.kind = MirOperandKind::Copy,
+                                        .place = place->id,
+                                        .type = place->type});
+             }());
         if (readsUnknown &&
             std::any_of(body.loans.begin(), body.loans.end(),
                         [&](const MirLoan &loan) {
-                          return loan.kind == MirLoanKind::Stored &&
-                                 !loan.entry && state.ended.contains(loan.id);
+                          return !loan.entry && state.ended.contains(loan.id);
                         }) &&
-            (result.unknownTextReadsAfterEnd.empty() ||
-             result.unknownTextReadsAfterEnd.back() != instruction.id)) {
-          result.unknownTextReadsAfterEnd.push_back(instruction.id);
+            (result.unknownReadsAfterEnd.empty() ||
+             result.unknownReadsAfterEnd.back() != instruction.id)) {
+          result.unknownReadsAfterEnd.push_back(instruction.id);
         }
       }
       if (instruction.kind == MirInstructionKind::CallInput &&

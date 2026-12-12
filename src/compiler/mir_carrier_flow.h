@@ -14,6 +14,11 @@
 
 namespace lang {
 
+// A source destructor can observe the dependencies held by its receiver.
+[[nodiscard]] bool
+mirCleanupObservesContents(const MirProgram *program, const MirBody &body,
+                           const MirInstruction &instruction);
+
 // A value's stored borrow of storage that no other loan stands for.
 [[nodiscard]] bool mirPlainStoredDependency(const MirLoan *loan,
                                             bool allowLifecycleBound = false);
@@ -89,9 +94,9 @@ struct MirCarrierFlow {
   // Carried values used before their producer or after EndBorrow on a path.
   // Absence of an expired group is not an independent permission proof.
   std::map<MirInstructionId, MirCarriedLoans> unavailableReads;
-  // Reads of text whose owners are unknown at a point where a Stored loan
+  // Reads of values whose owners are unknown at a point where a local loan
   // of this body has already ended: the borrow check cannot show them valid.
-  std::vector<MirInstructionId> unknownTextReadsAfterEnd;
+  std::vector<MirInstructionId> unknownReadsAfterEnd;
   // Receiver-only reads preserve the distinction from other call arguments
   // for direct operator calls without a separate CallInput instruction.
   std::map<MirInstructionId, MirCarriedLoans> receiverReads;

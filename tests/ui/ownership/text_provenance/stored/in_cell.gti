@@ -50,5 +50,5 @@ int main() {
   names.push_back(owner.view());
   Cell moved{std::move(names)};
   owner.clear();
-  return int(moved.borrow()->size());  //~ ERROR GTI-S2045
+  return int(moved.borrow()->size());  //~ ERROR GTI-S2017
 }

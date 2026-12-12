@@ -1,0 +1,16 @@
+// Destructor dependencies must be valid during replace.
+import std.string;
+struct Label {
+  mut std::string_view text;
+  Label() : text("literal") {}
+  ~Label() { std::println(this.text); }
+};
+int main() {  //~ ERROR GTI-S2017
+  mut Label label{};
+  {
+    std::string owner{"dynamic"};
+    label.text = owner.view();
+  }
+  label = Label();
+  return 0;
+}

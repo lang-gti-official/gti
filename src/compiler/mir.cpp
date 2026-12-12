@@ -5647,29 +5647,28 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           instruction.kind == MirInstructionKind::CleanupBeforeAssign;
       const auto contents = carried.reads.find(instruction.id);
       const bool observingCleanup =
-          cleanup && contents != carried.reads.end() && contents->second &&
-          std::any_of(contents->second->begin(), contents->second->end(),
-                      [&](auto id) {
-                        const auto *loan = body.findLoan(id);
-                        return loan && loan->lifecycleBound;
-                      });
+          mirCleanupObservesContents(program, body, instruction) ||
+          (cleanup && contents != carried.reads.end() && contents->second &&
+           std::any_of(contents->second->begin(), contents->second->end(),
+                       [&](auto id) {
+                         const auto *loan = body.findLoan(id);
+                         return loan && loan->lifecycleBound;
+                       }));
       const bool passiveCleanup = cleanup && !observingCleanup &&
                                   instruction.operands.empty() &&
                                   !instruction.receiver;
-      // Text is a borrow like any other: a read of text whose owners the
-      // carrier flow does not know, after one of this body's stored borrows
-      // ended, cannot be shown valid, so it is rejected rather than trusted
-      // (L-OWN-02 phase 4).
+      // After a local loan ends, an unknown borrow cannot prove its owner
+      // is still available. Report a lifetime error even without a loan id.
       if (!instruction.tombstone && !passiveCleanup &&
-          std::find(carried.unknownTextReadsAfterEnd.begin(),
-                    carried.unknownTextReadsAfterEnd.end(),
-                    instruction.id) != carried.unknownTextReadsAfterEnd.end()) {
+          std::find(carried.unknownReadsAfterEnd.begin(),
+                    carried.unknownReadsAfterEnd.end(),
+                    instruction.id) != carried.unknownReadsAfterEnd.end()) {
         auto rejected = failure(body, owner,
-                                "text read has unknown owners after a stored "
+                                "read has unknown owners after a local "
                                 "borrow ended",
                                 block.id, instruction.id);
         rejected.errors.back().borrow = {
-            .kind = MirBorrowRejectionKind::UnrepresentedRetention};
+            .kind = MirBorrowRejectionKind::ExpiredDependency};
         return rejected;
       }
       if (!instruction.tombstone && !passiveCleanup)
