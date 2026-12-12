@@ -18,7 +18,8 @@ shared model instead of building feature-specific semantic systems.
 ## Cold edits before first verification (2026-12-12)
 
 [Shared frontend work](https://github.com/lang-gti-official/rfcs/pull/18)
-now uses the opening analysis slot for its first replacement and checks
+now reuses the opening analysis slot for a progressive client’s first
+single-line edit and checks
 exact local spelling repairs at declaration registration. No additional
 graph is retained. The [LSP architecture](../architecture/lsp.md) describes
 when a completed diagnostic may be withdrawn.
@@ -35,13 +36,18 @@ No first version completed analysis. All 48 version 3 traces verified MIR.
 
 | Median per file | Show (ms) | Clear (ms) | Tokens after repair (ms) | Peak RSS (MiB) | Settled RSS (MiB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| transition.gti parent | 186.6 | 643.3 | 644.5 | 812.2 | 812.2 |
-| transition.gti candidate | 138.6 | 99.1 | 637.5 | 817.6 | 817.6 |
-| depth_order.gti parent | 144.2 | 374.9 | 375.7 | 406.0 | 405.9 |
-| depth_order.gti candidate | 102.3 | 75.4 | 373.9 | 402.2 | 402.1 |
+| transition.gti parent | 167.7 | 513.4 | 514.5 | 822.5 | 822.5 |
+| transition.gti candidate | 117.5 | 83.1 | 508.3 | 818.4 | 818.4 |
+| depth_order.gti parent | 132.5 | 263.4 | 264.1 | 419.4 | 419.4 |
+| depth_order.gti candidate | 89.3 | 62.8 | 312.7 | 399.2 | 399.2 |
 
 Peak RSS comes from `wait4` and settled RSS from `ps` 800 ms after the last
-token response. The largest peaks were 848.0 MiB before and 843.7 MiB after.
+token response. The largest peaks were 844.2 MiB before and 841.2 MiB after.
+Post-repair tokens took 49 ms longer at the median on `depth_order.gti`.
+At 50 and 100 ms, the candidate began the repair before the preamble
+was ready, while the parent could reuse it. The earlier diagnostic
+publication does not imply earlier completion of whole-program checks.
+
 These are process-cold edits with ordinary filesystem caching. Whole-program
 checks still run. The faster clearing times apply to confirmed local spelling
 repairs and make no claim about arbitrary type errors or cold opens.

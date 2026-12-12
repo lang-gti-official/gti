@@ -1908,6 +1908,7 @@ struct AnalysisRequest {
   // `runAuditWorker`. Ordinary analyses never run the audit.
   bool audit = false;
   bool appliedPublishedFix = false;
+  bool singleLineProgressiveEdit = false;
   std::optional<lang::EditedLookupRange> editedRange;
   std::optional<lang::Diagnostic> priorLookup;
   unsigned remainingCompleteMirEdits = 0;
@@ -2527,6 +2528,7 @@ private:
         std::optional<lang::EditedLookupRange> editedRange;
         std::optional<lang::Diagnostic> priorLookup;
         bool appliedPublishedFix = false;
+        bool singleLineProgressiveEdit = false;
         const auto prior = diagnosticsByRoot.find(uri);
         if (before != documents.end() &&
             (progressiveOpenDiagnostics ||
@@ -2541,8 +2543,18 @@ private:
             --oldEnd;
           }
           if (end != first || oldEnd != first) {
-            if (progressiveOpenDiagnostics)
+            if (progressiveOpenDiagnostics) {
               editedRange.emplace(first, end);
+              // Keep bulk changes on the ordinary debounce so a following
+              // formatting request can run before diagnostic recovery.
+              const auto singleLine = [first](std::string_view text,
+                                              std::size_t limit) {
+                return text.substr(first, limit - first)
+                           .find_first_of("\r\n") == std::string_view::npos;
+              };
+              singleLineProgressiveEdit =
+                  singleLine(old, oldEnd) && singleLine(source, end);
+            }
             if (prior != diagnosticsByRoot.end()) {
               for (const auto &d : prior->second) {
                 const auto &span = d.diagnostic.primary;
@@ -2600,6 +2612,7 @@ private:
             uri, version, advanceAnalysisGenerationLocked(uri, source),
             AnalysisTrigger::DocumentChanged));
         requests.back().appliedPublishedFix = appliedPublishedFix;
+        requests.back().singleLineProgressiveEdit = singleLineProgressiveEdit;
         requests.back().editedRange = editedRange;
         requests.back().priorLookup = std::move(priorLookup);
         invalidateDependentsLocked(uri, requests);
@@ -4774,11 +4787,12 @@ private:
       switch (request.trigger) {
       case AnalysisTrigger::DocumentChanged:
       case AnalysisTrigger::DependencyChanged: {
-        // An edit replacing a queued open inherits the open's immediate
-        // slot. Further edits coalesce normally.
+        // A progressive single-line edit can inherit the queued open's
+        // immediate slot. Further edits coalesce normally.
         const auto queued = pendingAnalyses.find(request.uri);
         const bool replacesOpen =
             request.trigger == AnalysisTrigger::DocumentChanged &&
+            request.singleLineProgressiveEdit &&
             queued != pendingAnalyses.end() &&
             queued->second.trigger == AnalysisTrigger::Opened;
         // Each further edit restarts the wait, so a typing burst is analysed
@@ -5062,6 +5076,7 @@ private:
           auto pending = pendingAnalyses.find(request.uri);
           if (pending != pendingAnalyses.end() &&
               pending->second.trigger == AnalysisTrigger::DocumentChanged &&
+              pending->second.singleLineProgressiveEdit &&
               pending->second.generation == request.generation + 1)
             pending->second.readyAt = SteadyClock::now();
         }

@@ -1020,7 +1020,9 @@ semantic request (hover, definition, references, and similar) runs before
 dependants queued ahead of it, so the document under the cursor is not
 answered last after a shared-dependency edit.
 
-The first edit replacing a queued open takes its immediate slot. If the open
+For progressive clients, a single-line first edit replacing a queued open
+takes its immediate slot. Multiline replacements keep the ordinary delay
+to allow an incoming formatting request to run first. If the open
 is already running, that first edit can run as soon as cancellation frees the
 slot. A request cancelled during project resolution skips source loading and
 parsing. The scheduler still enforces the same memory budget, one active
