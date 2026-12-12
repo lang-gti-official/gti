@@ -4099,6 +4099,9 @@ int runProjectAttempt(
 // One line of per-body work for the whole command; see gti/work_census.h.
 // A cache hit reports zeros, which is the evidence that nothing was rebuilt.
 struct WorkCensusReport {
+  explicit WorkCensusReport(bool verbose) : enabled(verbose) {
+    lang::traceInstanceWork = enabled;
+  }
   bool enabled;
   ~WorkCensusReport() {
     if (!enabled)
@@ -4114,6 +4117,23 @@ struct WorkCensusReport {
               << work[WorkKind::MirProgramRound] << " program passes; checked "
               << work[WorkKind::MirBodyVerification] << " MIR bodies; emitted "
               << work[WorkKind::LlvmBody] << " LLVM functions\n";
+    std::cerr << "gti: instances:"
+              << " effectRequests=" << work[WorkKind::InstanceEffectRequests]
+              << " providerRequests="
+              << work[WorkKind::InstanceProviderRequests]
+              << " uniqueRequests=" << work[WorkKind::InstanceUniqueRequests]
+              << " repeatedRequests="
+              << work[WorkKind::InstanceRepeatedRequests]
+              << " untrackedRequests="
+              << work[WorkKind::InstanceUntrackedRequests]
+              << " unavailable=" << work[WorkKind::InstanceUnavailable]
+              << " ineligible=" << work[WorkKind::InstanceIneligible]
+              << " cold=" << work[WorkKind::InstanceCold]
+              << " rejected=" << work[WorkKind::InstanceRejected]
+              << " localHits=" << work[WorkKind::InstanceLocalHits]
+              << " sessionHits=" << work[WorkKind::InstanceSessionHits]
+              << " demandFallbacks=" << work[WorkKind::InstanceDemandFallbacks]
+              << "\n";
   }
 };
 

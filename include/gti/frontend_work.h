@@ -1,5 +1,7 @@
 #pragma once
 
+#include "gti/work_census.h"
+
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -65,6 +67,8 @@ struct FrontendWorkMetrics {
   // entry failed validation (misses; `rejected` counts the latter), not
   // eligible for reuse (an argument names a non-trusted type, or the
   // declaration is not compiler-trusted), and entries this analysis stored.
+  bool traceInstanceRequests = false;
+  WorkCensus instanceWork;
   std::size_t semanticInstanceReuseHits = 0;
   std::size_t semanticInstanceReuseMisses = 0;
   std::size_t semanticInstanceReuseRejected = 0;
@@ -176,6 +180,7 @@ struct FrontendWorkMetrics {
     hirPasses = 0;
     hirMicroseconds = 0;
     hirFunctionInstances = 0;
+    instanceWork = {};
     semanticInstanceReuseHits = 0;
     semanticInstanceReuseMisses = 0;
     semanticInstanceReuseRejected = 0;

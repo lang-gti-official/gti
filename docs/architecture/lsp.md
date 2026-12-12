@@ -976,6 +976,19 @@ reparsing it, selects another generation, which supersedes the old one. The
 cache is bounded by 8,192 entries, 192 MiB of estimated delta storage and four
 generations. Completion supplies the same cache context but stops before HIR,
 so it does not perform HIR instance discovery or store new instance deltas.
+A separate analysis-local cache carries eligible application instances from
+initialization and cleanup checking into HIR. See [instance reuse within one
+analysis](semantic-analysis.md#instance-reuse-within-one-analysis).
+Traces include `instanceEffectRequests`, `instanceProviderRequests`,
+`instanceUniqueRequests`, `instanceRepeatedRequests`, `instanceUntrackedRequests`,
+`instanceFunctionAnalyses`, `instanceLocalHits` and `instanceSessionHits`.
+The [work census](build-and-driver.md#work-census) defines their scope.
+The existing `cancelled` records and library confirmation flag identify
+interrupted and repeated work. The benchmark also runs an isolated progressive
+session with a generic initializer, an undefined name and a novel repair.
+It measures first correct publication and completion separately for each edit,
+and checks that the repair reuses the initializer during HIR discovery.
+
 The benchmark exposes exact loaded,
 lexed, parsed, semantically analysed, and cache-hit unit lists plus phase times
 through the opt-in `GTI_LSP_FRONTEND_TRACE` stream. Each record also carries a

@@ -15,6 +15,7 @@
 #include "gti/source_loader.h"
 #include "gti/source_owner.h"
 #include "gti/support.h"
+#include "gti/work_census.h"
 #include "mir_body_verification_key.h"
 #include "mir_borrow_audit_diagnostics.h"
 #include "mir_carrier_flow.h"
@@ -2210,9 +2211,10 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
               (preamble == nullptr
                    ? std::string{}
                    : "\npreamble:" +
-                         std::to_string(semanticPreambleIdentity(*preamble))));
+                         std::to_string(semanticPreambleIdentity(*preamble))),
+          false, options.reuseInstancesWithinAnalysis);
     else if (result.sourceValid && options.reuseInstancesWithinAnalysis &&
-             options.instanceCache == nullptr && preamble == nullptr &&
+             options.instanceCache == nullptr &&
              trustedBodies == TrustedBodyAnalysis::Reachable)
       // Its entries live only as long as this analysis, so nothing bounds
       // them below the analysis itself.
@@ -2381,6 +2383,7 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
           ++options.workMetrics->semanticDemandRounds;
         if (attempt >= 2) {
           trustedBodies = TrustedBodyAnalysis::Complete;
+          countWork(WorkKind::InstanceDemandFallbacks);
           if (options.workMetrics != nullptr)
             ++options.workMetrics->semanticDemandFallbacks;
         }
@@ -2508,6 +2511,7 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
       ++options.workMetrics->semanticDemandRounds;
     if (attempt >= 2 || previousCount == requiredBodies.size()) {
       trustedBodies = TrustedBodyAnalysis::Complete;
+      countWork(WorkKind::InstanceDemandFallbacks);
       if (options.workMetrics != nullptr)
         ++options.workMetrics->semanticDemandFallbacks;
     }

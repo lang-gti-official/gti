@@ -1894,6 +1894,7 @@ struct AnalysisInputs {
 };
 
 struct AnalysisRequest {
+  bool traceInstanceRequests = false;
   std::string uri;
   std::string source;
   std::optional<std::int64_t> version;
@@ -3834,6 +3835,7 @@ private:
     // Likewise, standard-library bodies nothing in the open file reaches are
     // not analysed; their diagnostics are that library's `gti check` concern.
     frontendOptions.trustedBodies = lang::TrustedBodyAnalysis::Reachable;
+    metrics.traceInstanceRequests = request.traceInstanceRequests;
     frontendOptions.workMetrics = &metrics;
     frontendOptions.cache = request.inputs->frontendSources.cache;
     // Library-only concrete instance analyses are reused across snapshots;
@@ -4742,6 +4744,7 @@ private:
   }
 
   void scheduleAnalysis(AnalysisRequest request) {
+    request.traceInstanceRequests = frontendTracePath.has_value();
     {
       const std::lock_guard lock(stateMutex);
       if (stoppingAnalysis) {
@@ -6336,6 +6339,44 @@ private:
          static_cast<std::int64_t>(metrics.semanticPreambleBodies)},
         {"preambleReachedBodies",
          static_cast<std::int64_t>(metrics.semanticPreambleReachedBodies)},
+        {"instanceFunctionAnalyses",
+         static_cast<std::int64_t>(
+             metrics.instanceWork[lang::WorkKind::SemanticFunctionInstance])},
+        {"instanceEffectRequests",
+         static_cast<std::int64_t>(
+             metrics.instanceWork[lang::WorkKind::InstanceEffectRequests])},
+        {"instanceProviderRequests",
+         static_cast<std::int64_t>(
+             metrics.instanceWork[lang::WorkKind::InstanceProviderRequests])},
+        {"instanceUniqueRequests",
+         static_cast<std::int64_t>(
+             metrics.instanceWork[lang::WorkKind::InstanceUniqueRequests])},
+        {"instanceRepeatedRequests",
+         static_cast<std::int64_t>(
+             metrics.instanceWork[lang::WorkKind::InstanceRepeatedRequests])},
+        {"instanceUntrackedRequests",
+         static_cast<std::int64_t>(
+             metrics.instanceWork[lang::WorkKind::InstanceUntrackedRequests])},
+        {"instanceUnavailable",
+         static_cast<std::int64_t>(
+             metrics.instanceWork[lang::WorkKind::InstanceUnavailable])},
+        {"instanceIneligible",
+         static_cast<std::int64_t>(
+             metrics.instanceWork[lang::WorkKind::InstanceIneligible])},
+        {"instanceCold",
+         static_cast<std::int64_t>(
+             metrics.instanceWork[lang::WorkKind::InstanceCold])},
+        {"instanceRejected",
+         static_cast<std::int64_t>(
+             metrics.instanceWork[lang::WorkKind::InstanceRejected])},
+        {"instanceLocalHits",
+         static_cast<std::int64_t>(
+             metrics.instanceWork[lang::WorkKind::InstanceLocalHits])},
+        {"instanceSessionHits",
+         static_cast<std::int64_t>(
+             metrics.instanceWork[lang::WorkKind::InstanceSessionHits])},
+        {"instanceDemandFallbacks",
+         static_cast<std::int64_t>(metrics.semanticDemandFallbacks)},
         {"instanceReuseHits",
          static_cast<std::int64_t>(metrics.semanticInstanceReuseHits)},
         {"instanceReuseMisses",

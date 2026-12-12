@@ -666,7 +666,7 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
     const std::vector<SemanticType> &functionTypeArguments,
     const std::vector<CompileTimeValue> &functionValueArguments)
     -> SemanticInstanceAnalysis {
-  countWork(WorkKind::SemanticFunctionInstance);
+  recordInstanceWork(WorkKind::SemanticFunctionInstance);
   InstanceAnalysisScope scope(*this, {.kind = InstanceAnalysisKind::Function,
                                       .declaration = functionId,
                                       .classTypes = classTypeArguments,
