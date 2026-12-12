@@ -103,13 +103,15 @@ class LspSession:
             f"stderr={stderr}"
         )
 
-    def initialize(self):
+    def initialize(self, progressive=False):
+        options = {"openFileDiagnostics": True} if progressive else {}
         self.send(
             {
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "initialize",
                 "params": {
+                    **({"initializationOptions": options} if options else {}),
                     "capabilities": {
                         "textDocument": {
                             "hover": {"contentFormat": ["markdown", "plaintext"]},
@@ -245,6 +247,53 @@ def large_document_requests(session, fixture):
     rename = request(17, "rename", "largeDocumentRename", position=position, newName="sum")
     assert len(highlights) == len(refs) == len(rename["changes"][path.as_uri()]) == uses + 2
     return timings
+
+
+def instance_edits(executable, standard_library, fixture, run_root):
+    """Measure a real error and a novel repair separately from full analysis."""
+    path = (fixture / "instances.gti").resolve()
+    uri = path.as_uri()
+    source = (
+        "T identity<T>(T value) { return value; }\n"
+        "int initial = identity(41);\n"
+        "int main() { return initial + 1; }\n"
+    )
+    path.write_text(source, encoding="utf-8")
+    trace = run_root / "instances.jsonl"
+    session = LspSession(executable, standard_library, trace, run_root / "instances.stderr")
+    timings = {}
+    try:
+        session.initialize(progressive=True)
+        for version, (name, operand) in enumerate(
+            [("open", "1"), ("error", "unknown_operand"), ("repair", "2")], 1
+        ):
+            text = source.replace("+ 1", "+ " + operand)
+            message = full_change(uri, version, text)
+            if version == 1:
+                message = {
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/didOpen",
+                    "params": {"textDocument": {
+                        "uri": uri, "version": version, "languageId": "gti", "text": text
+                    }},
+                }
+            start = time.perf_counter_ns()
+            session.send(message)
+            while True:
+                params = session.receive(diagnostics_for(uri, version))["params"]
+                elapsed = elapsed_ms(start)
+                complete = params.get("gtiDiagnosticStage", "complete") == "complete"
+                codes = [d.get("code") for d in params["diagnostics"]]
+                if codes == (["GTI-S2001"] if name == "error" else []):
+                    timings.setdefault(name + "FirstCorrect", elapsed)
+                elif complete or name + "FirstCorrect" in timings:
+                    raise AssertionError((name, params))
+                if complete:
+                    timings[name + "Complete"] = elapsed
+                    break
+    finally:
+        session.close()
+    return timings, read_trace(trace)
 
 
 def run_workload(executable, standard_library, fixture, run_root, dependency_count):
@@ -417,7 +466,13 @@ def run_workload(executable, standard_library, fixture, run_root, dependency_cou
         timings.update(large_document_requests(session, fixture))
     finally:
         session.close()
-    return {"timingsMilliseconds": timings, "frontendTrace": read_trace(trace_path)}
+    edits, instances = instance_edits(executable, standard_library, fixture, run_root)
+    timings.update(edits)
+    return {
+        "timingsMilliseconds": timings,
+        "frontendTrace": read_trace(trace_path),
+        "instanceTrace": instances,
+    }
 
 
 def summary(samples):
@@ -534,7 +589,24 @@ def frontend_work_summary(samples, dependency_count):
         and record["estimatedBytes"] <= record["maximumEstimatedBytes"]
         for record in cache_records
     )
+    repairs = [
+        record for sample in samples for record in sample["instanceTrace"]
+        if record["kind"] == "analysis" and record["generation"] == 3
+    ]
     return {
+        "cancelledAnalyses": sum(r["kind"] == "cancelled" for r in all_records),
+        "libraryConfirmations": sum(
+            bool(r.get("mirSignatureOnlyFallback")) for r in all_records
+        ),
+        "repairWork": {
+            key: statistics.median(r[key] for r in repairs)
+            for key in (
+                "instanceUniqueRequests", "instanceRepeatedRequests",
+                "instanceEffectRequests", "instanceProviderRequests",
+                "instanceFunctionAnalyses", "instanceLocalHits", "instanceSessionHits",
+            )
+            if repairs and all(key in r for r in repairs)
+        },
         "coldDiagnostics": stage_work_summary(cold),
         "repeatedEditDiagnostics": stage_work_summary(repeated),
         "completion": stage_work_summary(completion),
@@ -550,6 +622,11 @@ def frontend_work_summary(samples, dependency_count):
             "maximumEstimatedBytes": cache_records[0]["maximumEstimatedBytes"],
         },
         "invariants": {
+            "repairReusesInitializer": len(repairs) == len(samples) and all(
+                r.get("mirVerified") and r.get("instanceLocalHits", 0) >= 1
+                and r.get("instanceFunctionAnalyses") == 1
+                for r in repairs
+            ),
             "rootOnlyEditReusesDependencies": root_only_reuse,
             "dependencyEditInvalidationIsScoped": dependency_scope,
             "cacheMemoryRemainsBounded": memory_bounded,
@@ -713,6 +790,8 @@ def main():
     print(report_path)
     for name, values in report["summary"].items():
         print(f"{name}: median {values['medianMilliseconds']:.3f} ms")
+    if args.smoke and not report["frontendWorkSummary"]["invariants"]["repairReusesInitializer"]:
+        raise AssertionError("missing initializer reuse in repair trace")
     if "comparison" in report:
         comparison = report["comparison"]
         print(

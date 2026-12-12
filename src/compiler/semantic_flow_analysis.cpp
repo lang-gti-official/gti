@@ -594,7 +594,7 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
         } else {
           if (!worker) {
             worker = std::make_unique<Impl>(
-                target, sourceGraph, false, workMetrics, sources,
+                target, sourceGraph, toolingOccurrences, workMetrics, sources,
                 rawPointerAudit, requireFunctionDefinitions, trustedBodies,
                 sourceDebugProfile, compileLimits);
             worker->deferConstexprBodies = deferConstexprBodies;
@@ -644,10 +644,12 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
             // analyses. The worker allocates above every identity range
             // this analyzer has handed out, so its deltas never collide
             // with them.
-            if (buildLocalInstanceReuse) {
-              worker->instanceCache = instanceCache;
+            if (buildLocalInstanceReuse || localInstances) {
+              worker->instanceCache =
+                  localInstances ? localInstances : instanceCache;
               worker->instanceCacheContext = instanceCacheContext;
               worker->buildLocalInstanceReuse = true;
+              worker->privateSweep = localInstances != nullptr;
               worker->analyzedProgram = analyzedProgram;
               worker->registrationSymbolCeiling = registrationSymbolCeiling;
               worker->instanceSymbolCeiling = instanceSymbolCeiling;
@@ -691,6 +693,27 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
           const std::size_t arenaBefore = worker->expansionArena.size();
           const std::size_t synthesizedBefore =
               worker->synthesizedExpressions.size();
+          // Count the same concrete identities as the provider. One effect
+          // request can also appear later as a HIR demand.
+          if (tracingInstances()) {
+            const auto kind =
+                query.target.kind == ProgramEffectOwnerKind::Function
+                    ? InstanceAnalysisKind::Function
+                : query.target.kind == ProgramEffectOwnerKind::Constructor
+                    ? InstanceAnalysisKind::Constructor
+                : query.target.kind == ProgramEffectOwnerKind::Destructor
+                    ? InstanceAnalysisKind::Destructor
+                    : InstanceAnalysisKind::ClassFieldInitializers;
+            recordInstanceRequest({.kind = kind,
+                                   .declaration = query.target.id,
+                                   .classTypes = query.owner.arguments,
+                                   .classValues = query.owner.valueArguments,
+                                   .types = query.types,
+                                   .values = query.values},
+                                  WorkKind::InstanceEffectRequests);
+          } else {
+            recordInstanceWork(WorkKind::InstanceEffectRequests);
+          }
           worker->journalNextInstance = retainForHir;
           auto analysis = worker->withLateDemand(
               [&]() -> SemanticInstanceAnalysis {
@@ -723,6 +746,9 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
               std::max(instanceSymbolCeiling, worker->instanceSymbolCeiling);
           if (retainForHir) {
             if (analysis.valid() && worker->lateDemandResultClean &&
+                (!worker->requestSession.bodyContext ||
+                 worker->requestSession.bodyContext->outstandingNeeds()
+                     .empty()) &&
                 !worker->lateDemandFailed && !worker->hadError() &&
                 worker->nextExpansion == expansionsBefore &&
                 worker->expansionArena.size() == arenaBefore &&

@@ -427,7 +427,8 @@ public:
     [[nodiscard]] SemanticInstanceAnalysis finish() {
       // A build-local reuse places another analyzer's delta in a reserved
       // gap only where no delta of this analyzer lies.
-      if (visitor.buildLocalInstanceReuse && !visitor.summaryBase)
+      if ((visitor.buildLocalInstanceReuse || visitor.localInstances) &&
+          !visitor.summaryBase)
         visitor.reserveInstanceRange(visitor.semanticModel);
       visitor.instanceSymbolCeiling =
           visitor.semanticModel.database().symbolIdentityCeiling();
@@ -646,6 +647,7 @@ public:
 
   struct InstanceReuseProbe {
     const InstanceAnalysisKey &key;
+    bool privateTier = false;
     bool lookup = true;
     bool hit = false;
   };
@@ -667,7 +669,8 @@ public:
     const std::shared_ptr<BodyContext> context = requestSession.bodyContext;
     for (std::size_t round = 0;; ++round) {
       if (reuse != nullptr && reuse->lookup) {
-        if (auto cached = reuseInstance(reuse->key, reuse->lookup)) {
+        if (auto cached =
+                reuseInstance(reuse->key, reuse->lookup, reuse->privateTier)) {
           reuse->hit = true;
           return std::move(*cached);
         }
@@ -775,6 +778,11 @@ public:
   // The cache lives only as long as this analysis (an artifact build), so
   // every unit is as fixed as a trusted one is across editor snapshots.
   bool buildLocalInstanceReuse = false;
+  bool privateSweep = false;
+  // A private tier alongside the editor cache. Its keys can name application
+  // declarations. Neither the generation nor its entries are published.
+  std::shared_ptr<InstanceAnalysisCache> localInstances;
+  InstanceAnalysisCache::Generation localGeneration;
   enum class InstanceReuseState { Unprepared, Active, Unavailable };
   InstanceReuseState instanceReuseState = InstanceReuseState::Unprepared;
   InstanceAnalysisCache::Generation instanceGeneration;
@@ -789,25 +797,41 @@ public:
   std::vector<std::pair<InstanceAnalysisKey, InstanceAnalysisCacheEntry>>
       pendingInstanceEntries;
 
+  std::unordered_set<InstanceAnalysisKey, InstanceAnalysisKeyHash>
+      requestedInstances;
+  bool tracingInstances() const {
+    return (workMetrics && workMetrics->traceInstanceRequests) ||
+           traceInstanceWork.load(std::memory_order_relaxed);
+  }
+  void recordInstanceWork(WorkKind kind) const {
+    countWork(kind);
+    if (workMetrics)
+      ++workMetrics->instanceWork.counts[static_cast<std::size_t>(kind)];
+  }
+  void recordInstanceRequest(const InstanceAnalysisKey &key, WorkKind phase);
   void resetInstanceReuse();
   [[nodiscard]] bool prepareInstanceReuse();
   [[nodiscard]] std::uint64_t trustedRegistrationFingerprint() const;
   [[nodiscard]] bool trustedUnit(SourceUnitId unit) const;
   // A unit whose declarations an instance delta may name: a trusted unit,
   // or any unit when the cache is local to this analysis.
-  [[nodiscard]] bool reusableInstanceUnit(SourceUnitId unit) const {
-    return buildLocalInstanceReuse ? unit != 0 : trustedUnit(unit);
+  [[nodiscard]] bool reusableInstanceUnit(SourceUnitId unit, bool local) const {
+    return local ? unit != 0 : trustedUnit(unit);
   }
-  [[nodiscard]] bool reusableInstanceType(const SemanticType &type) const;
-  [[nodiscard]] bool reusableInstanceKey(const InstanceAnalysisKey &key);
+  [[nodiscard]] bool reusableInstanceType(const SemanticType &type,
+                                          bool local) const;
+  [[nodiscard]] bool reusableInstanceKey(const InstanceAnalysisKey &key,
+                                         bool local);
   [[nodiscard]] const Stmt *
   instanceDeclarationSyntax(const InstanceAnalysisKey &key) const;
   [[nodiscard]] const ConstructorInfo *
   constructorInfoById(ConstructorId id, bool *generated = nullptr) const;
-  [[nodiscard]] bool instanceRangeFree(const SemanticModel &delta) const;
+  [[nodiscard]] bool instanceRangeFree(const SemanticModel &delta,
+                                       bool local) const;
   void reserveInstanceRange(const SemanticModel &delta);
   [[nodiscard]] std::optional<SemanticInstanceAnalysis>
-  reuseInstance(const InstanceAnalysisKey &key, bool &retryAfterDemand);
+  reuseInstance(const InstanceAnalysisKey &key, bool &retryAfterDemand,
+                bool privateTier);
   void retainInstance(InstanceAnalysisKey key,
                       SemanticInstanceAnalysis &analysis,
                       const std::unordered_set<FunctionId> &consulted);
@@ -816,13 +840,19 @@ public:
   template <typename Analyze>
   [[nodiscard]] SemanticInstanceAnalysis
   analyzeReusableInstance(InstanceAnalysisKey key, Analyze analyze) {
+    recordInstanceRequest(key, WorkKind::InstanceProviderRequests);
     if (!lateDemandReady || bodyPhaseActive || instanceAnalysisActive ||
         !prepareInstanceReuse()) {
+      recordInstanceWork(WorkKind::InstanceUnavailable);
       auto result = withLateDemand(analyze);
       preserveInvalidProgramEffectDiagnostics(key, result);
       return result;
     }
-    if (!reusableInstanceKey(key)) {
+    // Keep trusted queries in the session tier, so fresh analyses still
+    // populate it and later requests exercise its stricter checks.
+    const bool privateTier = !reusableInstanceKey(key, buildLocalInstanceReuse);
+    if (privateTier && (!localInstances || !reusableInstanceKey(key, true))) {
+      recordInstanceWork(WorkKind::InstanceIneligible);
       if (workMetrics != nullptr)
         ++workMetrics->semanticInstanceReuseIneligible;
       SemanticInstanceAnalysis result = withLateDemand(analyze);
@@ -830,22 +860,24 @@ public:
       reserveInstanceRange(result.model);
       return result;
     }
-    InstanceReuseProbe reuse{key};
+    InstanceReuseProbe reuse{key, privateTier};
     std::unordered_set<FunctionId> consulted;
-    journalNextInstance = true;
+    // The editor's private tier only transfers completed sweep work to
+    // HIR. Avoid journaling and retaining one-off application requests.
+    journalNextInstance = !privateTier;
     SemanticInstanceAnalysis result =
         withLateDemand(analyze, &consulted, &reuse);
     journalNextInstance = false;
     preserveInvalidProgramEffectDiagnostics(key, result);
     if (reuse.hit) {
-      if (workMetrics != nullptr)
+      if (!privateTier && workMetrics != nullptr)
         ++workMetrics->semanticInstanceReuseHits;
       return result;
     }
-    if (workMetrics != nullptr)
+    if (!privateTier && workMetrics != nullptr)
       ++workMetrics->semanticInstanceReuseMisses;
     reserveInstanceRange(result.model);
-    if (lateDemandResultClean)
+    if (!privateTier && lateDemandResultClean)
       retainInstance(std::move(key), result, consulted);
     // Nothing outlives a build-local cache, so its entries serve this
     // analysis's own later requests at once.

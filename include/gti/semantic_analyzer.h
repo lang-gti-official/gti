@@ -145,12 +145,15 @@ public:
   // compiler-trusted declarations from earlier snapshots that shared `cache`
   // (see InstanceAnalysisCache). `context` identifies the frontend
   // configuration the caller analyses under. Set before check().
+  // With `withLocal`, an independent editor sweep cache can serve application
+  // instances without publishing them to the supplied cache.
   // With `buildLocal`, the cache belongs to this one analysis: every
   // declaration and type is fixed for its lifetime, so instances of any
   // declaration qualify, and the program-effect sweep's analyses are offered
   // to the HIR requests that follow it.
   void useInstanceAnalysisCache(std::shared_ptr<InstanceAnalysisCache> cache,
-                                std::string context, bool buildLocal = false);
+                                std::string context, bool buildLocal = false,
+                                bool withLocal = false);
   // Offers this analysis's reusable instance analyses to the cache. Call
   // once HIR is final, never for an analysis that will be repeated.
   void publishInstanceAnalyses();
