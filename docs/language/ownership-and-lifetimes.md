@@ -941,6 +941,11 @@ call and the borrowed carrier's destruction. For example,
 `std::println("{}", path.filename().view())` retain both temporaries until the
 expression ends. Generic read-only reference parameter packs apply this rule
 to each element, including when forwarding those references to another call.
+An owning temporary may also lend to a by-value view argument of a call in
+that same full expression. The prepared view is destroyed before the owner if
+a later argument fails; after a completed call, the callee has destroyed its
+by-value view before the caller destroys the owner. A returned or stored view
+cannot extend this borrow past the owner's full-expression cleanup.
 Unresolved/native/virtual carrier producers remain excluded. A named carrier continues to use the ordinary stored-borrow
 rules below. A factory called on a complete object protects that complete
 receiver under its existing borrow summary; this feature does not infer a

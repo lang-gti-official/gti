@@ -905,6 +905,14 @@ result protects the receiver's own storage, lowering and independent verificatio
 select the exact producer-owned temporary and its full-expression drop, retaining
 the external stored dependency separately. An exact stored-field return instead
 selects that external referent; the two sources are not interchangeable.
+A by-value prepared parameter can carry an unbound, cleanup-bound `Stored` loan
+from a temporary owner. On a later argument's failure edge, MIR drops the
+prepared parameter and ends that loan before the owner's drop. After call
+transfer, the caller ends it once the callee has destroyed the parameter; a
+result retaining the dependency prevents retirement. For a value-stage
+receiver, the call-result verifier independently selects the exact produced
+receiver value, materialized place and full-expression drop before accepting a
+loan rooted in that temporary.
 Source prefix-capacity checks are ordinary control flow. Their selected calls,
 ordered inputs and object-lifetime operations remain visible to deterministic
 inspection and replay; the retired private construction-preflight identity is
