@@ -129,7 +129,10 @@ void AstPrinter::visitLambdaExpr(const Lambda &expr) {
       stream << "=" << printPtr(capture.initializer);
     }
   }
-  stream << "] -> " << typeToString(expr.returnType()) << ")";
+  stream << "]";
+  if (!expr.infersReturnType())
+    stream << " -> " << typeToString(expr.returnType());
+  stream << ")";
   result = stream.str();
 }
 

@@ -567,7 +567,7 @@ The current implemented foundation includes:
   ([async](async.md#async-lambdas)).
   Borrowed captures (captured text included), other borrowed results
   (including reference results of `function`, `transfer_function` and the `&&`
-  forms), inferred fresh-lambda return types, global closure storage, and
+  forms), returning fresh closures by inference, global closure storage, and
   native callback conversion are outside this wrapper contract.
   Combined validation and local-delivery evidence is recorded under L-CALL-02; and
 - `std.functional` provides non-owning `std::function_ref<R(Args...)>` and

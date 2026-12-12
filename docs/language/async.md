@@ -93,7 +93,8 @@ async int32_t both(int32_t base) {
 async int main() { return await both(10) - 23; }
 ```
 
-Its captures, parameters and required `-> T` are those of any lambda. A call
+Its captures and parameters follow the ordinary lambda rules. Omitting
+`-> T` infers the body result before wrapping it in a task. A call
 starts a task, `std::task<T>`, as a call of an async function does, and
 everything this chapter says of an async function's body holds for the
 lambda's. A plain lambda inside an async function is still synchronous.

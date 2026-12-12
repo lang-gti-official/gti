@@ -1,0 +1,18 @@
+// A dependent branch that has yet to be selected cannot establish a void result.
+//@ run-pass
+import std.meta;
+int select<T>(T value) {
+  auto number = [](T n) {
+    if constexpr (std::meta::is_same<T, int>()) {
+      return n;
+    } else {
+      return 42;
+    }
+  };
+  auto outer = [number](T n) { return number(n); };
+  auto result = outer(value);
+  auto copy = [result]() { return result; };
+  auto borrow = [&result]() { return result; };
+  return copy() + borrow();
+}
+int main() { return select(true) - select(42); }

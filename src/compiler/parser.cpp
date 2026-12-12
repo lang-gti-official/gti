@@ -5247,13 +5247,16 @@ private:
     consume(TokenKind::RIGHT_BRACKET, "Expect ']' after lambda capture list.");
     consume(TokenKind::LEFT_PAREN, "Expect '(' after lambda capture list.");
     std::vector<Parameter> parameters = parameterList();
-    Token arrow = consume(TokenKind::ARROW,
-                          "Expect '->' and an explicit lambda return type.");
-    std::optional<Token> resultAccess;
-    if (match({TokenKind::MUT}))
-      resultAccess = previous();
-    TypeRef returnType = parseType();
-    returnType.referenceMutability = std::move(resultAccess);
+    Token arrow = peek();
+    TypeRef returnType(generatedToken(TokenKind::AUTO, "auto", arrow));
+    if (!check(TokenKind::LEFT_BRACE)) {
+      consume(TokenKind::ARROW, "Expect '->' or '{' after lambda parameters.");
+      std::optional<Token> resultAccess;
+      if (match({TokenKind::MUT}))
+        resultAccess = previous();
+      returnType = parseType();
+      returnType.referenceMutability = std::move(resultAccess);
+    }
     const Token open =
         consume(TokenKind::LEFT_BRACE, "Expect '{' before lambda body.");
     // Nested lambdas in these statements belong to this body's recipe.

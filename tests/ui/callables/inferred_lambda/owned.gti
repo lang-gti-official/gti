@@ -1,0 +1,17 @@
+// Owned locals retain the ordinary implicit return move and cleanup.
+//@ run-pass
+struct Owner {
+  int value;
+  Owner(int n) : value(n) {}
+  Owner(Owner& other) = delete;
+  Owner(Owner&& other) = default;
+};
+int make() {
+  auto factory = []() {
+    Owner local{42};
+    return local;
+  };
+  auto result = factory();
+  return result.value;
+}
+int main() { return make() - 42; }

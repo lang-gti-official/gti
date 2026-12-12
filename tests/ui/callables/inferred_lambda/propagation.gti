@@ -1,0 +1,10 @@
+// An earlier return cannot supply the declared residual destination needed by ?.
+expected<int, int> load() { return 42; }
+int main() {
+  auto read = [](bool b) {
+    if (b) return load();
+    int result = ?load();  //~ ERROR GTI-S2086
+    return load();
+  };
+  return 0;
+}

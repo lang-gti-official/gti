@@ -1,0 +1,13 @@
+// A bare return contributes void even if the other type has a default constructor.
+struct Item { Item() = default; };
+int main() {
+  auto first = [](bool b) {
+    if (b) return;
+    return 1;  //~ ERROR GTI-S2003
+  };
+  auto last = [](bool b) {
+    if (b) return Item();
+    return;  //~ ERROR GTI-S2003
+  };
+  return 0;
+}
