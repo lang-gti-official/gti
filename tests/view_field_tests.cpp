@@ -206,7 +206,7 @@ int main() {
        "GTI-S2017"},
       {"auto token = Token(input.view(), 3); auto read = [token]() -> "
        "uint64_t { return token.width(); }; uint64_t n = read();",
-       "GTI-S2045"},
+       nullptr},
       {"auto token = Token(std::string(\"x\").view(), 3);", "GTI-S2045"},
       {"thread_local auto token = Token(input.view(), 3);", "GTI-S2045"},
   };
@@ -214,9 +214,12 @@ int main() {
     const auto rejected = analyzeText(
         kDeclarations + "int main() { mut std::string input{\"text\"}; " +
         entry.body + " return 0; }");
-    expect(!rejected.semanticValid &&
-               hasDiagnosticCode(rejected.diagnostics, entry.code),
-           std::string("inferred values preserve confinement: ") + entry.body);
+    expect(entry.code ? !rejected.semanticValid &&
+                            hasDiagnosticCode(rejected.diagnostics, entry.code)
+                      : rejected.canGenerateCode() &&
+                            lang::verifyMirProgram(rejected.mir).valid(),
+           std::string("inferred values preserve borrow lifetimes: ") +
+               entry.body);
     expect(std::none_of(rejected.diagnostics.begin(),
                         rejected.diagnostics.end(),
                         [](const auto &diagnostic) {
@@ -277,17 +280,17 @@ int main() {
        "storing a returned field view requires that field ownerless"},
       {"Token token = Token(input.view(), 3); kept = token.text;", "GTI-S2045",
        "a dependent field read is not ownerless text"},
-      {"Token token = Token(input.view(), 3); mut Token other = "
-       "Token(\"x\", 1); other = token;",
-       "GTI-S2045", "a dependent value cannot replace existing storage"},
+      {"Token token = Token(input.view(), 3); mut Token replacement = "
+       "Token(\"x\", 1); replacement = token;",
+       nullptr, "local replacement may retain a view while its owner lives"},
       {"Token token = Token(input.view(), 3); Token& alias = token; "
        "int n = alias.kind;",
-       "GTI-S2045", "a reference cannot bind a dependent value"},
+       nullptr, "a local alias can read a live dependent value"},
       {"Token token = Token(input.view(), 3); auto read = [token]() -> "
        "uint64_t { return token.text.size(); }; uint64_t n = read();",
-       "GTI-S2045", "a closure cannot capture a dependent value"},
-      {"Logged logged = Logged(input.view());", "GTI-S2045",
-       "a class with a destructor keeps ownerless text fields"},
+       nullptr, "a local closure may read a live dependent value"},
+      {"Logged logged = Logged(input.view());", nullptr,
+       "a local value drops before its owner"},
       {"Token token = Token(std::string(\"x\").view(), 3);", "GTI-S2045",
        "a temporary owner cannot outlive its view"},
       {"Token token = Token(owner.view(), 3); owner.append(\"!\"); "
@@ -303,6 +306,12 @@ int main() {
         "int run() { std::string input{\"token text\"}; std::string "
         "other{\"other\"}; mut std::string owner{\"owner\"}; " +
         entry.body + " return 0; }\nint main() { return run(); }\n");
+    if (!entry.code) {
+      expect(result.canGenerateCode() &&
+                 lang::verifyMirProgram(result.mir).valid(),
+             entry.description);
+      continue;
+    }
     expect(!result.canGenerateCode(), entry.description);
     expect(hasDiagnosticCode(result.diagnostics, entry.code),
            std::string(entry.description) + " (" + entry.code + ")");
@@ -331,7 +340,7 @@ int main() {
 Token make() { std::string input{"local"}; return Token(input.view(), 3); }
 int main() { return 0; }
 )gti");
-  expect(hasDiagnosticCode(escaped.diagnostics, "GTI-S2045"),
+  expect(hasDiagnosticCode(escaped.diagnostics, "GTI-S2017"),
          "a dependent value over a local owner is not returned");
 }
 
@@ -358,9 +367,7 @@ int main() {
 }
 
 void testConstructorReads() {
-  // A constructor body could read a published field back through `this` as
-  // ownerless text, so a constructor with a body keeps the ownerless rule.
-  // Initializers and field defaults cannot reference members yet.
+  // Only the constructor publishing into static storage outlives the owner.
   const std::string declarations = R"gti(
 import std.string;
 mut std::string_view kept = "";
@@ -388,14 +395,14 @@ public:
     const auto result = analyzeText(
         declarations + "int main() { std::string owner{\"owned\"}; " +
         construction + " return 0; }\n");
-    expect(!result.canGenerateCode() &&
-               hasDiagnosticCode(result.diagnostics, "GTI-S2045") &&
-               hasDiagnosticHint(result.diagnostics,
-                                 "reads the object, so it keeps its text "
-                                 "fields ownerless"),
-           std::string("a constructor that reads the object keeps the "
-                       "ownerless rule: ") +
-               construction);
+    if (std::string_view(construction).starts_with("Logging"))
+      expect(!result.canGenerateCode() &&
+                 hasDiagnosticCode(result.diagnostics, "GTI-S2045"),
+             "the constructor cannot publish a local view into a global");
+    else
+      expect(result.canGenerateCode() &&
+                 lang::verifyMirProgram(result.mir).valid(),
+             "a constructor may update a counter without retaining text");
     expect(std::none_of(result.diagnostics.begin(), result.diagnostics.end(),
                         [](const auto &diagnostic) {
                           return diagnostic.code.starts_with("GTI-B");
@@ -612,8 +619,8 @@ int main() {
       {"Word word = Word::text(input.view()); switch (word) { case "
        "Word::text(auto& value): break; case Word::count(value): break; }",
        "GTI-S2045", "a reference cannot yet bind a dependent payload"},
-      {"Word word = Word::text(input.view()); take(word);", "GTI-S2045",
-       "a dependent payload value cannot be passed"},
+      {"Word word = Word::text(input.view()); take(word);", nullptr,
+       "a nonretaining call accepts a live payload"},
       {"Word word = Word::text(std::string(\"x\").view()); switch (word) { "
        "case Word::text(value): break; case Word::count(value): break; }",
        "GTI-S2017", "a temporary owner cannot outlive its payload"},
@@ -621,7 +628,7 @@ int main() {
        "a payload value holds dynamic text from one owner"},
       {"Word word = Word::text(input.view()); switch (std::move(word)) { case "
        "Word::text(value): break; case Word::count(value): break; }",
-       "GTI-S2045", "a dependent payload value cannot yet be consumed"},
+       "GTI-S2017", "a dependent payload value cannot yet be consumed"},
       {"Word word = Word::text(owner.view()); owner.append(\"!\"); switch "
        "(word) { case Word::text(value): break; case Word::count(value): "
        "break; }",
@@ -633,6 +640,12 @@ int main() {
         "int run() { std::string input{\"token text\"}; std::string "
         "other{\"other\"}; mut std::string owner{\"owner\"}; " +
         entry.body + " return 0; }\nint main() { return run(); }\n");
+    if (!entry.code) {
+      expect(rejected.canGenerateCode() &&
+                 lang::verifyMirProgram(rejected.mir).valid(),
+             entry.description);
+      continue;
+    }
     expect(!rejected.canGenerateCode(), entry.description);
     expect(hasDiagnosticCode(rejected.diagnostics, entry.code),
            std::string(entry.description) + " (" + entry.code + ")");
@@ -647,7 +660,7 @@ int main() {
 Word make() { std::string input{"local"}; return Word::text(input.view()); }
 int main() { return 0; }
 )gti");
-  expect(hasDiagnosticCode(returned.diagnostics, "GTI-S2045"),
+  expect(hasDiagnosticCode(returned.diagnostics, "GTI-S2017"),
          "a dependent payload value over a local owner is not returned");
 }
 
@@ -869,8 +882,8 @@ int main() {
        "a dependent temporary cannot reach a storing method"},
       {"keepFirst(Token(input.view(), 1));", "GTI-S2045",
        "a dependent temporary cannot reach a storing function"},
-      {"uint64_t n = Logged(input.view()).text.size();", "GTI-S2045",
-       "a class with a destructor keeps its text fields ownerless"},
+      {"uint64_t n = Logged(input.view()).text.size();", "GTI-S2017",
+       "the temporary cleanup boundary must preserve the view"},
       {"std::string_view v = Token(std::string(\"x\").view(), 1).text;",
        "GTI-S2045", "a temporary owner cannot outlive the field read"},
       {"std::string_view v = first(Token(owner.view(), 1)); "
@@ -1083,7 +1096,7 @@ int main() {
 Token leak() { std::string input{"x"}; return makeToken(input.view()); }
 int main() { return 0; }
 )gti");
-  expect(hasDiagnosticCode(leaked.diagnostics, "GTI-S2045"),
+  expect(hasDiagnosticCode(leaked.diagnostics, "GTI-S2017"),
          "a published value of a local owner is not returned");
 }
 
@@ -1574,7 +1587,7 @@ int run() {
 }
 int main() { return run(); }
 )gti");
-  expect(hasDiagnosticCode(rejected.diagnostics, "GTI-S2045") &&
+  expect(hasDiagnosticCode(rejected.diagnostics, "GTI-S2017") &&
              std::none_of(rejected.diagnostics.begin(),
                           rejected.diagnostics.end(),
                           [](const auto &diagnostic) {
@@ -1642,11 +1655,17 @@ uint64_t width(std::optional<std::string_view>& value) {
 )gti";
 
 // The dependent case of each payload-path shape is diagnosed at source.
-void expectPayloadRejected(const std::string &setup, const std::string &body,
-                           const char *code) {
+void expectPayloadOutcome(const std::string &setup, const std::string &body,
+                          const char *code) {
   const auto rejected = analyzeText(
       kPayloadPaths + "int run() { mut std::string owner{\"owner\"}; " + setup +
       " " + body + " return 0; }\nint main() { return run(); }\n");
+  if (!code) {
+    expect(rejected.canGenerateCode() &&
+               lang::verifyMirProgram(rejected.mir).valid(),
+           body);
+    return;
+  }
   expect(hasDiagnosticCode(rejected.diagnostics, code),
          std::string("a dependent payload path is checked at source: ") + body);
   expect(std::none_of(rejected.diagnostics.begin(), rejected.diagnostics.end(),
@@ -1763,9 +1782,9 @@ int main() {
                 "owner.append(\"!\"); uint64_t n = view.size();",
                 "GTI-S2017"},
        })
-    expectPayloadRejected(*entry.setup, entry.body, entry.code);
-  expectPayloadRejected("Token token = Token(owner.view(), 1);",
-                        "kept = token.alias();", "GTI-S2045");
+    expectPayloadOutcome(*entry.setup, entry.body, entry.code);
+  expectPayloadOutcome("Token token = Token(owner.view(), 1);",
+                       "kept = token.alias();", "GTI-S2045");
 }
 
 // `std::optional<std::string_view>` and `expected<std::string_view, E>` are
@@ -1824,10 +1843,10 @@ int main() {
                 "mut std::optional<std::string_view> other = "
                 "std::optional<std::string_view>(\"x\"); other = "
                 "std::move(maybe);",
-                "GTI-S2045"},
+                nullptr},
            Case{&result2, "kept = result.value();", "GTI-S2045"},
        })
-    expectPayloadRejected(*entry.setup, entry.body, entry.code);
+    expectPayloadOutcome(*entry.setup, entry.body, entry.code);
 }
 
 const std::string kConversions = R"gti(
@@ -1894,12 +1913,18 @@ std::optional<std::string_view> find(std::string& input) {
 
 // Each dependent form of a conversion or return shape is diagnosed at
 // source, never by the backend.
-void expectConversionRejected(const std::string &declarations,
-                              const std::string &body, const char *code) {
+void expectConversionOutcome(const std::string &declarations,
+                             const std::string &body, const char *code) {
   const auto rejected =
       analyzeText(kConversions + declarations +
                   "int run() { mut std::string owner{\"owner\"}; " + body +
                   " return 0; }\nint main() { return run(); }\n");
+  if (!code) {
+    expect(rejected.canGenerateCode() &&
+               lang::verifyMirProgram(rejected.mir).valid(),
+           body);
+    return;
+  }
   expect(hasDiagnosticCode(rejected.diagnostics, code),
          std::string("a dependent conversion is checked at source: ") +
              declarations + body);
@@ -1983,12 +2008,12 @@ int main() {
                "kept = rebuilt.error();",
                "GTI-S2045"},
        })
-    expectConversionRejected("", entry.body, entry.code);
+    expectConversionOutcome("", entry.body, entry.code);
   // A conversion of a local owner's view does not leave its body.
-  expectConversionRejected(
+  expectConversionOutcome(
       "std::optional<std::string_view> leak() { std::string text{\"x\"}; "
       "return text.view(); }\n",
-      "std::optional<std::string_view> maybe = leak();", "GTI-S2045");
+      "std::optional<std::string_view> maybe = leak();", "GTI-S2017");
 }
 
 // A constructor that stores a by-value class formal's text field, directly
@@ -2066,12 +2091,12 @@ int main() {
                 "GTI-S2045"},
            Case{"Token token = Token(owner.view(), 1); Twice twice = "
                 "Twice(token);",
-                "GTI-S2045"},
+                nullptr},
            Case{"Token token = Token(owner.view(), 1); "
                 "keepToken(std::move(token));",
                 "GTI-S2045"},
        })
-    expectConversionRejected("", entry.body, entry.code);
+    expectConversionOutcome("", entry.body, entry.code);
 }
 
 // A function returning a value over its one read-only reference formal's
@@ -2172,23 +2197,23 @@ int main() {
                 "GTI-S2045"},
            Case{"Token localOwner() { std::string text{\"x\"}; return "
                 "Token(text.view(), 1); }\n",
-                "Token token = localOwner();", "GTI-S2045"},
+                "Token token = localOwner();", "GTI-S2017"},
            Case{"Token byValue(std::string text) { return Token(text.view(), "
                 "1); }\n",
-                "Token token = byValue(std::string(\"x\"));", "GTI-S2045"},
+                "Token token = byValue(std::string(\"x\"));", "GTI-S2017"},
            Case{"Token mutated(mut std::string& text) { return "
                 "Token(text.view(), 1); }\n",
-                "Token token = mutated(owner);", "GTI-S2045"},
+                "Token token = mutated(owner);", "GTI-S2017"},
            Case{"Token pick(std::string& a, std::string& b, bool first) { if "
                 "(first) { return Token(a.view(), 1); } return "
                 "Token(b.view(), 2); }\n",
-                "Token token = pick(owner, owner, true);", "GTI-S2045"},
+                "Token token = pick(owner, owner, true);", "GTI-S2017"},
            Case{"expected<int, std::string_view> outer() { std::string "
                 "text{\"x\"}; return parse(text); }\n",
                 "expected<int, std::string_view> parsed = outer();",
-                "GTI-S2045"},
+                "GTI-S2017"},
        })
-    expectConversionRejected(entry.declarations, entry.body, entry.code);
+    expectConversionOutcome(entry.declarations, entry.body, entry.code);
 }
 
 const std::string kPayloadUses = R"gti(
@@ -2734,14 +2759,14 @@ int main() { return run(); }
   for (const Case &entry : {
            Case{"keepWordRef(owned.wordRef());", "GTI-S2045"},
            Case{"keepWord(owned.wordRef());", "GTI-S2045"},
-           Case{"readWordRef(owned.wordRef());", "GTI-S2045"},
+           Case{"readWordRef(owned.wordRef());", nullptr},
            Case{"Word copy = owned.wordRef();", "GTI-S2045"},
            Case{"keptWord = owned.wordRef();", "GTI-S2045"},
            Case{"Word& word = owned.wordRef(); keepWordRef(word);",
                 "GTI-S2045"},
            Case{"Word& word = owned.wordRef(); Word copy = word;", "GTI-S2045"},
            Case{"Word& word = owned.wordRef(); Word copy = std::move(word);",
-                "GTI-S2045"},
+                "GTI-S2018"},
            Case{"Word& word = owned.wordRef(); Word& again = word; "
                 "keepWordRef(again);",
                 "GTI-S2045"},
@@ -2766,6 +2791,12 @@ int main() { return run(); }
         "int run() { mut std::string input{\"owned\"}; Line owned = "
         "Line(input.view()); " +
         entry.body + " return 0; }\nint main() { return run(); }\n");
+    if (!entry.code) {
+      expect(rejected.canGenerateCode() &&
+                 lang::verifyMirProgram(rejected.mir).valid(),
+             "a call may read the referenced word without keeping it");
+      continue;
+    }
     expect(hasDiagnosticCode(rejected.diagnostics, entry.code),
            std::string("a dependent reference result cannot carry its text "
                        "out: ") +
@@ -2788,7 +2819,7 @@ Word leak() {
 }
 int main() { return 0; }
 )gti");
-  expect(hasDiagnosticCode(leaked.diagnostics, "GTI-S2045") &&
+  expect(hasDiagnosticCode(leaked.diagnostics, "GTI-S2017") &&
              !leaked.canGenerateCode(),
          "a copy of a dependent reference result cannot be returned");
 

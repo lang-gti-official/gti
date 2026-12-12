@@ -131,33 +131,38 @@ int main() {
             assert diagnostics(11)
             change(12, safe_order)
             assert not diagnostics(12)
-            # A destructor would read the field as ownerless text, so this
-            # struct keeps the ownerless field rule (L-OWN-02).
+            # An observing destructor requires a live owner at scope exit.
             moved_view = """import std.string;
-struct Holder { std::string_view text; ~Holder() {} };
-int main() {
-  std::string owner{"owned"};
-  std::string_view view = owner.view();
-  /*😀*/ Holder held{.text = std::move(view)};
+struct Holder {
+  mut std::string_view text;
+  Holder() : text("literal") {}
+  ~Holder() { std::println(this.text); }
+};
+/*😀*/ int main() {
+  mut Holder held{};
+  {
+    std::string owner{"owned"};
+    std::string_view view = owner.view();
+    held.text = std::move(view);
+  }
   return 0;
 }
 """
             change(13, moved_view)
             errors = diagnostics(13)
-            storage = next((d for d in errors if d.get("code") == "GTI-S2045"), None)
+            storage = next((d for d in errors if d.get("code") == "GTI-S2017"), None)
             assert storage is not None, errors
-            assert "stored in a field" in storage["message"], storage
+            assert "owner" in storage["message"], storage
             assert storage["data"]["phase"] == "semantics", storage
             assert storage["data"]["hints"] and not storage["data"].get("fixes"), storage
-            start = moved_view.index(")", moved_view.index("std::move(view"))
+            start = moved_view.index("int main()")
             assert storage["range"] == {
                 "start": lsp_position(moved_view, start),
-                "end": lsp_position(moved_view, start + 1)}, storage
+                "end": lsp_position(moved_view, moved_view.rindex("}") + 1)}, storage
             assert not any(d.get("code", "").startswith("GTI-B") for d in errors), errors
-            local_view = moved_view.replace(
-                "Holder held{.text = std::move(view)};",
-                "std::string_view local = std::move(view);\n"
-                "  if (local != owner.view()) { return 1; }")
+            local_view = moved_view.replace("  mut Holder held{};", "").replace(
+                "    held.text = std::move(view);",
+                "    mut Holder held{}; held.text = std::move(view);")
             change(14, local_view)
             assert not diagnostics(14)
             change(15, local_view.replace("std::move(view)", "std::move("))

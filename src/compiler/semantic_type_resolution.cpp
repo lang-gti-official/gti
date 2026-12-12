@@ -3032,6 +3032,19 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
       // instantiation is analyzed; no reusable caller obligation was proved.
       if (conditionalText)
         continue;
+      // A temporary receiver's lifetime ends at the full expression.
+      // A field of the result cannot extend that lifetime.
+      if (const auto *call =
+              exprAs<Call>(transparentTemporaryProducer(*argument)))
+        if (const auto *member = exprAs<Get>(call->callee().get());
+            member && member->object() &&
+            freshTemporaryReceiverValue(member->object()).eligible) {
+          report(expressionToken(**argument),
+                 "The stored view borrows a temporary owner that ends with "
+                 "this statement.",
+                 "GTI-S2045");
+          continue;
+        }
       // The fresh value's text field carries this argument's read-only owner
       // dependency, as a reference field carries its referent's (L-OWN-02).
       if (!potentialPackView && index < arguments.size()) {

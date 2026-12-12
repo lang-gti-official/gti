@@ -26,7 +26,7 @@ int main() {
 import std.string;
 import std.vector;
 void keep<lifetime a, lifetime b>(mut std::vector<std::string_view<a>>& list, std::string&<b> owner) {
-  list.push_back(owner.view()); //~ ERROR GTI-S2045
+  list.push_back(owner.view()); //~ ERROR GTI-S2017
 }
 int main() {
   mut std::string owner{"a text that is long enough for the heap"};

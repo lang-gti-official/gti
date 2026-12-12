@@ -746,14 +746,9 @@ owner the compiler cannot name; a store of it is checked by MIR as a borrow. An 
 result depends on a parameter reports `GTI-S2045` at the formation (inside
 `std::function_ptr`, at its construction), relates the relayed parameter with
 `The target's result relays this parameter's text.`, and hints at an ownerless
-target or a direct call. Dynamic text passed to a derived constructor that
-forwards it to a base constructor storing it reports `GTI-S2045` at the
-argument (`reportUnrepresentedTextStorage`), relates the base initializer with
-`This base initializer passes the view to a base constructor that stores it,
-so it requires an ownerless argument.`, and hints that a class with a base
-keeps its text fields ownerless. No relay represents an owner in an inherited
-field; when the argument is a parameter, the message says the parameter's
-owner is the caller's and nothing represents it once stored. A local view's escape decided when its body completes is reported at
+target or a direct call. A derived constructor can relay a view to an
+inherited field. Use after the owner ends reports `GTI-S2017`, as does
+observing an expired view during destruction or replacement. A local view's escape decided when its body completes is reported at
 that escape, not at the later assignment that gave the view captured text.
 Changing, moving or replacing a dynamic view's owner while a closure over the
 view, or a local holding its call result, is still used reports the ordinary
@@ -1091,16 +1086,13 @@ fix changes ownership intent. The LSP publishes these same frontend records.
   ownership-transfer diagnostic, while assignment remains the ordinary
   unavailable-assignment diagnostic. Do not suggest changing `mut` as a
   mechanical fix because that changes aliasing and API semantics.
-  Owner-dependent `std::string_view` and `c_string` values use this same family
-  for unsupported storage and escape; mutation or movement of their source
-  owner while live remains `GTI-S2017`. A class or struct value whose text
-  field holds such a view (`L-OWN-02`) is reported at each use outside its
-  creating body that the confinement rule does not admit: an argument,
-  receiver, return, capture, reference, assignment or storage. A second owner
-  is reported at its argument. Stores into globals and into callees that keep
-  the text are MIR borrow rejections (L-OWN-02 phase 4). A class with a
-  destructor, a base or virtual methods keeps the ownerless field
-  diagnostic, with a hint naming that reason.
+  Storing a view of a local owner in static storage, including a
+  `std::string_view<static>` field, uses `GTI-S2045`.
+- MIR reports `GTI-S2017` for a view whose owner expires before use, a
+  nonstatic store that outlives the owner, and a callable that loses a
+  required retention contract. A returned field lacking a supplier in the
+  result lifetime also reports `GTI-S2017`. Direct field and inherited
+  field stores are valid when the owner lasts through every observation.
 - `GTI-S2019` owns invalid payloads of declaration-bound private storage.
   Optional storage requires move construction and excludes void,
   references and raw-pointer payloads. This boundary does not require move

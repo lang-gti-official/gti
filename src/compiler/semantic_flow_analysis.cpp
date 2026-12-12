@@ -4245,14 +4245,22 @@ auto SemanticVisitor::Impl::analyze(const Expr &expr,
     notePayloadFieldRead(expr);
     // A reference into a value holding a local owner's dynamic text is
     // tracked only through the field paths it designates (L-OWN-02).
-    if (const auto *resolved = semanticModel.findCall(*call))
-      if (const auto reference = dependentReferenceResult(*call, *resolved);
-          reference && !reference->prefixes)
-        report(expressionToken(expr),
-               "This call returns a reference into a value holding dynamic "
-               "text from a local owner, but not to a field of it, so the "
-               "text it reaches cannot be tracked.",
-               "GTI-S2045");
+    if (const auto *resolved = semanticModel.findCall(*call)) {
+      if (const auto reference = dependentReferenceResult(*call, *resolved)) {
+        if (!reference->prefixes)
+          report(expressionToken(expr),
+                 "This call returns a reference into a value holding dynamic "
+                 "text from a local owner, but not to a field of it, so the "
+                 "text it reaches cannot be tracked.",
+                 "GTI-S2045");
+        else if (resolved->borrowOrigin == BorrowOriginKind::Argument &&
+                 !dependentReferencePaths(*reference).empty())
+          report(expressionToken(expr),
+                 "This reference result needs a field lifetime that connects "
+                 "the argument's stored view to its owner.",
+                 "GTI-S2045");
+      }
+    }
   }
   // A contract formal's relayed nested text value keeps its text under the
   // formal's prefix only through a field projection (L-OWN-02 phase 3).

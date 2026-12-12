@@ -1307,13 +1307,9 @@ recursive summaries and later caller analysis independent of import order.
 
 `ownerlessTextConstructorInputs`, the pre-body input facts read at each
 construction, include a base initializer that passes a formal to a base
-constructor storing that parameter. No relay represents an owner in an
-inherited field (`textPublicationOwner` refuses the derived class), so a
-constructor argument stored there is rejected at the construction
-(`GTI-S2045`, `reportUnrepresentedTextStorage`); when the argument is a
-parameter of the enclosing function, the message names that parameter. This
-is a representation limit, not an inferred caller obligation: since L-OWN-02
-phase 4 no requirement is passed on to that function's callers.
+constructor storing that parameter. MIR applies the base constructor's
+receiver summary to the derived value. A caller can therefore use a view in
+an inherited field for the lifetime of the original owner.
 
 `FunctionInfo::completeReturnBorrow` is a separate complete result contract,
 not an inferred owner for an empty alternative. The current dependency-free
@@ -3873,21 +3869,17 @@ They do not record a complete dependency set: like a dynamic view, the value
 uses the binding-summary model. Its expression traits carry the borrowed state,
 and its binding's `StoredValue` summary designates the field and names the
 argument's owner. A copy shares that summary, a move hands it over, and
-a read of the designated field yields an owner-dependent view. Code outside the
-creating body reads text fields as ownerless, so `noteTextDependentValue`
-records each dependent value. A local initializer, a field read, a grouping, a
-move or a discarded statement consumes it. `finalizeTextDependentValues`
-reports every other use as `GTI-S2045`, so an unsupported context fails closed.
-This confinement rule outlives the retired text contracts (L-OWN-02 phase
-4): a value holding a local owner's dynamic text may initialize a local
-binding, be moved or have its fields read, but cannot yet be passed,
-returned, captured or stored. It still guards cases the MIR loan facts miss,
-such as text reached through a returned reference passed to a storing
-function. Publication also requires `constructionKeepsPublishedText`. The constructor
-body must be empty, because it could read the field back through `this` as
-ownerless text. `readsConstructedObject` must also find no read of the object
-in another initializer or field default; the language rejects such reads
-today, and any expression form the check does not inspect counts as a read.
+a read of the designated field yields an owner-dependent view. `noteTextDependentValue` records
+the use for signature publication and async task checks. Returning a value
+requires a supplier for each dependent field, including in bodies that
+are never instantiated. A shared reference and the sole view field of a
+class can name the same class lifetime. The constructor then publishes the
+reference as its supplier. MIR checks that store against the named binding.
+
+Local stores, captures and calls use MIR loan and retention checks.
+`constructionKeepsPublishedText` selects the direct field relay for passive
+construction. Other constructors publish receiver effects through MIR.
+A forwarded pack still needs a checked destination for in-place construction.
 
 A function in a field-contract scope (`textFieldContractScope`) tracks the
 text fields of its formals and receiver for relays. Such a scope is a
