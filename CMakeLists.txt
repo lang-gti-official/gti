@@ -666,6 +666,7 @@ add_library(
   "src/compiler/mir_function_summary.cpp"
   "src/compiler/mir_dominance.cpp"
   "src/compiler/mir_verification_cache.cpp"
+  "src/compiler/hir_mir_reuse.cpp"
   "src/compiler/mir_body_verification_key.cpp"
   "src/compiler/mir_staged_program_codec.cpp"
   "src/compiler/mir_failure_effects.cpp"

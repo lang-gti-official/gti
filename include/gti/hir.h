@@ -1261,6 +1261,7 @@ struct HirLoweringScope {
   // other code, with the library location kept as related information.
   std::vector<std::string> trustedSources;
   HirExpressionCache *expressionCache = nullptr;
+  class LoweringReuse *reuse = nullptr;
   const class SourceGraph *packageGraph = nullptr;
   // Lower every constructor that a package could export, as every function
   // is. Other lowering waits for a construction.

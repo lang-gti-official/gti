@@ -1,5 +1,26 @@
 # GTI Performance Measurement And Optimization Tooling Plan
 
+## RFC 0017 stage 5 — shared lowering
+
+[Proposal](https://github.com/lang-gti-official/rfcs/pull/18) ·
+[HIR admission](../architecture/hir.md#reusing-a-scalar-return-across-revisions) ·
+[verification](../architecture/mir.md#lowering-and-verification)
+
+The first implementation covers scalar returns with no outgoing calls.
+In `tests/unit/lowering_reuse.cpp` a caller edit in a package importing its
+own transition module lowers two of four HIR functions and three of five
+MIR bodies in both frontend profiles. The test compares diagnostics and
+verified MIR with a fresh request. The LSP regression covers an error, undo
+and a distinct repair.
+
+In a Release editor session on Glazier `4d2061b`, changing the final
+Bézier divisor in `src/transition.gti` from `2.0` to `2.1` retained 104
+function instances and reused one HIR and one MIR body. MIR lowerings fell
+from 256 to 255. Both revisions verified cleanly. This sample establishes
+work reduction only. Wider coverage requires recording the specific settled
+summaries read by callers and validating them before replay. Persistent
+input reuse remains stage 6.
+
 ## Shared frontend analysis (2026-12-12)
 
 [RFC 0017 stage 3](https://github.com/lang-gti-official/rfcs/pull/18) has

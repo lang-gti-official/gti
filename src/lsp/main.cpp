@@ -6338,6 +6338,7 @@ private:
         {"semanticLateDemandMicroseconds",
          static_cast<std::int64_t>(metrics.semanticLateDemandMicroseconds)},
         {"hirMicroseconds", static_cast<std::int64_t>(metrics.hirMicroseconds)},
+        {"hirBodyReuses", static_cast<std::int64_t>(metrics.hirBodyReuses)},
         {"hirFunctionInstances",
          static_cast<std::int64_t>(metrics.hirFunctionInstances)},
         {"mirMicroseconds", static_cast<std::int64_t>(metrics.mirMicroseconds)},

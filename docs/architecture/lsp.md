@@ -1007,7 +1007,10 @@ monotonic `finishedMicroseconds` time since server start, so concurrent work
 can be ordered, and analysis records carry `retainedFrontends`, the number of
 published snapshots still holding a whole-program result. The same report records the configured cache limits and
 observed estimated occupancy. Analysis records also carry
-`hirFunctionInstances`, `mirMicroseconds` (failure metadata, MIR lowering
+`hirFunctionInstances` (including restored functions), `hirBodyReuses`
+(restored scalar bodies across lowering attempts), `mirRoundBodyLowerings`
+and `mirRoundBodyReuses` (fresh and restored bodies in the MIR schedule),
+`mirMicroseconds` (failure metadata, MIR lowering
 and verification, zero when analysis stopped earlier), the instance-reuse counts (`instanceReuseHits`,
 `instanceReuseMisses`, `instanceReuseRejected`, `instanceReuseIneligible`,
 `instanceReuseStores`), `instanceReuseMicroseconds`, and the instance cache's

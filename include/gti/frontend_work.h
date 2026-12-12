@@ -102,6 +102,8 @@ struct FrontendWorkMetrics {
   // adopted preamble's shared effect results.
   std::size_t semanticEffectQueryReuses = 0;
   std::size_t semanticEffectQueryRecords = 0;
+  // Subset of hirFunctionInstances restored from a previous revision.
+  std::size_t hirBodyReuses = 0;
   // Instance bodies HIR omitted as library-only; see
   // FrontendOptions::lowerLibraryOnlyInstanceBodies.
   std::size_t hirOmittedInstanceBodies = 0;
@@ -201,6 +203,7 @@ struct FrontendWorkMetrics {
     semanticBorrowSummaryBaseReuses = 0;
     semanticEffectQueryReuses = 0;
     semanticEffectQueryRecords = 0;
+    hirBodyReuses = 0;
     hirOmittedInstanceBodies = 0;
     mirMicroseconds = 0;
     mirLoweringWorkers = mirVerificationWorkers = 0;

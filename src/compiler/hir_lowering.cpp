@@ -10,6 +10,7 @@
 #include "gti/semantic_analyzer.h"
 #include "gti/support.h"
 #include "gti/work_census.h"
+#include "hir_mir_reuse.h"
 
 #include <unordered_set>
 
@@ -23,7 +24,7 @@ public:
         entryDeclarations(scope.entryDeclarations),
         completeDeclarations(std::move(scope.completeDeclarations)),
         borrowCheckedDeclarations(std::move(scope.borrowCheckedDeclarations)),
-        expressionCache(scope.expressionCache),
+        expressionCache(scope.expressionCache), reuse(scope.reuse),
         packageGraph(scope.packageGraph),
         packageConstructors(scope.packageConstructors),
         executableRootsOnly(scope.executableRootsOnly),
@@ -2794,7 +2795,13 @@ private:
   }
 
   void processFunction(std::size_t index) {
-    countWork(WorkKind::HirFunction);
+    struct Count {
+      bool restored = false;
+      ~Count() {
+        if (!restored)
+          countWork(WorkKind::HirFunction);
+      }
+    } count;
     const HirFunctionInstance snapshot = output.program.functions[index];
     if (std::find(constantUnavailableFunctions.begin(),
                   constantUnavailableFunctions.end(),
@@ -3039,6 +3046,20 @@ private:
       block = reflected.get();
       output.program.sourceStatementOwners_.push_back(std::move(reflected));
     }
+    if (reuse && block && block == bodyDeclaration->body().get() &&
+        !constantExpression && !constantClosure && !editedDeclaration &&
+        snapshot.source == bodyDeclaration && !snapshot.owner) {
+      count.restored = reuse->restoreHir(
+          snapshot, *model, body, nextValueId, nextStatementId,
+          {.snapshot = placeSnapshotId, .body = nextPlaceBodyId});
+      if (count.restored) {
+        ++nextPlaceBodyId;
+        for (const auto &value : body.values)
+          output.program.sourceValueIds[value.source].push_back(value.id);
+        nextValueId += body.values.size();
+        nextStatementId += body.statements.size();
+      }
+    }
     if (constantExpression &&
         snapshot.declaration == constantExpressionFunction) {
       // The compiler-owned staged entry has one return. The expression has
@@ -3054,11 +3075,12 @@ private:
            .source = bodyDeclaration->body()->statements().front().get(),
            .value = result},
           body));
-    } else if (block) {
+    } else if (block && !count.restored) {
       body.roots = lowerStatements(block->statements(), *model, classArguments,
                                    classValueArguments, body);
     }
-    finalizeLifetimes(body, *model);
+    if (!count.restored)
+      finalizeLifetimes(body, *model);
     ensurePlaceDomain(body);
     std::vector<HirCallableParameter> callableParameters;
     callableParameters.reserve(declaration->callableParameters.size());
@@ -8888,6 +8910,7 @@ private:
   // Library-only instance bodies are analysed but not lowered; see
   // `HirLoweringScope::omitLibraryOnlyBodies`.
   HirExpressionCache *expressionCache = nullptr;
+  LoweringReuse *reuse = nullptr;
   const SourceGraph *packageGraph;
   bool packageConstructors = false;
   bool executableRootsOnly = false;

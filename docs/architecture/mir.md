@@ -3298,6 +3298,21 @@ lifetimes. No provisional body check substitutes for this verification.
 The whole-program verifier caches final snapshots for later consumers. Its
 two-entry cache evicts the oldest snapshot before making a replacement copy.
 
+The same process can also retain [scalar HIR leaves](hir.md#reusing-a-scalar-return-across-revisions)
+and their lowered MIR in the shared verification cache. An acyclic function
+with a current HIR hit can copy its body after rebinding places, ownership
+events and local failure sites against current metadata. Missing sites force
+fresh lowering. The scheduler still publishes current summaries and processes
+callers. Library confirmation, checked-prefix narrowing, loan and structural
+receipt checks and final program verification keep their original scope.
+
+One immutable generation is shared by readers. A successful diagnostic-free
+request can replace it if no newer lowering attempt has started. Each attempt
+considers up to 128 candidates with at most eight parameters and 32 expression
+nodes each. An 8 MiB estimate covers the main retained arrays and keys.
+Debug and raw-pointer audit requests bypass this path. These bodies stay in
+memory and are excluded from exported verification receipts.
+
 Across revisions the editor's bounded MIR cache retains two structural facts.
 Dominance depends on the entry and successor lists of a validated CFG.
 Mutual exclusion of full-expression cleanup markers also depends on the
