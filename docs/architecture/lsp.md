@@ -193,6 +193,16 @@ query admits a missing name only when its spelling occurs nowhere else in the
 active input tokens. Compiled inputs without that evidence, source macros and
 potentially discarded compile-time paths use the ordinary checks.
 
+A completed local spelling error can also clear before the first verified
+snapshot exists. With progressive diagnostics enabled, the edit must apply
+the single compiler fix exactly to its original bytes. The isolated worker
+checks the current concrete function after declaration registration. It
+must have no diagnostics or unmet body demands. The corrected token must
+resolve as a reference to the suggested ordinary local or parameter at the
+same declaration span. Only the matching finding can be withdrawn at
+`nameLookup`. An open generic, a different binding or a failed check leaves
+the completed error for the ordinary pass. Full MIR verification continues.
+
 When an edit replaces that identifier and the compiler observes a binding at
 the same occurrence, the server can withdraw its own provisional error. Each
 retained finding must still have current primary, related and fix-it source
@@ -1016,8 +1026,15 @@ semantic request (hover, definition, references, and similar) runs before
 dependants queued ahead of it, so the document under the cursor is not
 answered last after a shared-dependency edit.
 
-An edit-triggered analysis (the edited document's own, and each dependant's)
-does not start at once. It waits for the document's median recent analysis
+For progressive clients, a single-line first edit replacing a queued open
+takes its immediate slot. Multiline replacements keep the ordinary delay
+to allow an incoming formatting request to run first. If the open
+is already running, that first edit can run as soon as cancellation frees the
+slot. A request cancelled during project resolution skips source loading and
+parsing. The scheduler still enforces the same memory budget, one active
+analysis per document and any explicitly pinned update delay.
+
+Ordinarily an edit-triggered analysis waits for the document's median recent analysis
 time, bounded to 50-150 ms, and every further edit restarts the wait, so a
 typing burst is analysed once from its final text. When the edit exactly
 applies a compiler fix to the bytes on which it was issued, the edited

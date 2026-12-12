@@ -15,6 +15,43 @@ document highlights, document symbols, fail-closed function-local rename,
 diagnostics, and diagnostic quick fixes. The next work should extend that
 shared model instead of building feature-specific semantic systems.
 
+## Cold edits before first verification (2026-12-12)
+
+[Shared frontend work](https://github.com/lang-gti-official/rfcs/pull/18)
+now reuses the opening analysis slot for a progressive client’s first
+single-line edit and checks
+exact local spelling repairs at declaration registration. No additional
+graph is retained. The [LSP architecture](../architecture/lsp.md) describes
+when a completed diagnostic may be withdrawn.
+
+On macOS arm64, compare Release parent `7b3ba024e` with this change on Glazier
+`4d2061b`. Each sample starts a fresh server with Neovim's
+`openFileDiagnostics` option and the normal debounce. Send a full-text edit
+0, 50, 100 or 200 ms after opening, without waiting for diagnostics. Replace
+`progress` with `progresz` in `mix` or `py` with `pyy` in `PlaneDepth.at`.
+Wait for version 2's GTI-S2001 and semantic tokens, then correct the name.
+Time each edit to its first matching diagnostic publication and separately
+to its semantic tokens. Alternate build order within 12 paired runs per file.
+No first version completed analysis. All 48 version 3 traces verified MIR.
+
+| Median per file | Show (ms) | Clear (ms) | Tokens after repair (ms) | Peak RSS (MiB) | Settled RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| transition.gti parent | 167.7 | 513.4 | 514.5 | 822.5 | 822.5 |
+| transition.gti candidate | 117.5 | 83.1 | 508.3 | 818.4 | 818.4 |
+| depth_order.gti parent | 132.5 | 263.4 | 264.1 | 419.4 | 419.4 |
+| depth_order.gti candidate | 89.3 | 62.8 | 312.7 | 399.2 | 399.2 |
+
+Peak RSS comes from `wait4` and settled RSS from `ps` 800 ms after the last
+token response. The largest peaks were 844.2 MiB before and 841.2 MiB after.
+Post-repair tokens took 49 ms longer at the median on `depth_order.gti`.
+At 50 and 100 ms, the candidate began the repair before the preamble
+was ready, while the parent could reuse it. The earlier diagnostic
+publication does not imply earlier completion of whole-program checks.
+
+These are process-cold edits with ordinary filesystem caching. Whole-program
+checks still run. The faster clearing times apply to confirmed local spelling
+repairs and make no claim about arbitrary type errors or cold opens.
+
 ## Near-Term Priorities
 
 ### Declaration and statement snippets — implemented

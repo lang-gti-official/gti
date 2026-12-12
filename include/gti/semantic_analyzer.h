@@ -232,7 +232,8 @@ private:
   std::optional<std::vector<Diagnostic>>
   diagnoseRegisteredLookup(const Program &, const SourceManager &,
                            const Token &, const FunctionDecl *,
-                           const std::atomic<bool> *cancellation) const;
+                           const std::atomic<bool> *cancellation,
+                           const SourceSpan *requiredLocal) const;
 
   class Impl;
   friend class SemanticPreamble;
