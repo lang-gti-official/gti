@@ -12,7 +12,7 @@ public:
 };
 int main() {
   mut Store store{};
-  { std::string local = std::string("text on the heap, long enough to be there"); store.add(local.view()); }  //~ ERROR GTI-S2045
+  { std::string local = std::string("text on the heap, long enough to be there"); store.add(local.view()); }  //~ ERROR GTI-S2017
   std::println(store.first());
   return 0;
 }

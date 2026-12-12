@@ -6,7 +6,7 @@ int main() {
   std::string owner{"dynamic"};
   mut std::string_view kept = "";
   mut auto keep = [mut &kept, &owner]() -> void {
-    kept = owner.view();  //~ ERROR GTI-S2045
+    kept = owner.view();  //~ ERROR GTI-S2017
   };
   keep();
   std::println(kept);  //~ ERROR GTI-S2017

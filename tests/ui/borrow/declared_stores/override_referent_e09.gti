@@ -6,7 +6,7 @@ interface Filler { void fill(mut std::vector<std::string_view>& out, std::string
 class F : public Filler {
 public:
   F() {}
-  void fill<lifetime a>(mut std::vector<std::string_view<a>>& out, std::string&<a> owner) override { keep(out, owner); }  //~ ERROR GTI-S2045
+  void fill<lifetime a>(mut std::vector<std::string_view<a>>& out, std::string&<a> owner) override { keep(out, owner); }  //~ ERROR GTI-S2017
 };
 int main() {
   F f{};

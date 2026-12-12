@@ -11,20 +11,20 @@ using Cell = std::ref_cell<Names>;
 void pushed(Cell& cell) {
   std::string owner{"text"};
   mut auto guard = cell.borrow_mut();
-  (*guard).push_back(owner.view()); //~ ERROR GTI-S2045
+  (*guard).push_back(owner.view()); //~ ERROR GTI-S2017
 }
 
 void emplaced(Cell& cell) {
   std::string owner{"text"};
   mut auto guard = cell.borrow_mut();
-  guard->emplace_back(owner.view()); //~ ERROR GTI-S2045
+  guard->emplace_back(owner.view()); //~ ERROR GTI-S2017
 }
 
 void referred(Cell& cell) {
   std::string owner{"text"};
   mut auto guard = cell.borrow_mut();
   mut auto& names = *guard;
-  names.push_back(owner.view()); //~ ERROR GTI-S2045
+  names.push_back(owner.view()); //~ ERROR GTI-S2017
 }
 
 void assigned(Cell& cell) {
@@ -33,7 +33,7 @@ void assigned(Cell& cell) {
   names.push_back(owner.view());
   mut auto guard = cell.borrow_mut();
   // Storing through the guard stores into the cell, which outlives the text.
-  *guard = std::move(names); //~ ERROR GTI-S2045
+  *guard = std::move(names); //~ ERROR GTI-S2017
 }
 
 int main() { return 0; }

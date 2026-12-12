@@ -2299,6 +2299,12 @@ the target of any other signature is `GTI-S2079`. A target whose result comes
 from a capture, its own storage, static storage or another argument is rejected
 where the wrapper is constructed.
 
+An invocation pointer cannot express that one argument retains a borrow
+from another. GTI rejects a conversion that would hide such a store
+(`GTI-S2045`). When the target's effects are unknown, the compiler must
+rule out retention through its mutable arguments. An `unsafe` operation
+elsewhere in a lambda does not exempt the lambda from this check.
+
 A signature whose result is `std::string_view` or `c_string` names no origin,
 so an invocation through the pointer or view returns ownerless text and keeps
 no argument's owner borrowed. Owner decision (2026-10-27): invocation pointers
@@ -3698,17 +3704,16 @@ no longer infers "ownerless text" obligations for parameters or fields.
   Rust signature with one lifetime does. `secondOf(pair)` that returns a
   literal field of a `Pair` also holding an owner's text cannot be kept in a
   global (`GTI-S2045`).
-- Returning a view of a local owner is `GTI-S2017`. Returning a value that
-  holds a local owner's text (an optional, an expected, a class with a text
-  field, a payload enum) is still rejected at source by the confinement rule
-  below (`GTI-S2045`); the borrow check reports `GTI-S2017` for the same
-  returns once that rule is retired.
+- A returned view or aggregate must keep its owners alive. A view of a
+  local owner cannot be returned. MIR reports an expired dependency as
+  `GTI-S2017`.
 - A call whose stores are unknown and that receives both a mutable
   destination this body owns and text borrowing this body's owners is
-  `GTI-S2045`; literal and parameter text are exempt. A value that can hold a
+  `GTI-S2017`; literal and parameter text are exempt. A value that can hold a
   borrow (text or any other), read with unknown owners after one of the
-  body's stored borrows has ended, is rejected as well, because nothing
-  proves it valid. Reads through a raw dereference, which `unsafe` code answers for,
+  body's local loans has ended, is rejected with `GTI-S2017`. A source
+  destructor that can observe a stored borrow requires it to remain valid
+  through scope exit or replacement, including cleanup of owned elements. Reads through a raw dereference, which `unsafe` code answers for,
   and of storage the caller supplied through a reference parameter are not
   counted. A value whose type cannot hold a borrow is never unknown, however
   it was made, as a Rust value of a `'static` type outlives the borrows it
@@ -3732,25 +3737,23 @@ void run() {
 }
 ```
 
-Some forms are still rejected because the compiler cannot represent them
-yet, not because a text rule forbids them:
-- a constructor argument stored into a field that a base-class initializer
-  stores (an inherited text field relay) is `GTI-S2045`; when the argument
-  is a parameter, the message names it;
+A constructor can keep a view of a shared reference when the class has a
+single view field and the field and reference name the same class lifetime.
+For example, `Computed(std::string&<a> owner) : text(owner.view()) {}` can
+initialize `std::string_view<a> text` in `Computed<lifetime a>`. The owner
+must remain available through the last use, including observable cleanup.
+Omitting the lifetime relationship is rejected.
+
+Some source forms still lack a representation in the loan model.
+
 - copying a dependent field out of its value, a second owner in one value, a
   reference result into a dependent value that is not to a field, binding a
   dependent payload by reference, and a value whose owners cannot be named;
-- an init-capture of an unnamed view, `[text = owner.view()]`;
-- a constructor keeping a view of a reference parameter's referent, as in
-  `Computed(std::string& owner) : text(owner.view())`, even with declared
-  lifetimes (gti#976).
+- an init-capture of an unnamed view, `[text = owner.view()]`.
 
-A value that holds a local owner's dynamic text in a field is also confined:
-it may initialize a local binding, be moved, have its fields read, or be
-passed to a function that keeps none of its text, but cannot yet be returned,
-captured, stored, or passed where its text may be kept (`GTI-S2045`). The
-confinement still guards cases the loan facts miss, such as text reached
-through a returned reference and passed to a storing function.
+A value holding a local owner's text carries the dependency through stores
+and calls. A callee that keeps the text in longer-lived storage imposes
+that obligation on its callers.
 
 Owner-aware final-address construction is a separate checked publication path:
 `std::construct_owned_at` can retain an argument's external dependencies in
@@ -3827,8 +3830,8 @@ as a borrow store (L-OWN-02 phase 4): a store into a local the owner outlives
 is valid, a store into a global of text borrowing a local owner is
 `GTI-S2045`, and a lambda body that stores its captured view into caller
 storage is checked at each call through the lambda's store summary.
-Constructing a class with it as a text-field argument is `GTI-S2045`, since
-the value's owner cannot be named. A generic function that returns what a
+A local construction may retain that text while its owner lives. A returned
+field needs a supplier in the result lifetime (`GTI-S2017`). A generic function that returns what a
 callable argument returns rejects that return in the instance that receives
 such a lambda, and forming a GTI invocation pointer from it, as
 `std::function_ref` does, is rejected because the erased call has no
@@ -4019,26 +4022,11 @@ way inside the function, for example keeping it in a local and returning
 that, publishes no relay, and neither does a recursive call whose result has
 a text field.
 
-A dependent value still cannot be passed to a lambda, a virtual method or a
-generic function (a method of a generic class is not one, see below), nor
-captured, bound by a reference, assigned into existing storage, or stored in
-a global, a field, an array or a container. It can be passed to a
-constructor only when the constructor relays one of its text fields, and
-returned only over a reference parameter's referent (see
-[Conversions, field relays and returns](#conversions-field-relays-and-returns)).
-Each of the others is `GTI-S2045`; this is the confinement rule that phase
-4 keeps until MIR represents these values. For the same reason a class with
-a destructor, a base or virtual methods publishes no dynamic text field. So
-does a constructor with a non-empty body, which could read the published
-field back through `this`. No relay represents an owner in an inherited
-field, so a derived constructor argument that a base initializer stores is
-rejected (`GTI-S2045`): a function forwarding its own text parameter there,
-as `Derived make(std::string_view text) { return Derived(text); }`, is
-rejected in that function, with a message naming the parameter, and a local
-owner's text passed directly is rejected at the construction. A literal
-passed directly is accepted. A value holds dynamic text from at most one
-owner, and that owner must be a named place: a view of a temporary owner is
-rejected as before.
+A base initializer may forward a view into an inherited field. A factory
+returning the derived object passes that dependency to its caller. Reading
+the field while its owner is live is valid. Using the view after its owner
+ends is rejected, including when a destructor observes it. An unnamed
+temporary cannot provide an owner beyond the end of the statement.
 
 A method or function that returns a reference to text, such as
 `std::string_view& ref() { return this.text; }`, `T& get()` over a text field,
@@ -4174,8 +4162,7 @@ if (parsed.has_value()) {
 
 An optional or expected over literal text is ownerless and may be returned or
 stored. `std::move(maybe).value()` moves the field and binds its payload by
-value, which the confinement rule rejects over a local owner, as it does
-`value_or`.
+value. Extracting the payload does not extend the lifetime of its owner.
 
 #### Conversions, field relays and returns
 

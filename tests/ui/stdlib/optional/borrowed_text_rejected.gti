@@ -5,7 +5,7 @@ import std.string;
 
 std::optional<std::string_view> escape() {
   std::string owner{"owned"};
-  return std::optional<std::string_view>(owner.view());  //~ ERROR GTI-S2045
+  return std::optional<std::string_view>(owner.view());  //~ ERROR GTI-S2017
 }
 
 int main() {

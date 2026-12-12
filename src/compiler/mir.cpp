@@ -5748,10 +5748,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
               (mirCallerStorage(body, target) || mirMovedFormal(body, target)))
             for (const auto loan : *held) {
               const bool text = bodyText(loan);
-              // Static storage outlives every caller: no borrow this body
-              // holds may go there. Text-only static storage keeps its own
-              // ownerless check until stored views stop reading as ownerless
-              // (L-OWN-02 phase 4, slice 3), and has no storage root yet.
+              // Static storage outlives every caller.
               const bool global =
                   target.kind == MirPlaceRootKind::Symbol &&
                   mirBodyDependency(body, loan) &&
@@ -5870,9 +5867,26 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                   failure(body, owner,
                           "caller storage keeps loan " + std::to_string(loan),
                           block.id, instruction.id);
+              // A static field also has a receiver root. Report its
+              // stronger obligation whichever root was visited first.
+              const bool staticStore =
+                  global || textOnly ||
+                  (program &&
+                   std::any_of(stored->second.begin(), stored->second.end(),
+                               [&](const auto &entry) {
+                                 return entry.first.kind ==
+                                            MirPlaceRootKind::Symbol &&
+                                        entry.second &&
+                                        std::find(entry.second->begin(),
+                                                  entry.second->end(), loan) !=
+                                            entry.second->end() &&
+                                        mirStaticTextStorage(
+                                            *program, entry.first.identity);
+                               }));
               rejected.errors.back().borrow = {
-                  .kind = text ? MirBorrowRejectionKind::CallerRetention
-                               : MirBorrowRejectionKind::CallerReference,
+                  .kind = staticStore ? MirBorrowRejectionKind::StaticRetention
+                          : text      ? MirBorrowRejectionKind::CallerRetention
+                                      : MirBorrowRejectionKind::CallerReference,
                   .loan = loan};
               return rejected;
             }

@@ -23,6 +23,6 @@ int main() {
   mut Keep keep{};
   mut std::vector<Item> source{};
   source.push_back(Item("literal"));
-  keep.add_all(source.as_span());  //~ ERROR GTI-S2045
+  keep.add_all(source.as_span());  //~ ERROR GTI-S2017
   return 0;
 }

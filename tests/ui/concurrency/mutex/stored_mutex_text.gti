@@ -14,7 +14,7 @@ int stored() {
     std::string owner{"a text long enough to live on the heap"};
     mut Names names{};
     names.push_back(owner.view());
-    held.push_back(std::mutex<Names>(std::move(names))); //~ ERROR GTI-S2045
+    held.push_back(std::mutex<Names>(std::move(names))); //~ ERROR GTI-S2017
   }
   mut auto guard = held[std::size_t(0)].lock();
   return int(guard.get()[std::size_t(0)].size());

@@ -2850,7 +2850,10 @@ auto SemanticVisitor::Impl::classifyExpression(const Expr &expr,
            !containsBorrowedState(candidate);
   };
   if (const auto *construction = semanticModel.findConstruction(expr);
-      construction != nullptr && construction->dependentTextPublication &&
+      construction != nullptr &&
+      (construction->dependentTextPublication ||
+       (construction->kind == ConstructorKind::Ordinary &&
+        construction->borrowOrigin == BorrowOriginKind::Argument)) &&
       textDependentType(type))
     return textDependentValueInfo(std::move(type));
   if (const auto *call = exprAs<Call>(&expr))

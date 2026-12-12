@@ -3001,6 +3001,15 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
                             toolingSymbolFor(member->second.symbol)))
           continue;
       }
+      // A forwarded pack lane has no independent expression or result
+      // loan. Only the explicit owner-tracked transfer above can retain it.
+      if (potentialPackView && !conditionalText) {
+        report(expressionToken(**argument),
+               "This construction cannot retain a borrowed argument without "
+               "a checked destination owner.",
+               "GTI-S2045");
+        continue;
+      }
       // A fresh value this function returns relays a formal stored in its
       // text field: each call publishes its own argument's owner there.
       if (!potentialPackView && soleField && input.payload == 0 &&
@@ -3016,11 +3025,7 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
                                       toolingSymbolFor(member->second.symbol)))
             continue;
         }
-      // A formal stored where no relay represents it, such as a field a
-      // base initializer stores, is checked like any other borrow of an
-      // owner: callers are not asked to supply ownerless text (L-OWN-02
-      // phase 4), so the store is rejected here unless it is ownerless. A
-      // consteval constructor's argument is a constant, checked as such.
+      // A consteval constructor's argument is checked as a constant.
       if (selected.constructor->declaration->isConsteval())
         continue;
       // An open non-forwarding expression is checked when its exact text
@@ -3029,84 +3034,32 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
         continue;
       // The fresh value's text field carries this argument's read-only owner
       // dependency, as a reference field carries its referent's (L-OWN-02).
-      // A class whose fields other code reads keeps the ownerless rule.
-      bool restrictedOwner = false;
-      bool readingConstructor = false;
       if (!potentialPackView && index < arguments.size()) {
-        auto dependencies = textFieldInitializerDependencies(
+        const auto dependencies = textFieldInitializerDependencies(
             constructedType, *initializer, *argument, input.payload);
-        restrictedOwner =
-            !dependencies.empty() && !textPublicationOwner(constructedType);
-        readingConstructor =
-            !dependencies.empty() && !restrictedOwner &&
-            !constructionKeepsPublishedText(constructedType,
-                                            selected.constructor->declaration);
-        if (restrictedOwner || readingConstructor)
-          dependencies.clear();
-        if (!dependencies.empty()) {
+        if (!dependencies.empty() && textPublicationOwner(constructedType) &&
+            constructionKeepsPublishedText(constructedType,
+                                           selected.constructor->declaration))
           textOrigins.push_back(
               {.resultFields = dependencies.front().designatedFields,
                .origin = BorrowOriginKind::Argument,
                .parameter = index,
                .access = AccessMode::ReadOnly});
-          continue;
+        else if (construction && contextualReturnValue == construction &&
+                 initializer->target.name.segments.size() == 1) {
+          const auto member =
+              owner.members.find(initializer->target.name.last().lexeme);
+          if (member != owner.members.end() &&
+              !staticTextSymbol(input.payload
+                                    ? input.payload
+                                    : toolingSymbolFor(member->second.symbol)))
+            report(expressionToken(**argument),
+                   "The returned field holds a view without a declared owner "
+                   "in the result lifetime.",
+                   "GTI-S2017");
         }
       }
-      // A std::string_view<static> field takes no owner dependency: MIR
-      // checks each write into it as a store into static storage, and
-      // summarizes it for this constructor's callers (L-OWN-02).
-      if (const ClassInfo *fields = classInfo(constructedType);
-          fields != nullptr && initializer->target.name.segments.size() == 1)
-        if (const auto member =
-                fields->members.find(initializer->target.name.last().lexeme);
-            member != fields->members.end() &&
-            staticTextSymbol(toolingSymbolFor(member->second.symbol)))
-          continue;
-      // A base initializer passes the view to a base constructor that stores
-      // it in the base's field (ownerlessTextConstructorInputs).
-      const ClassInfo *constructedClass = classInfo(constructedType);
-      const bool baseInitializer =
-          constructedClass != nullptr &&
-          constructedClass->members.find(
-              initializer->target.name.last().lexeme) ==
-              constructedClass->members.end();
-      const std::size_t before = diagnostics.size();
-      reportUnrepresentedTextStorage(
-          **argument, "passed to a constructor that stores it in a field");
-      if (diagnostics.size() == before)
-        continue;
-      diagnostics.back().related.push_back(
-          {tokenSpan(initializer->target.name.last()),
-           baseInitializer
-               ? "This base initializer passes the view to a base constructor "
-                 "that stores it, so it requires an ownerless argument."
-               : "This initializer stores the view by value and requires an "
-                 "ownerless argument."});
-      diagnostics.back().hints.clear();
-      // A static text field or payload never holds a local owner's text
-      // (L-OWN-02).
-      if (const auto member =
-              owner.members.find(initializer->target.name.last().lexeme);
-          !baseInitializer && member != owner.members.end() &&
-          (input.payload != 0
-               ? staticTextSymbol(input.payload)
-               : staticTextSymbol(toolingSymbolFor(member->second.symbol))))
-        diagnostics.back().hints.emplace_back(
-            "The field is declared 'std::string_view<static>', so it holds "
-            "only ownerless text such as a literal-backed view.");
-      if (restrictedOwner || baseInitializer)
-        diagnostics.back().hints.emplace_back(
-            "A class with a destructor, a base class or virtual methods keeps "
-            "its text fields ownerless, because that code reads them outside "
-            "the body that created the value.");
-      if (readingConstructor)
-        diagnostics.back().hints.emplace_back(
-            "This constructor's body or another of its initializers reads the "
-            "object, so it keeps its text fields ownerless; a constructor with "
-            "an empty body can store the view of a local owner.");
-      diagnostics.back().hints.emplace_back(
-          "Pass a literal-backed value, store owned text instead, or use a "
-          "checked reference field to retain the view and its owner.");
+      // Other stores, including base initializers, flow through MIR.
     }
   }
   std::optional<std::size_t> storedParameter =

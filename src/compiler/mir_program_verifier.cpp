@@ -11497,6 +11497,22 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
       ++storedInitializers;
       continue;
     }
+    if (initializer.targetType.kind == SemanticType::StringView &&
+        !body.referentStores.empty()) {
+      const auto *owner = program.findClassInstance(instance.owner);
+      const auto &store = body.referentStores.front();
+      if (!owner || !owner->bases.empty() ||
+          owner->declaredFields.size() != 1 ||
+          owner->declaredFields.front().symbol != initializer.field ||
+          instance.borrowOrigin != BorrowOriginKind::Argument ||
+          instance.borrowAccess != AccessMode::ReadOnly ||
+          body.referentStores.size() != 1 || store.destination != 0 ||
+          store.source != instance.parameterBindings[instance.borrowParameter])
+        return invalidSummary("constructor view store has no shared supplier");
+      ++storedInitializers;
+      dependencyParameters.insert(instance.borrowParameter);
+      continue;
+    }
     const auto nestedCarrier =
         findStoredCarrierReference(program, initializer.targetType);
     if (!initializer.storesReference && !nestedCarrier) {

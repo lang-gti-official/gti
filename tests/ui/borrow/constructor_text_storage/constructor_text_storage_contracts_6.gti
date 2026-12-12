@@ -1,6 +1,4 @@
-// Constructor text storage contracts: a constructor cannot yet keep a view of
-// a reference parameter's referent in a text field; even declared lifetimes do
-// not represent that store (gti#976).
+// A constructor needs a declared lifetime to retain a view of a reference parameter.
 import std.string;
 import std.utility;
 import std.memory;
@@ -21,5 +19,5 @@ struct Borrowed {
   Borrowed(std::string_view& input) : text(input) {}
   std::size_t size() { return this.text.size(); }
 };
-struct Computed { std::string_view text; Computed(std::string& owner) : text(owner.view()) {} };  //~ ERROR GTI-S2045
+struct Computed { std::string_view text; Computed(std::string& owner) : text(owner.view()) {} };  //~ ERROR GTI-S2017
 int main() { std::string owner{"text"}; Computed computed{owner}; return int(computed.text.size()) - 4; }

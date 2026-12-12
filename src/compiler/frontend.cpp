@@ -726,7 +726,7 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
     add(span,
         "A guard cannot store borrowed text or references, because they could "
         "be read after their owner changes.",
-        "GTI-S2045");
+        "GTI-S2017");
     if (check.diagnostics.size() > before)
       check.diagnostics.back().hints.emplace_back(
           "Store a copy instead, such as a std::string.");
@@ -754,6 +754,7 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       continue;
     if (error.borrow.kind == MirBorrowRejectionKind::UnrepresentedRetention ||
         error.borrow.kind == MirBorrowRejectionKind::CallerRetention ||
+        error.borrow.kind == MirBorrowRejectionKind::StaticRetention ||
         error.borrow.kind == MirBorrowRejectionKind::UndeclaredStore ||
         error.borrow.kind == MirBorrowRejectionKind::UnprotectedStore ||
         error.borrow.kind == MirBorrowRejectionKind::UnresolvedStore ||
@@ -846,17 +847,24 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                 ? "An override cannot keep text or references it was passed, "
                   "because a call through the base type cannot tell that it "
                   "does."
+            : error.borrow.kind == MirBorrowRejectionKind::StaticRetention
+                ? "This stores text in something that outlives this function. "
+                  "Static storage requires a view with a static lifetime."
             : error.borrow.kind == MirBorrowRejectionKind::CallerRetention
-                ? "This stores text in something that outlives this function, "
-                  "but nothing there keeps the text's owner unchanged."
+                ? "The stored view can outlive its owner. Declare a lifetime "
+                  "that keeps the owner borrowed or store owned text."
             : error.borrow.kind == MirBorrowRejectionKind::CallerReference
                 ? "This stores a reference in something that outlives this "
                   "function, but nothing there keeps its referent unchanged. "
                   "Let the caller make the borrowing object and pass it in."
-                : "This call stores borrowed text, but its input has no "
-                  "represented "
-                  "owner lifetime or proof that it is ownerless.",
-            "GTI-S2045");
+                : "This call may retain a borrow beyond its owner's lifetime.",
+            error.borrow.kind == MirBorrowRejectionKind::StaticRetention ||
+                    error.borrow.kind ==
+                        MirBorrowRejectionKind::CallerReference ||
+                    error.borrow.kind ==
+                        MirBorrowRejectionKind::UnprotectedStore
+                ? "GTI-S2045"
+                : "GTI-S2017");
         if (error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention &&
             check.diagnostics.size() > before)
           check.diagnostics.back().hints.emplace_back(

@@ -565,7 +565,7 @@ private:
   // An invocation pointer's signature carries no input-store relation, as
   // Rust's erased `fn` types state none beyond their own lifetimes. A named
   // target that keeps one input's borrows in another, or whose stores are
-  // unknown while it could keep text, cannot be converted to one: callers
+  // unknown while it could keep a borrow, cannot be converted to one: callers
   // through the pointer would not know to keep that input borrowed.
   void verifyErasedStores(const MirBody &body, std::size_t owner) {
     for (const auto &block : body.blocks)
@@ -582,34 +582,31 @@ private:
           if (const auto *target = program.findFunctionInstance(
                   *instruction.functionPointerFunctionTarget)) {
             const auto &effects = retainedBy(*target);
-            erases =
-                !effects.effects.empty() ||
-                (!effects.complete &&
-                 std::any_of(target->parameterTypes.begin(),
-                             target->parameterTypes.end(),
-                             [&](const SemanticType &type) {
-                               return type.kind == SemanticType::StringView ||
-                                      type.kind == SemanticType::CString;
-                             }) &&
-                 mirHasMutableRetainingDestination(program, *target));
+            erases = !effects.effects.empty() ||
+                     (!effects.complete &&
+                      std::any_of(target->parameterTypes.begin(),
+                                  target->parameterTypes.end(),
+                                  [&](const SemanticType &type) {
+                                    return mirTypeMayCarryTextOrReference(
+                                        program, type);
+                                  }) &&
+                      mirHasMutableRetainingDestination(program, *target));
           }
         } else if (instruction.functionPointerLambdaTarget) {
-          // A lambda's stores are known from its body. One that performs an
-          // unsafe operation answers for what it keeps, as unsafe code does.
+          // Unsafe operations do not discharge the enclosing callable's
+          // store obligations. A missing summary cannot certify an empty
+          // write set when an argument could retain another input.
           const auto *target =
               program.findLambda(*instruction.functionPointerLambdaTarget);
           const auto targets =
               target ? carrierAnalysis.lambdaTargets(
                            *instruction.functionPointerLambdaTarget)
                      : std::nullopt;
-          bool unsafeBody = false;
           if (target)
             for (const auto &lambdaBlockRow : target->body.blocks)
               for (const auto &step : lambdaBlockRow.instructions) {
                 if (step.tombstone)
                   continue;
-                unsafeBody = unsafeBody ||
-                             step.unsafeOperation != UnsafeOperationKind::None;
                 if (!lambdaInstruction) {
                   lambdaBlock = lambdaBlockRow.id;
                   lambdaInstruction = step.id;
@@ -622,8 +619,16 @@ private:
                   [&](const SemanticType &type) {
                     return mirTypeMayCarryTextOrReference(program, type);
                   });
-          erases = targets && !targets->empty() && input && !unsafeBody &&
-                   lambdaInstruction != 0;
+          const bool destination =
+              target &&
+              std::any_of(
+                  target->parameterTypes.begin(), target->parameterTypes.end(),
+                  [&](const SemanticType &type) {
+                    return type.kind == SemanticType::Reference &&
+                           type.referenceAccess == AccessMode::Mutable &&
+                           mirTypeMayCarryTextOrReference(program, type);
+                  });
+          erases = input && (targets ? !targets->empty() : destination);
           lambdaTarget = target;
         }
         // The lambda is where the store is written: report it there, not in

@@ -1787,11 +1787,9 @@ auto SemanticVisitor::Impl::textDependentFields(const Expr &expression) const
 
 auto SemanticVisitor::Impl::noteTextDependentValue(const Expr &expression)
     -> void {
-  const auto [entry, inserted] = requestSession.textDependentValues.try_emplace(
+  requestSession.textDependentValues.try_emplace(
       &expression, RequestSessionState::TextDependentValueUse{
                        .location = expressionToken(expression)});
-  if (inserted)
-    requestSession.textDependentValueOrder.push_back(&expression);
 }
 
 auto SemanticVisitor::Impl::dependentTextPayloadDependency(
@@ -1994,22 +1992,6 @@ auto SemanticVisitor::Impl::finalizeTextDependentValues() -> void {
     // The callee's store summary answers for what it keeps (L-OWN-02
     // phase 4).
     found->second.diagnosed = true;
-  }
-  for (const Expr *expression : requestSession.textDependentValueOrder) {
-    auto &use = requestSession.textDependentValues.at(expression);
-    if (use.consumed || use.diagnosed || use.relayed)
-      continue;
-    use.diagnosed = true;
-    const std::size_t before = diagnostics.size();
-    report(use.location,
-           "This value holds dynamic text from a local owner; it can "
-           "initialize a local binding, be moved or have its fields read, "
-           "but it cannot yet be passed, returned, captured or stored.",
-           "GTI-S2045");
-    if (diagnostics.size() > before)
-      diagnostics.back().hints.emplace_back(
-          "Store owned text such as a std::string instead to let the value "
-          "leave this function, or keep it local.");
   }
 }
 
@@ -4370,87 +4352,6 @@ auto SemanticVisitor::Impl::finalizeOwnerlessTextContracts() -> void {
   for (const Expr *expression : requestSession.contractRelayOrder)
     requestSession.contractRelayUses.at(expression).projected = true;
   finalizeTextFieldContracts();
-}
-
-auto SemanticVisitor::Impl::reportUnrepresentedTextStorage(
-    const Expr &expression, std::string_view destination, bool capturedText)
-    -> void {
-  const ExpressionInfo *info = semanticModel.findExpression(expression);
-  const bool cString =
-      info != nullptr && info->type.kind == SemanticType::CString;
-  const std::string text = cString ? "c_string" : "std::string_view";
-  // The owner the text borrows, when the expression is a member call such as
-  // `owner.view()`: an unnamed temporary dies at the end of the statement, so
-  // the store would dangle in any model; a named owner can outlive the store,
-  // and only the rule that stored text must not borrow a local owner applies.
-  const auto ungroup = [](const Expr *current) {
-    while (current != nullptr)
-      if (const auto *grouping = exprAs<Grouping>(current))
-        current = grouping->expression().get();
-      else
-        break;
-    return current;
-  };
-  const Expr *owner = nullptr;
-  if (const auto *call = exprAs<Call>(ungroup(&expression)))
-    if (const auto *member = exprAs<Get>(ungroup(call->callee().get())))
-      owner = ungroup(member->object().get());
-  const ExpressionInfo *ownerInfo =
-      owner == nullptr ? nullptr : semanticModel.findExpression(*owner);
-  const bool temporaryOwner = owner != nullptr && ownerInfo != nullptr &&
-                              ownerInfo->type.kind != SemanticType::Reference &&
-                              (exprAs<Call>(owner) != nullptr ||
-                               exprAs<DirectInitializer>(owner) != nullptr ||
-                               exprAs<Conversion>(owner) != nullptr);
-  const auto *namedOwner = owner == nullptr ? nullptr : exprAs<Variable>(owner);
-  std::string message;
-  if (temporaryOwner)
-    message = "This " + text +
-              " borrows a temporary that is destroyed at "
-              "the end of the statement, so it cannot be " +
-              std::string(destination) + ".";
-  else if (namedOwner != nullptr)
-    message = "This " + text + " borrows '" + namedOwner->name().lexeme +
-              "', so it cannot be " + std::string(destination) +
-              ": stored text must not borrow a local owner.";
-  else if (const auto *variable = exprAs<Variable>(ungroup(&expression));
-           variable != nullptr && resolve(variable->name()) != nullptr &&
-           resolve(variable->name())->parameterDeclaration != nullptr)
-    // A formal's text belongs to the caller; nothing here represents its
-    // owner, so the store has no lifetime to check against.
-    message = "This " + text +
-              " parameter's owner is the caller's, and nothing represents "
-              "it once the text is " +
-              std::string(destination) +
-              ". Store a copy, such as a std::string, or construct the "
-              "value in the caller.";
-  else
-    message = (cString ? "An owner-dependent c_string"
-                       : "A std::string_view that borrows a local owner") +
-              std::string(" cannot be ") + std::string(destination) + ".";
-  Diagnostic diagnostic =
-      makeDiagnostic("GTI-S2045", DiagnosticPhase::Semantics,
-                     expressionToken(expression), std::move(message));
-  if (temporaryOwner)
-    diagnostic.related.push_back(
-        {tokenSpan(expressionToken(*owner)),
-         "This temporary owns the text and is destroyed at the end of the "
-         "statement."});
-  else if (namedOwner != nullptr)
-    diagnostic.related.push_back(
-        {tokenSpan(namedOwner->name()), "The borrowed text is owned here."});
-  if (capturedText || capturedTextValue(expression))
-    diagnostic.hints.emplace_back(capturedTextHint(cString));
-  else
-    diagnostic.hints.emplace_back(
-        cString ? "Store an owning std::string and take its c_str() where "
-                  "it is used, or keep the text in a local binding that is "
-                  "used only while its owner is alive."
-                : "Make the field an owning std::string (for example "
-                  "std::string(text)) so it keeps its own copy, or keep the "
-                  "view in a local binding that is used only while its owner "
-                  "is alive.");
-  diagnostics.emplace_back(std::move(diagnostic));
 }
 
 auto SemanticVisitor::Impl::capturedTextValue(const Expr &expression) const

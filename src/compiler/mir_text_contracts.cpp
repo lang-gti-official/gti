@@ -227,9 +227,6 @@ struct TextBody {
   const MirBody &body;
   std::span<const SemanticType> types;
   std::span<const HirBindingId> bindings;
-  // A constructor's text field paths that a construction may publish, each
-  // mapped to the formal that initializes it (L-OWN-02).
-  const std::map<TextFieldPath, std::size_t> *publishedFields = nullptr;
   // A function whose formals and receiver carry field-level contracts.
   const MirFunctionInstance *fieldContracts = nullptr;
   // The function whose body this is, when its returns may relay formals.
@@ -331,9 +328,9 @@ bool fieldContractFunction(const MirProgram &program,
   return !function.owner || program.findClassInstance(*function.owner);
 }
 
-class TextContracts {
+class ConstructorFieldOrigins {
 public:
-  explicit TextContracts(const MirProgram &program)
+  explicit ConstructorFieldOrigins(const MirProgram &program)
       : program(program),
         ownAnalysis(activeMirCarrierAnalysis(program)
                         ? nullptr
@@ -349,8 +346,7 @@ public:
   mutable std::map<std::pair<const MirClassInstance *, bool>, bool>
       classStoresText;
 
-  // The ownerless inputs that the constructor's text field initializers
-  // require, and the formals that alone initialize one direct text field or
+  // Inputs reaching an initializer, and formals alone filling a field or
   // one text payload of a payload-enum field each, keyed to that path.
   struct InitializerTextInputs {
     std::set<std::size_t> requirements;
@@ -358,21 +354,16 @@ public:
     // A class formal's text field that alone fills one text field path, or,
     // keyed by field 0, a class formal stored whole at one path.
     std::map<std::pair<std::size_t, SymbolId>, TextFieldPath> fieldRelays;
-    // The instructions passing a formal stored whole to its initializer:
-    // that use is the relay itself, not a use letting its text escape.
-    std::set<MirInstructionId> wholeRelayProducers;
   };
-  InitializerTextInputs initializerTextInputs(
-      const MirConstructorInstance &constructor, bool diagnose,
-      const std::map<TextFieldPath, std::size_t> *published = nullptr);
+  InitializerTextInputs
+  initializerTextInputs(const MirConstructorInstance &constructor);
 
 private:
   const MirProgram &program;
   // Whole-program verification's analysis when this runs inside it.
   std::unique_ptr<MirCarrierAnalysis> ownAnalysis;
   MirCarrierAnalysis &carrierAnalysis;
-  MirVerificationResult result;
-  // The program is read-only throughout this verifier. Retain every Stored
+  // The program is read-only throughout this query. Retain every Stored
   // dependency in inventory order, including duplicates; filtering this
   // invariant kind once avoids scanning thousands of unrelated call loans
   // for each operand. The cache dies with this verification invocation.
@@ -389,34 +380,6 @@ private:
   }
   std::map<HirFunctionInstanceId, MirRetainingStoreEffects> retainingWrites;
   std::map<const MirBody *, MirCarrierFlow> retainingInputFlows;
-  std::vector<std::set<std::size_t>> requirements;
-  // Derived per function: the formal and receiver text fields it lets
-  // outlive the call (L-OWN-02).
-  std::vector<std::set<OwnerlessTextField>> fieldRequirements;
-  std::vector<std::set<std::size_t>> constructorRequirements;
-  std::map<HirConstructorInstanceId, std::set<std::size_t>> bodyStores;
-  // Per constructor: the formals that initialize exactly one text field path
-  // and reach no other text initializer, keyed to that path.
-  std::vector<std::map<std::size_t, TextFieldPath>> constructorTextFields;
-  // Per constructor: each publishable text field path and the formal that
-  // initializes it, before excluding fields read back through `this`.
-  std::vector<std::map<TextFieldPath, std::size_t>> constructorPublishedFields;
-  // Formals whose text a construction published under its result's loan; the
-  // constructor body must not also store them as ownerless text.
-  std::set<std::pair<std::size_t, std::size_t>> publishedFormals;
-  // Per constructor: a class formal's text field that alone fills a text
-  // field path, which a construction re-roots its argument's owner at.
-  std::vector<std::map<std::pair<std::size_t, SymbolId>, TextFieldPath>>
-      constructorFieldRelays;
-  std::vector<std::set<MirInstructionId>> constructorRelayProducers;
-  // Per constructor: the formal text fields its body lets outlive the call.
-  std::vector<std::set<OwnerlessTextField>> constructorBodyFieldNeeds;
-  // (constructor, formal, field) re-rooted under some construction's loan;
-  // the body must not also store the field as ownerless text.
-  std::set<std::tuple<std::size_t, std::size_t, SymbolId>> publishedFieldRelays;
-  // Derived per function: the formals a returned fresh value holds in a
-  // direct text field, which each call then publishes (L-OWN-02).
-  std::vector<std::set<PublishedTextField>> relays;
   // Per function instance, by position: what its text result may hold
   // (`returnSources`).
   struct ReturnSummary {
@@ -798,14 +761,6 @@ private:
     return {.known = true};
   }
 
-  void fail(const TextBody &context, std::size_t owner,
-            const MirInstruction *instruction, std::string message) {
-    result.errors.push_back({.bodyKind = context.body.kind,
-                             .owner = owner,
-                             .instruction = instruction ? instruction->id : 0,
-                             .message = std::move(message)});
-  }
-
   bool ownerlessProjection(const TextBody &context, const MirPlace &place) {
     if (std::none_of(place.projections.begin(), place.projections.end(),
                      [](const auto &part) {
@@ -864,16 +819,6 @@ private:
                         .value = place->value,
                         .type = place->type},
                        active);
-      // A published field read back through `this` inside its constructor
-      // holds that formal's text, not ownerless text.
-      if (context.publishedFields && place->root == MirPlaceRootKind::This &&
-          place->projections.size() == 1 &&
-          place->projections.front().kind == MirProjectionKind::Field) {
-        const auto published = context.publishedFields->find(
-            TextFieldPath{place->projections.front().field});
-        if (published != context.publishedFields->end())
-          return {.known = true, .parameters = {published->second}};
-      }
       if (const auto formal = contractPlace(context, *place);
           formal && formal->field != 0)
         return {.known = true, .fields = {*formal}};
@@ -2001,20 +1946,12 @@ private:
       return;
     inputs.fieldRelays.emplace(std::pair{*formal, SymbolId{0}},
                                std::move(path));
-    for (const MirOperand *current = &operand;
-         current->kind == MirOperandKind::Value;) {
-      const auto *producer = definition(context.body, current->value);
-      if (producer == nullptr || producer->operands.size() != 1)
-        break;
-      inputs.wholeRelayProducers.insert(producer->id);
-      current = &producer->operands.front();
-    }
   }
 
   void payloadInitializerTextInputs(
       const TextBody &context, const MirConstructorInitializer &initializer,
-      bool diagnose, InitializerTextInputs &inputs,
-      std::map<std::size_t, std::size_t> &uses, FieldUses &fieldUses) {
+      InitializerTextInputs &inputs, std::map<std::size_t, std::size_t> &uses,
+      FieldUses &fieldUses) {
     const auto found = std::find_if(
         context.body.values.begin(), context.body.values.end(),
         [&](const auto &value) {
@@ -2057,10 +1994,6 @@ private:
       if (!textType(variant.payloadTypes[index]))
         continue;
       const auto source = sources(context, producer->operands[index]);
-      if (!source.known && diagnose)
-        fail(context, context.constructor->id, producer,
-             "text payload initializer has no independent ownerless input "
-             "proof");
       inputs.requirements.insert(source.parameters.begin(),
                                  source.parameters.end());
       for (const auto parameter : source.parameters)
@@ -2621,14 +2554,11 @@ private:
   }
 };
 
-auto TextContracts::initializerTextInputs(
-    const MirConstructorInstance &constructor, bool diagnose,
-    const std::map<TextFieldPath, std::size_t> *published)
-    -> InitializerTextInputs {
+auto ConstructorFieldOrigins::initializerTextInputs(
+    const MirConstructorInstance &constructor) -> InitializerTextInputs {
   const TextBody context{.body = constructor.body,
                          .types = constructor.parameterTypes,
                          .bindings = constructor.parameterBindings,
-                         .publishedFields = published,
                          .constructor = &constructor};
   InitializerTextInputs inputs;
   std::map<std::size_t, std::size_t> uses;
@@ -2637,7 +2567,7 @@ auto TextContracts::initializerTextInputs(
     if (initializer.kind == ConstructorInitializerTargetKind::Field &&
         initializer.targetType.kind == SemanticType::Enum &&
         initializer.arguments.size() == 1) {
-      payloadInitializerTextInputs(context, initializer, diagnose, inputs, uses,
+      payloadInitializerTextInputs(context, initializer, inputs, uses,
                                    fieldUses);
       continue;
     }
@@ -2661,32 +2591,6 @@ auto TextContracts::initializerTextInputs(
                        TextFieldPath{initializer.field}, inputs, fieldUses);
       continue;
     }
-    // A base initializer passes its arguments to the base constructor, which
-    // requires ownerless text where it stores a formal, so this constructor
-    // requires it of each formal it passes there (L-OWN-02).
-    if (initializer.kind == ConstructorInitializerTargetKind::Base &&
-        initializer.constructorTarget && *initializer.constructorTarget != 0 &&
-        *initializer.constructorTarget <= constructorRequirements.size()) {
-      for (const auto index :
-           constructorRequirements[*initializer.constructorTarget - 1]) {
-        if (index >= initializer.arguments.size())
-          continue;
-        const auto found = std::find_if(
-            constructor.body.values.begin(), constructor.body.values.end(),
-            [&](const auto &value) {
-              return value.sourceValue == initializer.arguments[index] &&
-                     textType(value.info.type);
-            });
-        if (found == constructor.body.values.end())
-          continue;
-        const auto source = sources(context, {.kind = MirOperandKind::Value,
-                                              .value = found->id,
-                                              .type = found->info.type});
-        inputs.requirements.insert(source.parameters.begin(),
-                                   source.parameters.end());
-      }
-      continue;
-    }
     if (initializer.kind != ConstructorInitializerTargetKind::Field ||
         !textType(initializer.targetType) || initializer.arguments.size() != 1)
       continue;
@@ -2705,9 +2609,6 @@ auto TextContracts::initializerTextInputs(
                             : sources(context, {.kind = MirOperandKind::Value,
                                                 .value = found->id,
                                                 .type = found->info.type});
-    if (!source.known && diagnose)
-      fail(context, constructor.id, nullptr,
-           "text field initializer has no independent ownerless input proof");
     inputs.requirements.insert(source.parameters.begin(),
                                source.parameters.end());
     for (const auto parameter : source.parameters)
@@ -2746,8 +2647,8 @@ auto TextContracts::initializerTextInputs(
   return inputs;
 }
 
-bool TextContracts::storesText(const SemanticType &type,
-                               bool references) const {
+bool ConstructorFieldOrigins::storesText(const SemanticType &type,
+                                         bool references) const {
   const auto *target =
       type.kind == SemanticType::Reference && type.arguments.size() == 1
           ? &type.arguments.front()
@@ -3035,9 +2936,8 @@ dependentTextRelayPath(const MirProgram &program,
                        std::size_t parameter, std::span<const SymbolId> held) {
   if (held.empty())
     return std::nullopt;
-  TextContracts contracts(program);
-  const auto relays =
-      contracts.initializerTextInputs(constructor, false).fieldRelays;
+  ConstructorFieldOrigins origins(program);
+  const auto relays = origins.initializerTextInputs(constructor).fieldRelays;
   for (const SymbolId key : {held.front(), SymbolId{0}}) {
     const auto found = relays.find({parameter, key});
     if (found == relays.end())
@@ -3051,8 +2951,8 @@ dependentTextRelayPath(const MirProgram &program,
 
 bool constructorStoresTextInputs(const MirProgram &program,
                                  const MirConstructorInstance &constructor) {
-  TextContracts contracts(program);
-  const auto inputs = contracts.initializerTextInputs(constructor, false);
+  ConstructorFieldOrigins origins(program);
+  const auto inputs = origins.initializerTextInputs(constructor);
   return !inputs.requirements.empty() || !inputs.fields.empty() ||
          !inputs.fieldRelays.empty();
 }
@@ -3061,9 +2961,9 @@ std::optional<std::size_t>
 dependentTextFieldFormal(const MirProgram &program,
                          const MirConstructorInstance &constructor,
                          std::span<const SymbolId> path) {
-  TextContracts contracts(program);
+  ConstructorFieldOrigins origins(program);
   for (const auto &[formal, target] :
-       contracts.initializerTextInputs(constructor, false).fields)
+       origins.initializerTextInputs(constructor).fields)
     if (std::equal(target.begin(), target.end(), path.begin(), path.end()))
       return formal;
   return std::nullopt;

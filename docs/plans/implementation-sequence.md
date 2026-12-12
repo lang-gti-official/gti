@@ -9881,6 +9881,21 @@ and the remaining container/cleanup boundaries from the historical phases below.
         holds, as Rust's `Drop` is bounded by `self`
         (`llvm_dispatch_exchanged_transfers.gti`);
       - slice 5, diagnostics.
+  - *Update (2026-12-12, PR #971, validation in progress).*
+    - MIR checks retained loans through observing destruction and replacement,
+      including owned elements (#978). Unknown reads account for every ended
+      local loan. Indirect polymorphic storage considers the concrete cleanup
+      alternatives. The dispatch regression reaches verified MIR.
+    - The standalone verifier and blanket local-value confinement are retired.
+      Receiver stores cover inherited fields. Erased and forwarded stores
+      preserve caller obligations (#979, #980). A single view field with a
+      named lifetime can retain its shared reference supplier (#976).
+    - Nonstatic MIR view retention and uncovered return lifetimes report
+      GTI-S2017. Static storage keeps GTI-S2045. Semantic analysis still checks
+      representability of signatures, captures and in-place pack transfers.
+      The constructor field-origin query remains part of MIR verification.
+    - Pending acceptance requires the checks below on this revision. The
+      earlier grid result alone does not validate these changes.
   - *Validation per slice:*
     - the unproven-borrow report (#912) before and after, on a tree at
       current `main`;

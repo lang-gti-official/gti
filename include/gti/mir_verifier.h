@@ -49,6 +49,8 @@ enum class MirBorrowRejectionKind {
   AwaitedBorrow,
   // Storage that outlives a body keeps text borrowed within it.
   CallerRetention,
+  // Static storage cannot keep a borrow of a body owner.
+  StaticRetention,
   // A body stores one input in another that its signature's lifetimes do not
   // say it may be stored in.
   UndeclaredStore,

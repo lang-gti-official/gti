@@ -6398,6 +6398,20 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
       analyzeInitializer(stmt.value(), currentReturnType, false, true);
   contextualReturnValue = enclosingReturnValue;
   noteDependentTextReturn(stmt.value());
+  // The signature must publish a supplier for an expression-dependent
+  // result even when this body is never instantiated. Local storage and
+  // calls are checked separately by MIR.
+  if (const auto use =
+          requestSession.textDependentValues.find(stmt.value().get());
+      use != requestSession.textDependentValues.end() &&
+      !use->second.consumed && !use->second.relayed && !use->second.diagnosed &&
+      !containsBorrowedState(currentReturnType)) {
+    report(use->second.location,
+           "The returned value holds a view whose owner is not covered by "
+           "the result lifetime.",
+           "GTI-S2017");
+    use->second.diagnosed = true;
+  }
   const bool contextualInitialization =
       recordsDeclarationConversion(*stmt.value());
   recordRawResult(stmt.value());

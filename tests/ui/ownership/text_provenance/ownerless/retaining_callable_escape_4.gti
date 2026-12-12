@@ -9,7 +9,7 @@ struct Holder {
 int main() {
   std::function_ptr<void(mut Holder&, std::string_view)> store{
     [](mut Holder& target, std::string_view input) -> void {
-      target.put(input);  //~ ERROR GTI-S2045
+      target.put(input);  //~ ERROR GTI-S2017
     }
   };
   mut Holder holder{};

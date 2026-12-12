@@ -1558,11 +1558,14 @@ chained array place is checked before accessing the next dimension. The
 verifier rejects missing or displaced bounds origins, early ownership
 publication, unpaired replacement, and altered success routing.
 
-A cleanup that can invoke a source destructor observes the dependencies of
+A source destructor whose receiver can hold borrows observes the dependencies of
 the old value at both scope exit and replacement. This includes nested
 subobject cleanup and polymorphic dispatch. The ordinary borrow checks apply
 before the old contents are discarded. Passive disposal of a view alone
-does not read its referent.
+does not read its referent. For indirect polymorphic values, a borrow-free
+classification requires complete knowledge of the selectable types. Cleanup
+effects include the union of their destructor targets. An async waker is a
+trivial scheduler handle. Frame dependencies stay with the task or group.
 
 Program v66/body v58 split represented plain owning assignment into
 `CleanupBeforeAssign` and its paired `Assign`. The preparation carries the
@@ -2440,7 +2443,7 @@ and `ownerlessTextFields`, are retired, as are `verifyViewedText` and
   declares. Assumed writes take text inputs' loans, and a callee whose
   outside writes are unknown leaves the call's effects incomplete.
 - A read of a value that can hold a borrow, whose owners the carrier flow
-  does not know, at a point where one of the body's stored borrows has
+  does not know, at a point where one of the body's local loans has
   ended (`MirCarrierFlow`'s `ended` set), is rejected. A result whose type cannot
   hold a borrow (`holdsNoBorrow`: by-value closure captures, owned
   polymorphic classes judged by their own members, and a polymorphic object
@@ -2662,11 +2665,14 @@ differs from the temporary's input index. The declared publication, exact
 source mapping, stored result dependency, call-scoped loan, and full-expression
 drop obligations remain independently verified.
 
-A text field a base class declares is a field of each derived value.
-`initializerTextInputs` follows a constructor's base initializer to the base
-constructor it passes a formal to, over every base chain. A constructor
-argument relayed into a field a base initializer stores has no represented
-relay, so semantics rejects it (`GTI-S2045`, `reportUnrepresentedTextStorage`).
+A derived value carries its base constructor's receiver stores. MIR propagates
+their inputs through construction and forwarding calls, including inherited
+text fields. For a single view field sharing a named region with one
+read-only reference parameter, semantics publishes that parameter as the
+constructor's supplier. MIR checks the receiver store against its formal
+binding and tracks the caller's loan through the resulting value. Forwarded
+in-place packs still require an explicit destination owner and a checked
+transfer.
 
 `dependentDesignationPath` and the relay-result check read carrier lists.
 The separate check that derived publication-holding bindings

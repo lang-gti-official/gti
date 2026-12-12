@@ -303,6 +303,17 @@ public:
                        ? 0
                        : function->parameterBindings[store.destination - 1],
                .source = function->parameterBindings[store.source - 1]});
+    if (constructor &&
+        constructor->borrowOrigin == BorrowOriginKind::Argument &&
+        constructor->borrowParameter < constructor->parameterBindings.size() &&
+        constructor->initializers.size() == 1 &&
+        constructor->initializers.front().targetType.kind ==
+            SemanticType::StringView &&
+        constructor->borrowAccess == AccessMode::ReadOnly)
+      output.referentStores.push_back(
+          {.destination = 0,
+           .source =
+               constructor->parameterBindings[constructor->borrowParameter]});
     output.placeDomain = source.placeDomain;
     captureSourceDebug();
     output.returnType = std::move(returnType);
@@ -12574,10 +12585,7 @@ private:
       BindingLoanSet contents;
       for (const auto index :
            retainingAnalysis->constructedFrom(*value.constructorTarget))
-        // Text arguments have their own ownerless contract.
-        if (index < arguments.size() && index < value.parameterTypes.size() &&
-            value.parameterTypes[index].kind != SemanticType::StringView &&
-            value.parameterTypes[index].kind != SemanticType::CString)
+        if (index < arguments.size() && index < value.parameterTypes.size())
           contents.groups.merge(loansForValue(arguments[index]).groups);
       if (!contents.groups.empty() &&
           std::all_of(contents.groups.begin(), contents.groups.end(),
@@ -14368,6 +14376,17 @@ private:
           if (const auto path = soleStoredReferencePath(value.info.type);
               path && path->second == source->type)
             output.loans[loan - 1].designatedFields = path->first;
+      // A view initialized from its named referent is also a projection
+      // of the retained loan. Reading that field must carry the same owner.
+      if (value.constructorTarget && value.borrowFields.empty())
+        if (const auto *target =
+                program.findConstructorInstance(*value.constructorTarget);
+            target && target->borrowOrigin == BorrowOriginKind::Argument &&
+            target->initializers.size() == 1 &&
+            target->initializers.front().targetType.kind ==
+                SemanticType::StringView)
+          output.loans[loan - 1].designatedFields = {
+              target->initializers.front().field};
       if (transferredLoan) {
         construct.borrowAccess = transferredLoan->access;
         output.loans[loan - 1].storedDependency =

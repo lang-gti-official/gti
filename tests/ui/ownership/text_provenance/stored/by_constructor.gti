@@ -11,7 +11,7 @@ public:
 class List {
 public:
   mut std::vector<std::string_view> items{};
-  List(Note& note) { this.items.push_back(note.text()); } //~ ERROR GTI-S2045
+  List(Note& note) { this.items.push_back(note.text()); } //~ ERROR GTI-S2017
 };
 int main() {
   Note note{};
