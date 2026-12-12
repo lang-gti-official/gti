@@ -1583,6 +1583,11 @@ public:
   [[nodiscard]] const std::vector<Parameter> &parameters() const {
     return parameters_;
   }
+  // Without an annotation the opening brace anchors the inferred result.
+  // The existing token and type fields survive cloning and package replay.
+  [[nodiscard]] bool infersReturnType() const {
+    return arrow_.kind == TokenKind::LEFT_BRACE;
+  }
   [[nodiscard]] const Token &arrow() const { return arrow_; }
   [[nodiscard]] const TypeRef &returnType() const { return returnType_; }
   [[nodiscard]] const StmtList &body() const { return body_; }

@@ -1932,7 +1932,8 @@ generic-qualified-enumerator
    a call as its root. The semantic restrictions above make this a bounded
    pack operation rather than the C++ fold-expression family. *)
 
-lambda-expression      = [ "async" ] lambda-capture-list parameter-clause "->" [ "mut" ] type block ;
+lambda-expression      = [ "async" ] lambda-capture-list parameter-clause
+                         [ "->" [ "mut" ] type ] block ;
 
 lambda-capture-list    = "[" [ lambda-capture { "," lambda-capture } ] "]" ;
 
@@ -1941,8 +1942,10 @@ lambda-capture         = [ "mut" ] IDENTIFIER
                        | [ "mut" ] IDENTIFIER "=" assignment-expression ;
 
 (* `async` makes a call return `std::task<T>`, which borrows the closure
-   (RFC 0015). Lambda parameters and returns are explicit and calls use exact type
-   matching. The optional return `mut` requires a checked-reference type.
+   (RFC 0015). Parameters are explicit and calls use exact type matching.
+   Omitting the result infers one exact value type or `void` from the body.
+   Reference results require an annotation. The optional return `mut`
+   requires a checked-reference type.
    A reference result must derive from its unique eligible parameter:
    mutable results require mutable input, while read-only results may
    reborrow either access mode. Local reference aliases preserve that origin;

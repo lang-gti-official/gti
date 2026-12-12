@@ -1,0 +1,10 @@
+// A path ending in a non-returning call contributes no value.
+//@ format-stable
+import std.panic;
+int main() {
+  auto choose = [](bool b) {
+    if (b) return 42;
+    std::panic("no value");
+  };
+  return choose(true) - 42;
+}

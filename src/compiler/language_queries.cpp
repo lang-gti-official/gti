@@ -1336,8 +1336,11 @@ private:
         }
         append(name);
       }
-      append(") -> ");
-      append(semantic_spelling::typeRefSpelling(node->returnType()));
+      append(")");
+      if (!node->infersReturnType()) {
+        append(" -> ");
+        append(semantic_spelling::typeRefSpelling(node->returnType()));
+      }
       append(" {\n");
       for (const auto &child : node->body())
         if (child && !truncated_)

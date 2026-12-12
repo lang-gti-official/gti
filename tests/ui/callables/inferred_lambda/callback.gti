@@ -1,0 +1,16 @@
+// A callback with no value result can call a nested value lambda and update a capture.
+//@ run-pass
+int update(int start) {
+  mut int count = start;
+  mut auto click = [mut &count]() {
+    auto next = [](int n) {
+      if (n == 0) return 1;
+      return n + 1;
+    };
+    count = next(count);
+  };
+  click();
+  click();
+  return count;
+}
+int main() { return update(0) - 2; }

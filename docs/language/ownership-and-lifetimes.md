@@ -2025,7 +2025,7 @@ exact-transport minimum, not a restriction to one-field owners: ordinary direct 
 parameters, concrete field storage, final value packs, and explicit interface
 erasure also support source-defined owning callback wrappers. Each concrete
 body must retain its exact callable identity, ownership, and cleanup schedule.
-Fresh-lambda inferred returns, implicit ownership copies, and namespace/static
+Returning fresh closures by inference, implicit ownership copies, and namespace/static
 closure storage remain outside this contract. Checked borrowing and signature
 erasure are separate general facilities, not implicit owning transport.
 
@@ -2328,7 +2328,9 @@ its argument's owner borrowed.
 
 #### Lambda Reference Results
 
-A lambda may return a checked reference with `-> T&` or `-> mut T&`.
+A lambda may return a checked reference only with `-> T&` or `-> mut T&`.
+With an omitted result annotation, reading a borrowed place returns a value.
+A move-only referent cannot be copied or implicitly moved through that place.
 Exactly one eligible parameter supplies the inferred result origin, and every
 `return` must derive from that parameter. A mutable result requires mutable
 input authority. A read-only result may borrow a read-only parameter or

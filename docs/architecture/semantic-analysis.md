@@ -1494,6 +1494,17 @@ semantic analysis establishes the first proof; calls, nominal or symbolic types,
 macro queries, borrowed results and iteration are excluded. The cache is cleared
 on request reset and does not publish speculative flow or declaration facts.
 
+When a lambda omits its result annotation, the parser anchors the result at
+the opening brace. Cloning and compiled template replay preserve that token.
+Body analysis starts with an unknown result and checks each return without
+a contextual destination, so the first return cannot convert a later one.
+The enclosing return context is restored after a nested body. The resulting
+`LambdaInfo` records the same concrete signature and ownership facts as an
+annotated lambda. A dependent compile-time branch can defer this signature
+until instantiation. Local and capture symbols then carry the existing
+instance-dependent marker while the symbolic scope retains the callable
+shape. HIR, MIR and LLVM use the existing callable paths.
+
 `meta_callable_return_type` projects the exact logical result already recorded
 on a function item, native function pointer, function signature or lambda.
 Open generic projections retain declaration-bound `ComputedTypeProjectionKind`

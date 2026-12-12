@@ -2249,6 +2249,33 @@ instances: GTI has no constraint that names a conversion operator.
 
 ## 3.10 Well-Formed Control Flow
 
+### Lambda result inference
+
+A lambda can omit the entire `-> T` annotation. Its parameter types and
+capture list remain explicit. Each return expression determines its own type
+without a destination type. All returns in the same lambda must agree exactly
+after substitution. An integer return does not widen to match a floating-point
+return or an integer of another width. A bare return and a void expression
+both contribute `void`. A body without returns also infers `void`.
+Nested lambdas infer independently. Only the selected arm of an
+`if constexpr` contributes returns. An expression that never completes,
+such as a panic call, contributes no result type.
+
+```gti
+auto copy = [](int& n) { return n; };
+auto borrow = [](int& n) -> int& { return n; };
+auto notify = []() {};
+```
+
+Reading a reference in `copy` produces an `int` value. A reference result
+requires [an explicit borrow contract](ownership-and-lifetimes.md#lambda-reference-results).
+An inferred result obeys the same copy, move, text lifetime and stored-borrow
+checks as a written value result. Inference does not create an escaping
+closure type. Write a result type when an expression needs a destination,
+including for `?` propagation. Writing `-> auto` is invalid.
+
+### Return paths and value transport
+
 Every reachable path through a non-`void` function, method, operator, or lambda
 returns an appropriate value. The permitted top-level `main` definition may
 reach its closing brace, which returns zero.
