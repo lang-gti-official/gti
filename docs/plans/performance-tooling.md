@@ -21,6 +21,22 @@ work reduction only. Wider coverage requires recording the specific settled
 summaries read by callers and validating them before replay. Persistent
 input reuse remains stage 6.
 
+## Shared frontend analysis (2026-12-12)
+
+[RFC 0017 stage 3](https://github.com/lang-gti-official/rfcs/pull/18) has
+a [differential probe](../architecture/frontend.md#checking-incremental-function-predictions)
+for ordinary integer functions. Run `gti_unit_tests --test frontend_shadow`
+in a Release build. Four leaf expressions and four caller shapes yield 16
+revisions and 256 ordered comparisons per profile. Require zero mismatches,
+including edits that change demand or stop propagating at an equal summary.
+Separate cases cover recursive calls, incompatible inputs, missing evidence
+and detection of deliberately incorrect records.
+
+Before using application results in stage 4, establish current diagnostic
+and occurrence coverage, rebind identities and spans, and measure work saved
+on invalid edits, undo and distinct repairs in both clients. This experiment
+skips no checks and claims no latency improvement.
+
 ## C-TIME-06: Rust build-time parity on the Glazier examples (2026-12-07)
 
 The target is to match Rust's build times for the seven Glazier examples

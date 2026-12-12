@@ -709,6 +709,7 @@ add_library(
   "src/compiler/instance_identities.cpp"
   "src/compiler/compiled_mir.cpp"
   "src/compiler/application_functions.cpp"
+  "src/compiler/frontend_shadow.cpp"
   "src/compiler/compiled_scalar_unit.cpp"
   "src/compiler/compiled_template_body.cpp"
   "src/compiler/project_template.cpp"

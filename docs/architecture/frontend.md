@@ -602,6 +602,39 @@ generation stays disabled. The
 semantic model is moved out of the analyzer once its last reader (HIR instance
 reanalysis) has finished rather than deep-copied.
 
+### Checking incremental function predictions
+
+The [RFC 0017](https://github.com/lang-gti-official/rfcs/pull/18) stage 3
+probe in [frontend_shadow.h](../../include/gti/frontend_shadow.h) compares two
+in-process revisions. It is an explicit compiler library experiment. Normal
+builds and the language server pay no comparison cost. Each revision runs the
+frontend through verified MIR with fresh state. The probe only predicts
+reuse of caller-visible application facts and direct HIR demands. It cannot
+provide diagnostics, locations, executable bodies or verification receipts.
+
+The supported scope is a closed file of uniquely named top-level `int`
+functions with explicit `int` parameters and a single return expression.
+Admission uses a token allowlist followed by ordinary parsing, semantic
+checking, HIR discovery and MIR verification. Overloads, imports, defaults,
+directives, generics, methods, dispatch and compile-time code are outside
+the experiment. Any diagnostic, missing definition or unavailable identity
+or contract prevents recording a revision.
+
+| Read | Evidence required |
+| --- | --- |
+| Compilation environment | Same in-process compiler, host defaults, absolute normalized entry path and profile. Build requires an entry and definitions. Editor requests entry-unit lowering and reachable trusted bodies. Neither profile supplies external inputs or prior caches. |
+| Lookup, visibility, declaration order and signature | Exact ordered bytes around every parser-identified body using the unit scheduler's eligibility and range checks. Any difference invalidates the file. The unique name within this outline selects a declaration before lowering. Each must map one-to-one to a distinct persistent instance identity after discovery. |
+| Body, parameters, literals and built-in arithmetic | Exact bytes including braces. All local names are parameters. The restricted input has no program storage declarations, implicit cleanup or observable source locations. |
+| Concrete calls | Every static HIR call target in value order, including duplicates. The outline fixes the candidate set. A changed body contributes fresh edges. Pending cycles and their dependents receive no predictions of reuse. |
+| Callee effects | Compare the entire verified application summary, including the driver fact comparison, failure, contract, storage and retention. The entry has no callers. A changed body can stop invalidation at a matching summary. |
+
+The scheduler visits callees first. A predicted hit contributes the old
+answer to callers. Only misses supply fresh results during prediction.
+A second traversal uses the fresh graph and actual summaries throughout,
+checking the decisions, replayed demands and predicted outputs. The
+[unit test](../../tests/unit/frontend_shadow.cpp) also injects wrong answers
+and edges to check that the comparison reports discrepancies.
+
 ## Boundaries
 
 - Change source dependency behavior in `SourceLoader`/`SourceGraph`, not the parser or
