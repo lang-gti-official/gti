@@ -886,6 +886,11 @@ temporaries retain their own full-expression endpoints.
 An immediate temporary carrier receiver retains the same complete dependency
 set. Its materialized shell has a distinct call-only loan, while every stored
 dependency survives through full-expression destruction of owned fields.
+For a by-reference switch payload, the carrier's source may be the exact
+place-valued `PayloadExtract` from a named enum. It has no separate drop: the
+enum owns the selected field. Temporary carrier proof recognizes that exact
+extraction and its enum binding; loan flow still checks replacement and scope
+exit against the derived borrow.
 Independent verification rejects missing dependencies, changed permissions,
 forged shell authority and owner-loan retirement before cleanup. Shared-only
 and mixed carriers use one schedule rather than a separate passive exception.

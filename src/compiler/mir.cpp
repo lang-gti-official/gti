@@ -918,6 +918,40 @@ findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place) {
               return root.source == id && staticCarrierRootLoan(body, root);
             }))
       return true;
+    // A by-reference switch payload is a place within its named enum, even
+    // though PayloadExtract represents the selected field with an SSA value.
+    // That value has no independent cleanup to pair with this carrier. Accept
+    // only the exact checked extraction from an owned, named enum; ordinary
+    // loan flow still protects the enum while the derived carrier is live.
+    if (owner->root == MirPlaceRootKind::Value && owner->value != 0 &&
+        owner->projections.empty()) {
+      const MirInstruction *extraction = nullptr;
+      for (const MirBlock &block : body.blocks)
+        for (const MirInstruction &instruction : block.instructions)
+          if (instruction.result == owner->value) {
+            if (extraction != nullptr)
+              return false;
+            extraction = &instruction;
+          }
+      const MirPlace *subject =
+          extraction != nullptr && extraction->operands.size() == 1
+              ? body.findPlace(extraction->operands.front().place)
+              : nullptr;
+      if (extraction != nullptr &&
+          extraction->kind == MirInstructionKind::Compute &&
+          extraction->operation == MirOperation::PayloadExtract &&
+          extraction->payloadExtractionKind ==
+              PayloadExtractionKind::BorrowValue &&
+          extraction->hirValue == owner->sourceValue &&
+          extraction->info.category == ValueCategory::Place &&
+          extraction->info.type == owner->type &&
+          extraction->operands.front().kind == MirOperandKind::BorrowRead &&
+          subject != nullptr && subject->root == MirPlaceRootKind::Binding &&
+          subject->projections.empty() &&
+          subject->type.kind == SemanticType::Enum &&
+          subject->type.enumId == extraction->enumOwner)
+        return true;
+    }
     // A closure without cleanup has no drop to pair: no operation ends its
     // value, which an async lambda's task borrows.
     if (owner->root == MirPlaceRootKind::Value &&
