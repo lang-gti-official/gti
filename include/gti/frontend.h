@@ -48,6 +48,9 @@ struct EditedLookupRange {
   // The full replacement for a name reported by this partial query.
   bool recheck = false;
   bool construction = false;
+  // An exact spelling fix may retire a completed local-name diagnostic only
+  // if the corrected use resolves to this declaration in a clean body.
+  std::optional<SourceSpan> requiredLocal;
 };
 
 struct FrontendOptions {

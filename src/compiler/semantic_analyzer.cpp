@@ -173,15 +173,17 @@ std::optional<std::vector<Diagnostic>> SemanticVisitor::diagnoseEditedBody(
 std::optional<std::vector<Diagnostic>>
 SemanticVisitor::diagnoseRegisteredLookup(
     const Program &program, const SourceManager &sources, const Token &token,
-    const FunctionDecl *function, const std::atomic<bool> *cancellation) const {
+    const FunctionDecl *function, const std::atomic<bool> *cancellation,
+    const SourceSpan *requiredLocal) const {
   return impl->diagnoseRegisteredLookup(program, sources, token, function,
-                                        cancellation);
+                                        cancellation, requiredLocal);
 }
 
 std::optional<std::vector<Diagnostic>>
 SemanticVisitor::Impl::diagnoseRegisteredLookup(
     const Program &program, const SourceManager &sources, const Token &token,
-    const FunctionDecl *function, const std::atomic<bool> *cancellation) const {
+    const FunctionDecl *function, const std::atomic<bool> *cancellation,
+    const SourceSpan *requiredLocal) const {
   if (function) {
     if (function->isConstexpr() || function->isMacro() ||
         function->isProceduralMacro())
@@ -189,7 +191,10 @@ SemanticVisitor::Impl::diagnoseRegisteredLookup(
     EditedFunctionBody input{program, model(),   *sourceGraph,
                              sources, *function, *function->body(),
                              {}};
-    return diagnoseEditedBody(input, cancellation, &token);
+    return diagnoseEditedBody(input, cancellation, &token, requiredLocal);
+  }
+  if (requiredLocal) {
+    return std::nullopt;
   }
   for (const auto &check : conformanceTypeChecks) {
     const auto &extent = check.declaration->extent();
@@ -249,9 +254,9 @@ SemanticVisitor::Impl::lookupDiagnosticAt(const Token &token,
 }
 
 std::optional<std::vector<Diagnostic>>
-SemanticVisitor::Impl::diagnoseEditedBody(const EditedFunctionBody &input,
-                                          const std::atomic<bool> *cancellation,
-                                          const Token *lookup) const {
+SemanticVisitor::Impl::diagnoseEditedBody(
+    const EditedFunctionBody &input, const std::atomic<bool> *cancellation,
+    const Token *lookup, const SourceSpan *requiredLocal) const {
   const auto *function = input.model.findFunction(input.declaration);
   if (!function || function->declaration != &input.declaration ||
       function->bodyDeclaration() != &input.declaration)
@@ -297,8 +302,26 @@ SemanticVisitor::Impl::diagnoseEditedBody(const EditedFunctionBody &input,
   } catch (const Impl::ErrorLimitReached &) {
     return std::nullopt;
   }
-  if (lookup)
-    return worker->lookupDiagnosticAt(*lookup, function->sourceUnit);
+  if (lookup) {
+    auto answer = worker->lookupDiagnosticAt(*lookup, function->sourceUnit);
+    if (!requiredLocal)
+      return answer;
+    // A completed diagnostic requires more than a successful lookup.
+    // Open generics and bodies with outstanding errors cannot discharge it.
+    if (!answer || !answer->empty() || generic ||
+        !worker->diagnostics.empty() || lookup->kind != TokenKind::IDENTIFIER)
+      return std::nullopt;
+    const auto &db = worker->model().database();
+    const auto *binding =
+        db.findSymbolAt(function->sourceUnit, lookup->position);
+    if (!binding || binding->generated || binding->expansion ||
+        binding->nameSpan != *requiredLocal ||
+        binding->name != lookup->lexeme ||
+        (binding->kind != SymbolKind::LocalVariable &&
+         binding->kind != SymbolKind::Parameter))
+      return std::nullopt;
+    return answer;
+  }
   const auto &checked = *input.body.extent();
   // This worker reparsed the body and reused an unchanged header. Accept a
   // lexical spelling repair only if the recorded binding still spells the

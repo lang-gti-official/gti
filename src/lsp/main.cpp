@@ -1908,6 +1908,7 @@ struct AnalysisRequest {
   // `runAuditWorker`. Ordinary analyses never run the audit.
   bool audit = false;
   bool appliedPublishedFix = false;
+  bool singleLineProgressiveEdit = false;
   std::optional<lang::EditedLookupRange> editedRange;
   std::optional<lang::Diagnostic> priorLookup;
   unsigned remainingCompleteMirEdits = 0;
@@ -2539,6 +2540,7 @@ private:
         std::optional<lang::EditedLookupRange> editedRange;
         std::optional<lang::Diagnostic> priorLookup;
         bool appliedPublishedFix = false;
+        bool singleLineProgressiveEdit = false;
         const auto prior = diagnosticsByRoot.find(uri);
         if (before != documents.end() &&
             (progressiveOpenDiagnostics ||
@@ -2553,8 +2555,18 @@ private:
             --oldEnd;
           }
           if (end != first || oldEnd != first) {
-            if (progressiveOpenDiagnostics)
+            if (progressiveOpenDiagnostics) {
               editedRange.emplace(first, end);
+              // Keep bulk changes on the ordinary debounce so a following
+              // formatting request can run before diagnostic recovery.
+              const auto singleLine = [first](std::string_view text,
+                                              std::size_t limit) {
+                return text.substr(first, limit - first)
+                           .find_first_of("\r\n") == std::string_view::npos;
+              };
+              singleLineProgressiveEdit =
+                  singleLine(old, oldEnd) && singleLine(source, end);
+            }
             if (prior != diagnosticsByRoot.end()) {
               for (const auto &d : prior->second) {
                 const auto &span = d.diagnostic.primary;
@@ -2581,6 +2593,14 @@ private:
                   editedRange.emplace(span.start, span.end - oldEnd + end,
                                       true);
                   priorLookup = d.diagnostic;
+                  if (!d.provisionalLookup && d.diagnostic.localNameRepair &&
+                      d.diagnostic.related.size() == 1 && d.fixes.size() == 1 &&
+                      d.fixes.front().fix.span == span &&
+                      std::string_view(source).substr(
+                          span.start, editedRange->end - span.start) ==
+                          d.fixes.front().fix.replacement)
+                    editedRange->requiredLocal =
+                        d.diagnostic.related.front().span;
                 }
                 if (appliedPublishedFix &&
                     (!progressiveOpenDiagnostics || priorLookup))
@@ -2604,6 +2624,7 @@ private:
             uri, version, advanceAnalysisGenerationLocked(uri, source),
             AnalysisTrigger::DocumentChanged));
         requests.back().appliedPublishedFix = appliedPublishedFix;
+        requests.back().singleLineProgressiveEdit = singleLineProgressiveEdit;
         requests.back().editedRange = editedRange;
         requests.back().priorLookup = std::move(priorLookup);
         invalidateDependentsLocked(uri, requests);
@@ -4777,16 +4798,26 @@ private:
       }
       switch (request.trigger) {
       case AnalysisTrigger::DocumentChanged:
-      case AnalysisTrigger::DependencyChanged:
+      case AnalysisTrigger::DependencyChanged: {
+        // A progressive single-line edit can inherit the queued open's
+        // immediate slot. Further edits coalesce normally.
+        const auto queued = pendingAnalyses.find(request.uri);
+        const bool replacesOpen =
+            request.trigger == AnalysisTrigger::DocumentChanged &&
+            request.singleLineProgressiveEdit &&
+            queued != pendingAnalyses.end() &&
+            queued->second.trigger == AnalysisTrigger::Opened;
         // Each further edit restarts the wait, so a typing burst is analysed
         // once, from its final text, and stops a running analysis of the
         // document, whose result would only be discarded.
         // Rechecking an applied compiler fix is interactive: the client
         // needs the updated diagnostics as soon as the compiler proves them.
-        request.readyAt = request.appliedPublishedFix && !fixedUpdateDebounce
+        request.readyAt = (replacesOpen || request.appliedPublishedFix) &&
+                                  !fixedUpdateDebounce
                               ? now
                               : now + updateDebounceLocked(request.uri);
         break;
+      }
       case AnalysisTrigger::Opened:
       case AnalysisTrigger::ProjectChanged:
         request.readyAt = now;
@@ -4928,6 +4959,7 @@ private:
       // guard remains the narrow compiler-only boundary documented in the LSP
       // architecture, and neither step holds shared state.
       GuardedAnalysis guarded;
+      bool skippedFrontend = false;
       ProjectAnalysisInputs project;
       try {
         if (const std::optional<std::filesystem::path> path =
@@ -4936,7 +4968,11 @@ private:
               *path, request.projectProfile, executionProfileOverride,
               rawPointerAuditOverride, errorLimitOverride);
         }
-        guarded = runIsolatedAnalysis(request, project);
+        // A change during project resolution can already have replaced
+        // this open. Do not load its obsolete imports and parse the root.
+        skippedFrontend = request.cancellation->load(std::memory_order_relaxed);
+        if (!skippedFrontend)
+          guarded = runIsolatedAnalysis(request, project);
       } catch (const std::exception &error) {
         guarded.status = GuardedAnalysisStatus::Failed;
         guarded.failure = error.what();
@@ -4950,13 +4986,19 @@ private:
       // A newer edit stopped this analysis: its partial result is dropped and
       // the pending request for the newer text runs next.
       const bool superseded =
-          guarded.status == GuardedAnalysisStatus::Completed &&
-          guarded.analysis->frontend != nullptr &&
-          guarded.analysis->frontend->cancelled;
-      if (superseded && frontendTracePath)
-        recordFrontendWork("cancelled", request.uri, request.generation,
-                           guarded.analysis->frontendElapsedMicroseconds,
-                           guarded.analysis->workMetrics);
+          skippedFrontend ||
+          (guarded.status == GuardedAnalysisStatus::Completed &&
+           guarded.analysis->frontend != nullptr &&
+           guarded.analysis->frontend->cancelled);
+      if (superseded && frontendTracePath) {
+        if (skippedFrontend)
+          recordFrontendWork("cancelled", request.uri, request.generation, 0,
+                             {});
+        else
+          recordFrontendWork("cancelled", request.uri, request.generation,
+                             guarded.analysis->frontendElapsedMicroseconds,
+                             guarded.analysis->workMetrics);
+      }
       switch (superseded ? GuardedAnalysisStatus::Failed : guarded.status) {
       case GuardedAnalysisStatus::Completed:
         if (frontendTracePath) {
@@ -5039,6 +5081,17 @@ private:
             !stoppingAnalysis && documents.contains(request.uri) &&
             analysisGenerations.at(request.uri) == request.generation &&
             !pendingAnalyses.contains(request.uri);
+        // The first edit has already waited for the interrupted open to
+        // release its slot. Leave later edits and pinned delays alone.
+        if (superseded && request.trigger == AnalysisTrigger::Opened &&
+            !fixedUpdateDebounce) {
+          auto pending = pendingAnalyses.find(request.uri);
+          if (pending != pendingAnalyses.end() &&
+              pending->second.trigger == AnalysisTrigger::DocumentChanged &&
+              pending->second.singleLineProgressiveEdit &&
+              pending->second.generation == request.generation + 1)
+            pending->second.readyAt = SteadyClock::now();
+        }
         // A stopped analysis's partial duration says nothing about the
         // document's cost.
         if (!superseded) {
@@ -5425,9 +5478,12 @@ private:
                      span.start == request.editedRange->start &&
                      span.end == request.editedRange->end;
             });
+        const bool confirmedRepair = lookup && request.editedRange &&
+                                     request.editedRange->requiredLocal &&
+                                     checked.diagnostics.empty();
         const auto owned = [&](const LspDiagnostic &d) {
           return lookup && request.priorLookup &&
-                 (d.provisionalLookup || replacedSpelling ||
+                 (d.provisionalLookup || replacedSpelling || confirmedRepair ||
                   (request.trigger == AnalysisTrigger::DependencyChanged &&
                    checked.diagnostics.empty())) &&
                  d.diagnostic == *request.priorLookup;
