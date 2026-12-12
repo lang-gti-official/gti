@@ -383,8 +383,8 @@ private:
 
   HirLoweringResult lowerHir(const FrontendResult &result,
                              SemanticVisitor &semantic,
-                             bool includeLibraryBodies,
-                             bool bindPackages, LoweringReuse *reuse) const;
+                             bool includeLibraryBodies, bool bindPackages,
+                             LoweringReuse *reuse) const;
   void verifyLowering(const std::filesystem::path &entryPath,
                       FrontendResult &result, HirLoweringResult &hir,
                       const SemanticModel &model, LoweringReuse *reuse) const;
