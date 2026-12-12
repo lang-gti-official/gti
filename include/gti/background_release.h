@@ -7,13 +7,14 @@
 namespace lang {
 
 // Destroys what a stage leaves behind on another thread, so that the next one
-// need not wait for it. A value must not refer to anything that is destroyed
-// before the process ends. A process that has not started() the thread, such
-// as a test or an editor's server, destroys in place.
+// need not wait for it. Values must remain valid until stop() drains the queue;
+// the project driver calls stop() before process-wide state is destroyed. A
+// process that has not started() the thread destroys values in place.
 class BackgroundRelease final {
 public:
   BackgroundRelease() = delete;
   static void start();
+  static void stop();
   static void release(std::shared_ptr<void> value);
   template <typename T>
     requires(!std::is_lvalue_reference_v<T>)
