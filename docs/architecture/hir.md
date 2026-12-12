@@ -96,6 +96,25 @@ An enum's actual payloads still discover the layouts they require. This keeps
 the concrete catalog closed even for a constraint-only generic call whose
 signature and body never create a value of its type argument.
 
+### Reusing a scalar return across revisions
+
+When two complete frontend requests share a `MirVerificationCache`, the
+second can restore the body of a discovered free function with one scalar
+return. Discovery, semantic lookup, parameter lowering and the decision to
+omit a body still run. The supported expression tree contains only matching
+`int` or `float` parameters, literals, grouping and built-in arithmetic.
+These leaves have no outgoing demands. Calls, conversions, generic instances,
+generated operands, cleanup, captures and loans take the normal path.
+
+The frontend compares configuration and source ownership, declaration and
+instance identity, expression shape, binding and value facts, ownership,
+places and local failure outcomes. Parameter reads must resolve to the same
+formal position. If adopting a preamble renumbers symbols, the frontend
+translates the corresponding parameter roots in both representations. Dense binding, statement and value ranges
+must still match. A hit binds the current syntax and place domain, restores
+the source index and advances the same ID ranges. No syntax owner is retained.
+An edit that moves a dense range can therefore cause a conservative miss.
+
 ### Reachable executable prefix
 
 Concrete analysis must cover every declaration, because instance reanalysis

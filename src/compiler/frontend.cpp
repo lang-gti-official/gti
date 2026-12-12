@@ -16,6 +16,7 @@
 #include "gti/source_owner.h"
 #include "gti/support.h"
 #include "gti/work_census.h"
+#include "hir_mir_reuse.h"
 #include "mir_body_verification_key.h"
 #include "mir_borrow_audit_diagnostics.h"
 #include "mir_carrier_flow.h"
@@ -2405,7 +2406,17 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
     }
 
     for (;;) {
-      hir = lowerHir(result, semantic, includeLibraryBodies, bindPackages);
+      std::optional<LoweringReuse> lowerings;
+      if (options.mirVerificationCache && result.syntaxValid &&
+          options.sourceDebugProfile == SourceDebugProfile::None &&
+          options.rawPointerAudit == RawPointerAuditMode::Off &&
+          options.stopAfter == FrontendPhase::Mir &&
+          frontendCacheContext.size() <= 65536)
+        lowerings.emplace(*options.mirVerificationCache, frontendCacheContext,
+                          options.workMetrics);
+      auto *reuse = lowerings ? &*lowerings : nullptr;
+      hir =
+          lowerHir(result, semantic, includeLibraryBodies, bindPackages, reuse);
       // Late demand may report diagnostics in the bodies it analysed.
       const auto &semanticErrors = semantic.errors();
       for (std::size_t index = semanticDiagnosticCount;
@@ -2458,7 +2469,7 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
       std::vector<Diagnostic> primaryDiagnostics;
       if (canConfirm)
         primaryDiagnostics = result.diagnostics;
-      verifyLowering(entryPath, result, hir, semantic.model());
+      verifyLowering(entryPath, result, hir, semantic.model(), reuse);
       applyAuditPolicy();
       if (canConfirm &&
           result.needsLibraryBodyConfirmation(hir.omittedInstanceBodies) &&
@@ -2493,6 +2504,11 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
         break;
       }
       result.semantics = semantic.takeModel();
+      if (reuse && result.canGenerateCode() && !result.cancelled &&
+          !result.hadSuppressedDiagnostics && result.diagnostics.empty() &&
+          !(options.cancellation &&
+            options.cancellation->load(std::memory_order_relaxed)))
+        reuse->publish(result.hir, result.mir);
       if (options.retainBodyQueryContext) {
         semantic.detachBodyQueryContext();
         result.bodyQueryContext = std::move(semanticOwner);
@@ -2523,7 +2539,8 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
 HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
                                      SemanticVisitor &semantic,
                                      bool includeLibraryBodies,
-                                     bool bindPackages) const {
+                                     bool bindPackages,
+                                     LoweringReuse *reuse) const {
   if (options.workMetrics != nullptr)
     ++options.workMetrics->hirPasses;
   const auto hirStart = std::chrono::steady_clock::now();
@@ -2540,7 +2557,8 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
                           : options.limits.errorLimit -
                                 errorDiagnosticCount(result.diagnostics),
         .reachablePrefix = options.lowerReachableOnly,
-        .expressionCache = options.hirExpressions.get()};
+        .expressionCache = options.hirExpressions.get(),
+        .reuse = reuse};
     if (options.lowerReachableOnly && !options.lowerEntryUnitOnly) {
       std::vector<std::pair<std::size_t, std::size_t>> complete;
       for (const SourceUnit &unit : result.sourceGraph.sourceUnits()) {
@@ -2607,7 +2625,8 @@ HirLoweringResult Frontend::lowerHir(const FrontendResult &result,
 
 void Frontend::verifyLowering(const std::filesystem::path &entryPath,
                               FrontendResult &result, HirLoweringResult &hir,
-                              const SemanticModel &model) const {
+                              const SemanticModel &model,
+                              LoweringReuse *reuse) const {
   result.hirValid = hir.valid();
   result.hir = std::move(hir.program);
   append(result.diagnostics, hir.diagnostics);
@@ -2709,6 +2728,7 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
   mir_detail::VerificationSession verification(
       options.mirVerificationCache.get(), options.workMetrics);
   MirLowerer lowerer(verification.enabled() ? &verification : nullptr);
+  verification.lowerings = reuse;
   verification.bodyJobs = options.mirLoweringJobs;
   verification.producesPackage = options.retainApplicationBodies;
   lowerer.functionJobs = options.mirLoweringJobs;

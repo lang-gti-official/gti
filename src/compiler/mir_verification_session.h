@@ -10,6 +10,7 @@
 #include <vector>
 
 namespace lang {
+class LoweringReuse;
 class SourceGraph;
 class SemanticModel;
 class HirProgram;
@@ -24,6 +25,7 @@ class VerificationSession final {
 public:
   VerificationSession(MirVerificationCache *cache, FrontendWorkMetrics *work,
                       bool procedural = false);
+  const LoweringReuse *lowerings = nullptr;
   unsigned bodyJobs = 1;
   void recordBodyWorkers(unsigned workers) {
     if (work && work->mirVerificationWorkers < workers)

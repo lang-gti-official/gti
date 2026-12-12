@@ -3,6 +3,7 @@
 #include "gti/mir_effects.h"
 #include "gti/mir_verifier.h"
 #include "gti/work_census.h"
+#include "hir_mir_reuse.h"
 #include "mir_carrier_flow.h"
 #include "mir_lowering_rounds.h"
 #include "mir_lowering_schedule.h"
@@ -960,8 +961,16 @@ MirLowerer::lowerProgram(const HirProgram &source,
             shareFailureCleanup_ = shareFailures;
           }
           slot.inputs.functions = summaries;
-          slot.body = lowerOne(group[i], slot.inputs, analysis, slot.valid,
-                               slot.errors);
+          if (!recursive && group[i].kind == MirBodyKind::Function &&
+              verification && verification->lowerings &&
+              verification->lowerings->restoreMir(
+                  source.functionInstances()[group[i].owner - 1],
+                  failureMetadata, slot.body)) {
+            verification->recordRoundBody(true);
+          } else {
+            slot.body = lowerOne(group[i], slot.inputs, analysis, slot.valid,
+                                 slot.errors);
+          }
           if (workers != 1)
             slot.sharing = std::exchange(cleanupSharingStatistics_, {});
         };
