@@ -929,6 +929,16 @@ line of per-body work for the whole command:
 gti: work: analysed 518 function bodies (284 generic instance analyses); lowered 151 functions to HIR; lowered 1142 MIR bodies in 13 program passes; checked 904 MIR bodies; emitted 173 LLVM functions
 ```
 
+A second line, `gti: instances:`, counts effect-sweep and provider requests.
+A request identifies a function, constructor, destructor or field initializer
+and its concrete arguments. A repeated request uses the same key in the same
+analysis, including across phases. Each analysis tracks up to 16,384 distinct
+keys when reporting is enabled. Further unseen keys count as untracked.
+Unique counts sum across analyses. Provider lookup counters distinguish
+unavailable reuse, ineligible keys, cold lookups, failed validation and local
+or session hits. These are events, so late demands can retry a lookup.
+`demandFallbacks` counts restarts in complete analysis.
+
 The counts come from `gti/work_census.h`. They are process-wide and cover
 every frontend the command ran, so staged constant and macro programs and
 isolated body checks are included. A count rises when the work runs, whether

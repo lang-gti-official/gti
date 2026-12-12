@@ -2607,13 +2607,16 @@ edited library unit and complete analysis.
 
 ### Instance Reuse Within One Analysis
 
-The program-effect sweep (`closeConcreteProgramEffects`; see "Shared
-initializer-effect results" above) analyses every concrete instance the
-program's bodies reach, and HIR then requests most of the same instances again.
-In a measured body edit of a 7,900-body application, about 2,000 of 2,800
-distinct function instances were analysed by both. A bounded analysis with no
-`instanceCache` and no adopted preamble (every artifact build) therefore gives
-itself an `InstanceAnalysisCache` that lives only as long as that analysis.
+The program-effect sweep (`closeConcreteProgramEffects`) follows initialization
+and cleanup roots. HIR can demand an instance that the sweep already analysed.
+A bounded analysis can reuse that result even with an adopted preamble.
+When the editor supplies a cross-snapshot cache, trusted keys continue through
+that cache. Other eligible keys can read a separate, bounded, analysis-local
+cache populated by the sweep. Only the sweep supplies those entries. HIR
+misses for application code are checked normally and never populate the
+editor's cross-snapshot cache. The local cache uses the standard instance
+limits and expires with the analysis. A new edit runs its own sweep.
+Without a supplied cache the analysis uses its own cache for all eligible keys.
 `FrontendOptions::reuseInstancesWithinAnalysis` turns this off; only tests do,
 to obtain a baseline. The entry, journal, identity and consulted-function rules
 above apply unchanged, except:
@@ -2642,8 +2645,9 @@ above apply unchanged, except:
   of analysing the instance again. Those bodies belong to the program either
   way.
 
-In the measured edit this removes about 40% of generic instance analyses and
-about 9% of retired instructions; a cold build of the same application retires
+In an earlier 7,900-body application measurement before the sweep was
+restricted to plan roots, this removed about 40% of generic instance analyses and
+about 9% of retired instructions. A cold build of the same application retired
 about 10% fewer. The `reuse` invariant of `gti-corpus` and
 `instance_reuse_fixtures` compare this mode with an analysis without reuse,
 under the same comparison as above.

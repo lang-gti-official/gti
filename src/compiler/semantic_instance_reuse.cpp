@@ -58,9 +58,29 @@ struct Fingerprint {
 
 } // namespace
 
+void SemanticVisitor::Impl::recordInstanceRequest(
+    const InstanceAnalysisKey &key, WorkKind phase) {
+  recordInstanceWork(phase);
+  if (!tracingInstances())
+    return;
+  // Never confuse keys across analyses or count overflow as a cache miss.
+  constexpr std::size_t limit = 16384;
+  if (requestedInstances.size() >= limit && !requestedInstances.contains(key)) {
+    recordInstanceWork(WorkKind::InstanceUntrackedRequests);
+    return;
+  }
+  recordInstanceWork(requestedInstances.insert(key).second
+                         ? WorkKind::InstanceUniqueRequests
+                         : WorkKind::InstanceRepeatedRequests);
+}
+
 void SemanticVisitor::Impl::resetInstanceReuse() {
   instanceReuseState = InstanceReuseState::Unprepared;
+  requestedInstances.clear();
   instanceGeneration.reset();
+  localGeneration.reset();
+  if (localInstances)
+    localInstances->clear();
   analyzedProgram = nullptr;
   registrationSymbolCeiling = 0;
   journalNextInstance = false;
@@ -219,16 +239,18 @@ bool SemanticVisitor::Impl::prepareInstanceReuse() {
     key.units.push_back(std::move(identity));
   }
   key.registrationFingerprint = trustedRegistrationFingerprint();
+  if (localInstances)
+    localGeneration = localInstances->generation(key, syntax);
   instanceGeneration =
       instanceCache->generation(std::move(key), std::move(syntax));
-  if (instanceGeneration == nullptr)
+  if (!instanceGeneration || (localInstances && !localGeneration))
     return false;
   instanceReuseState = InstanceReuseState::Active;
   return true;
 }
 
-bool SemanticVisitor::Impl::reusableInstanceType(
-    const SemanticType &type) const {
+bool SemanticVisitor::Impl::reusableInstanceType(const SemanticType &type,
+                                                 bool local) const {
   if (type.genericParameterId != 0 || type.functionId != 0 ||
       type.lambdaId != 0 || type.arrayLengthParameterId != 0)
     return false;
@@ -245,12 +267,12 @@ bool SemanticVisitor::Impl::reusableInstanceType(
     break;
   case SemanticType::Class:
     if (type.classId == 0 || type.classId > classes.size() ||
-        !reusableInstanceUnit(classInfo(type.classId).sourceUnit))
+        !reusableInstanceUnit(classInfo(type.classId).sourceUnit, local))
       return false;
     break;
   case SemanticType::Enum:
     if (type.enumId == 0 || type.enumId > enums.size() ||
-        !reusableInstanceUnit(enums[type.enumId - 1].sourceUnit))
+        !reusableInstanceUnit(enums[type.enumId - 1].sourceUnit, local))
       return false;
     break;
   default:
@@ -261,7 +283,7 @@ bool SemanticVisitor::Impl::reusableInstanceType(
       return false;
   return std::all_of(type.arguments.begin(), type.arguments.end(),
                      [&](const SemanticType &argument) {
-                       return reusableInstanceType(argument);
+                       return reusableInstanceType(argument, local);
                      });
 }
 
@@ -288,8 +310,8 @@ SemanticVisitor::Impl::constructorInfoById(ConstructorId id,
   return nullptr;
 }
 
-bool SemanticVisitor::Impl::reusableInstanceKey(
-    const InstanceAnalysisKey &key) {
+bool SemanticVisitor::Impl::reusableInstanceKey(const InstanceAnalysisKey &key,
+                                                bool local) {
   const auto values = [](const std::vector<CompileTimeValue> &list) {
     return std::all_of(list.begin(), list.end(), [](const auto &value) {
       return value.kind == CompileTimeValue::UInt64 && !value.expression;
@@ -299,13 +321,13 @@ bool SemanticVisitor::Impl::reusableInstanceKey(
     return false;
   for (const auto *types : {&key.classTypes, &key.types})
     for (const SemanticType &type : *types)
-      if (!reusableInstanceType(type))
+      if (!reusableInstanceType(type, local))
         return false;
   switch (key.kind) {
   case InstanceAnalysisKind::Function: {
     const FunctionInfo *function = semanticModel.findFunction(key.declaration);
     return function != nullptr && function->declaration != nullptr &&
-           reusableInstanceUnit(function->sourceUnit);
+           reusableInstanceUnit(function->sourceUnit, local);
   }
   case InstanceAnalysisKind::Constructor: {
     bool generated = false;
@@ -316,12 +338,13 @@ bool SemanticVisitor::Impl::reusableInstanceKey(
     return constructor != nullptr && !generated &&
            constructor->declaration != nullptr && constructor->owner != 0 &&
            constructor->owner <= classes.size() &&
-           reusableInstanceUnit(classInfo(constructor->owner).sourceUnit);
+           reusableInstanceUnit(classInfo(constructor->owner).sourceUnit,
+                                local);
   }
   case InstanceAnalysisKind::Destructor:
   case InstanceAnalysisKind::ClassFieldInitializers:
     return key.declaration != 0 && key.declaration <= classes.size() &&
-           reusableInstanceUnit(classInfo(key.declaration).sourceUnit);
+           reusableInstanceUnit(classInfo(key.declaration).sourceUnit, local);
   }
   return false;
 }
@@ -348,8 +371,8 @@ const Stmt *SemanticVisitor::Impl::instanceDeclarationSyntax(
   return nullptr;
 }
 
-bool SemanticVisitor::Impl::instanceRangeFree(
-    const SemanticModel &delta) const {
+bool SemanticVisitor::Impl::instanceRangeFree(const SemanticModel &delta,
+                                              bool local) const {
   const SymbolId floor = delta.database().instanceIdentityFloor();
   const SymbolId ceiling = delta.database().symbolIdentityCeiling();
   if (ceiling <= floor)
@@ -358,7 +381,7 @@ bool SemanticVisitor::Impl::instanceRangeFree(
   // assigned. A delta of this same analysis may also lie in an identity gap
   // this model reserved for instance deltas and never assigned.
   if (floor < semanticModel.database().symbolIdentityCeiling()) {
-    if (!buildLocalInstanceReuse)
+    if (!local)
       return false;
     for (SymbolId id = floor + 1; id <= ceiling; ++id)
       if (!semanticModel.database().identityUnassigned(id))
@@ -382,7 +405,8 @@ void SemanticVisitor::Impl::reserveInstanceRange(const SemanticModel &delta) {
 
 std::optional<SemanticInstanceAnalysis>
 SemanticVisitor::Impl::reuseInstance(const InstanceAnalysisKey &key,
-                                     bool &retryAfterDemand) {
+                                     bool &retryAfterDemand, bool privateTier) {
+  const bool local = privateTier || buildLocalInstanceReuse;
   retryAfterDemand = false;
   const auto start = std::chrono::steady_clock::now();
   const std::size_t lateDemandBefore =
@@ -407,11 +431,15 @@ SemanticVisitor::Impl::reuseInstance(const InstanceAnalysisKey &key,
     }
   } timer{workMetrics, start, lateDemandBefore};
   const std::shared_ptr<const InstanceAnalysisCacheEntry> entry =
-      instanceCache->lookup(instanceGeneration, key);
-  if (entry == nullptr)
+      privateTier ? localInstances->lookup(localGeneration, key)
+                  : instanceCache->lookup(instanceGeneration, key);
+  if (entry == nullptr) {
+    recordInstanceWork(WorkKind::InstanceCold);
     return std::nullopt;
+  }
   const auto reject = [&] {
-    if (workMetrics != nullptr)
+    recordInstanceWork(WorkKind::InstanceRejected);
+    if (!privateTier && workMetrics != nullptr)
       ++workMetrics->semanticInstanceReuseRejected;
     return std::nullopt;
   };
@@ -430,7 +458,7 @@ SemanticVisitor::Impl::reuseInstance(const InstanceAnalysisKey &key,
   }
   // A delta of this same analysis was computed after the bodies it consulted.
   // Analyse them here first; they are part of the program either way.
-  if (!pending.empty() && buildLocalInstanceReuse) {
+  if (!pending.empty() && local) {
     if (!analyzeLateDemand(pending) ||
         std::any_of(pending.begin(), pending.end(),
                     [&](const FunctionDecl *body) {
@@ -446,7 +474,7 @@ SemanticVisitor::Impl::reuseInstance(const InstanceAnalysisKey &key,
     return std::nullopt;
   }
   if (!entry->model.instanceReuseJournalMatches(semanticModel) ||
-      !instanceRangeFree(entry->model))
+      !instanceRangeFree(entry->model, local))
     return reject();
   // The cached delta still points at the previous request's semantic base.
   // Copy and rebase it before any lookup that can follow that pointer.
@@ -463,6 +491,8 @@ SemanticVisitor::Impl::reuseInstance(const InstanceAnalysisKey &key,
     if (reachConsultedPreambleBodies(consulted))
       return reject();
   }
+  recordInstanceWork(local ? WorkKind::InstanceLocalHits
+                           : WorkKind::InstanceSessionHits);
   reserveInstanceRange(entry->model);
   return result;
 }
@@ -480,7 +510,8 @@ void SemanticVisitor::Impl::retainInstance(
     for (const FunctionId id : consulted) {
       const FunctionInfo *function = semanticModel.findFunction(id);
       if (function == nullptr || function->declaration == nullptr ||
-          !reusableInstanceUnit(function->sourceUnit) ||
+          !reusableInstanceUnit(function->sourceUnit,
+                                buildLocalInstanceReuse) ||
           pendingDeferredBody(function->declaration)) {
         analysis.model.endInstanceReuseJournal();
         return;
@@ -505,7 +536,7 @@ void SemanticVisitor::Impl::publishInstanceAnalyses() {
     for (auto &[key, entry] : pendingInstanceEntries) {
       instanceCache->store(instanceGeneration, std::move(key),
                            std::move(entry));
-      if (workMetrics != nullptr)
+      if (!privateSweep && workMetrics != nullptr)
         ++workMetrics->semanticInstanceReuseStores;
     }
   }
