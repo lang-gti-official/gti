@@ -1371,7 +1371,8 @@ int main() {
         body(missingDependency, key).loans[loan.id - 1].storedDependency = 0;
         rejected(missingDependency,
                  "returned adapter must retain nested owner's dependency",
-                 "carrier shell loan does not preserve");
+                 "return publication does not preserve the source shell's "
+                 "stored dependency");
       }
       if (loan.kind == lang::MirLoanKind::Return && loan.escapes &&
           loan.storedDependency != 0) {

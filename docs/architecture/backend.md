@@ -3011,8 +3011,10 @@ function name copies and moves like any passive class. A text view's
 dependency on its owner, when it has one, exists only as a MIR loan, which has
 no representation, so it changes neither the copy nor the destruction. A class
 that only holds text views is therefore passive and not a borrowed carrier.
-Semantics keeps ownerless text in such a by-value field of another class, and
-MIR records no loan, value or rollback obligation for moving it. So
+Text in such a by-value field of another class is a borrow its owner's
+loans describe where the value is checked, not part of the field's
+representation, and MIR records no loan, value or rollback obligation for
+moving it. So
 `shelf(Name name) : v(std::vector<int32_t>()), name(std::move(name))`, where
 `Name` holds one `std::string_view`, publishes in body order exactly like a
 class of scalar fields, and `name(name)` uses the native parameter copy below.
@@ -3032,9 +3034,10 @@ consumer. The body emits the `Move` and its field store in MIR order, and the
 field keeps its passive native default state until then, as in
 `shelf(std::string_view name) : v(std::vector<int32_t>()),
 name(std::move(name))`. A text view or C string also carries its caller's text
-as the formal's entry loan. A by-value field may hold only ownerless text
-(semantics reports `GTI-S2045` otherwise), so the move publishes no dependency
-and MIR records no `Stored` loan for that field. The proof admits borrowed
+as the formal's entry loan. That text is the caller's: since L-OWN-02 phase 4
+the caller is checked against what the construction keeps (its publication
+or the constructor's store summary), so the move publishes no dependency in
+the constructor body and MIR records no `Stored` loan for that field. The proof admits borrowed
 state only in exactly that shape: the formal carries it through one entry loan
 with no producer, escape, stored field, lifecycle binding, two-phase
 reservation or extra dependency. No loan derives from that entry loan, every

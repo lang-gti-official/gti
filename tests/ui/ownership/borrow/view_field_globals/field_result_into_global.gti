@@ -1,0 +1,22 @@
+// A function's text result borrows everything its argument holds, as its
+// signature says: a result over a value that holds a local owner's text cannot
+// be kept in a global, even when the field it returns holds a literal.
+import std.string;
+
+struct Pair {
+  std::string_view first;
+  std::string_view second;
+  Pair(std::string_view first, std::string_view second)
+      : first(first), second(second) {}
+};
+
+mut std::string_view kept = "";
+std::string_view secondOf(Pair pair) { return pair.second; }
+
+int main() {
+  std::string input{"input"};
+  Pair pair = Pair(input.view(), "fixed");
+  kept = secondOf(pair);  //~ ERROR GTI-S2045
+  std::println(kept);
+  return 0;
+}

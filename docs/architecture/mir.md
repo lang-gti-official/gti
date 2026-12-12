@@ -37,19 +37,12 @@ calls. A read can overlap another read. A write conflicts with a live loan
 of the same root. The exported set is the one the consumer would derive from
 the same source body; an unknown derivation prevents export.
 
-A checked entry also carries the body facts a caller's text checks read,
-each derived by the producer's own text verification of the source body. A
-text result names the parameters it may hold and the text fields of a
-parameter or of the receiver it reads, each field by its declared position,
-or is unknown (`t:`); one that reads a payload's text keeps its body. A method
-that returns one receiver field whole names that field by its declared
-position (`r:`). An entry with an input that may hold text names the inputs
-it may keep past the call (`k:`) and those its result may hold (`h:`), with
-zero for the receiver. A text result whose sources cannot be recorded
-prevents export, and a missing fact leaves the caller's conservative answer.
-Text field contracts are not carried in a native entry: a function with one,
-or with a published or dependent text result, is analyzed from its source
-by a caller that relays a value through it, while its compiled body is still
+A checked entry carries no text-specific records: a text result is described
+by the general returned-origin record, like any borrow. The retired text
+contracts' records (`t:`, `r:`, `k:`, `h:`, L-OWN-02 phase 4) are no longer
+written; the reader skips them, so earlier packages still load. A function
+with a published or dependent text result is analyzed from its source by a
+caller that relays a value through it, while its compiled body is still
 bound. A function pointer to a definition with a
 text result is checked where it is formed: its target must return ownerless
 text whether it is a source or package definition.
@@ -1183,12 +1176,14 @@ view object in that field's external referent: its `CallResult` loan is a
 child of the carrier's non-entry `Stored` group, holding that group's stored
 dependency, so writes through it use the group's authority and writes to the
 owner conflict with it. An abstract entry group remains the separate stored
-dependency instead. A shell loan whose source is checked text storage (a
-record's text field or a text array element, `isOwnerlessTextStorageProjection`)
-owes no stored dependency even when its path crosses an abstract entry, as in
-`return this.box.text;` through a stored `Box&<o>`: the storage invariant,
-verified independently for the whole program, already proves the view holds
-ownerless text, and its physical source still names the external record.
+dependency instead. A shell loan whose source is a record's text field or a
+text array element, as in `return this.box.text;` through a stored
+`Box&<o>`, keeps its stored dependency as any borrow does (L-OWN-02 phase 4;
+the text field no longer counts as ownerless storage): storage reached
+through the receiver holds what the caller that supplied the receiver holds,
+an external dependency reached through the receiver is the caller's own
+entry, and a local's text storage holds what the carrier flow tracks, whose
+unprovable reads are rejected.
 A free function returning `T&<o>` through a reference formal to a borrow
 carrier (`int&<o> pick<lifetime o>(View<o>& view) { return view.get(); }`)
 relays a call result whose parent is that formal's abstract `Stored` entry:
@@ -1562,6 +1557,15 @@ validation and cleanup reach its non-failing commit. Each dimension of a
 chained array place is checked before accessing the next dimension. The
 verifier rejects missing or displaced bounds origins, early ownership
 publication, unpaired replacement, and altered success routing.
+
+A source destructor whose receiver can hold borrows observes the dependencies of
+the old value at both scope exit and replacement. This includes nested
+subobject cleanup and polymorphic dispatch. The ordinary borrow checks apply
+before the old contents are discarded. Passive disposal of a view alone
+does not read its referent. For indirect polymorphic values, a borrow-free
+classification requires complete knowledge of the selectable types. Cleanup
+effects include the union of their destructor targets. An async waker is a
+trivial scheduler handle. Frame dependencies stay with the task or group.
 
 Program v66/body v58 split represented plain owning assignment into
 `CleanupBeforeAssign` and its paired `Assign`. The preparation carries the
@@ -2351,18 +2355,13 @@ upcast call argument borrows the carrier's place, a call relaying it borrows
 the carrier's shell, and an upcast reference return publishes the parameter's
 exact referent.
 
-A call returning text by value under a loan must carry borrowed state in its
-result when the loan's source may hold owner-dependent text
-(`text call result keeps a loan on owner-dependent text but carries no
-borrowed state`). `TextContracts` decides that from the source's ownerless
-provenance: the source is ownerless only when its text is known to hold no
-formal's text and no formal's text field, such as a literal-backed local,
-static text storage or an ownerless text field. An owner such as a
-`std::string`, a text formal and any text of unknown origin are dependent.
-Lowering keeps a conservative loan on the argument of a call that relays
-ownerless text, as `relay(text)` does over a literal-backed `text`, and
-semantics correctly gives that result no borrowed state; the provenance test
-keeps that relay valid while a dependent relay without borrowed state fails.
+A `std::string_view` or `c_string` is a borrow of its owner, checked by the
+MIR borrow check like any reference (L-OWN-02 phase 4). Lowering keeps a
+conservative loan on the argument of a call that relays text, as
+`relay(text)` does over a literal-backed `text`, even where semantics gives
+that result no borrowed state; the loan, not a separate text provenance
+check, decides the result's lifetime. The former text-call borrowed-state
+check is retired.
 
 A dynamic-text return summary is an upper bound on dependent alternatives,
 not a requirement to invent an owner for static storage. A read-only summarized
@@ -2370,15 +2369,21 @@ function may return a literal-backed text view or a null C-string alternative
 without an escaping loan. Program verification independently requires the exact
 typed string/null literal producer, with no borrowed state, input operands,
 loan, side effects or lifecycle events. A copied stored view is the other
-witness: semantics rejects storing a dynamic view in a field or fixed-array
-element, so one exact `Load` copying a place whose final `Field` or `Index`
+witness: one exact `Load` copying a place whose final `Field` or `Index`
 projection has the returned view type, with no borrowed state, loan,
-destination, receiver or lifecycle events, is also lifetime independent. A
-reference field ends in a dereference and never qualifies. A third witness
+destination, receiver or lifecycle events. This witness dates from when
+semantics rejected every dynamic view stored in a field or fixed-array
+element; since L-OWN-02 phase 4 a local record may hold a local owner's
+text, and returning a view copied from it is rejected at source by the
+semantic return rule (`GTI-S2045`, "cannot escape without one exact owner
+dependency"), not by this witness. A reference field ends in a dereference and never qualifies.
+A third witness
 is the result of a static call of a source text function that has no result
 dependency, or of a text field relay, carrying no loan and no borrowed state:
-the callee's own returns are proven ownerless, and a field relay without a
-loan reads a field that holds ownerless text. A method whose predeclared
+the callee's own returns hold no owner dependency, and a field relay without
+a loan reads a field of the caller's value. The retired text contracts used
+to prove these callee facts; the callee's own borrow check and summary now
+answer for them. A method whose predeclared
 receiver relay its body never uses therefore returns `this.inner.label()` as
 it returns a literal. Clearing a borrowed-state flag or a return loan does not
 establish any witness. A function whose returns are all stored views or
@@ -2406,33 +2411,47 @@ that success through its one exact designated reference path; the Return
 operand retains both the external owner loan and the separately verified
 runtime field/dereference place, never the carrier shell's address.
 
-`verifyOwnerlessTextContracts` independently derives every ownerless text
-input contract. A write to a text field, to a text array element wherever the
-array lives (each element of an array literal included), to a payload-enum
-text field, or any other checked text assignment outside a local text binding
-needs an operand whose source is known: a string or null literal (including
-`nullptr` for a `c_string` field), an ownerless field or array-element
-projection, unprojected static text storage, text read from raw memory, a
-temporary or block parameter whose every incoming value is known, a formal
-parameter, or the result of a call to a source function or lambda whose
-returns are known.
-A formal becomes a requirement of its function. Requirements propagate to a
-fixed point through calls and constructions and must equal the semantic
-`ownerlessTextParameters` exactly. Virtual, override or native dispatch,
-function items, lambdas and native exports cannot carry a nonempty
-requirement. A local text binding is not text storage and may hold dynamic
-text; a reader traces every write of it instead: its initialization and each
-assignment, in any order and in a loop. A local already being traced on that
-path adds nothing new, and a store through a mutable borrow of the local is a
-checked text store, which holds ownerless text or text its function requires
-ownerless. Semantics never nests
-dynamic text in an array (`L-OWN-02`), and every safe element write is a
-checked text store here, so an array element is ownerless text storage
-wherever the array lives: a by-value array formal holds what its caller's
-array held, and an element read is an ownerless result proof. Static text
-storage counts as ownerless because semantics admits only ownerless
-initializers and stores into it; MIR checks assignments to it but does not
-yet re-verify global initializers.
+Text stores are ordinary borrow stores (L-OWN-02 phase 4). The ownerless
+text contracts that `verifyOwnerlessTextContracts` derived for parameters and
+fields, and their equality check against semantic `ownerlessTextParameters`
+and `ownerlessTextFields`, are retired, as are `verifyViewedText` and
+`verifyGuardedStores`. In their place:
+- A write of text into a field, an array element, a payload or a capture is
+  a store of the text's loans, checked by the caller-storage and
+  expired-dependency checks like any borrow. A function that keeps its text
+  parameter is described by its store summary (`retainingStores`), and its
+  callers are checked against that summary, through forwarding functions,
+  capturing lambdas (whose stores through a by-reference capture name the
+  capture's root and map to what the closure borrows) and constructors (a
+  construction applies its constructor's global stores with the arguments'
+  loans).
+- Static storage starts empty in the carrier flow and has a root. A body's
+  store of its own borrows there is rejected, and a callee's store of its
+  caller's borrows there is part of its summary, rejected at that caller.
+  Text-only static storage, which the program learns from its initialized
+  text globals before any body is lowered, rejects a store holding any borrow
+  of a body owner: a call result's borrow of its receiver, a construction's
+  or call argument's loan designating a carrier's text field, or any
+  designating loan of a whole text value. A direct field read keeps only its
+  own field's loan, so a field that holds only literal text stays storable.
+- A call whose stores are unknown cannot be passed both a mutable
+  destination this body owns (a reference or a mut receiver) and text
+  borrowing this body's owners; literal and parameter text is exempt. A
+  callee keeps its text input only where one of its own unknown-effect
+  instructions reads it (`keepsTextInput`), through static callees and
+  through virtual calls, whose overrides keep only what the named method
+  declares. Assumed writes take text inputs' loans, and a callee whose
+  outside writes are unknown leaves the call's effects incomplete.
+- A read of a value that can hold a borrow, whose owners the carrier flow
+  does not know, at a point where one of the body's local loans has
+  ended (`MirCarrierFlow`'s `ended` set), is rejected. A result whose type cannot
+  hold a borrow (`holdsNoBorrow`: by-value closure captures, owned
+  polymorphic classes judged by their own members, and a polymorphic object
+  held by value, which is exactly its class) has an empty fact. Syntax text
+  of a procedural request and a caller's source file and function names hold
+  no owner.
+- An erased function pointer's target may not keep one input's borrows in
+  another; the declared-store verifier checks that.
 
 An external C declaration returning an untracked `c_string` is also an exact
 text producer. Its pointer validity and retention obligations belong to the
@@ -2449,8 +2468,13 @@ referent elsewhere and keeps the ordinary rules. Likewise a borrowed-carrier she
 through a raw dereference has no checked owner: its shell loan carries no
 stored dependency, and the raw-pointer audit owns that access.
 
-A call's result holds what its callee's returns hold, mapped through the
-call's arguments and receiver. `TextContracts` summarizes each source
+What remains of `TextContracts` (`mir_text_contracts.cpp`) after L-OWN-02
+phase 4 is the constructor field-relay analysis (`initializerTextInputs`)
+that the view-field verifier uses for publication, with the shared type
+queries and the return summaries that analysis reads; it no longer verifies
+or rejects anything itself. A call's result holds what its callee's returns
+hold, mapped through the call's arguments and receiver. `TextContracts`
+summarizes each source
 function's returns once, from bodies alone and never from a declared
 contract, so declarations cannot justify one another cyclically. A summary
 is the least fixpoint over the returns of each set of mutually recursive
@@ -2467,11 +2491,9 @@ returns hold in its own body; a lambda has no relay contract, so a returned
 formal or capture there is unknown text. Semantics rejects every escape of a
 capture's text (`L-OWN-02`), so such a result reaches only local uses, which
 need no proof. An invocation through a GTI function
-pointer holds what one of its targets returns. A virtual call to a root
-without a result dependency holds ownerless text: each override keeps its
-root's summary, which the dispatch table verification requires, and each
-source override's returns are proven ownerless as any function's are under
-that summary. A pointer value only comes
+pointer holds what one of its targets returns. A virtual call's text result
+is bounded by what its inputs hold: each override keeps its root's summary,
+which the dispatch table verification requires. A pointer value only comes
 from a forming site naming one stateless function or lambda, so the
 program's forming sites of the pointer's type are every target it can reach;
 a target's returned formal or field is unknown text there. This covers
@@ -2483,18 +2505,16 @@ mapped through the call. A place rooted at a value, which is how a reference
 pattern binds a payload, holds that value's text, so a payload accessor such
 as `expected::error()` reads the extracted payload. A method that returns a
 reference to its receiver's direct text field lowers it as a plain borrow of
-that field. The text is the caller's, ownerless or under the method's field
-contract, so the borrow needs no stored dependency in the body. Over a
+that field. The text is the caller's, so the borrow needs no stored
+dependency in the body. Over a
 receiver that carries a `Stored` loan designating that field, a view copied
 through the reference carries the call's result loan, whose stored
-dependency is that owner loan. MIR derives that the view holds the owner's
-text and requires the binding to carry a loan that retains it, as for a view
-copied from a field read (see the derived-carrier rule below). A method that
+dependency is that owner loan, so the borrow check keeps the owner borrowed
+while the view is used, as for a view copied from a field read. A method that
 returns another call's text reference
 publishes a `Return` loan that reborrows the call's result loan.
-`TextContracts` follows that reborrow to the call, and the verifier's carrier
-shell rule takes the expected stored dependency exactly from the forwarded
-result loan, which is none when the callee's receiver holds ownerless text.
+The verifier's carrier shell rule takes the expected stored dependency
+exactly from the forwarded result loan.
 
 A local text value copied from a stored reference field retains the receiver's
 abstract external owner entry. The exact typed field-and-dereference `Load`
@@ -2506,48 +2526,22 @@ rejects removing either identity. This changes neither permitted escapes nor
 the lifetime required of the backing text owner.
 
 A construction may instead publish dynamic text (`L-OWN-02`, phase 1). Its
-`dependentTextPublication` flag marks borrow facts that belong to the call: the
-target constructor's own summary stays empty, because its other call sites
-store ownerless text. The call has one `BorrowedFieldOrigin` from an argument
-to a direct text field of a class without borrowed state. Its result carries a
-read-only `Stored` loan that designates exactly that field. The
-constructor-summary match accepts the call, and the text contracts waive that
-argument's ownerless requirement, only when the constructor's sole text
-initializer of the field reads exactly that formal and no other text
-initializer does. The constructor body must not also store the formal as
-ownerless text. Inside such a constructor, `TextContracts` reads a
-publishable field back through `this` as that formal's text. A read in
-another initializer makes the formal non-exclusive, and a read reaching
-ownerless storage from the body fails the publication.
+`dependentTextPublication` flag marks borrow facts that belong to the call:
+the target constructor's own summary stays empty. The call has one
+`BorrowedFieldOrigin` from an argument to a direct text field of a class
+without borrowed state. Its result carries a read-only `Stored` loan that
+designates exactly that field. The constructor-summary match accepts the
+call only when the constructor's sole text initializer of the field reads
+exactly that formal and no other text initializer does
+(`initializerTextInputs`). A read in another initializer makes the formal
+non-exclusive.
 
-In a function that can carry a field-level contract (`fieldContractFunction`:
-a non-generic source function or method, or a method of a generic class's
-instance), `TextContracts` independently derives `ownerlessTextFields`:
-- a formal's or the receiver's text-field projection is a field source, not
-  ownerless text;
-- so is a text payload extracted from a formal's enum field reached through
-  that formal's accessor: a statically dispatched, non-virtual source call
-  whose every return borrows `this.field`, or another such accessor's result
-  on its own receiver (`accessorResultFields`, read from the callee's
-  verified body);
-- a use of the reference such an accessor returns, other than a payload
-  extraction, uses each field its returns name, and so does a payload
-  extraction when they name several (`accessorOperandFields`); an accessor's
-  own returned borrows are its designation (`accessorReturnLoans`);
-- field sources that reach ownerless storage or a `None`-summary text return
-  become requirements;
-- each other use of the whole formal or receiver requires all of its text
-  fields, except a `CallInput` that a call consumes as a same-class formal or
-  receiver of an in-scope callee, which inherits that callee's requirements.
-  An accessor's returned reference is not a whole use of its receiver.
-  The consuming call may be in a later block than its input, after a checked
-  argument such as `n - 1`;
-- a fixpoint shared with the text-formal requirements closes forwarding.
-
-The derived set must be contained in the declared contract. A declared
-requirement MIR does not derive only rejects more relays. A `CallInput` whose
-operand is a dependent carrier must feed an in-scope callee that requires
-none of its designated fields.
+The field-level ownerless contracts (`ownerlessTextFields`,
+`fieldContractFunction`, `accessorResultFields`, `heldFieldSources`) that
+`TextContracts` once derived and checked against the declared contract are
+retired with the rest of the text-contract verifier (L-OWN-02 phase 4). A
+callee that keeps what a reference argument holds keeps every field's owner,
+as a Rust signature with one lifetime on that argument does.
 
 A payload construction that publishes dynamic text (`dependentTextPublication`
 on its `PayloadConstruct`) is staged like a borrowed-field construction. Its
@@ -2556,10 +2550,6 @@ the payload symbol, with no variant condition.
 - `dependentTextPayloadPublication` admits it in the variant-table check.
   The result value has the enum's traits as a dependent value has them, and
   it carries no complete dependency set.
-- `TextContracts` exempts the published operand from the ownerless payload
-  requirement. A `PayloadExtract` of a text payload is ownerless unless
-  `dependentDesignation` finds the subject's loan designating that payload
-  (`directTextPayload`).
 - A non-consuming switch's by-value binding of that payload carries the
   subject's own MIR loan when that is an active `Stored` group: after the
   binding's `Initialize` lowering records the binding as its carrier, so a
@@ -2574,19 +2564,12 @@ fields.
   requirements, and a formal that alone fills one payload is a published input
   at that path. The input is not exclusive when the body reads `this` or that
   field back (`readsPlace`). The initializer's own payload construction is
-  then accounted by the initializer (`fieldInitializerValue`), not by the
-  ownerless payload rule. `publishesText` and `dependentTextFieldFormal` match
+  then accounted by the initializer (`fieldInitializerValue`). `publishesText` and `dependentTextFieldFormal` match
   the call's loan path against it, and `directTextPath` checks the path's
   types.
 - `dependentDesignationPath` finds a carrier's designation within an operand:
   from the carrier binding, from a field projection of it that prefixes the
   path (`switch (line.word)`), or from the producing construction.
-- In a field-contract function, a `PayloadExtract` of a text payload from a
-  contract formal's or the receiver's payload-enum field is that formal's
-  payload source (`contractPayloadExtraction`), so stores require it and
-  reference returns relay it. A whole use requires each text field and each
-  text payload of its payload-enum fields (`formalTextFields`), and
-  `heldFieldSources` maps a payload source onto the caller's argument.
 - A loan that a call returning a reference to text produced is not a whole
   use of the formal it is rooted at, and neither is the receiver it borrows
   for that call: readers resolve the text through `returnSources`, so a
@@ -2597,20 +2580,12 @@ Phase 2c adds re-rooting constructions and dependent returns:
   `borrowFields` mapping with one `sourceFields` entry. The verifier's
   `dependentTextPublication` admits it when `dependentTextFieldRelay`, read
   from the constructor's initializers, maps that parameter's field to exactly
-  the mapping's `resultFields`. In `TextContracts`, a dependent CallInput into
-  such a construction is re-rooted (`publishesFieldRelay`), and a re-rooted
-  formal field must reach no ownerless text storage in the constructor
-  (`constructorBodyFieldNeeds`). `contractPlace` treats a constructor's
-  by-value class formal as a contract place. `dependentDesignationPath`
+  the mapping's `resultFields`. `dependentDesignationPath`
   follows a value that a Move or Load produced, so a moved dependent argument
   is checked too; before 0.468.0 it skipped the relay check.
 - A consuming receiver is a contract formal (`readOnlyContractFormal`). A
   consuming call whose result is a text field result of its receiver is
   exempt from the consuming-call borrow rule.
-- In a field-contract function, an instruction other than a `PayloadExtract`
-  that names a contract formal's payload-enum field place (a copy, move or
-  borrow of the field) requires every text payload of that field. A switch
-  observes its subject in place, in its terminator.
 - `dependentTextReturnSummary` admits a function flagged
   `dependentTextReturn`: one Argument mapping over a read-only reference
   parameter, with no source fields, at a direct text path, or at a payload of
@@ -2628,19 +2603,14 @@ Phase 3 verifies nested paths:
   any depth. `TextContracts` records a nested text class formal stored whole
   (relay key `(parameter, 0)`) or a class field of one, read directly or
   through an accessor whose every return moves that receiver field
-  (`classFieldSource`). `publishesFieldRelay` and the verifier's
-  `dependentTextRelayPath` accept a designated path through either, and the
-  relay's own producers are exempt from the constructor's whole-use check.
+  (`classFieldSource`). The verifier's `dependentTextRelayPath` accepts a
+  designated path through either.
 - A call publishing a dependent class argument that its callee returns whole
-  (`publishesWholeCallText`, `dependentTextCallPublication`) nests the path
-  under the published field; returned fresh constructions derive those relays
-  for class formals.
+  (`dependentTextCallPublication`) nests the path under the published field.
 - `classReferenceRelay` derives the receiver payload that a reference to a
   nested text class designates, through payload reference bindings and
   composed accessors. Text read under such a call's result resolves to the
-  origin's prefix (`classReferenceSources`), and a whole use of the result
-  requires it. A relay of a nested path is contracted only through a payload
-  prefix.
+  origin's prefix (`classReferenceSources`).
 - A reference to text that an accessor returned (a `CallResult` loan whose
   operand is `string_view&` or `c_string&`) designates no path:
   `dependentDesignationPath` would otherwise read the path of the accessor's
@@ -2655,19 +2625,14 @@ dependency the caller's value holds in that field:
   return-origin loan on a by-value formal; a reference formal keeps its
   ordinary entry loan, ended at the return. A return is the exact stored-field
   load, another field result's call, or a by-value text relay of the field
-  such as `relay(label.text)`. `TextContracts` requires every return to read
-  exactly the declared field or ownerless text.
+  such as `relay(label.text)`.
 - A by-value text call relaying a formal's or the receiver's text field
   (`L-OWN-02`) keeps its result loan on that field place, never on the whole
   referent the formal's entry loan names (`formalTextFieldPlace`), so the
-  relay is a use of that one field, which the field contract tracks, and its
+  relay is a use of that one field, and its
   return publishes exactly the declared source field. Program verification
   admits a call-result loan that names a text field of the selected argument
   source for a by-value text result.
-- At a call, `TextContracts` analyzes the callee under its field contracts and
-  maps each returned field source onto the argument or receiver:
-  `heldFieldSources` gives that formal's field here, unknown text for a
-  dependent carrier designating the field, or ownerless text.
 - Lowering creates a result loan only when the origin's retained `Stored` loan
   designates the field. A call without one is valid when its origin holds no
   dependency at that field, or is a formal or the receiver of the enclosing
@@ -2682,19 +2647,12 @@ dependency the caller's value holds in that field:
   or call in place of an ephemeral-borrow result.
 
 A function's `publishedTextFields` (phase 2a) are formals its returned fresh
-value holds in a direct text field. `TextContracts` derives them
-independently, in the same fixpoint as requirements, and the derived set must
-equal the declared one:
-- A Construct of the function's return type whose result a Return yields
-  relays the formal that `exactTextFormal` finds at a published constructor
-  input: a call stage over an exact load or move of the formal's binding. It
-  derives no requirement for that input.
-- A Call whose callee relays an input publishes a dynamic argument under its
-  own read-only `Stored` loan designating the field (`publishesCallText`). A
-  returned call relays this function's exact formal, and any other text there
-  needs an ownerless proof.
-- A call semantics marks `provisionalTextRelays` (recursion) requires every
-  text argument ownerless and relays nothing.
+value holds in a direct text field. Semantics declares them, and the HIR
+cross-check compares them with the semantic relay proof
+(`HIR text relay contract differs from its exact semantic signature and
+proof`); since L-OWN-02 phase 4 that check compares only the published
+relays, and MIR no longer re-derives them. A call semantics marks
+`provisionalTextRelays` (recursion) relays nothing.
 The verifier admits a publishing call's borrow facts against its target's
 `publishedTextFields` (`dependentTextCallPublication`), as it admits a
 publishing construction against its constructor.
@@ -2705,59 +2663,22 @@ designated argument, not that temporary. The temporary-argument result check
 therefore admits `dependentTextCallPublication` only when its source argument
 differs from the temporary's input index. The declared publication, exact
 source mapping, stored result dependency, call-scoped loan, and full-expression
-drop obligations remain independently verified; an ownerless declaration
-summary alone does not authorize a dependent result.
+drop obligations remain independently verified.
 
-`isOwnerlessTextStorageProjection` excludes a direct text-field
-place whose object carries a `Stored` loan designating the field: a carrier
-binding of that loan, or the construction's own result value. A write into
-such a field still requires ownerless text. A temporary's field view, whose
-value has no unprojected place, takes its record type from that value.
+A derived value carries its base constructor's receiver stores. MIR propagates
+their inputs through construction and forwarding calls, including inherited
+text fields. For a single view field sharing a named region with one
+read-only reference parameter, semantics publishes that parameter as the
+constructor's supplier. MIR checks the receiver store against its formal
+binding and tracks the caller's loan through the resulting value. Forwarded
+in-place packs still require an explicit destination owner and a checked
+transfer.
 
-A text field a base class declares is a field of each derived value, which
-`isOwnerlessTextStorageProjection` finds through the instance's
-non-interface bases. A class with a base keeps its text fields ownerless.
-`initializerTextInputs` gives a constructor each requirement of the base
-constructor its base initializer passes a formal to, settled over every base
-chain, and `scan` applies a body's `InitializeBase` operands to the base
-constructor's requirements as it does a `Construct`'s.
-
-That exclusion, `dependentDesignationPath` and the relay-result check read
-carrier lists, so a list must not omit a binding that holds a published
-owner's text. `TextContracts` derives those bindings in every body
-(`verifyDependentTextCarriers`) from the publications, never from carriers:
-- A publication is a read-only `Stored` loan that a value-producing
-  instruction designates at a direct text field or payload path of the value's
-  type (`textPublicationLoan`): a publishing construction, payload
-  construction or call. Its value holds the loan's owner text at that path.
-- `Load`, `Move`, `CallInput`, `Initialize`, `Assign`, `Identity`,
-  `std::move`, block parameters and hidden temporaries pass what they read
-  on. A field projection keeps what is designated within the field, so
-  reading the whole designated path yields a view of the owner. A
-  `PayloadExtract` of the designated payload binds such a view, also through
-  a payload-enum field.
-- A source call's text result holds what the callee's body-derived returns
-  (`returnSources`) map through its arguments and receiver: a returned text
-  formal, or a formal's or the receiver's returned field. A call returning a
-  reference to text records that for its loan's referent, and a `Borrow` of a
-  holding place records the place's texts. A loan's referent also holds the
-  text of each publication its stored-dependency chain reaches, so a view
-  copied through a returned reference holds it.
-- Holding is typed. A view, or a reference to one, holds owner text only
-  as a whole, and a class or payload-enum value only at a designated path.
-  An `int` read through a dependent value's `int&` accessor holds none,
-  although that accessor's loan has the publication as its stored
-  dependency.
-- Each local binding that holds a publication's text must carry a loan that
-  retains it: the publication's loan, a loan whose stored-dependency chain
-  reaches it, or a relay call's own read-only `Stored` loan on the same owner
-  place, which carries a relayed temporary's text past its full expression.
-  Another loan on the owner does not retain a publication. A reference result
-  observed within its full expression, which no binding holds, is not
-  covered.
-
-The rule changes no lowering. It makes the carrier lists that semantics
-records evidence MIR checks, rather than a semantic decision MIR trusts.
+`dependentDesignationPath` and the relay-result check read carrier lists.
+The separate check that derived publication-holding bindings
+(`verifyDependentTextCarriers`) is retired (L-OWN-02 phase 4): each binding
+holding a published owner's text is checked by the borrow check through its
+loans.
 
 Plain and fallible reference returns share the exact runtime-alias selection
 for a reference parameter's entry loan. If a local alias stores an accessor's
@@ -3455,8 +3376,8 @@ that require a unique instance reject duplicate matches. The index belongs to
 the immutable verification session. Queries outside that session scan the current
 program.
 
-Text-contract verification likewise retains each body's Stored dependencies in
-inventory order for its read-only invocation. Operand designation checks still
+The remaining `TextContracts` analysis likewise retains each body's Stored
+dependencies in inventory order for its read-only invocation. Operand designation checks still
 apply their complete field/path predicates and first-match rules, but do not
 rescan unrelated call-argument loans. The filtered inventory cannot survive
 mutation or a subsequent verifier invocation.
@@ -3723,11 +3644,10 @@ Native tests also bind the returned mutable reference, copy its borrowed payload
 and use that copy after container growth while protecting both external owners.
 
 A checked mutable accessor assignment widens the physical owner's retained
-contents. Earlier element copies keep their original dependencies. The text
-contract verifier can discharge an ownerless-storage requirement for this write
-only when it independently reconstructs a static owner-aware accessor, a local
-owned destination, and a known nonempty shared dependency set transferred to
-that exact destination. This does not waive access or lifetime verification.
+contents. Earlier element copies keep their original dependencies. Since
+L-OWN-02 phase 4 the write is an ordinary borrow store with no separate
+ownerless-storage requirement; access and lifetime verification apply as to
+any store.
 Focused tests cover valid replacement, both old and new owner protection,
 expired replacement inputs, and malformed write authority/source metadata.
 An unrelated generic source-defined storage class also passes replacement and
@@ -3775,8 +3695,8 @@ reports a relayed view with its source's groups as well. A view returned by
 `std::syntax::text` or `std::syntax::kind` holds no group in carrier flow, as
 a string literal does not: the staged executor copies that text into an owning
 constant. A text view returned by a source function with no borrow origin
-holds none either, since text contracts prove such a function returns only
-ownerless text, and neither does a view borrowed from by-value text arguments
+holds none either, since that function's own returns are checked as borrows
+against its signature, and neither does a view borrowed from by-value text arguments
 that hold none, such as a slice of a literal. The program verifier checks a
 call that borrows a whole local view
 or carrier against the groups that local holds when the call copies it, not
@@ -3835,8 +3755,8 @@ owner set; that is not authority to borrow its physical element storage.
 Initialization preserves an actual stored group even when an earlier expression
 trait says ownerless. A physical loan used only to copy an owned value is not
 extended merely because its type could hold dependencies. Fixed-array source
-admission and the text-storage contract verifier remain restricted while the
-complete storage and boundary proof is implemented.
+admission remains restricted while the complete storage and boundary proof is
+implemented.
 For an explicitly named result region, semantic signature contracts recognize
 inline arrays of text views (including nested arrays and C-string views) as
 possible dependency carriers. Suppliers come from the written region relation,
@@ -3933,8 +3853,8 @@ to `deriveLoanEnds`. Unmodelled retaining calls, raw storage, unsupported effect
 or failed convergence retain conservative liveness. A receiver text write is
 discharged only by a complete, instruction-specific retaining effect covering
 every scalar text formal supplying that write. Other escapes of the same
-parameter retain their ownerless requirement. Records with such retaining
-methods cannot be assumed to contain only ownerless text.
+parameter are checked against the function's store summary, as any borrow's
+are.
 
 At a retaining call, each text input must have an independently reconstructed
 origin or represented caller dependencies. A known-empty carrier-flow set is
@@ -4527,11 +4447,11 @@ carries the source span of the HIR value or statement involved and uses the
 same diagnostic codes as the corresponding ownership errors, with the loan's
 origin and its later use as related notes. `mirBorrowDiagnostics` in
 `src/compiler/frontend.cpp` maps MIR rejections to them, and the LSP publishes
-the same diagnostics. A represented external dependency passed to ownerless
-storage or an ownerless call parameter is an `OwnerlessRequirement` rejection:
-its instruction and block identify the actual storage or call site, and the
-frontend reports GTI-S2017 there. Missing producer evidence remains a verifier
-failure rather than being treated as proof of ownerless data. MIR types and
+the same diagnostics. The `OwnerlessRequirement` rejection kind, which the
+frontend reports as GTI-S2017 at the storage or call site, has no producer
+since the text contracts were retired (L-OWN-02 phase 4). Missing producer
+evidence remains a verifier failure rather than being treated as proof of
+ownerless data. MIR types and
 both backends see only erased types; lifetimes never change MIR shape, layout
 or emitted code, so a lifetime-free program produces the same MIR as before
 RFC 0004.
@@ -5670,8 +5590,8 @@ Editor analysis omits the bodies of library-only instances in HIR (see
 constructor or destructor arrives marked `bodyOmitted` with its parameter
 bindings and signature facts. MIR lowers it as a `Declaration`: the exact
 bodyless skeleton above, with the instance's recorded parameter types, return
-and constructor borrow summaries, owned-pointee projection and ownerless-text
-facts unchanged, and no initializers. Code generation and `gti check` never
+and constructor borrow summaries, owned-pointee projection and published text
+relay facts unchanged, and no initializers. Code generation and `gti check` never
 omit bodies, so their MIR is unchanged.
 
 A declaration is not yet a complete signature contract for every MIR rule.

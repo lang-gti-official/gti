@@ -770,8 +770,6 @@ struct HirFunctionInstance {
   std::vector<CompileTimeValue> valueArguments;
   SemanticType returnType = SemanticType::Unknown;
   std::vector<SemanticType> parameterTypes;
-  std::vector<std::size_t> ownerlessTextParameters;
-  std::vector<OwnerlessTextField> ownerlessTextFields;
   std::vector<PublishedTextField> publishedTextFields;
   std::vector<DeclaredStore> declaredStores;
   // FunctionInfo::dependentTextReturn.

@@ -911,11 +911,8 @@ struct RawBorrowContract {
                          const RawBorrowContract &) = default;
 };
 
-// A text field of a formal or of the receiver whose text a function lets
-// outlive the call, so every argument must hold ownerless text there
-// (L-OWN-02). A text formal's own requirement is ownerlessTextParameters.
-// With `payload`, the requirement is on that text payload of the field's
-// payload enum.
+// A text field of a formal or of the receiver (L-OWN-02). With `payload`, the
+// text payload of the field's payload enum.
 struct OwnerlessTextField {
   bool receiver = false;
   std::size_t parameter = 0;
@@ -1024,12 +1021,6 @@ struct FunctionInfo {
   // Derived from resolved calls, after all source bodies have been analyzed.
   bool requiresCThreadRuntime = false;
   std::vector<RawBorrowContract> rawBorrowContracts;
-  // Conditional source preconditions: an index requires ownerless input only
-  // when its concrete by-value formal is StringView or CString. These are
-  // inferred from storage and exact forwarding, never from a literal caller.
-  std::vector<std::size_t> ownerlessTextParameters;
-  // Sorted and unique; inferred like ownerlessTextParameters.
-  std::vector<OwnerlessTextField> ownerlessTextFields;
   // Sorted and unique: formals a returned construction or call relays
   // instead of requiring them ownerless.
   std::vector<PublishedTextField> publishedTextFields;
@@ -2427,20 +2418,14 @@ private:
   std::uint64_t snapshot_;
 };
 
-// Inferred text-input requirements are callable preconditions. HIR carries
-// the exact concrete semantic signature and set; it cannot erase a premise.
+// The text relays a function publishes are part of its callable contract.
+// HIR carries the exact concrete semantic signature and set.
 class SemanticOwnerlessTextContractProof {
 public:
   [[nodiscard]] const FunctionDecl *source() const { return source_; }
   [[nodiscard]] FunctionId function() const { return function_; }
   [[nodiscard]] const std::vector<SemanticType> &parameters() const {
     return parameters_;
-  }
-  [[nodiscard]] const std::vector<std::size_t> &required() const {
-    return required_;
-  }
-  [[nodiscard]] const std::vector<OwnerlessTextField> &requiredFields() const {
-    return requiredFields_;
   }
   [[nodiscard]] const std::vector<PublishedTextField> &published() const {
     return published_;
@@ -2453,14 +2438,10 @@ private:
                                      std::uint64_t snapshot)
       : source_(function.bodyDeclaration()), function_(function.id),
         parameters_(function.parameterTypes),
-        required_(function.ownerlessTextParameters),
-        requiredFields_(function.ownerlessTextFields),
         published_(function.publishedTextFields), snapshot_(snapshot) {}
   const FunctionDecl *source_;
   FunctionId function_;
   std::vector<SemanticType> parameters_;
-  std::vector<std::size_t> required_;
-  std::vector<OwnerlessTextField> requiredFields_;
   std::vector<PublishedTextField> published_;
   std::uint64_t snapshot_;
 };

@@ -24,8 +24,7 @@ bool compatibleExternCFunctions(const FunctionInfo &left,
          left.returnBorrowFields == right.returnBorrowFields &&
          left.completeReturnBorrow == right.completeReturnBorrow &&
          left.returnBorrowPlace == right.returnBorrowPlace &&
-         left.rawBorrowContracts == right.rawBorrowContracts &&
-         left.ownerlessTextParameters == right.ownerlessTextParameters;
+         left.rawBorrowContracts == right.rawBorrowContracts;
 }
 } // namespace
 
@@ -3002,6 +3001,15 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
                             toolingSymbolFor(member->second.symbol)))
           continue;
       }
+      // A forwarded pack lane has no independent expression or result
+      // loan. Only the explicit owner-tracked transfer above can retain it.
+      if (potentialPackView && !conditionalText) {
+        report(expressionToken(**argument),
+               "This construction cannot retain a borrowed argument without "
+               "a checked destination owner.",
+               "GTI-S2045");
+        continue;
+      }
       // A fresh value this function returns relays a formal stored in its
       // text field: each call publishes its own argument's owner there.
       if (!potentialPackView && soleField && input.payload == 0 &&
@@ -3017,79 +3025,54 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
                                       toolingSymbolFor(member->second.symbol)))
             continue;
         }
-      if (!potentialPackView && requireOwnerlessTextParameter(*argument))
+      // A consteval constructor's argument is checked as a constant.
+      if (selected.constructor->declaration->isConsteval())
         continue;
       // An open non-forwarding expression is checked when its exact text
       // instantiation is analyzed; no reusable caller obligation was proved.
       if (conditionalText)
         continue;
+      // A temporary receiver's lifetime ends at the full expression.
+      // A field of the result cannot extend that lifetime.
+      if (const auto *call =
+              exprAs<Call>(transparentTemporaryProducer(*argument)))
+        if (const auto *member = exprAs<Get>(call->callee().get());
+            member && member->object() &&
+            freshTemporaryReceiverValue(member->object()).eligible) {
+          report(expressionToken(**argument),
+                 "The stored view borrows a temporary owner that ends with "
+                 "this statement.",
+                 "GTI-S2045");
+          continue;
+        }
       // The fresh value's text field carries this argument's read-only owner
       // dependency, as a reference field carries its referent's (L-OWN-02).
-      // A class whose fields other code reads keeps the ownerless rule.
-      bool restrictedOwner = false;
-      bool readingConstructor = false;
       if (!potentialPackView && index < arguments.size()) {
-        auto dependencies = textFieldInitializerDependencies(
+        const auto dependencies = textFieldInitializerDependencies(
             constructedType, *initializer, *argument, input.payload);
-        restrictedOwner =
-            !dependencies.empty() && !textPublicationOwner(constructedType);
-        readingConstructor =
-            !dependencies.empty() && !restrictedOwner &&
-            !constructionKeepsPublishedText(constructedType,
-                                            selected.constructor->declaration);
-        if (restrictedOwner || readingConstructor)
-          dependencies.clear();
-        if (!dependencies.empty()) {
+        if (!dependencies.empty() && textPublicationOwner(constructedType) &&
+            constructionKeepsPublishedText(constructedType,
+                                           selected.constructor->declaration))
           textOrigins.push_back(
               {.resultFields = dependencies.front().designatedFields,
                .origin = BorrowOriginKind::Argument,
                .parameter = index,
                .access = AccessMode::ReadOnly});
-          continue;
+        else if (construction && contextualReturnValue == construction &&
+                 initializer->target.name.segments.size() == 1) {
+          const auto member =
+              owner.members.find(initializer->target.name.last().lexeme);
+          if (member != owner.members.end() &&
+              !staticTextSymbol(input.payload
+                                    ? input.payload
+                                    : toolingSymbolFor(member->second.symbol)))
+            report(expressionToken(**argument),
+                   "The returned field holds a view without a declared owner "
+                   "in the result lifetime.",
+                   "GTI-S2017");
         }
       }
-      // A base initializer passes the view to a base constructor that stores
-      // it in the base's field (ownerlessTextConstructorInputs).
-      const ClassInfo *constructedClass = classInfo(constructedType);
-      const bool baseInitializer =
-          constructedClass != nullptr &&
-          constructedClass->members.find(
-              initializer->target.name.last().lexeme) ==
-              constructedClass->members.end();
-      reportOwnerDependentTextStorage(
-          *argument, "passed to a constructor that stores it in a field");
-      diagnostics.back().related.push_back(
-          {tokenSpan(initializer->target.name.last()),
-           baseInitializer
-               ? "This base initializer passes the view to a base constructor "
-                 "that stores it, so it requires an ownerless argument."
-               : "This initializer stores the view by value and requires an "
-                 "ownerless argument."});
-      diagnostics.back().hints.clear();
-      // A static text field or payload never holds a local owner's text
-      // (L-OWN-02).
-      if (const auto member =
-              owner.members.find(initializer->target.name.last().lexeme);
-          !baseInitializer && member != owner.members.end() &&
-          (input.payload != 0
-               ? staticTextSymbol(input.payload)
-               : staticTextSymbol(toolingSymbolFor(member->second.symbol))))
-        diagnostics.back().hints.emplace_back(
-            "The field is declared 'std::string_view<static>', so it holds "
-            "only ownerless text such as a literal-backed view.");
-      if (restrictedOwner || baseInitializer)
-        diagnostics.back().hints.emplace_back(
-            "A class with a destructor, a base class or virtual methods keeps "
-            "its text fields ownerless, because that code reads them outside "
-            "the body that created the value.");
-      if (readingConstructor)
-        diagnostics.back().hints.emplace_back(
-            "This constructor's body or another of its initializers reads the "
-            "object, so it keeps its text fields ownerless; a constructor with "
-            "an empty body can store the view of a local owner.");
-      diagnostics.back().hints.emplace_back(
-          "Pass a literal-backed value, store owned text instead, or use a "
-          "checked reference field to retain the view and its owner.");
+      // Other stores, including base initializers, flow through MIR.
     }
   }
   std::optional<std::size_t> storedParameter =

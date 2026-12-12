@@ -1735,8 +1735,6 @@ struct MirFunctionContract {
   std::optional<HirClassInstanceId> owner;
   SemanticType returnType = SemanticType::Unknown;
   std::vector<SemanticType> parameterTypes;
-  std::vector<std::size_t> ownerlessTextParameters;
-  std::vector<OwnerlessTextField> ownerlessTextFields;
   // Formals a returned fresh value holds in a direct text field (L-OWN-02).
   std::vector<PublishedTextField> publishedTextFields;
   std::vector<DeclaredStore> declaredStores;
@@ -2358,6 +2356,13 @@ public:
     return programInitialization;
   }
 
+  // The initialized globals and statics whose declared type is text, known
+  // from HIR before any body is lowered, so that analyses running during
+  // lowering see them although their storage places do not exist yet.
+  [[nodiscard]] const std::vector<SymbolId> &textStaticSymbols() const {
+    return textStaticSymbols_;
+  }
+
   [[nodiscard]] const std::optional<MirHostedStartupPlan> &
   hostedStartupPlan() const {
     return hostedStartupPlan_;
@@ -2510,6 +2515,7 @@ private:
   FailureMetadata failureMetadata_;
   std::optional<MirEmbeddingPlan> embeddingPlan_;
   MirProgramInitializationPlan programInitialization;
+  std::vector<SymbolId> textStaticSymbols_;
   std::optional<MirHostedStartupPlan> hostedStartupPlan_;
   std::optional<MirBody> hostedStartupBody;
   MirBody moduleBody;

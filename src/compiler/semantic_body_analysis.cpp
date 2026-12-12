@@ -695,11 +695,7 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
   concreteFunction.completeReturnBorrow.reset();
   concreteFunction.restoresReferenceResult = false;
   concreteFunction.restoredBorrowFields.clear();
-  // A generic formal's ownerless-text obligation binds only text-view
-  // instantiations; this concrete body records its own requirements and
-  // relays.
-  concreteFunction.ownerlessTextParameters.clear();
-  concreteFunction.ownerlessTextFields.clear();
+  // This concrete body records its own relays.
   concreteFunction.publishedTextFields.clear();
   const GenericSubstitution substitution{.types = instanceTypeSubstitution,
                                          .values = instanceValueSubstitution};
@@ -707,49 +703,6 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
       substituteType(concreteFunction.returnType, substitution);
   for (SemanticType &parameter : concreteFunction.parameterTypes) {
     parameter = substituteType(parameter, substitution);
-  }
-  // A generic class method's open field requirements bind exactly the fields
-  // that are text in this instance (L-OWN-02).
-  if (function->ownerClass != 0 &&
-      !classInfo(function->ownerClass).genericParameters.empty()) {
-    const SemanticType owner =
-        substituteType(openClassType(function->ownerClass), substitution);
-    for (const OwnerlessTextField &field : function->ownerlessTextFields) {
-      SemanticType type =
-          field.receiver ? owner
-          : field.parameter < concreteFunction.parameterTypes.size()
-              ? concreteFunction.parameterTypes[field.parameter]
-              : SemanticType::Unknown;
-      if (type.kind == SemanticType::Reference && type.arguments.size() == 1)
-        type = SemanticType(type.arguments.front());
-      if (contractTextPath(type, field))
-        concreteFunction.ownerlessTextFields.push_back(field);
-    }
-    // A type-parameter formal is opaque to the open analysis, so any use of
-    // it may let the whole value escape, as storing it in a container does:
-    // every text field and payload of a publishable instance type is
-    // required.
-    for (std::size_t index = 0; index < concreteFunction.parameterTypes.size();
-         ++index) {
-      if (!typeParameterFormal(*function, index) ||
-          function->bodyDeclaration() == nullptr ||
-          !readOnlyTextFieldFormal(*function->bodyDeclaration(),
-                                   concreteFunction.parameterTypes, index))
-        continue;
-      SemanticType type = concreteFunction.parameterTypes[index];
-      if (type.kind == SemanticType::Reference && type.arguments.size() == 1)
-        type = SemanticType(type.arguments.front());
-      if (!textPublicationOwner(type))
-        continue;
-      for (const SymbolId field : directTextFieldSymbols(type))
-        concreteFunction.ownerlessTextFields.push_back(
-            {.parameter = index, .field = field});
-      for (const auto &payload : textPayloadFields(type, {.parameter = index}))
-        concreteFunction.ownerlessTextFields.push_back(payload);
-    }
-    auto &fields = concreteFunction.ownerlessTextFields;
-    std::sort(fields.begin(), fields.end());
-    fields.erase(std::unique(fields.begin(), fields.end()), fields.end());
   }
   for (AppliedConceptRequirement &requirement : concreteFunction.requirements) {
     for (SemanticType &argument : requirement.arguments) {
@@ -2759,17 +2712,6 @@ auto SemanticVisitor::Impl::visitConstructorDecl(const ConstructorDecl &stmt)
       noteLocalTextEscape(initializer.arguments.front(),
                           LocalTextEscapeKind::Storage,
                           "stored in a constructor field");
-    if (field != nullptr && initializer.arguments.size() == 1 &&
-        (fieldType.kind == SemanticType::StringView ||
-         fieldType.kind == SemanticType::CString) &&
-        isOwnerDependentTextExpression(initializer.arguments.front()) &&
-        std::none_of(ownerlessInputs.begin(), ownerlessInputs.end(),
-                     [&](const auto &input) {
-                       return input.initializer == &initializer;
-                     })) {
-      reportOwnerDependentTextStorage(initializer.arguments.front(),
-                                      "stored in a constructor field");
-    }
     if (field != nullptr && initializer.arguments.size() == 1 &&
         fieldType.kind == SemanticType::Reference) {
       forceProgramStorageBoundaryAccess(initializer.arguments.front());
@@ -6456,6 +6398,20 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
       analyzeInitializer(stmt.value(), currentReturnType, false, true);
   contextualReturnValue = enclosingReturnValue;
   noteDependentTextReturn(stmt.value());
+  // The signature must publish a supplier for an expression-dependent
+  // result even when this body is never instantiated. Local storage and
+  // calls are checked separately by MIR.
+  if (const auto use =
+          requestSession.textDependentValues.find(stmt.value().get());
+      use != requestSession.textDependentValues.end() &&
+      !use->second.consumed && !use->second.relayed && !use->second.diagnosed &&
+      !containsBorrowedState(currentReturnType)) {
+    report(use->second.location,
+           "The returned value holds a view whose owner is not covered by "
+           "the result lifetime.",
+           "GTI-S2017");
+    use->second.diagnosed = true;
+  }
   const bool contextualInitialization =
       recordsDeclarationConversion(*stmt.value());
   recordRawResult(stmt.value());
@@ -7929,16 +7885,8 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
       initializerInfo->traits.containsBorrowedState;
   if (ownerDependentText) {
     const bool cString = declaredType.kind == SemanticType::CString;
-    if (globalStorage) {
-      report(stmt.name(),
-             cString ? "An owner-dependent c_string cannot have "
-                       "global or static storage duration because "
-                       "its owner dependency is local."
-                     : "A dynamic std::string_view cannot have "
-                       "global or static storage duration because "
-                       "its owner dependency is local.",
-             "GTI-S2045");
-    } else if (instanceField) {
+    // Global storage is checked as a borrow (L-OWN-02 phase 4).
+    if (instanceField && !globalStorage) {
       Diagnostic diagnostic = makeDiagnostic(
           "GTI-S2045", DiagnosticPhase::Semantics, stmt.name(),
           cString ? "A c_string field cannot be initialized with text that "
@@ -8335,11 +8283,8 @@ auto SemanticVisitor::Impl::visitAssignExpr(const Assign &expr) -> void {
   const bool textTarget =
       simpleAssignment && (targetType.kind == SemanticType::StringView ||
                            targetType.kind == SemanticType::CString);
-  if (textTarget && !capturedTextViews(expr.value().get()).empty())
-    reportOwnerDependentTextStorage(expr.value(),
-                                    "assigned into an existing binding");
-  else if (const auto targetView =
-               simpleAssignment ? localTextView(symbol) : std::nullopt)
+  if (const auto targetView =
+          simpleAssignment ? localTextView(symbol) : std::nullopt)
     noteLocalTextFlow(expr.value(), *targetView);
   else if (textTarget)
     noteLocalTextEscape(expr.value(), LocalTextEscapeKind::Storage,
@@ -8351,39 +8296,6 @@ auto SemanticVisitor::Impl::visitAssignExpr(const Assign &expr) -> void {
   // matches a local value.
   const bool trackedTextSlot =
       textTarget && !symbol.lambdaCapture && localTextView(symbol).has_value();
-  const bool requiresOwnerlessFormal =
-      textTarget && !trackedTextSlot &&
-      requireOwnerlessTextParameter(expr.value());
-  // A source call may select a text element from an inline array whose
-  // actual contents are all ownerless. Its argument relation describes
-  // capacity, not the caller's current contents. MIR reconstructs the
-  // returned element and independently checks this persistent store.
-  const bool mirArrayResult = [&] {
-    if (!textTarget || trackedTextSlot)
-      return false;
-    const Expr *value = expr.value().get();
-    while (const auto *group = exprAs<Grouping>(value))
-      value = group->expression().get();
-    const auto *call = exprAs<Call>(value);
-    const auto *resolved = call ? semanticModel.findCall(*call) : nullptr;
-    const auto *target =
-        resolved ? semanticModel.findFunction(resolved->function) : nullptr;
-    if (!resolved || !target || !target->bodyDeclaration() ||
-        target->linkage != LanguageLinkage::Gti || target->virtualMethod ||
-        target->overrideMethod ||
-        resolved->borrowOrigin != BorrowOriginKind::Argument ||
-        !resolved->borrowFields.empty() ||
-        resolved->borrowArgument >= resolved->parameterTypes.size())
-      return false;
-    const auto &formal = resolved->parameterTypes[resolved->borrowArgument];
-    return formal.kind == SemanticType::Array;
-  }();
-  if (textTarget && !trackedTextSlot &&
-      isOwnerDependentTextExpression(expr.value()) &&
-      !requiresOwnerlessFormal && !mirArrayResult) {
-    reportOwnerDependentTextStorage(expr.value(),
-                                    "assigned into an existing binding");
-  }
   // Recursive RHS analysis can merge short-circuit branch scopes and move
   // their Symbol storage. Re-resolve the assignment place before retaining
   // or comparing any pointer-backed SemanticPlace state.
@@ -8647,11 +8559,7 @@ auto SemanticVisitor::Impl::analyzeCollectionInitializer(
     }
     if ((elementType.kind == SemanticType::StringView ||
          elementType.kind == SemanticType::CString) &&
-        isOwnerDependentTextExpression(element)) {
-      reportOwnerDependentTextStorage(element, "stored in a collection");
-      valid = false;
-    } else if (elementType.kind == SemanticType::StringView ||
-               elementType.kind == SemanticType::CString) {
+        !isOwnerDependentTextExpression(element)) {
       noteLocalTextEscape(element, LocalTextEscapeKind::Storage,
                           "stored in a collection");
     }
@@ -8728,17 +8636,10 @@ auto SemanticVisitor::Impl::visitArrayInitializerExpr(
 
   for (const ExprPtr &element : expr.elements()) {
     const SemanticType valueType = analyzeInitializer(element, elementType);
+    // MIR retains an aggregate's complete owner set (L-OWN-02 phase 4).
     if ((elementType.kind == SemanticType::StringView ||
          elementType.kind == SemanticType::CString) &&
-        isOwnerDependentTextExpression(element)) {
-      // Executable function bodies retain the aggregate's complete owner
-      // set in MIR. Initializer/default-argument contexts still require the
-      // existing ownerless contract; lexical nesting alone grants no escape.
-      if (!currentFunctionDeclaration || functionDepth == 0 ||
-          analyzingFieldInitializer || analyzingDefaultArgument)
-        reportOwnerDependentTextStorage(element, "nested in a fixed array");
-    } else if (elementType.kind == SemanticType::StringView ||
-               elementType.kind == SemanticType::CString) {
+        !isOwnerDependentTextExpression(element)) {
       noteLocalTextEscape(element, LocalTextEscapeKind::Storage,
                           "nested in a fixed array");
     }
@@ -11160,25 +11061,6 @@ auto SemanticVisitor::Impl::analyzeDesignatedInitializer(
                                .origin = BorrowOriginKind::Argument,
                                .parameter = index,
                                .access = AccessMode::ReadOnly});
-      } else if (staticTextSymbol(field) &&
-                 requireOwnerlessTextParameter(expr.arguments()[i])) {
-        // A formal stored in a static text field requires ownerless text at
-        // every call instead (L-OWN-02).
-      } else {
-        reportOwnerDependentTextStorage(expr.arguments()[i],
-                                        "stored in a field");
-        if (staticTextSymbol(field))
-          diagnostics.back().hints.insert(
-              diagnostics.back().hints.begin(),
-              "The field is declared 'std::string_view<static>', so it holds "
-              "only ownerless text such as a literal-backed view.");
-        if (restrictedOwner)
-          diagnostics.back().hints.insert(
-              diagnostics.back().hints.begin(),
-              "A struct with a destructor, or a field default that reads the "
-              "object, keeps its text fields ownerless, because that code "
-              "reads them outside the body that created the value.");
-        valid = false;
       }
     }
     semanticModel.recordOccurrence(
@@ -11370,14 +11252,6 @@ auto SemanticVisitor::Impl::visitDereferenceSetExpr(const DereferenceSet &expr)
        valueTarget.kind == SemanticType::CString))
     noteLocalTextEscape(expr.value(), LocalTextEscapeKind::Storage,
                         "assigned through a checked reference");
-  if (simpleAssignment && ownerType.kind != SemanticType::RawPointer &&
-      (valueTarget.kind == SemanticType::StringView ||
-       valueTarget.kind == SemanticType::CString) &&
-      isOwnerDependentTextExpression(expr.value()) &&
-      !requireOwnerlessTextParameter(expr.value())) {
-    reportOwnerDependentTextStorage(expr.value(),
-                                    "assigned through a checked reference");
-  }
   if (!mutableTarget) {
     report(expr.dereference(),
            ownerType.kind == SemanticType::RawPointer
@@ -11450,14 +11324,6 @@ auto SemanticVisitor::Impl::visitPlaceSetExpr(const PlaceSet &expr) -> void {
                            targetType.kind == SemanticType::CString))
     noteLocalTextEscape(expr.value(), LocalTextEscapeKind::Storage,
                         "assigned through a checked reference");
-  if (simpleAssignment &&
-      (targetType.kind == SemanticType::StringView ||
-       targetType.kind == SemanticType::CString) &&
-      isOwnerDependentTextExpression(expr.value()) &&
-      !requireOwnerlessTextParameter(expr.value())) {
-    reportOwnerDependentTextStorage(expr.value(),
-                                    "assigned through a checked reference");
-  }
   if (targetType == SemanticType::Unknown) {
     currentType = SemanticType::Unknown;
     return;
@@ -12001,15 +11867,6 @@ auto SemanticVisitor::Impl::visitIndexSetExpr(const IndexSet &expr) -> void {
        elementType.kind == SemanticType::CString))
     noteLocalTextEscape(expr.value(), LocalTextEscapeKind::Storage,
                         "assigned through a checked index");
-  if (simpleAssignment && !retainingReceiver &&
-      objectType.kind != SemanticType::RawPointer &&
-      (elementType.kind == SemanticType::StringView ||
-       elementType.kind == SemanticType::CString) &&
-      isOwnerDependentTextExpression(expr.value()) &&
-      !requireOwnerlessTextParameter(expr.value())) {
-    reportOwnerDependentTextStorage(expr.value(),
-                                    "assigned through a checked index");
-  }
   if (simpleAssignment && !valueAssignable) {
     report(expressionToken(expr.value()),
            "Cannot assign a value of type '" + typeSpelling(valueType) +
@@ -12120,14 +11977,18 @@ auto SemanticVisitor::Impl::analyzeCaptureValue(const LambdaCapture &capture)
   if (const ExpressionInfo *info = semanticModel.findExpression(*initializer);
       info != nullptr && info->traits.containsBorrowedState &&
       !containsBorrowedState(type)) {
+    // An expression's own view is a temporary loan that ends with the
+    // statement; MIR cannot yet extend it to the closure, so it is rejected
+    // here until it can.
     if (exprAs<Variable>(initializer.get()) == nullptr) {
       report(expressionToken(initializer),
              "Lambda capture '" + capture.name.lexeme +
                  "' cannot hold text that borrows a local owner.",
              "GTI-S2045");
-      diagnostics.back().hints.emplace_back(
-          "Name the view with a local first, or capture an owning "
-          "std::string.");
+      if (!diagnostics.empty())
+        diagnostics.back().hints.emplace_back(
+            "Name the view with a local first, or capture an owning "
+            "std::string.");
     }
     return type;
   }
@@ -14379,18 +14240,6 @@ auto SemanticVisitor::Impl::visitSetExpr(const Set &expr) -> void {
                            targetType.kind == SemanticType::CString))
     noteLocalTextEscape(expr.value(), LocalTextEscapeKind::Storage,
                         "stored in a field");
-  if (simpleAssignment && !retainingReceiver &&
-      (targetType.kind == SemanticType::StringView ||
-       targetType.kind == SemanticType::CString) &&
-      isOwnerDependentTextExpression(expr.value()) &&
-      !requireOwnerlessTextParameter(expr.value())) {
-    reportOwnerDependentTextStorage(expr.value(), "stored in a field");
-    if (staticTextSymbol(toolingSymbolFor(resolvedMember)))
-      diagnostics.back().hints.insert(
-          diagnostics.back().hints.begin(),
-          "The field is declared 'std::string_view<static>', so it holds "
-          "only ownerless text such as a literal-backed view.");
-  }
   const bool directSelfMove =
       samePlace(targetPlace, movedSourcePlace(expr.value()));
   if (directSelfMove) {
@@ -18341,11 +18190,6 @@ auto SemanticVisitor::Impl::analyzeInferredVariable(
              "This field holds dynamic text from a local owner; a switch on "
              "the field can observe it, but it cannot yet be copied or moved "
              "out of its value.",
-             "GTI-S2045");
-    if (!local || declaration.isStatic() || declaration.isThreadLocal())
-      report(declaration.name(),
-             "A value holding dynamic text cannot have global or static "
-             "storage duration because its owner dependency is local.",
              "GTI-S2045");
   }
   if (rangeOwnerReference) {

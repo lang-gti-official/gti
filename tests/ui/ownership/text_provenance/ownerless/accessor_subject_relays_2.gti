@@ -27,5 +27,5 @@ public:
     }
   }
 };
-int run() { mut std::string input{"input"}; Line line = Line(input.view()); kept = line.firstCall(); return 0; }  //~ ERROR GTI-S2045
+int run() { std::string input{"input"}; Line line = Line(input.view()); kept = line.firstCall(); return 0; }  //~ ERROR GTI-S2045
 int main() { return run(); }

@@ -1,4 +1,4 @@
-// A local copy of a formal text field cannot publish a caller-owned view to static storage.
+// A function that publishes its parameter's text field to static storage passes the obligation to its callers: a local owner's text is rejected at the call (L-OWN-02 phase 4).
 import std.string;
 
 struct Label {
@@ -10,11 +10,11 @@ mut std::string_view retained = "";
 
 void save(Label label) {
   auto copied = label.text;
-  retained = copied;  //~ ERROR GTI-S2045
+  retained = copied;
 }
 
 int main() {
   std::string owner{"temporary contents"};
-  save(Label(owner.view()));
+  save(Label(owner.view()));  //~ ERROR GTI-S2045
   return int(retained.size());
 }

@@ -1,0 +1,32 @@
+// A constructor that stores its text parameter in a global passes that store
+// to whoever constructs: a local owner's text is rejected at the
+// construction, directly or through a forwarding function, and a literal is
+// accepted (L-OWN-02 phase 4).
+import std.string;
+
+mut std::string_view kept = "";
+
+class Leaky {
+public:
+  int n;
+  Leaky(std::string_view text) : n(1) { kept = text; }
+};
+
+void via(std::string_view text) { Leaky leaky = Leaky(text); }
+
+void direct() {
+  std::string owner{"dynamic heap text long enough"};
+  Leaky leaky = Leaky(owner.view());  //~ ERROR GTI-S2045
+}
+
+void forwarded() {
+  std::string owner{"dynamic heap text long enough"};
+  via(owner.view());  //~ ERROR GTI-S2045
+}
+
+int main() {
+  Leaky literal = Leaky("literal");
+  direct();
+  forwarded();
+  return literal.n - 1;
+}

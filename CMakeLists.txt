@@ -682,6 +682,7 @@ add_library(
   "src/compiler/mir_async_frames.cpp"
   "src/compiler/mir_borrow_audit_diagnostics.cpp"
   "src/compiler/mir_text_contracts.cpp"
+  "src/compiler/mir_declared_stores.cpp"
   "src/compiler/mir_verification_queries.cpp"
   "src/compiler/mir_backend.cpp"
   "src/compiler/mir_loan_normalization.cpp"

@@ -1,0 +1,11 @@
+// A recursion that permutes its formals relays every argument's owner: reading its result after the owner ends is rejected.
+import std.string;
+struct Token { std::string_view text; int line; };
+std::string_view pick(Token a, Token b, int n) { if (n == 0) { return a.text; } return pick(b, a, n - 1); }
+int main() {
+  mut std::string_view out = "";
+  Token a{.text = "ab", .line = 1};
+  { std::string owner{"dynamic"}; Token b{.text = owner.view(), .line = 2}; out = pick(a, b, 1); }
+  std::println(out);  //~ ERROR GTI-S2017
+  return 0;
+}

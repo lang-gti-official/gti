@@ -11,17 +11,30 @@ struct Item {
 
 Item make(std::string_view<static> text) { return Item(text); }
 
-int main() {
+// The MIR borrow check reports the first rejected store in a body, so each
+// rejected case has its own function.
+Item dynamic() {
   std::string owner = std::format("{}deg", 30);
-  Item dynamic = Item(owner.view());  //~ ERROR GTI-S2045
+  return Item(owner.view());  //~ ERROR GTI-S2045
+}
+
+Item viewed() {
+  std::string owner = std::format("{}deg", 30);
   std::string_view view = owner.view();
-  Item viewed = Item(view);  //~ ERROR GTI-S2045
-  Item forwarded = make(owner.view());  //~ ERROR GTI-S2045
+  return Item(view);  //~ ERROR GTI-S2045
+}
+
+Item forwarded() {
+  std::string owner = std::format("{}deg", 30);
+  return make(owner.view());  //~ ERROR GTI-S2045
+}
+
+int main() {
   Item literal = Item("literal");
   Item made = make("made");
-  std::println(dynamic.text);
-  std::println(viewed.text);
-  std::println(forwarded.text);
+  std::println(dynamic().text);
+  std::println(viewed().text);
+  std::println(forwarded().text);
   std::println(literal.text);
   std::println(made.text);
   return 0;

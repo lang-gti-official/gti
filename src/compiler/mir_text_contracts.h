@@ -12,30 +12,15 @@ struct MirCarrierFlow;
 }
 
 namespace lang::mir_detail {
-[[nodiscard]] MirVerificationResult
-verifyOwnerlessTextContracts(const MirProgram &program);
-
-// By position: the constructors that neither store nor require text from an
-// argument, so a caller reads no text contract from the body.
-[[nodiscard]] std::vector<bool> textFreeConstructors(const MirProgram &program);
-// What a package records for callers that bind its native entries:
-// `textFreeConstructors`, and for each source function with a text result
-// or a returned receiver field the record the text contracts read back, or
-// nothing when its text result cannot be recorded and a caller must read the
-// body.
-struct PackageTextFacts {
-  std::vector<bool> textFreeConstructors;
-  std::map<HirFunctionInstanceId, std::optional<std::string>> returns;
-};
-[[nodiscard]] PackageTextFacts packageTextFacts(const MirProgram &program);
-// A text field or a text array element: storage whose every safe writer is a
-// checked ownerless text write (L-OWN-02). Shape query used only after the
-// complete program's text-storage invariants have been independently
-// verified. This does not establish shell lifetime.
+// Whether a value of `type` may carry text or a reference, through its
+// represented fields and payloads.
+[[nodiscard]] bool mirTypeMayCarryTextOrReference(const MirProgram &program,
+                                                  const SemanticType &type);
+// Whether a function has a destination that may receive and keep a borrow:
+// a mutable receiver or a mutable reference formal.
 [[nodiscard]] bool
-isOwnerlessTextStorageProjection(const MirProgram &program, const MirBody &body,
-                                 const MirPlace &place,
-                                 const MirCarrierFlow *flow = nullptr);
+mirHasMutableRetainingDestination(const MirProgram &program,
+                                  const MirFunctionInstance &function);
 // Text, or a class that may hold text with an owner.
 [[nodiscard]] bool mayHoldText(const MirProgram &program,
                                const SemanticType &type);
@@ -44,6 +29,7 @@ isOwnerlessTextStorageProjection(const MirProgram &program, const MirBody &body,
 enum class TextReach : std::uint8_t { None, Inline, Storage };
 [[nodiscard]] TextReach textReach(const MirProgram &program,
                                   const SemanticType &type);
+
 // A direct text field of a class whose type has no borrowed state. A value of
 // that class may still carry the field's read-only text owner dependency in a
 // Stored loan designating the field (L-OWN-02).
@@ -60,6 +46,12 @@ enum class TextReach : std::uint8_t { None, Inline, Storage };
 [[nodiscard]] bool directTextPath(const MirProgram &program,
                                   const SemanticType &type,
                                   std::span<const SymbolId> path);
+// Whether a constructor stores text a formal holds in a field of its object,
+// directly or through a class formal: its clients verify those relays
+// against its field initializers.
+[[nodiscard]] bool
+constructorStoresTextInputs(const MirProgram &program,
+                            const MirConstructorInstance &constructor);
 // The formal that alone initializes the text field path `path` of the
 // constructor's class, when that formal reaches no other text initializer.
 [[nodiscard]] std::optional<std::size_t>

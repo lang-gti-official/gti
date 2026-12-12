@@ -8,6 +8,7 @@
 #include "gti/optimization/sccp.h"
 #include "mir_borrow_audits.h"
 #include "mir_carrier_flow.h"
+#include "mir_declared_stores.h"
 #include "mir_function_summary.h"
 #include "mir_storage_effects.h"
 #include "mir_text_contracts.h"
@@ -15,6 +16,7 @@
 #include "mir_verification_queries.h"
 #include "mir_verification_session.h"
 #include "mir_verification_support.h"
+#include <cstdio>
 #include <cstdlib>
 #include <iostream>
 #include <map>
@@ -3133,11 +3135,6 @@ ownedCallResultContents(const MirProgram &program, const MirBody &body,
 independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
                                const MirPlace &source,
                                std::unordered_set<HirBindingId> &visited) {
-  // verifyMirProgramBorrowContracts first proves every text publication and
-  // safe write. A by-value field therefore needs its physical shell loan but
-  // cannot have an unrepresented external text-owner dependency.
-  if (mir_detail::isOwnerlessTextStorageProjection(program, body, source))
-    return true;
   const bool referenceAlias =
       source.projections.size() == 1 &&
       source.projections.front().kind == MirProjectionKind::Dereference;
@@ -8425,18 +8422,26 @@ verifyCarrierShellDependencies(const MirProgram &program, const MirBody &body,
         [](const MirPlaceProjection &projection) {
           return projection.kind == MirProjectionKind::RawDereference;
         });
+    // Storage reached through the receiver holds what the caller that
+    // supplied the receiver holds: a shell of it owes no dependency of this
+    // body, as a reference returned from `&self` borrows only the receiver.
+    const bool receiverStorage = source->root == MirPlaceRootKind::This;
+    // A local's text storage holds what the carrier flow tracks for it; a
+    // read of it the flow cannot prove is rejected as an unknown text read.
+    const bool localText = source->root == MirPlaceRootKind::Binding &&
+                           !source->capture &&
+                           (source->type.kind == SemanticType::StringView ||
+                            source->type.kind == SemanticType::CString);
     if (expected == 0 && loan.storedDependency == 0 &&
         (independentlyStaticTextBinding(program, body, *source) ||
-         ownerlessTextPayload || exactParent || throughRawDereference))
+         ownerlessTextPayload || exactParent || throughRawDereference ||
+         receiverStorage || localText))
       continue;
-    // A text-view object in checked text storage (a record's text field or
-    // a text array element) holds only text its checked writers proved
-    // ownerless, however its physical storage is reached: through the
-    // receiver, or through a stored reference relaying an external record.
-    // Its shell loan keeps the physical source and owes no stored
-    // dependency, even where the reaching path has an abstract entry.
+    // Through the receiver, an external dependency is the caller's own
+    // entry: the caller that supplied the receiver keeps it.
     if (expected != 0 && loan.storedDependency == 0 &&
-        mir_detail::isOwnerlessTextStorageProjection(program, body, *source))
+        source->root == MirPlaceRootKind::This && body.findLoan(expected) &&
+        body.findLoan(expected)->entry)
       continue;
     // A plain referent that a carrier's group reaches is a child of that group
     // and keeps the group's own dependency alive.
@@ -11492,6 +11497,22 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
       ++storedInitializers;
       continue;
     }
+    if (initializer.targetType.kind == SemanticType::StringView &&
+        !body.referentStores.empty()) {
+      const auto *owner = program.findClassInstance(instance.owner);
+      const auto &store = body.referentStores.front();
+      if (!owner || !owner->bases.empty() ||
+          owner->declaredFields.size() != 1 ||
+          owner->declaredFields.front().symbol != initializer.field ||
+          instance.borrowOrigin != BorrowOriginKind::Argument ||
+          instance.borrowAccess != AccessMode::ReadOnly ||
+          body.referentStores.size() != 1 || store.destination != 0 ||
+          store.source != instance.parameterBindings[instance.borrowParameter])
+        return invalidSummary("constructor view store has no shared supplier");
+      ++storedInitializers;
+      dependencyParameters.insert(instance.borrowParameter);
+      continue;
+    }
     const auto nestedCarrier =
         findStoredCarrierReference(program, initializer.targetType);
     if (!initializer.storesReference && !nestedCarrier) {
@@ -11642,8 +11663,9 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
         &emptyReturn) {
   // Establish the storage invariant before allowing a text-field shell to
   // omit an external dependency. No caller-supplied flag grants this fact.
-  MirVerificationResult result =
-      mir_detail::verifyOwnerlessTextContracts(program);
+  // Text is checked as a borrow like any other (L-OWN-02 phase 4): stores by
+  // the declared-store checks, reads and escapes by the borrow check.
+  MirVerificationResult result = mir_detail::verifyMirDeclaredStores(program);
   if (!result.valid())
     return result;
   appendVerification(result,

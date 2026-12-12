@@ -8106,6 +8106,38 @@ auto SemanticVisitor::Impl::validateStoredReferenceContracts() -> void {
                    "GTI-S2045");
           }
         }
+      } else if (owner.declaration && owner.bases.empty() &&
+                 owner.fields.size() == 1 && owner.fields.front().declaration) {
+        // A single view with a named class region can retain its unique
+        // shared supplier. MIR checks actual stores against that binding.
+        const auto &field = *owner.fields.front().declaration;
+        const auto member = owner.members.find(field.name().lexeme);
+        const auto &regions = field.type().lifetimeArguments;
+        if (member == owner.members.end() ||
+            member->second.symbol.type.kind != SemanticType::StringView ||
+            regions.size() != 1 || regions.front().name.segments.size() != 1)
+          continue;
+        const auto &region = regions.front().name.last().lexeme;
+        for (auto &constructor : owner.constructors) {
+          if (!constructor.declaration)
+            continue;
+          const auto suppliers = constructorLifetimeSuppliers(
+              *owner.declaration, *constructor.declaration);
+          if (suppliers.size() != 1 ||
+              suppliers.front() >= constructor.parameterTypes.size())
+            continue;
+          const auto index = suppliers.front();
+          const auto &type = constructor.parameterTypes[index];
+          const auto &syntax =
+              constructor.declaration->parameters()[index].type;
+          if (type.kind == SemanticType::Reference &&
+              type.referenceAccess == AccessMode::ReadOnly &&
+              syntax.referenceLifetime &&
+              syntax.referenceLifetime->name.lexeme == region) {
+            constructor.borrowParameter = index;
+            constructor.borrowAccess = AccessMode::ReadOnly;
+          }
+        }
       }
       continue;
     }
@@ -11146,12 +11178,6 @@ auto SemanticVisitor::Impl::publishCallableDeclaration(
     auto row = unit->checkedFunctions->find(function.name().position);
     if (row != unit->checkedFunctions->end()) {
       projected.requiresCThreadRuntime |= row->second.requiresCThreadRuntime;
-      for (auto index : row->second.ownerlessTextParameters) {
-        auto &required = projected.ownerlessTextParameters;
-        auto it = std::lower_bound(required.begin(), required.end(), index);
-        if (it == required.end() || *it != index)
-          required.insert(it, index);
-      }
     }
   }
   requestSession.hasCThreadRequirements |= projected.requiresCThreadRuntime;

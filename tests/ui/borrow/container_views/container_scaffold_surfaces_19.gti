@@ -3,4 +3,4 @@ import std.string;
 mut std::string_view saved = "";
 void retain(std::string_view value) { saved = value; }
 int main() { std::string owner = std::string("abc");
-  retain(owner.view()); return 0; }  //~ ERROR GTI-S2045 requiring ownerless text
+  retain(owner.view()); return 0; }  //~ ERROR GTI-S2045 This stores text in something that outlives

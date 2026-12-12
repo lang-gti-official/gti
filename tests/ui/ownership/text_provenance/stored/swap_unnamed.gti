@@ -1,4 +1,5 @@
-// A swap cannot move text where nothing keeps its owner unchanged.
+// A swap cannot move a local owner's text into static storage. Swaps between
+// a method's or a lambda's own inputs are checked where they are called.
 import std.string;
 import std.string_view;
 import std.utility;
@@ -14,7 +15,7 @@ class Holder {
 public:
   Holder(mut Names& names) : names(names) {}
   void take(mut Names& other) mut {
-    std::swap(this.names, other); //~ ERROR GTI-S2045
+    std::swap(this.names, other);
   }
 };
 
@@ -27,10 +28,10 @@ void global() {
 
 int main() {
   auto trade = [](mut Names& left, mut Names& right) -> void {
-    std::swap(left, right); //~ ERROR GTI-S2045
+    std::swap(left, right);
   };
   auto copy = [](mut Names& to, Names& from) -> void {
-    to.push_back(from[0]); //~ ERROR GTI-S2045
+    to.push_back(from[0]);
   };
   mut Names left{};
   mut Names right{};

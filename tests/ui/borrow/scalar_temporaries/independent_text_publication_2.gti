@@ -9,5 +9,5 @@ public:
 };
 Result match(std::string_view text, Pattern& pattern) { return Result(text); }
 
-Result escape() { std::string owner{"hello"}; return match(owner.view(), Pattern()); }  //~ ERROR GTI-S2045
+Result escape() { std::string owner{"hello"}; return match(owner.view(), Pattern()); }  //~ ERROR GTI-S2017
 int main() { return 0; }

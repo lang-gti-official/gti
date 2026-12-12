@@ -118,7 +118,6 @@ struct EmbeddedFile {
 struct CheckedPackageTypes;
 struct CheckedPackageFunction {
   bool requiresCThreadRuntime = false;
-  std::vector<std::size_t> ownerlessTextParameters;
   // Only defer a borrowed result when the signature recreates its proven
   // suppliers.
   std::string borrowContract;

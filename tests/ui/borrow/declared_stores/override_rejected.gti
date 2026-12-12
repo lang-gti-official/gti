@@ -9,7 +9,7 @@ class FromPlain<lifetime a> : public Plain {
 public:
   FromPlain() : lines(std::vector<std::string_view<a>>()) {}
   void put(std::string_view<a> text) mut override {
-    this.lines.push_back(text); //~ ERROR GTI-S2045
+    this.lines.push_back(text); //~ ERROR GTI-S2017
   }
 };
 class Both<lifetime a> : public Sink<a>, public Plain {
@@ -17,7 +17,7 @@ class Both<lifetime a> : public Sink<a>, public Plain {
 public:
   Both() : lines(std::vector<std::string_view<a>>()) {}
   void put(std::string_view<a> text) mut override {
-    this.lines.push_back(text); //~ ERROR GTI-S2045
+    this.lines.push_back(text); //~ ERROR GTI-S2017
   }
 };
 class Middle<lifetime a> : public Sink<a> {
@@ -30,7 +30,7 @@ class Last<lifetime a> : public Middle<a> {
 public:
   Last() : Middle<a>(), lines(std::vector<std::string_view<a>>()) {}
   void put(std::string_view<a> text) mut override {
-    this.lines.push_back(text); //~ ERROR GTI-S2045
+    this.lines.push_back(text); //~ ERROR GTI-S2017
   }
 };
 int main() { return 0; }

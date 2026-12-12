@@ -1,0 +1,33 @@
+// Values whose types cannot hold a borrow stay usable after the borrows they were made from end: a closure capturing only copies, and a unique owner of an interface whose implementations hold no borrow.
+//@ run-pass
+import std.memory;
+import std.string;
+
+interface Counter {
+  int count();
+  std::unique_ptr<Counter> clone();
+};
+
+class Fixed : public Counter {
+  int value;
+public:
+  Fixed(int value) : value(value) {}
+  int count() override { return this.value; }
+  std::unique_ptr<Counter> clone() override {
+    auto copy = std::make_unique<Fixed>(this.value);
+    return std::upcast_unique<Counter, Fixed>(std::move(copy));
+  }
+};
+
+int main() {
+  mut std::string owner{"abc"};
+  int size = int(owner.size());
+  auto measure = [size]() -> int { return size; };
+  auto kept = std::move(measure);
+  owner.clear();
+  auto made = std::make_unique<Fixed>(kept());
+  std::unique_ptr<Counter> original = std::upcast_unique<Counter, Fixed>(std::move(made));
+  auto copy = original->clone();
+  if (copy->count() != 3) { return 1; }
+  return original->count() - 3;
+}

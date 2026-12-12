@@ -2,6 +2,6 @@
 import std.string;
 import std.vector;
 void owner<lifetime a, lifetime b>(mut std::vector<std::string_view<a>>& list, std::string&<b> text) {
-  list.push_back(text.view()); //~ ERROR GTI-S2045
+  list.push_back(text.view()); //~ ERROR GTI-S2017
 }
 int main() { return 0; }

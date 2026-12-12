@@ -17,6 +17,10 @@ std::task<int32_t> relayed_reference(Request& request) { return answer(request);
 void spawned(mut std::async::task_group<int32_t>& group, Request request) {
   group.spawn(answer(request));
 }
+async int32_t spawn_later(mut std::async::task_group<int32_t>& group, Request request) {
+  group.spawn(answer(request));
+  return 0;
+}
 async int32_t awaited(Request request) { return await answer(request); }
 
 async int32_t from_owner() {
@@ -40,6 +44,16 @@ async int32_t into_group() {
   spawned(group, request);  //~ ERROR GTI-S2045
   owner = std::string("b");
   return 0;
+}
+// Awaiting the helper does not join the task it placed in the caller's group.
+async int32_t into_group_async() {
+  mut std::string owner{"a text that is long enough to allocate"};
+  Request request{.path = owner.view()};
+  mut std::async::task_group<int32_t> group{};
+  auto result = await spawn_later(group, request);  //~ ERROR GTI-S2045
+  owner = std::string("b");
+  await std::move(group);
+  return result;
 }
 // A literal has no owner, and a task awaited at once keeps nothing.
 async int32_t from_literal() {

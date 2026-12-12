@@ -1,0 +1,1 @@
+The carrier flow bounds a virtual call's text result by what its receiver and arguments hold, as every override's text result derives only from literals and its inputs. Reads of such results are proven; no program changes outcome.

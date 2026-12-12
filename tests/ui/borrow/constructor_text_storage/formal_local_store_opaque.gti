@@ -1,4 +1,4 @@
-// Constructor text storage contracts: a dynamic caller cannot satisfy the ownerless input obligation of opaque.
+// Constructor text storage: opaque() stores its text formal only in a local value, so a caller may pass a local owner's text (L-OWN-02 phase 4).
 import std.string;
 import std.utility;
 import std.memory;
@@ -19,4 +19,4 @@ struct Borrowed {
   Borrowed(std::string_view& input) : text(input) {}
   std::size_t size() { return this.text.size(); }
 };
-void opaque(std::string_view input) { Label saved{input}; } int main() { std::string owner = std::string("abc"); opaque(owner.view()); return 0; }  //~ ERROR GTI-S2045
+void opaque(std::string_view input) { Label saved{input}; } int main() { std::string owner = std::string("abc"); opaque(owner.view()); return 0; }

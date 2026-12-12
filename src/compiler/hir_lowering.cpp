@@ -823,8 +823,6 @@ private:
          .valueArguments = std::move(functionValueArguments),
          .returnType = std::move(returnType),
          .parameterTypes = std::move(parameterTypes),
-         .ownerlessTextParameters = declaration.ownerlessTextParameters,
-         .ownerlessTextFields = declaration.ownerlessTextFields,
          .publishedTextFields = declaration.publishedTextFields,
          .declaredStores = declaration.declaredStores,
          .dependentTextReturn = declaration.dependentTextReturn,
@@ -2641,8 +2639,6 @@ private:
                                  return type.kind == SemanticType::StringView ||
                                         type.kind == SemanticType::CString;
                                }) ||
-           !declaration.ownerlessTextParameters.empty() ||
-           !declaration.ownerlessTextFields.empty() ||
            !declaration.publishedTextFields.empty();
   }
 
@@ -2908,8 +2904,6 @@ private:
           auto &f = output.program.functions[index];
           f.bodyOmitted = true;
           if (textProof) {
-            f.ownerlessTextParameters = declaration->ownerlessTextParameters;
-            f.ownerlessTextFields = declaration->ownerlessTextFields;
             f.publishedTextFields = declaration->publishedTextFields;
             f.dependentTextReturn = declaration->dependentTextReturn;
             f.ownerlessTextContractProof = std::move(textProof);
@@ -2979,10 +2973,6 @@ private:
     const FunctionInfo *concrete =
         model->findFunction(*declaration->declaration);
     if (concrete != nullptr) {
-      output.program.functions[index].ownerlessTextParameters =
-          concrete->ownerlessTextParameters;
-      output.program.functions[index].ownerlessTextFields =
-          concrete->ownerlessTextFields;
       output.program.functions[index].publishedTextFields =
           concrete->publishedTextFields;
       output.program.functions[index].dependentTextReturn =

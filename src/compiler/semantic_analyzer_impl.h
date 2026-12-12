@@ -3048,12 +3048,6 @@ private:
                                    const ExprPtr &argument,
                                    SymbolId payload = 0);
 
-  void reportOwnerDependentTextStorage(const ExprPtr &expression,
-                                       std::string_view destination,
-                                       bool capturedText = false);
-  void reportOwnerDependentTextStorage(const Expr &expression,
-                                       std::string_view destination,
-                                       bool capturedText = false);
   // Whether rejected text is a lambda's text over its captures, whose owner
   // has no name, and the hint and return diagnostic that say so.
   [[nodiscard]] bool capturedTextValue(const Expr &expression) const;
@@ -8087,7 +8081,6 @@ private:
         queryArgumentConstraints;
     std::vector<OwnerlessTextCallUse> ownerlessTextCallUses;
     std::vector<OwnerlessTextCallableUse> ownerlessTextCallableUses;
-    std::vector<const Expr *> textDependentValueOrder;
     std::unordered_map<const Expr *, TextDependentValueUse> textDependentValues;
     // Payload arguments of the constructor initializer being analysed that
     // name a text input formal; each call publishes that input's owner.

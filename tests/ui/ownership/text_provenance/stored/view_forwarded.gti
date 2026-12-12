@@ -92,5 +92,5 @@ int main() {
   mut Names names{};
   names.all(source);
   names.copy_into(list);
-  return int(list[0].size() + returned(source).size());
+  return int(list[0].size() + returned(source).size());  //~ ERROR GTI-S2017
 }

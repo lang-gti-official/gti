@@ -290,9 +290,8 @@ void ApplicationRecords::save(const FrontendResult &built,
     for (const auto &body : found) {
       out.number(body.name);
       out.number(body.checked.requiresCThreadRuntime);
-      out.number(body.checked.ownerlessTextParameters.size());
-      for (const auto parameter : body.checked.ownerlessTextParameters)
-        out.number(parameter);
+      // Retired ownerless text parameters (L-OWN-02 phase 4): none.
+      out.number(0);
       out.text(body.checked.borrowContract);
       out.number(body.checked.nativeEntry);
     }
@@ -457,9 +456,9 @@ bool ApplicationRecords::read() {
       body.name = in.number();
       auto &checked = body.checked;
       checked.requiresCThreadRuntime = in.number() != 0;
-      checked.ownerlessTextParameters.resize(in.number());
-      for (auto &parameter : checked.ownerlessTextParameters)
-        parameter = in.number();
+      // Retired ownerless text parameters, read and discarded.
+      for (auto retired = in.number(); retired != 0; --retired)
+        (void)in.number();
       checked.borrowContract = in.text();
       checked.nativeEntry = in.number() != 0;
     }

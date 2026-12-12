@@ -16,7 +16,7 @@ class Rules {
 public:
   Rules() = default;
   void add(std::span<Rule> rules) mut {
-    for (auto& rule : rules) this.list.insert(uint64_t(0), rule);  //~ ERROR GTI-S2045
+    for (auto& rule : rules) this.list.insert(uint64_t(0), rule);
   }
 };
 
@@ -24,8 +24,8 @@ int main() {
   mut std::vector<Rule> source{};
   source.push_back(Rule(Value::Text("text")));
   mut Rules rules{};
-  rules.add(source.as_span());  //~ ERROR GTI-S2045
+  rules.add(source.as_span());  //~ ERROR GTI-S2017
   std::span<Rule> local = source.as_span();
-  rules.add(local);  //~ ERROR GTI-S2045
+  rules.add(local);  //~ ERROR GTI-S2017
   return 0;
 }

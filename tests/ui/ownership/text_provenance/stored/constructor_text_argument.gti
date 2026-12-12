@@ -1,6 +1,4 @@
-// A constructor whose body stores a text parameter keeps that text's owner: the list cannot be used once
-// the owner changes. (A constructor's own stores are tracked since #951, so the borrow check reports the
-// later use before the text contract reports the store.)
+// A constructor retaining a view prevents replacement of its owner before the last use.
 import std.string;
 import std.vector;
 class Note {
@@ -19,6 +17,6 @@ int main() {
   mut Note note{};
   List fixed{"literal"};
   List list{note.text()};
-  note.body = std::string("changed");
-  return int32_t(fixed.items.size() + list.items.size()); //~ ERROR GTI-S2017
+  note.body = std::string("changed");  //~ ERROR GTI-S2017
+  return int32_t(fixed.items.size() + list.items.size());
 }

@@ -1,0 +1,19 @@
+// Text a method stores through a forwarding function keeps its owner: reading the receiver after the owner ends is rejected.
+import std.string;
+struct Holder { mut std::string_view text = ""; Holder() = default; };
+class Context {
+  mut Holder& holder;
+  mut std::string_view own = "";
+public:
+  Context(mut Holder& holder) : holder(holder) {}
+  void keep(std::string_view text) mut { this.own = text; }
+  std::size_t size() { return this.own.size(); }
+};
+void forward(mut Context& context, std::string_view text) { context.keep(text); }
+int main() {
+  mut Holder holder{};
+  mut Context context{holder};
+  { std::string owner{"dynamic"}; forward(context, owner.view()); }
+  std::println(context.size());  //~ ERROR GTI-S2017
+  return 0;
+}

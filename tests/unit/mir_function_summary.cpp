@@ -48,8 +48,6 @@ GTI_UNIT_TEST(mir_function_summary) {
       !changes([](auto &f, auto &) {
         f.publishedTextFields.push_back({.field = 4});
       }) ||
-      !changes(
-          [](auto &f, auto &) { f.ownerlessTextParameters.push_back(0); }) ||
       !changes([](auto &f, auto &) {
         f.effectSummary.argumentsEscape.push_back(true);
       }) ||

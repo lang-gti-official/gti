@@ -6,10 +6,11 @@ MIR_RECEIPT_FIELDS(SourceDebugRecord<MirSourceDebugTables>, collection, tables)
 MIR_LABELED_RECORD(MirCarrierRoot, MIR_CARRIER_ROOT_MEMBERS)
 #undef MIR_CARRIER_ROOT_MEMBERS
 MIR_RECEIPT_FIELDS(MirCarrierFlow, entryRoots, reads, unavailableReads,
-                   receiverReads, unavailableReceiverReads, referencePaths,
+                   unknownReadsAfterEnd,
+                   receiverReads, argumentReads, unavailableReceiverReads, referencePaths,
                    resultSourceContents, unavailableResultSourceContents, resultOwnContents,
                    stores, storeInputs, storeTargets, storeInputsByTarget,
-                   hiddenStores, unknownResults, retainingInputs, returned, copiedCallResults,
+                   hiddenStores, unknownResults, retainingInputs, mappedVirtualStores, returned, copiedCallResults,
                    unavailableCopiedCallResults, exits, unavailableExits,
                    complete, effectsComplete, incompleteEffectInstructions)
 MIR_RECEIPT_FIELDS(BinaryFloat, bits, format)
@@ -349,7 +350,7 @@ MIR_RECEIPT_FIELDS(MirEmbeddingPlan, abiVersion, exports)
 MIR_RECEIPT_FIELDS(MirFieldDrop, field, symbol, type, requiresActiveCleanup)
 MIR_RECEIPT_FIELDS(
     MirFunctionContract, id, declaration, typeArguments, valueArguments, owner,
-    returnType, parameterTypes, ownerlessTextParameters, ownerlessTextFields,
+    returnType, parameterTypes,
     publishedTextFields, declaredStores, dependentTextReturn, parameterBindings,
     entryKind,
     entryArgumentAppendTarget, staticMember, receiverMutability,

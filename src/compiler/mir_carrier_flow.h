@@ -10,9 +10,15 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace lang {
+
+// A source destructor can observe the dependencies held by its receiver.
+[[nodiscard]] bool
+mirCleanupObservesContents(const MirProgram *program, const MirBody &body,
+                           const MirInstruction &instruction);
 
 // A value's stored borrow of storage that no other loan stands for.
 [[nodiscard]] bool mirPlainStoredDependency(const MirLoan *loan,
@@ -48,6 +54,9 @@ mappedTextStorageLoan(const MirBody &body, const MirLoan &access,
 
 // Whether a value of this type can hold a checked borrow anywhere in it. Raw
 // pointers to untyped memory hold none; unrepresented contents might.
+// Text, or a container or array whose type arguments are only text and
+// scalars: storage the ownerless-text rules still cover (L-OWN-02 phase 4).
+[[nodiscard]] bool mirTextOnlyType(const SemanticType &type);
 [[nodiscard]] bool mirTypeMayHoldBorrow(const MirProgram &program,
                                         const SemanticType &type);
 
@@ -86,9 +95,14 @@ struct MirCarrierFlow {
   // Carried values used before their producer or after EndBorrow on a path.
   // Absence of an expired group is not an independent permission proof.
   std::map<MirInstructionId, MirCarriedLoans> unavailableReads;
+  // Reads of values whose owners are unknown at a point where a local loan
+  // of this body has already ended: the borrow check cannot show them valid.
+  std::vector<MirInstructionId> unknownReadsAfterEnd;
   // Receiver-only reads preserve the distinction from other call arguments
   // for direct operator calls without a separate CallInput instruction.
   std::map<MirInstructionId, MirCarriedLoans> receiverReads;
+  // What a call's arguments read, without its receiver's contents.
+  std::map<MirInstructionId, MirCarriedLoans> argumentReads;
   std::map<MirInstructionId, MirCarriedLoans> unavailableReceiverReads;
   // Contents of each local that a staged read through a reference field passes
   // through: the carrier, and the locals its references reach.
@@ -125,6 +139,12 @@ struct MirCarrierFlow {
   // when destination resolution prevents applying the write.
   std::map<MirInstructionId, std::map<MirCarrierRoot, MirCarriedLoans>>
       retainingInputs;
+  // For virtual calls, record whether each formal (source, destination)
+  // pair mapped to caller storage on every visit. Other effects of an
+  // override can remain unknown even when a declared store is mapped.
+  std::map<MirInstructionId,
+           std::map<std::pair<MirCarrierRoot, MirCarrierRoot>, bool>>
+      mappedVirtualStores;
   // Dependencies of returned values, distinct from loans merely read at exit.
   std::map<MirBlockId, MirCarriedLoans> returned;
   // Independently reconstructed contents of whole-value copies through a
@@ -203,6 +223,12 @@ mirReferentFormalPlace(const MirBody &body, MirPlaceId place);
                                             const MirCarrierRoot &target,
                                             MirLoanId loan);
 // Storage that outlives this body: the caller's, or a capture's.
+// Whether `symbol` names a field or payload written
+// `std::string_view<static>`. A store into one is a store into static
+// storage named by that symbol, as a Rust `&'static str` field takes only
+// 'static text (L-OWN-02).
+[[nodiscard]] bool mirStaticTextStorage(const MirProgram &program,
+                                        std::size_t symbol);
 [[nodiscard]] bool mirCallerStorage(const MirBody &body,
                                     const MirCarrierRoot &root);
 // A by-value parameter this body hands on, to its caller or another owner.

@@ -187,7 +187,7 @@ lowered, so the callee, constructor and class instances only that body would
 request are not discovered, and a non-generic library-only function needs no
 primary body (no late demand). The instance is marked `bodyOmitted` and keeps
 only its parameter bindings and signature facts (return borrow summaries,
-ownerless-text facts, a constructor's complete borrow summary); a constructor
+published text relays, a constructor's complete borrow summary); a constructor
 keeps no initializers. MIR lowers it as a signature-only declaration (see
 [mir.md](mir.md)). `HirLoweringResult::omittedInstanceBodies`
 counts the omissions and `FrontendWorkMetrics::hirOmittedInstanceBodies`
@@ -1358,6 +1358,13 @@ as declaration metadata for MIR. It carries no per-value lifetime application,
 origin or region fact. Two instantiations that differ only in lifetime
 arguments are one instance. `GTI_COMPILER_VALIDATION` asserts erasure when HIR
 publishes an instance.
+
+The HIR model's verifier cross-checks a text-signature function's published
+text relays (`publishedTextFields`) against the semantic relay proof for the
+same source, declaration, expanded parameter types and program snapshot
+(`HIR text relay contract differs from its exact semantic signature and
+proof`). Since L-OWN-02 phase 4 it compares only those relays: ownerless
+parameter and field contracts no longer exist.
 
 ## Boundary
 

@@ -1,0 +1,19 @@
+// A lambda's captured text stored into a recorder its caller keeps: reading it after the text's owner ends is rejected.
+import std.string;
+class Recorder {
+public:
+  mut std::string_view text = "";
+  Recorder() = default;
+  void store(std::string_view text) mut { this.text = text; }
+};
+int main() {
+  mut Recorder recorder{};
+  {
+    std::string owner = std::string("a text long enough to live on the heap");
+    std::string_view name = owner.view();
+    auto keep = [name](mut Recorder& target) -> void { target.store(name); };
+    keep(recorder);
+  }
+  std::println(recorder.text); //~ ERROR GTI-S2017
+  return 0;
+}

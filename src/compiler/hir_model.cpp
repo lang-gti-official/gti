@@ -1153,9 +1153,7 @@ verifyHirProgramPlans(const SemanticModel &semantics,
                       return type.kind == SemanticType::StringView ||
                              type.kind == SemanticType::CString;
                     });
-    if (!textSignature && function.ownerlessTextParameters.empty() &&
-        function.ownerlessTextFields.empty() &&
-        function.publishedTextFields.empty())
+    if (!textSignature && function.publishedTextFields.empty())
       continue;
     const auto &proof = function.ownerlessTextContractProof;
     // HIR publishes a concrete instance's parameters with packs expanded, so
@@ -1171,11 +1169,9 @@ verifyHirProgramPlans(const SemanticModel &semantics,
     if (!proof || proof->source() != function.source ||
         proof->function() != function.declaration ||
         proofParameters != function.parameterTypes ||
-        proof->required() != function.ownerlessTextParameters ||
-        proof->requiredFields() != function.ownerlessTextFields ||
         proof->published() != function.publishedTextFields ||
         proof->snapshot() != program.analysisSeal().programSnapshot)
-      result.errors.emplace_back("HIR ownerless text contract differs from its "
+      result.errors.emplace_back("HIR text relay contract differs from its "
                                  "exact semantic signature and proof");
   }
   if (program.programKind() != semantics.programKind()) {
