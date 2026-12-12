@@ -4,6 +4,7 @@ import std.memory;
 import std.functional;
 import std.vector;
 using Callback = std::move_only_function<void(mut int&)>;
+void increment(mut int& value) { value++; }
 struct Node {
   std::shared_ptr<Callback> handler{};
   std::vector<Node> children{};
@@ -26,5 +27,7 @@ int main() {
   auto found = root.search(true);
   mut int value = 41;
   (*found)(value);
-  return value - 42;
+  Callback direct{increment};
+  direct(value);
+  return value - 43;
 }

@@ -1484,11 +1484,13 @@ bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
     if (isPassiveScalarValueType(*type) || !visited.insert(type).second)
       continue;
     switch (type->kind) {
-    // A function type or signature names code, and a null pointer or a
-    // void argument names nothing; none carries state.
+    // A function item, native function or signature names code, and a null
+    // pointer or void argument names nothing; none carries state.
     case SemanticType::Void:
     case SemanticType::Function:
+    case SemanticType::FunctionItem:
     case SemanticType::FunctionSignature:
+    case SemanticType::NativeFunction:
     case SemanticType::NullPtr:
       continue;
     case SemanticType::Array:
