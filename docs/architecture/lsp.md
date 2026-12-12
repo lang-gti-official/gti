@@ -243,10 +243,14 @@ For a warm edit inside one function, the server can publish body-local type
 errors as soon as the compiler checks that function. The parser records the
 function's braces. The query requires identical source outside those braces,
 reparses the body, and uses the original declaration and its lookup environment
-in an isolated semantic model. One foreground worker retains the most recent
-verified root with no errors, including its published warnings. Dependency and
-project changes invalidate it. Newer edits cancel earlier queries, and publication
-checks the document generation.
+in an isolated semantic model. Each retained, verified root with no errors
+keeps its body query context and published warnings alongside its frontend.
+On an edit, the server transfers that root's context to the single foreground
+worker before releasing the old snapshot. Opening or finishing analysis of
+another file no longer displaces the edited root's recovery state. Editing a
+different verified root transfers ownership to that root. Dependency and
+project changes invalidate the baseline. Newer edits cancel earlier queries,
+and publication checks the document generation.
 
 In a generic function or method, the query enters the same type-parameter
 and requirement scopes used to check the original definition. It can report
@@ -870,8 +874,9 @@ compiler work.
   the two most recently used documents. It keeps diagnostics, their source
   identities, and cached semantic tokens for the other open documents. A
   query needing an evicted graph schedules analysis against the current
-  overlays. In-flight work, shared compiler caches, and the incremental
-  body-checking baseline have independent lifetimes.
+  overlays. Eviction also drops that snapshot's body query context. The
+  active edit can keep one prior verified baseline through an error and
+  repair. In-flight work and shared compiler caches have independent lifetimes.
 - Each published analysis records, for every dependency it loaded, the
   digest of the exact text it read (`lang::sourceTextDigest`, the identity the
   frontend cache already uses for loaded text). Opening a document is not a

@@ -2009,6 +2009,16 @@ struct ParsedDocument {
   std::uint64_t elapsed = 0;
 };
 
+struct BodyBaseline {
+  std::string uri;
+  std::string path;
+  std::shared_ptr<const lang::EditorBodyDiagnostics> context;
+  std::unordered_map<std::string, std::uint64_t> dependencies;
+  std::unordered_map<std::string, std::uint64_t> documentGenerations;
+  lang::lsp::FrontendSourceSnapshot inputs;
+  std::vector<LspDiagnostic> diagnostics;
+};
+
 struct AnalysisSnapshot {
   std::uint64_t lastUse = 0;
   bool evicted = false;
@@ -2019,6 +2029,8 @@ struct AnalysisSnapshot {
   // `advanceAnalysisGenerationLocked`. Every reader requires a current
   // generation and a non-null frontend.
   std::shared_ptr<const lang::FrontendResult> frontend;
+  // Shares the frontend above. Drop both together on eviction.
+  std::shared_ptr<const BodyBaseline> body;
   std::shared_ptr<const IndexedEditorSource> hoverSource;
 
   // Called under the server state lock and shared by hover readers.
@@ -5543,18 +5555,18 @@ private:
             diagnostic.repairSnapshot =
                 request.uri + ":" + std::to_string(request.generation);
         }
+        std::shared_ptr<const BodyBaseline> verifiedBody;
         if (analysis.bodyContext && analysis.frontend &&
             analysis.frontend->mirValid &&
             std::ranges::none_of(analysis.diagnostics, [](const auto &d) {
               return d.diagnostic.severity == lang::DiagnosticSeverity::Error;
             })) {
-          forgetBodyBaselineLocked();
-          bodyBaseline = std::make_shared<BodyBaseline>(BodyBaseline{
+          if (bodyBaseline && bodyBaseline->uri == request.uri)
+            forgetBodyBaselineLocked();
+          verifiedBody = std::make_shared<BodyBaseline>(BodyBaseline{
               request.uri, analysis.rootPath, std::move(analysis.bodyContext),
               analysis.dependencies, request.inputs->documentGenerations,
               request.inputs->frontendSources, analysis.diagnostics});
-          for (const auto &d : analysis.diagnostics)
-            lastBodyDiagnostics.push_back(d.diagnostic);
         } else if (bodyBaseline && bodyBaseline->uri == request.uri) {
           bodyRecovery.reset();
           if (!std::ranges::equal(analysis.diagnostics, lastBodyDiagnostics, {},
@@ -5609,7 +5621,7 @@ private:
         }
         if (const auto previous = analysisSnapshots.find(request.uri);
             previous != analysisSnapshots.end() && previous->second.frontend) {
-          retireSnapshotLocked(std::move(previous->second.frontend));
+          retireFrontendLocked(previous->second);
         }
         const bool includeSuggestionsRequested =
             analysis.frontend && analysis.frontend->includeSuggestionsRequested;
@@ -5619,6 +5631,7 @@ private:
             .generation = request.generation,
             .rootPath = std::move(analysis.rootPath),
             .frontend = std::move(analysis.frontend),
+            .body = std::move(verifiedBody),
             .includeSuggestionsRequested = includeSuggestionsRequested,
             .remainingCompleteMirEdits = analysis.remainingCompleteMirEdits};
         switch (request.trigger) {
@@ -5900,11 +5913,26 @@ private:
       running->second->store(true, std::memory_order_relaxed);
     if (const auto snapshot = analysisSnapshots.find(uri);
         snapshot != analysisSnapshots.end() && snapshot->second.frontend) {
-      retireSnapshotLocked(std::move(snapshot->second.frontend));
-      snapshot->second.hoverSource.reset();
+      // Select the edited root before retiring its graph. Publishing a
+      // different document must not take ownership of this edit's errors.
+      if (edit && snapshot->second.body &&
+          snapshot->second.generation == analysisGenerations.at(uri)) {
+        forgetBodyBaselineLocked();
+        bodyBaseline = std::move(snapshot->second.body);
+        for (const auto &d : bodyBaseline->diagnostics)
+          lastBodyDiagnostics.push_back(d.diagnostic);
+      }
+      retireFrontendLocked(snapshot->second);
     }
     checkedDeclarations.erase(uri);
     return ++analysisGenerations[uri];
+  }
+
+  void retireFrontendLocked(AnalysisSnapshot &snapshot) {
+    if (snapshot.body)
+      retireSnapshotLocked(std::move(snapshot.body));
+    retireSnapshotLocked(std::move(snapshot.frontend));
+    snapshot.hoverSource.reset();
   }
 
   // Destroying a frontend graph is slow, so it happens on the reclamation
@@ -6036,8 +6064,7 @@ private:
       }
       if (oldest == analysisSnapshots.end())
         break;
-      retireSnapshotLocked(std::move(oldest->second.frontend));
-      oldest->second.hoverSource.reset();
+      retireFrontendLocked(oldest->second);
       oldest->second.evicted = true;
     }
   }
@@ -6563,15 +6590,6 @@ private:
   std::condition_variable analysisCondition;
   // A single foreground lane and one verified baseline bound the additional
   // memory independently of the number of open translation units.
-  struct BodyBaseline {
-    std::string uri;
-    std::string path;
-    std::shared_ptr<const lang::EditorBodyDiagnostics> context;
-    std::unordered_map<std::string, std::uint64_t> dependencies;
-    std::unordered_map<std::string, std::uint64_t> documentGenerations;
-    lang::lsp::FrontendSourceSnapshot inputs;
-    std::vector<LspDiagnostic> diagnostics;
-  };
   std::shared_ptr<const BodyBaseline> bodyBaseline;
   // At most one failed source and its published diagnostics. No second
   // semantic snapshot is retained for checking ownership on a later edit.
