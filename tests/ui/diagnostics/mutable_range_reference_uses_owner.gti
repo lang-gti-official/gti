@@ -1,0 +1,10 @@
+// A mutable range reference counts as a mutable use of its array owner.
+import std.string;
+std::string_view changed() {
+  mut std::string_view words[2] = {"a", "bc"};
+  for (mut std::string_view& word : words) {
+    word = "q";
+  }
+  return words[0];
+}
+int main() { return changed() == "q" ? 0 : 1; }
