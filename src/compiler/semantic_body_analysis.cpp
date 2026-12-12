@@ -4657,11 +4657,171 @@ auto SemanticVisitor::Impl::payloadEnumEqualBody(const FunctionDecl &function,
   return std::make_shared<BlockStmt>(std::move(statements));
 }
 
+// Closed integer return trees have no callee, storage or cleanup demands.
+// Re-prove that property from the current syntax and parameter scope before
+// consulting the cache. Registration, declaration checks, flow finalization
+// and all lowering and verification still run in the current request.
+bool SemanticVisitor::Impl::analyzeApplicationReturn(const FunctionDecl &stmt) {
+  if (currentReturnType != SemanticType::Int32 || currentClass || lambdaDepth ||
+      functionDepth != 1 || !currentSourceUnit ||
+      trustedUnit(currentSourceUnit) || stmt.isAsync() || stmt.isConstexpr() ||
+      stmt.isConsteval() || stmt.isMacro() || stmt.isProceduralMacro() ||
+      stmt.operatorName() || stmt.definitionOwner() || stmt.hasCLinkage() ||
+      stmt.runtimeBinding() || !stmt.functionAttributes().empty() ||
+      !stmt.body() || stmt.body()->statements().size() != 1 ||
+      stmt.parameters().size() > 16)
+    return false;
+  const auto *returned = stmtAs<ReturnStmt>(stmt.body()->statements()[0].get());
+  if (!returned || !returned->value())
+    return false;
+
+  // The sole supported substitution is the one type parameter bound to
+  // int in both the signature and this concrete parameter environment.
+  const auto &generics = stmt.sourceGenericParameters();
+  if (instanceAnalysisActive) {
+    if (generics.size() != 1 || generics[0].valueType || generics[0].pack ||
+        generics[0].constraint || generics[0].lifetimeKeyword ||
+        stmt.parameters().empty())
+      return false;
+  } else if (!generics.empty())
+    return false;
+  const auto scalar = [&](const TypeRef &type) {
+    if (type.name.segments.size() != 1 || !type.arguments.empty())
+      return false;
+    const auto &token = type.name.first();
+    return instanceAnalysisActive ? token.lexeme == generics[0].name.lexeme
+                                  : token.kind == TokenKind::INT;
+  };
+  if (!scalar(stmt.returnType()))
+    return false;
+
+  std::string key = instanceAnalysisActive ? "instance:" : "function:";
+  const auto append = [&](const Token &token) {
+    if (token.generated || token.expansion || token.lexeme.empty() ||
+        token.lexeme.size() > 128 || key.size() > 3800)
+      return false;
+    key += std::to_string(token.lexeme.size()) + ":" + token.lexeme;
+    return true;
+  };
+  key += std::to_string(currentSourceUnit) + ":";
+  if (!append(stmt.returnType().name.first()) || !append(stmt.name()) ||
+      !append(returned->keyword()))
+    return false;
+  for (const auto &parameter : stmt.parameters()) {
+    const auto *binding = semanticModel.findBinding(parameter);
+    if (!binding || binding->type != SemanticType::Int32 ||
+        parameter.mutability == Mutability::Mutable || parameter.hasDefault() ||
+        parameter.pack || !scalar(parameter.type) || !append(parameter.name))
+      return false;
+  }
+  key += "|";
+  std::vector<const Expr *> tree;
+  const auto collect = [&](auto &self, const Expr *expr,
+                           unsigned depth) -> bool {
+    if (!expr || depth > 32 || tree.size() >= 64)
+      return false;
+    if (const auto *variable = exprAs<Variable>(expr)) {
+      const auto *symbol = resolve(variable->name());
+      if (!symbol || symbol->type != SemanticType::Int32 || symbol->constant ||
+          !std::ranges::any_of(stmt.parameters(),
+                               [&](const Parameter &p) {
+                                 return &p == symbol->parameterDeclaration;
+                               }) ||
+          !append(variable->name()))
+        return false;
+    } else if (const auto *literal = exprAs<LiteralExpr>(expr)) {
+      const auto &token = literal->token();
+      if (token.kind != TokenKind::INT_LITERAL ||
+          token.numericSuffix != NumericSuffix::None || !append(token))
+        return false;
+    } else if (const auto *binary = exprAs<Binary>(expr)) {
+      const auto &op = binary->oper();
+      if ((op.lexeme != "+" && op.lexeme != "-" && op.lexeme != "*" &&
+           op.lexeme != "/" && op.lexeme != "%") ||
+          !append(op) || !self(self, binary->left().get(), depth + 1) ||
+          !self(self, binary->right().get(), depth + 1))
+        return false;
+    } else
+      return false;
+    tree.push_back(expr);
+    return tree.size() <= 64;
+  };
+  if (!collect(collect, returned->value().get(), 0))
+    return false;
+  throwIfCancelled();
+  const auto cached = applicationBodies->lookup(key);
+  if (!cached || cached->size() != tree.size()) {
+    countWork(WorkKind::SemanticFunctionBody);
+    const auto before = diagnostics.size();
+    analyze(stmt.body()->statements());
+    if (diagnostics.size() != before)
+      return true;
+    ApplicationAnswer answer;
+    for (const auto *expr : tree) {
+      const auto *info = semanticModel.findExpression(*expr);
+      if (!info || info->type != SemanticType::Int32 ||
+          semanticModel.findImmediateInvocation(*expr) ||
+          semanticModel.findOperator(*expr) ||
+          semanticModel.findConstruction(*expr) ||
+          semanticModel.findExpressionAlias(*expr))
+        return true;
+      ApplicationExpression stored;
+      if (const auto value = semanticModel.findConstant(*expr)) {
+        const auto *integer = std::get_if<ConstantInteger>(&*value);
+        if (!integer)
+          return true;
+        stored.constant = *integer;
+      }
+      stored.contextual = semanticModel.isContextualIntegerOperand(*expr);
+      answer.push_back(stored);
+    }
+    applicationBodies->stage(std::move(key), std::move(answer));
+    return true;
+  }
+
+  semanticModel.recordFullExpression(*returned, returned->value());
+  for (std::size_t index = 0; index < tree.size(); ++index) {
+    const auto &expr = *tree[index];
+    const auto &fact = (*cached)[index];
+    if (fact.contextual)
+      semanticModel.recordContextualIntegerOperand(expr);
+    if (exprAs<Variable>(&expr)) {
+      // Bind places, symbol references and occurrences to this scope.
+      (void)analyze(expr);
+      continue;
+    }
+    const auto info = classifyExpression(expr, SemanticType::Int32);
+    semanticModel.record(expr, info);
+    if (fact.constant)
+      semanticModel.recordConstant(expr, *fact.constant);
+    semanticModel.recordDefinedFailure(expr,
+                                       classifyDefinedFailure(expr, info));
+    const auto token = expressionToken(expr);
+    semanticModel.recordOccurrence(
+        {.sourceUnit = currentSourceUnit,
+         .span = tokenSpan(token),
+         .kind = SemanticOccurrenceKind::Expression,
+         .roles = OccurrenceRole::Reference | OccurrenceRole::Read,
+         .name = token.lexeme,
+         .type = info.type,
+         .traits = info.traits,
+         .access = info.access});
+  }
+  applicationBodies->stage(std::move(key), *cached);
+  currentType = currentReturnType;
+  if (workMetrics) {
+    if (instanceAnalysisActive)
+      ++workMetrics->applicationInstanceBodyHits;
+    else
+      ++workMetrics->applicationBodyHits;
+  }
+  return true;
+}
+
 auto SemanticVisitor::Impl::analyzeFunctionBody(
     const FunctionDecl &stmt, const FunctionInfo *functionInfo,
     bool declarationErrors, bool constexprDeclarationValid,
     bool explainMissingReturnAfterBody, const BlockStmt *editedBody) -> void {
-  countWork(WorkKind::SemanticFunctionBody);
   struct SyntaxTypeScope {
     bool &flag;
     bool saved;
@@ -4790,7 +4950,12 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
   // A function body owns the parameter scope, so do not add another scope.
   const auto &statements =
       (editedBody ? editedBody : stmt.body().get())->statements();
-  analyze(statements);
+  if (!applicationBodies || editedBody || declarationErrors || !functionInfo ||
+      diagnostics.size() != bodyDiagnosticStart ||
+      !analyzeApplicationReturn(stmt)) {
+    countWork(WorkKind::SemanticFunctionBody);
+    analyze(statements);
+  }
   if (explainMissingReturnAfterBody && functionInfo != nullptr)
     reportMissingFunctionReturnBorrowSummary(stmt, *functionInfo);
   const FlowSummary functionFlow = summarizeFlow(statements);

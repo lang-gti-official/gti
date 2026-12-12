@@ -1,4 +1,5 @@
 #include "gti/frontend_cache.h"
+#include "application_body_cache.h"
 
 #include <algorithm>
 #include <functional>
@@ -113,9 +114,26 @@ public:
     parseEntries.erase(entry);
   }
 
+  std::size_t entries() const {
+    return lexEntries.size() + parseEntries.size() + (application ? 1 : 0);
+  }
+
+  void dropApplication() {
+    if (application)
+      estimatedBytes -= application->estimatedBytes;
+    application.reset();
+  }
+
   void evict() {
-    while (lexEntries.size() + parseEntries.size() > limits.maximumEntries ||
+    while (entries() > limits.maximumEntries ||
            estimatedBytes > limits.maximumEstimatedBytes) {
+      if (application &&
+          (lexEntries.empty() || applicationUse < lexEntries.front().lastUse) &&
+          (parseEntries.empty() ||
+           applicationUse < parseEntries.front().lastUse)) {
+        dropApplication();
+        continue;
+      }
       const bool evictLex =
           parseEntries.empty() ||
           (!lexEntries.empty() &&
@@ -128,6 +146,9 @@ public:
     }
   }
 
+  std::shared_ptr<const ApplicationGeneration> application;
+  std::uint64_t applicationUse = 0;
+  std::uint64_t applicationTicket = 0;
   FrontendCacheLimits limits;
   mutable std::mutex mutex;
   std::uint64_t clock = 0;
@@ -146,6 +167,55 @@ FrontendCache::FrontendCache(FrontendCacheLimits limits)
     : impl(std::make_unique<Impl>(limits)) {}
 
 FrontendCache::~FrontendCache() = default;
+
+ApplicationBodyRequest::ApplicationBodyRequest(FrontendCache &owner,
+                                               std::string context)
+    : cache(owner) {
+  pending.context = std::move(context);
+  pending.estimatedBytes = sizeof(pending) + pending.context.capacity();
+  auto &impl = *cache.impl;
+  std::lock_guard lock(impl.mutex);
+  ticket = ++impl.applicationTicket;
+  if (impl.application && impl.application->context == pending.context) {
+    previous = impl.application;
+    impl.applicationUse = ++impl.clock;
+  }
+}
+
+const ApplicationAnswer *
+ApplicationBodyRequest::lookup(const std::string &key) const {
+  if (!previous)
+    return nullptr;
+  const auto found = previous->answers.find(key);
+  return found == previous->answers.end() ? nullptr : &found->second;
+}
+
+void ApplicationBodyRequest::stage(std::string key, ApplicationAnswer answer) {
+  if (pending.answers.size() >= 256)
+    return;
+  const auto bytes = sizeof(decltype(pending.answers)::value_type) +
+                     4 * sizeof(void *) + key.capacity() +
+                     sizeof(ApplicationExpression) * answer.capacity();
+  if (pending.estimatedBytes + bytes <=
+          cache.impl->limits.maximumEstimatedBytes &&
+      pending.answers.try_emplace(std::move(key), std::move(answer)).second)
+    pending.estimatedBytes += bytes;
+}
+
+void ApplicationBodyRequest::publish() {
+  if (pending.answers.empty())
+    return;
+  auto &impl = *cache.impl;
+  std::lock_guard lock(impl.mutex);
+  if (ticket != impl.applicationTicket)
+    return;
+  impl.dropApplication();
+  impl.application =
+      std::make_shared<const ApplicationGeneration>(std::move(pending));
+  impl.estimatedBytes += impl.application->estimatedBytes;
+  impl.applicationUse = ++impl.clock;
+  impl.evict();
+}
 
 std::optional<CachedLexedSource>
 FrontendCache::lookupLexed(const FrontendUnitCacheKey &key,
@@ -262,6 +332,8 @@ void FrontendCache::storeParsed(FrontendUnitCacheKey key,
 
 void FrontendCache::invalidate(std::string_view canonicalPath) {
   const std::lock_guard lock(impl->mutex);
+  ++impl->applicationTicket;
+  impl->dropApplication();
   for (auto entry = impl->lexEntries.begin();
        entry != impl->lexEntries.end();) {
     if (entry->key.canonicalPath == canonicalPath) {
@@ -284,7 +356,7 @@ void FrontendCache::invalidate(std::string_view canonicalPath) {
 
 FrontendCacheStats FrontendCache::stats() const {
   const std::lock_guard lock(impl->mutex);
-  return {.entries = impl->lexEntries.size() + impl->parseEntries.size(),
+  return {.entries = impl->entries(),
           .estimatedBytes = impl->estimatedBytes,
           .limits = impl->limits};
 }

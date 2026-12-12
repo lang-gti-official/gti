@@ -2,6 +2,7 @@
 #include "gti/ast_clone.h"
 #include "gti/background_release.h"
 
+#include "application_body_cache.h"
 #include "diagnostic_registry.h"
 #include "gti/compiled_template_body.h"
 #include "gti/diagnostic.h"
@@ -2188,6 +2189,19 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
         requireDefinitions, trustedBodies, options.sourceDebugProfile,
         semanticLimits);
     SemanticVisitor &semantic = *semanticOwner;
+    std::optional<ApplicationBodyRequest> application;
+    if (options.cache && options.reuseApplicationBodies && result.sourceValid &&
+        result.syntaxValid && !options.completionOffset &&
+        options.rawPointerAudit == RawPointerAuditMode::Off &&
+        options.sourceDebugProfile == SourceDebugProfile::None &&
+        frontendCacheContext.size() <= 65536) {
+      application.emplace(
+          *options.cache,
+          frontendCacheContext +
+              (options.toolingOccurrences ? "\neditor" : "\nbuild") +
+              (requireDefinitions ? "\ndefinitions" : "\nsignatures"));
+      semantic.setApplicationBodies(&*application);
+    }
     semantic.requireFunctionBodies(requiredBodies);
     semantic.setEnumSwitchCaseSuggestions(options.suggestEnumSwitchCases);
     semantic.setCancellation(options.cancellation);
@@ -2489,6 +2503,13 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
         result.hir = {};
         break;
       }
+      if (application && result.canGenerateCode() &&
+          result.diagnostics.empty() && !result.hadSuppressedDiagnostics &&
+          !result.cancelled &&
+          !(options.cancellation &&
+            options.cancellation->load(std::memory_order_relaxed)))
+        application->publish();
+      semantic.setApplicationBodies(nullptr);
       result.semantics = semantic.takeModel();
       if (options.retainBodyQueryContext) {
         semantic.detachBodyQueryContext();

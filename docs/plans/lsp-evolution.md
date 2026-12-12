@@ -121,6 +121,13 @@ References and rename must fail closed when identity or coverage is incomplete.
 
 ### 3. Make repeated frontend analysis measurable and reusable - implemented
 
+[RFC 0017 stage 4](https://github.com/lang-gti-official/rfcs/pull/18) covers
+closed integer returns. The application body reuse regressions compare
+fresh body counts, diagnostics and occurrences across a sibling error,
+undo and another repair. The protocol fixture checks publication and a
+shifted definition. Measuring end-to-end latency on larger projects and
+proving dependencies for call-bearing bodies remain open.
+
 The end-to-end `scripts/lsp_benchmark.py` workload now measures cold diagnostics,
 root-only edit diagnostics, dirty dependency/dependant analysis, semantic
 tokens, hover, completion, cancellation, and superseded generations. Its

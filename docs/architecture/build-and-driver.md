@@ -2125,6 +2125,12 @@ configuration flag set alongside target and source-graph inputs. A manifest
 describes package/target policy; it does not replace `SourceGraph` or flatten
 GTI visibility.
 
+In-process coordinators passing the same `FrontendReuse::parses` through
+`CompilationRequest::withFrontendReuse` also share the compiler's
+[checked integer return cache](semantic-analysis.md#application-return-reuse).
+Separate CLI processes start cold. No build record, package format or object
+selection rule changes.
+
 ### Workspaces And Local Source Dependencies
 
 Manifest schema version 1 accepts a bounded local package graph:

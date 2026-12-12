@@ -13803,15 +13803,15 @@ int main() {
 
 
 def test_constructor_text_storage_tooling(executable, root):
-    # Storing a view formal makes it an ownerless-text requirement of `store`;
-    # the caller that passes owner-dependent text is the one rejected.
+    # The local store is valid. Changing the owner while the constructed
+    # label is still borrowed is diagnosed at the mutation by MIR.
     source = '''import std.string;
 struct Label {
   std::string_view text;
   Label(std::string_view input) : text(input) {}
 };
 void store(std::string_view dynamic) { Label label{dynamic}; }
-void call() { std::string owned = std::string("x"); /*😀*/ store(owned.view()); }
+void call() { mut std::string owned = std::string("x"); /*😀*/ Label label{owned.view()}; owned.clear(); store(label.text); }
 '''
     path = root / "constructor-text-storage.gti"
     path.write_text(source, encoding="utf-8")
@@ -13831,14 +13831,16 @@ void call() { std::string owned = std::string("x"); /*😀*/ store(owned.view())
             and message["params"].get("uri") == uri
             and message["params"].get("version") == 1)["params"]
         diagnostic = next(item for item in published["diagnostics"]
-                          if item.get("code") == "GTI-S2045")
-        argument = source.index("owned.view()")
-        assert diagnostic["range"]["start"]["line"] == lsp_position(source, argument)["line"], diagnostic
-        assert lsp_position(source, argument)["character"] <= diagnostic["range"]["start"]["character"], diagnostic
-        assert "requiring ownerless text input" in diagnostic["message"], diagnostic
-        assert any("requires ownerless text" in item["message"]
-                   for item in diagnostic.get("relatedInformation", [])), diagnostic
-        fixed = source.replace("store(owned.view())", 'store("literal")')
+                          if item.get("code") == "GTI-S2017")
+        assert diagnostic["range"]["start"] == lsp_position(source, source.index("owned.clear")), diagnostic
+        assert "reference borrowed from it may still be live" in diagnostic["message"], diagnostic
+        related = diagnostic.get("relatedInformation", [])
+        assert any("Retained borrow originates here" in item["message"]
+                   and item["location"]["uri"] == uri for item in related), diagnostic
+        assert any("borrowed value is used later" in item["message"]
+                   for item in related), diagnostic
+        fixed = source.replace("owned.clear(); store(label.text);",
+                               "store(label.text); owned.clear();")
         session.send({"jsonrpc": "2.0", "method": "textDocument/didChange",
                       "params": {"textDocument": {"uri": uri, "version": 2},
                                  "contentChanges": [{"text": fixed}]}})

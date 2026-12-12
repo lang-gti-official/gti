@@ -97,6 +97,10 @@ void SemanticVisitor::setCancellation(const std::atomic<bool> *cancellation) {
   impl->cancellation = cancellation;
 }
 
+void SemanticVisitor::setApplicationBodies(ApplicationBodyRequest *request) {
+  impl->applicationBodies = request;
+}
+
 void SemanticVisitor::setConstantEvaluationReuse(bool reuse) {
   impl->reuseConstantEvaluations = reuse;
 }

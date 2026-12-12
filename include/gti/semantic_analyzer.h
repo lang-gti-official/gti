@@ -215,6 +215,7 @@ public:
 
 private:
   friend class Frontend;
+  void setApplicationBodies(class ApplicationBodyRequest *request);
   friend class EditorBodyDiagnostics;
   void detachBodyQueryContext();
   // A foreground semantic query for an edit confined to a single body.
