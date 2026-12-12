@@ -13,25 +13,25 @@ struct Request {
 };
 
 handler erased(std::string_view text) {
-  return handler(async [text](int32_t n) -> int32_t { return n + int32_t(text.size()); });  //~ ERROR GTI-S2018
+  return handler(async [text](int32_t n) -> int32_t { return n + int32_t(text.size()); });  //~ ERROR GTI-S2019
 }
 handler moved(std::string_view text) {
   auto lambda = async [view = text](int32_t n) -> int32_t { return n + int32_t(view.size()); };
-  return handler(std::move(lambda));  //~ ERROR GTI-S2018
+  return handler(std::move(lambda));  //~ ERROR GTI-S2019
 }
 // The text may be deeper in what the lambda captured.
 handler nested(std::string_view text) {
   auto inner = [text]() -> int32_t { return int32_t(text.size()); };
-  return handler(async [inner](int32_t n) -> int32_t { return n + inner(); });  //~ ERROR GTI-S2018
+  return handler(async [inner](int32_t n) -> int32_t { return n + inner(); });  //~ ERROR GTI-S2019
 }
 handler in_class(Request request) {
-  return handler(async [request](int32_t n) -> int32_t { return n + int32_t(request.path.size()); });  //~ ERROR GTI-S2018
+  return handler(async [request](int32_t n) -> int32_t { return n + int32_t(request.path.size()); });  //~ ERROR GTI-S2019
 }
 void move_only(std::string_view text) {
-  std::move_only_function<std::task<int32_t>(int32_t)> call{async [text](int32_t n) -> int32_t { return n + int32_t(text.size()); }};  //~ ERROR GTI-S2018
+  std::move_only_function<std::task<int32_t>(int32_t)> call{async [text](int32_t n) -> int32_t { return n + int32_t(text.size()); }};  //~ ERROR GTI-S2019
 }
 void in_container(mut std::vector<handler>& handlers, std::string_view text) {
-  handlers.push_back(handler(async [text](int32_t n) -> int32_t { return n + int32_t(text.size()); }));  //~ ERROR GTI-S2018
+  handlers.push_back(handler(async [text](int32_t n) -> int32_t { return n + int32_t(text.size()); }));  //~ ERROR GTI-S2019
 }
 class route {
   handler call;
@@ -39,11 +39,11 @@ public:
   route(handler call) : call(std::move(call)) {}
 };
 route in_field(std::string_view text) {
-  return route(handler(async [text](int32_t n) -> int32_t { return n + int32_t(text.size()); }));  //~ ERROR GTI-S2018
+  return route(handler(async [text](int32_t n) -> int32_t { return n + int32_t(text.size()); }));  //~ ERROR GTI-S2019
 }
 // The rule is not about tasks: no owner keeps the text of a plain lambda.
 std::function<int32_t()> plain(std::string_view text) {
-  return std::function<int32_t()>([text]() -> int32_t { return int32_t(text.size()); });  //~ ERROR GTI-S2018
+  return std::function<int32_t()>([text]() -> int32_t { return int32_t(text.size()); });  //~ ERROR GTI-S2019
 }
 
 // Nor is it about the library's wrappers.

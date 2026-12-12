@@ -2840,9 +2840,12 @@ private:
   [[nodiscard]] bool textPublicationOwner(const SemanticType &type) const;
   // A publishable class with a text path under it: a text field, a text
   // payload of a payload-enum field, or such a class in a field or payload.
-  // A dependent value of it nests its paths (L-OWN-02 phase 3).
+  // A dependent value of it nests its paths (L-OWN-02 phase 3). The
+  // polymorphic-storage guard also walks arrays and pointer pointees before
+  // erasing a model whose fields may retain a borrow.
   [[nodiscard]] bool nestedTextClass(const SemanticType &type,
-                                     std::size_t depth = 0) const;
+                                     std::size_t depth = 0,
+                                     bool includePolymorphic = false) const;
   // Whether a payload or field of `type` holds text: it is text, or a
   // nested text class.
   [[nodiscard]] bool holdsText(const SemanticType &type) const;

@@ -1,0 +1,13 @@
+// An opaque address cannot erase a separate text view's owner.
+import std.string;
+[[c_opaque]] struct NativeHandle;
+struct Mixed {
+  NativeHandle* raw = nullptr;
+  std::string_view view;
+  Mixed(std::string_view view) : view(view) {}
+};
+Mixed escape() {
+  std::string owner{"short"};
+  return Mixed(owner.view());  //~ ERROR GTI-S2017
+}
+int main() { auto value = escape(); return value.view.empty() ? 1 : 0; }

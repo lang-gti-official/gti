@@ -1,0 +1,33 @@
+// A span element that contains a view still cannot escape through insert.
+import std.span;
+import std.string;
+import std.vector;
+
+struct Item {
+  std::string_view text;
+  Item(std::string_view text) : text(text) {}
+};
+
+struct Rules {
+  mut std::vector<Item> stored{};
+  Rules() = default;
+
+  void add(std::span<Item> values) mut {
+    for (auto& value : values) {
+      this.stored.insert(this.stored.size(), value);
+    }
+  }
+
+  void refine() mut {
+    std::string owner{"short"};
+    mut std::vector<Item> values{};
+    values.push_back(Item(owner.view()));
+    this.add(values.as_span());  //~ ERROR GTI-S2045
+  }
+};
+
+int main() {
+  mut Rules rules{};
+  rules.refine();
+  return 0;
+}

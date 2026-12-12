@@ -17226,6 +17226,7 @@ exactPolymorphicStorageIntrinsicContract(const MirProgram &program,
         model->compilerCapability != CompilerCapabilityTypeKind::None ||
         model->requiresActiveCleanup || model->requiresActiveDropState ||
         model->traits.containsBorrowedState ||
+        !mirConcretePayloadHasNoBorrow(program, *model) ||
         model->moveConstructor != SpecialMemberStatus::Generated ||
         mirTypeRelocationKind(program, model->type) ==
             RelocationKind::Unavailable ||

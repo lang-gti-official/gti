@@ -955,9 +955,11 @@ Align>` capability from `std.polymorphic`, plus an ordinary
 model into the slot only when the compiler-bound structural constraint
 `inline_polymorphic_payload` holds: a concrete class publicly derived from the
 polymorphic interface, failure-free relocation, no active cleanup (no source
-destructor and no owning field), no checked borrowed state, and no concurrency
-capability beyond the interface's. Those facts make every slot operation
-failure-free and cleanup-inert, so the slot needs no failure-aware cleanup
+destructor and no owning field), no checked borrowed state or retained text,
+and no concurrency capability beyond the interface's. Nested array and pointer
+fields are checked before a model can be erased. A reference in the interface's
+invocation signature is not stored by the slot. Those facts make every slot
+operation failure-free and cleanup-inert, so the slot needs no failure-aware cleanup
 recipe; it is movable and move-assignable while optional's slot is not. The
 library chooses inline placement with an `if constexpr` over that concept and
 a runtime `std::layout_of` comparison, which the native compiler folds.
@@ -975,8 +977,9 @@ MIR verification re-proves each of the five operations: the exact capability
 class and staged storage place, the interface result and owner-tied loan for
 reads, no failure edge, and for construction one completed payload of a
 concrete, cleanup-inert, relocatable class whose recorded base chain reaches
-the interface. Violated private preconditions (an engaged construction or a
-payload larger than the native slot) trap rather than produce defined failure,
+the interface. Its concrete fields and bases must hold no checked borrow before
+the slot is treated as borrow-free. Violated private preconditions (an engaged
+construction or a payload larger than the native slot) trap rather than produce defined failure,
 because application code cannot name the capability.
 
 The C++ representation stores the payload bytes, a pointer to one constant

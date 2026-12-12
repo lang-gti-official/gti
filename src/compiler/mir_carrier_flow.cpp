@@ -1484,11 +1484,13 @@ bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
     if (isPassiveScalarValueType(*type) || !visited.insert(type).second)
       continue;
     switch (type->kind) {
-    // A function type or signature names code, and a null pointer or a
-    // void argument names nothing; none carries state.
+    // A function item, native function or signature names code, and a null
+    // pointer or void argument names nothing; none carries state.
     case SemanticType::Void:
     case SemanticType::Function:
+    case SemanticType::FunctionItem:
     case SemanticType::FunctionSignature:
+    case SemanticType::NativeFunction:
     case SemanticType::NullPtr:
       continue;
     case SemanticType::Array:
@@ -1496,6 +1498,15 @@ bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
     case SemanticType::UniqueOwner:
       if (type->arguments.size() != 1)
         return false;
+      // An opaque C handle is address-only in safe GTI. Its unrepresented
+      // pointee is never read through this pointer without an unsafe call.
+      if (type->kind == SemanticType::RawPointer &&
+          type->arguments.front().kind == SemanticType::Class) {
+        const auto *pointee = findMirClassByType(
+            program, type->arguments.front(), MirClassTypeMatch::First);
+        if (pointee && pointee->cOpaqueHandle)
+          continue;
+      }
       // A unique allocation cannot keep checked borrowed state (GTI-S2018),
       // so a derived object behind an owner of a polymorphic class adds no
       // borrow to what that class's own members hold, as a Rust
@@ -1551,28 +1562,22 @@ bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
           record->unionLayout || record->lifecycleBoundBorrowCarrier ||
           record->mutexGuardBorrowCarrier)
         return false;
+      // The trusted slot's construct verifier admits only completed payloads
+      // with no stored borrow. Do not treat its interface's invocation
+      // arguments as stored state or enumerate dynamic cleanup selections.
+      if (record->compilerCapability ==
+          CompilerCapabilityTypeKind::PolymorphicStorage)
+        continue;
       // An indirect polymorphic value can denote any implementation.
-      // Visit every concrete alternative once, including inline slots.
-      const bool slot = record->compilerCapability ==
-                        CompilerCapabilityTypeKind::PolymorphicStorage;
-      if (slot || ((record->polymorphic || record->abstract) &&
-                   !ownedPolymorphic && inexact.contains(type))) {
-        if (slot && type->arguments.size() != 1)
-          return false;
-        const auto *view =
-            slot ? findMirClassByType(program, type->arguments.front(),
-                                      MirClassTypeMatch::First)
-                 : &*record;
-        if (!view)
-          return false;
+      // Visit every concrete alternative once.
+      if ((record->polymorphic || record->abstract) && !ownedPolymorphic &&
+          inexact.contains(type)) {
         const auto &choices = context.selections();
-        const auto found = choices.concrete.find(view->id);
+        const auto found = choices.concrete.find(record->id);
         if (!choices.complete || found == choices.concrete.end())
           return false;
         for (const auto id : found->second)
           pending.push_back(&program.findClassInstance(id)->type);
-        if (slot)
-          continue;
       }
       switch (record->compilerCapability) {
       // Scheduler wakers are trivial runtime handles. Task frame
@@ -1601,14 +1606,27 @@ bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
         if (!field.staticText)
           pending.push_back(&field.type);
       for (const auto &argument : type->arguments)
-        if (argument.kind != SemanticType::Class ||
-            std::none_of(record->declaredFields.begin(),
-                         record->declaredFields.end(), [&](const auto &field) {
-                           return field.type.kind ==
-                                      SemanticType::UniqueOwner &&
-                                  field.type.arguments.size() == 1 &&
-                                  field.type.arguments.front() == argument;
-                         })) {
+        if (!(ownedPolymorphic && type == &root &&
+              (record->polymorphic || record->abstract)) &&
+            (argument.kind != SemanticType::Class ||
+             std::none_of(
+                 record->declaredFields.begin(), record->declaredFields.end(),
+                 [&](const auto &field) {
+                   if (field.type.kind == SemanticType::UniqueOwner &&
+                       field.type.arguments.size() == 1 &&
+                       field.type.arguments.front() == argument)
+                     return true;
+                   const auto *storage =
+                       field.type.kind == SemanticType::Class
+                           ? findMirClassByType(program, field.type,
+                                                MirClassTypeMatch::First)
+                           : nullptr;
+                   return storage &&
+                          storage->compilerCapability ==
+                              CompilerCapabilityTypeKind::PolymorphicStorage &&
+                          field.type.arguments.size() == 1 &&
+                          field.type.arguments.front() == argument;
+                 }))) {
           pending.push_back(&argument);
           inexact.insert(&argument);
         }
@@ -1787,6 +1805,15 @@ bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
       if (type->arguments.size() != 1 ||
           type->arguments.front().kind == SemanticType::Void)
         return true;
+      // An opaque C handle exposes only its address. Safe GTI has no
+      // represented pointee storage in which to publish a checked borrow.
+      if (type->kind == SemanticType::RawPointer &&
+          type->arguments.front().kind == SemanticType::Class) {
+        const auto *pointee = findMirClassByType(
+            program, type->arguments.front(), MirClassTypeMatch::First);
+        if (pointee && pointee->cOpaqueHandle)
+          continue;
+      }
       pending.emplace_back(&type->arguments.front(), true);
       continue;
     case SemanticType::Enum: {
@@ -3261,6 +3288,14 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         const auto destination =
             operandStorage(body, state, instruction.operands[1]);
         const auto sourceContents = [&](bool expired) -> Fact {
+          // An owned initialization writes a completed value. A proof that
+          // its exact type cannot hold a borrow also proves the write cannot
+          // retain the access used to copy that value. Apply this to symbolic
+          // summaries too, so a copy from a span does not become a false
+          // parameter-to-receiver store effect.
+          if (!ownedRelocation &&
+              holdsNoBorrow(context, instruction.operands[2].type, false, true))
+            return empty();
           if (!ownedRelocation)
             return operandFact(body, state, instruction.operands[2], expired);
           const auto source =
@@ -6511,6 +6546,32 @@ bool mirTextOnlyType(const SemanticType &type) {
 
 bool mirTypeMayHoldBorrow(const MirProgram &program, const SemanticType &type) {
   return mayStoreBorrow(program, type, true);
+}
+
+bool mirConcretePayloadHasNoBorrow(const MirProgram &program,
+                                   const MirClassInstance &model) {
+  AnalysisContext context{.program = &program};
+  std::set<HirClassInstanceId> visited;
+  const auto inspect = [&](const auto &self,
+                           const MirClassInstance &record) -> bool {
+    if (!visited.insert(record.id).second)
+      return true;
+    if (record.compilerCapability != CompilerCapabilityTypeKind::None ||
+        record.unionLayout || record.cOpaqueHandle ||
+        record.lifecycleBoundBorrowCarrier || record.mutexGuardBorrowCarrier)
+      return false;
+    for (const auto &field : record.declaredFields)
+      if (!field.staticText && !holdsNoBorrow(context, field.type, false, true))
+        return false;
+    for (const auto *bases : {&record.bases, &record.structuralBases})
+      for (const auto &base : *bases) {
+        const auto *parent = program.findClassInstance(base.instance);
+        if (!parent || !self(self, *parent))
+          return false;
+      }
+    return true;
+  };
+  return inspect(inspect, model);
 }
 
 struct MirCarrierAnalysis::Impl {

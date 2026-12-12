@@ -1566,6 +1566,17 @@ does not read its referent. For indirect polymorphic values, a borrow-free
 classification requires complete knowledge of the selectable types. Cleanup
 effects include the union of their destructor targets. An async waker is a
 trivial scheduler handle. Frame dependencies stay with the task or group.
+The compiler-owned polymorphic slot has a narrower construction contract:
+MIR verifies each concrete payload's fields and bases hold no borrow, so
+invocation-only reference parameters do not count as stored state. An opaque
+native handle pointer is address-only; it contributes no checked borrow to a
+containing value. A separate view or reference field still contributes one.
+
+For an owned initialization, a proof that the exact completed source type
+cannot hold a borrow makes the stored dependency set empty, including in
+symbolic call summaries. Copying such an element from a span into a vector
+therefore does not turn the span's access into a receiver store. Borrow-carrying
+elements still retain their source dependencies.
 
 Program v66/body v58 split represented plain owning assignment into
 `CleanupBeforeAssign` and its paired `Assign`. The preparation carries the
