@@ -3472,10 +3472,12 @@ private:
         break;
       if (std::find(loan->carriers.begin(), loan->carriers.end(),
                     place->binding) != loan->carriers.end() &&
-          std::none_of(consumed.begin(), consumed.end(), [&](auto obligation) {
-            const auto *drop = output.findDropObligation(obligation);
-            return drop && drop->place == place->id;
-          }) &&
+          std::none_of(consumed.begin(), consumed.end(),
+                       [&](auto obligation) {
+                         const auto *drop =
+                             output.findDropObligation(obligation);
+                         return drop && drop->place == place->id;
+                       }) &&
           observingCarrier(place->type))
         return true;
     }
