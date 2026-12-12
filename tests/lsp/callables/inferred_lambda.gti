@@ -1,0 +1,9 @@
+// The editor knows the result type and preserves the omitted arrow.
+//@ hover @value: int32_t
+//@ formatting: [](int& x) {
+int main() {
+  auto copy = [](int& x) { return x; };
+  int n = 2;
+  auto result = copy(n);
+  return /*@value*/result - 2;
+}

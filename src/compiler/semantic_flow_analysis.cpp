@@ -5332,6 +5332,33 @@ auto SemanticVisitor::Impl::recordBindingSymbol(
     qualified = qualifiedName(owner.namespaceScope,
                               owner.name.lexeme + "::" + name.lexeme);
   }
+  // A dependent branch can leave a lambda's result undecided until
+  // instantiation. Keep the callable shape for symbolic checking, but
+  // publish the same declaration marker as for other inferred locals.
+  // This also covers a second closure capturing the first one.
+  if (!instanceAnalysisActive &&
+      (bindingKind == SemanticBindingKind::LocalVariable ||
+       bindingKind == SemanticBindingKind::LambdaCapture) &&
+      !requestSession.deferredFlowOwners.empty()) {
+    const auto deferredLambda = [&](const auto &self,
+                                    const SemanticType &part) -> bool {
+      if (const auto *result = part.lambdaReturnType();
+          result &&
+          requestSession.deferredFlowOwners.contains(
+              {.kind = ProgramEffectOwnerKind::Lambda, .id = part.lambdaId}) &&
+          (*result == SemanticType::Unknown ||
+           (isAsyncTaskType(*result) && result->arguments.size() == 1 &&
+            result->arguments.front() == SemanticType::Unknown)))
+        return true;
+      return std::any_of(part.arguments.begin(), part.arguments.end(),
+                         [&](const auto &arg) { return self(self, arg); });
+    };
+    if (deferredLambda(deferredLambda, type))
+      return recordToolingSymbol(name, bindingSymbolKind(bindingKind),
+                                 std::move(qualified), SemanticType::Unknown,
+                                 mutableBinding, true, AccessModifier::Public,
+                                 staticMember, internalLinkage, false, true);
+  }
   return recordToolingSymbol(name, bindingSymbolKind(bindingKind),
                              std::move(qualified), type, mutableBinding, true,
                              (bindingKind == SemanticBindingKind::Field ||

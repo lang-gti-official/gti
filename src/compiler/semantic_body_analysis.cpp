@@ -6360,7 +6360,23 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
   if (lambdaDepth == 0 && currentFunctionDeclaration != nullptr && currentClass)
     validateReturnedFieldRegion(*currentFunctionDeclaration, *currentClass,
                                 stmt.value());
-  if (currentReturnType == SemanticType::Void) {
+  const bool infer = currentLambdaReturn &&
+                     currentLambdaReturn->declaration->infersReturnType();
+  // Bare returns participate even for default-constructible classes, for
+  // which an explicitly typed return could construct the destination.
+  if (infer && !stmt.value()) {
+    if (currentReturnType == SemanticType::Unknown)
+      currentReturnType = SemanticType::Void;
+    else if (currentReturnType != SemanticType::Void)
+      report(stmt.keyword(),
+             "An inferred lambda cannot mix a bare return "
+             "with a value result of type '" +
+                 typeSpelling(currentReturnType) + "'.",
+             "GTI-S2003");
+    requireInitializedReceiver(stmt.keyword());
+    return;
+  }
+  if (!infer && currentReturnType == SemanticType::Void) {
     if (stmt.value()) {
       const SemanticType valueType = analyze(stmt.value());
       if (valueType != SemanticType::Void &&
@@ -6452,9 +6468,61 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
   // The selected call checks the source's copy/move and borrow obligations.
   const Expr *enclosingReturnValue = contextualReturnValue;
   contextualReturnValue = stmt.value().get();
+  const auto beforeValue = diagnostics.size();
+  // Analyze once, in the live body scope. An earlier return cannot select
+  // a conversion, overload or integer width for a later expression.
   const SemanticType valueType =
-      analyzeInitializer(stmt.value(), currentReturnType, false, true);
+      infer ? analyzeInitializer(stmt.value(), SemanticType::Unknown)
+            : analyzeInitializer(stmt.value(), currentReturnType, false, true);
   contextualReturnValue = enclosingReturnValue;
+  if (infer) {
+    // A terminal expression never supplies a value to the caller.
+    if (expressionNeverReturns(stmt.value().get()))
+      return;
+    if (valueType == SemanticType::Unknown) {
+      // A call to another dependent lambda may not know its result yet.
+      // Preserve that dependency instead of concluding this body is void.
+      if (!instanceAnalysisActive && diagnostics.size() == beforeValue &&
+          ((currentFunctionDeclaration &&
+            !genericParametersFor(*currentFunctionDeclaration).empty()) ||
+           (currentClass &&
+            !classInfo(*currentClass).genericParameters.empty()))) {
+        bodyFlow.deferredGenericFlow = true;
+        requestSession.deferredFlowOwners.insert(currentProgramEffectOwner);
+      }
+      return;
+    }
+    if (valueType.kind == SemanticType::TypeName) {
+      (void)reportTypeUsedAsValue(*stmt.value(), valueType);
+      return;
+    }
+    // Reading a reference place already gives its referent's value type.
+    // Never synthesize a reference contract or let a closure escape here.
+    if (valueType.kind == SemanticType::Reference ||
+        valueType == SemanticType::Function ||
+        valueType.kind == SemanticType::TypePack ||
+        containsLambdaType(valueType)) {
+      report(stmt.keyword(),
+             "Cannot infer a lambda value result of type '" +
+                 typeSpelling(valueType) + "'.",
+             "GTI-S2027");
+      return;
+    }
+    if (currentReturnType == SemanticType::Unknown)
+      currentReturnType = valueType;
+    else if (currentReturnType != valueType &&
+             !containsOpenTypeParameter(currentReturnType) &&
+             !containsOpenTypeParameter(valueType)) {
+      report(stmt.keyword(),
+             "Inconsistent lambda return types '" +
+                 typeSpelling(currentReturnType) + "' and '" +
+                 typeSpelling(valueType) + "'.",
+             "GTI-S2003");
+      return;
+    }
+    if (valueType == SemanticType::Void)
+      return;
+  }
   noteDependentTextReturn(stmt.value());
   const bool contextualInitialization =
       recordsDeclarationConversion(*stmt.value());
@@ -12162,32 +12230,38 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   }
   const LambdaId id = sourceIdentity->second.id;
   nextLambdaId = std::max(nextLambdaId, id + 1);
-  if (expr.returnType().name.last().kind == TokenKind::AUTO) {
-    report(expr.returnType().name.last(),
-           "Lambda return types must be explicit; 'auto' return deduction "
-           "is not supported.",
-           "GTI-S2027");
-  } else {
-    validateType(expr.returnType());
-  }
-  // The body's result. An async lambda's call returns its task instead.
-  const SemanticType returnType = typeOf(expr.returnType());
-  if (returnType.kind == SemanticType::FunctionSignature) {
-    report(expr.returnType().name.last(),
-           "A lambda cannot return a function signature; return an owning "
-           "value instead.",
-           "GTI-S2093");
-  }
-  validateOwningPayloadEnumByValueBoundary(
-      returnType, expr.returnType().name.last(), "lambda return", true);
-  if (expr.isAsync()) {
-    checkAsyncLambda(expr, returnType);
-  } else if (returnType.kind != SemanticType::Reference &&
-             containsBorrowedState(returnType)) {
-    report(expr.returnType().name.last(),
-           "Lambda return types cannot carry borrowed state until lambda "
-           "owner-dependency summaries are supported.",
-           "GTI-S2027");
+  // An omitted annotation supplies no contextual type to any return.
+  // Check both spellings against the same callable boundary once known.
+  SemanticType returnType = SemanticType::Unknown;
+  const auto validateResult = [&](const Token &site) {
+    if (returnType.kind == SemanticType::FunctionSignature) {
+      report(site,
+             "A lambda cannot return a function signature; return an owning "
+             "value instead.",
+             "GTI-S2093");
+    }
+    validateOwningPayloadEnumByValueBoundary(returnType, site, "lambda return",
+                                             true);
+    if (expr.isAsync()) {
+      checkAsyncLambda(expr, returnType);
+    } else if (returnType.kind != SemanticType::Reference &&
+               containsBorrowedState(returnType)) {
+      report(site,
+             "Lambda return types cannot carry borrowed state until lambda "
+             "owner-dependency summaries are supported.",
+             "GTI-S2027");
+    }
+  };
+  if (!expr.infersReturnType()) {
+    const auto &site = expr.returnType().name.last();
+    if (site.kind == TokenKind::AUTO) {
+      report(site, "Omit '-> auto' to infer a lambda's value result.",
+             "GTI-S2027");
+    } else {
+      validateType(expr.returnType());
+    }
+    returnType = typeOf(expr.returnType());
+    validateResult(site);
   }
 
   std::vector<SemanticType> parameterTypes;
@@ -12680,6 +12754,14 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   }
   currentLambdaReturn = std::move(lambdaReturn);
   analyze(expr.body());
+  if (expr.infersReturnType()) {
+    // Unselected dependent branches may still supply a result when the
+    // enclosing generic is instantiated. Do not commit them to void.
+    returnType = currentReturnType;
+    if (returnType == SemanticType::Unknown && !bodyFlow.deferredGenericFlow)
+      returnType = SemanticType::Void;
+    validateResult(expr.arrow());
+  }
   const BorrowOriginKind lambdaReturnOrigin = currentLambdaReturn->origin;
   const std::size_t lambdaReturnParameter = currentLambdaReturn->parameter;
   const AccessMode lambdaReturnAccess = currentLambdaReturn->access;

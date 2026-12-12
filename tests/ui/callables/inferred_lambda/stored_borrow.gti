@@ -1,0 +1,11 @@
+// Inference cannot bypass the lambda boundary for values containing a reference.
+struct View {
+  int& item;
+  View(int& item) : item(item) {}
+};
+int main() {
+  auto make = [](int& x) {  //~ ERROR GTI-S2027
+    return View(x);
+  };
+  return 0;
+}

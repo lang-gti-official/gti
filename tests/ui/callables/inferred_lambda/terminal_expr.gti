@@ -1,0 +1,17 @@
+// A return whose expression never completes contributes no type in either order.
+//@ run-pass
+import std.panic;
+
+int both(bool ok) {
+  auto first = [](bool b) {
+    if (!b) return std::panic("no first");
+    return 21;
+  };
+  auto last = [](bool b) {
+    if (b) return 21;
+    return std::panic("no last");
+  };
+  return first(ok) + last(ok);
+}
+
+int main() { return both(true) - 42; }

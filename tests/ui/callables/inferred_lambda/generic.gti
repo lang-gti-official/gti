@@ -1,0 +1,12 @@
+// Replaying a generic body infers the concrete value result independently for each instance.
+//@ run-pass
+T read<T>(T& value) {
+  auto copy = [](T& input) { return input; };
+  return copy(value);
+}
+int main() {
+  int n = 42;
+  bool flag = true;
+  if (!read(flag)) return 1;
+  return read(n) - 42;
+}

@@ -1,0 +1,12 @@
+// A move-only referent cannot be copied or implicitly moved through its borrow.
+struct Owner {
+  Owner() = default;
+  Owner(Owner& other) = delete;
+  Owner(Owner&& other) = default;
+};
+int main() {
+  auto copy = [](Owner& input) {
+    return input;  //~ ERROR GTI-S2003
+  };
+  return 0;
+}
