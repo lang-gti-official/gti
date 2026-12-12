@@ -157,6 +157,13 @@ source and destination together. The destination must map to caller storage
 on every visit and the source must have known, nonempty loan provenance.
 Other effects of an override can remain unknown.
 
+A helper can forward views to a mutable interface receiver without repeating
+the interface lifetime in its own signature. For a void virtual call with
+only text-view arguments, the helper's symbolic retention summary carries
+each view into the caller-supplied receiver when the interface declares all
+those stores and MIR maps every write. The caller must keep each owner live.
+This covers both a whole view and a subview.
+
 Evidence recorded in the branch's commits:
 - Each retirement step kept the UI suite passing and the misuse grid at 0
   holes; retiring the verifier also took the grid from 36 ICEs to 0.

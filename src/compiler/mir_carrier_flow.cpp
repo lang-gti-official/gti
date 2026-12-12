@@ -2457,6 +2457,33 @@ assumedWrites(AnalysisContext &context, const MirBody &body, const State &state,
   return writes;
 }
 
+// A void virtual sink taking only views has one writable input, its
+// receiver. Every view must be covered by both the signature and the
+// modeled writes, even when the particular override stores nothing.
+bool declaresViewSink(const MirFunctionInstance &callee,
+                      const MirRetainingStoreEffects &effects) {
+  if (callee.returnType.kind != SemanticType::Void ||
+      callee.receiverMutability != ReceiverMutability::Mutable ||
+      callee.parameterTypes.empty() ||
+      callee.parameterTypes.size() != callee.parameterBindings.size())
+    return false;
+  for (std::size_t i = 0; i < callee.parameterTypes.size(); ++i) {
+    const auto kind = callee.parameterTypes[i].kind;
+    if (kind != SemanticType::StringView && kind != SemanticType::CString)
+      return false;
+    const MirRetainingStoreEffect write{
+        {MirPlaceRootKind::This, 0},
+        {MirPlaceRootKind::Binding, callee.parameterBindings[i]}};
+    if (std::ranges::find(effects.effects, write) == effects.effects.end() ||
+        !std::ranges::any_of(callee.declaredStores, [&](const auto &store) {
+          return store.permitted && store.assumed && !store.referent &&
+                 store.source == i + 1 && store.destination == 0;
+        }))
+      return false;
+  }
+  return true;
+}
+
 MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                           bool symbolicSummary, EntrySelection entries,
                           const std::vector<bool> *closureContents) {
@@ -3717,6 +3744,21 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           // effect is unknown. They cannot certify the call or its result.
           unmappedWrites =
               !mappedWrites && !hasNoStoreDestination(context, instruction);
+          // Forward the interface's retention obligations through a helper
+          // without using an override body to infer its result or other
+          // effects.
+          if (symbolicSummary && declaredOnly && mappedWrites &&
+              instruction.receiver && writes.size() == effects.effects.size() &&
+              declaresViewSink(*callee, effects)) {
+            const auto receiver =
+                operandStorage(body, state, *instruction.receiver);
+            if (receiver && !receiver->roots.empty() &&
+                std::ranges::all_of(receiver->roots, [&](Root root) {
+                  return root.kind == MirPlaceRootKind::Binding &&
+                         mirCallerStorage(body, root);
+                }))
+              checkedCallEffects = true;
+          }
           for (const auto &[destination, held, expired] : writes) {
             record(result.storeInputs, instruction.id, held);
             auto &targets = result.storeTargets[instruction.id];
