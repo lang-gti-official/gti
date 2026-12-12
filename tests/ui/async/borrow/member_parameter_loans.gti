@@ -1,0 +1,120 @@
+// An async member's task borrows its receiver at the receiver's access and
+// every reference or borrowing argument at that argument's own access until
+// the task is consumed. Meanwhile neither may be used in a conflicting way;
+// after the await both are free again.
+import std.async;
+
+class Buffer {
+  mut int32_t total = 0;
+
+public:
+  Buffer() {}
+  void put(int32_t value) mut { this.total += value; }
+  int32_t peek() { return this.total; }
+};
+
+class Window {
+public:
+  Buffer& buffer;
+  Window(Buffer& buffer) : buffer(buffer) {}
+};
+
+class Meter {
+  mut int32_t seen = 0;
+
+public:
+  Meter() {}
+  async int32_t copy_into(mut Buffer& target, int32_t value) mut {
+    await std::async::yield_now();
+    target.put(value);
+    this.seen += 1;
+    return target.peek();
+  }
+  async int32_t look(Buffer& buffer) {
+    await std::async::yield_now();
+    return buffer.peek() + this.seen;
+  }
+  async int32_t drain(Window window) mut {
+    await std::async::yield_now();
+    this.seen += window.buffer.peek();
+    return this.seen;
+  }
+  void reset() mut { this.seen = 0; }
+  int32_t count() { return this.seen; }
+};
+
+async int32_t mutate_argument_while_reading() {
+  Meter meter{};
+  mut Buffer buffer{};
+  auto pending = meter.look(buffer);
+  buffer.put(1);  //~ ERROR GTI-S2017
+  return await pending;
+}
+
+async int32_t move_argument_while_pending() {
+  Meter meter{};
+  Buffer buffer{};
+  auto pending = meter.look(buffer);
+  Buffer other = std::move(buffer);  //~ ERROR GTI-S2017
+  return await pending;
+}
+
+async int32_t read_argument_while_writing() {
+  mut Meter meter{};
+  mut Buffer buffer{};
+  auto pending = meter.copy_into(buffer, 1);
+  int32_t seen = buffer.peek();  //~ ERROR GTI-S2017
+  return await pending + seen;
+}
+
+async int32_t read_receiver_while_writing() {
+  mut Meter meter{};
+  mut Buffer buffer{};
+  auto pending = meter.copy_into(buffer, 1);
+  int32_t seen = meter.count();  //~ ERROR GTI-S2017
+  return await pending + seen;
+}
+
+async int32_t mutate_receiver_while_reading() {
+  mut Meter meter{};
+  Buffer buffer{};
+  auto pending = meter.look(buffer);
+  meter.reset();  //~ ERROR GTI-S2017
+  return await pending;
+}
+
+async int32_t mutate_carried_referent_while_pending() {
+  mut Meter meter{};
+  mut Buffer buffer{};
+  Window window{buffer};
+  auto pending = meter.drain(window);
+  buffer.put(2);  //~ ERROR GTI-S2017
+  return await pending;
+}
+
+// A read-only member's task shares its receiver and a read-only argument.
+async int32_t shared_reads() {
+  Meter meter{};
+  Buffer buffer{};
+  auto first = meter.look(buffer);
+  auto second = meter.look(buffer);
+  int32_t direct = buffer.peek() + meter.count();
+  return await first + await second + direct;
+}
+
+// After the await both the receiver and the argument are free.
+async int32_t free_after_await() {
+  mut Meter meter{};
+  mut Buffer buffer{};
+  auto pending = meter.copy_into(buffer, 1);
+  int32_t result = await pending;
+  buffer.put(3);
+  meter.reset();
+  Window window{buffer};
+  int32_t drained = await meter.drain(window);
+  buffer.put(4);
+  Buffer moved = std::move(buffer);
+  return result + drained + moved.peek() + meter.count();
+}
+
+int main() { return 0; }

@@ -264,6 +264,12 @@ structural facts or an explicit unsafe assertion. A declaration may select at
 most one policy for each capability; conflicting, misplaced, or unknown
 capability attributes produce `GTI-S2059`.
 
+`[[not_across_await]]` is an independent class/struct attribute: a value of
+the class, or of a type that owns one, must not be held where an async
+function suspends
+([async](async.md#12-values-not-held-across-await)). It says nothing about
+threads and combines with the capability attributes.
+
 An unsafe assertion can instead be conditional on one non-pack type parameter
 of the same declaration:
 
@@ -791,6 +797,60 @@ accepts are still rejected, never the reverse:
   one shared region over every supplier is accepted.
 - A borrow conflict inside a generic body is reported for each concrete
   instance, not at the definition.
+
+#### Static text fields
+
+A class field or payload-enum payload written `std::string_view<static>` is a
+static text field, as a Rust field of type `&'static str` is. It holds only
+ownerless text, and that is checked where the text is written, not where the
+value is later stored:
+
+```gti
+struct Item {
+  std::string_view<static> text;
+  Item(std::string_view<static> text) : text(text) {}
+};
+enum class Declaration { Transform(std::string_view<static> value) };
+
+Item a = Item("literal");                 // valid
+Item b = Item(owner.view());              // GTI-S2045
+Declaration d = Declaration::Transform(owner.view());  // GTI-S2045
+```
+
+Every write of text into one needs the proof that a global store needs: a
+literal-backed view, text read from another static text field or other
+ownerless storage, or a parameter that then requires ownerless text at every
+call. A parameter written `std::string_view<static>` is such a parameter, and so
+is a plain `std::string_view` parameter that reaches the field: either way the
+function's callers are checked. This applies to constructor member
+initializers, default member initializers, designated initializers, payload
+construction, field assignment (directly, through a `mut` reference, or in a
+method on the receiver), and to a function that returns a fresh value over its
+parameter. A static text field never carries a local owner's dependency the way
+an [owner-tracked view field](#owner-tracked-view-fields) does, and a
+constructor never re-roots a class argument's dependent field into one. Copying
+or moving a whole value of the same type needs no new proof.
+
+In return, a value whose text is all in static text fields, directly or
+through nested class fields and payloads, holds no borrowed text. It may be
+copied out of a borrowed span or reference and stored in a member, a global or
+a container, as an integer could:
+
+```gti
+void keep(mut std::vector<Item>& list, std::span<Item> items) {
+  for (auto& item : items) list.push_back(item);   // valid
+}
+```
+
+With a plain `std::string_view` field the same copy is rejected (`GTI-S2045`),
+because the element might view a local owner. The flag is part of the field's
+declaration, so a consumer of a compiled package sees and enforces it.
+
+Only the direct `std::string_view<static>` spelling of a field or payload
+qualifies. A static lifetime inside a generic argument
+(`std::vector<std::string_view<static>>` as a field), an alias of
+`std::string_view<static>`, a `c_string` and any other written lifetime on a
+field keep the ordinary text field rules.
 
 ### Reference places and endpoints
 

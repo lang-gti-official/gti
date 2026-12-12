@@ -1,0 +1,12 @@
+// A generic function cannot return a task of a callable that it owns.
+import std.async;
+
+std::task<int32_t> by_value<F>(F f) {
+  return f(3);  //~ ERROR GTI-S2017
+}
+
+async int main() {
+  int32_t by = 2;
+  auto f = async [by](int32_t n) -> int32_t { return n * by; };
+  return await by_value(f);
+}

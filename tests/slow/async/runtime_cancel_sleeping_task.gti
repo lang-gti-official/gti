@@ -1,0 +1,76 @@
+// A request on a task asleep on a timer takes its timer out of the heap and
+// queues it at once: the sleep produces wait_error::cancelled at the virtual
+// time of the request. The request is sticky, so the task's next sleep fails
+// without suspending, and `?` propagates that error through a user error
+// type; awaiting the task that cancel returns produces that result. A
+// sibling sleeper is not disturbed.
+//@ slow
+//@ run-pass
+//@ stdout: sleeping 1
+//@ stdout: sleeping 2
+//@ stdout: request at 2000000
+//@ stdout: cancelled 1 at 2000000
+//@ stdout: result interrupted at 2000000
+//@ stdout: woke 2 at 5000000
+//@ stdout: done
+import std.async;
+import std.chrono;
+
+enum job_error { interrupted, invalid };
+
+for concept std::from<job_error, std::async::wait_error> {
+  job_error from(std::async::wait_error error) {
+    return job_error::interrupted;
+  }
+};
+
+thread_local mut int64_t origin = 0;
+
+int64_t elapsed() {
+  return std::async::now().time_since_origin().count() - origin;
+}
+
+async expected<int32_t, job_error> sleeper(int32_t id, int64_t milliseconds) {
+  std::print("sleeping ");
+  std::println(id);
+  auto slept = await std::async::sleep(std::chrono::milliseconds(milliseconds));
+  if (!slept.has_value() &&
+      slept.error() == std::async::wait_error::cancelled) {
+    std::print("cancelled ");
+    std::print(id);
+    std::print(" at ");
+    std::println(elapsed());
+  }
+  ?await std::async::sleep(std::chrono::milliseconds(0));
+  std::print("woke ");
+  std::print(id);
+  std::print(" at ");
+  std::println(elapsed());
+  return id;
+}
+
+async int32_t parent() {
+  await std::async::yield_now();
+  origin = std::async::now().time_since_origin().count();
+  auto first = sleeper(1, 10000);
+  auto second = sleeper(2, 5);
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(2));
+  std::print("request at ");
+  std::println(elapsed());
+  auto result = await std::async::cancel(std::move(first));
+  if (!result.has_value() && result.error() == job_error::interrupted) {
+    std::print("result interrupted at ");
+    std::println(elapsed());
+  }
+  auto other = await second;
+  if (result.has_value() || !other.has_value() || other.value() != 2 ||
+      elapsed() != 5000000i64) {
+    return 1;
+  }
+  std::println("done");
+  return 0;
+}
+
+int main() {
+  return std::async::run_with_virtual_clock(parent());
+}

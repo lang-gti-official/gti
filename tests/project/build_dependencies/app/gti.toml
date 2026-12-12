@@ -1,0 +1,11 @@
+manifest-version = 1
+[package]
+name = "app"
+version = "0.1.0"
+[package.build-script]
+source = "build.gti"
+[build-dependencies]
+codegen = { path = "../codegen" }
+[targets.app]
+kind = "executable"
+root = "main.gti"

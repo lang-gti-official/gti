@@ -26,13 +26,14 @@ int main() {
 - Run tests: `//@ stdout: line` (repeat per line; or a sibling `name.stdout`;
   `//@ stdout-closed`: stdout is a pipe whose reader closed before launch,
   so writes fail or raise SIGPIPE; programs start with SIGPIPE at its default),
-  `//@ exit-code: N`, `//@ stderr-contains: text`, `//@ args: a b`,
+  `//@ exit-code: N`, `//@ stderr-contains: text`, `//@ stderr: line` (the
+  whole standard error, repeat per line), `//@ args: a b`,
   `//@ stdin: line`. Stdout is always compared; absent means empty. `args`
   are shell-like words: `''` or `""` is an empty argument, quotes keep
   blanks, `\` escapes one character (and `\"` inside `"…"`).
 - Several runs of one program: `//@ revisions: a b`, then `//@[a] args: x`
   and the like. The program is built once and run once per revision. Only
-  `run-pass`, `run-fail`, `stdout`, `stdout-closed`, `stderr-contains`, `exit-code`,
+  `run-pass`, `run-fail`, `stdout`, `stdout-closed`, `stderr`, `stderr-contains`, `exit-code`,
   `exit-signal`, `args`, `stdin` and `env` take a revision; a revision's
   directive replaces the shared
   (unprefixed) one of that name. A revision's expected-output file is

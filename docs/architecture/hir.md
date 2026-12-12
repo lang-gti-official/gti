@@ -364,6 +364,22 @@ borrowed and copied. HIR verification checks:
 - that every step belongs to the propagation's full expression;
 - the residual construction or conversion's selected identity, argument and type.
 
+In an async instance the plan also carries `exitWaits`, one wait for each
+task the exit cancels and awaits (RFC 0015, slice 3). Semantic analysis
+selects the waited bindings: locals and by-value parameters of the function
+whose task type has no open parameters and whose move state is definitely
+available at the `?`, latest declared first, each with the task's
+`await_cancel`, `await_suspend` and `await_resume` calls. It records an
+explicit move of each binding so MIR keeps its drop flag. `exitWaits` lists
+every cancel call (a read borrow of the binding, result discarded) and then
+every await (an ordinary `HirAwaitPlan` that moves the binding). The waits
+are source-less, are not operands of the propagation, and each is the sole
+root of its own full expression in the propagation's statement, so each ends
+its own loans and temporaries. HIR verification checks their count, order,
+selected calls, binding places and full expressions. A later wait source,
+such as a task group, adds entries in the same order rather than a second
+mechanism.
+
 Semantic analysis selects the direct path before consulting `std::from`, checks
 the selected conformance's constraints, and records its ordinary call and complete
 return dependency contract. HIR retains that call in `residualReturn`; MIR's
@@ -1277,6 +1293,34 @@ every local detector origin to its exact site; propagating calls remain
 un-sited. HIR still owns only compiler vocabulary and snapshot-local
 origin/propagation identity. It does not acquire artifact IDs, failure records,
 cleanup edges, or backend representation policy.
+
+### Async instances and await
+
+RFC 0015, slice 1. An async function instance keeps its call type as
+`returnType` (`std::task<T>`), sets `async`, and records the body's result
+type `T` as `asyncResultType`; its return statements produce `T`. When the
+program declares the scheduler's completion hook (the identity-bound
+`gti_internal::async_completed` of `std.async`), instance discovery enqueues
+it beside every async instance and records it as `asyncCompletionTarget`.
+
+Semantic analysis selects the `std::awaitable` conformance block (the
+concept is `std.async`'s) of the operand's concrete type and records the
+plan; HIR lowers it into ordinary values. An `Await` value's `HirAwaitPlan` names, in evaluation order:
+
+- `operand`: the awaited value. A temporary is owned in place; a named local
+  or by-value parameter is moved, and `movedPlace` is that place;
+- `waker`: an `AsyncCurrentWaker` value, the current frame's waker, which only
+  an await plan in an async instance references;
+- `suspend`: the call `await_suspend(operand&, waker)`, a read borrow of the
+  moved place or of the materialized temporary;
+- `resumeWaker`: a second `AsyncCurrentWaker` value, evaluated on the join
+  path, so no waker value crosses the suspension;
+- `resume`: the call `await_resume(operand, resumeWaker)`, which consumes the
+  moved local or a move out of the temporary and is the await's result.
+
+Both calls target the selected block's instances like any other call. HIR
+creates no suspension: MIR lowers the plan to a `Suspend` terminator when
+`suspend` reports true ([MIR async frames](mir.md#async-frames)).
 
 ## Optional Source Regions
 

@@ -562,10 +562,13 @@ The current implemented foundation includes:
   from anywhere else is rejected. For example,
   `std::move_only_function<mut Counter&(mut Page&)>` owns a callback that finds
   a counter in a page.
-  Borrowed captures, other borrowed results (including reference results of
-  `function`, `transfer_function` and the `&&` forms), inferred fresh-lambda
-  return types, global closure storage, and native callback conversion are
-  outside this wrapper contract.
+  The result of a repeatable form may be a `std::task<T>`, which borrows the
+  wrapper and the borrowing arguments until it is consumed
+  ([async](async.md#async-lambdas)).
+  Borrowed captures (captured text included), other borrowed results
+  (including reference results of `function`, `transfer_function` and the `&&`
+  forms), inferred fresh-lambda return types, global closure storage, and
+  native callback conversion are outside this wrapper contract.
   Combined validation and local-delivery evidence is recorded under L-CALL-02; and
 - `std.functional` provides non-owning `std::function_ref<R(Args...)>` and
   `std::function_ref<R(Args...) mut>`, directly constructed from a named callable

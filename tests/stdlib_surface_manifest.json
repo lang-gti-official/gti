@@ -3884,6 +3884,538 @@
       ]
     },
     {
+      "id": "async.blocking",
+      "source": "stdlib/std/async/blocking.gti",
+      "status": "executable",
+      "operations": [
+        "gti_internal::async_job_channel",
+        "gti_internal::async_job_worker_end",
+        "std::async::blocking",
+        "std::async::blocking_stop_requested",
+        "std::async::detail::blocking_job"
+      ],
+      "test_paths": [
+        "tests/slow/async/blocking_stop_request.gti",
+        "tests/slow/async/blocking_results_and_interleaving.gti"
+      ],
+      "required_instantiations": [
+        "two jobs returning an integer and an owned string while another task runs",
+        "a job asked to stop by a timeout that still delivers its result",
+        "rejection without the concurrent profile and of a reference capture"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "stdlib/std/async/blocking.gti",
+        "tests/ui/async/blocking/profile_and_transfer_rejected.gti",
+        "tests/ui/async/blocking/reference_capture_rejected.gti"
+      ]
+    },
+    {
+      "id": "async.cancellation",
+      "source": "stdlib/std/async.gti",
+      "status": "executable",
+      "operations": [
+        "gti_internal::async_cancel",
+        "gti_internal::async_cancel_requested",
+        "gti_internal::async_flag_cancel_requested",
+        "gti_internal::async_flag_interrupted",
+        "gti_internal::async_mark_interrupted",
+        "gti_internal::async_take_interrupted",
+        "gti_internal::async_timer_remove",
+        "gti_internal::async_timer_sift_down",
+        "gti_internal::async_timer_sift_up",
+        "std::async::cancel",
+        "std::async::cancellation_query",
+        "std::async::cancellation_requested"
+      ],
+      "test_paths": [
+        "tests/slow/async/runtime_cancel_before_first_sleep.gti",
+        "tests/slow/async/runtime_cancel_every_suspend_point.gti",
+        "tests/slow/async/runtime_cancel_finished_task.gti",
+        "tests/slow/async/runtime_cancel_forwarded_chain.gti",
+        "tests/slow/async/runtime_cancel_ignored.gti",
+        "tests/slow/async/runtime_cancel_query_loop.gti",
+        "tests/slow/async/runtime_cancel_real_clock.gti",
+        "tests/slow/async/runtime_cancel_sleeping_task.gti",
+        "tests/slow/async/runtime_cancel_timer_heap_many.gti",
+        "tests/slow/async/runtime_cancel_timer_heap_middle.gti",
+        "tests/slow/async/runtime_cancel_twice.gti"
+      ],
+      "required_instantiations": [
+        "a sleeping task resuming at once with wait_error::cancelled at the exact virtual time of the request",
+        "a request forwarded down a chain of three awaits to the sleeping leaf",
+        "a sticky request on a queued task failing every later sleep without suspending",
+        "cancel of a finished task and repeated cancels leaving results and resume counts unchanged",
+        "a task ignoring the request and returning its value",
+        "cancellation_requested polled in a yield loop",
+        "a request at every suspend point with exact destructor counts",
+        "timer heap removal at the root, the middle and a leaf keeping exact wake order"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "stdlib/std/async.gti",
+        "tests/slow/async/cancel_every_suspend_point_o3.gti",
+        "tests/slow/async/cancel_timer_heap_many_o3.gti",
+        "tests/ui/async/borrow/cancel_keeps_loans.gti",
+        "tests/ui/async/semantics/cancel_rejections.gti"
+      ]
+    },
+    {
+      "id": "async.channel",
+      "source": "stdlib/std/async/channel.gti",
+      "status": "executable",
+      "operations": [
+        "std::async::channel",
+        "std::async::make_channel",
+        "std::async::receiver::receive",
+        "std::async::sender::clone",
+        "std::async::sender::is_open",
+        "std::async::sender::send"
+      ],
+      "test_paths": [
+        "tests/slow/async/channel_cancelled.gti",
+        "tests/slow/async/channel_across_threads.gti",
+        "tests/slow/async/channel_between_schedulers.gti",
+        "tests/slow/async/channel_closing.gti",
+        "tests/slow/async/channel_fairness.gti"
+      ],
+      "required_instantiations": [
+        "move-only values from several threads to one task",
+        "two schedulers waking each other",
+        "either end closing, with values left in the queue",
+        "a wait cancelled by a timeout",
+        "rejection without the concurrent profile and of a thread-bound value"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "stdlib/std/async/channel.gti",
+        "tests/ui/async/channel/not_transferable_rejected.gti",
+        "tests/ui/async/channel/profile_rejected.gti"
+      ]
+    },
+    {
+      "id": "async.combinators",
+      "source": "stdlib/std/async.gti",
+      "status": "executable",
+      "operations": [
+        "gti_internal::async_completion_sequence",
+        "gti_internal::async_park_select",
+        "gti_internal::async_select",
+        "gti_internal::async_sleeper",
+        "gti_internal::async_timeout",
+        "std::async::either",
+        "std::async::race",
+        "std::async::timed",
+        "std::async::timeout",
+        "std::async::timeout_at"
+      ],
+      "test_paths": [
+        "tests/slow/async/combinators_all_results.gti",
+        "tests/slow/async/combinators_borrowing_tasks.gti",
+        "tests/slow/async/combinators_cancel_forwarded.gti",
+        "tests/slow/async/combinators_nested.gti",
+        "tests/slow/async/combinators_race_finish_order.gti",
+        "tests/slow/async/combinators_race_loser_ignores_cancel.gti",
+        "tests/slow/async/combinators_race_winner.gti",
+        "tests/slow/async/combinators_timeout_outcomes.gti"
+      ],
+      "required_instantiations": [
+        "all(first, second) returning both results in argument order whichever finishes first, with exact virtual times and destructor counts",
+        "race won by either side, the loser asked to cancel and awaited before race returns, its result destroyed",
+        "race waiting for a loser that ignores the request",
+        "race picking the first to finish when both finished before it looked, ordered by completion",
+        "timeout and timeout_at finishing in time, and expiring with the task's cancelled error or handled value carried",
+        "nested combinators forwarding requests to every task",
+        "a request on a combinator task reaching both tasks, and a ? exit waiting for a held combinator task",
+        "borrowing tasks accepted in all, race and timeout, and their conflicting uses rejected"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "stdlib/std/async.gti",
+        "tests/slow/async/combinator_race_winner_o3.gti",
+        "tests/slow/async/combinator_timeout_outcomes_o3.gti",
+        "tests/ui/async/combinators/borrowing_argument_conflicts.gti",
+        "tests/ui/async/combinators/borrowing_held_conflicts.gti",
+        "tests/ui/async/combinators/void_results.gti"
+      ]
+    },
+    {
+      "id": "async.http",
+      "source": "stdlib/std/async/http.gti",
+      "status": "executable",
+      "operations": [
+        "std::async::http::delete_",
+        "std::async::http::get",
+        "std::async::http::head",
+        "std::async::http::patch",
+        "std::async::http::post",
+        "std::async::http::put",
+        "std::async::http::response",
+        "std::async::http::send",
+        "std::async::http::server_connection::open",
+        "std::async::http::server_connection::read_body",
+        "std::async::http::server_connection::read_head",
+        "std::async::http::server_connection::send",
+        "std::async::http::server_connection::send_continue",
+        "std::async::http::server_connection::send_error"
+      ],
+      "test_paths": [
+        "tests/slow/async/http_client_cancel.gti",
+        "tests/slow/async/http_client_server_round_trip.gti",
+        "tests/slow/async/http_server_keep_alive.gti"
+      ],
+      "required_instantiations": [
+        "the async client against the async server in one scheduler",
+        "a request cancelled by a timeout against a server that never answers",
+        "two pipelined requests on one kept-alive connection"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "docs/language/http.md",
+        "stdlib/std/async/http.gti"
+      ]
+    },
+    {
+      "id": "async.pool",
+      "source": "stdlib/std/async/pool.gti",
+      "status": "executable",
+      "operations": [
+        "std::async::detail::pool_worker",
+        "std::async::pool::cancel",
+        "std::async::pool::close",
+        "std::async::pool::run",
+        "std::async::pool::size",
+        "std::async::pool::spawn",
+        "std::async::pool::start"
+      ],
+      "test_paths": [
+        "tests/slow/async/pool_cancel_and_close.gti",
+        "tests/slow/async/pool_least_busy.gti",
+        "tests/slow/async/pool_results.gti",
+        "tests/slow/async/pool_serve_connections.gti",
+        "tests/slow/async/pool_worker_failure.gti",
+        "tests/slow/async/pool_runs_on_workers.gti"
+      ],
+      "required_instantiations": [
+        "jobs with and without an argument, returning nothing, an integer and an owned string",
+        "a job cancelled through the task that awaits it, and every job at once",
+        "a worker ended by a failure while jobs on it are awaited",
+        "rejection of borrowed captures and of thread-bound arguments and results"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "runtime/src/thread.cpp",
+        "stdlib/std/async/pool.gti",
+        "tests/ui/async/pool/profile_rejected.gti",
+        "tests/ui/async/pool/spawn_result_rejected.gti",
+        "tests/ui/async/pool/unusable_jobs_rejected.gti"
+      ]
+    },
+    {
+      "id": "async.process",
+      "source": "stdlib/std/async/process.gti",
+      "status": "executable",
+      "operations": [
+        "std::async::process::output",
+        "std::async::process::run"
+      ],
+      "test_paths": [
+        "tests/slow/async/process_captured_cancel.gti",
+        "tests/slow/async/process_output_and_cancel.gti"
+      ],
+      "required_instantiations": [
+        "captured output while a timer task runs",
+        "an inherited run's exit code",
+        "a run and a captured run cancelled by a timeout, the child killed"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "docs/language/process.md",
+        "stdlib/std/async/process.gti"
+      ]
+    },
+    {
+      "id": "async.reactor",
+      "source": "stdlib/std/async.gti",
+      "status": "executable",
+      "operations": [
+        "gti_internal::async_idle",
+        "gti_internal::async_io_park",
+        "gti_internal::async_io_remove",
+        "gti_internal::async_io_waiter",
+        "gti_internal::async_job_finished",
+        "gti_internal::async_job_started",
+        "gti_internal::async_job_wait",
+        "gti_internal::async_park_io",
+        "gti_internal::async_poll_io",
+        "gti_internal::async_readiness"
+      ],
+      "test_paths": [
+        "tests/slow/async/tcp_cancel_fill.gti",
+        "tests/slow/async/tcp_many_connections.gti"
+      ],
+      "required_instantiations": [
+        "frames parked on many sockets woken by one host wait",
+        "a cancelled socket wait leaving the reactor",
+        "a pending socket wait under the virtual clock",
+        "a blocking job's uninterruptible wait that forwards cancellation to its worker"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "stdlib/std/async.gti",
+        "tests/slow/async/tcp_cancel_fill_o3.gti",
+        "tests/slow/async/tcp_many_connections_o3.gti",
+        "tests/slow/async/blocking_results_and_interleaving.gti"
+      ]
+    },
+    {
+      "id": "async.run_queue",
+      "source": "stdlib/std/async.gti",
+      "status": "executable",
+      "operations": [
+        "gti_internal::async_completed",
+        "gti_internal::async_enqueue",
+        "gti_internal::async_park_none",
+        "gti_internal::async_park_task",
+        "gti_internal::async_park_timer",
+        "gti_internal::async_queue_head",
+        "gti_internal::async_queue_tail",
+        "gti_internal::async_run_one",
+        "gti_internal::async_running",
+        "gti_internal::async_wake",
+        "std::async::run",
+        "std::async::yield_awaitable",
+        "std::async::yield_now",
+        "std::awaitable"
+      ],
+      "test_paths": [
+        "tests/slow/async/codegen_frame_header_completion.gti",
+        "tests/slow/async/runtime_await_order.gti",
+        "tests/slow/async/runtime_fifo_order.gti",
+        "tests/slow/async/runtime_nested_run.gti",
+        "tests/slow/async/runtime_sequential_awaits.gti",
+        "tests/slow/async/runtime_void_result.gti"
+      ],
+      "required_instantiations": [
+        "FIFO wakeups interleaving three tasks through yield_now",
+        "awaiting unfinished and finished tasks in either order",
+        "void and value results taken after run",
+        "nested run panics"
+      ],
+      "evidence": [
+        "docs/architecture/mir.md",
+        "stdlib/std/async.gti",
+        "tests/slow/async/fifo_order_o3.gti"
+      ]
+    },
+    {
+      "id": "async.task_groups",
+      "source": "stdlib/std/async.gti",
+      "status": "executable",
+      "operations": [
+        "gti_internal::async_group_add",
+        "gti_internal::async_group_allocate",
+        "gti_internal::async_group_cancel",
+        "gti_internal::async_group_cancel_members",
+        "gti_internal::async_group_free",
+        "gti_internal::async_group_free_slot",
+        "gti_internal::async_group_key",
+        "gti_internal::async_group_member_done",
+        "gti_internal::async_group_park",
+        "gti_internal::async_group_pop_done",
+        "gti_internal::async_group_push_done",
+        "gti_internal::async_group_record",
+        "gti_internal::async_group_unlink",
+        "gti_internal::async_groups",
+        "gti_internal::async_park_group",
+        "std::async::all",
+        "std::async::next_awaitable",
+        "std::async::task_group"
+      ],
+      "test_paths": [
+        "tests/slow/async/groups_all_results.gti",
+        "tests/slow/async/groups_await_destroys_results.gti",
+        "tests/slow/async/groups_cancel_group.gti",
+        "tests/slow/async/groups_empty_and_void.gti",
+        "tests/slow/async/groups_moved_group.gti",
+        "tests/slow/async/groups_next_completion_order.gti",
+        "tests/slow/async/groups_owned_members.gti",
+        "tests/slow/async/groups_owner_cancel_forwarded.gti",
+        "tests/slow/async/groups_propagate_waits_for_group.gti"
+      ],
+      "required_instantiations": [
+        "next() producing results in completion order at exact virtual times, then an empty optional",
+        "await group destroying every untaken result in completion order, including a member finished at spawn",
+        "all(group) collecting every result in completion order, and an empty group",
+        "a group of void tasks and an empty group awaited without suspending",
+        "a group moved between locals and through an aggregate field across suspensions",
+        "cancel(group) reaching members at a sleep, a child await, a polling loop and a finished member, with exact destructor counts, and a later spawn asked at once",
+        "a request on the owner waiting in next() forwarded to every running member",
+        "a ? exit cancelling and waiting for a local group",
+        "members formed from owned locals, owned user types and generic instances accepted by semantics and MIR"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "docs/architecture/mir.md",
+        "stdlib/std/async.gti",
+        "tests/slow/async/cancel_group_o3.gti",
+        "tests/slow/async/next_completion_order_o3.gti",
+        "tests/slow/async/propagate_waits_for_group_o3.gti",
+        "tests/ui/async/groups/borrowing_member.gti",
+        "tests/ui/async/groups/borrowing_member_generic.gti",
+        "tests/ui/async/groups/group_discarded.gti",
+        "tests/ui/async/groups/group_not_finished.gti",
+        "tests/ui/async/groups/next_borrows_group.gti",
+        "tests/ui/async/groups/token_private.gti",
+        "tests/ui/async/groups/unborrowed_reserved.gti"
+      ]
+    },
+    {
+      "id": "async.tcp",
+      "source": "stdlib/std/async/tcp.gti",
+      "status": "executable",
+      "operations": [
+        "std::async::tcp::connect",
+        "std::async::tcp::incoming",
+        "std::async::tcp::listen",
+        "std::async::tcp::listener::accept",
+        "std::async::tcp::listener::accept_from",
+        "std::async::tcp::listener::bind",
+        "std::async::tcp::listener::close",
+        "std::async::tcp::listener::from_blocking",
+        "std::async::tcp::listener::is_open",
+        "std::async::tcp::listener::local_address",
+        "std::async::tcp::stream::available",
+        "std::async::tcp::stream::buffered",
+        "std::async::tcp::stream::close",
+        "std::async::tcp::stream::consume",
+        "std::async::tcp::stream::fill",
+        "std::async::tcp::stream::fill_until",
+        "std::async::tcp::stream::finish_output",
+        "std::async::tcp::stream::flush_output",
+        "std::async::tcp::stream::from_blocking",
+        "std::async::tcp::stream::into_blocking",
+        "std::async::tcp::stream::is_open",
+        "std::async::tcp::stream::local_address",
+        "std::async::tcp::stream::peer_address",
+        "std::async::tcp::stream::receive",
+        "std::async::tcp::stream::set_keepalive",
+        "std::async::tcp::stream::set_nodelay",
+        "std::async::tcp::stream::shutdown",
+        "std::async::tcp::stream::unflushed",
+        "std::async::tcp::stream::write",
+        "std::async::tcp::stream::write_text"
+      ],
+      "test_paths": [
+        "tests/slow/async/tcp_blocking_conversion.gti",
+        "tests/slow/async/tcp_cancel_fill.gti",
+        "tests/slow/async/tcp_connect_refused.gti",
+        "tests/slow/async/tcp_echo_round_trip.gti",
+        "tests/slow/async/tcp_many_connections.gti"
+      ],
+      "required_instantiations": [
+        "loopback echo between two tasks on one thread",
+        "eight concurrent connections served by task group members",
+        "a fill cancelled by a timeout, the stream still usable",
+        "a refused connection",
+        "conversion from and to blocking std.tcp owners"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "examples/203-async-echo.gti",
+        "stdlib/std/async/tcp.gti",
+        "tests/slow/async/tcp_echo_round_trip_o3.gti",
+        "tests/ui/async/tcp/stream_busy.gti"
+      ]
+    },
+    {
+      "id": "async.timers",
+      "source": "stdlib/std/async.gti",
+      "status": "executable",
+      "operations": [
+        "gti_internal::async_clock_end",
+        "gti_internal::async_clock_now",
+        "gti_internal::async_clock_start",
+        "gti_internal::async_expire_timers",
+        "gti_internal::async_queue_length",
+        "gti_internal::async_saturating_add",
+        "gti_internal::async_timer",
+        "gti_internal::async_timer_before",
+        "gti_internal::async_timer_pop",
+        "gti_internal::async_timer_push",
+        "gti_internal::async_timer_sequence",
+        "gti_internal::async_timer_swap",
+        "gti_internal::async_timers",
+        "gti_internal::async_wait_for_timer",
+        "std::async::sleep",
+        "std::async::sleep_awaitable",
+        "std::async::sleep_until",
+        "std::async::wait_error"
+      ],
+      "test_paths": [
+        "tests/slow/async/runtime_sleep_deadline_order.gti",
+        "tests/slow/async/runtime_sleep_elapsed.gti",
+        "tests/slow/async/runtime_sleep_equal_deadline_fifo.gti",
+        "tests/slow/async/runtime_sleep_loop.gti",
+        "tests/slow/async/runtime_sleep_only_timers.gti",
+        "tests/slow/async/runtime_sleep_propagation.gti",
+        "tests/slow/async/runtime_sleep_ready_first.gti",
+        "tests/slow/async/runtime_sleep_resume.gti",
+        "tests/slow/async/runtime_sleep_until_past.gti",
+        "tests/slow/async/runtime_sleep_with_yield.gti"
+      ],
+      "required_instantiations": [
+        "sleepers waking in deadline order regardless of start order",
+        "equal sleep_until deadlines waking first in, first out",
+        "ready tasks running while a timer is pending, never waking early",
+        "past, zero and negative deadlines still suspending",
+        "a run whose only pending work is timers blocking until they expire",
+        "?await sleep through a user error type with std::from"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "stdlib/std/async.gti",
+        "tests/slow/async/sleep_deadline_order_o3.gti",
+        "tests/slow/async/sleep_with_yield_o3.gti",
+        "tests/ui/async/semantics/sleep_rejections.gti"
+      ]
+    },
+    {
+      "id": "async.virtual_clock",
+      "source": "stdlib/std/async.gti",
+      "status": "executable",
+      "operations": [
+        "gti_internal::async_real_clock_now",
+        "gti_internal::async_virtual_clock",
+        "gti_internal::async_virtual_now",
+        "std::async::now",
+        "std::async::run_with_virtual_clock"
+      ],
+      "test_paths": [
+        "tests/slow/async/runtime_virtual_clock_auto_advance.gti",
+        "tests/slow/async/runtime_virtual_clock_deadline_order.gti",
+        "tests/slow/async/runtime_virtual_clock_elapsed.gti",
+        "tests/slow/async/runtime_virtual_clock_equal_deadline_fifo.gti",
+        "tests/slow/async/runtime_virtual_clock_nested.gti",
+        "tests/slow/async/runtime_virtual_clock_real_clock.gti"
+      ],
+      "required_instantiations": [
+        "sleepers waking in deadline order at exact virtual deadlines",
+        "equal deadlines waking first in, first out at one virtual reading",
+        "exact virtual elapsed time for every duration unit, sleep_until and a sleep loop",
+        "the clock holding still while a task is runnable and jumping when only timers are pending",
+        "the steady clock and std::async::run unaffected by a virtual run",
+        "nested run_with_virtual_clock panics"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "stdlib/std/async.gti",
+        "tests/slow/async/virtual_clock_auto_advance_o3.gti",
+        "tests/slow/async/virtual_clock_deadline_order_o3.gti",
+        "tests/slow/async/virtual_clock_elapsed_o3.gti"
+      ]
+    },
+    {
       "id": "atomic.executable",
       "source": "stdlib/std/atomic.gti",
       "status": "executable",
@@ -7085,7 +7617,8 @@
         "tests/fixtures/mutex_move_only.gti",
         "tests/ui/stdlib/mutex",
         "tests/ui/concurrency/mutex",
-        "tests/mutex_tsan_test.py"
+        "tests/mutex_tsan_test.py",
+        "tests/ui/async/not_across_await/mutex_guard.gti"
       ]
     },
     {
@@ -7388,6 +7921,26 @@
       ]
     },
     {
+      "id": "prelude.async-task",
+      "source": "stdlib/prelude.gti",
+      "status": "executable",
+      "operations": [
+        "std::task"
+      ],
+      "test_paths": [
+        "tests/slow/async/runtime_await_finished_task.gti",
+        "tests/slow/async/runtime_await_order.gti"
+      ],
+      "required_instantiations": [
+        "a task of an async function returning an integer, awaited after it finished",
+        "tasks awaited in an order other than the one they were started in"
+      ],
+      "evidence": [
+        "docs/language/async.md",
+        "stdlib/prelude.gti"
+      ]
+    },
+    {
       "id": "prelude.c-scalars",
       "source": "stdlib/prelude.gti",
       "status": "executable",
@@ -7640,7 +8193,8 @@
         "tests/fixtures/stdlib_surface_process.gti",
         "tests/process_runtime_test.py",
         "tests/unit/runtime_process_tests.cpp",
-        "tests/unit/runtime_capture.cpp"
+        "tests/unit/runtime_capture.cpp",
+        "tests/slow/async/process_output_and_cancel.gti"
       ],
       "test_paths": [
         "tests/slow/testing/subprocess_capture.gti",
@@ -8870,7 +9424,45 @@
         "tests/slow/project/http_server_event_loop/test.transcript",
         "tests/slow/stdlib/tcp/poller_drop_safety.gti",
         "tests/ui/stdlib/tcp/poller/readiness.gti",
-        "tests/ui/stdlib/tcp/poller/rejections.gti"
+        "tests/ui/stdlib/tcp/poller/rejections.gti",
+        "tests/slow/async/tcp_cancel_fill.gti"
+      ]
+    },
+    {
+      "id": "tcp.readiness-runtime",
+      "source": "stdlib/std/detail/tcp_readiness.gti",
+      "status": "executable",
+      "operations": [
+        "gti_internal::runtime::gti_rt_tcp_close_v1",
+        "gti_internal::runtime::gti_rt_tcp_identity_v1",
+        "gti_internal::runtime::gti_rt_tcp_job_pair_v1",
+        "gti_internal::runtime::gti_rt_tcp_job_signal_v1",
+        "gti_internal::runtime::gti_rt_tcp_job_stop_install_v1",
+        "gti_internal::runtime::gti_rt_tcp_job_stop_requested_v1",
+        "gti_internal::runtime::gti_rt_tcp_poll_v1",
+        "gti_internal::runtime::gti_rt_tcp_reactor_cancel_v1",
+        "gti_internal::runtime::gti_rt_tcp_reactor_signal_create_v1",
+        "gti_internal::runtime::gti_rt_tcp_reactor_signal_drop_v1",
+        "gti_internal::runtime::gti_rt_tcp_reactor_signal_post_v1",
+        "gti_internal::runtime::gti_rt_tcp_reactor_signal_watch_v1",
+        "gti_internal::runtime::gti_rt_tcp_reactor_wait_v1",
+        "gti_internal::runtime::gti_rt_tcp_reactor_watch_v1"
+      ],
+      "test_paths": [
+        "tests/slow/async/blocking_results_and_interleaving.gti",
+        "tests/slow/async/tcp_many_connections.gti",
+        "tests/slow/async/tcp_wait_again.gti",
+        "tests/ui/stdlib/tcp/poller/readiness.gti"
+      ],
+      "required_instantiations": [
+        "the poller's host readiness wait",
+        "the reactor's watches, their cancellation and its host wait",
+        "signals posted by another thread, before and after their watch",
+        "the blocking-job channel and its thread-local stop descriptor"
+      ],
+      "evidence": [
+        "runtime/include/gti/tcp.h",
+        "runtime/src/tcp.cpp"
       ]
     },
     {

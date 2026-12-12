@@ -16,6 +16,7 @@ import std.cstdio;
 import std.chrono;
 import std.format;
 import std.json;
+import "detail/tcp_readiness.gti";
 
 export namespace gti_internal {
 // The owned native descriptor. It is never exposed to application code; the
@@ -63,14 +64,13 @@ uint32_t gti_rt_tcp_accept_v1(int32_t listener, uint8_t* output_peer, int32_t* o
 uint32_t gti_rt_tcp_read_v1(int32_t descriptor, uint8_t* output, uint64_t capacity, uint64_t* output_count);
 uint32_t gti_rt_tcp_write_v1(int32_t descriptor, const uint8_t* input, uint64_t length, uint64_t* output_count);
 uint32_t gti_rt_tcp_shutdown_v1(int32_t descriptor, uint32_t how);
-uint32_t gti_rt_tcp_close_v1(int32_t descriptor);
 uint32_t gti_rt_tcp_local_address_v1(int32_t descriptor, uint8_t* output);
 uint32_t gti_rt_tcp_peer_address_v1(int32_t descriptor, uint8_t* output);
 uint32_t gti_rt_tcp_set_option_v1(int32_t descriptor, uint32_t option, int64_t value);
 uint32_t gti_rt_tcp_wait_v1(int32_t descriptor, uint32_t interest, int64_t timeout_ms, uint32_t* output_ready);
 uint32_t gti_rt_tcp_resolve_v1(gti_internal::text_view host, uint32_t port, uint32_t family, uint8_t* output, uint64_t capacity, uint64_t* output_count);
-uint32_t gti_rt_tcp_identity_v1(int32_t descriptor, uint64_t* output_identity);
-uint32_t gti_rt_tcp_poll_v1(const int32_t* descriptors, const uint32_t* interests, const uint64_t* identities, uint32_t* ready, uint64_t count, int64_t timeout_ms, uint64_t* output_ready_count);
+uint32_t gti_rt_tcp_connect_start_v1(const uint8_t* address, int32_t* output_descriptor, uint32_t* output_pending);
+uint32_t gti_rt_tcp_connect_finish_v1(int32_t descriptor);
 }
 }
 }
@@ -101,6 +101,8 @@ enum class errc {
   not_open,
   close_failed,
   failed,
+  /// A std.async socket wait ended because its task was asked to cancel.
+  cancelled,
 };
 
 /// Which direction `stream::shutdown` ends.

@@ -124,6 +124,18 @@ ProjectFacts::findTarget(std::string_view name) const {
   return match == resolvedTargets.end() ? nullptr : &*match;
 }
 
+const std::vector<PackageSourceRoot> *ProjectFacts::buildProgramSourceRoots(
+    const std::filesystem::path &source) const {
+  std::error_code error;
+  const auto canonical = std::filesystem::weakly_canonical(source, error);
+  if (error)
+    return nullptr;
+  for (const auto &[program, roots] : resolvedBuildPrograms)
+    if (program == canonical)
+      return &roots;
+  return nullptr;
+}
+
 const ProjectFactsTarget *
 ProjectFacts::targetForSource(const std::filesystem::path &source) const {
   if (resolvedTargets.size() == 1) {
@@ -198,6 +210,16 @@ ProjectFacts projectFactsFromWorkspace(const ProjectWorkspace &workspace) {
   facts.explicitWorkspace = workspace.declared();
   facts.resolvedModelIdentity = workspace.modelIdentity();
   facts.resolvedSourceRoots = workspace.packageSourceRoots();
+  for (const ResolvedProjectPackage &package : workspace.packages()) {
+    const auto &script = package.manifest.package().buildScript;
+    if (!script || !script->source)
+      continue;
+    std::error_code error;
+    auto program = std::filesystem::weakly_canonical(*script->source, error);
+    if (!error)
+      facts.resolvedBuildPrograms.emplace_back(
+          std::move(program), workspace.buildProgramSourceRoots(package));
+  }
 
   facts.resolvedPackages.reserve(workspace.packages().size());
   for (const ResolvedProjectPackage &package : workspace.packages()) {

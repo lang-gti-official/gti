@@ -909,6 +909,38 @@ findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place) {
       return true;
     if (id == loan->source && staticCarrierRootLoan(body, *loan))
       return true;
+    // A carrier moved out of a binding relays the static root its own call
+    // produced (`f(std::move(task))` where the task borrows nothing): that
+    // root still designates only static storage, whichever full expression
+    // produced it.
+    if (std::any_of(
+            body.loans.begin(), body.loans.end(), [&](const MirLoan &root) {
+              return root.source == id && staticCarrierRootLoan(body, root);
+            }))
+      return true;
+    // A closure without cleanup has no drop to pair: no operation ends its
+    // value, which an async lambda's task borrows.
+    if (owner->root == MirPlaceRootKind::Value &&
+        owner->type.kind == SemanticType::Lambda &&
+        owner->projections.empty() && producer->lambdaTarget &&
+        std::none_of(body.dropObligations.begin(), body.dropObligations.end(),
+                     [&](const MirDropObligation &candidate) {
+                       return candidate.kind == MirDropObligationKind::Value &&
+                              candidate.value == owner->sourceValue;
+                     })) {
+      const auto closure =
+          findMirTemporaryMaterialization(body, *owner, owner->sourceValue);
+      if (closure && closure.value->id == owner->value &&
+          (closure.producer->kind == MirInstructionKind::Call ||
+           (closure.producer->kind == MirInstructionKind::Compute &&
+            closure.producer->operation == MirOperation::Closure)))
+        return true;
+      // Nor does one moved out of its binding for this call.
+      const auto moved = findMirMovedTemporaryMaterialization(
+          body, *owner, owner->sourceValue);
+      if (moved && moved.value->id == owner->value)
+        return true;
+    }
     for (const auto &ownerDrop : body.dropObligations) {
       const auto *root = body.findPlace(ownerDrop.place);
       if (ownerDrop.kind != MirDropObligationKind::Value || root == nullptr ||
@@ -1125,6 +1157,9 @@ failure(const MirBody &body, std::size_t owner, std::string message,
     switch (terminator.kind) {
     case MirTerminatorKind::Goto:
     case MirTerminatorKind::ContinueFailure:
+    case MirTerminatorKind::Suspend:
+    case MirTerminatorKind::ResumeDispatch:
+    case MirTerminatorKind::SuspendReturn:
       enqueue(terminator.target);
       break;
     case MirTerminatorKind::Branch:
@@ -2145,6 +2180,9 @@ ownershipSuccessors(const MirBody &body, const MirTerminator &terminator) {
   switch (terminator.kind) {
   case MirTerminatorKind::Goto:
   case MirTerminatorKind::ContinueFailure:
+  case MirTerminatorKind::Suspend:
+  case MirTerminatorKind::ResumeDispatch:
+  case MirTerminatorKind::SuspendReturn:
     append(terminator.target);
     break;
   case MirTerminatorKind::Branch:
@@ -3108,6 +3146,9 @@ successors(const MirTerminator &terminator) {
   case MirTerminatorKind::Invoke:
     return {terminator.target, terminator.elseTarget};
   case MirTerminatorKind::ContinueFailure:
+  case MirTerminatorKind::Suspend:
+  case MirTerminatorKind::ResumeDispatch:
+  case MirTerminatorKind::SuspendReturn:
     return {terminator.target};
   case MirTerminatorKind::None:
   case MirTerminatorKind::Return:
@@ -3988,14 +4029,21 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
       // A reference binding, formal or local, names its referent, and a
       // by-value borrow-carrier formal stands for the caller-owned referents
       // its stored references designate. Any other object, a scalar or
-      // owned by-value formal included, dies with the body.
+      // owned by-value formal included, dies with the body. One element of a
+      // formal pack is a formal.
+      const bool packCarrier =
+          place->projections.size() == 1 &&
+          place->projections.front().kind == MirProjectionKind::PackElement &&
+          (place->traits.containsBorrowedState ||
+           place->type.kind == SemanticType::StringView ||
+           place->type.kind == SemanticType::CString);
       const bool reference = std::any_of(
           body.places.begin(), body.places.end(), [&](const MirPlace &base) {
             return base.root == MirPlaceRootKind::Binding &&
                    base.binding == place->binding && base.projections.empty() &&
                    (base.type.kind == SemanticType::Reference ||
                     (base.initiallyAvailable &&
-                     base.traits.containsBorrowedState));
+                     (base.traits.containsBorrowedState || packCarrier)));
           });
       // A reference element of a reference pack is a reference slot too.
       if (!throughReference && !reference &&
@@ -4044,8 +4092,10 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
               const auto *sourcePlace = body.findPlace(child);
               const bool independentOwnedInput =
                   authority == 0 && sourcePlace != nullptr &&
-                  sourcePlace->root == MirPlaceRootKind::Binding &&
-                  childPlace.root == MirPlaceRootKind::Binding &&
+                  (sourcePlace->root == MirPlaceRootKind::Binding ||
+                   sourcePlace->root == MirPlaceRootKind::Value ||
+                   sourcePlace->root == MirPlaceRootKind::Temporary) &&
+                  childPlace.root == sourcePlace->root &&
                   !childPlace.ambiguous && childPlace.throughLoan == 0 &&
                   std::none_of(sourcePlace->projections.begin(),
                                sourcePlace->projections.end(),
@@ -5308,11 +5358,26 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           for (const auto &dependency : lent.additionalDependencies)
             named.push_back(
                 canonicalPlace(body, dependency.source, bindingLoans, active));
+          // Taking a task's result hands on what the task borrowed: the group
+          // the task carried is not a second access to it.
+          const auto takenFrom = [&](MirLoanId group) {
+            for (const auto &producing : body.blocks)
+              for (const auto &item : producing.instructions)
+                if (item.loan == resolved.loan &&
+                    item.kind == MirInstructionKind::Call &&
+                    item.intrinsic == IntrinsicKind::AsyncTaskTake) {
+                  const auto reads = carried.reads.find(item.id);
+                  return reads != carried.reads.end() && reads->second &&
+                         std::find(reads->second->begin(), reads->second->end(),
+                                   group) != reads->second->end();
+                }
+            return false;
+          };
           for (const auto id : liveLoanIds()) {
             const MirLoan &group = body.loans[id - 1];
             if (active[id - 1] == MirLoanFlowState::Inactive ||
                 id == resolved.loan || !plainStoredDependency(id) ||
-                passedElement(id, resolved.loan, instruction))
+                passedElement(id, resolved.loan, instruction) || takenFrom(id))
               continue;
             // What an exclusive group lends is reached through it.
             const auto held = [&](MirPlaceId source, AccessMode access) {
@@ -5707,6 +5772,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                                          program->textStaticSymbols().end(),
                                          target.identity) !=
                                    program->textStaticSymbols().end()) ||
+                   (program &&
+                    mirStaticTextStorage(*program, target.identity)) ||
                    std::any_of(body.places.begin(), body.places.end(),
                                [&](const MirPlace &place) {
                                  return place.root ==
@@ -7966,7 +8033,10 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
         if (active[loan.id - 1] == MirLoanFlowState::Inactive) {
           continue;
         }
-        if (block.terminator.kind == MirTerminatorKind::PropagateFailure) {
+        // A task contains its failure where the body would propagate it.
+        if (block.terminator.kind == MirTerminatorKind::PropagateFailure ||
+            (body.asyncResume &&
+             block.terminator.kind == MirTerminatorKind::ContainFailure)) {
           return failure(body, owner,
                          "loan " + std::to_string(loan.id) +
                              " remains active at a failure exit",
@@ -9066,6 +9136,9 @@ rewriteMirScalarPlace(MirBody &body, MirPlaceId placeId) {
     std::vector<MirBlockId> result;
     switch (terminator.kind) {
     case MirTerminatorKind::Goto:
+    case MirTerminatorKind::Suspend:
+    case MirTerminatorKind::ResumeDispatch:
+    case MirTerminatorKind::SuspendReturn:
       result.push_back(terminator.target);
       break;
     case MirTerminatorKind::Branch:
@@ -9538,7 +9611,13 @@ namespace {
     // consumed receiver can be observed.
     std::size_t executableUses = 0;
     std::size_t lifetimeRoots = 0;
+    std::size_t resultRoots = 0;
     const MirValue *value = body.findValue(operand.value);
+    const MirInstruction *consumer = nullptr;
+    for (const MirBlock &block : body.blocks)
+      for (const MirInstruction &instruction : block.instructions)
+        if (instruction.id == expectedUseInstruction)
+          consumer = &instruction;
     for (const MirValueUse &use : body.usesOf(operand.value)) {
       if (use.kind == expectedUseKind &&
           use.instruction == expectedUseInstruction &&
@@ -9552,8 +9631,22 @@ namespace {
       if (value == nullptr || place == nullptr ||
           place->root != MirPlaceRootKind::Value ||
           place->value != operand.value || !place->projections.empty() ||
-          place->type != value->info.type ||
-          std::count_if(body.dropObligations.begin(),
+          place->type != value->info.type)
+        return false;
+      // The root of the loan that the call's own result holds on its closure,
+      // as an async call's task does. Loan checks keep the closure until then.
+      if (consumer != nullptr && consumer->callSite != 0 &&
+          value->info.type.kind == SemanticType::Lambda &&
+          std::any_of(body.loans.begin(), body.loans.end(),
+                      [&](const MirLoan &loan) {
+                        return loan.kind == MirLoanKind::Stored &&
+                               loan.source == place->id &&
+                               loan.producedBy == consumer->callSite;
+                      })) {
+        ++resultRoots;
+        continue;
+      }
+      if (std::count_if(body.dropObligations.begin(),
                         body.dropObligations.end(), [&](const auto &drop) {
                           return drop.kind == MirDropObligationKind::Value &&
                                  drop.place == place->id &&
@@ -9565,7 +9658,8 @@ namespace {
       }
       ++lifetimeRoots;
     }
-    if (executableUses != 1 || lifetimeRoots != 1)
+    if (executableUses != 1 || lifetimeRoots > 1 || resultRoots > 1 ||
+        lifetimeRoots + resultRoots == 0)
       return false;
   }
 
@@ -9867,6 +9961,8 @@ movedValueIntoInstruction(const MirBody &body, const MirOperand &operand,
     if (root != 0) {
       for (const auto &block : body.blocks) {
         for (const auto &instruction : block.instructions) {
+          if (failureCleanupOf(body, instruction, root))
+            continue;
           if (instruction.destination == root ||
               (instruction.receiver && instruction.receiver->place == root) ||
               std::any_of(
@@ -10025,7 +10121,8 @@ movedValueIntoInstruction(const MirBody &body, const MirOperand &operand,
                          [&](const MirOperand &candidate) {
                            return candidate.place == *bookkeepingPlace;
                          });
-        if (usesBookkeeping && !exactPreparationDestination) {
+        if (usesBookkeeping && !exactPreparationDestination &&
+            !failureCleanupOf(body, instruction, *bookkeepingPlace)) {
           return false;
         }
       }
@@ -13267,6 +13364,19 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
   if (body.kind == MirBodyKind::HostedStartup) {
     return verifyMirHostedStartupBodyStructure(body, owner);
   }
+  // Only a function or a lambda has an async body. Frame residency exists
+  // only in a lowered one, whose frame table
+  // the program verifier binds it to.
+  if ((body.asyncResume && !body.async) ||
+      (!body.async && !body.awaitLocations.empty()) ||
+      (body.async && body.kind != MirBodyKind::Function &&
+       body.kind != MirBodyKind::Lambda) ||
+      (!body.asyncResume && std::any_of(body.places.begin(), body.places.end(),
+                                        [](const MirPlace &place) {
+                                          return place.frameSlot.has_value();
+                                        })))
+    return failure(body, owner,
+                   "frame residency outside a lowered async resume body");
   if (bodyHasHostedStartupProvenance(body)) {
     return failure(body, owner,
                    "source MIR body retains generated hosted-startup "
@@ -14332,7 +14442,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
               producer->kind != MirInstructionKind::Call ||
               !producer->functionTarget || producer->constructorTarget ||
               producer->lambdaTarget || producer->bodyTarget ||
-              producer->callableInvocation ||
+              producer->callableInvocation ==
+                  CallableInvocationCapability::Once ||
               producer->intrinsic != IntrinsicKind::None || !producer->result ||
               *producer->result != source->id ||
               producer->hirValue != input.hirValue ||
@@ -14449,11 +14560,15 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                                   ? AccessMode::Mutable
                                   : AccessMode::ReadOnly) ||
             !producer || producer->dispatch != CallDispatch::Static ||
-            producer->lambdaTarget ||
-            producer->intrinsic != IntrinsicKind::None ||
+            (producer->intrinsic != IntrinsicKind::None &&
+             !mir_detail::taskTake(*producer)) ||
+            // An async lambda's call also publishes a borrowing task.
             (producer->kind == MirInstructionKind::Call
-                 ? !producer->functionTarget
-                 : producer->kind != MirInstructionKind::Construct ||
+                 ? !mir_detail::taskTake(*producer) &&
+                       producer->functionTarget.has_value() ==
+                           producer->lambdaTarget.has_value()
+                 : producer->lambdaTarget ||
+                       producer->kind != MirInstructionKind::Construct ||
                        !producer->constructorTarget ||
                        producer->constructorKind !=
                            ConstructorKind::Ordinary)) {
@@ -14507,7 +14622,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           producer->info.category != ValueCategory::Value ||
           !sameCallInputTraits(producer->info.traits, input.info.traits) ||
           (!ordinaryConstruction && !ordinaryCall && !lambdaCall &&
-           !specialConstruction && !generatedDefault && !joinedTemporary)) {
+           !mir_detail::taskTake(*producer) && !specialConstruction &&
+           !generatedDefault && !joinedTemporary)) {
         return false;
       }
 
@@ -14660,8 +14776,9 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
               bool(captureDependency) ||
           !sameCallInputTraits(producer->info.traits, source->info.traits) ||
           (!ordinaryConstruction && !generatedDefault && !ordinaryCall &&
-           !scalarComputation && !scalarCallResult && !payloadConstruction &&
-           !constantConstruction && !callableConstruction && !joinedTemporary &&
+           !mir_detail::taskTake(*producer) && !scalarComputation &&
+           !scalarCallResult && !payloadConstruction && !constantConstruction &&
+           !callableConstruction && !joinedTemporary &&
            producer->kind != MirInstructionKind::Move)) {
         return false;
       }
@@ -15099,6 +15216,49 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                   FailurePropagationKind::Destructor) &&
              instruction.info.type == SemanticType::Void &&
              instruction.lifecycle.empty();
+    case MirInstructionKind::AsyncCurrentWaker:
+      // The running frame's identity: an operand-free value of the waker
+      // capability, formed only in an async body.
+      return body.async &&
+             (body.kind == MirBodyKind::Function ||
+              body.kind == MirBodyKind::Lambda) &&
+             noOperation && hasResult && !instruction.destination &&
+             !instruction.receiver && instruction.operands.empty() &&
+             instruction.parameterTypes.empty() && !instruction.loan &&
+             !instruction.functionTarget && !instruction.constructorTarget &&
+             !instruction.lambdaTarget && !instruction.bodyTarget &&
+             instruction.intrinsic == IntrinsicKind::None &&
+             instruction.definedFailure.empty() &&
+             instruction.info.type.kind == SemanticType::Class &&
+             instruction.lifecycle.empty();
+    // Frame lowering's instructions have one canonical shape each; the
+    // program verifier binds their positions to the frame table.
+    case MirInstructionKind::AsyncLoadState:
+      return body.asyncResume && hasResult &&
+             instruction ==
+                 MirInstruction{.id = instruction.id,
+                                .kind = instruction.kind,
+                                .result = instruction.result,
+                                .info = {.type = SemanticType::UInt32}};
+    case MirInstructionKind::AsyncStoreState:
+      return body.asyncResume && instruction.operands.size() == 1 &&
+             instruction.operands.front().literal &&
+             instruction ==
+                 MirInstruction{
+                     .id = instruction.id,
+                     .kind = instruction.kind,
+                     .operands = {{.kind = MirOperandKind::Constant,
+                                   .literal =
+                                       instruction.operands.front().literal,
+                                   .type = SemanticType::UInt32}},
+                     .info = {.type = SemanticType::Void}};
+    case MirInstructionKind::AsyncComplete:
+      return body.asyncResume &&
+             instruction ==
+                 MirInstruction{.id = instruction.id,
+                                .kind = instruction.kind,
+                                .functionTarget = instruction.functionTarget,
+                                .info = {.type = SemanticType::Void}};
     case MirInstructionKind::BeginThreadLocals:
     case MirInstructionKind::RetireProgramStorage:
       return body.kind == MirBodyKind::HostedStartup && noOperation &&
@@ -15903,6 +16063,18 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
         }
         return false;
       };
+  // The final instruction before a return. An async resume body completes
+  // its frame (`AsyncComplete`) after it, immediately before the return; the
+  // result was already published into the frame before that completion.
+  const auto lastBeforeReturn = [&](const MirBlock &block,
+                                    const MirInstruction &instruction) {
+    const auto &instructions = block.instructions;
+    if (&instruction == &instructions.back())
+      return true;
+    return body.asyncResume && instructions.size() >= 2 &&
+           &instruction == &instructions[instructions.size() - 2] &&
+           instructions.back().kind == MirInstructionKind::AsyncComplete;
+  };
   const auto prematureReturnTransfer =
       [&](const MirBlock &block, const MirInstruction &instruction,
           const MirDropObligation &obligation) {
@@ -16104,11 +16276,23 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
       }
     }
   }
+  // A resume body's loaded frame state is the one value without a source
+  // expression: the entry block's only instruction defines it.
+  const MirBlock *resumeEntry =
+      body.asyncResume ? body.findBlock(body.entry) : nullptr;
+  const MirValueId frameState =
+      resumeEntry != nullptr && resumeEntry->instructions.size() == 1 &&
+              resumeEntry->instructions.front().kind ==
+                  MirInstructionKind::AsyncLoadState &&
+              resumeEntry->instructions.front().result
+          ? *resumeEntry->instructions.front().result
+          : 0;
   for (std::size_t index = 0; index < body.values.size(); ++index) {
     const MirValue &value = body.values[index];
     const bool blockParameter =
         definitionCounts[index] == 1 && value.definition == 0;
-    if (value.id != index + 1 || value.sourceValue == 0 ||
+    if (value.id != index + 1 ||
+        (value.sourceValue == 0 && value.id != frameState) ||
         value.definitionBlock == 0 ||
         (!blockParameter && value.definition == 0)) {
       return failure(body, owner,
@@ -16714,7 +16898,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                (instruction.kind == MirInstructionKind::Lifecycle &&
                 source->kind == MirDropObligationKind::ReturnResult &&
                 instruction.hirValue == source->value &&
-                &instruction == &block.instructions.back() &&
+                lastBeforeReturn(block, instruction) &&
                 block.terminator.kind == MirTerminatorKind::Return &&
                 block.terminator.value &&
                 block.terminator.value->kind == MirOperandKind::Value &&
@@ -17373,6 +17557,113 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                      "non-failure terminator retains failure-edge state",
                      block.id);
     }
+    if (block.terminator.kind == MirTerminatorKind::Suspend) {
+      // An await suspends only on its await_suspend call's report: the one
+      // predecessor branches on that call's result to this otherwise empty
+      // block or straight to the resume block. A suspension is never part of
+      // failure cleanup.
+      const MirTerminator &suspend = block.terminator;
+      const MirBlock *resume = body.findBlock(suspend.target);
+      const MirBlock *predecessor = nullptr;
+      std::size_t predecessors = 0;
+      for (const MirBlock &candidate : body.blocks)
+        for (const MirBlockId successor : successors(candidate.terminator))
+          if (successor == block.id) {
+            predecessor = &candidate;
+            ++predecessors;
+          }
+      // The report may come from an invocation that ended an earlier block.
+      const MirInstruction *reported = nullptr;
+      if (predecessor != nullptr &&
+          predecessor->terminator.kind == MirTerminatorKind::Branch &&
+          predecessor->terminator.value &&
+          predecessor->terminator.value->kind == MirOperandKind::Value)
+        if (const MirValue *condition =
+                body.findValue(predecessor->terminator.value->value))
+          if (const MirBlock *defining =
+                  body.findBlock(condition->definitionBlock))
+            for (const MirInstruction &instruction : defining->instructions)
+              if (!instruction.tombstone &&
+                  instruction.id == condition->definition &&
+                  instruction.result == condition->id)
+                reported = &instruction;
+      if (!body.async || body.asyncResume || block.activeFailure != 0 ||
+          block.failureParameter != 0 || !block.instructions.empty() ||
+          !block.parameters.empty() || suspend.hirValue == 0 || suspend.value ||
+          suspend.elseTarget != 0 || !suspend.switchTargets.empty() ||
+          resume == nullptr || resume->id == block.id ||
+          !resume->parameters.empty() || resume->activeFailure != 0 ||
+          resume->failureParameter != 0 || predecessors != 1 ||
+          predecessor->activeFailure != 0 ||
+          predecessor->terminator.kind != MirTerminatorKind::Branch ||
+          predecessor->terminator.hirValue != suspend.hirValue ||
+          predecessor->terminator.target != block.id ||
+          predecessor->terminator.elseTarget != resume->id ||
+          reported == nullptr || reported->kind != MirInstructionKind::Call ||
+          !reported->functionTarget ||
+          reported->info.type != SemanticType::Bool) {
+        return failure(body, owner,
+                       "async suspension is outside an async body or does not "
+                       "follow its await_suspend report",
+                       block.id);
+      }
+    }
+    if (block.terminator.kind == MirTerminatorKind::ResumeDispatch) {
+      // The resume entry: its one instruction loads the state, and state 0
+      // continues to `target`, the original entry. The other states' edges
+      // live only in the function's frame table, so every proof follows the
+      // virtual CFG on which state k continues its suspension's path.
+      const MirTerminator &dispatch = block.terminator;
+      const MirInstruction *load = block.instructions.size() == 1
+                                       ? &block.instructions.front()
+                                       : nullptr;
+      const MirBlock *initial = body.findBlock(dispatch.target);
+      if (!body.async || !body.asyncResume || block.id != body.entry ||
+          block.activeFailure != 0 || block.failureParameter != 0 ||
+          !block.parameters.empty() || load == nullptr ||
+          load->kind != MirInstructionKind::AsyncLoadState || !load->result ||
+          !dispatch.value || dispatch.value->kind != MirOperandKind::Value ||
+          dispatch.value->value != *load->result ||
+          dispatch.value->type != SemanticType::UInt32 ||
+          dispatch.hirValue != 0 || dispatch.hirStatement != 0 ||
+          dispatch.returnLoan || dispatch.elseTarget != 0 ||
+          !dispatch.switchTargets.empty() || initial == nullptr ||
+          initial->id == block.id || !initial->parameters.empty() ||
+          initial->activeFailure != 0 || initial->failureParameter != 0)
+        return failure(body, owner,
+                       "async resume dispatch is not the entry's state load "
+                       "and initial edge",
+                       block.id);
+    }
+    if (block.terminator.kind == MirTerminatorKind::SuspendReturn) {
+      // A lowered suspension stores the next state and returns; the virtual
+      // edge continues at the resume block, as Suspend did before lowering.
+      const MirTerminator &suspend = block.terminator;
+      const MirBlock *resume = body.findBlock(suspend.target);
+      if (!body.async || !body.asyncResume || block.activeFailure != 0 ||
+          block.failureParameter != 0 || !block.parameters.empty() ||
+          block.instructions.size() != 1 ||
+          block.instructions.front().kind !=
+              MirInstructionKind::AsyncStoreState ||
+          suspend.hirValue == 0 || suspend.hirStatement != 0 || suspend.value ||
+          suspend.returnLoan || suspend.elseTarget != 0 ||
+          !suspend.switchTargets.empty() || resume == nullptr ||
+          resume->id == block.id || !resume->parameters.empty() ||
+          resume->activeFailure != 0 || resume->failureParameter != 0)
+        return failure(body, owner,
+                       "async suspension return does not store its state or "
+                       "name its resume block",
+                       block.id);
+    }
+    if (body.asyncResume &&
+        (block.terminator.kind == MirTerminatorKind::Return) !=
+            (!block.instructions.empty() &&
+             block.instructions.back().kind ==
+                 MirInstructionKind::AsyncComplete))
+      return failure(body, owner,
+                     "async resume body completes the frame other than "
+                     "immediately before a return",
+                     block.id);
     if (block.terminator.kind == MirTerminatorKind::Invoke) {
       const MirFailureRecord *record =
           body.findFailureRecord(block.terminator.failureRecord);
@@ -17540,7 +17831,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           body.findFailureRecord(block.terminator.failureRecord);
       if (record == nullptr || block.activeFailure == 0 ||
           block.activeFailure != block.terminator.failureRecord ||
-          body.kind == MirBodyKind::HostedStartup ||
+          body.kind == MirBodyKind::HostedStartup || body.asyncResume ||
           !emptyFailureEndpointPayload) {
         return failure(body, owner,
                        "failure propagation does not preserve its exact "
@@ -17552,7 +17843,10 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
     if (block.terminator.kind == MirTerminatorKind::ContainFailure) {
       const MirFailureRecord *record =
           body.findFailureRecord(block.terminator.failureRecord);
-      if (record == nullptr || body.kind != MirBodyKind::HostedStartup ||
+      // A task's defined failure ends the process after its frame's
+      // cleanup (async slice 1): nothing awaits the failure itself.
+      if (record == nullptr ||
+          (body.kind != MirBodyKind::HostedStartup && !body.asyncResume) ||
           block.activeFailure == 0 ||
           block.activeFailure != block.terminator.failureRecord ||
           !emptyFailureEndpointPayload) {
@@ -17737,7 +18031,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
     }
 
     const MirTerminatorKind expectedEndpoint =
-        body.kind == MirBodyKind::HostedStartup
+        body.kind == MirBodyKind::HostedStartup || body.asyncResume
             ? MirTerminatorKind::ContainFailure
             : MirTerminatorKind::PropagateFailure;
     const MirBlock *cursor = parameter;

@@ -1,0 +1,3 @@
+// 'async' cannot be repeated.
+//@ parse-fail
+async async int32_t twice() { return 2; }  //~ ERROR GTI-P0001 A function cannot repeat 'async'

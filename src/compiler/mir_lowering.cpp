@@ -418,11 +418,12 @@ MirLowerer::lowerProgram(const HirProgram &source,
                                enumeration.requiresActiveCleanup};
     lowered.variants.reserve(enumeration.enumerators.size());
     for (const HirEnumerator &variant : enumeration.enumerators) {
-      lowered.variants.push_back({.variantIndex = variant.variantIndex,
-                                  .payloadTypes = variant.payloadTypes,
-                                  .payloadSymbols = variant.payloadSymbols,
-                                  .payloadRequiresActiveCleanup =
-                                      variant.payloadRequiresActiveCleanup});
+      lowered.variants.push_back(
+          {.variantIndex = variant.variantIndex,
+           .payloadTypes = variant.payloadTypes,
+           .payloadSymbols = variant.payloadSymbols,
+           .payloadRequiresActiveCleanup = variant.payloadRequiresActiveCleanup,
+           .payloadStaticText = variant.payloadStaticText});
     }
     result.program.payloadEnums_.push_back(std::move(lowered));
   }
@@ -475,7 +476,8 @@ MirLowerer::lowerProgram(const HirProgram &source,
            .type = field.info.type,
            .access = field.info.access,
            .dropKind = field.info.traits.drop,
-           .requiresActiveCleanup = field.requiresActiveCleanup});
+           .requiresActiveCleanup = field.requiresActiveCleanup,
+           .staticText = field.staticText});
       if (field.info.traits.drop != DropKind::Lexical) {
         continue;
       }
@@ -582,6 +584,7 @@ MirLowerer::lowerProgram(const HirProgram &source,
              .codegenAttributes = instance.codegenAttributes,
              .cThreadOperation = instance.cThreadOperation,
              .threadConfinedCallback = instance.threadConfinedCallback,
+             .unborrowedParameters = instance.unborrowedParameters,
              .processMemoryOperation = instance.processMemoryOperation,
              .returnBorrowOrigin = instance.returnBorrowOrigin,
              .explicitReturnBorrowOrigin = instance.explicitReturnBorrowOrigin,
@@ -609,7 +612,8 @@ MirLowerer::lowerProgram(const HirProgram &source,
                      ? MirFunctionInstance::DefinitionKind::RuntimeBinding
                  : instance.source->body() != nullptr
                      ? MirFunctionInstance::DefinitionKind::Source
-                     : MirFunctionInstance::DefinitionKind::Declaration},
+                     : MirFunctionInstance::DefinitionKind::Declaration,
+             .asyncCompletionTarget = instance.asyncCompletionTarget},
          {}});
   }
   if (const std::optional<HirEmbeddingPlan> &sourcePlan =
@@ -727,7 +731,9 @@ MirLowerer::lowerProgram(const HirProgram &source,
         .lifecycleBoundBorrowCarrier = instance.lifecycleBoundBorrowCarrier,
         .returnBorrowOrigin = instance.returnBorrowOrigin,
         .returnBorrowParameter = instance.returnBorrowParameter,
-        .returnBorrowAccess = instance.returnBorrowAccess};
+        .returnBorrowAccess = instance.returnBorrowAccess,
+        .returnBorrowParameters = instance.returnBorrowParameters,
+        .asyncCompletionTarget = instance.asyncCompletionTarget};
     lowered.captureTypes.reserve(instance.captures.size());
     lowered.captureModes.reserve(instance.captures.size());
     lowered.captureSymbols.reserve(instance.captures.size());
@@ -834,8 +840,12 @@ MirLowerer::lowerProgram(const HirProgram &source,
                                       instance.source != nullptr &&
                                       instance.source->name().lexeme == "main";
       return lowerBody(&inputs, source, failureMetadata, instance.body,
-                       MirBodyKind::Function, instance.returnType, {},
-                       definedFailureEffects, retainingProgram, analysis,
+                       MirBodyKind::Function,
+                       // An async body returns its result into the frame; the
+                       // call returns the task (draft RFC 0015).
+                       instance.async ? instance.asyncResultType
+                                      : instance.returnType,
+                       {}, definedFailureEffects, retainingProgram, analysis,
                        bodyValid, errors, instance.id, implicitZeroReturn,
                        nullptr, signatureOnly ? &*signatureOnly : &instance,
                        nullptr, nullptr, nullptr, nullptr,
@@ -875,9 +885,10 @@ MirLowerer::lowerProgram(const HirProgram &source,
       const auto &instance = source.lambdaInstances()[address.owner - 1];
       return lowerBody(
           &inputs, source, failureMetadata, instance.body, MirBodyKind::Lambda,
-          instance.returnType, {}, definedFailureEffects, retainingProgram,
-          analysis, bodyValid, errors, instance.id, false, nullptr, nullptr,
-          nullptr, &instance, nullptr, nullptr,
+          instance.async ? instance.asyncResultType : instance.returnType, {},
+          definedFailureEffects, retainingProgram, analysis, bodyValid, errors,
+          instance.id, false, nullptr, nullptr, nullptr, &instance, nullptr,
+          nullptr,
           instance.source != nullptr &&
               compilerTrustedSourcePath(
                   source, instance.source->bracket().source.text()));

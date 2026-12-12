@@ -1,4 +1,5 @@
 #include "gti/http.h"
+#include "gti/tcp.h"
 
 #include <curl/curl.h>
 
@@ -374,6 +375,13 @@ bool setOption(HttpClient &client, CURLoption option, Value value) {
   return false;
 }
 
+// A transfer made inside a std::async::blocking worker ends with
+// CURLE_ABORTED_BY_CALLBACK once the worker's stop descriptor is signalled.
+// libcurl calls this at least once a second, also while a transfer stalls.
+int stopProgress(void *, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+  return gti_rt_tcp_job_stop_requested_v1() != 0 ? 1 : 0;
+}
+
 bool configureRequest(HttpClient &client, gti_http_method_v1 method,
                       const std::string &url, const std::string &body,
                       const std::string &caBundlePath,
@@ -407,6 +415,12 @@ bool configureRequest(HttpClient &client, gti_http_method_v1 method,
   }
   if (configured && !caBundlePath.empty()) {
     configured = setOption(client, CURLOPT_CAINFO, caBundlePath.c_str());
+  }
+  if (configured && gti_rt_tcp_job_stop_descriptor_v1() >= 0) {
+    configured =
+        setOption(client, CURLOPT_XFERINFOFUNCTION,
+                  static_cast<curl_xferinfo_callback>(&stopProgress)) &&
+        setOption(client, CURLOPT_NOPROGRESS, 0L);
   }
   if (configured) {
     switch (method) {
@@ -791,6 +805,10 @@ extern "C" gti_http_error_v1 gti_rt_http_client_send_v1(
     setClientError(*client, nativeStatus, errorBuffer.data());
     if (transfer.responseTooLarge) {
       return GTI_HTTP_RESPONSE_TOO_LARGE_V1;
+    }
+    if (nativeStatus == CURLE_ABORTED_BY_CALLBACK &&
+        gti_rt_tcp_job_stop_requested_v1() != 0) {
+      return GTI_HTTP_CANCELLED_V1;
     }
     return mapCurlError(nativeStatus);
   }

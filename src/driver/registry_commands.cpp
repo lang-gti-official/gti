@@ -620,6 +620,14 @@ RegistryCommandResult publishRegistryPackage(const std::filesystem::path &start,
                                      .description = package.description,
                                      .license = package.license,
                                      .licenseFile = package.licenseFile};
+    if (!manifest.buildDependencies().empty()) {
+      // Registry metadata records only ordinary dependencies, so a consumer
+      // could not resolve the program's imports.
+      throw RegistryError(
+          "GTI-B1710",
+          "Published packages cannot declare [build-dependencies] yet; keep "
+          "build-time code generation in the consuming project.");
+    }
     for (const auto &dep : manifest.dependencies()) {
       if (!dep.registry) {
         throw RegistryError(

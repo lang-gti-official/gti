@@ -1,0 +1,110 @@
+// A task borrowing a carrier, or another task, through a reference reads
+// through it across its suspensions; once the borrowing task is consumed the
+// referenced carrier or task is free again: it can be moved or awaited. A
+// caller may relay its own reference formal, a call may borrow two carriers
+// at different accesses, a shared borrow admits other reads, and a `?` exit
+// waits for the borrowing task before the task it borrows.
+//@ slow
+//@ run-pass
+//@ stdout: 2
+//@ stdout: 9
+//@ stdout: 5
+//@ stdout: 2
+//@ stdout: 5
+//@ stdout: 3
+//@ stdout: exit
+import std.async;
+
+struct Buffer {
+  mut int32_t size;
+};
+
+class Peek {
+public:
+  Buffer& buffer;
+  Peek(Buffer& buffer) : buffer(buffer) {}
+};
+
+class View {
+public:
+  mut Buffer& buffer;
+  View(mut Buffer& buffer) : buffer(buffer) {}
+};
+
+async int32_t look(Peek& peek) {
+  await std::async::yield_now();
+  int32_t first = peek.buffer.size;
+  await std::async::yield_now();
+  return first + peek.buffer.size - first;
+}
+
+async int32_t both(Peek& peek, mut View& view) {
+  await std::async::yield_now();
+  view.buffer.size += peek.buffer.size;
+  await std::async::yield_now();
+  return view.buffer.size;
+}
+
+// Relays the caller's reference formal to a task of its own.
+async int32_t relay(Peek& peek) {
+  auto pending = look(peek);
+  await std::async::yield_now();
+  return await pending;
+}
+
+void consume(Peek peek) { std::println(peek.buffer.size); }
+
+async int32_t one(int32_t value) {
+  await std::async::yield_now();
+  return value;
+}
+
+async int32_t watch(std::task<int32_t>& task) {
+  await std::async::yield_now();
+  return 4;
+}
+
+expected<int32_t, int32_t> check(int32_t value) {
+  if (value > 0)
+    return value;
+  return unexpected(value);
+}
+
+async expected<int32_t, int32_t> watched(int32_t input) {
+  std::task<int32_t> first = one(3);
+  auto second = watch(first);
+  int32_t value = ?check(input);
+  int32_t b = await second;
+  int32_t a = await first;
+  return value + a + b;
+}
+
+async int32_t top() {
+  Buffer small{.size = 2};
+  mut Buffer large{.size = 7};
+  Peek peek = Peek(small);
+  // A shared borrow of the carrier admits other reads while the task lives.
+  auto pending = look(peek);
+  int32_t direct = peek.buffer.size;
+  std::println(await pending + direct - direct);
+  mut View view = View(large);
+  std::println(await both(peek, view));
+  auto relayed = relay(peek);
+  int32_t through = await relayed;
+  std::println(through + 3);
+  // Free again once consumed: the carrier can be moved.
+  consume(std::move(peek));
+  // A task borrowing another task: await the borrower, then the borrowed.
+  std::task<int32_t> first = one(3);
+  auto second = watch(first);
+  int32_t b = await second;
+  int32_t a = await first;
+  std::println(a + b - 2);
+  expected<int32_t, int32_t> passed = await watched(0);
+  expected<int32_t, int32_t> failed = await watched(-1);
+  std::println(passed.has_value() || failed.has_value() ? 0 : 3);
+  std::println("exit");
+  return 0;
+}
+
+int main() { return std::async::run(top()); }

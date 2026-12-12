@@ -1,0 +1,27 @@
+// A synchronous wrapper's task result borrows its reference parameter
+// mutably (a task's stored reference is mutable), even when the async call
+// only reads it: the caller's owner stays exclusively borrowed until the
+// task is consumed.
+import std.async;
+
+struct Buffer {
+  mut int32_t size;
+};
+class Peek {
+public:
+  Buffer& buffer;
+  Peek(Buffer& buffer) : buffer(buffer) {}
+};
+async int32_t look(Peek& p) {
+  await std::async::yield_now();
+  return p.buffer.size;
+}
+std::task<int32_t> wrap(mut Peek& p) { return look(p); }
+async int32_t reads_while_wrapped() {
+  Buffer a{.size = 2};
+  mut Peek peek = Peek(a);
+  auto w = wrap(peek);
+  Peek copy = peek;  //~ ERROR GTI-S2017 Cannot read storage while an overlapping mutable borrow may still be live
+  return copy.buffer.size + await w;
+}
+int main() { return 0; }

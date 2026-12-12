@@ -86,6 +86,46 @@ gti_tcp_status_v1 gti_rt_tcp_connect_v1(const uint8_t *address,
                                         int64_t timeout_ms,
                                         int32_t *output_descriptor);
 
+// Starts a connection without waiting: creates a nonblocking stream socket
+// and begins connecting it to address. *output_pending is 1 when the attempt
+// is still in progress; wait for the descriptor to become writable, then call
+// gti_rt_tcp_connect_finish_v1. The descriptor stays nonblocking,
+// close-on-exec, never raises SIGPIPE and already has its identity.
+gti_tcp_status_v1 gti_rt_tcp_connect_start_v1(const uint8_t *address,
+                                              int32_t *output_descriptor,
+                                              uint32_t *output_pending);
+
+// Reports how a connection started by gti_rt_tcp_connect_start_v1 ended,
+// once its descriptor is writable: GTI_TCP_OK_V1 when connected, or the
+// pending error. Closes nothing.
+gti_tcp_status_v1 gti_rt_tcp_connect_finish_v1(int32_t descriptor);
+
+// Blocking-job channel for std::async::blocking. Creates a connected pair of
+// nonblocking, close-on-exec descriptors that never raise SIGPIPE, both with
+// identities: the scheduler keeps *output_scheduler and polls it for the
+// worker's completion; the worker keeps *output_worker and polls it for a
+// stop request. Each end is closed with gti_rt_tcp_close_v1.
+gti_tcp_status_v1 gti_rt_tcp_job_pair_v1(int32_t *output_scheduler,
+                                         int32_t *output_worker);
+
+// Sends one signal byte from either end of a job pair. A full buffer or a
+// peer that already closed counts as delivered.
+gti_tcp_status_v1 gti_rt_tcp_job_signal_v1(int32_t descriptor);
+
+// Makes descriptor the calling thread's stop descriptor (negative clears it).
+// Runtime operations that wait inside the thread, such as an HTTP transfer or
+// a captured child process, end early with their cancelled outcome once the
+// stop descriptor is readable or hung up.
+void gti_rt_tcp_job_stop_install_v1(int32_t descriptor);
+
+// 1 when the calling thread has a stop descriptor that is readable or hung
+// up, otherwise 0.
+uint32_t gti_rt_tcp_job_stop_requested_v1(void);
+
+// The calling thread's stop descriptor, or -1. For other runtime units that
+// add it to their own host waits.
+int32_t gti_rt_tcp_job_stop_descriptor_v1(void);
+
 // Creates, binds and listens on address. backlog <= 0 selects the host
 // default.
 gti_tcp_status_v1 gti_rt_tcp_listen_v1(const uint8_t *address, int32_t backlog,
@@ -159,6 +199,53 @@ gti_tcp_status_v1
 gti_rt_tcp_poll_v1(const int32_t *descriptors, const uint32_t *interests,
                    const uint64_t *identities, uint32_t *ready, uint64_t count,
                    int64_t timeout_ms, uint64_t *output_ready_count);
+
+// The calling thread's reactor: the std.async scheduler's readiness wait,
+// kqueue on macOS and epoll on Linux. The reactor registers a descriptor with
+// the host the first time it is watched in a direction and keeps it there
+// until it closes, so a wait costs time in the sockets that became ready, not
+// in every one being watched. The registration is edge triggered: a caller
+// watches only after a nonblocking operation reported
+// GTI_TCP_WOULD_BLOCK_V1, or after creating the descriptor, and treats
+// readiness as a hint.
+//
+// gti_rt_tcp_reactor_watch_v1 starts one watch of descriptor, which carries
+// identity, for the interest bits (at least one). token names the watch: a
+// small number the caller picks that names no other unfinished watch on this
+// thread. Several watches may share a descriptor. The watch finishes when
+// gti_rt_tcp_reactor_wait_v1 reports its token or
+// gti_rt_tcp_reactor_cancel_v1 ends it. A descriptor that is closed, or was
+// closed and reused, finishes its watches.
+gti_tcp_status_v1 gti_rt_tcp_reactor_watch_v1(int32_t descriptor,
+                                              uint64_t identity,
+                                              uint32_t interest,
+                                              uint64_t token);
+
+// Ends the watch token without reporting it; an unknown token is ignored.
+void gti_rt_tcp_reactor_cancel_v1(uint64_t token);
+
+// Waits until a watch of the calling thread finishes or timeout_ns
+// nanoseconds elapse (negative: indefinitely), then writes up to capacity
+// finished tokens, in the order they finished, and their count. It may also
+// return none early. Finished tokens that do not fit are reported by the next
+// call, which then does not block. No pointer is retained after return.
+gti_tcp_status_v1 gti_rt_tcp_reactor_wait_v1(int64_t timeout_ns,
+                                             uint64_t *tokens,
+                                             uint64_t capacity,
+                                             uint64_t *output_count);
+
+// Signals: how one thread finishes a watch on another's reactor. Each is used
+// once. gti_rt_tcp_reactor_signal_create_v1 returns a fresh nonzero signal;
+// any thread may post it, before or after it is watched; the watch token then
+// finishes as a descriptor's does. A signal ends when its watch finishes or
+// is cancelled, or when it is dropped unwatched; posting, watching or
+// dropping one that has ended is harmless, and such a watch finishes at once.
+// Evaluations before a post happen before the wait that reports its token.
+uint64_t gti_rt_tcp_reactor_signal_create_v1(void);
+void gti_rt_tcp_reactor_signal_post_v1(uint64_t signal);
+void gti_rt_tcp_reactor_signal_drop_v1(uint64_t signal);
+gti_tcp_status_v1 gti_rt_tcp_reactor_signal_watch_v1(uint64_t signal,
+                                                     uint64_t token);
 
 // Resolves host for stream sockets. family is 0 (any), 4 or 6. Up to
 // capacity encoded addresses, each carrying port, are written to output in

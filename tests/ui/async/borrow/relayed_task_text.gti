@@ -1,0 +1,42 @@
+// A task keeps the text it is given, so a function that returns one may pass
+// it only text its caller owns.
+import std.async;
+import std.string;
+
+async int32_t length(std::string_view text) {
+  await std::async::yield_now();
+  return int32_t(text.size());
+}
+
+std::task<int32_t> literal() { return length("text"); }
+std::task<int32_t> given(std::string_view text) { return length(text); }
+std::task<int32_t> owned(std::string& text) { return length(text.view()); }
+
+std::task<int32_t> local() {
+  std::string text{"local"};
+  return length(text.view());  //~ ERROR GTI-S2017
+}
+std::task<int32_t> parameter(std::string text) {
+  return length(text.view());  //~ ERROR GTI-S2017
+}
+std::task<int32_t> named() {
+  std::string text{"local"};
+  std::string_view view = text.view();
+  mut auto task = length(view);
+  return task;  //~ ERROR GTI-S2017
+}
+
+struct Line {
+  std::string_view text;
+};
+async int32_t measure(Line line) {
+  await std::async::yield_now();
+  return int32_t(line.text.size());
+}
+std::task<int32_t> field() {
+  std::string text{"local"};
+  Line line{.text = text.view()};
+  return measure(line);  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

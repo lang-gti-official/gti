@@ -539,6 +539,49 @@ enum class IntrinsicKind {
   // Narrows a counted text view in place to [offset, offset + count). The
   // unsafe caller proves that extent; the view keeps its owner dependency.
   TextViewNarrow,
+  // Draft RFC 0015 frame operations, bound in the prelude by declaration
+  // identity. Each is a fixed-offset access of the frame header; scheduling
+  // policy (the run queue, wakes) is ordinary std.async source.
+  AsyncTaskReady,
+  AsyncTaskFrame,
+  AsyncTaskTake,
+  // Async slice 3 task groups: a released task's frame keeps running owned
+  // by a group registry slot; adopt re-wraps it to take its result. The
+  // group token (AsyncTaskGroup) is made from, read as and released to its
+  // slot.
+  AsyncTaskRelease,
+  AsyncTaskAdopt,
+  AsyncGroupMake,
+  AsyncGroupSlot,
+  AsyncGroupRelease,
+  AsyncWakerNone,
+  AsyncWakerIsNone,
+  AsyncWakerDone,
+  AsyncWakerNext,
+  AsyncWakerSetNext,
+  AsyncWakerWaiter,
+  AsyncWakerSetWaiter,
+  AsyncWakerWait,
+  AsyncWakerSetWait,
+  AsyncWakerSibling,
+  AsyncWakerSetSibling,
+  AsyncWakerFlags,
+  AsyncWakerSetFlags,
+  AsyncWakerPark,
+  AsyncWakerSetPark,
+  AsyncWakerWaitToken,
+  AsyncWakerSetWaitToken,
+  AsyncWakerGroup,
+  AsyncWakerSetGroup,
+  AsyncWakerResume,
+  // Failure reports (RFC 0015 question 16). Begin lets this thread's failure
+  // report ask std.async, through its completion hook, which awaits are
+  // pending; WakerReport names one frame to that report.
+  AsyncReportBegin,
+  AsyncWakerReport,
+  // Whether this thread is running failure cleanup. A failure chain never
+  // rejoins normal execution, so std.async refuses to resume frames there.
+  AsyncFailureCleanupActive,
   Count,
 };
 
@@ -660,6 +703,13 @@ enum class CompilerCapabilityTypeKind {
   SharedOwner,
   UninitializedStorage,
   NativeCScalar,
+  // Draft RFC 0015: std::task<T> (one frame pointer, move-only, thread
+  // confined) and gti_internal::async_waker (copyable frame-header handle).
+  AsyncTask,
+  AsyncWaker,
+  // Async slice 3: gti_internal::async_group, a task group's must-finish
+  // token (one registry slot index, move-only, thread confined, no loans).
+  AsyncTaskGroup,
 };
 
 enum class ProgramEntryKind {
@@ -952,6 +1002,19 @@ struct FunctionInfo {
   bool macroExpansion = false;
   bool threadConfinedCallback = false;
   bool testFunction = false;
+  // Draft RFC 0015: `async T f(...)`. returnType is the call type std::task<T>;
+  // the body returns asyncResultType() = T.
+  bool isAsync = false;
+  [[nodiscard]] SemanticType asyncResultType() const {
+    return isAsync && returnType.kind == SemanticType::Class &&
+                   returnType.arguments.size() == 1
+               ? returnType.arguments.front()
+               : SemanticType(SemanticType::Unknown);
+  }
+  // Draft RFC 0015: the scheduler's completion hook, bound by its identity
+  // in the standard `std.async` unit. A completing async frame calls it
+  // with itself.
+  bool asyncCompletion = false;
   CThreadRuntimeOperation cThreadOperation = CThreadRuntimeOperation::None;
   ProcessMemoryRuntimeOperation processMemoryOperation =
       ProcessMemoryRuntimeOperation::None;
@@ -988,6 +1051,13 @@ struct FunctionInfo {
   // return-borrow argument. Never inferred from a signature or public name.
   bool restoresReferenceResult = false;
   std::vector<RestoredBorrowField> restoredBorrowFields;
+  // The inputs that the task a synchronous function returns may borrow, by
+  // declared parameter: a body fact. Without it every borrowing input may.
+  struct TaskInputs {
+    bool receiver = false;
+    std::vector<std::size_t> parameters;
+  };
+  std::optional<TaskInputs> taskInputs;
   std::optional<OwnedPointeeProjection> ownedPointeeProjection;
   std::vector<FunctionId> virtualRoots;
   std::vector<CallableParameterContract> callableParameters;
@@ -1055,6 +1125,11 @@ struct LambdaInfo {
   BorrowOriginKind returnBorrowOrigin = BorrowOriginKind::None;
   std::size_t returnBorrowParameter = 0;
   AccessMode returnBorrowAccess = AccessMode::ReadOnly;
+  // RFC 0015 question 12: `returnType` is the call's std::task<T>, which
+  // borrows the closure at the access `capability` needs (origin Receiver)
+  // and each listed parameter at its own access; the body returns T.
+  bool async = false;
+  std::vector<std::size_t> returnBorrowParameters;
   // Exact concrete instance proven by ordinary body analysis to perform no
   // raw memory/address-arithmetic access. Unknown remains conservative.
   SemanticType rawAccessFreeType = SemanticType::Unknown;
@@ -1070,9 +1145,18 @@ struct LambdaCaptureLink {
   LambdaCaptureMode mode = LambdaCaptureMode::Copy;
 };
 
+// A class field or payload-enum payload whose written type is
+// `std::string_view<static>`: a static text field. Every write into it is
+// proved ownerless, so it never holds a local owner's text and a value whose
+// text is all in such fields holds no borrowed text (L-OWN-02).
+[[nodiscard]] bool staticTextDeclaration(const TypeRef &written,
+                                         const SemanticType &resolved);
+
 struct ClassFieldTypeInfo {
   const VariableDecl *declaration = nullptr;
   SemanticType type = SemanticType::Unknown;
+  // Written `std::string_view<static>` (staticTextDeclaration).
+  bool staticText = false;
 };
 
 struct StoredReferenceInfo {
@@ -1183,6 +1267,9 @@ struct ClassTypeInfo {
   std::optional<CapabilityCondition> transferCondition;
   std::optional<CapabilityCondition> shareCondition;
   bool unsafeOwned = false;
+  // `[[not_across_await]]`: no value of this class, or of a type that owns
+  // one, may be live where an async function suspends.
+  bool notAcrossAwait = false;
   bool unsafeDisjoint = false;
   bool compilerPrivate = false;
   // `[[reflect_private]]`: reflected access reaches private instance fields
@@ -1227,6 +1314,8 @@ struct EnumeratorInfo {
   // Stable source declaration identities, distinct across alternatives.
   // Borrow paths use these identities rather than inventing class fields.
   std::vector<SymbolId> payloadSymbols;
+  // By payload: written `std::string_view<static>` (staticTextDeclaration).
+  std::vector<bool> payloadStaticText;
 };
 
 struct EnumTypeInfo {
@@ -1546,6 +1635,10 @@ struct ResolvedCallInfo {
 validResolvedCallArguments(const Call &call, const ResolvedCallInfo *resolved) {
   if (resolved == nullptr || resolved->argumentReceiver == nullptr)
     return true;
+  // An async lambda's loan view passes the closure first.
+  if (resolved->argumentReceiver == &call.callee())
+    return resolved->function == 0 &&
+           resolved->intrinsic == IntrinsicKind::None;
   const auto *member = exprAs<Get>(call.callee().get());
   return member != nullptr && resolved->argumentReceiver == &member->object() &&
          resolved->function != 0 && resolved->declaration != nullptr &&
@@ -1628,6 +1721,39 @@ struct ResolvedTryablePropagationInfo {
   ResolvedCallInfo residual;
   std::optional<ResolvedConstructionInfo> returnConstruction;
   std::optional<ResolvedCallInfo> returnConversion;
+  // An async function's residual exit first cancels and waits for every task
+  // a local binding or by-value parameter in scope definitely owns (RFC 0015
+  // Q4): every `cancel` in this order, then every await. The order is reverse
+  // declaration order. Each entry names the binding by its symbol and the
+  // selected std::awaitable block's await_cancel, await_suspend and
+  // await_resume.
+  struct ExitWait {
+    SymbolId binding = 0;
+    SemanticType taskType = SemanticType::Unknown;
+    ResolvedCallInfo cancel;
+    ResolvedCallInfo suspend;
+    ResolvedCallInfo resume;
+  };
+  std::vector<ExitWait> exitWaits;
+  // The `?` itself, where an exit wait suspends.
+  CallerLocationOrigin location;
+};
+
+// Prefix `await` through the prelude's `std::awaitable` protocol (draft RFC
+// 0015). The operand is evaluated once and owned by the await: a temporary is
+// consumed in place, and a named local is moved (`movesLocal`), unlike `?`,
+// which copies a named operand. `suspend` borrows the operand with the current
+// frame's waker and reports whether the frame must suspend; `resume` consumes
+// the operand and produces the result. Both are ordinary calls of the
+// selected conformance block's functions.
+struct ResolvedAwaitInfo {
+  SemanticType operandType = SemanticType::Unknown;
+  SemanticType resultType = SemanticType::Unknown;
+  bool movesLocal = false;
+  ResolvedCallInfo suspend;
+  ResolvedCallInfo resume;
+  // The `await` itself, or the outermost macro call that wrote it.
+  CallerLocationOrigin location;
 };
 
 // A concept with a body, as an associated type projection of it prints:
@@ -1696,6 +1822,11 @@ struct ResolvedLambdaCallInfo {
   BorrowOriginKind borrowOrigin = BorrowOriginKind::None;
   std::size_t borrowArgument = 0;
   AccessMode borrowAccess = AccessMode::ReadOnly;
+  // An async lambda's call: origin Receiver with these parameter suppliers.
+  std::vector<std::size_t> borrowArguments;
+  // The same call as the loan analysis reads it: a call of a function whose
+  // first argument is the closure, by reference at the call's access.
+  std::shared_ptr<const ResolvedCallInfo> taskCall;
   bool capturedTextResult = false;
 };
 
@@ -2785,6 +2916,14 @@ public:
   [[nodiscard]] RegisteredSignatures
   registeredSignatures(SourceUnitId unit) const;
 
+  // The trusted async completion hook, when the program declares one.
+  [[nodiscard]] const FunctionInfo *asyncCompletionFunction() const {
+    for (const auto &[declaration, info] : functions)
+      if (info.asyncCompletion)
+        return &info;
+    return base == nullptr ? nullptr : base->asyncCompletionFunction();
+  }
+
   [[nodiscard]] std::vector<const FunctionInfo *> testFunctions() const {
     std::vector<const FunctionInfo *> result =
         base == nullptr ? std::vector<const FunctionInfo *>{}
@@ -2878,6 +3017,14 @@ public:
 
   [[nodiscard]] const ClassTypeInfo *findClassType(ClassId id) const;
 
+  // Whether any class is declared `[[not_across_await]]`.
+  [[nodiscard]] bool hasNotAcrossAwaitClass() const {
+    for (const auto &[declaration, type] : classTypes)
+      if (type.notAcrossAwait)
+        return true;
+    return base != nullptr && base->hasNotAcrossAwaitClass();
+  }
+
   // Selects a registered full class specialization after recursively
   // resolving concrete nested class arguments. Symbolic generic types retain
   // their primary identity until instance substitution makes them exact.
@@ -2923,6 +3070,7 @@ public:
   findProtocolConcept(ConceptId id) const;
   [[nodiscard]] const ResolvedTryablePropagationInfo *
   findTryablePropagation(const Unary &propagation) const;
+  [[nodiscard]] const ResolvedAwaitInfo *findAwait(const Unary &await) const;
 
   [[nodiscard]] const NativeFunctionConversionInfo *
   findNativeFunctionConversion(const Expr &expression) const;
@@ -3284,6 +3432,7 @@ private:
   void recordProtocolConcept(ConceptId id, ProtocolConceptSpelling spelling);
   void recordTryablePropagation(const Unary &propagation,
                                 ResolvedTryablePropagationInfo info);
+  void recordAwait(const Unary &await, ResolvedAwaitInfo info);
 
   void recordNativeFunctionConversion(const Expr &expression,
                                       NativeFunctionConversionInfo info);
@@ -3530,6 +3679,7 @@ private:
   std::unordered_map<ConceptId, ProtocolConceptSpelling> protocolConcepts;
   std::unordered_map<const Unary *, ResolvedTryablePropagationInfo>
       tryablePropagations;
+  std::unordered_map<const Unary *, ResolvedAwaitInfo> awaits;
   std::unordered_map<const ArrayInitializer *, ResolvedConstructionInfo>
       arrayElementConstructions;
   std::unordered_map<const Expr *, ResolvedConstructionInfo>

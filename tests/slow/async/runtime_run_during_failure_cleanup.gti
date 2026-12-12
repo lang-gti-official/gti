@@ -1,0 +1,54 @@
+// Failure cleanup destroys a task without consuming it, and its frame stays
+// queued with a borrow of storage the same cleanup destroys. A destructor
+// that runs during failure cleanup therefore cannot drive tasks:
+// std::async::run panics there, a second failure, before any frame resumes.
+//@ slow
+//@ run-fail
+//@ exit-code: 70
+//@ stdout: drop buffer
+//@ stdout: drain
+//@ stderr-contains: failure_during_cleanup
+//@ stderr-contains: primary [GTI-R0001]
+//@ stderr-contains: std::async::run cannot run tasks during failure cleanup
+import std.async;
+
+class Buffer {
+public:
+  mut int32_t size;
+  Buffer(int32_t size) : size(size) {}
+  ~Buffer() { std::println("drop buffer"); }
+};
+
+async int32_t fill(mut Buffer& buffer) {
+  await std::async::yield_now();
+  buffer.size += 1;
+  std::println("frame resumed after its task was destroyed");
+  return buffer.size;
+}
+
+async int32_t other() {
+  await std::async::yield_now();
+  return 1;
+}
+
+class Drainer {
+  int32_t id;
+public:
+  Drainer(int32_t id) : id(id) {}
+  ~Drainer() {
+    std::println("drain");
+    int32_t ignored = std::async::run(other());
+  }
+};
+
+int32_t bump(int32_t value) { return value + 1; }
+
+int32_t work(int32_t start) {
+  Drainer drainer{1};
+  mut Buffer buffer{0};
+  auto pending = fill(buffer);
+  int32_t overflow = bump(start);
+  return std::async::run(std::move(pending)) + overflow;
+}
+
+int main() { return work(2147483647); }

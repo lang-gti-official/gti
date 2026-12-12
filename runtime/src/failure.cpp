@@ -775,6 +775,78 @@ gti_failure_report_result_v1 writeCleanupNative(
              : GTI_FAILURE_REPORT_IO_ERROR_V1;
 }
 
+// The pending awaits of this thread's failing task. `report` runs once, at
+// the first terminal entry on the thread and before any cleanup there, so the
+// frames and the scheduler state it reads are intact. It cannot recurse: a
+// failure inside it finds no description.
+constexpr std::uint64_t kAsyncReportLimit = 33; // The running frame, then 32.
+
+struct AsyncReport {
+  const gti_async_report_v1 *description = nullptr;
+  const gti_async_report_v1 *reported = nullptr;
+  std::uint64_t count = 0;
+  struct Frame {
+    const void *resume;
+    std::uint32_t state;
+  } frames[kAsyncReportLimit];
+};
+thread_local AsyncReport asyncReport;
+
+void captureAsyncReport() {
+  const gti_async_report_v1 *description = asyncReport.description;
+  if (description == nullptr) {
+    return;
+  }
+  asyncReport.description = nullptr;
+  asyncReport.reported = description;
+  description->report();
+}
+
+// Best effort after the report itself, whose result it never changes.
+void writeAsyncReport() {
+  const gti_async_report_v1 *description = asyncReport.reported;
+  if (description == nullptr || asyncReport.count == 0) {
+    return;
+  }
+  NativeWriteContext context = nativeStderrContext();
+  ReportOutput output{.write = nativeWrite, .context = &context};
+  for (std::uint64_t index = 0;
+       index < asyncReport.count && index < kAsyncReportLimit; ++index) {
+    const AsyncReport::Frame &frame = asyncReport.frames[index];
+    const gti_async_function_v1 *function = nullptr;
+    for (std::uint64_t row = 0; row < description->function_count; ++row) {
+      if (reinterpret_cast<const void *>(description->functions[row].resume) ==
+          frame.resume) {
+        function = &description->functions[row];
+        break;
+      }
+    }
+    if (function == nullptr) {
+      return;
+    }
+    if (index == 0) {
+      (void)(output.literal("  while running async function '") &&
+             writeEscapedSource(output, function->name) &&
+             output.literal("'\n"));
+      continue;
+    }
+    if (frame.state == 0 || frame.state > function->await_count) {
+      return;
+    }
+    const gti_async_await_v1 &await = function->awaits[frame.state - 1];
+    (void)(output.literal("  awaited in '") &&
+           writeEscapedSource(output, function->name) &&
+           output.literal("' at ") &&
+           writeEscapedSource(output, await.source) && output.literal(":") &&
+           writeUnsigned(output, await.line) && output.literal("\n"));
+  }
+  if (asyncReport.count > kAsyncReportLimit) {
+    (void)(output.literal("  ... ") &&
+           writeUnsigned(output, asyncReport.count - kAsyncReportLimit) &&
+           output.literal(" more\n"));
+  }
+}
+
 std::atomic<std::uint32_t> gTerminalState{0};
 
 struct ActiveTerminal {
@@ -942,6 +1014,10 @@ gti_rt_failure_cleanup_leave_v1(const gti_failure_record_v2 *token) {
   incomingCleanup = {};
 }
 
+extern "C" uint8_t gti_rt_failure_cleanup_active_v1(void) {
+  return incomingCleanup.record != nullptr ? 1 : 0;
+}
+
 extern "C" void gti_rt_failure_cleanup_check_v1(
     const gti_failure_record_v2 *secondary,
     const gti_failure_artifact_descriptor_v1 *artifact) {
@@ -1020,8 +1096,11 @@ gti_rt_failure_terminate_v2(const gti_failure_record_v2 *record,
                             gti_failure_observer_v2 observer,
                             void *observer_context) {
   if (record != nullptr && gti_runtime_detail::managed_worker_active()) {
+    // Join re-raises the failure on another thread, which has its own awaits.
+    asyncReport.description = nullptr;
     gti_runtime_detail::handoff_managed_worker_failure(*record, artifact);
   }
+  captureAsyncReport();
   // The verified caller has retired its local frame. Thread-owned values
   // remain live until this attached thread's terminal boundary.
   gti_runtime_detail::drain_thread_local_cleanup(record, artifact);
@@ -1045,6 +1124,7 @@ gti_rt_failure_terminate_v2(const gti_failure_record_v2 *record,
   }
   if (valid) {
     (void)writeOrdinaryNative(&original, artifact);
+    writeAsyncReport();
   }
   completeTerminal();
 }
@@ -1057,12 +1137,34 @@ extern "C" [[noreturn]] void gti_rt_failure_terminate_cleanup_v2(
   // borrowed record pointer after those frames have ceased to exist.
   incomingCleanup = {};
   if (failure != nullptr && gti_runtime_detail::managed_worker_active()) {
+    asyncReport.description = nullptr;
     gti_runtime_detail::handoff_managed_worker_cleanup_failure(
         *failure, primary_artifact, secondary_artifact);
   }
+  captureAsyncReport();
   claimTerminalWinner();
-  (void)writeCleanupNative(failure, primary_artifact, secondary_artifact);
+  if (writeCleanupNative(failure, primary_artifact, secondary_artifact) !=
+      GTI_FAILURE_REPORT_INVALID_ARGUMENT_V1) {
+    writeAsyncReport();
+  }
   completeTerminal();
+}
+
+extern "C" void
+gti_rt_async_report_begin_v1(const gti_async_report_v1 *description) {
+  asyncReport.description =
+      description != nullptr &&
+              description->abi_version == GTI_FAILURE_ABI_VERSION_V1
+          ? description
+          : nullptr;
+}
+
+extern "C" void gti_rt_async_report_frame_v1(const void *resume,
+                                             uint32_t state) {
+  if (asyncReport.count < kAsyncReportLimit) {
+    asyncReport.frames[asyncReport.count] = {resume, state};
+  }
+  ++asyncReport.count;
 }
 
 extern "C" [[noreturn]] void gti_rt_contract_terminate_v1(void) {
@@ -1076,6 +1178,7 @@ extern "C" [[noreturn]] void gti_rt_failure_abort_allocation_v2(
   // may occur inside an observer or during cleanup; waiting for that same
   // thread to finish reporting would deadlock, and handing off would resume a
   // caller despite the process-terminal allocation contract.
+  captureAsyncReport();
   ResolvedFailure resolved;
   if (record != nullptr &&
       record->code == GTI_FAILURE_CODE_ALLOCATION_FAILURE_V1 &&
@@ -1094,5 +1197,6 @@ extern "C" [[noreturn]] void gti_rt_failure_abort_allocation_v2(
         .message = {}};
     (void)writeOrdinaryNative(&fallback, nullptr);
   }
+  writeAsyncReport();
   std::abort();
 }

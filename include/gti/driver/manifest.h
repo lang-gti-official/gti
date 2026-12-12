@@ -311,7 +311,8 @@ public:
       ProjectBuildSettings build = {},
       std::vector<ProjectBindgenImport> bindgenImports = {},
       std::vector<ProjectToolchain> toolchains = {},
-      ProjectLimitSettings limits = {});
+      ProjectLimitSettings limits = {},
+      std::vector<ProjectDependency> buildDependencies = {});
 
   [[nodiscard]] const std::filesystem::path &path() const;
   [[nodiscard]] const std::filesystem::path &packageRoot() const;
@@ -319,6 +320,9 @@ public:
   [[nodiscard]] const std::vector<ProjectTarget> &targets() const;
   [[nodiscard]] const std::vector<ProjectProfile> &profiles() const;
   [[nodiscard]] const std::vector<ProjectDependency> &dependencies() const;
+  // `[build-dependencies]`: packages only the package's GTI build program may
+  // import. Same declaration forms as `[dependencies]`.
+  [[nodiscard]] const std::vector<ProjectDependency> &buildDependencies() const;
   [[nodiscard]] const std::optional<ProjectWorkspaceManifest> &
   workspace() const;
   [[nodiscard]] const ProjectBuildSettings &build() const;
@@ -344,6 +348,7 @@ private:
   std::vector<ProjectBindgenImport> projectBindgenImports;
   std::vector<ProjectToolchain> projectToolchains;
   ProjectLimitSettings projectLimits;
+  std::vector<ProjectDependency> packageBuildDependencies;
 };
 
 enum class ManifestDiscoveryStatus {

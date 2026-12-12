@@ -1,0 +1,35 @@
+// A std::string_view<static> enum payload requires ownerless text where the
+// value is constructed, directly or through a function's parameter.
+import std.format;
+import std.string;
+
+enum class Decl {
+  Text(std::string_view<static> value),
+  Count(int value)
+};
+
+Decl make(std::string_view<static> value) { return Decl::Text(value); }
+
+// The MIR borrow check reports the first rejected store in a body, so each
+// rejected case has its own function.
+Decl dynamic() {
+  std::string owner = std::format("{}deg", 30);
+  return Decl::Text(owner.view());  //~ ERROR GTI-S2045
+}
+
+Decl forwarded() {
+  std::string owner = std::format("{}deg", 30);
+  return make(owner.view());  //~ ERROR GTI-S2045
+}
+
+int main() {
+  Decl literal = Decl::Text("literal");
+  Decl made = make("made");
+  Decl first = dynamic();
+  Decl second = forwarded();
+  switch (literal) {
+  case Decl::Text(value): std::println(value); break;
+  case Decl::Count(value): break;
+  }
+  return 0;
+}

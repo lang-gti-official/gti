@@ -25,6 +25,9 @@ import std.vector;
 int main(int argc, std::vector<std::string> argv)
 ```
 
+Either may be declared `async` ([the async entry
+point](async.md#the-entry-point)).
+
 Here top-level means the global namespace: `tea::main` is an ordinary
 function, not an entry point. An executable requires a global definition in
 its entry source unit; a global `main` may forward to a namespaced function.

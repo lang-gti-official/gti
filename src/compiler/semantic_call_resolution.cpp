@@ -565,7 +565,8 @@ auto SemanticVisitor::Impl::analyzeDeferredCallableCall(
   // borrows: the context only binds, reads or reborrows that place.
   std::optional<std::size_t> borrowArgument;
   if (requiredResults.size() == 1 &&
-      !containsBorrowedState(referent(requiredResults.front().type)) &&
+      (!containsBorrowedState(referent(requiredResults.front().type)) ||
+       (isAsyncTaskType(requiredResults.front().type) && !consuming)) &&
       !containsLambdaType(requiredResults.front().type)) {
     returnType = requiredResults.front().type;
     borrowArgument = requiredResults.front().borrowArgument;
@@ -597,6 +598,11 @@ auto SemanticVisitor::Impl::analyzeDeferredCallableCall(
       // result-origin contract. The enclosing body names the parameter the
       // relayed result borrows; each concrete instance verifies that the
       // selected callable's origin reaches exactly that parameter.
+    } else if (contextualCallableResult->awaited ||
+               (isAsyncTaskType(returnType) && !consuming)) {
+      // What a task borrows until it is awaited, the callable and its
+      // arguments, is checked in each concrete instance. A consumed callable
+      // cannot lend itself to a task that outlives the call.
     } else if (returnType.kind == SemanticType::Reference ||
                containsBorrowedState(returnType) ||
                containsLambdaType(returnType)) {
@@ -975,18 +981,23 @@ auto SemanticVisitor::Impl::analyzeLambdaCall(
                                    call.paren(), receiver, access);
   valid = validateCallableReturn(call, lambda->returnType) && valid;
   valid = validateCallableCapability(call, lambda->capability) && valid;
+  if (lambda->async)
+    valid = validateAsyncLambdaCallee(call) && valid;
   if (valid) {
-    semanticModel.recordLambdaCall(
-        call, ResolvedLambdaCallInfo{
-                  .type = calleeType,
-                  .returnType = lambda->returnType,
-                  .parameterTypes = lambda->parameterTypes,
-                  .capability = lambda->capability,
-                  .boundary = boundary,
-                  .borrowOrigin = lambda->returnBorrowOrigin,
-                  .borrowArgument = lambda->returnBorrowParameter,
-                  .borrowAccess = lambda->returnBorrowAccess,
-                  .capturedTextResult = lambda->capturedTextResult});
+    ResolvedLambdaCallInfo resolved{
+        .type = calleeType,
+        .returnType = lambda->returnType,
+        .parameterTypes = lambda->parameterTypes,
+        .capability = lambda->capability,
+        .boundary = boundary,
+        .borrowOrigin = lambda->returnBorrowOrigin,
+        .borrowArgument = lambda->returnBorrowParameter,
+        .borrowAccess = lambda->returnBorrowAccess,
+        .capturedTextResult = lambda->capturedTextResult};
+    if (lambda->async)
+      recordAsyncLambdaCall(call, calleeType, lambda->returnBorrowAccess,
+                            resolved);
+    semanticModel.recordLambdaCall(call, std::move(resolved));
   }
   currentType =
       valid ? callExpressionType(lambda->returnType) : SemanticType::Unknown;
@@ -1178,6 +1189,10 @@ auto SemanticVisitor::Impl::analyzeFunctionItemCall(
                             .borrowPlace = target->returnBorrowPlace,
                             .dispatch = CallDispatch::Static,
                             .receiverMode = CallReceiverMode::None};
+  if (isAsyncTaskType(target->returnType)) {
+    narrowTaskSuppliers(call, resolved);
+    checkTaskLambdaArguments(call);
+  }
   for (std::size_t index = 0; index < call.arguments().size(); ++index) {
     const auto *construction =
         semanticModel.findContextualConstruction(*call.arguments()[index]);
@@ -4342,6 +4357,17 @@ auto SemanticVisitor::Impl::ownedTransportMatchesConcrete(
   if (contract.ownedTransport->kind == CallableOwnedTransportKind::Value)
     return contract.ownedTransport->field == 0 && destination == callableType;
   if (contract.ownedTransport->kind == CallableOwnedTransportKind::ThreadTask) {
+    // A task or result that still names an open type parameter, such as a
+    // generic callable class wrapping a generic task, is decided by each
+    // concrete instance's reanalysis; the generic definition cannot know its
+    // transfer capability. A denial that holds whatever the parameters are,
+    // such as a reference capture, is still reported here.
+    if (containsOpenTypeParameter(callableType) ||
+        containsOpenTypeParameter(destination)) {
+      return contract.ownedTransport->field == 0 &&
+             !typeTraits(callableType).containsBorrowedState &&
+             !containsDisallowedCallableCaptureState(callableType);
+    }
     const SemanticTypeTraits traits = typeTraits(callableType);
     return contract.ownedTransport->field == 0 &&
            isTransferableThreadResult(destination) &&
@@ -7483,7 +7509,8 @@ auto SemanticVisitor::Impl::resolveOperator(
   AccessMode operatorBorrowAccess = selected.returnBorrowAccess;
   std::optional<std::vector<std::size_t>> contractBorrowParameters;
   if (selected.declaration != nullptr &&
-      selected.returnType.kind == SemanticType::Reference &&
+      (selected.returnType.kind == SemanticType::Reference ||
+       isAsyncTaskType(selected.returnType)) &&
       (hasExplicitBorrowContract(*selected.declaration) ||
        patternResultContract(*selected.declaration, selected.returnType))) {
     // The selected instance's expanded lanes decide which pack elements a
@@ -7494,11 +7521,13 @@ auto SemanticVisitor::Impl::resolveOperator(
         selected.ownerClass, selected.staticMember);
     if (selected.returnBorrowOrigin == BorrowOriginKind::None ||
         (contract.origin == selected.returnBorrowOrigin &&
-         contract.origin == BorrowOriginKind::Argument)) {
+         contract.origin == BorrowOriginKind::Argument) ||
+        isAsyncTaskType(selected.returnType)) {
       operatorBorrowOrigin = contract.origin;
       operatorBorrowParameter = contract.parameter;
       operatorBorrowAccess = contract.access;
-      if (contract.origin == BorrowOriginKind::Argument)
+      if (contract.origin == BorrowOriginKind::Argument ||
+          isAsyncTaskType(selected.returnType))
         contractBorrowParameters = contract.parameters;
     }
   }
@@ -7559,6 +7588,9 @@ auto SemanticVisitor::Impl::resolveOperator(
           operatorBorrowFields = complete->dependencies;
       }
   }
+  if (receiver && operatorBorrowOrigin == BorrowOriginKind::Receiver &&
+      isAsyncTaskType(selected.returnType))
+    checkTaskReceiver(receiver);
   ResolvedOperatorInfo resolved{
       .function = selected.id,
       .declaration = selected.declaration,
@@ -7594,6 +7626,22 @@ auto SemanticVisitor::Impl::resolveOperator(
                                   ? AccessMode::Mutable
                                   : AccessMode::ReadOnly);
       }()};
+  if (const Call *call =
+          kind == OverloadedOperator::Call ? exprAs<Call>(&site) : nullptr;
+      call != nullptr && isAsyncTaskType(selected.returnType)) {
+    ResolvedCallInfo task{.function = selected.id,
+                          .declaration = selected.declaration,
+                          .returnType = selected.returnType,
+                          .parameterTypes = selected.parameterTypes,
+                          .borrowOrigin = resolved.borrowOrigin,
+                          .borrowArgument = resolved.borrowArgument,
+                          .borrowArguments = resolved.borrowArguments};
+    narrowTaskSuppliers(*call, task);
+    resolved.borrowOrigin = task.borrowOrigin;
+    resolved.borrowArgument = task.borrowArgument;
+    resolved.borrowArguments = std::move(task.borrowArguments);
+    checkTaskLambdaArguments(*call);
+  }
   RawInvocation rawInvocation{
       .resolved = {.function = selected.id,
                    .declaration = selected.declaration,
@@ -8483,6 +8531,12 @@ auto SemanticVisitor::Impl::recordResolvedCall(
   if (restoreDeclaration != nullptr && !function.virtualMethod)
     checkBodyFactRead(restoreDeclaration->bodyDeclaration(), function.id,
                       "a call record");
+  // So is what the task of a synchronous function borrows. A call that cannot
+  // wait for the body takes the signature's contract, which then stays it.
+  if (restoreDeclaration != nullptr && relaysTask(*restoreDeclaration) &&
+      !restoreDeclaration->taskInputs && !instanceAnalysisActive)
+    requestSession.pinnedTaskContracts.insert(
+        restoreDeclaration->bodyDeclaration());
   bool restoresReferenceResult = false;
   std::vector<RestoredBorrowField> restoredFields;
   if (!function.virtualMethod && restoreDeclaration != nullptr &&
@@ -8506,8 +8560,10 @@ auto SemanticVisitor::Impl::recordResolvedCall(
   bool genericContract = false;
   if (declarationInfo != nullptr && declarationInfo->declaration != nullptr &&
       declarationInfo->bodyDeclaration() != nullptr &&
-      containsOpenTypeParameter(declarationInfo->returnType) &&
+      (containsOpenTypeParameter(declarationInfo->returnType) ||
+       declarationInfo->isAsync || relaysTask(*declarationInfo)) &&
       (hasExplicitBorrowContract(*declarationInfo->bodyDeclaration()) ||
+       relaysTask(*declarationInfo) ||
        patternResultContract(*declarationInfo->bodyDeclaration(),
                              function.returnType))) {
     const GenericReturnBorrowContract contract = genericReturnBorrowContract(
@@ -8657,7 +8713,17 @@ auto SemanticVisitor::Impl::recordResolvedCall(
         construction->declaration->isConsteval())
       resolved.checkedArguments.emplace_back(index, *construction);
   }
+  if (declarationInfo != nullptr &&
+      (declarationInfo->isAsync || relaysTask(*declarationInfo))) {
+    narrowTaskSuppliers(call, resolved);
+    checkTaskLambdaArguments(call);
+  }
   semanticModel.record(call, resolved);
+  if (const auto *member = exprAs<Get>(call.callee().get());
+      member != nullptr &&
+      resolved.borrowOrigin == BorrowOriginKind::Receiver &&
+      isAsyncTaskType(resolved.returnType))
+    checkTaskReceiver(member->object());
   // A callee that returns an argument in a text field of its fresh result
   // publishes that argument's owner at this call (L-OWN-02). Its relays are
   // body facts, read after the body demand above.

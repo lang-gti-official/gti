@@ -1,0 +1,37 @@
+// A package's build program resolves its [build-dependencies] in the editor: no unresolved import, and navigation reaches the dependency.
+//@ disk-only: app/main.gti codegen/src/codegen.gti
+//@ definition @use: @codegen/src/codegen.gti:decl
+//@ hover @use: codegen::answer()
+// --- app/build.gti
+import codegen;
+int main() { return codegen::/*@use*/answer(); }
+// --- app/gti.toml
+manifest-version = 1
+[package]
+name = "app"
+version = "0.1.0"
+[package.build-script]
+source = "build.gti"
+[build-dependencies]
+codegen = { path = "../codegen" }
+[targets.app]
+kind = "executable"
+root = "main.gti"
+// --- app/main.gti
+int main() { return 0; }
+// --- codegen/gti.toml
+manifest-version = 1
+[package]
+name = "codegen"
+version = "0.1.0"
+[modules]
+codegen = "src/codegen.gti"
+[targets.codegen]
+kind = "gti-library"
+root = "src/codegen.gti"
+library-profile = "package"
+// --- codegen/src/codegen.gti
+export module codegen;
+export namespace codegen {
+    int /*@decl*/answer() { return 0; }
+}

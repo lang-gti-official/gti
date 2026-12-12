@@ -1,0 +1,18 @@
+// The editor publishes a value held across a suspension, and hover on a
+// marked type says what the attribute means.
+//@ hover @type: values may not be held across an await
+import std.async;
+
+[[not_across_await]] class /*@type*/Guard {
+  int32_t value;
+public:
+  Guard(int32_t value) : value(value) {}
+};
+
+async int32_t held() {
+  Guard guard{1};
+  await std::async::yield_now();  //~ ERROR GTI-S2141 This 'await' may suspend while 'guard' is still live
+  return 1;
+}
+
+int main() { return std::async::run(held()); }

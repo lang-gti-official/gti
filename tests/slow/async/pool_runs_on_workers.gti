@@ -1,0 +1,23 @@
+// A pool runs jobs on its own threads: what one changes there, the thread
+// that started the pool does not see.
+//@ slow
+//@ run-pass
+//@ execution-profile: concurrent
+//@ exit-code: 0
+import std.async;
+import std.async.pool;
+
+thread_local mut int32_t jobs_here = 0;
+
+async int32_t count_job(int32_t by) {
+  await std::async::yield_now();
+  jobs_here += by;
+  return jobs_here;
+}
+
+async int main() {
+  auto started = std::async::pool::start(uint32_t(1));
+  auto workers = std::move(started).value();
+  auto result = await workers.run(async [](int32_t by) -> int32_t { return await count_job(by); }, 3);
+  return result && result.value() == 3 && jobs_here == 0 ? 0 : 1;
+}

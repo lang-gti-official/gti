@@ -1,0 +1,87 @@
+// One task accepts connections and hands each to a pool, whose workers serve
+// them while the clients run on the accepting thread.
+//@ slow
+//@ reason: compiles the pool with several kinds of job
+//@ run-pass
+//@ execution-profile: concurrent
+//@ exit-code: 0
+import std.async;
+import std.async.pool;
+import std.async.tcp;
+import std.optional;
+import std.span;
+import std.tcp;
+import std.vector;
+
+async expected<void, std::tcp::errc> echo(std::async::tcp::stream connection) {
+  mut std::async::tcp::stream conn = std::move(connection);
+  while (true) {
+    std::size_t frame = ?await conn.fill_until(uint8_t(10));
+    if (frame == std::size_t(0)) {
+      return;
+    }
+    {
+      auto line = conn.buffered().subspan(std::size_t(0), frame);
+      mut std::vector<uint8_t> reply = std::vector<uint8_t>();
+      for (mut std::size_t i = 0; i < frame; i++) {
+        reply.push_back(line[i]);
+      }
+      auto bytes = reply.as_span();
+      conn.write(bytes);
+    }
+    conn.consume(frame);
+    ?await conn.flush_output();
+  }
+}
+
+async expected<void, std::tcp::errc> serve(mut std::async::tcp::listener& server,
+                                           std::async::pool& workers, int32_t count) {
+  for (mut int32_t i = 0; i < count; i++) {
+    std::async::tcp::stream conn = ?await server.accept();
+    [[discard]] workers.spawn(async [](std::async::tcp::stream client) -> void {
+      [[discard]] await echo(std::move(client));
+    }, std::move(conn));
+  }
+  return;
+}
+
+async expected<int32_t, std::tcp::errc> client(std::tcp::socket_address endpoint, int32_t id) {
+  mut std::async::tcp::stream conn = ?await std::async::tcp::connect(endpoint);
+  mut int32_t sum = 0;
+  for (mut int32_t i = 0; i < 20; i++) {
+    mut std::vector<uint8_t> message = std::vector<uint8_t>();
+    message.push_back(uint8_t(id));
+    message.push_back(uint8_t(10));
+    auto bytes = message.as_span();
+    conn.write(bytes);
+    ?await conn.flush_output();
+    std::size_t frame = ?await conn.fill_until(uint8_t(10));
+    sum += int32_t(conn.buffered()[0]);
+    conn.consume(frame);
+  }
+  return sum;
+}
+
+async int main() {
+  auto any = std::tcp::socket_address(std::tcp::ipv4_address::loopback(), uint16_t(0));
+  mut auto server = std::async::tcp::listener::bind(any).expect("bind");
+  auto endpoint = server.local_address().expect("address");
+  auto started = std::async::pool::start(uint32_t(3));
+  auto workers = std::move(started).value();
+  mut std::async::task_group<expected<int32_t, std::tcp::errc>> clients{};
+  for (mut int32_t id = 20; id < 32; id++) {
+    clients.spawn(client(endpoint, id));
+  }
+  auto served = await serve(server, workers, 12);
+  mut int32_t sum = 0;
+  while (true) {
+    std::optional<expected<int32_t, std::tcp::errc>> item = await clients.next();
+    if (!item.has_value()) {
+      break;
+    }
+    sum += item.value() ? item.value().value() : -100000;
+  }
+  await clients;
+  await std::async::pool::close(std::move(workers));
+  return served && sum == 6120 ? 0 : 1;
+}

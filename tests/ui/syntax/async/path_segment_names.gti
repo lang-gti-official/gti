@@ -1,0 +1,34 @@
+// 'async' is an ordinary name as a later path segment: a module named
+// lib.async, a namespace lib::async declared by path, qualified types, calls,
+// aliases and using declarations through it, and std.async beside it.
+//@ check-pass
+// --- main.gti
+import "lib.gti";
+import std.async;
+
+namespace la = lib::async;
+using lib::async::deep::half;
+
+async lib::async::counter bump(lib::async::counter counter) {
+  await std::async::yield_now();
+  lib::async::counter next{.value = counter.value + lib:: /* gap */ async::answer()};
+  return next;
+}
+
+int main() {
+  lib::async::counter start{.value = half(2)};
+  lib::async::counter result = std::async::run(bump(start));
+  return result.value == la::answer() + 1 ? 0 : 1;
+}
+// --- lib.gti
+export module lib.async;
+
+export namespace lib::async {
+  struct counter {
+    int32_t value;
+  };
+  int32_t answer() { return 42; }
+}
+export namespace lib::async::deep {
+  int32_t half(int32_t value) { return value / 2; }
+}

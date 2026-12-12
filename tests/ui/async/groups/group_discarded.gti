@@ -1,0 +1,20 @@
+// A task group returned by a call must not be discarded (GTI-S2136), like
+// a task: nothing would wait for its members.
+import std.async;
+
+std::async::task_group<int32_t> make() {
+  std::async::task_group<int32_t> group{};
+  return group;
+}
+
+async int32_t discards() {
+  make();  //~ ERROR GTI-S2136
+  return 0;
+}
+
+int32_t sync_discards() {
+  make();  //~ ERROR GTI-S2136
+  return 0;
+}
+
+int main() { return 0; }

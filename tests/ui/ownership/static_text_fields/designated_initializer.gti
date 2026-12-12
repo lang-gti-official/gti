@@ -1,0 +1,37 @@
+// A designated initializer of a std::string_view<static> field requires
+// ownerless text.
+import std.format;
+import std.string;
+
+struct Diag {
+  std::string_view<static> text;
+  int line;
+};
+
+Diag make(std::string_view<static> text) {
+  Diag made{.text = text, .line = 2};
+  return made;
+}
+
+// The MIR borrow check reports the first rejected store in a body, so each
+// rejected case has its own function.
+Diag dynamic() {
+  std::string owner = std::format("{}deg", 30);
+  Diag stored{.text = owner.view(), .line = 1};  //~ ERROR GTI-S2045
+  return stored;
+}
+
+Diag forwarded() {
+  std::string owner = std::format("{}deg", 30);
+  return make(owner.view());  //~ ERROR GTI-S2045
+}
+
+int main() {
+  Diag literal{.text = "literal", .line = 3};
+  Diag made = make("made");
+  std::println(dynamic().text);
+  std::println(forwarded().text);
+  std::println(literal.text);
+  std::println(made.text);
+  return 0;
+}

@@ -26,7 +26,10 @@ source or grants a new lookup context.
 following directive can be interpreted outside a broken capture boundary.
 
 `GTI-S2009` retains the non-discardable-by-default call rule and its explicit
-`[[discard]]` fix-it. A selected `[[discardable]]` declaration suppresses that
+`[[discard]]` fix-it. An `await` statement with a non-`void` result follows
+the same rule at its `await` keyword, with the message subject "The result of
+'await'"; the discardable declarations are the awaitable's `await_resume`
+operation and an awaited async function call's declaration. A selected `[[discardable]]` declaration suppresses that
 requirement, not other diagnostics or call analysis. Duplicate discardable
 attributes and void-result declarations use `GTI-S2099` at the attribute name;
 malformed arguments and non-function placement use parser diagnostics. CLI and
@@ -36,6 +39,74 @@ LSP consume the same policy and source spans.
 about the argument shape or span import. The path literal anchors file lookup,
 containment, file-kind, and resource-limit errors. Compilation and the editor
 use the same loaded snapshot for these diagnostics.
+
+`GTI-S2131` through `GTI-S2141` belong to RFC 0015 (async slices 1
+to 6).
+Misplaced `async` and `await` used as a name are parser diagnostics
+(`GTI-P0001`, `GTI-P0002`). See
+[lexical syntax](../language/lexical-and-syntax.md#23-tokens-and-identifiers).
+
+- `GTI-S2131` marks an async form that is not supported yet, at its `async`
+  keyword: a virtual or consuming member, a parameter pack, a macro
+  or test, native linkage or a native callback. It also marks, at the call, an
+  async lambda a generic function calls without awaiting it there. Reference and borrowed-state
+  parameters are accepted, of members too: the task holds their loans (and a
+  member's task its receiver's), and a conflicting use of a borrowed
+  owner is the ordinary `GTI-S2017`. An
+  artifact whose program would carry an async body but does not import
+  `std.async` stops with `GTI-S2131` after optimization has lowered and
+  verified its frame, because every completing frame calls that module's
+  completion hook.
+- `GTI-S2132` marks an `await` that is not directly inside an async function
+  or async lambda.
+- `GTI-S2133` rejects an async function's result that is or holds a task, and
+  an async lambda's result that is a reference or text or holds a borrow. A
+  generic function's result is reported at the call whose type arguments make
+  it one. An awaited result whose borrows the body's carrier flow cannot name
+  is `GTI-S2017` at the `await`.
+- `GTI-S2134` rejects an operand that does not satisfy `std::awaitable`, an
+  `await` in a unit that does not import `std.async` (which declares the
+  concept; the hint names the import), an async `main` in such a unit, and an
+  `std::awaitable` block outside the standard library. An async lambda called
+  as a temporary whose task is kept is `GTI-S2045` at the lambda.
+- `GTI-S2135` rejects an `await` operand that is a place other than a whole
+  local or by-value parameter; `await` consumes its operand.
+- `GTI-S2136` rejects an expression statement that discards a task or a
+  task group.
+- `GTI-S2137` and `GTI-S2138` come from MIR's task-consumption audit. A
+  normal path that may destroy a still-owned task or task group anchors at
+  its creation, with the exit as related information; the message names a
+  group when the owner is one. A `?` exit that leaves one
+  owned anchors at the `?`. In an async function the exit cancels and waits
+  for tasks that local bindings and by-value parameters definitely own, so
+  `GTI-S2138` reports only a task the exit cannot wait for, with a hint
+  naming the shape: a synchronous function, a binding that may have been
+  moved, an aggregate owner, or a task the propagating expression still
+  uses. A consuming (`&&`) member owns its receiver like a by-value
+  parameter: a normal return while a receiver field may still own a task is
+  `GTI-S2137` anchored at the return, with the owning field as related
+  information, and a `?` in the (synchronous) member is `GTI-S2138`. A
+  non-consuming member called on a moved receiver destroys the receiver when
+  the call ends, so a task it may still own is `GTI-S2137` at the call, with
+  the moved binding as related information. A combinator's task (`all`,
+  `race`, `timeout`) is an ordinary task for both codes.
+- `GTI-S2140` rejects an argument that may carry a borrow for a parameter
+  that requires one that borrows nothing (`[[unborrowed(parameter)]]`, a
+  standard-library-only attribute; `spawn` of a task group is the one use).
+  It anchors at the argument, with the parameter as related information;
+  for a task the hint says to await it instead. MIR re-checks the rule and a
+  disagreement is an internal error, never a silent acceptance. User code
+  that writes the attribute gets `GTI-S2099`.
+- `GTI-S2141` rejects a value of a `[[not_across_await]]` type, or of a type
+  that owns one, that may still be owned at a suspension. It anchors at the
+  `await`, or at the `?` whose exit waits for tasks, once per value, and names
+  the local or a temporary. Related information gives the value's declaration
+  or creation, the marked class, and the site of a generic instance; the hint
+  says to end the value first. It comes from an audit of valid frontend MIR
+  ([MIR](mir.md#async-frames)), so it is reported only when the program has no
+  other error, and identically by a build at any level and by the editor.
+  A misplaced attribute is `GTI-S2059` like other class attributes
+  (`GTI-S2064` with `[[c_abi]]`).
 
 Status: Current infrastructure and conventions.
 
@@ -431,6 +502,14 @@ and wide Unicode scalars, and escape non-printable or malformed bytes as
 `\xNN`. These are generic Unicode terminal widths, not a promise about every
 terminal's font or multi-scalar emoji shaping. Exact source bytes and diagnostic
 spans are unchanged, and LSP ranges still use UTF-16 rather than display cells.
+
+A heading or note in a registry package's cached source names the package
+rather than the cache's content-addressed directories:
+`glazier@0.3.0/src/div.gti:833:35`. The driver recognizes only the
+`<cache>/<version key>/<checksum>/source/` layout and reads the name and version
+from that package's verified `gti.toml`; every other path, including workspace
+and path dependencies, is printed as before. This is terminal display only:
+spans, the LSP, and tools that resolve the file keep its absolute path.
 
 The bounded ownership explanations answer what failed in the primary message,
 why it failed through existing semantic facts, where that cause occurred through
@@ -1390,7 +1469,9 @@ fix changes ownership intent. The LSP publishes these same frontend records.
   explicit move because it has no user-visible stored source value;
   typed result handles additionally require an owned, non-reference,
   non-pointer, transfer-capable result. Relate the first structural transfer
-  denial and the source-defined task parameter when available.
+  denial and the source-defined task parameter when available. A spawn first
+  checked in a generic instance (a library such as `std::async::blocking`)
+  reports at the program's call that requested the instance.
   Suggest a fresh task or `std::move(task)` and owned captures, but do not
   offer a fix-it because choosing ownership, capture shape, execution profile,
   or target is not mechanical. Ordinary missing-move diagnostics remain

@@ -21,6 +21,14 @@ namespace lang::mir_detail {
 [[nodiscard]] bool
 mirHasMutableRetainingDestination(const MirProgram &program,
                                   const MirFunctionInstance &function);
+// Text, or a class that may hold text with an owner.
+[[nodiscard]] bool mayHoldText(const MirProgram &program,
+                               const SemanticType &type);
+// Where a value of this type can keep text: in its own fields and payloads,
+// where only ownerless text goes, or in storage it points to as well.
+enum class TextReach : std::uint8_t { None, Inline, Storage };
+[[nodiscard]] TextReach textReach(const MirProgram &program,
+                                  const SemanticType &type);
 
 // A direct text field of a class whose type has no borrowed state. A value of
 // that class may still carry the field's read-only text owner dependency in a

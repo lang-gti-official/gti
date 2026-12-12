@@ -1142,6 +1142,9 @@ private:
     bool macroExpansion = false;
     bool threadConfinedCallback = false;
     bool testFunction = false;
+    bool asyncCompletion = false;
+    // `std::async::run` of the standard scheduler unit.
+    bool asyncRun = false;
     CThreadRuntimeOperation cThreadOperation = CThreadRuntimeOperation::None;
     ProcessMemoryRuntimeOperation processMemoryOperation =
         ProcessMemoryRuntimeOperation::None;
@@ -1293,6 +1296,8 @@ private:
     const Call *call = nullptr;
     SemanticType type = SemanticType::Unknown;
     bool inferResultFromInstantiation = false;
+    // The call is the operand of `await`; `type` is then its task type.
+    bool awaited = false;
   };
 
   // How one expression's result is used, for choosing between otherwise exact
@@ -1900,6 +1905,8 @@ private:
     std::optional<CapabilityCondition> transferCondition;
     std::optional<CapabilityCondition> shareCondition;
     bool unsafeOwned = false;
+    // `[[not_across_await]]`: values may not be live across a suspension.
+    bool notAcrossAwait = false;
     bool unsafeDisjoint = false;
     bool compilerPrivate = false;
     CompilerCapabilityTypeKind compilerCapability =
@@ -1923,6 +1930,7 @@ private:
 
   struct CapabilityPolicyRegistration {
     std::optional<Token> unsafeOwnedSource;
+    std::optional<Token> notAcrossAwaitSource;
     std::optional<Token> unsafeDisjointSource;
     ConcurrencyCapabilityPolicy transfer =
         ConcurrencyCapabilityPolicy::Structural;
@@ -2797,6 +2805,8 @@ private:
   // Whether a payload or field of `type` holds text: it is text, or a
   // nested text class.
   [[nodiscard]] bool holdsText(const SemanticType &type) const;
+  // A field or payload written `std::string_view<static>` (L-OWN-02).
+  [[nodiscard]] bool staticTextSymbol(SymbolId symbol) const;
   // Notes `expression` when it is a contract formal's reference relay to a
   // nested text class, or a field of one, of type `type`.
   void noteContractRelayUse(const Expr &expression, const SemanticType &type);
@@ -2940,7 +2950,7 @@ private:
   // receiver call) and arguments.
   void recordTextFieldUses(const ExprPtr *receiver, bool implicitReceiver,
                            std::span<const ExprPtr> arguments,
-                           const CallableCandidate &target);
+                           const CallableCandidate &target, bool keepsTask);
   bool requireOwnerlessTextField(const FunctionDecl *function,
                                  OwnerlessTextField field);
   void finalizeTextFieldContracts();
@@ -3497,6 +3507,8 @@ private:
   [[nodiscard]] const ExprPtr *
   storedBorrowSource(const ExprPtr &expression) const;
   [[nodiscard]] const ExprPtr *storedBorrowSource(const Expr *expression) const;
+  [[nodiscard]] const ExprPtr *
+  awaitedBorrowSource(const Expr *expression) const;
 
   [[nodiscard]] const Symbol *
   resolvedBorrowVariable(const Variable &variable) const;
@@ -5582,6 +5594,81 @@ private:
   [[nodiscard]] bool analyzeProtocolOperationCall(const Call &expr,
                                                   const QualifiedName &callee,
                                                   ConceptId id);
+  // Draft RFC 0015 (semantic_async.cpp).
+  [[nodiscard]] ClassId asyncTaskClass() const;
+  [[nodiscard]] SemanticType asyncTaskType(SemanticType result) const;
+  [[nodiscard]] bool isAsyncTaskType(const SemanticType &type) const;
+  // A must-finish value held directly: a task, or a task group (a class whose
+  // own field is the group token).
+  [[nodiscard]] bool isAsyncTaskGroupType(const SemanticType &type) const;
+  [[nodiscard]] bool isMustFinishType(const SemanticType &type) const;
+  // The unborrowed-argument rule of [[unborrowed(parameter)]] (async slice 3,
+  // std-only until RFC 0004): the argument's complete borrow dependency set
+  // is known and empty.
+  [[nodiscard]] bool argumentCarriesNoBorrow(const Expr *argument) const;
+  void checkUnborrowedArguments(const Call &call, const FunctionInfo &target,
+                                std::span<const ExprPtr> arguments);
+  [[nodiscard]] std::optional<ConceptId> awaitableConcept() const;
+  [[nodiscard]] SemanticType analyzeAwait(const Unary &expr,
+                                          const SemanticType &operandType);
+  [[nodiscard]] CallerLocationOrigin suspensionLocation(const Token &site);
+  [[nodiscard]] std::vector<ResolvedTryablePropagationInfo::ExitWait>
+  propagationExitWaits(const Token &site);
+  // Whether the current unit imports the standard scheduler, `std.async`.
+  [[nodiscard]] bool asyncLibraryVisible() const;
+  void checkAsyncDeclaration(const FunctionDecl &stmt,
+                             const FunctionInfo *functionInfo);
+  // Whether the innermost callable being analyzed is an async body.
+  [[nodiscard]] bool insideAsyncBody() const;
+  // Async lambdas (RFC 0015 question 12).
+  void checkAsyncLambda(const Lambda &lambda, const SemanticType &result);
+  void refuseAsyncResult(const Token &site, std::string message);
+  [[nodiscard]] bool holdsTask(const SemanticType &type,
+                               std::size_t depth = 0) const;
+  [[nodiscard]] bool lendsResult(const SemanticType &task) const;
+  [[nodiscard]] ResolvedCallInfo taskTakeCall(const SemanticType &task) const;
+  [[nodiscard]] bool awaitedTaskLends(const ExprPtr &operand,
+                                      const SemanticType &task);
+  [[nodiscard]] bool suppliesTask(const SemanticType &type) const;
+  void narrowTaskSuppliers(const Call &call, ResolvedCallInfo &resolved) const;
+  void checkTaskLambdaArguments(const Call &call);
+  [[nodiscard]] bool lambdaHoldsText(const SemanticType &capture) const;
+  [[nodiscard]] bool storesTextLambda(const SemanticType &type,
+                                      std::size_t depth = 0) const;
+  // The parameters whose arguments a task of this signature borrows.
+  [[nodiscard]] std::vector<std::size_t>
+  asyncBorrowingParameters(std::span<const SemanticType> parameterTypes) const;
+  [[nodiscard]] std::optional<std::span<const Parameter>>
+  consumedAsyncLambda(const ExprPtr &callee) const;
+  [[nodiscard]] bool analyzeOwnedAsyncCall(const Call &expr);
+  // A synchronous function whose signature returns a task: its contract is
+  // an async call's, over the inputs its body may tie the task to.
+  [[nodiscard]] bool relaysTask(const FunctionInfo &function) const;
+  [[nodiscard]] static bool dispatchesTask(const FunctionInfo &function);
+  // A member whose result is its class's type parameter, selected by dispatch,
+  // and a task in this instance.
+  [[nodiscard]] bool dispatchedTaskResult(const FunctionDecl &syntax,
+                                          const SemanticType &returnType) const;
+  [[nodiscard]] const FunctionInfo *taskRelay(const FunctionDecl &syntax) const;
+  [[nodiscard]] FunctionInfo::TaskInputs
+  returnedTaskInputs(const FunctionInfo &function) const;
+  void recordTaskInputs(const FunctionDecl &syntax);
+  // Reports a moved object as the receiver of a call whose task borrows it.
+  void checkTaskReceiver(const ExprPtr &receiver);
+  // The closure of an async lambda's call must outlive the task.
+  [[nodiscard]] bool validateAsyncLambdaCallee(const Call &call);
+  void recordAsyncLambdaCall(const Call &call, const SemanticType &closureType,
+                             AccessMode access,
+                             ResolvedLambdaCallInfo &resolved) const;
+  void noteImmediateTaskArguments(const Call &call);
+  // The call whose loans the analysis reads: a resolved call, or an async
+  // lambda's call in the same shape.
+  [[nodiscard]] const ResolvedCallInfo *borrowingCall(const Call &call) const;
+  // Calls whose task the same full expression consumes: the operand of an
+  // `await` and the argument of `std::async::run`.
+  std::unordered_set<const Call *> immediateTaskCalls;
+  void analyzeAsyncIntrinsicCall(const Call &expr,
+                                 const CallableCandidate &declaration);
   // Prefix `?` through the prelude's `std::tryable` protocol concept.
   [[nodiscard]] std::optional<ConceptId> tryableConcept() const;
   [[nodiscard]] std::optional<ResolvedCallInfo>
@@ -6613,6 +6700,7 @@ private:
 
   [[nodiscard]] bool isNumericLibraryUnit(SourceUnitId sourceUnit) const;
   [[nodiscard]] bool isSimdLibraryUnit(SourceUnitId sourceUnit) const;
+  [[nodiscard]] bool isAsyncLibraryUnit(SourceUnitId sourceUnit) const;
 
   [[nodiscard]] bool
   isFunctionPointerLibraryUnit(SourceUnitId sourceUnit) const;
@@ -6790,6 +6878,8 @@ private:
 
   [[nodiscard]] const Symbol *resolve(const Token &name) const;
   void suggestVisibleLocalName(const Token &name, Diagnostic &diagnostic) const;
+  [[nodiscard]] const Symbol *
+  resolveAsyncEntryReference(const NamePath &path) const;
   [[nodiscard]] const Symbol *
   resolveGeneratedTestReference(const NamePath &path) const;
 
@@ -7606,6 +7696,9 @@ private:
     std::vector<ExactClassSpecialization> exactClassSpecializations;
     std::vector<RegisteredConformance> conformances;
     std::vector<EnumInfo> enums;
+    // Field and payload symbols written `std::string_view<static>`
+    // (staticTextDeclaration): they hold only ownerless text (L-OWN-02).
+    std::unordered_set<SymbolId> staticTextSymbols;
     std::unordered_set<const VariableDecl *> predeclaredVariables;
     std::unordered_map<const VariableDecl *, const Token *>
         mutableFieldGroupOrigins;
@@ -8088,6 +8181,9 @@ private:
     std::unordered_set<const FunctionDecl *> visitedFunctionDeclarations;
     std::unordered_set<const FunctionDecl *> analyzedBodies;
     std::unordered_set<const FunctionDecl *> bodiesInProgress;
+    // Functions whose task contract a call read before their bodies were
+    // complete: that contract, every borrowing input, stays theirs.
+    std::unordered_set<const FunctionDecl *> pinnedTaskContracts;
     bool bodyPhaseActive = false;
     bool onDemandBodyAnalysis = false;
     // Lexical order of every declaration-level statement the body pass has
@@ -8351,6 +8447,8 @@ private:
   // once preceding source-defined constexpr predicates are available.
   std::vector<ConformanceTypeCheck> conformanceTypeChecks;
   std::vector<EnumInfo> &enums = requestSession.catalog.enums;
+  std::unordered_set<SymbolId> &staticTextSymbols =
+      requestSession.catalog.staticTextSymbols;
   std::vector<std::unordered_map<std::string, SemanticType>>
       &typeParameterScopes = requestSession.typeParameterScopes;
   std::vector<std::unordered_map<std::string, CompileTimeValue>>
@@ -8839,6 +8937,8 @@ private:
   // Collects the generic enums the type query in progress asks for.
   mutable std::vector<SemanticType> *enumsAsked = nullptr;
   const SourceManager *sources = nullptr;
+  // The written `async int main` can be the body of its generated entry.
+  bool asyncProgramEntryBound = false;
   // Mirrors FrontendOptions::toolingOccurrences; reapplied after the
   // model is cleared at the start of each check().
   bool toolingOccurrences = true;

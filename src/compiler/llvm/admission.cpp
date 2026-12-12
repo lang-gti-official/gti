@@ -4,6 +4,7 @@
 #include "gti/mir_effects.h"
 #include "gti/support.h"
 
+#include "../mir_carrier_flow.h"
 #include "../mir_verification_queries.h"
 #include "closure_environment.h"
 #include "constructor_field_publication.h"
@@ -330,6 +331,13 @@ private:
         // the box relocates and destroys it under independent use proofs.
         return !handle->resultBearing || self(self, handle->result) ||
                pointee(handle->result);
+      // A task or waker is one frame address. The frame's result and slots
+      // are admitted with the async body that owns them.
+      if (owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask ||
+          owner->compilerCapability == CompilerCapabilityTypeKind::AsyncWaker ||
+          owner->compilerCapability ==
+              CompilerCapabilityTypeKind::AsyncTaskGroup)
+        return true;
       if (owner->compilerCapability != CompilerCapabilityTypeKind::None ||
           owner->polymorphic || owner->abstract || owner->cOpaqueHandle ||
           !owner->bases.empty() || !owner->structuralBases.empty())
@@ -1089,16 +1097,55 @@ public:
       return related(value->info.type);
     return false;
   }
+  bool task(const SemanticType &type) const {
+    const auto *owner =
+        type.kind == SemanticType::Class
+            ? findMirClassByType(program, type, MirClassTypeMatch::First)
+            : nullptr;
+    return owner != nullptr &&
+           owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask;
+  }
+  // The loan of the task this body returns. A task is a frame address; what
+  // it borrows is metadata, whatever storage that is.
+  bool taskLoan(const MirBody &body, const MirLoan &loan) const {
+    if (loan.entry || loan.referenceSelection || loan.storedField ||
+        !loan.conditions.empty() || loan.twoPhase)
+      return false;
+    if (loan.kind == MirLoanKind::Stored) {
+      for (const auto &block : body.blocks)
+        for (const auto &stage : block.instructions)
+          if (!stage.tombstone && stage.loan == loan.id)
+            return stage.kind == MirInstructionKind::Call &&
+                   stage.hirValue == loan.producedBy && task(stage.info.type);
+      return false;
+    }
+    if (loan.kind != MirLoanKind::Return || !loan.escapes)
+      return false;
+    bool returned = false;
+    for (const auto &block : body.blocks) {
+      const auto &term = block.terminator;
+      if (term.returnLoan != loan.id)
+        continue;
+      if (term.kind != MirTerminatorKind::Return || !term.value ||
+          term.value->kind != MirOperandKind::Value || !task(term.value->type))
+        return false;
+      returned = true;
+    }
+    return returned;
+  }
   // A use of a selected result's loan names the selecting call's result,
   // not a view of the storage the call borrowed.
   bool selectedOperand(const MirBody &body, const MirOperand &operand) {
     const auto *loan = operand.kind == MirOperandKind::Loan
                            ? body.findLoan(operand.loan)
                            : nullptr;
-    return loan && !related(operand.type) &&
-           (selection(body, *loan) || relayedSelection(body, *loan));
+    return loan && (taskLoan(body, *loan) || (!related(operand.type) &&
+                                              (selection(body, *loan) ||
+                                               relayedSelection(body, *loan))));
   }
   std::optional<Shape> loan(const MirBody &body, const MirLoan &loan) {
+    if (taskLoan(body, loan))
+      return Shape::NativeBorrowMetadata;
     if (relayedSelection(body, loan))
       return Shape::NativeBorrowedDispatchView;
     if (!supportedLoan(body, loan))
@@ -2404,6 +2451,17 @@ private:
           return selectedRelay(body, stage);
     return false;
   }
+  bool taskRelay(const MirBody &body, const MirInstruction &stage) const {
+    const auto *relay =
+        stage.kind == MirInstructionKind::Borrow && stage.loan &&
+                !stage.result && stage.operands.size() == 1 &&
+                stage.operands.front().kind == MirOperandKind::Loan &&
+                stage.operands.front().place == 0
+            ? body.findLoan(*stage.loan)
+            : nullptr;
+    return relay != nullptr && relay->kind == MirLoanKind::Return &&
+           taskLoan(body, *relay);
+  }
   // A Borrow relaying a selected result into the Return loan of the value or
   // reference this body returns. It names the same storage the selecting
   // call borrowed and is the callee's result, as the selection is.
@@ -3013,6 +3071,8 @@ private:
           return {};
         return Shape::NativeConsumingHierarchyReceiver;
       }
+      if (taskRelay(body, stage))
+        return Shape::NativeBorrowMetadata;
       if (selectedRelay(body, stage))
         return Shape::NativeBorrowedDispatchView;
       if ((stage.kind == MirInstructionKind::Borrow ||
@@ -5769,8 +5829,9 @@ public:
                                              : std::nullopt);
       if (!loan.additionalDependencies.empty())
         add(Shape::MultipleBorrowOrigins,
-            storedRecord ? std::optional(Shape::NativeBorrowMetadata)
-                         : borrowShape);
+            storedRecord || dispatchProofs.taskLoan(mir, loan)
+                ? std::optional(Shape::NativeBorrowMetadata)
+                : borrowShape);
       if (!loan.conditions.empty())
         add(Shape::ConditionalBorrow, borrowShape);
       for (const auto &dependency : loan.additionalDependencies) {

@@ -5,6 +5,7 @@
 #include "gti/frontend.h"
 #include "gti/llvm_admission.h"
 #include "gti/lowered_program_builder.h"
+#include "gti/optimizer.h"
 #include <llvm/ADT/StringRef.h>
 #include <llvm/Support/SHA256.h>
 
@@ -222,9 +223,30 @@ lowerSource(const std::filesystem::path &root,
     printDiagnostics(frontend);
     return std::nullopt;
   }
+  // Async frames (draft RFC 0015) are lowered by the optimization pipeline at
+  // every level; every other probe keeps its source MIR unchanged.
+  std::optional<lang::OptimizedProgram> frames;
+  if (std::any_of(frontend.mir.functionInstances().begin(),
+                  frontend.mir.functionInstances().end(),
+                  [](const lang::MirFunctionInstance &function) {
+                    return function.body.async;
+                  })) {
+    frames = lang::OptimizationPipeline().run(
+        lang::OptimizationRequest{.hir = frontend.hir,
+                                  .mir = frontend.mir,
+                                  .level = lang::OptimizationLevel::O0,
+                                  .target = target});
+    if (!frames->valid()) {
+      std::cerr << "async frame lowering failed\n";
+      return std::nullopt;
+    }
+  }
   lang::LoweredProgramBuild lowered = lang::LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, target);
+      frames ? frames->mir : frontend.mir,
+      frames ? frames->report.transformations
+             : std::vector<lang::MirTransformRecord>{},
+      target);
   if (!lowered.valid()) {
     for (const lang::LoweredProgramIssue &issue : lowered.issues)
       std::cerr << issue.detail << '\n';

@@ -2662,19 +2662,21 @@ int main() {
 }
 
 void testSymbolicAggregateRetention() {
+  // The payload can hold text, so storing it is a retaining transfer.
   const auto result = analyzeText(R"gti(
+import std.string_view;
 class Payload {
-  int value;
+  std::string_view text;
 public:
-  Payload(int input) : value(input) {}
+  Payload(std::string_view input) : text(input) {}
 };
 class Box {
-  mut Payload value{0};
+  mut Payload value = Payload("");
 public:
   Box() = default;
   void set(Payload input) mut { this.value = input; }
 };
-int main() { mut Box box{}; box.set(Payload(7)); return 0; }
+int main() { mut Box box{}; box.set(Payload("seven")); return 0; }
 )gti");
   if (!result.canGenerateCode())
     printDiagnostics(result);
@@ -2696,10 +2698,37 @@ int main() { mut Box box{}; box.set(Payload(7)); return 0; }
          "borrowed fields");
   expect(setter->body == original,
          "summary-only tokens do not mutate executable MIR");
+
+  // Storage whose type can hold no borrow receives plain bytes: the same
+  // store of a payload holding only an int transfers nothing.
+  const auto plain = analyzeText(R"gti(
+class Payload {
+  int value;
+public:
+  Payload(int input) : value(input) {}
+};
+class Box {
+  mut Payload value{0};
+public:
+  Box() = default;
+  void set(Payload input) mut { this.value = input; }
+};
+int main() { mut Box box{}; box.set(Payload(7)); return 0; }
+)gti");
+  expect(plain.canGenerateCode(), "borrow-free aggregate assignment compiles");
+  if (const auto *plainSetter = namedFunction(plain, "Box::set")) {
+    const auto plainEffects =
+        lang::deriveMirRetainingStoreEffects(*plainSetter, &plain.mir);
+    expect(plainEffects.complete && plainEffects.effects.empty(),
+           "a store into borrow-free storage retains nothing");
+  } else {
+    expect(false, "borrow-free aggregate setter is lowered");
+  }
 }
 
 void testNestedLifecycleRetention() {
   const auto result = analyzeText(R"gti(
+import std.string_view;
 import std.utility;
 void construct_helper(void* context) {}
 void cleanup_helper(void* context) {}
@@ -2710,15 +2739,15 @@ public:
 };
 class Payload {
 public:
-  int value;
-  Payload(int input) : value(input) {}
+  std::string_view text;
+  Payload(std::string_view input) : text(input) {}
   ~Payload() { cleanup_helper(nullptr); }
 };
 void assign(mut Payload& target, Payload input) {
   Scratch scratch{};
   target = std::move(input);
 }
-int main() { mut Payload target{0}; assign(target, Payload(7)); return target.value; }
+int main() { mut Payload target = Payload("a"); assign(target, Payload("b")); return 0; }
 )gti");
   if (!result.canGenerateCode())
     printDiagnostics(result);
@@ -2767,22 +2796,23 @@ int main() { mut Payload target{0}; assign(target, Payload(7)); return target.va
 
 void testReturnedAggregateRetention() {
   const auto result = analyzeText(R"gti(
-class Payload { public: int value; Payload(int input) : value(input) {} };
+import std.string_view;
+class Payload { public: std::string_view text; Payload(std::string_view input) : text(input) {} };
 Payload relay(Payload input) { return input; }
 Payload choose(Payload first, Payload second, bool select) {
   if (select) { return relay(first); }
   return relay(second);
 }
-Payload fresh() { return Payload(3); }
+Payload fresh() { return Payload("three"); }
 class Box {
-  mut Payload value{0};
+  mut Payload value = Payload("");
 public:
   Box() = default;
   void set(Payload first, Payload second, bool select) mut {
     this.value = choose(first, second, select);
   }
 };
-int main() { mut Box box{}; box.set(Payload(1), Payload(2), true); return fresh().value; }
+int main() { mut Box box{}; box.set(Payload("one"), Payload("two"), true); return int(fresh().text.size()); }
 )gti");
   if (!result.canGenerateCode())
     printDiagnostics(result);

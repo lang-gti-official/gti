@@ -1010,7 +1010,15 @@ PackageSplit splitPackage(const std::string &text) {
   std::vector<std::size_t> exports;
   std::vector<std::size_t> statics;
   std::size_t mains = 0;
+  // The synchronous entry the parser generates for `async main` is not
+  // written source: the client keeps `main`, and its parse generates it again.
+  const auto generatedEntry = [](const lang::StmtPtr &statement) {
+    const auto *function = lang::stmtAs<lang::FunctionDecl>(statement.get());
+    return function && function->asyncProgramEntry();
+  };
   for (const lang::StmtPtr &statement : program.declarations()) {
+    if (statement && generatedEntry(statement))
+      continue;
     if (!statement || !statement->extent()) {
       split.unsupported = "a declaration has no source extent";
       return split;
@@ -1086,6 +1094,8 @@ PackageSplit splitPackage(const std::string &text) {
   std::vector<std::pair<std::size_t, std::size_t>> kept = clientOnly;
   kept.insert(kept.end(), shared.begin(), shared.end());
   for (const lang::StmtPtr &statement : program.declarations()) {
+    if (generatedEntry(statement))
+      continue;
     const auto [start, end] =
         std::pair(statement->extent()->start, statement->extent()->end);
     if (std::none_of(kept.begin(), kept.end(),
@@ -1826,6 +1836,14 @@ Outcome Engine::run(const TestFile &given) {
           }
           if (run.stderrEmpty && !program.err.empty())
             problems.push_back("expected: empty stderr");
+          if (!run.stderrLines.empty()) {
+            std::string expectedErr;
+            for (const std::string &line : run.stderrLines)
+              expectedErr += line + "\n";
+            if (program.err != expectedErr)
+              problems.push_back("expected: stderr exactly\n" +
+                                 indent(expectedErr, "    "));
+          }
           for (const std::string &needle : run.stderrContains)
             if (program.err.find(needle) == std::string::npos)
               problems.push_back("expected: stderr containing \"" + needle +

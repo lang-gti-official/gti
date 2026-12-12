@@ -2363,6 +2363,125 @@ verifyHirProgramPlans(const SemanticModel &semantics,
     verifyNativeCallbackValues(instance.body);
   }
 
+  // `await` keeps the semantic selection: await_suspend borrows the owned
+  // operand (the moved local's place, or the temporary) with the frame's
+  // waker, and await_resume consumes it (the local's move, or a move out of
+  // the temporary) with a second read of the frame's waker, all in the
+  // await's full expression. A generic instance's plan lives in its own
+  // analysis; the shape is checked for both.
+  std::unordered_set<HirValueId> awaitWakers;
+  // A `?` exit's generated await has no source; its propagation supplies the
+  // selected steps (`generated`) and requires a moved binding.
+  const auto verifyAwait = [&](const HirBody &body, const HirValue &value,
+                               bool generatedWait = false,
+                               const ResolvedAwaitInfo *generated = nullptr) {
+    const auto *unary =
+        value.source == nullptr ? nullptr : exprAs<Unary>(value.source);
+    const ResolvedAwaitInfo *selected = generatedWait ? generated
+                                        : unary == nullptr
+                                            ? nullptr
+                                            : semantics.findAwait(*unary);
+    if (value.kind != HirValueKind::Await || !value.await ||
+        (!generatedWait &&
+         (unary == nullptr || unary->oper().kind != TokenKind::AWAIT)) ||
+        (generatedWait && value.source != nullptr)) {
+      result.errors.emplace_back("await lost its selected semantic plan");
+      return;
+    }
+    const HirAwaitPlan &plan = *value.await;
+    const HirValue *operand = body.findValue(plan.operand);
+    const HirValue *waker = body.findValue(plan.waker);
+    const HirValue *suspend = body.findValue(plan.suspend);
+    const HirValue *resumeWaker = body.findValue(plan.resumeWaker);
+    const HirValue *resume = body.findValue(plan.resume);
+    // A task's result is taken straight from its frame, which needs no waker.
+    const bool take =
+        resume != nullptr && resume->intrinsic == IntrinsicKind::AsyncTaskTake;
+    std::vector<HirValueId> steps{plan.operand, plan.waker, plan.suspend};
+    if (!take)
+      steps.push_back(plan.resumeWaker);
+    steps.push_back(plan.resume);
+    if (operand == nullptr || waker == nullptr || suspend == nullptr ||
+        resume == nullptr || (resumeWaker == nullptr) != take ||
+        (take && plan.resumeWaker != 0) || plan.waker == plan.resumeWaker ||
+        value.operands != steps) {
+      result.errors.emplace_back("await references missing protocol steps");
+      return;
+    }
+    awaitWakers.insert(plan.waker);
+    if (!take)
+      awaitWakers.insert(plan.resumeWaker);
+    const bool moved =
+        plan.movedPlace != 0 && operand->kind == HirValueKind::Move &&
+        operand->operands == std::vector<HirValueId>{plan.movedPlace};
+    const auto call = [&](const HirValue &step, const ResolvedCallInfo *chosen,
+                          std::size_t arguments) {
+      const HirFunctionInstance *target =
+          step.functionTarget
+              ? program.findFunctionInstance(*step.functionTarget)
+              : nullptr;
+      const bool intrinsic =
+          step.id == plan.resume && take && !step.functionTarget &&
+          arguments == 1 && operand->info.type.kind == SemanticType::Class &&
+          operand->info.type.arguments.size() == 1 &&
+          (chosen == nullptr ||
+           (chosen->intrinsic == IntrinsicKind::AsyncTaskTake &&
+            chosen->returnType == operand->info.type.arguments.front() &&
+            step.borrowOrigin == chosen->borrowOrigin &&
+            step.borrowAccess == chosen->borrowAccess));
+      return step.kind == HirValueKind::Call && step.source == nullptr &&
+             (intrinsic ||
+              (step.intrinsic == IntrinsicKind::None && target != nullptr &&
+               (chosen == nullptr ||
+                (target->declaration == chosen->function &&
+                 step.info.type == chosen->returnType)))) &&
+             !step.receiver && step.callPlan.has_value() != intrinsic &&
+             (intrinsic || (!step.callPlan->receiver &&
+                            step.callPlan->arguments.size() == arguments)) &&
+             step.operands.size() == arguments &&
+             step.fullExpression == value.fullExpression;
+    };
+    const HirCallInputKind borrowKind =
+        moved ? HirCallInputKind::ReadBorrow
+              : HirCallInputKind::ReadTemporaryBorrow;
+    const HirValue *consumed = resume->operands.size() == (take ? 1 : 2)
+                                   ? body.findValue(resume->operands.front())
+                                   : nullptr;
+    const bool consumes =
+        consumed != nullptr &&
+        (moved
+             ? consumed->id == operand->id
+             : consumed->kind == HirValueKind::Move &&
+                   consumed->operands == std::vector<HirValueId>{operand->id} &&
+                   consumed->fullExpression == value.fullExpression);
+    if ((plan.movedPlace != 0 && !moved) ||
+        operand->info.category != ValueCategory::Value ||
+        waker->kind != HirValueKind::AsyncCurrentWaker ||
+        waker->info.category != ValueCategory::Value ||
+        (!take && (resumeWaker->kind != HirValueKind::AsyncCurrentWaker ||
+                   resumeWaker->info.category != ValueCategory::Value ||
+                   resumeWaker->info.type != waker->info.type)) ||
+        !call(*suspend, selected ? &selected->suspend : nullptr, 2) ||
+        suspend->info.type != SemanticType::Bool ||
+        suspend->operands[0] != (moved ? plan.movedPlace : plan.operand) ||
+        suspend->operands[1] != plan.waker ||
+        suspend->callPlan->arguments[0].kind != borrowKind ||
+        !call(*resume, selected ? &selected->resume : nullptr, take ? 1 : 2) ||
+        (!take && resume->operands[1] != plan.resumeWaker) ||
+        resume->info.type != value.info.type ||
+        resume->info.category != value.info.category || !consumes ||
+        (value.info.category != ValueCategory::Value && !take) ||
+        // A moved local is always a moved place; an explicit
+        // `std::move(place)` operand is one too, though semantics sees a
+        // temporary.
+        (selected != nullptr && ((selected->movesLocal && !moved) ||
+                                 operand->info.type != selected->operandType ||
+                                 value.info.type != selected->resultType))) {
+      result.errors.emplace_back(
+          "await lost its selected block calls, operand ownership, or waker");
+    }
+  };
+
   // Propagation through `std::tryable` keeps the semantic selection: each
   // step calls the selected block function on the one operand, in the same
   // full expression, and the residual return constructs through the selected
@@ -2543,12 +2662,107 @@ verifyHirProgramPlans(const SemanticModel &semantics,
           "tryable propagation lost its selected block calls, operand "
           "transport, or residual return");
     }
+    // The residual exit's generated waits: await_cancel of each selected
+    // binding, then a moved await of each, in the selected order, every one
+    // the root of its own full expression of the propagation's statement.
+    const std::size_t waits = plan.exitWaits.size() / 2;
+    const auto fullExpression =
+        [&](HirFullExpressionId id) -> const HirFullExpression * {
+      return id == 0 || id > body.fullExpressions.size()
+                 ? nullptr
+                 : &body.fullExpressions[id - 1];
+    };
+    const HirFullExpression *owner = fullExpression(value.fullExpression);
+    if (plan.exitWaits.size() % 2 != 0 ||
+        (selected != nullptr && selected->exitWaits.size() != waits)) {
+      result.errors.emplace_back(
+          "tryable propagation lost its selected exit waits");
+      return;
+    }
+    for (std::size_t index = 0; index < plan.exitWaits.size(); ++index) {
+      const HirValue *wait = body.findValue(plan.exitWaits[index]);
+      const HirFullExpression *own =
+          wait == nullptr ? nullptr : fullExpression(wait->fullExpression);
+      const bool cancel = index < waits;
+      const auto *step =
+          selected == nullptr
+              ? nullptr
+              : &selected->exitWaits[cancel ? index : index - waits];
+      const HirValue *place = nullptr;
+      bool shape = wait != nullptr && wait->source == nullptr &&
+                   own != nullptr && owner != nullptr && own->id != owner->id &&
+                   owner->statement != 0 &&
+                   own->statement == owner->statement &&
+                   own->roots == std::vector<HirValueId>{wait->id};
+      if (shape && cancel) {
+        const HirFunctionInstance *target =
+            wait->functionTarget
+                ? program.findFunctionInstance(*wait->functionTarget)
+                : nullptr;
+        place = wait->operands.size() == 1 ? body.findValue(wait->operands[0])
+                                           : nullptr;
+        shape =
+            wait->kind == HirValueKind::Call &&
+            wait->intrinsic == IntrinsicKind::None && target != nullptr &&
+            (step == nullptr || target->declaration == step->cancel.function) &&
+            wait->info.type == SemanticType::Void && !wait->receiver &&
+            wait->callPlan && !wait->callPlan->receiver &&
+            wait->callPlan->arguments.size() == 1 &&
+            wait->callPlan->arguments.front().value == wait->operands[0] &&
+            wait->callPlan->arguments.front().kind ==
+                HirCallInputKind::ReadBorrow;
+      } else if (shape) {
+        place = wait->await ? body.findValue(wait->await->movedPlace) : nullptr;
+        ResolvedAwaitInfo generated;
+        if (step != nullptr)
+          generated = {.operandType = step->taskType,
+                       .resultType = step->resume.returnType,
+                       .movesLocal = true,
+                       .suspend = step->suspend,
+                       .resume = step->resume};
+        const std::size_t before = result.errors.size();
+        verifyAwait(body, *wait, true, step != nullptr ? &generated : nullptr);
+        shape = result.errors.size() == before && wait->await &&
+                wait->await->movedPlace != 0;
+      }
+      const HirValue *paired =
+          shape ? body.findValue(
+                      plan.exitWaits[cancel ? index + waits : index - waits])
+                : nullptr;
+      const HirValue *pairedPlace =
+          paired == nullptr ? nullptr
+          : cancel ? (paired->await ? body.findValue(paired->await->movedPlace)
+                                    : nullptr)
+          : paired->operands.size() == 1 ? body.findValue(paired->operands[0])
+                                         : nullptr;
+      if (!shape || place == nullptr || pairedPlace == nullptr ||
+          place->kind != HirValueKind::Variable || place->source != nullptr ||
+          !place->place || place->place->projections.size() != 0 ||
+          place->place->receiver || pairedPlace->place != place->place ||
+          (step != nullptr && (place->symbol != step->binding ||
+                               place->info.type != step->taskType))) {
+        result.errors.emplace_back(
+            "tryable propagation exit wait lost its selected binding, block "
+            "call, or full expression");
+        return;
+      }
+    }
   };
 
   const auto verifyCallableValues = [&](const HirBody &body) {
+    std::unordered_set<HirValueId> generatedWaits;
+    for (const HirValue &value : body.values)
+      if (value.propagation)
+        generatedWaits.insert(value.propagation->exitWaits.begin(),
+                              value.propagation->exitWaits.end());
     for (const HirValue &value : body.values) {
       if (value.kind == HirValueKind::Propagation || value.propagation) {
         verifyPropagation(body, value);
+      }
+      // A generated exit wait is verified by its propagation.
+      if ((value.kind == HirValueKind::Await || value.await) &&
+          !(value.source == nullptr && generatedWaits.contains(value.id))) {
+        verifyAwait(body, value);
       }
       const HirFunctionInstance *contractTarget =
           value.kind == HirValueKind::Call && value.functionTarget
@@ -2697,18 +2911,45 @@ verifyHirProgramPlans(const SemanticModel &semantics,
     verifyCallableValues(instance.fieldInitializers);
     verifyCallableValues(instance.staticFieldInitializers);
   }
+  // An await, and the waker it passes, exist only in an async instance.
+  const auto verifyAsyncValues = [&](const HirBody &body, bool async) {
+    for (const HirValue &value : body.values) {
+      if ((value.kind == HirValueKind::Await && !async) ||
+          (value.kind == HirValueKind::AsyncCurrentWaker &&
+           (!async || !awaitWakers.contains(value.id))))
+        result.errors.emplace_back(
+            "await or async waker outside an async function body");
+    }
+  };
   for (const HirFunctionInstance &instance : program.functionInstances()) {
     verifyCallableValues(instance.body);
+    verifyAsyncValues(instance.body, instance.async);
+    if (instance.async &&
+        (instance.returnType.kind != SemanticType::Class ||
+         instance.returnType.arguments !=
+             std::vector<SemanticType>{instance.asyncResultType}))
+      result.errors.emplace_back(
+          "async function instance lost its task call type");
   }
+  verifyAsyncValues(program.module(), false);
   for (const HirConstructorInstance &instance :
        program.constructorInstances()) {
     verifyCallableValues(instance.body);
+    verifyAsyncValues(instance.body, false);
   }
   for (const HirDestructorInstance &instance : program.destructorInstances()) {
     verifyCallableValues(instance.body);
+    verifyAsyncValues(instance.body, false);
   }
   for (const HirLambda &instance : program.lambdaInstances()) {
     verifyCallableValues(instance.body);
+    verifyAsyncValues(instance.body, instance.async);
+    if (instance.async &&
+        (instance.returnType.kind != SemanticType::Class ||
+         instance.returnType.arguments !=
+             std::vector<SemanticType>{instance.asyncResultType}))
+      result.errors.emplace_back(
+          "async lambda instance lost its task call type");
   }
 
   std::vector<std::size_t> threadTaskRoots(program.threadTaskAdapters().size(),

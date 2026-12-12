@@ -32,8 +32,8 @@
     "phase": "Semantics",
     "severity": "Error",
     "group": "unused-result",
-    "format": "Function return value must be used or explicitly discarded with '[[discard]]'.",
-    "arguments": 0
+    "format": "{0} must be used or explicitly discarded with '[[discard]]'.",
+    "arguments": 1
   },
   {
     "id": "UnknownConfigurationFlag",
@@ -205,6 +205,96 @@
     "group": "switch",
     "format": "Switch omits named enum values.",
     "arguments": 0
+  },
+  {
+    "id": "AsyncFormNotSupported",
+    "code": "GTI-S2131",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "async",
+    "format": "{0}",
+    "arguments": 1
+  },
+  {
+    "id": "AwaitOutsideAsyncFunction",
+    "code": "GTI-S2132",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "async",
+    "format": "'await' is only allowed inside an async function or an async lambda.",
+    "arguments": 0
+  },
+  {
+    "id": "AsyncResultBorrowed",
+    "code": "GTI-S2133",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "async",
+    "format": "{0}",
+    "arguments": 1
+  },
+  {
+    "id": "AwaitNotAwaitable",
+    "code": "GTI-S2134",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "async",
+    "format": "{0}",
+    "arguments": 1
+  },
+  {
+    "id": "AwaitOperandPlace",
+    "code": "GTI-S2135",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "async",
+    "format": "'await' consumes its operand; await a local variable, a by-value parameter or a temporary.",
+    "arguments": 0
+  },
+  {
+    "id": "DiscardedTask",
+    "code": "GTI-S2136",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "async",
+    "format": "The task returned by this call is discarded; 'await' it, or keep it and await it before its scope ends.",
+    "arguments": 0
+  },
+  {
+    "id": "TaskNotConsumed",
+    "code": "GTI-S2137",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "async",
+    "format": "{0}",
+    "arguments": 1
+  },
+  {
+    "id": "TaskOwnedAtPropagation",
+    "code": "GTI-S2138",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "async",
+    "format": "A task is still owned when '?' exits here, and this exit cannot cancel and wait for it.",
+    "arguments": 0
+  },
+  {
+    "id": "UnborrowedArgumentBorrows",
+    "code": "GTI-S2140",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "async",
+    "format": "This argument may carry a borrow, but '{0}' keeps it beyond the call and requires an argument that borrows nothing.",
+    "arguments": 1
+  },
+  {
+    "id": "HeldAcrossAwait",
+    "code": "GTI-S2141",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "async",
+    "format": "{0} may suspend while {1} is still live; it is or owns a value of '{2}', which must not be held across a suspension.",
+    "arguments": 3
   },
   {
     "id": "AnalysisErrorLimit",

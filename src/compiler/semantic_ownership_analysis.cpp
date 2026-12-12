@@ -967,6 +967,52 @@ auto SemanticVisitor::Impl::typeTraits(
                                                 ? RelocationKind::Bitwise
                                                 : RelocationKind::Unavailable};
   }
+  if (owner.compilerCapability == CompilerCapabilityTypeKind::AsyncTask) {
+    // One frame pointer. Its cleanup obligation is tracked so MIR can prove
+    // every task is consumed; it never crosses a thread. A task carries the
+    // loans of its call's reference and borrowed-state arguments until it is
+    // consumed, as a class with reference fields does.
+    visiting.pop_back();
+    return SemanticTypeTraits{.ownership = OwnershipKind::Unique,
+                              .drop = DropKind::Lexical,
+                              .copyable = false,
+                              .movable = true,
+                              .copyAssignable = false,
+                              .moveAssignable = false,
+                              .containsBorrowedState = true,
+                              .transferCapable = false,
+                              .shareCapable = false,
+                              .relocation = RelocationKind::Bitwise};
+  }
+  if (owner.compilerCapability == CompilerCapabilityTypeKind::AsyncTaskGroup) {
+    // One registry slot of a task group. Like a task its cleanup obligation
+    // is tracked so MIR can prove every group is awaited, and it never
+    // crosses a thread; its members hold no loans, so neither does it.
+    visiting.pop_back();
+    return SemanticTypeTraits{.ownership = OwnershipKind::Unique,
+                              .drop = DropKind::Lexical,
+                              .copyable = false,
+                              .movable = true,
+                              .copyAssignable = false,
+                              .moveAssignable = false,
+                              .containsBorrowedState = false,
+                              .transferCapable = false,
+                              .shareCapable = false,
+                              .relocation = RelocationKind::Bitwise};
+  }
+  if (owner.compilerCapability == CompilerCapabilityTypeKind::AsyncWaker) {
+    visiting.pop_back();
+    return SemanticTypeTraits{.ownership = OwnershipKind::Value,
+                              .drop = DropKind::Trivial,
+                              .copyable = true,
+                              .movable = true,
+                              .copyAssignable = true,
+                              .moveAssignable = true,
+                              .containsBorrowedState = false,
+                              .transferCapable = false,
+                              .shareCapable = false,
+                              .relocation = RelocationKind::Bitwise};
+  }
   if (owner.compilerCapability == CompilerCapabilityTypeKind::ThreadHandle) {
     visiting.pop_back();
     return SemanticTypeTraits{.ownership = OwnershipKind::Unique,
@@ -1894,6 +1940,43 @@ auto SemanticVisitor::Impl::finalizeTextDependentValues() -> void {
         (!semanticModel.hasAnalyzedFunctionBody(*callee->bodyDeclaration()) &&
          !boundPackageBody(*callee->bodyDeclaration())))
       continue;
+    // A task borrows every input its frame may keep, but neither a
+    // function's return contract nor its store summary can yet name that
+    // borrow, so MIR would not tie a task this function returns, or keeps in
+    // a task or task group it is lent, to this value's owner: a
+    // representation limit.
+    const auto keepsTask = [&] {
+      // A direct async call records the frame loan. Awaiting it ends that
+      // loan, but a task stored through a mutable parameter can outlive it.
+      if (!callee->isAsync && isAsyncTaskType(callee->returnType))
+        return true;
+      return std::ranges::any_of(
+          callee->parameterTypes, [&](const SemanticType &type) {
+            return type.kind == SemanticType::Reference &&
+                   type.referenceAccess == AccessMode::Mutable &&
+                   type.arguments.size() == 1 &&
+                   (isAsyncTaskType(type.arguments.front()) ||
+                    isAsyncTaskGroupType(type.arguments.front()));
+          });
+    };
+    if (!relay.calleeFormal.receiver && keepsTask()) {
+      found->second.diagnosed = true;
+      const std::size_t before = diagnostics.size();
+      report(found->second.location,
+             "This value holds dynamic text from a local owner, and '" +
+                 callee->declaration->name().lexeme +
+                 "' keeps a task that may keep that text.",
+             "GTI-S2045");
+      if (diagnostics.size() > before) {
+        diagnostics.back().related.push_back(
+            {tokenSpan(callee->declaration->name()),
+             "This function's task may keep the field's text after the call."});
+        diagnostics.back().hints.emplace_back(
+            "Pass a value over ownerless text, await the task in this "
+            "function, or call the async function directly.");
+      }
+      continue;
+    }
     // A path names a text field or a payload-enum field's text payload; a
     // path through a nested class field has none, so it may escape.
     SemanticType argumentType = semanticModel.typeOf(*relay.argument);
@@ -1941,6 +2024,10 @@ auto SemanticVisitor::Impl::textPublicationOwner(const SemanticType &type) const
          owner->bases.empty() && !owner->polymorphic;
 }
 
+auto SemanticVisitor::Impl::staticTextSymbol(SymbolId symbol) const -> bool {
+  return symbol != 0 && staticTextSymbols.contains(symbol);
+}
+
 auto SemanticVisitor::Impl::holdsText(const SemanticType &type) const -> bool {
   return type.kind == SemanticType::StringView ||
          type.kind == SemanticType::CString || nestedTextClass(type);
@@ -1965,6 +2052,10 @@ auto SemanticVisitor::Impl::nestedTextClass(const SemanticType &type,
             : owner->members.find(field.declaration->name().lexeme);
     if (member == owner->members.end() || member->second.symbol.staticMember)
       continue;
+    // A static text field or payload holds only ownerless text (L-OWN-02).
+    if (staticTextSymbol(
+            symbolForDeclaration(member->second.symbol.declaration)))
+      continue;
     const auto fieldType =
         substituteType(member->second.symbol.type, classSubstitution(type));
     if (text(fieldType))
@@ -1974,8 +2065,10 @@ auto SemanticVisitor::Impl::nestedTextClass(const SemanticType &type,
       continue;
     const auto substitution = enumSubstitution(fieldType);
     for (const auto &variant : enumeration->enumerators)
-      for (const auto &payload : variant.payloadTypes)
-        if (text(substituteType(payload, substitution)))
+      for (std::size_t index = 0; index < variant.payloadTypes.size(); ++index)
+        if ((index >= variant.payloadSymbols.size() ||
+             !staticTextSymbol(variant.payloadSymbols[index])) &&
+            text(substituteType(variant.payloadTypes[index], substitution)))
           return true;
   }
   return false;
@@ -2625,7 +2718,9 @@ auto SemanticVisitor::Impl::directTextFieldSymbols(const SemanticType &type,
       continue;
     const SymbolId field =
         symbolForDeclaration(member->second.symbol.declaration);
-    if (field != 0 &&
+    // A static text field holds only ownerless text: it never carries a
+    // published owner dependency (L-OWN-02).
+    if (field != 0 && !staticTextSymbol(field) &&
         inlineTextStorage(
             substituteType(member->second.symbol.type, substitution),
             conditional))
@@ -3060,21 +3155,21 @@ auto SemanticVisitor::Impl::recordTextFieldCall(const Call &call,
   if (const auto *member = exprAs<Get>(call.callee().get());
       member != nullptr && member->access().kind != TokenKind::ARROW)
     receiver = &member->object();
-  recordTextFieldUses(receiver,
-                      exprAs<Variable>(call.callee().get()) != nullptr,
-                      call.arguments(), target);
+  recordTextFieldUses(
+      receiver, exprAs<Variable>(call.callee().get()) != nullptr,
+      call.arguments(), target, !immediateTaskCalls.contains(&call));
 }
 
 auto SemanticVisitor::Impl::recordTextFieldOperator(
     const ExprPtr &receiver, std::span<const ExprPtr> arguments,
     const CallableCandidate &target) -> void {
-  recordTextFieldUses(&receiver, false, arguments, target);
+  recordTextFieldUses(&receiver, false, arguments, target, true);
 }
 
 auto SemanticVisitor::Impl::recordTextFieldUses(
     const ExprPtr *receiver, bool implicitReceiver,
-    std::span<const ExprPtr> arguments, const CallableCandidate &target)
-    -> void {
+    std::span<const ExprPtr> arguments, const CallableCandidate &target,
+    bool keepsTask) -> void {
   // An instance analysis records no relay or forward: its formals carry no
   // contract, and a relay from a generic body is decided by the body's open
   // analysis, or not at all.
@@ -3127,7 +3222,12 @@ auto SemanticVisitor::Impl::recordTextFieldUses(
     // reference the callee returns may view any of its text fields, so the
     // use stays a whole use.
     const auto caller = textFieldContractFormal(*argument);
-    if (!caller ||
+    // A kept task holds its copy of the formal, whose text's owner this call
+    // does not see.
+    const bool copied =
+        keepsTask && !formal.receiver && isAsyncTaskType(target.returnType) &&
+        target.parameterTypes[formal.parameter].kind != SemanticType::Reference;
+    if (!caller || copied ||
         (textReference && !(formal.receiver && target.returnedTextReference)))
       return;
     requestSession.textFieldForwardUses.push_back(
@@ -3357,7 +3457,8 @@ auto SemanticVisitor::Impl::directTextField(const SemanticType &type,
                                             SymbolId field,
                                             bool conditional) const -> bool {
   const ClassInfo *owner = classInfo(type);
-  if (owner == nullptr || field == 0)
+  // A static text field holds only ownerless text (L-OWN-02).
+  if (owner == nullptr || field == 0 || staticTextSymbol(field))
     return false;
   const bool hasField = std::any_of(
       owner->fields.begin(), owner->fields.end(), [&](const FieldInfo &entry) {
@@ -3410,8 +3511,10 @@ auto SemanticVisitor::Impl::textFieldInitializerDependencies(
 auto SemanticVisitor::Impl::directTextPayload(const SemanticType &type,
                                               SymbolId payload) const -> bool {
   const auto enumeration = enumTypeFor(type);
+  // A static text payload holds only ownerless text (L-OWN-02).
   if (!enumeration || !enumeration->payload || payload == 0 ||
-      containsOpenTypeParameter(type) || containsBorrowedState(type))
+      staticTextSymbol(payload) || containsOpenTypeParameter(type) ||
+      containsBorrowedState(type))
     return false;
   const auto substitution = enumSubstitution(type);
   for (const auto &variant : enumeration->enumerators)
@@ -3936,6 +4039,10 @@ auto SemanticVisitor::Impl::hasMirRetainingReceiver(
              place.projections.begin(), place.projections.end(),
              [&](const auto &projection) {
                if (projection.kind == PlaceProjectionKind::Field) {
+                 // A static text field keeps the ownerless obligation: it
+                 // never holds a receiver-retained owner (L-OWN-02).
+                 if (staticTextSymbol(projection.field))
+                   return false;
                  const auto *field =
                      semanticModel.database().findSymbol(projection.field);
                  return field == nullptr ||
@@ -3976,8 +4083,10 @@ auto SemanticVisitor::Impl::relayReturnedTextFormal(
   const Expr *returned = contextualReturnValue;
   while (const auto *group = exprAs<Grouping>(returned))
     returned = group->expression() ? group->expression().get() : nullptr;
-  if (returned != &result || field == 0 || lambdaDepth != 0 ||
-      constructorDepth != 0 || destructorDepth != 0)
+  // A static text field publishes nothing, so its formal keeps the
+  // ownerless requirement (L-OWN-02).
+  if (returned != &result || field == 0 || staticTextSymbol(field) ||
+      lambdaDepth != 0 || constructorDepth != 0 || destructorDepth != 0)
     return false;
   auto index = ownerlessTextForwardingParameter(argument);
   const auto *function = currentFunctionInfo();
@@ -4602,6 +4711,13 @@ auto SemanticVisitor::Impl::relayConstructorTextField(
           : owner->members.find(input.initializer->target.name.last().lexeme);
   if (source == dependencies.end() || owner == nullptr ||
       member == owner->members.end())
+    return;
+  // A static text field or payload holds only ownerless text, so it never
+  // re-roots a dependency: the dependent argument stays unconsumed and is
+  // rejected (L-OWN-02).
+  if (input.payload != 0
+          ? staticTextSymbol(input.payload)
+          : staticTextSymbol(toolingSymbolFor(member->second.symbol)))
     return;
   std::vector<SymbolId> path{toolingSymbolFor(member->second.symbol)};
   if (input.payload != 0)
@@ -7273,8 +7389,9 @@ auto SemanticVisitor::Impl::isConditionalBorrowResult(
 
 auto SemanticVisitor::Impl::patternResultContract(
     const FunctionDecl &syntax, const SemanticType &returnType) const -> bool {
-  return callablePatternResultPack(syntax).has_value() &&
-         isBorrowReturningType(returnType);
+  return (callablePatternResultPack(syntax).has_value() &&
+          isBorrowReturningType(returnType)) ||
+         dispatchedTaskResult(syntax, returnType);
 }
 
 auto SemanticVisitor::Impl::packSuppliesResultRegion(
@@ -7357,6 +7474,68 @@ auto SemanticVisitor::Impl::genericReturnBorrowContract(
     std::span<const SemanticType> parameterTypes, ClassId ownerClass,
     bool staticMember) const -> GenericReturnBorrowContract {
   GenericReturnBorrowContract contract;
+  // Draft RFC 0015: an async call's task holds the loans of every reference
+  // and borrowed-state argument until it is consumed, as a carrier result
+  // whose region every parameter is written in. Each supplier keeps its own
+  // access in MIR. A synchronous function's task is held to the same
+  // contract, over the inputs its checked body may tie the task to.
+  const FunctionInfo *relay = syntax.isAsync() ? nullptr : taskRelay(syntax);
+  if (syntax.isAsync() || relay != nullptr ||
+      (isAsyncTaskType(returnType) &&
+       patternResultContract(syntax, returnType))) {
+    const FunctionInfo::TaskInputs *inputs =
+        relay != nullptr && relay->taskInputs ? &*relay->taskInputs : nullptr;
+    const auto tied = [&](std::size_t position) {
+      // A pack's expanded elements all belong to the last declared parameter.
+      const std::size_t declared =
+          std::min(position, syntax.parameters().size() - 1);
+      return inputs == nullptr ||
+             std::find(inputs->parameters.begin(), inputs->parameters.end(),
+                       declared) != inputs->parameters.end();
+    };
+    std::vector<SemanticType> expanded;
+    for (const SemanticType &type : parameterTypes)
+      SemanticType::appendExpandedArgument(expanded, type);
+    std::vector<std::size_t> suppliers;
+    for (std::size_t position = 0; position < expanded.size(); ++position)
+      if (tied(position) && suppliesTask(expanded[position])) {
+        suppliers.push_back(position);
+        if (borrowAccess(expanded[position]) == AccessMode::Mutable)
+          contract.access = AccessMode::Mutable;
+      }
+    // An async member's task borrows its receiver at the receiver's access,
+    // the primary supplier, and every borrowing parameter at its own access:
+    // the union a class region names (`Receiver` with parameter suppliers).
+    // A consuming member is rejected where it is declared (GTI-S2131).
+    if (ownerClass != 0 && !staticMember &&
+        (inputs == nullptr || inputs->receiver) &&
+        syntax.receiverMutability() != ReceiverMutability::Consuming) {
+      contract.origin = BorrowOriginKind::Receiver;
+      contract.access = receiverAllowsMutation(syntax.receiverMutability())
+                            ? AccessMode::Mutable
+                            : AccessMode::ReadOnly;
+      contract.parameters = std::move(suppliers);
+      return contract;
+    }
+    // A task with no borrowing input borrows nothing: like a carrier result
+    // no input can supply, it is implicitly `static`.
+    if (suppliers.empty()) {
+      contract.origin = BorrowOriginKind::Global;
+      return contract;
+    }
+    if (const auto matching = std::find_if(
+            suppliers.begin(), suppliers.end(),
+            [&](std::size_t position) {
+              return borrowAccess(expanded[position]) == contract.access;
+            });
+        matching != suppliers.end() && matching != suppliers.begin())
+      std::rotate(suppliers.begin(), matching, matching + 1);
+    contract.origin = BorrowOriginKind::Argument;
+    contract.parameter = suppliers.front();
+    if (suppliers.size() > 1)
+      contract.parameters = std::move(suppliers);
+    return contract;
+  }
   // A callable pattern's result is supplied by its invocation lanes: every
   // lane this instance makes a reference or borrowing carrier with
   // sufficient access. A result this instance makes owned is inert.
@@ -8375,6 +8554,45 @@ auto SemanticVisitor::Impl::trustedIntrinsicKind(
   if (name == "index_bounds_check") {
     return IntrinsicKind::StorageBoundsCheck;
   }
+  {
+    static constexpr std::pair<std::string_view, IntrinsicKind> async[] = {
+        {"async_task_ready", IntrinsicKind::AsyncTaskReady},
+        {"async_task_frame", IntrinsicKind::AsyncTaskFrame},
+        {"async_task_take", IntrinsicKind::AsyncTaskTake},
+        {"async_task_release", IntrinsicKind::AsyncTaskRelease},
+        {"async_task_adopt", IntrinsicKind::AsyncTaskAdopt},
+        {"async_group_make", IntrinsicKind::AsyncGroupMake},
+        {"async_group_slot", IntrinsicKind::AsyncGroupSlot},
+        {"async_group_release", IntrinsicKind::AsyncGroupRelease},
+        {"async_waker_none", IntrinsicKind::AsyncWakerNone},
+        {"async_waker_is_none", IntrinsicKind::AsyncWakerIsNone},
+        {"async_waker_done", IntrinsicKind::AsyncWakerDone},
+        {"async_waker_next", IntrinsicKind::AsyncWakerNext},
+        {"async_waker_set_next", IntrinsicKind::AsyncWakerSetNext},
+        {"async_waker_waiter", IntrinsicKind::AsyncWakerWaiter},
+        {"async_waker_set_waiter", IntrinsicKind::AsyncWakerSetWaiter},
+        {"async_waker_wait", IntrinsicKind::AsyncWakerWait},
+        {"async_waker_set_wait", IntrinsicKind::AsyncWakerSetWait},
+        {"async_waker_sibling", IntrinsicKind::AsyncWakerSibling},
+        {"async_waker_set_sibling", IntrinsicKind::AsyncWakerSetSibling},
+        {"async_waker_flags", IntrinsicKind::AsyncWakerFlags},
+        {"async_waker_set_flags", IntrinsicKind::AsyncWakerSetFlags},
+        {"async_waker_park", IntrinsicKind::AsyncWakerPark},
+        {"async_waker_set_park", IntrinsicKind::AsyncWakerSetPark},
+        {"async_waker_wait_token", IntrinsicKind::AsyncWakerWaitToken},
+        {"async_waker_set_wait_token", IntrinsicKind::AsyncWakerSetWaitToken},
+        {"async_waker_group", IntrinsicKind::AsyncWakerGroup},
+        {"async_waker_set_group", IntrinsicKind::AsyncWakerSetGroup},
+        {"async_waker_resume", IntrinsicKind::AsyncWakerResume},
+        {"async_report_begin", IntrinsicKind::AsyncReportBegin},
+        {"async_waker_report", IntrinsicKind::AsyncWakerReport},
+        {"async_failure_cleanup_active",
+         IntrinsicKind::AsyncFailureCleanupActive},
+    };
+    for (const auto &[spelling, intrinsic] : async)
+      if (name == spelling)
+        return intrinsic;
+  }
   if (name == "restoring_exchange") {
     return IntrinsicKind::RestoringExchange;
   }
@@ -8603,6 +8821,20 @@ auto SemanticVisitor::Impl::storedBorrowDependencies(const Expr *expression)
   if (const auto *group = exprAs<Grouping>(expression)) {
     return storedBorrowDependencies(group->expression());
   }
+  if (const ExprPtr *task = awaitedBorrowSource(expression)) {
+    // The result holds every loan of the task in its own fields.
+    auto dependencies = storedBorrowDependencies(*task);
+    const SemanticType result = semanticModel.typeOf(*expression);
+    const auto path = storedReferencePath(result);
+    for (auto &dependency : dependencies) {
+      dependency.designatedFields =
+          path ? storedFieldSymbols(result, path->fields)
+               : std::vector<SymbolId>{};
+      if (borrowAccess(result) == AccessMode::ReadOnly)
+        dependency.access = AccessMode::ReadOnly;
+    }
+    return dependencies;
+  }
   // A view read through a reference relay holds what its receiver holds in
   // the designated field, as a read of that field would (L-OWN-02).
   if (const auto *call = exprAs<Call>(expression))
@@ -8765,7 +8997,7 @@ auto SemanticVisitor::Impl::storedBorrowDependencies(const Expr *expression)
   // A function relaying its reference formal's referent text returns a
   // value that views the borrowed argument itself at the relayed path.
   if (const auto *call = exprAs<Call>(expression))
-    if (const auto *resolved = semanticModel.findCall(*call);
+    if (const auto *resolved = borrowingCall(*call);
         resolved != nullptr && resolved->dependentTextReturn &&
         resolved->borrowFields.size() == 1 &&
         resolved->borrowArgument < resolvedCallArgumentCount(*call, resolved)) {
@@ -8783,8 +9015,7 @@ auto SemanticVisitor::Impl::storedBorrowDependencies(const Expr *expression)
     }
   {
     const auto *call = exprAs<Call>(expression);
-    const auto *resolved =
-        call == nullptr ? nullptr : semanticModel.findCall(*call);
+    const auto *resolved = call == nullptr ? nullptr : borrowingCall(*call);
     const auto *operation = semanticModel.findOperator(*expression);
     const std::span<const BorrowedFieldOrigin> mappings =
         operation != nullptr
@@ -8882,7 +9113,7 @@ auto SemanticVisitor::Impl::storedBorrowDependencies(const Expr *expression)
     }
   }
   if (const auto *call = exprAs<Call>(expression)) {
-    if (const auto *resolved = semanticModel.findCall(*call);
+    if (const auto *resolved = borrowingCall(*call);
         resolved != nullptr && !resolved->borrowArguments.empty()) {
       std::vector<SemanticLoanDependency> dependencies;
       for (const auto parameter : resolved->borrowArguments) {
@@ -9010,6 +9241,20 @@ auto SemanticVisitor::Impl::storedBorrowSource(const ExprPtr &expression) const
   return storedBorrowSource(expression.get());
 }
 
+// The task whose borrows the result of awaiting it keeps.
+auto SemanticVisitor::Impl::awaitedBorrowSource(const Expr *expression) const
+    -> const ExprPtr * {
+  const auto *unary = exprAs<Unary>(expression);
+  const ResolvedAwaitInfo *plan =
+      unary != nullptr && unary->oper().kind == TokenKind::AWAIT
+          ? semanticModel.findAwait(*unary)
+          : nullptr;
+  return plan != nullptr &&
+                 plan->resume.borrowOrigin == BorrowOriginKind::Argument
+             ? &unary->right()
+             : nullptr;
+}
+
 auto SemanticVisitor::Impl::storedBorrowSource(const Expr *expression) const
     -> const ExprPtr * {
   if (!expression) {
@@ -9035,6 +9280,8 @@ auto SemanticVisitor::Impl::storedBorrowSource(const Expr *expression) const
         plan->output.borrowArgument == 0)
       return &unary->right();
   }
+  if (const ExprPtr *task = awaitedBorrowSource(expression))
+    return task;
   if (const auto *variable = exprAs<Variable>(expression)) {
     const Symbol *symbol = resolvedBorrowVariable(*variable);
     if (symbol != nullptr &&
@@ -9079,7 +9326,7 @@ auto SemanticVisitor::Impl::storedBorrowSource(const Expr *expression) const
       return &call->arguments().back();
     return nullptr;
   };
-  const ResolvedCallInfo *resolved = semanticModel.findCall(*call);
+  const ResolvedCallInfo *resolved = borrowingCall(*call);
   if (resolved == nullptr) {
     // A lambda value's result borrows the argument its contract names, and a
     // generic callable's the argument its requirement names. Without one, a
@@ -9504,6 +9751,8 @@ auto SemanticVisitor::Impl::retainedDependencySource(
         plan->output.borrowArgument == 0)
       return retainedDependencySource(unary->right());
   }
+  if (const ExprPtr *task = awaitedBorrowSource(expression))
+    return retainedDependencySource(*task);
   if (const ResolvedOperatorInfo *resolved =
           semanticModel.findOperator(*expression)) {
     const ExprPtr *source = operatorBorrowSource(expression, *resolved);
@@ -9541,7 +9790,7 @@ auto SemanticVisitor::Impl::retainedDependencySource(
     }
     return source;
   }
-  const ResolvedCallInfo *resolved = semanticModel.findCall(*call);
+  const ResolvedCallInfo *resolved = borrowingCall(*call);
   if (resolved == nullptr) {
     const auto *lambda = semanticModel.findLambdaCall(*call);
     const auto *deferred =
@@ -9748,7 +9997,7 @@ auto SemanticVisitor::Impl::loanPlace(const Expr *expression)
     return loanPlace(std::move(place));
   }
   if (const auto *call = exprAs<Call>(expression)) {
-    const ResolvedCallInfo *resolved = semanticModel.findCall(*call);
+    const ResolvedCallInfo *resolved = borrowingCall(*call);
     if (resolved != nullptr &&
         isBorrowedCarrierReference(resolved->returnType)) {
       if (resolved->borrowOrigin == BorrowOriginKind::Receiver) {
@@ -9902,6 +10151,18 @@ auto SemanticVisitor::Impl::transientBorrowProduction(const Expr *expression)
       return fromSource(unary->right(), plan->output.borrowAccess, false,
                         false);
   }
+  if (const ExprPtr *task = awaitedBorrowSource(expression)) {
+    const auto *unary = exprAs<Unary>(expression);
+    const auto &resume = semanticModel.findAwait(*unary)->resume;
+    auto result = fromSource(*task, resume.borrowAccess, false, false);
+    // The task is gone: the result has its own access and lifetime.
+    if (result) {
+      result->access = resume.borrowAccess;
+      result->retainsValueCarrier =
+          resume.returnType.kind != SemanticType::Reference;
+    }
+    return result;
+  }
 
   if (const ResolvedOperatorInfo *resolved =
           semanticModel.findOperator(*expression);
@@ -9950,7 +10211,7 @@ auto SemanticVisitor::Impl::transientBorrowProduction(const Expr *expression)
     return fromSource(*source, resolved->borrowAccess, mutableProducer, true);
   }
   if (const auto *call = exprAs<Call>(expression)) {
-    if (const ResolvedCallInfo *resolved = semanticModel.findCall(*call);
+    if (const ResolvedCallInfo *resolved = borrowingCall(*call);
         resolved != nullptr &&
         resolved->borrowOrigin != BorrowOriginKind::None) {
       if (resolved->borrowOrigin == BorrowOriginKind::Argument &&
@@ -10029,8 +10290,7 @@ auto SemanticVisitor::Impl::retainedLoanPlace(const Expr *expression)
   // returned reference's owner merely because a call hides its field syntax.
   if (expression) {
     const auto *call = exprAs<Call>(expression);
-    const auto *resolved =
-        call == nullptr ? nullptr : semanticModel.findCall(*call);
+    const auto *resolved = call == nullptr ? nullptr : borrowingCall(*call);
     const auto *operation = semanticModel.findOperator(*expression);
     const auto mappedExternalResult = [&](const auto &record) {
       return record.borrowFields.size() == 1 &&
@@ -10459,6 +10719,24 @@ auto SemanticVisitor::Impl::appendTransientReadPlaces(
   } else if (const auto *set = exprAs<Set>(expression.get())) {
     appendTransientReadPlaces(set->object(), places, productions);
     appendTransientReadPlaces(set->value(), places, productions);
+  } else if (const auto *unary = exprAs<Unary>(expression.get());
+             unary != nullptr && unary->oper().kind == TokenKind::AWAIT) {
+    // The await consumes its task, which ends what the task borrowed. What its
+    // result borrows was added above.
+    std::vector<TransientBorrowProduction> ended;
+    if (auto task = transientBorrowProduction(unary->right()))
+      ended.push_back(std::move(*task));
+    for (const auto &dependency : storedBorrowDependencies(unary->right()))
+      ended.push_back({.place = dependency.place,
+                       .access = dependency.access,
+                       .retainsValueCarrier = true});
+    std::vector<TransientBorrowProduction> operands;
+    appendTransientReadPlaces(unary->right(), places, operands);
+    for (auto &operand : operands)
+      if (std::none_of(ended.begin(), ended.end(), [&](const auto &task) {
+            return task.place == operand.place;
+          }))
+        appendProduction(std::move(operand));
   } else if (const auto *unary = exprAs<Unary>(expression.get())) {
     appendTransientReadPlaces(unary->right(), places, productions);
   } else if (const auto *lambda = exprAs<Lambda>(expression.get())) {
@@ -11280,7 +11558,7 @@ auto SemanticVisitor::Impl::storedArgumentShell(const Expr *expression) const
     return nullptr;
   const auto *call = exprAs<Call>(expression);
   const auto *construction = semanticModel.findConstruction(*expression);
-  const auto *resolved = call ? semanticModel.findCall(*call) : nullptr;
+  const auto *resolved = call ? borrowingCall(*call) : nullptr;
   if (!construction &&
       (!resolved || resolved->intrinsic != IntrinsicKind::None))
     return nullptr;
@@ -11613,8 +11891,7 @@ auto SemanticVisitor::Impl::recordRetainedBorrow(const VariableDecl &binding,
   const auto *construction =
       expression ? semanticModel.findConstruction(*expression) : nullptr;
   const auto *call = exprAs<Call>(expression);
-  const auto *resolved =
-      call == nullptr ? nullptr : semanticModel.findCall(*call);
+  const auto *resolved = call == nullptr ? nullptr : borrowingCall(*call);
   const auto storedPath =
       retainedStoredBorrow ? storedReferencePath(carrier->type) : std::nullopt;
   if (const auto *shell =
@@ -12669,6 +12946,19 @@ auto SemanticVisitor::Impl::analyzeThreadIntrinsicCall(
                                                 .typeArguments = std::move(
                                                     explicitTypeArguments),
                                                 .intrinsic = intrinsic});
+    return;
+  }
+
+  // A concrete instance that starts a thread needs the concurrent profile
+  // even when every function between the program and this start names no
+  // thread type, as in a library wrapper such as std::async::blocking. Such
+  // an instance is reported here, mapped to the program's call; a program
+  // that names a thread type was already diagnosed at that name.
+  if (intrinsic == IntrinsicKind::ThreadSpawn && instanceAnalysisActive &&
+      !targetSupportsConcurrency() &&
+      !validateConcurrentSurfaceAvailability(expr.paren(),
+                                             "Starting a managed thread")) {
+    currentType = SemanticType::Unknown;
     return;
   }
 
@@ -14925,6 +15215,12 @@ auto SemanticVisitor::Impl::analyzeIntrinsicCall(
     bindIntrinsicCallDeclaration(expr, declaration);
     return;
   }
+  if (intrinsic >= IntrinsicKind::AsyncTaskReady &&
+      intrinsic <= IntrinsicKind::AsyncFailureCleanupActive) {
+    analyzeAsyncIntrinsicCall(expr, declaration);
+    bindIntrinsicCallDeclaration(expr, declaration);
+    return;
+  }
   if (intrinsic == IntrinsicKind::Move) {
     analyzeMoveCall(expr, &declaration);
     return;
@@ -15534,6 +15830,18 @@ auto SemanticVisitor::Impl::analyzeUniqueOwnerIntrinsicCall(
           "Keep the borrowing value in tracked local storage, or store owned "
           "state instead.");
       diagnostics.push_back(std::move(diagnostic));
+      currentType = SemanticType::Unknown;
+      return;
+    }
+    if (!containsOpenTypeParameter(pointeeType) &&
+        storesTextLambda(pointeeType)) {
+      report(expr.paren(),
+             "Unique allocation cannot hold a lambda that captures text, "
+             "because the owner does not track the storage that the text "
+             "names.",
+             "GTI-S2018");
+      diagnostics.back().hints.emplace_back(
+          "Capture a value that owns its text, such as a std::string.");
       currentType = SemanticType::Unknown;
       return;
     }

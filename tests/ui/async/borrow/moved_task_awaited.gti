@@ -1,0 +1,38 @@
+// A task moved to another local, or out of the one field of an aggregate
+// that owns it, is awaited there; the buffer is free after the block that
+// owned the task. (A carrier moved between locals keeps its loan to the end
+// of the block that declared it, as any borrow carrier does.)
+//@ check-pass
+import std.async;
+
+struct Buffer {
+  mut int32_t size;
+  void clear() mut { this.size = 0; }
+};
+class Pending {
+public:
+  mut std::task<int32_t> task;
+  Pending(std::task<int32_t> task) : task(std::move(task)) {}
+};
+async int32_t fill(mut Buffer& buffer) {
+  buffer.size += 1;
+  return buffer.size;
+}
+async int32_t caller() {
+  mut Buffer buffer{.size = 0};
+  mut int32_t total = 0;
+  {
+    auto first = fill(buffer);
+    auto moved = std::move(first);
+    total += await moved;
+  }
+  buffer.clear();
+  {
+    mut Pending pending{fill(buffer)};
+    auto task = std::move(pending.task);
+    total += await task;
+  }
+  buffer.clear();
+  return total;
+}
+int main() { return 0; }

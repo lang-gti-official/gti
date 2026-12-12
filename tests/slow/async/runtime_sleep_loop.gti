@@ -1,0 +1,37 @@
+// A sleep inside a loop suspends on every iteration, and the loop's state
+// survives each suspension.
+//@ slow
+//@ run-pass
+//@ stdout: tick 0
+//@ stdout: tick 1
+//@ stdout: tick 2
+//@ stdout: tick 3
+//@ stdout: tick 4
+//@ stdout: total 10
+import std.async;
+import std.chrono;
+
+struct Ticker {
+  mut int32_t total;
+};
+
+async expected<int32_t, std::async::wait_error> ticks(int32_t count) {
+  mut Ticker ticker{.total = 0};
+  for (mut int32_t index = 0; index < count; index += 1) {
+    ?await std::async::sleep(std::chrono::microseconds(1500));
+    std::print("tick ");
+    std::println(index);
+    ticker.total += index;
+  }
+  return ticker.total;
+}
+
+int main() {
+  auto start = std::chrono::steady_clock::now().value();
+  auto total = std::async::run(ticks(5));
+  auto elapsed = std::chrono::steady_clock::now().value().elapsed_since(start).value();
+  std::print("total ");
+  std::println(total.value());
+  // Five sequential sleeps of 1.5 ms each take at least 7.5 ms.
+  return elapsed.count() >= 7500000i64 ? 0 : 1;
+}

@@ -1,0 +1,16 @@
+// `async` is separated from the capture list it precedes, and the captures
+// keep a plain lambda's spacing.
+//@ snapshot: format
+//@ format-stable
+import std.async;
+
+async int32_t twice(int32_t n, mut int32_t& total) {
+  auto read = async [n](int32_t b) -> int32_t {
+    return n + b;
+  };
+  mut auto add = async [mut &total, n]() -> void {
+    total += n;
+  };
+  await add();
+  return await read(2);
+}

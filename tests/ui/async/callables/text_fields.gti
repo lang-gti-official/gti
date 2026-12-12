@@ -1,0 +1,70 @@
+// A function that keeps a task of its class parameter's text stores that text:
+// a caller whose text has an owner is refused.
+import std.async;
+import std.string;
+
+struct Request {
+  std::string_view path;
+};
+
+async int32_t answer(Request request) {
+  await std::async::yield_now();
+  return int32_t(request.path.size());
+}
+
+std::task<int32_t> relayed(Request request) { return answer(request); }
+std::task<int32_t> relayed_reference(Request& request) { return answer(request); }
+void spawned(mut std::async::task_group<int32_t>& group, Request request) {
+  group.spawn(answer(request));
+}
+async int32_t spawn_later(mut std::async::task_group<int32_t>& group, Request request) {
+  group.spawn(answer(request));
+  return 0;
+}
+async int32_t awaited(Request request) { return await answer(request); }
+
+async int32_t from_owner() {
+  mut std::string owner{"a text that is long enough to allocate"};
+  Request request{.path = owner.view()};
+  auto pending = relayed(request);  //~ ERROR GTI-S2045
+  owner = std::string("b");
+  return await pending;
+}
+async int32_t from_owner_reference() {
+  mut std::string owner{"a text that is long enough to allocate"};
+  Request request{.path = owner.view()};
+  auto pending = relayed_reference(request);  //~ ERROR GTI-S2045
+  owner = std::string("b");
+  return await pending;
+}
+async int32_t into_group() {
+  mut std::string owner{"a text that is long enough to allocate"};
+  Request request{.path = owner.view()};
+  mut std::async::task_group<int32_t> group{};
+  spawned(group, request);  //~ ERROR GTI-S2045
+  owner = std::string("b");
+  return 0;
+}
+// Awaiting the helper does not join the task it placed in the caller's group.
+async int32_t into_group_async() {
+  mut std::string owner{"a text that is long enough to allocate"};
+  Request request{.path = owner.view()};
+  mut std::async::task_group<int32_t> group{};
+  auto result = await spawn_later(group, request);  //~ ERROR GTI-S2045
+  owner = std::string("b");
+  await std::move(group);
+  return result;
+}
+// A literal has no owner, and a task awaited at once keeps nothing.
+async int32_t from_literal() {
+  Request request{.path = "literal"};
+  auto pending = relayed(request);
+  return await pending;
+}
+async int32_t at_once() {
+  std::string owner{"a text that is long enough to allocate"};
+  Request request{.path = owner.view()};
+  return await awaited(request);
+}
+
+int main() { return 0; }

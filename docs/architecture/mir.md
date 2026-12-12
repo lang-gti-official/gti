@@ -501,7 +501,7 @@ and otherwise rejects represented synchronization in the single-threaded
 profile. Thus unused `<std/thread>` and `<std/atomic>` imports remain valid
 without granting a backend or transform executable concurrent authority.
 
-The combined deterministic serialization is currently `mir-v121`/`mir-body-v93`,
+The combined deterministic serialization is currently `mir-v125`/`mir-body-v96`,
 with `lowered-program-v35` declaration metadata. Function, constructor and
 destructor instances and their sealed
 declarations retain the resolved cold hint and default/hint/never inlining policy;
@@ -5597,6 +5597,503 @@ when MIR accepts it and otherwise analyses again with the bodies (see
 [lsp.md](lsp.md)). Accepting signature-only callees exactly as lowered bodies
 requires a signature-only definition kind whose summaries come from the
 signature contract in those rules.
+
+### Async frames
+
+RFC 0015, slice 1. Frontend MIR gives an async function an ordinary body
+marked `async` whose awaits end in `Suspend` terminators; borrow checking,
+carrier flow and the task-consumption audit treat each `Suspend` as an ordinary
+edge to its resume block. A loan may stay open across it, including a call
+argument borrowing a fresh temporary (`use(make(), await next())`) and a
+reserved subscript store (`cell[0] = await next()`): the body's storage lives
+in a frame that does not move, and other code reaches a frame local while the
+task is suspended only through a loan the body itself granted, as described
+below.
+
+Task loans (slice 1f). An async instance's result contract is synthesized from
+its signature, never inferred from its body: semantics treats the declaration
+as an explicit contract (`hasExplicitBorrowContract`) whose region every
+parameter is written in (`genericReturnBorrowContract`). The task is supplied
+by exactly the reference parameters and the by-value parameters that hold
+borrowed state, each at its own access, with a mutable supplier first; with no
+such parameter it is implicitly `static` (origin `Global`), like any carrier
+result no input can supply. An async member's task (slice 4) is supplied by its
+receiver, the primary supplier at the receiver's access (origin `Receiver`),
+and by every reference or borrowed-state parameter at its own access
+(`returnBorrowParameters`): the receiver-plus-lanes shape a class region
+already names for synchronous results. The program verifier checks that a
+member instance's contract is exactly that union (origin, receiver access,
+sorted supplier list, no complete contract, field map or place), and at each
+call that the task loan holds the receiver and every argument supplier at its
+own access, with the carrier shell of a reference-to-carrier argument, as it
+does for a free function's. A call is then an ordinary borrow-carrier call:
+the caller's MIR gets a `Stored` loan on the first supplier with the others as
+`additionalDependencies` (slice 3a: the primary at the call's declared access,
+so a shared task relayed through a task parameter is held exclusively; every
+other supplier at its argument's own access, found through the loan its value
+retains when it is a temporary or a moved carrier, and recorded even when it
+lends the primary's own place at another access; the program verifier checks
+exactly that), carried by the binding that owns the task and moved with it, and the loan ends with the task's last use, which the
+task-consumption audit makes its consumption by `await` (`await_resume` passes
+it to `async_task_take`) or by `std::async::run`. So the caller cannot use a
+borrowed owner in a conflicting way while the task lives, and the frame's own
+uses of the parameter, across its suspensions, need no rule of their own: the
+referent is unavailable to everyone else until the frame has completed.
+Every `await` of a task resumes through `async_task_take`. A result that can
+lend (a reference, text, or a type with `containsBorrowedState`) gets a loan of
+its own from that call, which holds each place the task's loans hold:
+`verifyMirTaskTakes` compares the two sets, with carrier flow naming the task's
+loans, and rejects an unknown set as `AwaitedBorrow`. An owned result that may
+keep text (`mir_detail::textReach`) has no loan; carrier flow gives it the text
+operands' loans instead. In the callee, `verifyMirAsyncReturn` proves that each
+loan a returned value carries, with everything it depends on, is of a supplier
+or of static storage, and that an owned result stores only text of the text
+parameters.
+A reference parameter is kept by the frame itself, so when its referent is a
+borrow carrier (a task, or any type with `containsBorrowedState`) the task
+lends the carrier's own storage too, not only what the carrier references:
+the call's relay (`borrowedSourcePlace`) records the carried referents, and
+the call-result loan also gets a dependency on the argument's place at the
+reference's access (the carrier shell). A relayed referent reached through a
+reference parameter is recorded at the primary's declared access when it is
+the primary supplier and at the reference's access otherwise, with the
+argument's own non-entry loan as its parent. A receiver that is a borrow carrier lends its own storage in the same way. In
+`deriveRetainedShape` the shell dependency keeps no parent, because the shell
+is not storage the carried referent's loan protects; neither does any other
+input of the task's call that the parent group does not protect.
+An async lambda (slice 6c) has an async member's contract with the closure as
+receiver: `MirLambdaInstance::returnType` is the task, the body returns `T`,
+`returnBorrowOrigin` is `Receiver`, mutable exactly when a capture borrows
+mutably, and `returnBorrowParameters` lists the borrowing parameters. Its frame
+record is `MirLambdaInstance::async`; records refer to a frame's body by
+`MirBodyAddress`, so a callee may be a function or a lambda. The frame keeps
+the closure's address, and the caller keeps a closure that is a temporary in
+its own frame: a call's inputs share the residency of the task they supply. A
+fresh closure whose captures own their state is lent as its own value; one that
+borrows lends its captured referents, and semantics admits a temporary closure
+only when its call is awaited or run in the same full expression.
+An async `main` is an ordinary async function: the parser adds the synchronous
+entry, whose body semantics binds to `std::async::run` by declaration
+identity, so no later stage knows of it. The program verifier checks the shell with
+a physical canonical origin (`canonicalBorrowOrigin(..., true)`), so a
+contract that drops it or weakens its access is rejected; a synchronous call
+needs no such rule, because its result can hold the reference only as a
+field of matching type (`storesCarrierReference`).
+`std::task<T>` is a borrow carrier (`containsBorrowedState`) whose one
+mutable stored-reference field the prelude declares, never initialized or
+read, so the existing carrier vocabulary names its loans; the representation
+remains the frame pointer. The contract is a multi-supplier base origin, not a
+`completeReturnBorrow`: a complete contract cannot map several mutable
+suppliers to one path. `verifyMirFunctionBorrowSummary` checks an async
+instance's contract against its parameter types instead of its returns, which
+produce `T`, not the task.
+
+A synchronous function that returns a task has the same form of contract, over
+the inputs its body ties the task to. Once its body is checked, semantics
+records the inputs its returned expressions may reach (`FunctionInfo::taskInputs`,
+`returnedTaskInputs`); until then, and for good once a call has read the
+contract before the body was complete, the contract names every input an async
+function's would. `verifyMirTaskReturn` then checks each reachable return: every
+loan the returned task carries or depends on must be of an input the contract
+names, of a call whose task no input supplies, or of read-only static storage.
+Semantics therefore only has to cover what the body does, and a missing input
+rejects the body (`GTI-S2017`, or `GTI-S2045` for an input) instead of freeing
+the caller's owner. A function with a written
+region keeps an ordinary carrier result's contract. A virtual member or an
+operator always has the full contract, an async function's over its receiver
+and parameters: an override's contract must be its root's, which the dispatch
+table's verification compares, and an operator's call does not wait for its
+body. That holds too where a class's type argument makes a virtual member's
+result a task (`dispatchedTaskResult`), so the source-defined erased callables
+need no rule of their own: each model's body is verified against the contract
+that callers of the interface rely on. A call through an open callable type is
+accepted in the generic body and its loans are checked in each instance.
+
+A parameter that may hold text (`mayHoldText`: a `std::string_view`, a
+`c_string`, or a type that contains one) is a supplier too, although its type
+holds no borrowed state: the task keeps the text, so it holds the loan of the
+text's owner. Text with no local owner, such as a literal, has no loan to hold,
+so one call's contract may name fewer suppliers than its target's.
+`narrowTaskSuppliers` drops those inputs from the call and
+`narrowedTaskSuppliers` derives the same set again when the verifier compares
+the call with its target.
+A relay's own text parameter is the caller's text, so a relayed task may hold
+it: `verifyMirTaskReturn` accepts a `Stored` loan of a by-value text parameter
+where a task-returning call took that parameter, or fields of it, by value and
+took everything else from elsewhere. A text element of a parameter pack has an
+entry loan of its own, which the expanding call's task loan names. What a class
+parameter holds has no loan, so semantics treats a kept task's copy of one as a
+use that stores its text (`recordTextFieldUses`), and refuses callers whose text
+has an owner. A lambda keeps no trace of captured text either, so
+`storesTextLambda` refuses it to a unique allocation, which is how the erased
+callables own their models.
+
+A task that reads a receiver which a call returned for writing (an element of
+a mutable container) holds the receiver for reading, as a reference argument's
+does, with the returned reference as its parent.
+
+The task-consumption audit sees a task that any owner holds: a drop obligation
+whose type owns a task through a field, base, payload, capture, array element
+or type argument (an owning pointer, a library container) counts as a task, so
+destroying an aggregate that may still own a running task is `GTI-S2137`. A type
+argument of a source class counts only where a field may reach a task, through
+a raw pointer too: an interface or an erased callable's model may name the task
+in a signature alone.
+Without that rule the aggregate's destruction would end the loan while the
+frame could still run from the queue and write through it. Moving out the one
+field that owns the aggregate's task empties it as moving the aggregate does.
+The await-hold audit (slice 6, question 17; `auditMirAwaitHolds`, beside the
+task audit and sharing its lifecycle dataflow) reports each value of a
+`[[not_across_await]]` type, or of a type that owns one, that may be owned at
+a `Suspend`. The attribute is a declaration fact of the semantic class; the
+audit finds the owning types structurally from MIR's concrete class, enum and
+lambda types, so MIR carries no extra field and the program verifier has no
+rule: nothing generated depends on it. The frontend runs the audit on the
+application program's valid MIR and turns a finding into `GTI-S2141`. An
+obligation counts while its lifecycle may be active and its place may still
+hold the value, per owning field of an aggregate, so a guard moved out of a
+field is gone. Storage without an obligation (an SSA value of a type without
+cleanup, an enum without cleanup) counts from its definition to its last use.
+The RFC states the check on the liveness that builds the frame; the audit does
+not use that analysis (`analyzeStorage` below), because it is conservative
+about moves, joins unrelated storage and runs only when a backend is reached.
+
+A consuming (`&&`) member owns its receiver as a by-value parameter owns its
+argument, but its body has no drop obligation for `this`: the audit gives the
+body one must-finish unit per task-owning field of the receiver's class and
+its bases (the whole receiver when only the class or a type argument owns a
+task), ended by a move of `this`, of that field, or of a path below it that
+is its owner's only task, and reports a normal `Return` that may still hold
+one. The caller's side matches: a consuming call ends the obligation of a
+caller-owned receiver temporary it aliases (a receiver with active cleanup),
+and a non-consuming call whose moved receiver is transferred into the call
+(`TransferOut`) is a destruction point for a task that receiver may own.
+Failure cleanup still ends a task without consuming it. Its frame stays
+allocated and may stay queued, or await a queued frame, while holding loans
+whose referents the same cleanup destroys, so `std::async::run` refuses to
+run during failure cleanup (described below) and the frame never resumes.
+
+`lowerMirAsyncFrames` runs as the last optimizer stage at every level,
+including O0, on bodies no pass has edited. It keeps the body, its blocks and
+identities and turns it into the frame's resume body (`asyncResume`):
+
+- a new entry block runs `AsyncLoadState` and ends in `ResumeDispatch`, whose
+  one successor is the original entry; state `k` enters the resume block of
+  the `k`-th suspension, recorded in the frame's state table;
+- each suspension block runs `AsyncStoreState(k)` and ends in `SuspendReturn`,
+  whose successor is its resume block;
+- each `Return` block ends with `AsyncComplete`, which publishes the result,
+  marks the frame done and calls the function's recorded `completionTarget`
+  with the frame itself;
+- each `PropagateFailure` becomes `ContainFailure`.
+
+`ResumeDispatch` and `SuspendReturn` present the CFG before lowering, so every
+existing lifecycle, loan, dominance and failure proof applies to the resume
+body unchanged. Representation is what that CFG hides, and the instance's
+`MirAsyncFunction` record states it: the result type, the ramp (the call entry
+that allocates the frame, or builds it in a caller's child-frame storage,
+moves each by-value parameter into `ramp.parameterSlots[i]`, runs the resume
+body until its first suspension and returns the task), the state table, the
+slot table and the placement of each async call. `completionTarget`
+names the scheduler's completion hook, described below.
+
+Residency (RFC 0015 question 6) is decided here, once, from the body, and is
+identical at every optimization level. Every by-value parameter keeps a slot.
+Other storage is in the frame only when a suspension separates two of its
+uses, so storage used only between two suspensions stays a stack slot of the
+resume function. The analysis (`analyzeStorage` in `mir_async_frames.cpp`)
+works over the virtual CFG, where each suspension's `Suspend` or
+`SuspendReturn` leads to its resume block:
+
+- storage entities are binding and temporary roots, SSA values and loans.
+  Entities that may alias form one storage class: an instruction's outputs
+  (result, destination, retained owner, allocation) join each other and its
+  non-scalar inputs, since a result may hold or point into an input; a
+  lifecycle transfer joins its source with its target only; a scalar value
+  joins nothing; a drop or end of borrow only uses its operand. A loan's
+  protected sources join its class, as does every output of an instruction
+  that starts or carries the loan, and the loan is live from its start to
+  every reachable `EndBorrow`;
+- a class whose address escapes (an `Address` operand) is resident and never
+  shares storage;
+- otherwise a class is resident exactly when it may be live across a
+  suspension: some use reaches the suspension block's exit and some use is
+  still needed from the resume block's entry. A scope-end drop of a binding
+  with no cleanup (a scalar or a class without a destructor or droppable
+  children) is not a use;
+- each place of a resident root carries its root's `frameSlot`; a resident loan
+  gets a `Loan` slot; an SSA value gets a slot when it is live into some resume
+  block or belongs to a resident class and is not scalar. A slotted value lives
+  in its slot from its definition, so lowering adds no spill or reload.
+
+Slots then share storage. Each slot's `storage` names a frame storage; each
+parameter owns one, and other slots are packed greedily, in slot order, into
+the first storage no interfering slot holds. Two slots interfere when their
+classes are joined, when either escapes, or when their lifetimes (per-block
+intervals, from first reach to last need) overlap. A body that never suspends
+keeps only its parameter slots. The LLVM backend lays out one frame field per
+storage ([backend](backend.md#llvm-async-frames)).
+
+Placement (RFC 0015 question 6, slice 6 phase 1b) is also decided here, by a
+fixed rule over the bodies and the call graph, never by the optimizer, so a
+program allocates the same frames at every level. `MirAsyncFrame::calls` lists
+every call of an async function the body makes (`planPlacements`), with one
+`MirAsyncPlacement`:
+
+- `Inline` when the body keeps the task until one of its own awaits takes it.
+  `taskStaysInBody` follows the task from the call's result through every
+  storage that may hold it: the places rooted at a carrier value, a binding or
+  temporary it initializes, and the value a `Move` or by-value `CallInput`
+  produces from a carrier. Every other mention of a carrier must be a
+  read-only borrow (`await_suspend`, `await_cancel`, any `T&` argument; a
+  reference can neither move a task out, `GTI-S2018`, nor replace it while it
+  is owned), a drop, an end of borrow, a lifecycle event, or the by-value
+  operand of the `await_resume` call of an await of this body (the call whose
+  HIR value is a suspension's await), which takes it: only `std.async`
+  declares awaitable conformance, and a task's `await_resume` calls
+  `async_task_take`. Roots are followed as a whole, whatever they hold at a
+  given point, which only over-approximates. So a directly awaited call, and
+  a local that is only awaited or passed by reference, are inline;
+- `Moved` (heap) when anything else may happen to the task: a move into
+  another call (`std::async::cancel`, a combinator, a group's `spawn`, a
+  wrapper), a copy, a mutable borrow, an address, a field projection, a
+  return, a store, or a block argument;
+- `Recursive` (heap) for a call that would otherwise be inline when its caller
+  is reachable from its callee over inline candidates (direct or mutual
+  recursion). Inline placements therefore form an acyclic graph and every
+  frame has a finite size;
+- `External` (heap) when the callee is not an async source body of this
+  program (`definitionKind` other than `Source`). No such call exists today:
+  the compiled-library interfaces of ADR 032 admit no task-returning function,
+  so every async callee's body is in the program.
+
+A task created by a synchronous function is not in any table and always gets
+a heap frame. Each inline call gets a `ChildFrame` slot (`callee`, the call
+`instruction`, and the call's task value), appended after the other slots in
+call order. Its storage class is the task's, so the child frame lives from the
+call until the await's `await_resume` takes the task, a span that always
+contains that await's suspension; the ordinary interference test then lets
+child frames of awaits never live at once share one storage
+(`frame_placement.gti`: the two awaits of `sequential` share storage 7, and a
+loop's one await reuses its slot every iteration). The analysis has no kills,
+so two awaits inside one loop body, or within one full expression (whose
+moved-out task temporaries are dropped at its end), keep separate storages.
+A child frame's size is the callee's frame size, which only a backend knows
+([backend](backend.md#llvm-async-frames)).
+
+A child frame stays valid in every state in which the scheduler can reach it.
+The scheduler reaches a frame only through its task (owned by the caller's
+storage until the take), its waiter link (cleared before the take), the run
+queue, timer heap, reactor and group lists, and a frame is in none of those
+once it is done; the take requires it done. The owner frame cannot complete
+first: a normal return while a task is owned is `GTI-S2137`, and a `?` exit
+waits for the tasks its locals own. A failure inside an async body terminates
+(or, on a managed worker, abandons the thread's frames, which never resume),
+and an inline frame is part of an owner chain that ends in a heap frame,
+which then also leaks, so a leaked inline frame is never overwritten while
+reachable.
+
+The final verifier checks the record against the body: states `1..n` match
+their `SuspendReturn`, stored state, await and resume block; no `Suspend` and
+no unrecorded `SuspendReturn` remain; the dispatch is the entry; the frame
+instructions appear only in their positions; `PropagateFailure` is absent; the
+call placements equal the ones it re-derives from the whole program; the ramp
+and slot table equal the ones it re-derives from the body, with storage
+numbering included; no two slots that share a storage may both be live; and
+the record's `completionTarget` is the instance's own. A forged table that
+leaves a live root out of the frame, that puts two live slots in one storage,
+that inlines a moved task or a call on a recursion cycle, that heap-allocates
+a frame the rule places inline, or that gives a synchronous function a frame
+record, is rejected (`gti_unit_tests` `async_frame_lowering`). Coherence
+replays the lowering on the source program and requires exactly the recorded
+`AsyncFrame` records (`AsyncFrameReplay`) before replaying the other records.
+
+The scheduler (slices 1e and 3d) is the standard module `std.async`
+(`stdlib/std/async.gti`, namespace `std::async`; `async` is a keyword but an
+ordinary name as a later path segment, see the
+[lexical chapter](../language/lexical-and-syntax.md)). It owns every
+scheduling policy; the compiler provides frame-header storage, plain accessor
+intrinsics for it (prelude `gti_internal::async_*`, each a fixed-offset read
+or write that cannot fail; the program verifier checks each accessor's handle,
+field type, result and empty failure contract), and one call. Semantic
+analysis marks exactly one function as the completion hook: the non-generic,
+non-member `gti_internal::async_completed` declared in that standard unit. The
+mark is the declaration's identity in that unit, never a name lookup, so a
+program that declares the same spelling is not the hook. HIR lowering enqueues
+the hook beside every async instance and records it as
+`asyncCompletionTarget`; MIR copies it to the instance and frame lowering to
+`completionTarget`. The verifier requires the target to exist, to be another,
+non-async function, to return `void`, and to take one waker. Closed-world
+optimization keeps it as an open root. Every completing frame calls the hook
+with itself, unconditionally; the compiler reads no waiter. The hook decides
+whom to wake: a task group member's group (below), else the frame's recorded
+waiter, if that waiter is parked.
+
+The source scheduler keeps one invariant: a frame is exactly one of running,
+queued (its park kind is none and it is linked through `next`), parked (its
+park kind names what it waits for: a task, a timer or a task group) or done. A task await
+that must wait records the awaiter as the child's waiter and parks the
+awaiter on the child; a sleep parks on its timer; whoever queues a parked
+frame (`async_wake`, timer expiry) clears its park kind first, so a frame is
+never queued twice. `async_enqueue` appends to the run queue;
+`async_wake(waiter, finisher)` queues a parked waiter and ignores a running or
+queued one.
+
+Cancellation (slice 3e) is source policy over the same fields and adds no
+compiler contract. `async_cancel(frame)` ignores a done frame and one whose
+sticky cancel-requested flag bit is already set; otherwise it sets the bit
+and ends the frame's current wait: a frame parked on a task forwards the
+request to that task (a loop down the chain of awaits), a frame parked on a
+timer leaves the timer heap, gets the interrupted flag bit, has its park kind
+cleared and is queued, and a running or queued frame keeps only the flag. A
+sleep's `await_suspend` under a set flag marks the wait interrupted and does
+not suspend; a task await under a set flag forwards the request before it
+parks; `await_resume` of a sleep reads and clears the interrupted bit and
+reports `wait_error::cancelled`. Each parked sleeper's `wait_token` holds its
+timer heap index, rewritten on every swap, so removal is swap-with-last and a
+sift up or down, O(log n). A request never resumes, frees or tears down a
+frame; it only queues one whose park it cleared, so the state invariant
+holds. A frame cannot reach its own task (its owner holds it), so no request
+targets the running frame except through that frame's own flag.
+
+Task groups (slice 3g). `std::async::task_group<T>` is an ordinary
+`std.async` class whose one field is a prelude token class,
+`gti_internal::async_group`, bound by trusted-prelude identity to the
+`AsyncTaskGroup` compiler capability: a pointer-sized, bitwise-relocatable,
+unique, non-copyable value with no destructor and no borrowed state, whose
+word holds the group's registry slot. The task audit's `ownsTask` counts
+`AsyncTaskGroup` like `AsyncTask`, so a group and every aggregate that owns
+one must finish (`GTI-S2136`, `GTI-S2137`), a `?` exit waits for a local
+group (semantics `isMustFinishType` feeds the plan's `exitWaits`), and the
+verifier's normal-path drop rule applies unchanged. Five trusted intrinsics
+carry the representation, each checked by the program verifier's exact
+frame-operation contract (handle and value shapes, empty failure contract):
+`async_task_release<T>` consumes a task and returns its frame as a waker,
+ending the task's obligation while the frame lives on (effects: moves its
+operand); `async_task_adopt<T>` re-wraps a frame as a fresh task owner that
+must again be consumed; `async_group_make` initializes a token from a slot;
+`async_group_slot` reads a token's slot without consuming it; and
+`async_group_release` consumes a token and returns its slot, which is the
+only way to end a group's obligation. `await group`'s `await_resume` takes the
+group by value and moves the token into that release, so the audit's
+emptied-aggregate rule sees the group end there. The token field is public
+but its type is compiler-private, so application source cannot name it
+(`GTI-S2058`). Everything else is `std.async` source: a thread-local
+registry of group records (running members doubly linked in spawn order
+through the header's `sibling` field and, backward, the `waiter` field that a
+member never otherwise uses; finished members in a completion-order list
+through `next`; the parked owner; join mode; the sticky cancelled bit) with a
+free list, and a completion-hook branch that moves a member whose `group`
+header field is set from the running chain to the finished list and wakes the
+owner (at every completion while it waits in `next()`, at the last one while
+it joins). A frame parked on a group (park kind 3, `wait_token` the slot)
+forwards a request to every running member.
+
+Combinators (slice 3h) need no compiler support. `all`, `race`, `timeout`
+and `timeout_at` are generic `async` functions in `std.async` whose tasks are
+ordinary by-value task parameters, so the synthesized multi-supplier contract
+(3a) makes the combinator's task hold both tasks' loans. They wait on a
+private `gti_internal::async_select` awaitable holding both members' frames:
+the frame parks with park kind 4, `wait` naming the first member and that
+member's `sibling` the second, and both members name it as their waiter; the
+first completion wakes it, and a request on it forwards to both members.
+Every completing frame stores a thread-local completion sequence number in
+its `wait_token` (free once the frame is done), which orders two members that
+both finished before the waiting frame looked.
+
+The no-borrow rule of `spawn`. Releasing a task into a group ends the
+caller's loans on it while the frame keeps running, so the task must hold
+none. A standard-library declaration states this with the function attribute
+`[[unborrowed(parameter)]]` (reserved to standard units until RFC 0004;
+`GTI-S2099` elsewhere), which the function instance carries as
+`unborrowedParameters` through HIR and MIR (printed as `unborrowed=[...]`).
+Semantics accepts an argument whose complete borrow dependency set is known
+and empty: a value of a type without borrowed state, a call whose result
+borrows nothing (no reference or borrowed-state argument, non-intrinsic), or
+an `std::move` of a local that cannot be reassigned, retained no dependency
+and was initialized by such a value; anything else is `GTI-S2140`, checked in
+every generic instance. MIR re-checks it (`firstMirBorrowedUnborrowedArgument`,
+`mir_task_audit.cpp`): a forward may-live dataflow over the body's loans (a
+loan starts at the instruction that names it, or body entry, and ends at its
+`EndBorrow`) rejects a call whose unborrowed operand may carry a live loan
+that protects storage outside the operand's own value: a loan produced with
+the operand's value or relayed through the operations that staged it, a live
+loan carried by a binding the operand moves or copies out, or borrow
+dependencies on the operand value. A loan whose every source is rooted at a
+value protects only that value's own shell, as the stored-dependency loan of
+a task call that received no borrowed argument does, and is not carried.
+
+Propagation exit waits (slice 3f). A `?` in an async instance whose HIR plan
+carries `exitWaits` emits them on the residual path, after the residual
+return value is formed, its return-expression loans have ended and the
+propagation's own temporaries are dropped, and before the scope exit
+destroys the locals. Each wait is emitted as its own full expression: the
+cancel calls first, then each await, whose `Suspend` is an ordinary edge, so
+borrow checking, carrier flow, the task audit and frame lowering need no
+rule of their own: the awaits consume the tasks (with drop flags cleared, as
+for any move), the audit still proves no other task survives, and frame
+lowering numbers their suspensions like any other. Loan liveness is
+statement-granular, so each exit await ends the loans of the tasks its full
+expression moves before the next wait begins; a task waited for after a task
+that borrows it is therefore free. A task mutably borrowed by another live
+task stays a conflict (`GTI-S2017`): its cancel request, issued before any
+await, uses it while the borrower lives. The formed residual stays
+live across those suspensions, so its return slot gets the fallible-return
+rollback lifetime a cleanup that may fail would give it. A reference to a
+waited task that is still live conflicts with the await's move (`GTI-S2017`);
+since the wait has no source, the conflict anchors at the `?`. Tasks the
+exit cannot wait for remain `GTI-S2138`, whose hint distinguishes a
+synchronous function, a maybe-moved binding, an aggregate owner and a task
+the propagating expression still uses.
+
+`std::awaitable` is declared by `std.async` too, with its blocks, and the
+compiler binds `await` to it by declaration identity in that unit. A unit that
+writes `await` without `std.async` visible (imported) is rejected with
+`GTI-S2134`, never an internal error.
+
+A program that does not import `std.async` has no completion hook. Its async
+instances carry no target, and the driver stops an artifact that still holds
+one after optimization with `GTI-S2131`, telling the author to import
+`std.async` and start the outermost task with `std::async::run`. Executables
+lower reachable bodies only, and synchronous code consumes a task only through
+`std::async::run`, so in practice the stop is reached when application bodies
+are retained. Safety-check discharge skips async bodies: a discharge must
+replay on the frame-lowered body, whose resume dispatch enters suspension
+blocks past the guards that proved it.
+
+Only `std::async::run` resumes frames (through `async_waker_resume`, which is
+compiler-private), and it first asks the `async_failure_cleanup_active`
+intrinsic whether the thread is inside a failure-cleanup scope, panicking if
+so. The argument that this suffices: the task audit rejects every normal path
+that may destroy a task, so only a failure chain destroys one; every body
+whose failure chain runs code enters the thread's cleanup scope at the
+chain's first instruction and leaves it only to propagate, and a chain never
+rejoins normal execution, so every later call to `run` on that thread is
+inside a scope until the process or managed worker ends. A failure inside a
+task `run` drives is contained in that frame and terminates without returning
+to the loop. The abandoned frames are never released; the failing process
+ends first (a managed worker's failure re-raises when it is joined).
+Cancellation does not change this: a cancelled frame must run to observe its
+error, and failure cleanup cannot suspend.
+
+Await locations (slice 6d, question 16). `MirBody::awaitLocations` gives the
+source unit and line of each await of an async body: the `await` token's, the
+`?` token's for an exit wait, or the macro call's inside an expansion. They
+come from the semantic await record through HIR's await plan, because an exit
+wait has no source of its own. The verifier requires exactly one row, with a
+known source and a line, for every frame state, and none in a body that is not
+async. Only a failure report reads them.
+
+Debug ranges (slice 6d). MIR proves where a source local is initialized, which
+in a resume body does not mean its storage still holds it: a local outside the
+frame is gone after a suspension, and one in the frame may have given its
+storage to another slot. `mirAsyncLostStorage` derives those points from the
+same lifetimes that assign frame storage, and the lowered program cuts its
+readable ranges there. A debugger therefore shows no value rather than a wrong
+one.
+
+The LLVM backend's frame representation is described in
+[the backend document](backend.md#llvm-async-frames).
 
 ## Controlled Optimization Edits
 

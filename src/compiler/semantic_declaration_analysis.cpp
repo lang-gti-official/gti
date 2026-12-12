@@ -2307,6 +2307,8 @@ auto SemanticVisitor::Impl::resolveEnumPayloads() -> void {
       payloadTypes.reserve(enumerator.payload.size());
       std::vector<SymbolId> payloadSymbols;
       payloadSymbols.reserve(enumerator.payload.size());
+      std::vector<bool> payloadStaticText;
+      payloadStaticText.reserve(enumerator.payload.size());
       std::unordered_set<std::string> payloadNames;
       for (const Parameter &parameter : enumerator.payload) {
         validateType(parameter.type);
@@ -2350,6 +2352,10 @@ auto SemanticVisitor::Impl::resolveEnumPayloads() -> void {
             qualifiedName(info.namespaceScope, info.name.lexeme) +
                 "::" + enumerator.name.lexeme + "::" + parameter.name.lexeme,
             type, parameter.mutability == Mutability::Mutable));
+        payloadStaticText.push_back(
+            staticTextDeclaration(parameter.type, type));
+        if (payloadStaticText.back())
+          staticTextSymbols.insert(payloadSymbols.back());
       }
       if (found != info.enumerators.end()) {
         found->second.payloadTypes = payloadTypes;
@@ -2361,7 +2367,8 @@ auto SemanticVisitor::Impl::resolveEnumPayloads() -> void {
            .explicitValue = enumerator.initializer != nullptr,
            .variantIndex = variantIndex,
            .payloadTypes = std::move(payloadTypes),
-           .payloadSymbols = std::move(payloadSymbols)});
+           .payloadSymbols = std::move(payloadSymbols),
+           .payloadStaticText = std::move(payloadStaticText)});
     }
     semanticModel.recordEnumType(
         *info.declaration,
@@ -2606,8 +2613,9 @@ auto SemanticVisitor::Impl::registerClassAttributes(
                     "struct may instead opt into [[c_abi]], while an "
                     "incomplete native handle uses [[c_opaque]]. A struct "
                     "declared [[attribute]] annotates other declarations, "
-                    "and [[reflect_private]] opens private fields to "
-                    "reflected access.");
+                    "[[reflect_private]] opens private fields to reflected "
+                    "access, and [[not_across_await]] keeps values from "
+                    "being held across an 'await'.");
     diagnostics.emplace_back(std::move(diagnostic));
   };
   const auto setPolicy = [&](const Token &attribute, bool transfer,
@@ -2754,6 +2762,21 @@ auto SemanticVisitor::Impl::registerClassAttributes(
             "Declare the native handle as '[[c_opaque]] struct Name;'.");
         diagnostics.emplace_back(std::move(diagnostic));
       }
+    } else if (attribute.lexeme == "not_across_await") {
+      if (result.notAcrossAwaitSource) {
+        Diagnostic diagnostic =
+            makeDiagnostic("GTI-S2059", DiagnosticPhase::Semantics, attribute,
+                           "[[not_across_await]] is declared more than once.");
+        diagnostic.related.push_back({tokenSpan(*result.notAcrossAwaitSource),
+                                      "The first attribute is here."});
+        diagnostics.emplace_back(std::move(diagnostic));
+      } else if (interface) {
+        reportInvalid(attribute,
+                      "[[not_across_await]] applies to classes and structs, "
+                      "not to interfaces.");
+      } else {
+        result.notAcrossAwaitSource = attribute;
+      }
     } else if (attribute.lexeme == "attribute" ||
                attribute.lexeme == "reflect_private") {
       const bool attributeTag = attribute.lexeme == "attribute";
@@ -2874,6 +2897,19 @@ auto SemanticVisitor::Impl::registerClassAttributes(
     diagnostic.hints.emplace_back(
         "Use [[c_opaque]] for an incomplete pointer-only handle or "
         "[[c_abi]] for a complete passive record.");
+    diagnostics.emplace_back(std::move(diagnostic));
+  }
+  // Native records are passive data with no lifetime to end early.
+  if (result.notAcrossAwaitSource &&
+      (result.cAbiSource || result.cOpaqueSource)) {
+    Diagnostic diagnostic = makeDiagnostic(
+        result.cAbiSource ? "GTI-S2064" : "GTI-S2065",
+        DiagnosticPhase::Semantics, *result.notAcrossAwaitSource,
+        "[[not_across_await]] cannot be combined with [[c_abi]] or "
+        "[[c_opaque]].");
+    diagnostic.hints.emplace_back(
+        "Put the attribute on an ordinary GTI wrapper that owns the native "
+        "value.");
     diagnostics.emplace_back(std::move(diagnostic));
   }
   if (result.cAbiSource && (result.transferSource || result.shareSource)) {
@@ -3229,6 +3265,11 @@ auto SemanticVisitor::Impl::registerClasses(const StmtList &statements,
       const bool trustedPreludeCapabilityScope =
           isPreludeUnit(currentSourceUnit) &&
           scope == std::vector<std::string>{"gti_internal"};
+      // Draft RFC 0015 binds the public task type itself: it has no
+      // source-visible representation to wrap.
+      const bool trustedPreludeStdScope =
+          isPreludeUnit(currentSourceUnit) &&
+          scope == std::vector<std::string>{"std"};
       const bool trustedThreadCapabilityScope =
           isThreadLibraryUnit(currentSourceUnit) &&
           scope == std::vector<std::string>{"gti_internal"};
@@ -3294,6 +3335,16 @@ auto SemanticVisitor::Impl::registerClasses(const StmtList &statements,
                  classDecl->genericParameters().empty() &&
                  parseNativeCScalarKind(classDecl->name().lexeme)) {
         compilerCapability = CompilerCapabilityTypeKind::NativeCScalar;
+      } else if (trustedPreludeCapabilityScope && generics.empty() &&
+                 classDecl->name().lexeme == "async_waker") {
+        compilerCapability = CompilerCapabilityTypeKind::AsyncWaker;
+      } else if (trustedPreludeCapabilityScope && generics.empty() &&
+                 classDecl->name().lexeme == "async_group") {
+        compilerCapability = CompilerCapabilityTypeKind::AsyncTaskGroup;
+      } else if (trustedPreludeStdScope && generics.size() == 1 &&
+                 !generics.front().valueType && !generics.front().pack &&
+                 classDecl->name().lexeme == "task") {
+        compilerCapability = CompilerCapabilityTypeKind::AsyncTask;
       } else if (trustedThreadCapabilityScope &&
                  classDecl->genericParameters().empty() &&
                  classDecl->name().lexeme == "thread_handle") {
@@ -3362,6 +3413,7 @@ auto SemanticVisitor::Impl::registerClasses(const StmtList &statements,
           .transferCondition = capabilityPolicies.transferCondition,
           .shareCondition = capabilityPolicies.shareCondition,
           .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value(),
+          .notAcrossAwait = capabilityPolicies.notAcrossAwaitSource.has_value(),
           .unsafeDisjoint = capabilityPolicies.unsafeDisjointSource.has_value(),
           .compilerPrivate =
               compilerPrivateDeclaration(currentSourceUnit, scope),
@@ -5029,6 +5081,7 @@ auto SemanticVisitor::Impl::registerClassSpecializations(
         .transferPolicySource = capabilityPolicies.transferSource,
         .sharePolicySource = capabilityPolicies.shareSource,
         .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value(),
+        .notAcrossAwait = capabilityPolicies.notAcrossAwaitSource.has_value(),
         .unsafeDisjoint = capabilityPolicies.unsafeDisjointSource.has_value()});
     classInfo(*primaryId).hasExactSpecializations = true;
     exactClassSpecializations.push_back(
@@ -5256,7 +5309,8 @@ auto SemanticVisitor::Impl::registerFunctionGenericParameters(
           .parameterPack = !function->parameters().empty() &&
                            function->parameters().back().pack.has_value(),
           .entryPoint = !classMember && scope.empty() &&
-                        function->name().lexeme == "main" &&
+                        (function->name().lexeme == "main" ||
+                         function->asyncProgramEntry()) &&
                         (sourceGraph == nullptr ||
                          currentSourceUnit == sourceGraph->entryUnit()),
           .staticMember = classMember && function->isStatic(),
@@ -5278,6 +5332,18 @@ auto SemanticVisitor::Impl::registerFunctionGenericParameters(
                                         return a.name.lexeme == "test" &&
                                                !a.argument;
                                       }),
+          // Trusted identity: the one completion hook the standard
+          // scheduler unit declares, never a name user code can supply.
+          .asyncCompletion = !classMember &&
+                             function->genericParameters().empty() &&
+                             isAsyncLibraryUnit(currentSourceUnit) &&
+                             qualifiedName(scope, function->name().lexeme) ==
+                                 "gti_internal::async_completed",
+          .asyncRun = !classMember &&
+                      function->genericParameters().size() == 1 &&
+                      isAsyncLibraryUnit(currentSourceUnit) &&
+                      qualifiedName(scope, function->name().lexeme) ==
+                          "std::async::run",
           .linkage = function->linkage(),
           .externalSymbol =
               function->hasCLinkage()
@@ -5629,9 +5695,11 @@ auto SemanticVisitor::Impl::bindOutOfClassDefinitions(
            &declaration.name());
       continue;
     }
-    if (!sameSignatureType(selected->returnType,
-                           selected->record().genericParameters, result,
-                           writtenGenerics) ||
+    // An async declaration's call type is the task over its written result.
+    if (!sameSignatureType(
+            selected->returnType, selected->record().genericParameters,
+            definition->isAsync() ? asyncTaskType(result) : result,
+            writtenGenerics) ||
         declaration.isConstexpr() != definition->isConstexpr() ||
         declaration.isConsteval() != definition->isConsteval() ||
         declaration.unsafeKeyword().has_value() !=
@@ -6256,7 +6324,10 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
                    (base.returnBorrowOrigin != BorrowOriginKind::Argument ||
                     supplier != base.returnBorrowParameter);
           });
-      if (candidate.returnType.kind == SemanticType::Reference &&
+      if ((candidate.returnType.kind == SemanticType::Reference ||
+           (isAsyncTaskType(candidate.returnType) &&
+            (hasExplicitBorrowContract(*candidate.declaration) ||
+             hasExplicitBorrowContract(*base.declaration)))) &&
           (candidate.returnBorrowOrigin != base.returnBorrowOrigin ||
            candidate.returnBorrowAccess != base.returnBorrowAccess ||
            (candidate.returnBorrowOrigin == BorrowOriginKind::Argument &&
@@ -9824,6 +9895,8 @@ auto SemanticVisitor::Impl::resolveFunctionBorrowSummaries() -> void {
       ++workMetrics->semanticBorrowSummaryFunctions;
     }
     FunctionInfo updated = *existing;
+    if (relaysTask(updated))
+      updated.explicitReturnBorrowOrigin = true;
     if (updated.explicitReturnBorrowOrigin) {
       // A declaration contract is authoritative even when invalid (None).
       // Body-based inference must neither overwrite it nor rescue a typo.
@@ -10864,6 +10937,8 @@ auto SemanticVisitor::Impl::projectCallableDeclaration(
       .macroExpansion = declaration.macroExpansion,
       .threadConfinedCallback = declaration.threadConfinedCallback,
       .testFunction = declaration.testFunction,
+      .isAsync = declaration.syntax != nullptr && declaration.syntax->isAsync(),
+      .asyncCompletion = declaration.asyncCompletion,
       .cThreadOperation = declaration.cThreadOperation,
       .processMemoryOperation = declaration.processMemoryOperation,
       .requiresCThreadRuntime =
@@ -11238,12 +11313,19 @@ auto SemanticVisitor::Impl::recordClassTypes() -> void {
       // Field projections cross concrete-analysis snapshots. Establish their
       // declaration identity before any body/query worker can allocate a
       // snapshot-local symbol for a not-yet-visited class declaration.
+      SymbolId symbol = 0;
       if (member != owner.members.end())
-        toolingSymbolFor(member->second.symbol);
-      fields.push_back({.declaration = field.declaration,
-                        .type = member == owner.members.end()
+        symbol = toolingSymbolFor(member->second.symbol);
+      const SemanticType type = member == owner.members.end()
                                     ? SemanticType::Unknown
-                                    : member->second.symbol.type});
+                                    : member->second.symbol.type;
+      const bool staticText =
+          staticTextDeclaration(field.declaration->type(), type);
+      if (staticText && symbol != 0)
+        staticTextSymbols.insert(symbol);
+      fields.push_back({.declaration = field.declaration,
+                        .type = type,
+                        .staticText = staticText});
     }
     staticFields.reserve(owner.staticFields.size());
     for (const FieldInfo &field : owner.staticFields) {
@@ -11316,6 +11398,7 @@ auto SemanticVisitor::Impl::recordClassTypes() -> void {
             .transferCondition = owner.transferCondition,
             .shareCondition = owner.shareCondition,
             .unsafeOwned = owner.unsafeOwned,
+            .notAcrossAwait = owner.notAcrossAwait,
             .unsafeDisjoint = owner.unsafeDisjoint,
             .compilerPrivate = owner.compilerPrivate,
             .reflectPrivate = owner.reflectPrivate,

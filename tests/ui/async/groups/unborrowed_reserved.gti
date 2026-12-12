@@ -1,0 +1,15 @@
+// `[[unborrowed(parameter)]]` is reserved for the standard library until
+// RFC 0004 decides how a declaration states that an argument carries no
+// borrow (GTI-S2099).
+struct Token {
+  int32_t value;
+};
+
+[[unborrowed(token)]] int32_t keep(Token token) {  //~ ERROR GTI-S2099
+  return token.value;
+}
+
+int main() {
+  Token token{.value = 1};
+  return keep(token);
+}

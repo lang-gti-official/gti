@@ -1,0 +1,4 @@
+// An async entry has the result type of a synchronous one.
+import std.async;
+
+async void main() {}  //~ ERROR GTI-S2032

@@ -338,6 +338,18 @@ SemanticAnalysisSeal makeSemanticAnalysisSeal(const Program &program,
   return result;
 }
 
+bool staticTextDeclaration(const TypeRef &written,
+                           const SemanticType &resolved) {
+  // Only the direct view spelling: a lifetime inside a generic argument, an
+  // alias or another lifetime keeps the ordinary text field rules.
+  return resolved.kind == SemanticType::StringView &&
+         written.lifetimeArguments.size() == 1 &&
+         written.lifetimeArguments.front().name.segments.size() == 1 &&
+         written.lifetimeArguments.front().name.last().lexeme == "static" &&
+         !written.reference && written.pointers.empty() &&
+         written.arrayExtents.empty() && !written.packExpansion;
+}
+
 bool SemanticAnalysisSeal::matchesProgram(const Program &program,
                                           const TargetInfo &candidate) const {
   if (!matchesTarget(candidate)) {
@@ -2031,6 +2043,17 @@ void SemanticModel::recordTryablePropagation(
   tryablePropagations.insert_or_assign(&propagation, std::move(info));
 }
 
+const ResolvedAwaitInfo *SemanticModel::findAwait(const Unary &await) const {
+  const auto found = awaits.find(&await);
+  if (found != awaits.end())
+    return &found->second;
+  return base == nullptr ? nullptr : base->findAwait(await);
+}
+
+void SemanticModel::recordAwait(const Unary &await, ResolvedAwaitInfo info) {
+  awaits.insert_or_assign(&await, std::move(info));
+}
+
 [[nodiscard]] const ResolvedConstructorInitializerInfo *
 SemanticModel::findConstructorInitializer(
     const ConstructorInitializer &initializer) const {
@@ -2296,6 +2319,7 @@ void SemanticModel::clear() {
   collections.clear();
   protocolConcepts.clear();
   tryablePropagations.clear();
+  awaits.clear();
   constructorInitializers.clear();
   resolvedSymbols.clear();
   semanticDatabase.clear();

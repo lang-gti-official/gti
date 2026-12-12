@@ -6668,6 +6668,139 @@ ordinary source construction, publication, transfer and cleanup integration.
 Cleanup-bearing structural relocation, boxed dynamic cleanup, and full callable
 execution remain prerequisites before admitting existing source wrappers.
 
+### LLVM Async Frames
+
+RFC 0015, slice 1. The LLVM backend lowers each frame-lowered async
+function ([MIR async frames](mir.md#async-frames)) to two functions and uses no
+LLVM coroutine intrinsics.
+
+A task and a waker are one pointer to a frame: a heap allocation, or a
+child-frame slot of the caller's frame when MIR places the call inline
+([MIR async frames](mir.md#async-frames)). The frame begins with a 64-byte
+header (on 64-bit targets) `{ptr resume, ptr next, ptr waiter, i32 state, i8
+done, i8 flags, i8 park, i8 storage, ptr wait, i64 wait_token, ptr sibling,
+i64 group}`. The compiler owns `resume` (the resume function), `state` (what
+the resume function dispatches on), `done` (whether the body has returned)
+and `storage` (offset 31, formerly padding: 0 for a heap frame, 1 for a frame
+in its caller's frame).
+Every other field is `std.async`'s, read and written only through the header
+accessors and never interpreted by the backend: the run-queue link, the
+waker to wake on completion, the cancellation flags, what a parked frame waits
+for and its wait token, a sibling link and a group slot. A task group's token
+(`AsyncTaskGroup`, slice 3g) is a pointer-sized word that holds the group's
+registry slot: `async_group_make` is an `inttoptr` of the slot,
+`async_group_slot` and `async_group_release` a `ptrtoint`, and
+`async_task_release`/`async_task_adopt` pass the frame address through
+unchanged. The result follows at
+the header size rounded up to the result's alignment, then one slot per
+frame storage (`Layouts::asyncFrame`). An async member
+(slice 4) also keeps its receiver address in a frame slot: the ramp stores
+its `Receiver` ABI argument there, and the resume function's entry block
+reloads it on every resumption as the body's `this`. An async lambda with
+captures keeps its closure's address the same way; its symbols end in
+`lambda_<lambda id>` where a function's end in its id.
+
+The ramp is the function's ordinary ABI entry. It allocates the frame with the
+aligned allocation helper (`gti_rt_malloc_v1`; exhaustion terminates as a
+contract failure), writes every header field (state 0, storage 0, every
+`std.async` field zero or null), moves each by-value argument
+into its parameter slot, calls the resume function once, and returns the frame
+address as the task. A function some frame places inline also gets an inline
+ramp, `__gti_native_v1_inline_<function id>`: the ramp's ABI with one more,
+last, `nonnull` pointer argument, the caller's child-frame storage, in which
+it builds the frame exactly as the ramp does but without allocating, and with
+storage 1. A call MIR places inline calls the inline ramp with that storage;
+every other call, including every call from a synchronous function, calls the
+ramp. A child-frame slot is an entry-block slot of the caller's resume
+function, `[size x i8]` aligned for the callee's frame, which
+`finishAsyncFrame` places at the offset of its MIR storage like any other
+resident slot, so child frames whose MIR storages are shared share bytes. Its
+size is the callee's frame size, so `asyncBody` lays out every callee a frame
+places inline before that frame; MIR's acyclic placement guarantees an order,
+and the backend rejects a cycle as an internal error. The internal resume function
+`__gti_native_v1_resume_<function id>` takes the frame address and returns
+nothing. Its body is the MIR resume body emitted by the ordinary body emitter
+over the CFG that `ResumeDispatch` and `SuspendReturn` present; afterwards the
+backend installs the real control flow:
+
+- the dispatch becomes `switch` on the loaded state: 0 enters `async.start`,
+  where the body's one-time initialization (drop flags, the cleanup token, the
+  publication of loans open at entry) runs, and `k` enters the `k`-th resume
+  block;
+- each suspension stores its state and returns `void`;
+- a `Return` stores `done` and then always calls the MIR completion target,
+  `std.async`'s `gti_internal::async_completed`, with the frame's own
+  address, before returning. The backend reads no waiter and branches on
+  nothing; a failure inside the hook terminates the process.
+
+An SSA value that no longer dominates a use across a suspension is demoted to
+a stack slot in the entry block. Residency is MIR's decision (RFC 0015
+question 6, [MIR async frames](mir.md#async-frames)), consumed in
+`finishAsyncFrame`: the storage of a binding or temporary root, a loan's
+published-address slot and a value temporary (`temporaries`) live in the
+frame exactly when MIR's slot table names them, at the offset of their slot's
+storage; slots that share a MIR storage share frame bytes, sized and aligned
+for the largest. Storage MIR leaves out stays an ordinary stack slot of the
+resume function, created afresh at each resumption, so the optimizer can
+promote it. The backend decides residency only for storage MIR does not
+describe:
+
+- failure channels (one per channel slot of the body's failure records, and
+  the write-only scratch channel) stay on the stack when no suspension block
+  or resume block lies on a failure's cleanup chain. A channel carries a
+  failure only from the failing call along that failure's chain, which never
+  rejoins normal execution, so no suspension separates a channel's write from
+  its reads. Otherwise they stay in the frame;
+- every other entry-block slot (by-value parameters, the receiver address,
+  drop flags, the cleanup token, demoted SSA values, and helper storage the
+  emitter allocates for its own operations) keeps a frame slot of its own,
+  unshared. Drop flags and the cleanup token are initialized once in
+  `async.start`, so they must survive every resumption; the demoted values
+  are by construction live across one; helper storage is kept resident
+  because nothing proves it dead at a suspension.
+
+A backend slot that would hold two MIR storages at once (one alloca for two
+MIR roots) gets frame storage of its own. A body that never suspends keeps
+only its parameter slots in the frame. Lifetime markers on frame-resident
+slots are removed. A deep `await` chain's frame (`chain` in the async
+benchmarks) fell from 1336 to 144 bytes, chiefly the two 576-byte failure
+channels that no suspension crosses.
+
+Failure reports (slice 6d, RFC 0015 question 16). `async_report_begin` passes
+the runtime the constant `gti_async_report_v1`, emitted once, after every async
+body, and only in a program that calls `std::async::run`: one row per async
+body with its resume function, source name and the location of each state's
+await, and the cold function `__gti_native_v1_async_report`, which calls the
+completion hook with the report header
+([runtime](standard-library-and-runtime.md)). `async_waker_report` passes a
+frame's resume function and state to the runtime.
+
+Debug information (slice 6d). An unoptimized resume function describes its
+source locals as a synchronous function does, from the lowered program's
+readable ranges. A frame-resident local is an address record: the frame
+argument plus the slot's offset, with one more dereference for `this`, whose
+address the frame holds. `DebugInfo::finishAsyncResume` writes these once
+`finishAsyncFrame` has placed the storage. They replace records on the entry
+block's address computations, which instruction selection folds away; and they
+are address records, not offset value records, because LLVM places the
+dereference of a value record wrongly once the argument is spilled. An address
+record on an argument takes effect at its position, so ranges still begin and
+end where MIR says. The branches of an await have no line of their own, so a
+breakpoint on an `await` stops where locals are readable. Optimized resume
+functions describe no locals. None of this changes generated code.
+
+The intrinsics operate on the header: `async_task_ready` reads `done`;
+`async_task_frame` returns the task's frame address as a waker;
+`async_task_take` moves the result out of the frame and releases it when its
+`storage` byte is 0 (a heap frame); an inline frame is storage of its owner's
+frame, reused once the take returns;
+`async_waker_done` reads `done`; the plain accessors
+`async_waker_{next,waiter,wait,sibling,flags,park,wait_token,group}` and their
+`async_waker_set_*` counterparts are one load or store each; and
+`async_waker_resume` calls the stored resume function. `async_failure_cleanup_active` reads the thread's
+failure-cleanup context: the generated thread-local record under managed-worker
+containment, otherwise the runtime's `gti_rt_failure_cleanup_active_v1`.
+
 ### LLVM code generation units
 
 [RFC 0006](https://github.com/lang-gti-official/rfcs/pull/7) places code

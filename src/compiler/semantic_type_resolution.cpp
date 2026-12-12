@@ -3052,6 +3052,16 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
           continue;
         }
       }
+      // A std::string_view<static> field takes no owner dependency: MIR
+      // checks each write into it as a store into static storage, and
+      // summarizes it for this constructor's callers (L-OWN-02).
+      if (const ClassInfo *fields = classInfo(constructedType);
+          fields != nullptr && initializer->target.name.segments.size() == 1)
+        if (const auto member =
+                fields->members.find(initializer->target.name.last().lexeme);
+            member != fields->members.end() &&
+            staticTextSymbol(toolingSymbolFor(member->second.symbol)))
+          continue;
       // A base initializer passes the view to a base constructor that stores
       // it in the base's field (ownerlessTextConstructorInputs).
       const ClassInfo *constructedClass = classInfo(constructedType);
@@ -3073,6 +3083,17 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
                : "This initializer stores the view by value and requires an "
                  "ownerless argument."});
       diagnostics.back().hints.clear();
+      // A static text field or payload never holds a local owner's text
+      // (L-OWN-02).
+      if (const auto member =
+              owner.members.find(initializer->target.name.last().lexeme);
+          !baseInitializer && member != owner.members.end() &&
+          (input.payload != 0
+               ? staticTextSymbol(input.payload)
+               : staticTextSymbol(toolingSymbolFor(member->second.symbol))))
+        diagnostics.back().hints.emplace_back(
+            "The field is declared 'std::string_view<static>', so it holds "
+            "only ownerless text such as a literal-backed view.");
       if (restrictedOwner || baseInitializer)
         diagnostics.back().hints.emplace_back(
             "A class with a destructor, a base class or virtual methods keeps "
@@ -6166,7 +6187,7 @@ auto SemanticVisitor::Impl::validateReferenceReturn(
         return rangeElement(member->object().get());
       }
       if (const auto *call = exprAs<Call>(source)) {
-        const auto *resolved = semanticModel.findCall(*call);
+        const auto *resolved = borrowingCall(*call);
         if (resolved && resolved->borrowFields.empty()) {
           if (resolved->borrowOrigin == BorrowOriginKind::Receiver)
             if (const auto *receiver = exprAs<Get>(call->callee().get()))
@@ -6390,7 +6411,7 @@ auto SemanticVisitor::Impl::validateCurrentReturnBorrowSource(
         return;
       }
       const auto *call = exprAs<Call>(expression);
-      const auto *resolved = call ? semanticModel.findCall(*call) : nullptr;
+      const auto *resolved = call ? borrowingCall(*call) : nullptr;
       if (resolved == nullptr ||
           (resolved->borrowOrigin != BorrowOriginKind::Argument &&
            resolved->borrowOrigin != BorrowOriginKind::Receiver))
@@ -6516,7 +6537,7 @@ auto SemanticVisitor::Impl::validateCurrentReturnBorrowSource(
       // external dependency cannot authorize returning its own local shell.
       // Check physical storage before the ordinary external-owner relay.
       const bool implicitStatic =
-          argumentShell && function &&
+          argumentShell && function && !function->explicitReturnBorrowOrigin &&
           contract->origin == BorrowOriginKind::Global && !contract->place &&
           function->returnType.kind != SemanticType::Reference;
       // GTI-S2127 states the RFC 0004 implicit 'static' result, in the same
@@ -8971,6 +8992,13 @@ auto SemanticVisitor::Impl::lambdaInfoFor(const SemanticType &type) const
                     capture.type.kind == SemanticType::CString;
   }
   result.traits = lambdaTraitsForCaptures(captures);
+  if (result.async) {
+    // The task borrows the closure at the access its body needs, which every
+    // instance shares, and this instance's borrowing arguments.
+    result.returnBorrowParameters =
+        asyncBorrowingParameters(result.parameterTypes);
+    return result;
+  }
   result.returnBorrowOrigin = BorrowOriginKind::None;
   result.returnBorrowParameter = 0;
   result.returnBorrowAccess = AccessMode::ReadOnly;
@@ -9169,11 +9197,16 @@ auto SemanticVisitor::Impl::functionSymbol(
       genericParametersFor(function);
   CallableDeclaration *registered = catalog.mutableCallable(function);
   beginTypeParameterScope(genericParameters);
+  SemanticType declaredReturn =
+      typeOf(function.returnType(), function.returnMutability(), scope);
+  // Draft RFC 0015: calling `async T f()` yields std::task<T>; the body
+  // still returns T (its return statements see the written type).
+  if (function.isAsync())
+    declaredReturn = asyncTaskType(std::move(declaredReturn));
   CallableCandidate candidate{
       .declarationRecord = registered,
       .declaration = &function,
-      .returnType =
-          typeOf(function.returnType(), function.returnMutability(), scope),
+      .returnType = std::move(declaredReturn),
       .requiredParameterCount = requiredParameterCount(function.parameters()),
       .requirements = resolveRequirements(
           function.requiresClause() ? &*function.requiresClause() : nullptr,

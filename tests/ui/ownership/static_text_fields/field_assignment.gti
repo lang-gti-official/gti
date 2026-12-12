@@ -1,0 +1,43 @@
+// Assigning a view to a std::string_view<static> field requires ownerless
+// text: directly, through a mut reference, and in a method on the receiver.
+import std.format;
+import std.string;
+
+struct Item {
+  mut std::string_view<static> text = "";
+  Item() = default;
+  void set(std::string_view<static> value) mut { this.text = value; }
+};
+
+void assign(mut Item& item, std::string_view<static> value) {
+  item.text = value;
+}
+
+// The MIR borrow check reports the first rejected store in a body, so each
+// rejected case has its own function.
+void direct(mut Item& item) {
+  std::string owner = std::format("{}deg", 30);
+  item.text = owner.view();  //~ ERROR GTI-S2045
+}
+
+void through_reference(mut Item& item) {
+  std::string owner = std::format("{}deg", 30);
+  assign(item, owner.view());  //~ ERROR GTI-S2045
+}
+
+void in_method(mut Item& item) {
+  std::string owner = std::format("{}deg", 30);
+  item.set(owner.view());  //~ ERROR GTI-S2045
+}
+
+int main() {
+  mut Item item{};
+  direct(item);
+  through_reference(item);
+  in_method(item);
+  item.text = "literal";
+  assign(item, "assigned");
+  item.set("set");
+  std::println(item.text);
+  return 0;
+}

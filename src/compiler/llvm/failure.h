@@ -48,6 +48,9 @@ public:
                                                 llvm::Value *artifact);
   void leaveCleanup(llvm::IRBuilder<> &ir, llvm::Value *token);
   void checkIncomingCleanup(llvm::IRBuilder<> &ir, llvm::Value *secondary);
+  // i1: this thread is inside a failure-cleanup scope, entered at the start
+  // of every failure chain that runs code and left only before propagation.
+  [[nodiscard]] llvm::Value *cleanupActive(llvm::IRBuilder<> &ir);
 
   // Managed-worker containment exists only in programs with verified managed
   // task adapters. The inherited cleanup context is then generated

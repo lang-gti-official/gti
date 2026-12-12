@@ -2274,12 +2274,22 @@ void reportSourceExcerpt(const lang::SourceSpan &span,
   std::cerr << terminalStyle.code(std::cerr, Style::Reset) << '\n';
 }
 
+// A file in a downloaded package is named by the package, not by the cache's
+// content-addressed directories.
+std::string displaySource(const std::string &source) {
+  if (source.empty())
+    return "<source>";
+  if (auto shown = lang::driver::registrySourceDisplayPath(source))
+    return std::move(*shown);
+  return source;
+}
+
 void reportLocation(const lang::SourceSpan &span, std::string_view level,
                     std::string_view message,
                     const lang::SourceManager &sources) {
   const lang::SourceLocation location = sources.locate(span);
-  std::cerr << (span.source.empty() ? "<source>" : span.source) << ':'
-            << location.line << ':' << location.column << ": "
+  std::cerr << displaySource(span.source) << ':' << location.line << ':'
+            << location.column << ": "
             << terminalStyle.code(std::cerr, Style::Note) << level
             << terminalStyle.code(std::cerr, Style::Reset) << ": " << message
             << '\n';
@@ -2295,9 +2305,8 @@ void reportDiagnostic(const lang::Diagnostic &diagnostic,
                           ? Style::Warning
                           : Style::Note;
   const lang::SourceLocation location = sources.locate(diagnostic.primary);
-  std::cerr << (diagnostic.primary.source.empty() ? "<source>"
-                                                  : diagnostic.primary.source)
-            << ':' << location.line << ':' << location.column << ": "
+  std::cerr << displaySource(diagnostic.primary.source) << ':' << location.line
+            << ':' << location.column << ": "
             << terminalStyle.code(std::cerr, style)
             << severityName(diagnostic.severity);
   if (!diagnostic.code.empty()) {

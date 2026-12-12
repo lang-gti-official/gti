@@ -1,0 +1,15 @@
+// A generic function that returns the task of a callable names the task's
+// type: the callable's inferred result cannot borrow.
+import std.async;
+import std.meta;
+
+std::meta::callable_return_type<F> forward<F>(F& fn) {  //~ ERROR GTI-S2045
+  return fn(3);
+}
+
+async int32_t use(int32_t n) {
+  auto f = async [n](int32_t value) -> int32_t { return n + value; };
+  return await forward(f);
+}
+
+int main() { return 0; }

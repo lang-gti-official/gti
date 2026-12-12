@@ -1,0 +1,12 @@
+// The entry's body is checked as any async function's is.
+import std.async;
+
+async int32_t work() {
+  await std::async::yield_now();
+  return 1;
+}
+
+async int main() {
+  auto pending = work();  //~ ERROR GTI-S2137
+  return 0;
+}

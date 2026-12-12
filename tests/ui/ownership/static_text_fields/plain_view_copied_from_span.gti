@@ -1,0 +1,28 @@
+// A plain std::string_view field may hold a local owner's text, so copying
+// such a struct out of a borrowed span into a member the caller owns is
+// checked at the call: the member may outlive the elements' owners.
+import std.span;
+import std.vector;
+
+struct Item {
+  std::string_view text;
+  Item(std::string_view text) : text(text) {}
+};
+
+class Keep {
+  mut std::vector<Item> items{};
+
+public:
+  Keep() = default;
+  void add_all(std::span<Item> items) mut {
+    for (auto& item : items) this.items.push_back(item);
+  }
+};
+
+int main() {
+  mut Keep keep{};
+  mut std::vector<Item> source{};
+  source.push_back(Item("literal"));
+  keep.add_all(source.as_span());  //~ ERROR GTI-S2045
+  return 0;
+}

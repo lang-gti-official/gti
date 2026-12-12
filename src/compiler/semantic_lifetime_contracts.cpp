@@ -518,7 +518,10 @@ auto SemanticVisitor::Impl::validateSignatureRegions(
   // the definition's spelling, states the contract.
   const bool separateDefinition =
       function.declaration != nullptr && function.declaration != &syntax;
-  if (!separateDefinition &&
+  // An async call's task is supplied by every borrowing parameter (draft RFC
+  // 0015): its region is their union, never an elision among them. So is the
+  // task a synchronous function relays.
+  if (!separateDefinition && !syntax.isAsync() && !relaysTask(function) &&
       (function.ownerClass == 0 || function.staticMember) &&
       (elidedReference || elidedCarrier) &&
       std::none_of(syntax.parameters().begin(), syntax.parameters().end(),
@@ -2260,6 +2263,10 @@ auto SemanticVisitor::Impl::validateCallTypeOutlives(const Call &call,
 
 auto SemanticVisitor::Impl::hasExplicitBorrowContract(
     const FunctionDecl &syntax) -> bool {
+  // Draft RFC 0015: an async declaration's task contract is synthesized from
+  // its parameters (genericReturnBorrowContract); the body never refines it.
+  if (syntax.isAsync())
+    return true;
   // `static` keeps the inferred static-storage origin; the declared region is
   // checked against it, not substituted for it.
   // Only `this` and a region the function itself binds state a contract:

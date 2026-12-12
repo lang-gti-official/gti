@@ -58,6 +58,10 @@ mappedTextStorageLoan(const MirBody &body, const MirLoan &access,
 // These are MIR loan groups, not runtime state or lifetime parameter names.
 using MirCarriedLoans = std::optional<std::vector<MirLoanId>>;
 
+// A carrier from a call that no input supplies is its own origin: its loan
+// names no place outside that value.
+[[nodiscard]] bool mirSelfOriginLoan(const MirBody &body, const MirLoan &loan);
+
 struct MirCarrierRoot {
   MirPlaceRootKind kind = MirPlaceRootKind::Binding;
   std::size_t identity = 0;
@@ -207,6 +211,12 @@ mirReferentFormalPlace(const MirBody &body, MirPlaceId place);
                                             const MirCarrierRoot &target,
                                             MirLoanId loan);
 // Storage that outlives this body: the caller's, or a capture's.
+// Whether `symbol` names a field or payload written
+// `std::string_view<static>`. A store into one is a store into static
+// storage named by that symbol, as a Rust `&'static str` field takes only
+// 'static text (L-OWN-02).
+[[nodiscard]] bool mirStaticTextStorage(const MirProgram &program,
+                                        std::size_t symbol);
 [[nodiscard]] bool mirCallerStorage(const MirBody &body,
                                     const MirCarrierRoot &root);
 // A by-value parameter this body hands on, to its caller or another owner.

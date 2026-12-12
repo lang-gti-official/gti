@@ -852,6 +852,21 @@ std::optional<Storage> storage(const MirBody &body, const State &state,
 bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
                     bool writable, bool exactRoot = false,
                     bool ownerlessText = false);
+// Whether no object of this type can hold a checked borrow: everything it is
+// made of is represented, and none of it is a reference, text or a capture.
+bool holdsNoBorrow(const MirProgram &program, const SemanticType &root,
+                   bool ownedPolymorphic = false, bool exactRoot = false);
+// A primitive scalar or a payload-free enum: copying one copies an integer,
+// which carries no borrow of what it was read through. The type-only
+// mirTypeMayHoldDependencies cannot tell a payload-free enum from one whose
+// payload may hold a borrow; the program can. Unlike holdsNoBorrow, this
+// admits no class: a class operand may be a borrowed receiver whose results
+// depend on the object itself.
+bool isPassiveScalarValue(const MirProgram &program, const SemanticType &type) {
+  return isPassiveScalarValueType(type) ||
+         (type.kind == SemanticType::Enum &&
+          program.findIntegralEnum(type) != nullptr);
+}
 Fact placeFact(const MirBody &body, const State &state, MirPlaceId id,
                bool expired = false) {
   const auto &roots = expired ? state.expiredRoots : state.roots;
@@ -1163,7 +1178,8 @@ Fact operandFact(const MirBody &body, const State &state,
   // Its independent scalar value carries no loan, just like a scalar SSA
   // result. The physical access itself is accounted for by operandRead.
   if (operand.type.kind != SemanticType::Unknown &&
-      !mirTypeMayHoldDependencies(operand.type, {}))
+      (!mirTypeMayHoldDependencies(operand.type, {}) ||
+       (state.types && isPassiveScalarValue(*state.types, operand.type))))
     return empty();
   return held;
 }
@@ -1386,14 +1402,32 @@ bool passiveObject(const MirProgram &program, const SemanticType &type) {
   return semanticTraits(type).drop == DropKind::Trivial;
 }
 
+} // namespace
+
+bool mirStaticTextStorage(const MirProgram &program, std::size_t symbol) {
+  if (symbol == 0)
+    return false;
+  for (const auto &record : program.classInstances())
+    for (const auto &field : record.declaredFields)
+      if (field.symbol == symbol)
+        return field.staticText;
+  for (const auto &enumeration : program.payloadEnums())
+    for (const auto &variant : enumeration.variants)
+      for (std::size_t index = 0; index < variant.payloadSymbols.size();
+           ++index)
+        if (variant.payloadSymbols[index] == symbol)
+          return variant.staticTextPayload(index);
+  return false;
+}
+
+namespace {
+
 // Whether no object of this type can hold a checked borrow: everything it is
 // made of is represented, and none of it is a reference, text or a capture.
 // An object held by value (`exactRoot`, and the fields, elements and bases of
 // such an object) is exactly its class, so a polymorphic class is judged by
 // its own members there; behind a reference or pointer, a derived object may
 // add members.
-bool holdsNoBorrow(const MirProgram &program, const SemanticType &root,
-                   bool ownedPolymorphic = false, bool exactRoot = false);
 bool holdsNoBorrow(const MirProgram &program, const SemanticType &root,
                    bool ownedPolymorphic, bool exactRoot) {
   std::vector<const SemanticType *> pending{&root};
@@ -1460,8 +1494,10 @@ bool holdsNoBorrow(const MirProgram &program, const SemanticType &root,
       if (!record)
         return false;
       for (const auto &variant : record->variants)
-        for (const auto &payload : variant.payloadTypes)
-          pending.push_back(&payload);
+        for (std::size_t index = 0; index < variant.payloadTypes.size();
+             ++index)
+          if (!variant.staticTextPayload(index))
+            pending.push_back(&variant.payloadTypes[index]);
       continue;
     }
     case SemanticType::Class: {
@@ -1496,7 +1532,8 @@ bool holdsNoBorrow(const MirProgram &program, const SemanticType &root,
       // its own members hold; any other argument may name what the class
       // keeps in storage its field types do not show.
       for (const auto &field : record->declaredFields)
-        pending.push_back(&field.type);
+        if (!field.staticText)
+          pending.push_back(&field.type);
       for (const auto &argument : type->arguments)
         if (argument.kind != SemanticType::Class ||
             std::none_of(record->declaredFields.begin(),
@@ -1586,6 +1623,54 @@ bool hasScalarLayout(AnalysisContext &context, const SemanticType &type) {
   return false;
 }
 
+bool asyncTaskType(const MirProgram &program, const SemanticType &type) {
+  return type.kind == SemanticType::Class &&
+         std::any_of(program.classInstances().begin(),
+                     program.classInstances().end(), [&](const auto &record) {
+                       return record.type == type &&
+                              record.compilerCapability ==
+                                  CompilerCapabilityTypeKind::AsyncTask;
+                     });
+}
+
+// Whether an owned value of this type may hold text.
+bool textHolding(const MirProgram &program, const SemanticType &type) {
+  if (type.kind != SemanticType::Class && type.kind != SemanticType::Enum &&
+      type.kind != SemanticType::Array)
+    return false;
+  return mir_detail::textReach(program, type) != mir_detail::TextReach::None;
+}
+
+// The loan of a call that starts a task, if the task's owned result holds
+// none of it: only references and borrowed state lend more than text, and
+// text in a value's own fields never comes from those.
+bool taskTextLoan(const MirProgram &program, const MirBody &body,
+                  const MirLoan &loan, bool inlineText) {
+  const MirInstruction *start = nullptr;
+  for (const MirBlock &block : body.blocks)
+    for (const MirInstruction &instruction : block.instructions)
+      if (!instruction.tombstone &&
+          instruction.kind == MirInstructionKind::Call &&
+          instruction.loan == loan.id)
+        start = &instruction;
+  if (start == nullptr || start->info.category != ValueCategory::Value ||
+      !asyncTaskType(program, start->info.type))
+    return false;
+  if (inlineText)
+    return true;
+  if (start->borrowOrigin != BorrowOriginKind::Argument)
+    return false;
+  const auto suppliers = start->borrowArguments.empty()
+                             ? std::vector<std::size_t>{start->borrowArgument}
+                             : start->borrowArguments;
+  return std::all_of(
+      suppliers.begin(), suppliers.end(), [&](std::size_t index) {
+        return index < start->parameterTypes.size() &&
+               (start->parameterTypes[index].kind == SemanticType::StringView ||
+                start->parameterTypes[index].kind == SemanticType::CString);
+      });
+}
+
 // Whether code given a value of `root` could store a checked borrow where the
 // giver can still read it. `writable` says whether it may write the value
 // itself; a reference, pointer or owner inside it states its own permission.
@@ -1646,9 +1731,12 @@ bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
         return true;
       for (const auto &argument : type->arguments)
         pending.emplace_back(&argument, true);
+      // A static text payload holds only ownerless text (L-OWN-02).
       for (const auto &variant : record->variants)
-        for (const auto &payload : variant.payloadTypes)
-          pending.emplace_back(&payload, write);
+        for (std::size_t index = 0; index < variant.payloadTypes.size();
+             ++index)
+          if (!variant.staticTextPayload(index))
+            pending.emplace_back(&variant.payloadTypes[index], write);
       continue;
     }
     case SemanticType::Class: {
@@ -1679,11 +1767,13 @@ bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
       // does not name them, and can write there through a shared reference.
       for (const auto &argument : type->arguments)
         pending.emplace_back(&argument, true);
-      // So a field addressing untyped memory adds no contents of its own.
+      // So a field addressing untyped memory adds no contents of its own,
+      // and a static text field holds only ownerless text (L-OWN-02).
       for (const auto &field : record->declaredFields)
-        if (field.type.kind != SemanticType::RawPointer ||
-            field.type.arguments.size() != 1 ||
-            field.type.arguments.front().kind != SemanticType::Void)
+        if (!field.staticText &&
+            (field.type.kind != SemanticType::RawPointer ||
+             field.type.arguments.size() != 1 ||
+             field.type.arguments.front().kind != SemanticType::Void))
           pending.emplace_back(&field.type, write);
       for (const auto &base : record->bases) {
         const auto *parent = program.findClassInstance(base.instance);
@@ -2010,9 +2100,12 @@ StoredTypes storedTypes(const MirProgram &program, const SemanticType &root,
         return std::nullopt;
       for (const auto &argument : type->arguments)
         pending.push_back(&argument);
+      // A static text payload stores no borrow (L-OWN-02).
       for (const auto &variant : record->variants)
-        for (const auto &payload : variant.payloadTypes)
-          pending.push_back(&payload);
+        for (std::size_t index = 0; index < variant.payloadTypes.size();
+             ++index)
+          if (!variant.staticTextPayload(index))
+            pending.push_back(&variant.payloadTypes[index]);
       continue;
     }
     case SemanticType::Class: {
@@ -2024,11 +2117,13 @@ StoredTypes storedTypes(const MirProgram &program, const SemanticType &root,
         return std::nullopt;
       for (const auto &argument : type->arguments)
         pending.push_back(&argument);
-      // Untyped memory holds the generic arguments.
+      // Untyped memory holds the generic arguments; a static text field
+      // stores no borrow (L-OWN-02).
       for (const auto &field : record->declaredFields)
-        if (field.type.kind != SemanticType::RawPointer ||
-            field.type.arguments.size() != 1 ||
-            field.type.arguments.front().kind != SemanticType::Void)
+        if (!field.staticText &&
+            (field.type.kind != SemanticType::RawPointer ||
+             field.type.arguments.size() != 1 ||
+             field.type.arguments.front().kind != SemanticType::Void))
           pending.push_back(&field.type);
       for (const auto &base : record->bases) {
         const auto *parent = program.findClassInstance(base.instance);
@@ -2354,6 +2449,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         context.textStorage->insert(symbol);
     }
     initial.textStorage = &*context.textStorage;
+    initial.types = program;
   }
   if (!symbolicSummary && program) {
     if (!context.referenceFields) {
@@ -2555,6 +2651,9 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       switch (end.kind) {
       case MirTerminatorKind::Goto:
       case MirTerminatorKind::ContinueFailure:
+      case MirTerminatorKind::Suspend:
+      case MirTerminatorKind::ResumeDispatch:
+      case MirTerminatorKind::SuspendReturn:
         next.push_back(end.target);
         break;
       case MirTerminatorKind::Branch:
@@ -2677,6 +2776,32 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
     };
     std::optional<InvokeSnapshot> beforeInvoke;
     const MirInstruction *invoked = nullptr;
+    // A task, or the result taken from one, that its producer puts straight
+    // into temporary storage fills that storage without a store of its own.
+    const auto materialize = [&](State &into, const MirInstruction &producer,
+                                 const std::vector<MirLifecycleEvent> &events) {
+      if (!producer.result || !program ||
+          (!mir_detail::taskTake(producer) &&
+           !asyncTaskType(*program, producer.info.type)))
+        return;
+      for (const MirLifecycleEvent &event : events) {
+        const auto *drop = event.kind == MirLifecycleEventKind::Initialize
+                               ? body.findDropObligation(event.target)
+                               : nullptr;
+        const auto *place = drop ? body.findPlace(drop->place) : nullptr;
+        if (!place || place->root != MirPlaceRootKind::Temporary ||
+            !place->projections.empty() || place->type != producer.info.type)
+          continue;
+        const Root root{place->root, place->temporary};
+        const auto held = into.values.find(*producer.result);
+        into.roots[root] =
+            held == into.values.end() ? Fact{} : Fact{held->second};
+        const auto expired = into.expiredValues.find(*producer.result);
+        into.expiredRoots[root] = expired == into.expiredValues.end()
+                                      ? Fact{}
+                                      : Fact{expired->second};
+      }
+    };
     for (const auto &instruction : block->instructions) {
       if (instruction.tombstone)
         continue;
@@ -3271,6 +3396,28 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
               callReturned = empty();
               expiredCallReturned = empty();
             }
+            // A returned task holds everything its call's inputs hold, as a
+            // Rust future captures every input lifetime: its frame may keep
+            // any of them until it finishes, whatever its body shows.
+            if (const auto *returned =
+                    instruction.info.type.kind == SemanticType::Class
+                        ? findMirClassByType(*program, instruction.info.type,
+                                             MirClassTypeMatch::First)
+                        : nullptr;
+                returned && returned->compilerCapability ==
+                                CompilerCapabilityTypeKind::AsyncTask) {
+              for (const auto &input : instruction.operands) {
+                join(callReturned, operandFact(body, state, input));
+                join(expiredCallReturned,
+                     operandFact(body, state, input, true));
+              }
+              if (instruction.receiver) {
+                join(callReturned,
+                     operandFact(body, state, *instruction.receiver));
+                join(expiredCallReturned,
+                     operandFact(body, state, *instruction.receiver, true));
+              }
+            }
           }
           if (const auto parameter =
                   mir_detail::MirFunctionSummary::copiedParameter(*callee);
@@ -3765,8 +3912,23 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         // after a borrow of this body ended, is rejected: the borrow check
         // cannot prove it outlives that end. A reference is judged by its
         // referent, as its own loan is checked where it is used.
+        // A task's borrows are its Stored loans, which lowering gives it
+        // from what it was started with and which liveness checks: its
+        // carried contents add nothing to check here.
+        const auto task = [&](const SemanticType &type) {
+          const auto *record =
+              type.kind == SemanticType::Class
+                  ? findMirClassByType(*context.program, type,
+                                       MirClassTypeMatch::First)
+                  : nullptr;
+          return record && (record->compilerCapability ==
+                                CompilerCapabilityTypeKind::AsyncTask ||
+                            record->compilerCapability ==
+                                CompilerCapabilityTypeKind::AsyncTaskGroup);
+        };
         const auto unknown = [&](const MirOperand &operand) {
-          if (rawReached(rawReached, operand, 8))
+          if (rawReached(rawReached, operand, 8) ||
+              (context.program && task(withoutReference(operand.type))))
             return false;
           return context.program &&
                  !holdsNoBorrow(*context.program,
@@ -4422,6 +4584,12 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             // This uses the checked loan source, never arbitrary call inputs.
             const auto retainSource = [&](MirPlaceId place) {
               const auto *origin = body.findPlace(place);
+              // A carrier that no input supplies is its own origin.
+              if (origin && origin->root == MirPlaceRootKind::Value &&
+                  origin->value == *instruction.result &&
+                  origin->projections.empty() && program &&
+                  asyncTaskType(*program, instruction.info.type))
+                return;
               const SemanticType *contents = origin ? &origin->type : nullptr;
               if (contents && contents->kind == SemanticType::Reference &&
                   contents->arguments.size() == 1)
@@ -4594,6 +4762,27 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                     rename(value.id);
           }
         }
+        // A task holds the text it is given for a result that may hold it.
+        if (!symbolicSummary && program && produced &&
+            instruction.kind == MirInstructionKind::Call &&
+            instruction.info.category == ValueCategory::Value &&
+            instruction.info.type.arguments.size() == 1 &&
+            asyncTaskType(*program, instruction.info.type) &&
+            textHolding(*program, instruction.info.type.arguments.front()))
+          for (std::size_t index = 0;
+               index < std::min(instruction.operands.size(),
+                                instruction.parameterTypes.size());
+               ++index) {
+            const SemanticType &type = instruction.parameterTypes[index];
+            if (type.kind == SemanticType::Reference ||
+                mir_detail::textReach(*program, type) ==
+                    mir_detail::TextReach::None)
+              continue;
+            join(produced,
+                 operandFact(body, state, instruction.operands[index]));
+            join(expiredProduced,
+                 operandFact(body, state, instruction.operands[index], true));
+          }
         state.unavailable.erase(*instruction.loan);
         state.ended.erase(*instruction.loan);
       }
@@ -4693,6 +4882,38 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             produced = empty();
             expiredProduced = empty();
           }
+        }
+        // Only a frame that borrows nothing is released and adopted again.
+        // Taking a result yields what its task holds: a taken result that
+        // holds anything has a loan of its own.
+        if (!produced &&
+            instruction.intrinsic == IntrinsicKind::AsyncTaskAdopt) {
+          produced = empty();
+          expiredProduced = empty();
+        }
+        if (instruction.intrinsic == IntrinsicKind::AsyncTaskTake && program &&
+            instruction.operands.size() == 1) {
+          const auto reach =
+              mir_detail::textReach(*program, instruction.info.type);
+          const MirOperand &task = instruction.operands.front();
+          produced = operandFact(body, state, task);
+          expiredProduced = operandFact(body, state, task, true);
+          if (reach == mir_detail::TextReach::None &&
+              !instruction.info.traits.containsBorrowedState) {
+            produced = empty();
+            expiredProduced = empty();
+          }
+          // A result holds no more of what its task borrows than it can: its
+          // own fields take text from text alone.
+          for (Fact *held : {&produced, &expiredProduced})
+            if (*held)
+              std::erase_if(**held, [&](MirLoanId id) {
+                const auto *loan = body.findLoan(id);
+                return loan &&
+                       (mirSelfOriginLoan(body, *loan) ||
+                        taskTextLoan(*program, body, *loan,
+                                     reach == mir_detail::TextReach::Inline));
+              });
         }
         // Syntax inspection copies its text into an owning constant in the
         // verified-MIR executor and lends no view into the input arena (see
@@ -4825,6 +5046,34 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         produced = empty();
         expiredProduced = empty();
       }
+      // A task started with inputs that can hold no borrow holds none of
+      // its caller's, as a Rust future whose inputs carry no lifetime is
+      // 'static.
+      if (!symbolicSummary && program &&
+          instruction.kind == MirInstructionKind::Call && instruction.result &&
+          instruction.info.category == ValueCategory::Value &&
+          instruction.info.type.kind == SemanticType::Class && [&] {
+            const auto *record = findMirClassByType(
+                *program, instruction.info.type, MirClassTypeMatch::First);
+            return record && record->compilerCapability ==
+                                 CompilerCapabilityTypeKind::AsyncTask;
+          }()) {
+        const auto borrowFree = [&](const MirOperand &operand) {
+          return (operand.kind == MirOperandKind::Value ||
+                  operand.kind == MirOperandKind::Constant ||
+                  operand.kind == MirOperandKind::Copy ||
+                  operand.kind == MirOperandKind::Move) &&
+                 operand.type.kind != SemanticType::Reference &&
+                 operand.type.kind != SemanticType::Unknown &&
+                 holdsNoBorrow(*program, operand.type, false, true);
+        };
+        if (!instruction.receiver &&
+            std::all_of(instruction.operands.begin(),
+                        instruction.operands.end(), borrowFree)) {
+          produced = empty();
+          expiredProduced = empty();
+        }
+      }
       // A procedural request's syntax text (token spelling, kind, decoded
       // literal value) lives for the whole request, as a literal's bytes do:
       // it holds no owner of the body. A caller's source file and function
@@ -4901,6 +5150,26 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             aliases = source->roots;
         state.aliases[*instruction.result] = std::move(aliases);
       }
+      // A std::string_view<static> payload is static storage named by its
+      // symbol, as a static text field is (L-OWN-02).
+      if (program && instruction.kind == MirInstructionKind::Compute &&
+          instruction.enumVariant && !instruction.payloadIndex)
+        if (const auto *enumeration =
+                program->findPayloadEnum(instruction.info.type);
+            enumeration &&
+            *instruction.enumVariant < enumeration->variants.size()) {
+          const auto &variant = enumeration->variants[*instruction.enumVariant];
+          for (std::size_t index = 0; index < instruction.operands.size() &&
+                                      index < variant.payloadSymbols.size();
+               ++index)
+            if (variant.staticTextPayload(index)) {
+              const Root payload{MirPlaceRootKind::Symbol,
+                                 variant.payloadSymbols[index]};
+              record(result.storeInputsByTarget[instruction.id], payload,
+                     operandFact(body, state, instruction.operands[index]));
+              result.storeTargets[instruction.id].push_back(payload);
+            }
+        }
       if (instruction.kind == MirInstructionKind::Initialize ||
           instruction.kind == MirInstructionKind::Assign) {
         const auto destination =
@@ -4912,29 +5181,53 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           if (!scalarStore)
             incompleteEffects();
         } else {
-          record(result.storeInputs, instruction.id, producedInputs);
+          // Storage whose type holds no checked borrow anywhere receives
+          // plain bytes: none of what the value was read through, whatever
+          // reference or receiver reached it. The read itself still uses
+          // those loans (see `read`), and a reference, text or capture slot
+          // keeps its contents.
+          const auto *written = body.findPlace(*instruction.destination);
+          const bool borrowFree = program && written && !written->capture &&
+                                  !written->foreignStorage &&
+                                  written->type.kind != SemanticType::Unknown &&
+                                  holdsNoBorrow(*program, written->type);
+          const Fact stored = borrowFree ? empty() : producedInputs;
+          const Fact storedExpired = borrowFree ? empty() : expiredInputs;
+          record(result.storeInputs, instruction.id, stored);
           auto &targets = result.storeTargets[instruction.id];
           targets.insert(targets.end(), destination->roots.begin(),
                          destination->roots.end());
           std::sort(targets.begin(), targets.end());
           targets.erase(std::unique(targets.begin(), targets.end()),
                         targets.end());
+          // A std::string_view<static> field or payload is static storage
+          // named by its symbol: what it is given is checked, and summarized
+          // for callers, as a store into a global is (L-OWN-02).
+          if (program && written && !written->projections.empty() &&
+              written->projections.back().kind == MirProjectionKind::Field &&
+              mirStaticTextStorage(*program,
+                                   written->projections.back().field)) {
+            const Root field{MirPlaceRootKind::Symbol,
+                             written->projections.back().field};
+            record(result.storeInputsByTarget[instruction.id], field,
+                   producedInputs);
+            targets.push_back(field);
+          }
           Fact retained = empty();
           for (const auto &root : destination->roots) {
-            record(result.storeInputsByTarget[instruction.id], root,
-                   producedInputs);
+            record(result.storeInputsByTarget[instruction.id], root, stored);
             auto [found, inserted] = state.roots.emplace(
                 root, destination->exact ? empty() : Fact{});
             (void)inserted;
             auto [invalid, _] = state.expiredRoots.emplace(
                 root, destination->exact ? empty() : Fact{});
             if (destination->exact) {
-              found->second = producedInputs;
-              invalid->second = expiredInputs;
+              found->second = stored;
+              invalid->second = storedExpired;
             } else {
-              join(found->second, producedInputs);
-              hidden(root, producedInputs, found->second);
-              join(invalid->second, expiredInputs);
+              join(found->second, stored);
+              hidden(root, stored, found->second);
+              join(invalid->second, storedExpired);
             }
             join(retained, found->second);
           }
@@ -4942,6 +5235,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           record(result.stores, instruction.id, retained);
         }
       }
+      materialize(state, instruction, instruction.lifecycle);
       // A constructor publishes a field's staged dependency as the escaping
       // field loan the caller keeps, which never retires on a successful
       // construction. The receiver now holds that loan in place of the staged
@@ -5142,6 +5436,8 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           incoming.expiredValues[*invoked->result].reset();
           incoming.aliases[*invoked->result].reset();
         }
+      } else if (invoked && ordinal == 0) {
+        materialize(incoming, *invoked, block->terminator.successLifecycle);
       }
       // Edge parameters bind simultaneously, including loop-carried swaps.
       // Their facts are read from the full state before pruning below.
@@ -5182,6 +5478,9 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
     switch (end.kind) {
     case MirTerminatorKind::Goto:
     case MirTerminatorKind::ContinueFailure:
+    case MirTerminatorKind::Suspend:
+    case MirTerminatorKind::ResumeDispatch:
+    case MirTerminatorKind::SuspendReturn:
       edge(end.target, 0, end.targetArguments);
       break;
     case MirTerminatorKind::Branch:
@@ -6385,6 +6684,18 @@ bool MirCarrierAnalysis::packageDestructor(HirDestructorInstanceId id) {
     return false;
   solveCallEffects(destructor->body, context);
   return privateDestructor(id, context);
+}
+
+bool mirSelfOriginLoan(const MirBody &body, const MirLoan &loan) {
+  const auto *source = body.findPlace(loan.source);
+  if (!source || source->root != MirPlaceRootKind::Value ||
+      !source->projections.empty() || loan.parent || loan.storedDependency ||
+      !loan.additionalDependencies.empty())
+    return false;
+  const auto *producer = mir_detail::definitionFor(body, source->value);
+  return producer && producer->kind == MirInstructionKind::Call &&
+         producer->borrowOrigin == BorrowOriginKind::Global &&
+         producer->loan == loan.id;
 }
 
 MirCarrierFlow deriveMirCarrierFlow(const MirBody &body,

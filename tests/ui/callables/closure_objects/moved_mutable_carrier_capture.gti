@@ -1,0 +1,25 @@
+// A closure that captures a carrier of a mutable reference by move is called
+// both in place and as a moved receiver. Its environment field is read-only
+// to the closure body even though the carrier's stored reference is mutable.
+//@ run-pass
+import std.utility;
+
+struct Counter {
+  mut int32_t count;
+};
+
+class Window {
+public:
+  mut Counter& counter;
+  Window(mut Counter& counter) : counter(counter) {}
+};
+
+int main() {
+  mut Counter first{.count = 3};
+  Window kept{first};
+  auto reads = [held = std::move(kept)]() -> int32_t { return held.counter.count; };
+  mut Counter second{.count = 4};
+  Window moved{second};
+  auto ignores = [held = std::move(moved)]() -> int32_t { return 4; };
+  return reads() + std::move(ignores)() - 7;
+}

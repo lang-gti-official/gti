@@ -95,6 +95,7 @@ struct RunSpec {
   std::optional<std::filesystem::path> stdoutFile;
   std::vector<std::string> stderrContains;
   bool stderrEmpty = false;
+  std::vector<std::string> stderrLines;
   std::optional<int> exitCode;
   std::vector<std::string> args;
   std::optional<std::string> stdinText;
@@ -157,6 +158,7 @@ struct TestFile {
   std::optional<std::filesystem::path> stdoutFile;
   std::vector<std::string> stderrContains;
   bool stderrEmpty = false;
+  std::vector<std::string> stderrLines;
   std::vector<std::string> diagnosticNotes;
   std::optional<int> exitCode;
   std::optional<int> exitSignal;

@@ -1,0 +1,29 @@
+// A '?' exit moves each task it waits for into the wait, so a reference to
+// that task still live across the '?' conflicts with the exit's move. The
+// error anchors at the '?' and names the retained borrow.
+import std.async;
+
+struct Reply {
+  int32_t code;
+};
+async Reply answer() {
+  await std::async::yield_now();
+  Reply reply{.code = 42};
+  return reply;
+}
+expected<int32_t, int32_t> check(int32_t value) {
+  if (value > 0) {
+    return value;
+  }
+  return unexpected(value);
+}
+void peek(std::task<Reply>& task) {}
+async expected<int32_t, int32_t> held(int32_t input) {
+  std::task<Reply> pending = answer();
+  std::task<Reply>& view = pending;
+  int32_t value = ?check(input);  //~ ERROR GTI-S2017
+  peek(view);
+  Reply reply = await pending;
+  return reply.code + value;
+}
+int main() { return 0; }

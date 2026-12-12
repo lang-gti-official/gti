@@ -2999,6 +2999,16 @@ transfer analysis. A direct fresh class construction is accepted by the same
 owned-value rule as a fresh lambda; a named task still requires one explicit
 move.
 
+A task or destination type that still contains an open type parameter (a
+generic task class such as `std::async::detail::blocking_job<Result, Task>`
+inside its generic definition) defers the transfer comparison: the generic
+body is accepted and every concrete instance repeats it with exact types.
+Because generic bodies are analyzed per instance, the execution-profile check
+also runs on the instance: a trusted spawn reached while analyzing an instance
+in a program without the concurrent profile reports `GTI-S2084` at the
+program's call that requested the instance, never an internal error in a
+later phase.
+
 ### Scoped-task type prerequisites
 
 `SemanticVisitor::scopedThreadTaskShapeFor` is an internal preparation query,

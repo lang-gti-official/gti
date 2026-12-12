@@ -10,7 +10,7 @@ public:
 
 /// Compiler-owned move-only lock obligation. An active token is released by
 /// exactly one guard destructor; moving it transfers that obligation.
-[[no_transfer, no_share]] class mutex_lock_token<std::movable T> {
+[[no_transfer, no_share, not_across_await]] class mutex_lock_token<std::movable T> {
 public:
   mutex_lock_token() = default;
   mutex_lock_token(mutex_lock_token<T>& other) = delete;
@@ -40,7 +40,7 @@ export namespace std {
 ///
 /// Destruction releases the lock. Moving the guard transfers both the lock
 /// obligation and the exclusive owner dependency; a moved-from guard is inert.
-[[no_transfer, no_share]] class mutex_guard<std::movable T> {
+[[no_transfer, no_share, not_across_await]] class mutex_guard<std::movable T> {
   gti_internal::mutex_storage<T>& storage;
   mut gti_internal::mutex_lock_token<T> token;
 

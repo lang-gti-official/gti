@@ -1,0 +1,19 @@
+// A GTI build program imports its [build-dependencies]; the program it builds cannot.
+$ cd app
+$ gti run
+stdout: hello from codegen!
+$ sh -c "sed 's/\"!\"/\"?\"/' ../codegen/src/codegen.gti > edit && mv edit ../codegen/src/codegen.gti"
+$ gti run
+stdout: hello from codegen?
+$ cp main.gti valid.gti
+$ cp ../uses_codegen.gti main.gti
+$ gti build
+? 65
+stderr: error[GTI-I0012]: Source owner 'app' does not declare module 'codegen' or dependency alias 'codegen'.
+$ cp valid.gti main.gti
+$ cp ../codegen/gti.toml ../codegen.toml
+$ sh -c "cat ../codegen.toml ../script.toml > ../codegen/gti.toml"
+$ gti build
+? 65
+stderr: error[GTI-B2006]
+stderr: 'codegen@0.1.0' has a build script of its own

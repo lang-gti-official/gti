@@ -516,7 +516,7 @@ public:
                    ((lexeme.text == "+" || lexeme.text == "-") &&
                     isUnaryContext(previous))) {
           if (previous != nullptr && previous->kind == Kind::Word &&
-              previous->text == "return") {
+              (previous->text == "return" || previous->text == "await")) {
             state.space();
           }
           state.append(lexeme.text);
@@ -1210,7 +1210,7 @@ private:
       }
       const std::string &name = lexemes[significant[position++]].text;
       if (name == "if" || name == "while" || name == "for" ||
-          name == "switch" || name == "return") {
+          name == "switch" || name == "return" || name == "await") {
         continue;
       }
       if (!skipGeneric(position) || !kindAt(position, Kind::LeftParen)) {
@@ -1541,8 +1541,9 @@ private:
         (typeEnd->text == "class" || typeEnd->text == "interface" ||
          typeEnd->text == "struct" || typeEnd->text == "union" ||
          typeEnd->text == "enum" || typeEnd->text == "namespace" ||
-         typeEnd->text == "return" || typeEnd->text == "else" ||
-         typeEnd->text == "case" || typeEnd->text == "default")) {
+         typeEnd->text == "return" || typeEnd->text == "await" ||
+         typeEnd->text == "else" || typeEnd->text == "case" ||
+         typeEnd->text == "default")) {
       return false;
     }
     const bool plausibleTypeEnd =
@@ -1798,7 +1799,8 @@ private:
             lexeme.text == "static" || lexeme.text == "thread_local" ||
             lexeme.text == "constexpr" || lexeme.text == "consteval" ||
             lexeme.text == "mut" || lexeme.text == "unsafe" ||
-            lexeme.text == "implicit" || lexeme.text == "#macro");
+            lexeme.text == "implicit" || lexeme.text == "async" ||
+            lexeme.text == "#macro");
   }
 
   static bool isDeclarationBoundary(const Lexeme *lexeme) {
@@ -1851,9 +1853,9 @@ private:
            word == "concept" || word == "continue" || word == "default" ||
            word == "do" || word == "else" || word == "enum" || word == "for" ||
            word == "if" || word == "interface" || word == "namespace" ||
-           word == "return" || word == "struct" || word == "switch" ||
-           word == "this" || word == "union" || word == "unsafe" ||
-           word == "using" || word == "while";
+           word == "return" || word == "await" || word == "struct" ||
+           word == "switch" || word == "this" || word == "union" ||
+           word == "unsafe" || word == "using" || word == "while";
   }
 
   static bool isDeclarationTypeLexeme(const Lexeme &lexeme) {
@@ -2814,10 +2816,11 @@ private:
         (previous->text == "sizeof" || previous->text == "alignof")) {
       return false;
     }
-    // `return` and the keyword operators `and` and `or` precede an operand,
-    // never a call's arguments: `a or (b and c)`.
+    // `return`, the prefix `await` and the keyword operators `and` and `or`
+    // precede an operand, never a call's arguments: `a or (b and c)`.
     if (previous->kind == Kind::Word &&
-        (previous->text == "return" || isKeywordOperator(previous->text))) {
+        (previous->text == "return" || previous->text == "await" ||
+         isKeywordOperator(previous->text))) {
       return true;
     }
     switch (options.spaceBeforeParens) {
@@ -2894,7 +2897,10 @@ private:
   static bool isLambdaCaptureStart(const std::vector<Lexeme> &lexemes,
                                    std::size_t index) {
     const Lexeme *previous = previousSignificant(lexemes, index);
-    if (canEndExpression(previous)) {
+    const bool asyncLambda = previous != nullptr &&
+                             previous->kind == Kind::Word &&
+                             previous->text == "async";
+    if (!asyncLambda && !isUnaryContext(previous)) {
       return false;
     }
     std::size_t depth = 0;
@@ -3057,7 +3063,8 @@ private:
 
   static bool isUnaryContext(const Lexeme *previous) {
     return previous == nullptr ||
-           (previous->kind == Kind::Word && previous->text == "return") ||
+           (previous->kind == Kind::Word &&
+            (previous->text == "return" || previous->text == "await")) ||
            !canEndExpression(previous);
   }
 

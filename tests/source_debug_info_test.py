@@ -146,6 +146,36 @@ def main():
             assert re.search(r'at debug "source"\.gti:3\b', output), output
             assert "return result;" in output, output
             assert "exited with status = 0" in output, output
+            # An async function's frame keeps its locals across a suspension;
+            # one it does not keep is unavailable, never a stale value.
+            task = root / "task.gti"
+            task.write_text(
+                "import std.async;\n"
+                "async int work(int input) {\n"
+                "  int kept = input * 2;\n"
+                "  int fleeting = kept + 5;\n"
+                "  int total = fleeting + 1;\n"
+                "  await std::async::yield_now();\n"
+                "  int after = total + kept;\n"
+                "  return after;\n"
+                "}\n"
+                "int main() { return std::async::run(work(7)) - 34; }\n", encoding="utf-8")
+            run([gti, task, "-g", "-o", root / "task"], root)
+            command = [args.lldb, "--no-lldbinit", "--batch", str(root / "task")]
+            for line in (5, 8):
+                command += ["-o", f"breakpoint set --file task.gti --line {line}"]
+            command += ["-o", "run", "-o", "frame variable", "-o", "continue",
+                        "-o", "frame variable", "-o", "continue"]
+            result = debugger(command, root)
+            output = result.stdout + result.stderr
+            assert result.returncode == 0, output
+            before, resumed = output.split("stop reason = breakpoint")[1:3]
+            for shown, values in ((before, {"input": 7, "kept": 14, "fleeting": 19}),
+                                  (resumed, {"input": 7, "kept": 14, "total": 20, "after": 34})):
+                for name, value in values.items():
+                    assert re.search(rf"\(int\w*\) {name} = {value}\b", shown), output
+            assert re.search(r"\(int\w*\) fleeting = <", resumed), output
+            assert "exited with status = 0" in output, output
             print("LLDB paused at the actual GTI return statement and continued successfully")
             return 0
 

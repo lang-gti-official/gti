@@ -1,0 +1,33 @@
+// An async function's result may borrow its inputs, but nothing it owns: its
+// frame is gone once the result is taken.
+import std.async;
+
+class Ref {
+public:
+  int32_t& value;
+  Ref(int32_t& value) : value(value) {}
+};
+async int32_t& same(int32_t& value) { return value; }
+
+async int32_t& local() {
+  int32_t value = 3;
+  return value;  //~ ERROR GTI-S2017
+}
+async int32_t& parameter(int32_t value) {
+  return value;  //~ ERROR GTI-S2017
+}
+async int32_t& awaited() {
+  int32_t value = 3;
+  return await same(value);  //~ ERROR GTI-S2017
+}
+async int32_t& awaited_later() {
+  int32_t value = 3;
+  auto task = same(value);
+  return await task;  //~ ERROR GTI-S2017
+}
+async Ref held() {
+  int32_t value = 3;
+  return Ref(value);  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

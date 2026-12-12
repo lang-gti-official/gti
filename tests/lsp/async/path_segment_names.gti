@@ -1,0 +1,18 @@
+// A later path segment spelled 'async' is a name: semantic tokens classify it
+// as a namespace, hover shows the namespace, and completion after 'lib::'
+// offers it as a name, not a keyword. An unqualified 'async' stays a keyword.
+//@ token @decl: namespace
+//@ token @use: namespace
+//@ token @specifier: keyword
+//@ hover @use: lib::async
+//@ completion @scope: async !while
+namespace lib::/*@decl*/async {
+  int32_t answer() { return 42; }
+}
+
+/*@specifier*/async int32_t forward() { return lib::/*@use*/async::answer(); }
+
+int main() { return lib::async::answer() == 42 ? 0 : 1; }
+
+// An incomplete path to complete.
+int32_t probe() { return lib::/*@scope*/; }  //~ ERROR GTI-P0001 //~ ERROR GTI-S2031

@@ -1,0 +1,115 @@
+// An async HTTP/1.1 server and the async client in one scheduler: the server
+// drives std::http's codec over std::async::tcp on the scheduler's thread,
+// while each client request runs on a worker through std::async::blocking.
+// A GET and a POST whose body the server echoes back; the client opens one
+// connection per request.
+// A host without the libcurl backend skips the client side.
+//@ slow
+//@ reason: compiles std.http, its server codec and the async client together
+//@ run-pass
+//@ execution-profile: concurrent
+//@ exit-code: 0
+import std.async;
+import std.async.http;
+import std.async.tcp;
+import std.http;
+import std.string;
+import std.string_view;
+import std.tcp;
+import std.vector;
+
+std::vector<uint8_t> bytes_of(std::string_view text) {
+  mut std::vector<uint8_t> out{};
+  for (auto c : text) {
+    out.push_back(uint8_t(c));
+  }
+  return std::move(out);
+}
+
+async expected<int32_t, std::http::server_error> serve_connection(mut std::async::tcp::listener& server) {
+  auto accepted = await server.accept();
+  if (!accepted) {
+    return int32_t(0);
+  }
+  mut auto connection = ?std::async::http::server_connection::open(
+      std::move(accepted).value(), std::http::server_limits());
+  mut int32_t served = 0;
+  while (true) {
+    auto head = ?await connection.read_head();
+    if (!head.has_value()) {
+      return served;
+    }
+    mut std::string text = std::string(head.value().raw_target());
+    while (true) {
+      auto chunk = ?await connection.read_body(std::size_t(0));
+      if (chunk.empty()) {
+        break;
+      }
+      for (auto byte : chunk) {
+        text.push_back(char(byte));
+      }
+    }
+    mut auto reply = ?std::http::response_head::create(uint16_t(200));
+    ?reply.add_header("Content-Type", "text/plain");
+    auto done = ?await connection.send(std::move(reply), bytes_of(text.view()),
+                                       std::http::connection_policy::automatic);
+    served += 1;
+    if (done == std::http::disposition::close) {
+      return served;
+    }
+  }
+}
+
+
+// Serves every request on `connections` accepted connections in turn: the
+// response body is the request target followed by the request body.
+async expected<int32_t, std::http::server_error> serve(mut std::async::tcp::listener& server,
+                                                       int32_t connections) {
+  mut int32_t served = 0;
+  for (mut int32_t index = 0; index < connections; index++) {
+    served += ?await serve_connection(server);
+  }
+  return served;
+}
+
+async int32_t client(uint16_t port) {
+  std::string base = std::string("http://127.0.0.1:") + std::to_string(int32_t(port));
+  std::string first_url = base + std::string("/greeting");
+  auto first = await std::async::http::get(first_url.view());
+  if (!first) {
+    return first.error() == std::http::errc::backend_unavailable ? 100 : 1;
+  }
+  if (first.value().status() != uint32_t(200) || first.value().body() != "/greeting") {
+    return 2;
+  }
+  std::string second_url = base + std::string("/echo");
+  auto second = await std::async::http::post(second_url.view(), "payload");
+  if (!second) {
+    return 3;
+  }
+  return second.value().body() == "/echopayload" ? 0 : 4;
+}
+
+async int32_t main_task() {
+  auto bound = std::async::tcp::listen("127.0.0.1", uint16_t(0), 8);
+  if (!bound) {
+    return 20;
+  }
+  mut auto server = std::move(bound).value();
+  uint16_t port = server.local_address().value().port();
+  auto serving = serve(server, 2);
+  int32_t result = await client(port);
+  if (result == 100) {
+    [[discard]] await std::async::cancel(std::move(serving));
+    return 0;
+  }
+  auto served = await serving;
+  if (!served || served.value() < 1) {
+    return 30;
+  }
+  return result;
+}
+
+int main() {
+  return std::async::run(main_task());
+}

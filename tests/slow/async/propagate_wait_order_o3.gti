@@ -1,0 +1,87 @@
+// The exit waits for its tasks in reverse declaration order, whatever order
+// they finish in, and destroys each awaited result at once: the children
+// finish oldest first, yet the results are destroyed newest first. The
+// requests also go out newest first, so the children wake in that order.
+//@ slow
+//@ opt: O3
+//@ reason: optimized frames must keep the unoptimized program's exit waits, wake order, virtual times and destructor counts
+//@ run-pass
+//@ stdout: cancelled 3
+//@ stdout: cancelled 2
+//@ stdout: cancelled 1
+//@ stdout: finish 1
+//@ stdout: finish 2
+//@ stdout: finish 3
+//@ stdout: drop result 3
+//@ stdout: drop result 2
+//@ stdout: drop result 1
+//@ stdout: failed
+import std.async;
+import std.chrono;
+
+enum job_error { interrupted, invalid };
+
+for concept std::from<job_error, std::async::wait_error> {
+  job_error from(std::async::wait_error error) {
+    return job_error::interrupted;
+  }
+};
+
+thread_local mut int64_t origin = 0;
+
+int64_t elapsed() {
+  return std::async::now().time_since_origin().count() - origin;
+}
+
+expected<int32_t, job_error> check(int32_t value) {
+  if (value > 0) {
+    return value;
+  }
+  return unexpected(job_error::invalid);
+}
+
+class Result {
+  int32_t id;
+public:
+  Result(int32_t id) : id(id) {}
+  ~Result() {
+    std::print("drop result ");
+    std::println(this.id);
+  }
+};
+
+// The children finish in declaration order, the opposite of the order the
+// exit waits for them: each yields once per id after its sleep is cancelled.
+async Result worker(int32_t id) {
+  auto slept = await std::async::sleep(std::chrono::seconds(10));
+  std::print(slept.has_value() ? "slept " : "cancelled ");
+  std::println(id);
+  for (mut int32_t step = 0; step < id; step += 1) {
+    await std::async::yield_now();
+  }
+  std::print("finish ");
+  std::println(id);
+  Result result{id};
+  return result;
+}
+
+async expected<int32_t, job_error> parent(int32_t input) {
+  auto first = worker(1);
+  auto second = worker(2);
+  auto third = worker(3);
+  int32_t value = ?check(input);
+  Result c = await third;
+  Result b = await second;
+  Result a = await first;
+  return value;
+}
+
+async int32_t top() {
+  auto result = await parent(0);
+  std::println(result.has_value() ? "returned" : "failed");
+  return result.has_value() ? 1 : 0;
+}
+
+int main() {
+  return std::async::run_with_virtual_clock(top());
+}

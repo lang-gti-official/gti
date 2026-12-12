@@ -135,6 +135,14 @@ void operatorPrecedence() {
          "modulo and shifts should integrate with arithmetic precedence");
   expect(printed(lexer, "~1 * 2") == "(* (~ 1) 2)",
          "bitwise complement should bind as a unary operator");
+  // Draft RFC 0015: `await` is a prefix operator sharing the precedence of
+  // the other prefix operators, so `?await x` is `?(await x)`.
+  expect(printed(lexer, "?await pending") == "(? (await pending))",
+         "prefix '?' should apply to the result of a prefix 'await'");
+  expect(printed(lexer, "await left + right") == "(+ (await left) right)",
+         "'await' should bind tighter than binary arithmetic");
+  expect(printed(lexer, "await") == "<error>",
+         "'await' without an operand should be rejected");
   expect(printed(lexer, "1 > > 2") == "<error>",
          "spaced angle tokens should not become a shift operator");
   expect(printed(lexer, "value *= 2") == "(*= value 2)",

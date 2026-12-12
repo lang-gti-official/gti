@@ -789,6 +789,56 @@ int main() { return late.read() - 1; }
 }
 
 NATIVE_ONLY = {
+    # Draft RFC 0015 async frames: the C++ backend generates no frames.
+    # Ramps, resume dispatch, suspension, completion waking a waiting
+    # awaiter, and the std.async run queue's waker links.
+    "async-frames": r'''
+import std.async;
+async int answer(int base) {
+  await std::async::yield_now();
+  return base + 1;
+}
+async int both() {
+  std::task<int> first = answer(1);
+  std::task<int> second = answer(2);
+  int a = await first;
+  int b = await second;
+  return a * 10 + b;
+}
+async void nothing() { await std::async::yield_now(); }
+int main() {
+  std::async::run(nothing());
+  return std::async::run(both()) == 23 ? 0 : 1;
+}
+''',
+    # Async slice 3g task groups: the group token's inttoptr/ptrtoint
+    # handle, releasing a task into a group and adopting it back, and the
+    # header's sibling and group fields the std.async registry links through.
+    "async-task-groups": r'''
+import std.async;
+import std.optional;
+async int answer(int base) {
+  await std::async::yield_now();
+  return base + 1;
+}
+async int drained() {
+  mut std::async::task_group<int> group{};
+  group.spawn(answer(1));
+  group.spawn(answer(2));
+  group.spawn(answer(3));
+  mut int total = 0;
+  while (true) {
+    std::optional<int> item = await group.next();
+    if (!item.has_value()) { break; }
+    total = total * 10 + item.value();
+  }
+  await std::move(group);
+  return total;
+}
+int main() {
+  return std::async::run(drained()) == 234 ? 0 : 1;
+}
+''',
     # The C++ vocabulary also rejects this array-field transfer. Native
     # execution must nevertheless retire each moved source element's state.
     "move-array-field": r'''

@@ -1043,6 +1043,37 @@ void Lexer::rawString() {
   line += newlines;
 }
 
+namespace {
+
+// A path-segment keyword is a name after an `IDENTIFIER ::` pair, any
+// component of the owner-local name in a `module` header, and a component
+// after the first of an `import` path. Only the preceding tokens decide, so
+// every token consumer (parser, loader, formatter, LSP) sees one
+// classification.
+bool continuesPath(const std::vector<Token> &tokens) {
+  const std::size_t count = tokens.size();
+  if (count >= 1 && tokens[count - 1].kind == TokenKind::MODULE)
+    return true;
+  if (count < 2)
+    return false;
+  if (tokens[count - 1].kind == TokenKind::SCOPE)
+    return tokens[count - 2].kind == TokenKind::IDENTIFIER;
+  if (tokens[count - 1].kind != TokenKind::DOT)
+    return false;
+  for (std::size_t at = count - 1; at >= 2; at -= 2) {
+    if (tokens[at - 1].kind != TokenKind::IDENTIFIER)
+      return false;
+    const TokenKind before = tokens[at - 2].kind;
+    if (before == TokenKind::IMPORT || before == TokenKind::MODULE)
+      return true;
+    if (before != TokenKind::DOT)
+      return false;
+  }
+  return false;
+}
+
+} // namespace
+
 void Lexer::identifier() {
   while (isAlphaNumeric(peek())) {
     advance();
@@ -1053,7 +1084,9 @@ void Lexer::identifier() {
                         "compiler-generated names.");
   }
   if (const auto type = keywords.find(text); type != keywords.end()) {
-    addToken(type->second);
+    addToken(isPathSegmentKeyword(type->second) && continuesPath(tokens)
+                 ? TokenKind::IDENTIFIER
+                 : type->second);
   } else if (isCppReservedIdentifier(text)) {
     addToken(TokenKind::CPP_RESERVED);
   } else {

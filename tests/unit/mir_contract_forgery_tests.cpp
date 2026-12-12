@@ -12,6 +12,7 @@
 // their source-level assertions run again beside the forgeries; their GTI
 // sources are also tests/ui cases. Each namespace keeps its origin's helpers;
 // the shared fixture helpers of compiler_test_fixture.h are at file scope.)
+#include "../../src/compiler/mir_borrow_audits.h"
 #include "../../src/compiler/mir_storage_effects.h"
 #include "../llvm_backend_test_support.h"
 #include "../lowered_program_test_support.h"
@@ -19,6 +20,7 @@
 #include "gti/ast_printer.h"
 #include "gti/backend.h"
 #include "gti/binary_float.h"
+#include "gti/driver/compilation.h"
 #include "gti/executable_path.h"
 #include "gti/format_config.h"
 #include "gti/formatter.h"
@@ -52,6 +54,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -3286,4 +3289,3156 @@ int main() { Cell x{1}; Cell y{2}; return relay(x,y); }
   }
   expect(exercised, "forgery selects another typed projected referent");
   return ::failures == 0 ? 0 : 1;
+}
+
+// Draft RFC 0015, async slice 1: an async body's MIR before frame lowering.
+// `await` lowers to the await_suspend report, a branch, a Suspend edge into
+// the resume block, and await_resume there; the verifier owns where Suspend
+// and the frame's waker may appear, and that no normal path destroys a task
+// that may still be owned.
+namespace async_suspend {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+constexpr std::string_view source = R"(
+import std.async;
+struct Reply {
+  int32_t code;
+};
+async Reply answer() {
+  Reply reply{.code = 42};
+  return reply;
+}
+async int32_t forward(std::task<Reply> pending) {
+  Reply reply = await pending;
+  return reply.code + 1;
+}
+int main() { return 0; }
+)";
+
+lang::FrontendResult analyze(lang::FrontendOptions options = {}) {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend(std::move(options))
+      .analyze("/tmp/gti-async-suspend/main.gti", std::string(source),
+               {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+// The async body that awaits, and its suspending block.
+struct Await {
+  lang::MirBody *body = nullptr;
+  lang::MirBlock *suspend = nullptr;
+};
+
+Await findAwait(lang::MirProgram &program) {
+  for (const auto address : lang::enumerateMirBodyAddresses(program)) {
+    auto *body = lang::findMirBody(program, address);
+    if (body == nullptr || !body->async)
+      continue;
+    for (auto &block : body->blocks)
+      if (block.terminator.kind == lang::MirTerminatorKind::Suspend)
+        return {body, &block};
+  }
+  return {};
+}
+
+lang::MirInstruction *findWaker(lang::MirBody &body) {
+  for (auto &block : body.blocks)
+    for (auto &instruction : block.instructions)
+      if (instruction.kind == lang::MirInstructionKind::AsyncCurrentWaker)
+        return &instruction;
+  return nullptr;
+}
+
+void verifiedSuspendForm() {
+  const lang::FrontendResult frontend = analyze();
+  expect(frontend.canGenerateCode(), "async fixture reaches verified MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  lang::MirProgram program = frontend.mir;
+  const Await await = findAwait(program);
+  expect(await.body != nullptr && findWaker(*await.body) != nullptr,
+         "an await lowers to a Suspend edge and the frame's waker");
+  if (await.body == nullptr)
+    return;
+  const std::string printed = lang::MirPrinter().print(*await.body);
+  expect(printed.find(" async=1 ") != std::string::npos &&
+             printed.find("async-current-waker") != std::string::npos,
+         "the printed async body names itself and its waker");
+  expect(lang::verifyMirProgram(program).valid(),
+         "the unmodified async program verifies");
+
+  lang::MirProgram synchronous = frontend.mir;
+  if (auto found = findAwait(synchronous); found.body != nullptr)
+    found.body->async = false;
+  expect(!lang::verifyMirProgram(synchronous).valid(),
+         "MIR rejects Suspend and the waker in a body that is not async");
+
+  lang::MirProgram failing = frontend.mir;
+  if (auto found = findAwait(failing);
+      found.suspend != nullptr && !found.body->failureRecords.empty())
+    found.suspend->activeFailure = found.body->failureRecords.front().id;
+  else
+    expect(false, "the async fixture has a failure record to forge with");
+  expect(!lang::verifyMirProgram(failing).valid(),
+         "MIR rejects a suspension inside failure cleanup");
+
+  lang::MirProgram detached = frontend.mir;
+  if (auto found = findAwait(detached); found.suspend != nullptr)
+    for (auto &block : found.body->blocks)
+      if (block.terminator.kind == lang::MirTerminatorKind::Branch &&
+          block.terminator.target == found.suspend->id)
+        block.terminator.hirValue += 1;
+  expect(!lang::verifyMirProgram(detached).valid(),
+         "MIR rejects a suspension that does not follow its await's report");
+
+  lang::MirProgram retyped = frontend.mir;
+  if (auto found = findAwait(retyped); found.body != nullptr)
+    if (auto *waker = findWaker(*found.body))
+      waker->info.type = lang::SemanticType::Int32;
+  expect(!lang::verifyMirProgram(retyped).valid(),
+         "MIR rejects a frame waker without the waker capability");
+
+  // A task parameter that await_resume no longer consumes is still owned
+  // where the body destroys it.
+  lang::MirProgram kept = frontend.mir;
+  bool forged = false;
+  for (const auto address : lang::enumerateMirBodyAddresses(kept)) {
+    auto *body = lang::findMirBody(kept, address);
+    if (body == nullptr || !body->async)
+      continue;
+    for (const auto &obligation : body->dropObligations)
+      if (obligation.initiallyActive)
+        for (auto &block : body->blocks)
+          for (auto &instruction : block.instructions)
+            for (auto &operand : instruction.operands)
+              if (operand.kind == lang::MirOperandKind::Move &&
+                  operand.place == obligation.place) {
+                operand.kind = lang::MirOperandKind::Copy;
+                forged = true;
+              }
+    if (forged) {
+      expect(lang::firstMirLiveTaskDrop(kept, *body, address).has_value(),
+             "the task audit finds the still-owned task parameter");
+      break;
+    }
+  }
+  expect(forged && !lang::verifyMirProgram(kept).valid(),
+         "MIR rejects a normal-path drop of a task that may still be owned");
+}
+
+// An artifact that would carry an async body but has no run queue (the
+// program does not import std.async) stops at the code-generation boundary
+// with a diagnostic, not an internal error: optimization lowers the frame,
+// and no backend ever receives a frame without a completion target.
+void artifactStopsAtCodeGeneration() {
+  // Without std.async a unit cannot await, but it can still declare async
+  // functions.
+  constexpr std::string_view unqueued = R"(
+struct Reply {
+  int32_t code;
+};
+async Reply answer() {
+  Reply reply{.code = 42};
+  return reply;
+}
+int main() { return 0; }
+)";
+  gti_test::TemporaryDirectory temporary("gti-async-artifact");
+  const std::filesystem::path entry = temporary.root() / "main.gti";
+  std::ofstream(entry) << unqueued;
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  const lang::driver::CompilationRequest request(
+      entry, lang::standardLibraryLayout(standardLibrary),
+      lang::TargetInfo::host(), lang::OptimizationLevel::O0,
+      lang::CppStandard::Cpp23);
+  const lang::driver::CompilationResult result =
+      lang::driver::compileToMir(request.withApplicationBodies());
+  const bool stopped = std::any_of(
+      result.diagnostics.begin(), result.diagnostics.end(),
+      [](const lang::Diagnostic &diagnostic) {
+        return diagnostic.code == "GTI-S2131" &&
+               diagnostic.message.find("import std.async") != std::string::npos;
+      });
+  expect(stopped && !result.succeeded() && !result.artifact,
+         "an async body without a run queue stops the artifact with "
+         "GTI-S2131");
+  expect(result.mirErrors.empty() &&
+             std::none_of(result.diagnostics.begin(), result.diagnostics.end(),
+                          [](const lang::Diagnostic &diagnostic) {
+                            return diagnostic.code.starts_with("GTI-B");
+                          }),
+         "stopping an async artifact is not an internal error");
+}
+
+} // namespace
+} // namespace async_suspend
+
+GTI_UNIT_TEST(async_suspend_verifier_mutations) {
+  async_suspend::verifiedSuspendForm();
+  async_suspend::artifactStopsAtCodeGeneration();
+  return async_suspend::failures == 0 ? 0 : 1;
+}
+
+// Draft RFC 0015, slice 3f: a `?` exit from an async function cancels and
+// waits for every task its bindings definitely own. HIR gives the
+// propagation generated await_cancel calls and source-less awaits, each its
+// own full expression; MIR lowers them on the residual path with the
+// ordinary await lowering, so the exit suspends like any await and the frame
+// transform keeps those suspensions as ordinary states.
+namespace async_exit_waits {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+constexpr std::string_view source = R"(
+import std.async;
+struct Reply {
+  int32_t code;
+};
+async Reply answer() {
+  await std::async::yield_now();
+  Reply reply{.code = 42};
+  return reply;
+}
+expected<int32_t, int32_t> check(int32_t value) {
+  if (value > 0) return value;
+  return unexpected(value);
+}
+async expected<int32_t, int32_t> exits(int32_t input) {
+  std::task<Reply> first = answer();
+  std::task<Reply> second = answer();
+  int32_t value = ?check(input);
+  Reply later = await second;
+  Reply earlier = await first;
+  return value + later.code + earlier.code;
+}
+int main() { return 0; }
+)";
+
+lang::FrontendResult analyze() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-exit-waits/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+// The `exits` instance: its HIR body, its MIR address, its propagation's
+// generated waits (cancels then awaits) and the bindings they name.
+struct ExitWaits {
+  const lang::HirBody *body = nullptr;
+  lang::MirBodyAddress address;
+  std::vector<lang::HirValueId> waits;
+  lang::HirBindingId first = 0;
+  lang::HirBindingId second = 0;
+};
+
+ExitWaits findExitWaits(const lang::FrontendResult &frontend) {
+  ExitWaits found;
+  for (const auto &instance : frontend.hir.functionInstances()) {
+    if (!instance.async)
+      continue;
+    for (const auto &value : instance.body.values)
+      if (value.propagation && !value.propagation->exitWaits.empty()) {
+        found.body = &instance.body;
+        found.address = {.kind = lang::MirBodyKind::Function,
+                         .owner = instance.id};
+        found.waits = value.propagation->exitWaits;
+      }
+    if (found.body != nullptr) {
+      for (const auto &binding : instance.body.bindings)
+        if (binding.variable != nullptr) {
+          if (binding.variable->name().lexeme == "first")
+            found.first = binding.id;
+          if (binding.variable->name().lexeme == "second")
+            found.second = binding.id;
+        }
+      break;
+    }
+  }
+  return found;
+}
+
+// The block whose Suspend terminator belongs to HIR await `await`.
+lang::MirBlock *suspendOf(lang::MirBody &body, lang::HirValueId await) {
+  for (auto &block : body.blocks)
+    if (block.terminator.kind == lang::MirTerminatorKind::Suspend &&
+        block.terminator.hirValue == await)
+      return &block;
+  return nullptr;
+}
+
+// The binding whose place the await's operand moves.
+lang::HirBindingId movedBinding(const lang::MirBody &body,
+                                const lang::HirBody &hir,
+                                lang::HirValueId await) {
+  const lang::HirValue *value = hir.findValue(await);
+  if (value == nullptr || !value->await)
+    return 0;
+  for (const auto &block : body.blocks)
+    for (const auto &instruction : block.instructions)
+      if (instruction.hirValue == value->await->operand)
+        for (const auto &operand : instruction.operands)
+          if (operand.kind == lang::MirOperandKind::Move)
+            if (const auto *place = body.findPlace(operand.place))
+              return place->binding;
+  return 0;
+}
+
+void generatedShape(const lang::FrontendResult &frontend) {
+  const ExitWaits exit = findExitWaits(frontend);
+  expect(exit.body != nullptr && exit.waits.size() == 4,
+         "the `?` exit has two cancels and two awaits");
+  if (exit.body == nullptr || exit.waits.size() != 4)
+    return;
+  for (std::size_t index = 0; index < exit.waits.size(); ++index) {
+    const lang::HirValue *wait = exit.body->findValue(exit.waits[index]);
+    expect(wait != nullptr && wait->source == nullptr &&
+               wait->kind == (index < 2 ? lang::HirValueKind::Call
+                                        : lang::HirValueKind::Await),
+           "cancels come first, then awaits, all without a source");
+  }
+  lang::MirProgram program = frontend.mir;
+  lang::MirBody *body = lang::findMirBody(program, exit.address);
+  expect(body != nullptr && body->async, "the exit body is async MIR");
+  if (body == nullptr)
+    return;
+  const lang::MirBlock *later = suspendOf(*body, exit.waits[2]);
+  const lang::MirBlock *earlier = suspendOf(*body, exit.waits[3]);
+  expect(later != nullptr && earlier != nullptr && later->id < earlier->id &&
+             later->activeFailure == 0 && earlier->activeFailure == 0,
+         "each generated await suspends on the normal residual path");
+  expect(movedBinding(*body, *exit.body, exit.waits[2]) == exit.second &&
+             movedBinding(*body, *exit.body, exit.waits[3]) == exit.first &&
+             exit.first != 0 && exit.second != 0,
+         "the waits run in reverse declaration order");
+  expect(lang::verifyMirProgram(program).valid(),
+         "the unmodified exit program verifies");
+  expect(!lang::firstMirLiveTaskDrop(program, *body, exit.address),
+         "no task is still owned where the exit leaves its scopes");
+
+  // Frame lowering keeps the exit's suspensions as ordinary states: two on
+  // the residual path and two for the written awaits.
+  const lang::OptimizedProgram optimized = lang::OptimizationPipeline().run(
+      lang::OptimizationRequest{.hir = frontend.hir,
+                                .mir = frontend.mir,
+                                .level = lang::OptimizationLevel::O0,
+                                .target = lang::TargetInfo::host()});
+  expect(optimized.valid(), "the exit program lowers and verifies");
+  bool lowered = false;
+  for (const auto &function : optimized.mir.functionInstances())
+    if (function.async && function.id == exit.address.owner) {
+      lowered = true;
+      expect(function.async->frame.states.size() == 4,
+             "the lowered frame has one state per suspension, the exit's "
+             "included");
+    }
+  expect(lowered, "the exit function has a lowered frame");
+}
+
+void forgedExitWaits(const lang::FrontendResult &frontend) {
+  const ExitWaits exit = findExitWaits(frontend);
+  if (exit.body == nullptr || exit.waits.size() != 4)
+    return;
+  const lang::HirValue *await = exit.body->findValue(exit.waits[2]);
+  {
+    // The generated await no longer moves its task: the scope exit after it
+    // destroys a task that is still owned.
+    lang::MirProgram program = frontend.mir;
+    lang::MirBody *body = lang::findMirBody(program, exit.address);
+    bool forged = false;
+    if (body != nullptr && await != nullptr && await->await)
+      for (auto &block : body->blocks)
+        for (auto &instruction : block.instructions)
+          if (instruction.hirValue == await->await->operand)
+            for (auto &operand : instruction.operands)
+              if (operand.kind == lang::MirOperandKind::Move) {
+                operand.kind = lang::MirOperandKind::Copy;
+                forged = true;
+              }
+    expect(forged && body != nullptr &&
+               lang::firstMirLiveTaskDrop(program, *body, exit.address)
+                   .has_value(),
+           "the task audit finds the task an exit wait left owned");
+    expect(forged && !lang::verifyMirProgram(program).valid(),
+           "MIR rejects an exit that destroys a task it did not wait for");
+  }
+  {
+    // A generated wait moved into failure cleanup, which cannot suspend.
+    lang::MirProgram program = frontend.mir;
+    lang::MirBody *body = lang::findMirBody(program, exit.address);
+    lang::MirBlock *suspend =
+        body == nullptr ? nullptr : suspendOf(*body, exit.waits[2]);
+    if (suspend != nullptr && !body->failureRecords.empty())
+      suspend->activeFailure = body->failureRecords.front().id;
+    else
+      expect(false, "the exit fixture has a failure record to forge with");
+    expect(!lang::verifyMirProgram(program).valid(),
+           "MIR rejects an exit wait that suspends inside failure cleanup");
+  }
+}
+
+} // namespace
+} // namespace async_exit_waits
+
+GTI_UNIT_TEST(async_propagation_exit_waits) {
+  const lang::FrontendResult frontend = async_exit_waits::analyze();
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  async_exit_waits::expect(frontend.canGenerateCode(),
+                           "the exit-wait fixture reaches verified MIR");
+  if (!frontend.canGenerateCode())
+    return 1;
+  async_exit_waits::generatedShape(frontend);
+  async_exit_waits::forgedExitWaits(frontend);
+  return async_exit_waits::failures == 0 ? 0 : 1;
+}
+
+// Draft RFC 0015, async slice 1c: frame lowering. The optimizer lowers every
+// async body at every level into its frame's resume body; the result is
+// verified MIR, and optimization coherence replays the lowering on source
+// MIR. Each forgery below corrupts one fact of a lowered frame.
+namespace lang {
+struct MirProgramTestAccess {
+  static std::vector<MirFunctionInstance> &functions(MirProgram &program) {
+    return program.functions;
+  }
+  static std::vector<MirClassInstance> &classes(MirProgram &program) {
+    return program.classes;
+  }
+  static std::vector<MirLambdaInstance> &lambdas(MirProgram &program) {
+    return program.lambdas;
+  }
+};
+} // namespace lang
+
+namespace async_frames {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+// Locals, a parameter, a reference to a frame local, a call argument staged
+// before an await, a loop around an await, `?await`, a task parameter, a
+// function that never suspends, and loans open across an await: a borrowed
+// fresh call argument and a reserved subscript store.
+constexpr std::string_view source = R"(
+import std.async;
+struct Reply {
+  int32_t code;
+};
+async Reply answer() {
+  Reply reply{.code = 42};
+  return reply;
+}
+async void notify() {}
+async int32_t forward(std::task<Reply> pending) {
+  Reply reply = await pending;
+  return reply.code + 1;
+}
+int32_t combine(int32_t left, Reply right) { return left + right.code; }
+async int32_t several(int32_t base) {
+  mut int32_t first = base + 1;
+  Reply reply = await answer();
+  mut int32_t& alias = first;
+  await notify();
+  alias = alias + reply.code;
+  mut int32_t total = combine(first, await answer());
+  for (mut int32_t index = 0; index < 2; index++) {
+    int32_t step = await forward(answer());
+    total = total + step + base;
+  }
+  return total;
+}
+async expected<int32_t, int32_t> fallible(int32_t input) {
+  if (input > 0) {
+    return input;
+  }
+  return unexpected(input);
+}
+async expected<int32_t, int32_t> propagate(int32_t input) {
+  int32_t value = ?await fallible(input);
+  return value + 1;
+}
+struct Cell {
+  mut int32_t value;
+  mut int32_t& operator[](int32_t index) mut { return this.value; }
+};
+Reply make() {
+  Reply reply{.code = 1};
+  return reply;
+}
+int32_t inspect(Reply& left, int32_t right) { return left.code + right; }
+async int32_t borrows() {
+  mut Cell cell{.value = 0};
+  cell[0] = await forward(answer());
+  return inspect(make(), await forward(answer())) + cell.value;
+}
+async int32_t countdown(int32_t value) {
+  if (value == 0) {
+    return 0;
+  }
+  return await countdown(value - 1) + 1;
+}
+int main() { return 0; }
+)";
+
+lang::FrontendResult analyze() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-frames/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+void printErrors(const lang::MirVerificationResult &result) {
+  for (const auto &error : result.errors)
+    std::cerr << "  error: body " << static_cast<int>(error.bodyKind) << '/'
+              << error.owner << " bb" << error.block << " i"
+              << error.instruction << ": " << error.message << '\n';
+}
+
+lang::OptimizedProgram optimize(const lang::FrontendResult &frontend,
+                                lang::OptimizationLevel level) {
+  return lang::OptimizationPipeline().run(
+      lang::OptimizationRequest{.hir = frontend.hir,
+                                .mir = frontend.mir,
+                                .level = level,
+                                .target = lang::TargetInfo::host()});
+}
+
+void loweredAtEveryLevel(const lang::FrontendResult &frontend) {
+  for (const auto level :
+       {lang::OptimizationLevel::O0, lang::OptimizationLevel::O1,
+        lang::OptimizationLevel::O2, lang::OptimizationLevel::O3}) {
+    const lang::OptimizedProgram optimized = optimize(frontend, level);
+    printErrors(optimized.report.outputVerification);
+    expect(optimized.valid(), "the optimizer lowers and verifies async frames "
+                              "at level " +
+                                  std::to_string(static_cast<int>(level)));
+    std::size_t lowered = 0;
+    std::size_t records = 0;
+    for (const auto &function : optimized.mir.functionInstances()) {
+      if (!function.body.async)
+        continue;
+      expect(function.async.has_value() && function.body.asyncResume,
+             "every async body is lowered");
+      for (const auto &block : function.body.blocks)
+        expect(block.terminator.kind != lang::MirTerminatorKind::Suspend &&
+                   block.terminator.kind !=
+                       lang::MirTerminatorKind::PropagateFailure,
+               "a resume body neither suspends unlowered nor propagates");
+      ++lowered;
+    }
+    for (const auto &record : optimized.report.transformations)
+      records += record.kind == lang::MirTransformKind::AsyncFrame;
+    expect(lowered == 8 && records == lowered,
+           "each async function has one frame-lowering record");
+    const auto verified = lang::verifyMirProgram(optimized.mir);
+    printErrors(verified);
+    expect(verified.valid(), "the lowered program verifies on its own");
+  }
+}
+
+// A lowered program, and the async function to forge in it: the first one
+// that suspends and whose frame holds a slot of `kind`.
+struct Forgery {
+  lang::OptimizedProgram optimized;
+  lang::MirFunctionInstance *function = nullptr;
+};
+
+Forgery forgeable(const lang::FrontendResult &frontend,
+                  lang::MirAsyncSlotKind kind) {
+  Forgery forgery{.optimized = optimize(frontend, lang::OptimizationLevel::O0)};
+  for (auto &function :
+       lang::MirProgramTestAccess::functions(forgery.optimized.mir))
+    if (function.async && !function.async->frame.states.empty() &&
+        std::any_of(function.async->frame.slots.begin(),
+                    function.async->frame.slots.end(),
+                    [&](const lang::MirAsyncSlot &slot) {
+                      return slot.kind == kind;
+                    })) {
+      forgery.function = &function;
+      break;
+    }
+  expect(forgery.function != nullptr,
+         "the fixture has a suspending frame to forge");
+  return forgery;
+}
+
+// The forged program fails verification, with an error naming `expected`.
+void rejected(const lang::MirProgram &program, std::string_view expected,
+              const std::string &message) {
+  const auto result = lang::verifyMirProgram(program);
+  const bool named =
+      std::any_of(result.errors.begin(), result.errors.end(),
+                  [&](const lang::MirVerificationError &error) {
+                    return error.message.find(expected) != std::string::npos;
+                  });
+  if (!named)
+    printErrors(result);
+  expect(!result.valid() && named, message);
+}
+
+// Every state's await has one source location, for a failure report.
+void forgedAwaitLocations(const lang::FrontendResult &frontend) {
+  const auto forge = [&](std::string_view what, auto change) {
+    Forgery forgery = forgeable(frontend, lang::MirAsyncSlotKind::Parameter);
+    if (forgery.function == nullptr)
+      return;
+    auto &locations = forgery.function->body.awaitLocations;
+    expect(!locations.empty(), "the forged frame locates its awaits");
+    change(locations);
+    rejected(forgery.optimized.mir, "no source location of its await",
+             "MIR rejects " + std::string(what));
+  };
+  using Locations = std::vector<lang::MirAwaitLocation>;
+  forge("a state without a location", [](Locations &rows) { rows.clear(); });
+  forge("a location without a line",
+        [](Locations &rows) { rows.front().line = 0; });
+  forge("a location in an unknown source",
+        [](Locations &rows) { rows.front().sourceUnit = 1u << 20; });
+  forge("two locations of one await",
+        [](Locations &rows) { rows.push_back(rows.front()); });
+}
+
+// Residency (RFC 0015 question 6): forged slot tables that leave a root
+// live across a suspension out of the frame, or that put two slots live at
+// once into one storage.
+void forgedResidency(const lang::FrontendResult &frontend) {
+  {
+    // A root whose storage is live across a suspension becomes a stack slot:
+    // its slot leaves the table and its places lose their frame slot.
+    Forgery forgery = forgeable(frontend, lang::MirAsyncSlotKind::Place);
+    bool forged = false;
+    if (forgery.function != nullptr) {
+      auto &slots = forgery.function->async->frame.slots;
+      const auto root = std::find_if(
+          slots.begin(), slots.end(), [](const lang::MirAsyncSlot &slot) {
+            return slot.kind == lang::MirAsyncSlotKind::Place;
+          });
+      const auto index = static_cast<std::uint32_t>(root - slots.begin());
+      slots.erase(root);
+      for (auto &place : forgery.function->body.places)
+        if (place.frameSlot && *place.frameSlot == index)
+          place.frameSlot.reset();
+        else if (place.frameSlot && *place.frameSlot > index)
+          --*place.frameSlot;
+      forged = true;
+    }
+    expect(forged, "the forged frame has a resident root");
+    rejected(forgery.optimized.mir, "which is live across a suspension",
+             "MIR rejects a root live across a suspension left on the stack");
+  }
+  {
+    // Two slots whose storage is live at once share one storage: the first
+    // slot that opened a storage of its own joins the storage before it.
+    Forgery forgery = forgeable(frontend, lang::MirAsyncSlotKind::Place);
+    bool forged = false;
+    if (forgery.function != nullptr) {
+      auto &slots = forgery.function->async->frame.slots;
+      const std::size_t parameters =
+          forgery.function->async->ramp.parameterSlots.size();
+      if (slots.size() > parameters + 1) {
+        const std::uint32_t first = slots[parameters].storage;
+        for (std::size_t index = parameters + 1; index < slots.size(); ++index)
+          if (slots[index].storage > first) {
+            slots[index].storage = first;
+            forged = true;
+            break;
+          }
+      }
+    }
+    expect(forged, "the forged frame has two storages");
+    rejected(forgery.optimized.mir, "share storage while both may be live",
+             "MIR rejects two simultaneously live slots in one storage");
+  }
+  {
+    // A local shares a parameter's storage, which the ramp writes before
+    // the body runs.
+    Forgery forgery = forgeable(frontend, lang::MirAsyncSlotKind::Parameter);
+    bool forged = false;
+    if (forgery.function != nullptr) {
+      auto &slots = forgery.function->async->frame.slots;
+      const std::size_t parameters =
+          forgery.function->async->ramp.parameterSlots.size();
+      if (parameters > 0 && slots.size() > parameters) {
+        slots[parameters].storage = slots[0].storage;
+        forged = true;
+      }
+    }
+    expect(forged, "the forged frame has a parameter and a local slot");
+    rejected(forgery.optimized.mir, "share storage while both may be live",
+             "MIR rejects a local sharing a parameter's storage");
+  }
+  {
+    // Storage the derivation shares is split: the table no longer matches
+    // the one the body re-derives.
+    Forgery forgery{.optimized =
+                        optimize(frontend, lang::OptimizationLevel::O0)};
+    bool forged = false;
+    for (auto &function :
+         lang::MirProgramTestAccess::functions(forgery.optimized.mir)) {
+      if (!function.async || forged)
+        continue;
+      auto &slots = function.async->frame.slots;
+      std::uint32_t storages = 0;
+      for (const auto &slot : slots)
+        storages = std::max(storages, slot.storage + 1);
+      std::set<std::uint32_t> seen;
+      for (auto &slot : slots)
+        if (!seen.insert(slot.storage).second) {
+          slot.storage = storages;
+          forgery.function = &function;
+          forged = true;
+          break;
+        }
+    }
+    expect(forged, "the fixture shares a frame storage");
+    rejected(forgery.optimized.mir, "is not in its storage",
+             "MIR rejects a slot moved out of its derived storage");
+  }
+}
+
+// Child-frame placement (RFC 0015 question 6, slice 6 phase 1b): the frame
+// of a directly awaited call lives in its caller's frame. A forged table
+// that inlines a task the body moves, a call that closes a recursion cycle,
+// a frame in a synchronous caller, or that heap-allocates a frame the rule
+// places inline, is rejected.
+void forgedPlacement(const lang::FrontendResult &frontend) {
+  // The function whose calls include one placed as `placement`, and that
+  // call.
+  struct Placed {
+    lang::OptimizedProgram optimized;
+    lang::MirFunctionInstance *function = nullptr;
+    lang::MirAsyncCall *call = nullptr;
+  };
+  const auto placed = [&](lang::MirAsyncPlacement placement) {
+    Placed found{.optimized = optimize(frontend, lang::OptimizationLevel::O0)};
+    for (auto &function :
+         lang::MirProgramTestAccess::functions(found.optimized.mir)) {
+      if (!function.async || found.call != nullptr)
+        continue;
+      for (auto &call : function.async->frame.calls)
+        if (call.placement == placement && found.call == nullptr) {
+          found.function = &function;
+          found.call = &call;
+        }
+    }
+    expect(found.call != nullptr, "the fixture places a call as forged");
+    return found;
+  };
+  // Inlines `call`: a child-frame slot of its own storage, after every slot.
+  const auto inlineCall = [](lang::MirFunctionInstance &function,
+                             lang::MirAsyncCall &call) {
+    auto &slots = function.async->frame.slots;
+    std::uint32_t storages = 0;
+    for (const auto &slot : slots)
+      storages = std::max(storages, slot.storage + 1);
+    lang::MirValueId result = 0;
+    lang::SemanticType type = lang::SemanticType::Unknown;
+    for (const auto &block : function.body.blocks)
+      for (const auto &instruction : block.instructions)
+        if (instruction.id == call.instruction && instruction.result) {
+          result = *instruction.result;
+          type = instruction.info.type;
+        }
+    call.placement = lang::MirAsyncPlacement::Inline;
+    call.slot = static_cast<std::uint32_t>(slots.size());
+    slots.push_back({.kind = lang::MirAsyncSlotKind::ChildFrame,
+                     .value = result,
+                     .callee = call.callee,
+                     .instruction = call.instruction,
+                     .type = type,
+                     .storage = storages});
+  };
+  {
+    // `forward(answer())` moves answer's task into forward's frame.
+    Placed forgery = placed(lang::MirAsyncPlacement::Moved);
+    if (forgery.call != nullptr)
+      inlineCall(*forgery.function, *forgery.call);
+    rejected(forgery.optimized.mir,
+             "inline, but the rule places it on the heap: its task leaves",
+             "MIR rejects an inline frame for a moved task");
+  }
+  {
+    // `await countdown(value - 1)` inside countdown.
+    Placed forgery = placed(lang::MirAsyncPlacement::Recursive);
+    if (forgery.call != nullptr)
+      inlineCall(*forgery.function, *forgery.call);
+    rejected(forgery.optimized.mir,
+             "inline, but the rule places it on the heap: it closes a cycle",
+             "MIR rejects an inline frame on a recursion cycle");
+  }
+  {
+    // A call the rule places inline allocates its frame instead.
+    Placed forgery = placed(lang::MirAsyncPlacement::Inline);
+    if (forgery.call != nullptr) {
+      auto &slots = forgery.function->async->frame.slots;
+      slots.erase(slots.begin() + forgery.call->slot);
+      forgery.call->placement = lang::MirAsyncPlacement::Moved;
+      forgery.call->slot = 0;
+    }
+    rejected(forgery.optimized.mir, "but the rule places it inline",
+             "MIR rejects a heap frame the rule places inline");
+  }
+  {
+    // A synchronous caller cannot hold a child frame: give `main` the frame
+    // record, inline call included, of an async caller.
+    Placed forgery = placed(lang::MirAsyncPlacement::Inline);
+    bool forged = false;
+    if (forgery.call != nullptr)
+      for (auto &function :
+           lang::MirProgramTestAccess::functions(forgery.optimized.mir))
+        if (!function.body.async && !function.async &&
+            function.entryKind != lang::ProgramEntryKind::None && !forged) {
+          function.async = forgery.function->async;
+          forged = true;
+        }
+    expect(forged, "the fixture has a synchronous entry to forge");
+    rejected(forgery.optimized.mir, "does not describe its resume body",
+             "MIR rejects a child frame in a synchronous caller");
+  }
+}
+
+void forgedFrames(const lang::FrontendResult &frontend) {
+  {
+    // A value live across a suspension loses its frame slot.
+    Forgery forgery = forgeable(frontend, lang::MirAsyncSlotKind::Value);
+    if (forgery.function != nullptr) {
+      auto &slots = forgery.function->async->frame.slots;
+      slots.erase(std::find_if(
+          slots.begin(), slots.end(), [](const lang::MirAsyncSlot &slot) {
+            return slot.kind == lang::MirAsyncSlotKind::Value;
+          }));
+      rejected(forgery.optimized.mir, "frame slot",
+               "MIR rejects a frame that does not spill a crossing value");
+    }
+  }
+  {
+    // A place of a frame-resident root is stored outside the frame.
+    Forgery forgery = forgeable(frontend, lang::MirAsyncSlotKind::Place);
+    bool dropped = false;
+    if (forgery.function != nullptr)
+      for (auto &place : forgery.function->body.places)
+        if (place.frameSlot && !dropped) {
+          place.frameSlot.reset();
+          dropped = true;
+        }
+    expect(dropped, "the forged frame has a slotted place");
+    rejected(forgery.optimized.mir, "frame slot",
+             "MIR rejects a live place dropped from its frame slot");
+  }
+  {
+    // A suspension stores another state than the one its resume block has.
+    Forgery forgery = forgeable(frontend, lang::MirAsyncSlotKind::Place);
+    bool forged = false;
+    if (forgery.function != nullptr)
+      for (auto &block : forgery.function->body.blocks)
+        if (block.terminator.kind == lang::MirTerminatorKind::SuspendReturn &&
+            !forged) {
+          auto &store = block.instructions.back();
+          store.operands.front().literal = lang::Literal{std::uint64_t{0}};
+          forged = true;
+        }
+    expect(forged, "the forged frame has a suspension");
+    rejected(forgery.optimized.mir, "state",
+             "MIR rejects a suspension that stores the wrong state");
+  }
+  {
+    // A suspension is left unlowered in the resume body.
+    Forgery forgery = forgeable(frontend, lang::MirAsyncSlotKind::Place);
+    bool forged = false;
+    if (forgery.function != nullptr)
+      for (auto &block : forgery.function->body.blocks)
+        if (block.terminator.kind == lang::MirTerminatorKind::SuspendReturn &&
+            !forged) {
+          block.instructions.pop_back();
+          block.terminator.kind = lang::MirTerminatorKind::Suspend;
+          forged = true;
+        }
+    rejected(forgery.optimized.mir, "uspen",
+             "MIR rejects a Suspend left in a resume body");
+  }
+  {
+    // The ramp does not move each parameter into its own slot.
+    Forgery forgery = forgeable(frontend, lang::MirAsyncSlotKind::Parameter);
+    if (forgery.function != nullptr)
+      forgery.function->async->ramp.parameterSlots.clear();
+    rejected(forgery.optimized.mir, "ramp",
+             "MIR rejects a ramp that drops a parameter");
+  }
+}
+
+void forgedReplay(const lang::FrontendResult &frontend) {
+  const lang::OptimizedProgram optimized =
+      optimize(frontend, lang::OptimizationLevel::O0);
+  expect(lang::verifyMirOptimizationCoherence(optimized.sourceMir,
+                                              optimized.mir,
+                                              optimized.report.transformations)
+             .valid(),
+         "frame lowering replays from source MIR");
+
+  // A frame-lowering record the source does not replay to.
+  std::vector<lang::MirTransformRecord> records =
+      optimized.report.transformations;
+  const auto frame = std::find_if(
+      records.begin(), records.end(), [](const lang::MirTransformRecord &r) {
+        return r.kind == lang::MirTransformKind::AsyncFrame;
+      });
+  if (frame != records.end())
+    frame->relatedBlocks.push_back(frame->block);
+  const auto missing = lang::verifyMirOptimizationCoherence(
+      optimized.sourceMir, optimized.mir, records);
+  expect(!missing.valid() &&
+             std::any_of(missing.errors.begin(), missing.errors.end(),
+                         [](const lang::MirVerificationError &error) {
+                           return error.message.find("do not replay") !=
+                                  std::string::npos;
+                         }),
+         "coherence rejects a frame record that does not replay");
+
+  // A lowered frame that differs from the one the source replays to: its
+  // slots are reordered.
+  lang::MirProgram reordered = optimized.mir;
+  bool forged = false;
+  for (auto &function : lang::MirProgramTestAccess::functions(reordered))
+    if (function.async && function.async->frame.slots.size() > 1 && !forged) {
+      std::swap(function.async->frame.slots.front(),
+                function.async->frame.slots.back());
+      forged = true;
+    }
+  expect(forged && !lang::verifyMirOptimizationCoherence(
+                        optimized.sourceMir, reordered,
+                        optimized.report.transformations)
+                        .valid(),
+         "coherence rejects a lowered frame the source does not replay to");
+}
+
+} // namespace
+} // namespace async_frames
+
+// Draft RFC 0015, async slices 1e and 3d: the completion hook. Every async
+// function names std.async's `gti_internal::async_completed` by its
+// declaration identity in that standard unit, never by a name a program
+// could also declare; every frame calls it when its body returns. The frame
+// header's fields are read and written only through plain accessors, each
+// bound to its own prelude declaration.
+namespace async_completion {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+constexpr std::string_view queued = R"(
+import std.async;
+async int32_t answer() { return 42; }
+async int32_t outer() { return await answer(); }
+int main() { return std::async::run(outer()) == 42 ? 0 : 1; }
+)";
+
+// The same spelling, declared by the program, which does not import
+// std.async: its async functions are not bound to it.
+constexpr std::string_view spoofed = R"(
+namespace gti_internal {
+  void async_completed(gti_internal::async_waker frame) {}
+}
+async int32_t answer() { return 42; }
+int main() { return 0; }
+)";
+
+lang::FrontendResult analyze(std::string_view source) {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-completion/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+bool names(const lang::MirVerificationResult &result,
+           std::string_view expected) {
+  return std::any_of(result.errors.begin(), result.errors.end(),
+                     [&](const lang::MirVerificationError &error) {
+                       return error.message.find(expected) != std::string::npos;
+                     });
+}
+
+void boundByIdentity() {
+  lang::FrontendResult frontend = analyze(queued);
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(), "the run-queue fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  std::optional<lang::HirFunctionInstanceId> target;
+  std::size_t async = 0;
+  for (const auto &function : frontend.mir.functionInstances()) {
+    if (!function.body.async)
+      continue;
+    ++async;
+    expect(function.asyncCompletionTarget.has_value() &&
+               (!target || *target == *function.asyncCompletionTarget),
+           "every async function names the one completion hook");
+    if (function.asyncCompletionTarget)
+      target = function.asyncCompletionTarget;
+  }
+  expect(async == 2 && target.has_value(),
+         "the fixture's two async functions are bound");
+  const auto verified = lang::verifyMirProgram(frontend.mir);
+  expect(verified.valid(), "the bound program verifies");
+  if (!target)
+    return;
+  const lang::MirFunctionInstance *hook =
+      frontend.mir.findFunctionInstance(*target);
+  expect(hook != nullptr && hook->parameterTypes.size() == 1 &&
+             hook->returnType == lang::SemanticType::Void && !hook->body.async,
+         "the hook takes the completed frame and returns void");
+
+  // A forged target: the async function itself, then functions of other
+  // signatures: the entry (no parameters, int32_t) and a one-parameter void
+  // function that does not take a waker.
+  auto &functions = lang::MirProgramTestAccess::functions(frontend.mir);
+  lang::MirFunctionInstance *forged = nullptr;
+  std::optional<lang::HirFunctionInstanceId> entry;
+  std::optional<lang::HirFunctionInstanceId> nonWaker;
+  for (auto &function : functions) {
+    if (function.body.async && forged == nullptr)
+      forged = &function;
+    if (function.entryKind != lang::ProgramEntryKind::None)
+      entry = function.id;
+    if (!nonWaker && hook != nullptr && !function.body.async &&
+        function.returnType == lang::SemanticType::Void &&
+        function.parameterTypes.size() == 1 &&
+        function.parameterTypes.front() != hook->parameterTypes.front())
+      nonWaker = function.id;
+  }
+  const auto rejects =
+      [&](std::optional<lang::HirFunctionInstanceId> replacement,
+          const std::string &message) {
+        const auto saved = forged->asyncCompletionTarget;
+        forged->asyncCompletionTarget = replacement;
+        expect(names(lang::verifyMirProgram(frontend.mir), "completion target"),
+               message);
+        forged->asyncCompletionTarget = saved;
+      };
+  rejects(forged->id, "MIR rejects an async function completing into itself");
+  expect(entry.has_value(), "the fixture has an entry function");
+  if (entry)
+    rejects(*entry, "MIR rejects a completion target of another signature");
+  expect(nonWaker.has_value(), "the fixture has a one-parameter void function "
+                               "that takes no waker");
+  if (nonWaker)
+    rejects(*nonWaker, "MIR rejects a completion hook that takes no waker");
+}
+
+lang::OptimizedProgram lowered(const lang::FrontendResult &frontend) {
+  return lang::OptimizationPipeline().run(
+      lang::OptimizationRequest{.hir = frontend.hir,
+                                .mir = frontend.mir,
+                                .level = lang::OptimizationLevel::O0,
+                                .target = lang::TargetInfo::host()});
+}
+
+// After frame lowering every Return of a resume body calls the hook
+// (AsyncComplete) and the frame record names the instance's own target.
+void completionAfterLowering() {
+  const lang::FrontendResult frontend = analyze(queued);
+  if (!frontend.canGenerateCode())
+    return;
+  const lang::OptimizedProgram optimized = lowered(frontend);
+  expect(optimized.valid() && lang::verifyMirProgram(optimized.mir).valid(),
+         "the lowered run-queue fixture verifies");
+  const auto forge = [&](auto &&edit, std::string_view expected,
+                         const std::string &message) {
+    lang::MirProgram program = optimized.mir;
+    bool edited = false;
+    for (auto &function : lang::MirProgramTestAccess::functions(program))
+      if (!edited && function.async)
+        edited = edit(function);
+    expect(edited, "the forgery found its target: " + message);
+    const auto result = lang::verifyMirProgram(program);
+    expect(!result.valid() && names(result, expected), message);
+  };
+  forge(
+      [](lang::MirFunctionInstance &function) {
+        function.async->completionTarget.reset();
+        return true;
+      },
+      "frame", "MIR rejects a frame record that lost its completion hook");
+  forge(
+      [&](lang::MirFunctionInstance &function) {
+        // Another function of the hook's exact signature would satisfy a
+        // shape check; the record must still name the instance's target.
+        function.async->completionTarget = function.id;
+        return true;
+      },
+      "completion hook",
+      "MIR rejects a frame record naming another completion target");
+  forge(
+      [](lang::MirFunctionInstance &function) {
+        for (auto &block : function.body.blocks)
+          for (auto &instruction : block.instructions)
+            if (instruction.kind == lang::MirInstructionKind::AsyncComplete) {
+              instruction.functionTarget.reset();
+              return true;
+            }
+        return false;
+      },
+      "frame", "MIR rejects a completion that calls no hook");
+  forge(
+      [](lang::MirFunctionInstance &function) {
+        for (auto &block : function.body.blocks)
+          if (!block.instructions.empty() &&
+              block.instructions.back().kind ==
+                  lang::MirInstructionKind::AsyncComplete) {
+            block.instructions.pop_back();
+            return true;
+          }
+        return false;
+      },
+      "completes the frame",
+      "MIR rejects a resume body that returns without completing");
+}
+
+// Each header accessor keeps the shape of the field it names: its handle, the
+// field's type in and out, and no failure. An accessor rewritten into the
+// operation of a field of another shape is rejected. (Which of two fields of
+// one shape an accessor names is bound by its prelude declaration, as for
+// every intrinsic.)
+void accessorsKeepTheirFieldShape() {
+  const lang::FrontendResult frontend = analyze(queued);
+  if (!frontend.canGenerateCode())
+    return;
+  using lang::IntrinsicKind;
+  const std::pair<IntrinsicKind, IntrinsicKind> swaps[] = {
+      {IntrinsicKind::AsyncWakerWaiter, IntrinsicKind::AsyncWakerFlags},
+      {IntrinsicKind::AsyncWakerSetPark, IntrinsicKind::AsyncWakerSetWaitToken},
+      {IntrinsicKind::AsyncWakerSetWaiter, IntrinsicKind::AsyncWakerWaiter},
+      {IntrinsicKind::AsyncTaskFrame, IntrinsicKind::AsyncWakerWait},
+      {IntrinsicKind::AsyncWakerDone, IntrinsicKind::AsyncWakerPark},
+      {IntrinsicKind::AsyncWakerPark, IntrinsicKind::AsyncWakerGroup},
+  };
+  for (const auto &[from, to] : swaps) {
+    lang::MirProgram program = frontend.mir;
+    bool swapped = false;
+    for (const auto address : lang::enumerateMirBodyAddresses(program)) {
+      auto *body = lang::findMirBody(program, address);
+      if (body == nullptr || swapped)
+        continue;
+      for (auto &block : body->blocks)
+        for (auto &instruction : block.instructions)
+          if (!swapped && instruction.kind == lang::MirInstructionKind::Call &&
+              instruction.intrinsic == from) {
+            instruction.intrinsic = to;
+            swapped = true;
+          }
+    }
+    const std::string name =
+        "header accessor " + std::to_string(static_cast<int>(from));
+    expect(swapped, "std.async uses " + name);
+    expect(
+        names(lang::verifyMirProgram(program), "async frame header operation"),
+        "MIR rejects " + name + " rewritten into another field's shape");
+  }
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
+         "the unmodified accessors verify");
+}
+
+void spoofedNameIsNotBound() {
+  const lang::FrontendResult frontend = analyze(spoofed);
+  if (!frontend.canGenerateCode()) {
+    // The program may not declare in gti_internal at all; either way it
+    // cannot become the completion hook.
+    expect(!frontend.diagnostics.empty(),
+           "a rejected spoof says why it was rejected");
+    return;
+  }
+  for (const auto &function : frontend.mir.functionInstances())
+    expect(!function.asyncCompletionTarget.has_value(),
+           "a program's own gti_internal::async_completed is not the hook");
+}
+
+} // namespace
+} // namespace async_completion
+
+GTI_UNIT_TEST(async_completion_binding) {
+  async_completion::boundByIdentity();
+  async_completion::completionAfterLowering();
+  async_completion::accessorsKeepTheirFieldShape();
+  async_completion::spoofedNameIsNotBound();
+  return async_completion::failures == 0 ? 0 : 1;
+}
+
+// Draft RFC 0015, async slice 1f: task loans. An async instance's result
+// contract is synthesized from its parameters, never inferred from the body:
+// it names exactly the reference and borrowed-state parameters, or the
+// `static` origin when there are none. The task-consumption audit also sees a
+// task that an aggregate owns, and an aggregate emptied by moving out the one
+// field that owns its task.
+namespace async_loans {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+constexpr std::string_view source = R"(
+import std.async;
+struct Buffer {
+  mut int32_t size;
+};
+class Pending {
+public:
+  mut std::task<int32_t> task;
+  Pending(std::task<int32_t> task) : task(std::move(task)) {}
+};
+async int32_t answer() { return 1; }
+async int32_t fill(mut Buffer& buffer, Buffer& seen, int32_t extra) {
+  buffer.size += seen.size + extra;
+  return buffer.size;
+}
+async int32_t caller() {
+  mut Buffer buffer{.size = 1};
+  Buffer seen{.size = 2};
+  mut Pending pending{fill(buffer, seen, 3)};
+  auto task = std::move(pending.task);
+  int32_t got = await task;
+  int32_t more = await answer();
+  return got + more;
+}
+int main() { return 0; }
+)";
+
+lang::FrontendResult analyze() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-loans/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+// The async instance with `arity` parameters (fill has three; answer and
+// caller none, and only caller suspends).
+lang::MirFunctionInstance *asyncInstance(lang::MirProgram &program,
+                                         std::size_t arity, bool suspends) {
+  for (auto &function : lang::MirProgramTestAccess::functions(program)) {
+    if (!function.body.async || function.parameterTypes.size() != arity)
+      continue;
+    const bool hasSuspend = std::any_of(
+        function.body.blocks.begin(), function.body.blocks.end(),
+        [](const lang::MirBlock &block) {
+          return block.terminator.kind == lang::MirTerminatorKind::Suspend;
+        });
+    if (hasSuspend == suspends)
+      return &function;
+  }
+  return nullptr;
+}
+
+void synthesizedContracts() {
+  const lang::FrontendResult frontend = analyze();
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(), "the task loan fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
+         "the unmodified task loan program verifies");
+
+  {
+    lang::MirProgram program = frontend.mir;
+    const auto *fill = asyncInstance(program, 3, false);
+    const auto *answer = asyncInstance(program, 0, false);
+    expect(fill != nullptr &&
+               fill->returnBorrowOrigin == lang::BorrowOriginKind::Argument &&
+               fill->explicitReturnBorrowOrigin &&
+               fill->returnBorrowAccess == lang::AccessMode::Mutable &&
+               fill->returnBorrowParameter == 0 &&
+               fill->returnBorrowParameters == std::vector<std::size_t>{0, 1} &&
+               !fill->completeReturnBorrow,
+           "fill's task holds its two reference parameters, the mutable "
+           "one first");
+    expect(answer != nullptr &&
+               answer->returnBorrowOrigin == lang::BorrowOriginKind::Global,
+           "a task without borrowing parameters is implicitly static");
+  }
+
+  const auto forged = [&](const char *message, auto &&mutate) {
+    lang::MirProgram program = frontend.mir;
+    mutate(program);
+    expect(!lang::verifyMirProgram(program).valid(), message);
+  };
+  forged("MIR rejects a task contract that drops a borrowing parameter",
+         [](lang::MirProgram &program) {
+           if (auto *fill = asyncInstance(program, 3, false)) {
+             fill->returnBorrowParameters.clear();
+             fill->returnBorrowParameter = 0;
+           }
+         });
+  forged("MIR rejects a task contract that names a by-value parameter",
+         [](lang::MirProgram &program) {
+           if (auto *fill = asyncInstance(program, 3, false))
+             fill->returnBorrowParameters = {0, 1, 2};
+         });
+  forged("MIR rejects a borrowing task contract that borrows nothing",
+         [](lang::MirProgram &program) {
+           if (auto *fill = asyncInstance(program, 3, false)) {
+             fill->returnBorrowOrigin = lang::BorrowOriginKind::None;
+             fill->returnBorrowParameters.clear();
+           }
+         });
+  forged("MIR rejects a task contract inferred rather than declared",
+         [](lang::MirProgram &program) {
+           if (auto *fill = asyncInstance(program, 3, false))
+             fill->explicitReturnBorrowOrigin = false;
+         });
+  forged("MIR rejects a dependency-free task that is not static",
+         [](lang::MirProgram &program) {
+           if (auto *answer = asyncInstance(program, 0, false))
+             answer->returnBorrowOrigin = lang::BorrowOriginKind::None;
+         });
+}
+
+// Keeping the task in the aggregate's field leaves the aggregate owning a
+// task that may still run where its scope ends.
+void aggregateOwnedTask() {
+  const lang::FrontendResult frontend = analyze();
+  if (!frontend.canGenerateCode())
+    return;
+  lang::MirProgram program = frontend.mir;
+  std::vector<lang::SemanticType> taskTypes;
+  for (const auto &instance : program.classInstances())
+    if (instance.compilerCapability ==
+        lang::CompilerCapabilityTypeKind::AsyncTask)
+      taskTypes.push_back(instance.type);
+  auto *caller = asyncInstance(program, 0, true);
+  bool forgedMove = false;
+  if (caller != nullptr)
+    for (auto &block : caller->body.blocks)
+      for (auto &instruction : block.instructions)
+        for (auto &operand : instruction.operands) {
+          const lang::MirPlace *place = caller->body.findPlace(operand.place);
+          if (operand.kind == lang::MirOperandKind::Move && place &&
+              place->projections.size() == 1 &&
+              std::find(taskTypes.begin(), taskTypes.end(), place->type) !=
+                  taskTypes.end()) {
+            operand.kind = lang::MirOperandKind::Copy;
+            forgedMove = true;
+          }
+        }
+  expect(forgedMove, "the fixture moves the task out of its aggregate");
+  if (!forgedMove)
+    return;
+  const lang::MirBodyAddress address{.kind = lang::MirBodyKind::Function,
+                                     .owner = caller->id};
+  const auto finding =
+      lang::firstMirLiveTaskDrop(program, caller->body, address);
+  expect(finding.has_value(),
+         "the task audit finds the aggregate that still owns its task");
+  expect(!lang::verifyMirProgram(program).valid(),
+         "MIR rejects destroying an aggregate that may still own a task");
+}
+
+} // namespace
+} // namespace async_loans
+
+GTI_UNIT_TEST(async_task_loans) {
+  async_loans::synthesizedContracts();
+  async_loans::aggregateOwnedTask();
+  return async_loans::failures == 0 ? 0 : 1;
+}
+
+// Async slice 3a: a call with two by-value task parameters composes one
+// result loan from both tasks. The primary supplier holds the call's declared
+// access (a task type grants exclusive access, so a shared task is relayed
+// exclusively, never more weakly); every other supplier keeps its own
+// argument's access, including a second shared lender of the primary's own
+// place.
+namespace async_suppliers {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+constexpr std::string_view source = R"(
+import std.async;
+struct Buffer {
+  mut int32_t size;
+};
+async int32_t peek(Buffer& buffer) { return buffer.size; }
+async int32_t bump(mut Buffer& buffer) {
+  buffer.size += 1;
+  return buffer.size;
+}
+async int32_t both(std::task<int32_t> first, std::task<int32_t> second) {
+  int32_t a = await first;
+  int32_t b = await second;
+  return a + b;
+}
+async int32_t mixed() {
+  mut Buffer x{.size = 1};
+  Buffer y{.size = 2};
+  return await both(bump(x), peek(y));
+}
+async int32_t upgraded() {
+  mut Buffer x{.size = 1};
+  Buffer y{.size = 2};
+  return await both(peek(y), bump(x));
+}
+async int32_t shared() {
+  Buffer z{.size = 3};
+  return await both(peek(z), peek(z));
+}
+int main() { return 0; }
+)";
+
+lang::FrontendResult analyze() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-suppliers/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+enum class Shape { Mixed, Upgraded, Shared };
+
+// The composed call of `both` in the caller of the given shape: its result
+// loan has one additional dependency, mutable for `upgraded`, shared on
+// another place for `mixed`, and shared on the primary's place for `shared`.
+struct Composed {
+  lang::MirInstruction *call = nullptr;
+  lang::MirLoan *loan = nullptr;
+};
+
+Composed findComposed(lang::MirProgram &program, Shape shape) {
+  for (auto &function : lang::MirProgramTestAccess::functions(program)) {
+    if (!function.body.async)
+      continue;
+    for (auto &block : function.body.blocks)
+      for (auto &instruction : block.instructions) {
+        if (instruction.kind != lang::MirInstructionKind::Call ||
+            instruction.borrowArguments.size() != 2 || !instruction.loan)
+          continue;
+        lang::MirLoan *loan = nullptr;
+        for (auto &candidate : function.body.loans)
+          if (candidate.id == *instruction.loan)
+            loan = &candidate;
+        if (loan == nullptr || loan->additionalDependencies.size() != 1)
+          continue;
+        const auto &extra = loan->additionalDependencies.front();
+        const bool samePlace = extra.source == loan->source;
+        const bool matches =
+            shape == Shape::Shared
+                ? samePlace && extra.access == lang::AccessMode::ReadOnly
+            : shape == Shape::Mixed
+                ? !samePlace && extra.access == lang::AccessMode::ReadOnly
+                : !samePlace && extra.access == lang::AccessMode::Mutable;
+        if (matches)
+          return {&instruction, loan};
+      }
+  }
+  return {};
+}
+
+void composedSuppliers() {
+  const lang::FrontendResult frontend = analyze();
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(), "the two-task fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
+         "the unmodified two-task program verifies");
+  {
+    lang::MirProgram program = frontend.mir;
+    for (const auto shape : {Shape::Mixed, Shape::Upgraded, Shape::Shared}) {
+      const auto found = findComposed(program, shape);
+      expect(found.loan != nullptr &&
+                 found.loan->access == lang::AccessMode::Mutable,
+             "each composed task call holds its primary supplier at the "
+             "call's exclusive access and its other supplier at its own");
+    }
+  }
+  const auto forged = [&](const char *message, Shape shape, auto &&mutate) {
+    lang::MirProgram program = frontend.mir;
+    const auto found = findComposed(program, shape);
+    expect(found.loan != nullptr, message);
+    if (found.loan == nullptr)
+      return;
+    mutate(found);
+    expect(!lang::verifyMirProgram(program).valid(), message);
+  };
+  forged("MIR rejects an exclusive task supplier relayed as shared",
+         Shape::Upgraded, [](const Composed &found) {
+           found.loan->additionalDependencies.front().access =
+               lang::AccessMode::ReadOnly;
+         });
+  forged("MIR rejects a shared secondary supplier relayed as exclusive",
+         Shape::Mixed, [](const Composed &found) {
+           found.loan->additionalDependencies.front().access =
+               lang::AccessMode::Mutable;
+         });
+  forged("MIR rejects a composed loan that drops a second lender of the "
+         "primary's place",
+         Shape::Shared, [](const Composed &found) {
+           found.loan->additionalDependencies.clear();
+         });
+  forged("MIR rejects an exclusive primary supplier relayed as shared",
+         Shape::Mixed, [](const Composed &found) {
+           found.call->borrowAccess = lang::AccessMode::ReadOnly;
+           found.loan->access = lang::AccessMode::ReadOnly;
+         });
+}
+
+} // namespace
+} // namespace async_suppliers
+
+GTI_UNIT_TEST(async_task_suppliers) {
+  async_suppliers::composedSuppliers();
+  return async_suppliers::failures == 0 ? 0 : 1;
+}
+
+// A consuming (`&&`) member owns its receiver like a by-value parameter: the
+// task audit holds the member to the tasks its receiver's fields own, and a
+// non-consuming call on a moved receiver destroys the task it still owns.
+namespace async_consuming_receiver {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+constexpr std::string_view source = R"(
+import std.async;
+async int32_t compute(int32_t value) {
+  await std::async::yield_now();
+  return value * 2;
+}
+class Tracked {
+  int32_t id;
+public:
+  Tracked(int32_t id) : id(id) {}
+  Tracked(Tracked&& other) = default;
+  ~Tracked() {}
+};
+class Job {
+public:
+  mut std::task<int32_t> work;
+  Job(std::task<int32_t> work) : work(std::move(work)) {}
+  int32_t finish() && { return std::async::run(std::move(this.work)); }
+};
+class Labeled {
+public:
+  Tracked tag;
+  mut std::task<int32_t> work;
+  Labeled(std::task<int32_t> work) : tag(Tracked(1)), work(std::move(work)) {}
+  int32_t finish() && { return std::async::run(std::move(this.work)); }
+};
+int main() {
+  Job job{compute(1)};
+  Labeled labeled{compute(2)};
+  return std::move(job).finish() + std::move(labeled).finish() == 6 ? 0 : 1;
+}
+)";
+
+lang::FrontendResult analyze() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-consuming-receiver/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+// The consuming member whose receiver class has `fields` fields, one of
+// them a task (Job has one, Labeled two).
+lang::MirFunctionInstance *consumingMember(lang::MirProgram &program,
+                                           std::size_t fields) {
+  const auto isTask = [&](const lang::SemanticType &type) {
+    for (const auto &instance : program.classInstances())
+      if (instance.type == type &&
+          instance.compilerCapability ==
+              lang::CompilerCapabilityTypeKind::AsyncTask)
+        return true;
+    return false;
+  };
+  for (auto &function : lang::MirProgramTestAccess::functions(program))
+    if (function.receiverMutability == lang::ReceiverMutability::Consuming &&
+        function.owner)
+      if (const auto *owner = program.findClassInstance(*function.owner);
+          owner != nullptr && owner->declaredFields.size() == fields &&
+          std::any_of(owner->declaredFields.begin(),
+                      owner->declaredFields.end(),
+                      [&](const auto &field) { return isTask(field.type); }))
+        return &function;
+  return nullptr;
+}
+
+lang::MirFunctionInstance *entry(lang::MirProgram &program) {
+  for (auto &function : lang::MirProgramTestAccess::functions(program))
+    if (function.entryKind != lang::ProgramEntryKind::None)
+      return &function;
+  return nullptr;
+}
+
+std::optional<lang::MirBorrowAuditFinding>
+finding(const lang::MirProgram &program,
+        const lang::MirFunctionInstance &function) {
+  return lang::firstMirLiveTaskDrop(
+      program, function.body,
+      {.kind = lang::MirBodyKind::Function, .owner = function.id});
+}
+
+void consumingReceivers() {
+  const lang::FrontendResult frontend = analyze();
+  expect(frontend.canGenerateCode(), "the consuming-receiver fixture checks");
+  if (!frontend.canGenerateCode())
+    return;
+  {
+    lang::MirProgram program = frontend.mir;
+    for (const std::size_t fields : {1u, 2u}) {
+      auto *member = consumingMember(program, fields);
+      expect(member != nullptr && !finding(program, *member),
+             "a consuming member that moves its task out is accepted");
+    }
+    auto *main = entry(program);
+    expect(main != nullptr && !finding(program, *main),
+           "consuming calls end the caller's receiver obligations");
+  }
+  for (const std::size_t fields : {1u, 2u}) {
+    // Turn the member's move out of `this.work` into a copy: the receiver
+    // still owns the task where the member returns.
+    lang::MirProgram program = frontend.mir;
+    auto *member = consumingMember(program, fields);
+    bool forged = false;
+    if (member != nullptr)
+      for (auto &block : member->body.blocks)
+        for (auto &instruction : block.instructions)
+          for (auto &operand : instruction.operands)
+            if (const auto *place = member->body.findPlace(operand.place);
+                operand.kind == lang::MirOperandKind::Move &&
+                place != nullptr &&
+                place->root == lang::MirPlaceRootKind::This &&
+                place->projections.size() == 1) {
+              operand.kind = lang::MirOperandKind::Copy;
+              forged = true;
+            }
+    expect(forged, "the consuming member moves its task field");
+    if (!forged)
+      continue;
+    const auto found = finding(program, *member);
+    expect(found.has_value() && found->taskReceiverClass.has_value(),
+           "the task audit finds the receiver still owning its task");
+    expect(!lang::verifyMirProgram(program).valid(),
+           "MIR rejects a consuming member that returns owning a task");
+  }
+  for (const std::size_t fields : {1u, 2u}) {
+    // Make the caller's call read-only: the receiver it moved is destroyed
+    // when the call ends (a transferred receiver for Job, the caller's
+    // aliased temporary for Labeled, whose field has active cleanup).
+    lang::MirProgram program = frontend.mir;
+    auto *member = consumingMember(program, fields);
+    auto *main = entry(program);
+    bool forged = false;
+    if (member != nullptr && main != nullptr) {
+      member->receiverMutability = lang::ReceiverMutability::ReadOnly;
+      for (auto &block : main->body.blocks)
+        for (auto &instruction : block.instructions)
+          if (instruction.kind == lang::MirInstructionKind::Call &&
+              instruction.functionTarget == member->id) {
+            instruction.callableInvocation =
+                lang::CallableInvocationCapability::Read;
+            forged = true;
+          }
+    }
+    expect(forged, "the entry calls the consuming member");
+    if (forged)
+      expect(finding(program, *main).has_value(),
+             "the task audit finds the destroyed moved receiver");
+  }
+}
+
+} // namespace
+} // namespace async_consuming_receiver
+
+GTI_UNIT_TEST(async_consuming_receiver_tasks) {
+  async_consuming_receiver::consumingReceivers();
+  return async_consuming_receiver::failures == 0 ? 0 : 1;
+}
+
+// Async slice 3f: a task keeps its reference arguments themselves, so a
+// reference to a borrow carrier lends the carrier's own storage at the
+// reference's access, beside the carrier's external referent it relays at
+// the call's access. The program verifier reconstructs both.
+namespace async_carrier_references {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+constexpr std::string_view source = R"(
+import std.async;
+struct Buffer {
+  mut int32_t size;
+};
+class Peek {
+public:
+  Buffer& buffer;
+  Peek(Buffer& buffer) : buffer(buffer) {}
+};
+async int32_t look(Peek& peek) { return peek.buffer.size; }
+async int32_t held() {
+  Buffer buffer{.size = 1};
+  Peek peek = Peek(buffer);
+  return await look(peek);
+}
+int main() { return 0; }
+)";
+
+lang::FrontendResult analyze() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-carrier-references/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+// The call of `look`: its task loan relays the buffer and holds the `Peek`
+// shell as one shared additional dependency.
+struct Shell {
+  lang::MirLoan *loan = nullptr;
+  lang::MirLoanDependency *shell = nullptr;
+};
+
+Shell findShell(lang::MirProgram &program) {
+  for (auto &function : lang::MirProgramTestAccess::functions(program)) {
+    if (!function.body.async)
+      continue;
+    for (auto &block : function.body.blocks)
+      for (auto &instruction : block.instructions) {
+        if (instruction.kind != lang::MirInstructionKind::Call ||
+            !instruction.loan)
+          continue;
+        for (auto &loan : function.body.loans) {
+          if (loan.id != *instruction.loan ||
+              loan.kind != lang::MirLoanKind::Stored)
+            continue;
+          for (auto &dependency : loan.additionalDependencies) {
+            const auto *place = function.body.findPlace(dependency.source);
+            if (place != nullptr &&
+                place->root == lang::MirPlaceRootKind::Binding &&
+                place->projections.empty() &&
+                place->type.kind == lang::SemanticType::Class &&
+                dependency.source != loan.source)
+              return {&loan, &dependency};
+          }
+        }
+      }
+  }
+  return {};
+}
+
+void carrierShells() {
+  const lang::FrontendResult frontend = analyze();
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(),
+         "the carrier-reference fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
+         "the unmodified carrier-reference program verifies");
+  {
+    lang::MirProgram program = frontend.mir;
+    const auto found = findShell(program);
+    expect(found.shell != nullptr &&
+               found.shell->access == lang::AccessMode::ReadOnly &&
+               found.loan->access == lang::AccessMode::ReadOnly,
+           "the task holds the carrier shell and its referent shared");
+  }
+  const auto forged = [&](const char *message, auto &&mutate) {
+    lang::MirProgram program = frontend.mir;
+    const auto found = findShell(program);
+    expect(found.shell != nullptr, message);
+    if (found.shell == nullptr)
+      return;
+    mutate(found);
+    expect(!lang::verifyMirProgram(program).valid(), message);
+  };
+  forged("MIR rejects a task loan that drops the carrier shell it references",
+         [](const Shell &found) {
+           const lang::MirLoanDependency dropped = *found.shell;
+           std::erase(found.loan->additionalDependencies, dropped);
+         });
+  forged("MIR rejects a shared carrier shell held as exclusive",
+         [](const Shell &found) {
+           found.shell->access = lang::AccessMode::Mutable;
+         });
+}
+
+} // namespace
+} // namespace async_carrier_references
+
+GTI_UNIT_TEST(async_task_carrier_references) {
+  async_carrier_references::carrierShells();
+  return async_carrier_references::failures == 0 ? 0 : 1;
+}
+
+// Async slice 3f: an async function returning a class while a local's
+// destructor may fail keeps the result in its return slot until cleanup
+// succeeds. Its ReturnResult transfer is the last instruction before the
+// frame completes, and AsyncComplete stays immediately before the return.
+namespace async_return_slot {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+constexpr std::string_view source = R"(
+import std.async;
+class Tracked {
+  int32_t id;
+public:
+  Tracked(int32_t id) : id(id) {}
+  ~Tracked() { std::println(this.id); }
+};
+async Tracked make(int32_t id) {
+  Tracked result{id};
+  Tracked local{id + 100};
+  await std::async::yield_now();
+  return result;
+}
+int main() { return 0; }
+)";
+
+lang::FrontendResult analyze() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-return-slot/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+void returnSlot() {
+  const lang::FrontendResult frontend = analyze();
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(), "the return-slot fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  for (const auto level :
+       {lang::OptimizationLevel::O0, lang::OptimizationLevel::O3}) {
+    lang::OptimizedProgram optimized = lang::OptimizationPipeline().run(
+        lang::OptimizationRequest{.hir = frontend.hir,
+                                  .mir = frontend.mir,
+                                  .level = level,
+                                  .target = lang::TargetInfo::host()});
+    for (const auto &error : optimized.report.outputVerification.errors)
+      std::cerr << "  error: " << error.message << '\n';
+    expect(optimized.valid(), "the lowered return-slot frame verifies");
+    if (!optimized.valid())
+      continue;
+    // Swap the completion ahead of the result's transfer out of its slot.
+    bool swapped = false;
+    for (auto &function :
+         lang::MirProgramTestAccess::functions(optimized.mir)) {
+      if (!function.body.asyncResume)
+        continue;
+      for (auto &block : function.body.blocks) {
+        auto &instructions = block.instructions;
+        if (block.terminator.kind != lang::MirTerminatorKind::Return ||
+            instructions.size() < 2 ||
+            instructions.back().kind !=
+                lang::MirInstructionKind::AsyncComplete ||
+            instructions[instructions.size() - 2].kind !=
+                lang::MirInstructionKind::Lifecycle)
+          continue;
+        std::swap(instructions.back(), instructions[instructions.size() - 2]);
+        swapped = true;
+      }
+    }
+    expect(swapped, "the frame transfers its result just before completion");
+    expect(!lang::verifyMirProgram(optimized.mir).valid(),
+           "MIR rejects a frame completed before its result leaves the "
+           "return slot");
+  }
+}
+
+} // namespace
+} // namespace async_return_slot
+
+GTI_UNIT_TEST(async_return_slot_completion) {
+  async_return_slot::returnSlot();
+  return async_return_slot::failures == 0 ? 0 : 1;
+}
+
+GTI_UNIT_TEST(async_frame_lowering) {
+  const lang::FrontendResult frontend = async_frames::analyze();
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  async_frames::expect(frontend.canGenerateCode(),
+                       "the async frame fixture reaches verified MIR");
+  if (!frontend.canGenerateCode())
+    return 1;
+  async_frames::loweredAtEveryLevel(frontend);
+  async_frames::forgedFrames(frontend);
+  async_frames::forgedAwaitLocations(frontend);
+  async_frames::forgedResidency(frontend);
+  async_frames::forgedPlacement(frontend);
+  async_frames::forgedReplay(frontend);
+  return async_frames::failures == 0 ? 0 : 1;
+}
+
+// Async slice 3g: task groups. MIR re-checks the semantic no-borrow rule of
+// an [[unborrowed(...)]] parameter from loan liveness, and the group token is
+// a must-finish capability whose obligation only `async_group_release` ends.
+namespace async_task_groups {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+bool names(const lang::MirVerificationResult &result,
+           std::string_view expected) {
+  return std::any_of(result.errors.begin(), result.errors.end(),
+                     [&](const lang::MirVerificationError &error) {
+                       return error.message.find(expected) != std::string::npos;
+                     });
+}
+
+// `sink` receives a task that borrows `box`; `sink_free` (two parameters)
+// receives one that borrows nothing. Neither declares [[unborrowed]]: the
+// forgeries below add the contract to show what MIR alone accepts.
+constexpr std::string_view source = R"(
+import std.async;
+struct Box {
+  int32_t value;
+};
+async int32_t look(Box& box) { return box.value; }
+async int32_t owned(int32_t value) { return value; }
+int32_t sink(std::task<int32_t> task) { return std::async::run(std::move(task)); }
+int32_t sink_free(std::task<int32_t> task, int32_t extra) {
+  return std::async::run(std::move(task)) + extra;
+}
+async int32_t grouped() {
+  mut std::async::task_group<int32_t> group{};
+  std::task<int32_t> local = owned(1);
+  group.spawn(std::move(local));
+  group.spawn(owned(2));
+  await std::move(group);
+  return 0;
+}
+int main() {
+  Box box{.value = 3};
+  int32_t borrowed = sink(look(box));
+  int32_t free = sink_free(owned(2), 1);
+  return borrowed + free + std::async::run(grouped());
+}
+)";
+
+lang::FrontendResult analyze() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-task-groups/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+// The synchronous function with `arity` parameters whose first parameter is
+// a task: `sink` (1) or `sink_free` (2).
+lang::MirFunctionInstance *sinkWithArity(lang::MirProgram &program,
+                                         std::size_t arity) {
+  std::vector<lang::SemanticType> taskTypes;
+  for (const auto &instance : program.classInstances())
+    if (instance.compilerCapability ==
+        lang::CompilerCapabilityTypeKind::AsyncTask)
+      taskTypes.push_back(instance.type);
+  for (auto &function : lang::MirProgramTestAccess::functions(program))
+    if (!function.body.async && !function.owner &&
+        function.parameterTypes.size() == arity &&
+        function.returnType == lang::SemanticType::Int32 &&
+        std::find(taskTypes.begin(), taskTypes.end(),
+                  function.parameterTypes.front()) != taskTypes.end())
+      return &function;
+  return nullptr;
+}
+
+void unborrowedRecheck() {
+  const lang::FrontendResult frontend = analyze();
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(), "the task group fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
+         "the unmodified task group program verifies");
+
+  // The spawn instance carries its declaration's contract into MIR.
+  std::size_t spawns = 0;
+  for (const auto &function : frontend.mir.functionInstances())
+    if (function.unborrowedParameters == std::vector<std::size_t>{0})
+      ++spawns;
+  expect(spawns == 1, "task_group<int32_t>::spawn keeps [[unborrowed(task)]]");
+
+  {
+    lang::MirProgram program = frontend.mir;
+    auto *sink = sinkWithArity(program, 1);
+    expect(sink != nullptr, "the fixture has sink");
+    if (sink != nullptr) {
+      sink->unborrowedParameters = {0};
+      const auto result = lang::verifyMirProgram(program);
+      expect(!result.valid() &&
+                 names(result, "an unborrowed argument carries a loan"),
+             "MIR rejects a borrowing task passed to an unborrowed parameter");
+      bool found = false;
+      for (const auto address : lang::enumerateMirBodyAddresses(program))
+        if (const auto *body = lang::findMirBody(program, address))
+          found = found || lang::firstMirBorrowedUnborrowedArgument(
+                               program, *body, address)
+                               .has_value();
+      expect(found, "the re-check names the borrowing call");
+    }
+  }
+  {
+    lang::MirProgram program = frontend.mir;
+    auto *sinkFree = sinkWithArity(program, 2);
+    expect(sinkFree != nullptr, "the fixture has sink_free");
+    if (sinkFree != nullptr) {
+      sinkFree->unborrowedParameters = {0};
+      expect(lang::verifyMirProgram(program).valid(),
+             "MIR accepts a task that borrows nothing for an unborrowed "
+             "parameter");
+    }
+  }
+}
+
+// The token's obligation ends only by moving it into async_group_release.
+// A forged copy leaves the moved-from field owning a live group.
+void groupTokenMustFinish() {
+  const lang::FrontendResult frontend = analyze();
+  if (!frontend.canGenerateCode())
+    return;
+  std::vector<lang::SemanticType> tokenTypes;
+  for (const auto &instance : frontend.mir.classInstances())
+    if (instance.compilerCapability ==
+        lang::CompilerCapabilityTypeKind::AsyncTaskGroup)
+      tokenTypes.push_back(instance.type);
+  expect(tokenTypes.size() == 1, "the group token is one capability class");
+
+  {
+    lang::MirProgram program = frontend.mir;
+    bool forged = false;
+    for (const auto address : lang::enumerateMirBodyAddresses(program)) {
+      auto *body = lang::findMirBody(program, address);
+      if (body == nullptr)
+        continue;
+      // The release's operand is the value of a move out of the token's
+      // place; turn that move into a copy.
+      std::vector<lang::MirValueId> released;
+      for (const auto &block : body->blocks)
+        for (const auto &instruction : block.instructions)
+          if (instruction.kind == lang::MirInstructionKind::Call &&
+              instruction.intrinsic == lang::IntrinsicKind::AsyncGroupRelease)
+            for (const auto &operand : instruction.operands)
+              if (operand.kind == lang::MirOperandKind::Value)
+                released.push_back(operand.value);
+      for (const lang::MirValueId value : released)
+        if (const lang::MirValue *definition = body->findValue(value))
+          for (auto &block : body->blocks)
+            for (auto &instruction : block.instructions)
+              if (instruction.id == definition->definition &&
+                  block.id == definition->definitionBlock)
+                for (auto &operand : instruction.operands)
+                  if (operand.kind == lang::MirOperandKind::Move) {
+                    operand.kind = lang::MirOperandKind::Copy;
+                    forged = true;
+                  }
+    }
+    expect(forged, "std.async releases a group token by move");
+    expect(!lang::verifyMirProgram(program).valid(),
+           "MIR rejects a group token copied into its release");
+    // The task audit sees why: the token's owner still holds a live group
+    // where it is destroyed.
+    bool live = false;
+    for (const auto address : lang::enumerateMirBodyAddresses(program))
+      if (const auto *body = lang::findMirBody(program, address))
+        live = live ||
+               lang::firstMirLiveTaskDrop(program, *body, address).has_value();
+    expect(live, "the task audit finds the group token still owned");
+  }
+  {
+    // Without the capability, the token is no longer a frame handle.
+    lang::MirProgram program = frontend.mir;
+    bool forged = false;
+    for (auto &instance : lang::MirProgramTestAccess::classes(program))
+      if (instance.compilerCapability ==
+          lang::CompilerCapabilityTypeKind::AsyncTaskGroup) {
+        instance.compilerCapability = lang::CompilerCapabilityTypeKind::None;
+        forged = true;
+      }
+    expect(forged, "the fixture instantiates the group token");
+    expect(
+        names(lang::verifyMirProgram(program), "async frame header operation"),
+        "MIR rejects group operations on a token without its capability");
+  }
+}
+
+} // namespace
+} // namespace async_task_groups
+
+GTI_UNIT_TEST(async_task_groups) {
+  async_task_groups::unborrowedRecheck();
+  async_task_groups::groupTokenMustFinish();
+  return async_task_groups::failures == 0 ? 0 : 1;
+}
+
+// Async slice 4: an async member's task holds its receiver, at the
+// receiver's access, and every borrowing parameter, each at its own access;
+// a static async member's contract is a free function's.
+namespace async_member_loans {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+constexpr std::string_view source = R"(
+import std.async;
+struct Buffer {
+  mut int32_t size;
+};
+class Counter {
+  mut int32_t value = 0;
+public:
+  Counter() {}
+  async int32_t bump(int32_t by) mut {
+    this.value += by;
+    return this.value;
+  }
+  async int32_t read() { return this.value; }
+  static async int32_t twice(int32_t x) { return x * 2; }
+  async int32_t fill(mut Buffer& target, Buffer& source) mut {
+    target.size += source.size + this.value;
+    this.value += 1;
+    return target.size;
+  }
+  async int32_t look(int32_t bias, Buffer& source) {
+    return source.size + this.value + bias;
+  }
+};
+async int32_t caller() {
+  mut Counter counter{};
+  int32_t a = await counter.bump(1);
+  int32_t b = await counter.read();
+  return a + b + await Counter::twice(b);
+}
+async int32_t borrowing() {
+  mut Counter counter{};
+  mut Buffer target{.size = 1};
+  Buffer source{.size = 2};
+  int32_t a = await counter.fill(target, source);
+  return a + await counter.look(3, source);
+}
+int main() { return 0; }
+)";
+
+lang::FrontendResult analyze() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-member-loans/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+// The async member of the fixture with `arity` parameters and the given
+// receiver kind.
+lang::MirFunctionInstance *member(lang::MirProgram &program, std::size_t arity,
+                                  bool staticMember,
+                                  lang::ReceiverMutability receiver) {
+  for (auto &function : lang::MirProgramTestAccess::functions(program))
+    if (function.body.async && function.owner &&
+        function.staticMember == staticMember &&
+        function.parameterTypes.size() == arity &&
+        (staticMember || function.receiverMutability == receiver))
+      return &function;
+  return nullptr;
+}
+
+void receiverContracts() {
+  const lang::FrontendResult frontend = analyze();
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(), "the async member fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
+         "the unmodified async member program verifies");
+  {
+    lang::MirProgram program = frontend.mir;
+    const auto *bump =
+        member(program, 1, false, lang::ReceiverMutability::Mutable);
+    const auto *read =
+        member(program, 0, false, lang::ReceiverMutability::ReadOnly);
+    const auto *twice =
+        member(program, 1, true, lang::ReceiverMutability::ReadOnly);
+    expect(bump != nullptr && bump->explicitReturnBorrowOrigin &&
+               bump->returnBorrowOrigin == lang::BorrowOriginKind::Receiver &&
+               bump->returnBorrowAccess == lang::AccessMode::Mutable,
+           "a mutable member's task holds its receiver mutably");
+    expect(read != nullptr &&
+               read->returnBorrowOrigin == lang::BorrowOriginKind::Receiver &&
+               read->returnBorrowAccess == lang::AccessMode::ReadOnly,
+           "a read-only member's task reads its receiver");
+    expect(twice != nullptr &&
+               twice->returnBorrowOrigin == lang::BorrowOriginKind::Global,
+           "a static member's task without borrowing parameters is static");
+  }
+  const auto forged = [&](const char *message, auto &&mutate) {
+    lang::MirProgram program = frontend.mir;
+    mutate(program);
+    expect(!lang::verifyMirProgram(program).valid(), message);
+  };
+  forged("MIR rejects a member task that does not hold its receiver",
+         [](lang::MirProgram &program) {
+           if (auto *bump =
+                   member(program, 1, false, lang::ReceiverMutability::Mutable))
+             bump->returnBorrowOrigin = lang::BorrowOriginKind::Global;
+         });
+  forged("MIR rejects a mutable member task that only reads its receiver",
+         [](lang::MirProgram &program) {
+           if (auto *bump =
+                   member(program, 1, false, lang::ReceiverMutability::Mutable))
+             bump->returnBorrowAccess = lang::AccessMode::ReadOnly;
+         });
+  forged("MIR rejects a member task that also names a non-borrowing "
+         "parameter",
+         [](lang::MirProgram &program) {
+           if (auto *bump =
+                   member(program, 1, false, lang::ReceiverMutability::Mutable))
+             bump->returnBorrowParameters = {0};
+         });
+  forged("MIR rejects a member task contract inferred rather than declared",
+         [](lang::MirProgram &program) {
+           if (auto *read = member(program, 0, false,
+                                   lang::ReceiverMutability::ReadOnly))
+             read->explicitReturnBorrowOrigin = false;
+         });
+}
+
+// The call of `fill` in `borrowing`: its task loan holds the receiver and
+// both buffers.
+struct FillCall {
+  lang::MirInstruction *call = nullptr;
+  lang::MirLoan *loan = nullptr;
+};
+
+FillCall findFillCall(lang::MirProgram &program) {
+  for (auto &function : lang::MirProgramTestAccess::functions(program)) {
+    if (!function.body.async)
+      continue;
+    for (auto &block : function.body.blocks)
+      for (auto &instruction : block.instructions) {
+        if (instruction.kind != lang::MirInstructionKind::Call ||
+            instruction.borrowOrigin != lang::BorrowOriginKind::Receiver ||
+            instruction.borrowArguments.size() != 2 || !instruction.loan)
+          continue;
+        for (auto &candidate : function.body.loans)
+          if (candidate.id == *instruction.loan)
+            return {&instruction, &candidate};
+      }
+  }
+  return {};
+}
+
+void receiverAndArgumentContracts() {
+  const lang::FrontendResult frontend = analyze();
+  if (!frontend.canGenerateCode())
+    return;
+  {
+    lang::MirProgram program = frontend.mir;
+    const auto *fill =
+        member(program, 2, false, lang::ReceiverMutability::Mutable);
+    const auto *look =
+        member(program, 2, false, lang::ReceiverMutability::ReadOnly);
+    expect(fill != nullptr &&
+               fill->returnBorrowOrigin == lang::BorrowOriginKind::Receiver &&
+               fill->returnBorrowAccess == lang::AccessMode::Mutable &&
+               fill->returnBorrowParameters == std::vector<std::size_t>{0, 1},
+           "a mutable member's task holds its receiver and both borrowing "
+           "parameters");
+    expect(look != nullptr &&
+               look->returnBorrowOrigin == lang::BorrowOriginKind::Receiver &&
+               look->returnBorrowAccess == lang::AccessMode::ReadOnly &&
+               look->returnBorrowParameters == std::vector<std::size_t>{1},
+           "a read-only member's task holds its receiver and only its "
+           "borrowing parameter");
+    const auto found = findFillCall(program);
+    expect(found.loan != nullptr &&
+               found.loan->access == lang::AccessMode::Mutable &&
+               found.loan->additionalDependencies.size() == 2,
+           "the member task call holds its receiver exclusively and each "
+           "argument as a further supplier");
+  }
+  const auto forged = [&](const char *message, auto &&mutate) {
+    lang::MirProgram program = frontend.mir;
+    mutate(program);
+    expect(!lang::verifyMirProgram(program).valid(), message);
+  };
+  forged("MIR rejects a member task that drops its receiver for its "
+         "arguments",
+         [](lang::MirProgram &program) {
+           if (auto *fill =
+                   member(program, 2, false, lang::ReceiverMutability::Mutable))
+             fill->returnBorrowOrigin = lang::BorrowOriginKind::Argument;
+         });
+  forged("MIR rejects a member task that drops a borrowing argument",
+         [](lang::MirProgram &program) {
+           if (auto *fill =
+                   member(program, 2, false, lang::ReceiverMutability::Mutable))
+             fill->returnBorrowParameters = {0};
+         });
+  forged("MIR rejects a member task that drops every borrowing argument",
+         [](lang::MirProgram &program) {
+           if (auto *look = member(program, 2, false,
+                                   lang::ReceiverMutability::ReadOnly))
+             look->returnBorrowParameters.clear();
+         });
+  forged("MIR rejects a member task that names a non-borrowing argument",
+         [](lang::MirProgram &program) {
+           if (auto *look = member(program, 2, false,
+                                   lang::ReceiverMutability::ReadOnly))
+             look->returnBorrowParameters = {0, 1};
+         });
+  forged("MIR rejects a mutable member task with borrowing arguments that "
+         "only reads its receiver",
+         [](lang::MirProgram &program) {
+           if (auto *fill =
+                   member(program, 2, false, lang::ReceiverMutability::Mutable))
+             fill->returnBorrowAccess = lang::AccessMode::ReadOnly;
+         });
+  forged("MIR rejects a member task call loan that drops an argument",
+         [](lang::MirProgram &program) {
+           const auto found = findFillCall(program);
+           if (found.loan != nullptr)
+             found.loan->additionalDependencies.pop_back();
+         });
+  forged("MIR rejects a member task call loan that weakens a mutable "
+         "argument",
+         [](lang::MirProgram &program) {
+           const auto found = findFillCall(program);
+           if (found.loan != nullptr)
+             for (auto &dependency : found.loan->additionalDependencies)
+               dependency.access = lang::AccessMode::ReadOnly;
+         });
+  forged("MIR rejects a member task call loan that drops its receiver",
+         [](lang::MirProgram &program) {
+           const auto found = findFillCall(program);
+           if (found.loan == nullptr ||
+               found.loan->additionalDependencies.empty())
+             return;
+           const auto next = found.loan->additionalDependencies.front();
+           found.loan->additionalDependencies.erase(
+               found.loan->additionalDependencies.begin());
+           found.loan->source = next.source;
+           found.loan->parent = next.parent;
+           found.loan->designatedFields = next.designatedFields;
+         });
+}
+
+} // namespace
+} // namespace async_member_loans
+
+GTI_UNIT_TEST(async_member_task_loans) {
+  async_member_loans::receiverContracts();
+  async_member_loans::receiverAndArgumentContracts();
+  return async_member_loans::failures == 0 ? 0 : 1;
+}
+
+// A synchronous function's task contract names the inputs its body ties the
+// task to; MIR checks the returned task's loans against it.
+namespace task_relay_loans {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+// One relay per arity, which is how the forgeries find them.
+constexpr std::string_view source = R"(
+import std.async;
+async int32_t done(int32_t n) { return n; }
+async int32_t look(int32_t& n) {
+  await std::async::yield_now();
+  return n;
+}
+async int32_t grow(int32_t& by, mut int32_t& n) {
+  await std::async::yield_now();
+  n += by;
+  return n;
+}
+class Counter {
+  mut int32_t value = 1;
+public:
+  Counter() = default;
+  std::task<int32_t> start(int32_t a, int32_t b, int32_t c, int32_t d,
+                           int32_t e) {
+    return done(this.value + a + b + c + d + e);
+  }
+  std::task<int32_t> read(int32_t a, int32_t b, int32_t c, int32_t d,
+                          int32_t e, int32_t f) {
+    return look(this.value);
+  }
+};
+std::task<int32_t> second(int32_t& a, int32_t& b, int32_t c, int32_t d,
+                          int32_t e, int32_t f, int32_t g) {
+  return look(b);
+}
+std::task<int32_t> both(int32_t& a, mut int32_t& b, int32_t c, int32_t d,
+                        int32_t e, int32_t f, int32_t g, int32_t h) {
+  return grow(a, b);
+}
+async int32_t caller() {
+  mut Counter counter{};
+  mut int32_t n = 1;
+  int32_t m = 2;
+  auto started = counter.start(1, 2, 3, 4, 5);
+  auto reading = counter.read(1, 2, 3, 4, 5, 6);
+  int32_t first = await started + await reading;
+  auto looking = second(n, m, 3, 4, 5, 6, 7);
+  int32_t next = await looking;
+  auto growing = both(m, n, 3, 4, 5, 6, 7, 8);
+  return first + next + await growing;
+}
+int main() { return 0; }
+)";
+
+lang::MirFunctionInstance *relay(lang::MirProgram &program, std::size_t arity) {
+  for (auto &candidate : lang::MirProgramTestAccess::functions(program))
+    if (candidate.explicitReturnBorrowOrigin &&
+        candidate.returnType.kind == lang::SemanticType::Class &&
+        candidate.parameterTypes.size() == arity)
+      return &candidate;
+  return nullptr;
+}
+
+void contracts() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  const lang::FrontendResult frontend = lang::Frontend().analyze(
+      "/tmp/gti-task-relay-loans/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(), "the task relay fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
+         "the unmodified task relay program verifies");
+  {
+    lang::MirProgram program = frontend.mir;
+    const auto *start = relay(program, 5);
+    const auto *read = relay(program, 6);
+    const auto *second = relay(program, 7);
+    const auto *both = relay(program, 8);
+    expect(start != nullptr &&
+               start->returnBorrowOrigin == lang::BorrowOriginKind::Global,
+           "a task given only copies borrows no input");
+    expect(read != nullptr &&
+               read->returnBorrowOrigin == lang::BorrowOriginKind::Receiver &&
+               read->returnBorrowAccess == lang::AccessMode::ReadOnly,
+           "a task of the object's field reads the object");
+    expect(second != nullptr &&
+               second->returnBorrowOrigin == lang::BorrowOriginKind::Argument &&
+               second->returnBorrowParameter == 1 &&
+               second->returnBorrowParameters.empty(),
+           "a task borrows only the parameter its body ties it to");
+    expect(both != nullptr && both->returnBorrowParameters.size() == 2 &&
+               both->returnBorrowAccess == lang::AccessMode::Mutable,
+           "a task borrows each parameter its body ties it to");
+  }
+  const auto forged = [&](const char *message, std::size_t arity,
+                          auto &&mutate) {
+    lang::MirProgram program = frontend.mir;
+    auto *found = relay(program, arity);
+    expect(found != nullptr, "the fixture has what the forgery changes");
+    if (found == nullptr)
+      return;
+    mutate(*found);
+    expect(!lang::verifyMirProgram(program).valid(), message);
+  };
+  forged("MIR rejects a relayed task that does not hold its object", 6,
+         [](auto &found) {
+           found.returnBorrowOrigin = lang::BorrowOriginKind::Global;
+         });
+  forged("MIR rejects a relayed task at another receiver access", 6,
+         [](auto &found) {
+           found.returnBorrowAccess = lang::AccessMode::Mutable;
+         });
+  forged("MIR rejects a relayed task that does not hold its parameter", 7,
+         [](auto &found) {
+           found.returnBorrowOrigin = lang::BorrowOriginKind::Global;
+           found.returnBorrowParameter = 0;
+         });
+  forged("MIR rejects a relayed task tied to another parameter", 7,
+         [](auto &found) { found.returnBorrowParameter = 0; });
+  forged("MIR rejects a relayed task tied to a parameter that lends nothing", 7,
+         [](auto &found) { found.returnBorrowParameter = 2; });
+  forged("MIR rejects a relayed task tied to a missing parameter", 7,
+         [](auto &found) { found.returnBorrowParameter = 70; });
+  forged("MIR rejects a relayed task that drops a parameter", 8,
+         [](auto &found) {
+           found.returnBorrowParameters.clear();
+           found.returnBorrowParameter = 1;
+         });
+  forged("MIR rejects a relayed task that only reads what it writes", 8,
+         [](auto &found) {
+           found.returnBorrowAccess = lang::AccessMode::ReadOnly;
+         });
+  forged("MIR rejects a free function whose task holds a receiver", 8,
+         [](auto &found) {
+           found.returnBorrowOrigin = lang::BorrowOriginKind::Receiver;
+           found.returnBorrowParameter = 0;
+         });
+  // Each call of a relay whose task borrows holds what the contract names.
+  for (const std::size_t arity :
+       {std::size_t{6}, std::size_t{7}, std::size_t{8}}) {
+    lang::MirProgram program = frontend.mir;
+    const auto *callee = relay(program, arity);
+    lang::MirInstruction *call = nullptr;
+    if (callee != nullptr)
+      for (auto &function : lang::MirProgramTestAccess::functions(program))
+        for (auto &block : function.body.blocks)
+          for (auto &instruction : block.instructions)
+            if (instruction.kind == lang::MirInstructionKind::Call &&
+                instruction.functionTarget == callee->id && instruction.loan)
+              call = &instruction;
+    expect(call != nullptr, "a relay's call publishes a task loan");
+    if (call == nullptr)
+      continue;
+    call->loan.reset();
+    expect(!lang::verifyMirProgram(program).valid(),
+           "MIR rejects a relay's call without its loan");
+  }
+}
+
+// A virtual member's task holds its object and every borrowing parameter,
+// since the override is not known; so does a call operator's.
+constexpr std::string_view dispatchedSource = R"(
+import std.async;
+async int32_t look(int32_t& n) {
+  await std::async::yield_now();
+  return n;
+}
+async int32_t join(std::task<int32_t> task) { return await task; }
+interface Step {
+  std::task<int32_t> run(int32_t& a, int32_t b, int32_t c);
+};
+class Look : public Step {
+public:
+  Look() = default;
+  std::task<int32_t> run(int32_t& a, int32_t b, int32_t c) override {
+    return look(a);
+  }
+};
+class Index {
+  int32_t value = 1;
+public:
+  Index() = default;
+  std::task<int32_t> operator()(int32_t a, int32_t b, int32_t c, int32_t d) {
+    return look(this.value);
+  }
+};
+async int32_t caller(Step& step) {
+  int32_t n = 1;
+  auto task = step.run(n, 2, 3);
+  return await task;
+}
+async int32_t called() {
+  Index index{};
+  return await join(index(1, 2, 3, 4));
+}
+async int main() {
+  Look look{};
+  return await caller(look) + await called();
+}
+)";
+
+void dispatched() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  const lang::FrontendResult frontend = lang::Frontend().analyze(
+      "/tmp/gti-dispatched-task-loans/main.gti", std::string(dispatchedSource),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(), "the dispatched task fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
+         "the unmodified dispatched task program verifies");
+  // The interface's member and its override have three parameters; the call
+  // operator has four.
+  const auto members = [](lang::MirProgram &program, std::size_t arity) {
+    std::vector<lang::MirFunctionInstance *> found;
+    for (auto &candidate : lang::MirProgramTestAccess::functions(program))
+      if (candidate.owner && candidate.parameterTypes.size() == arity &&
+          candidate.returnType.kind == lang::SemanticType::Class &&
+          candidate.explicitReturnBorrowOrigin)
+        found.push_back(&candidate);
+    return found;
+  };
+  {
+    lang::MirProgram program = frontend.mir;
+    const auto run = members(program, 3);
+    expect(run.size() == 2, "both dispatched members have a task contract");
+    for (const auto *member : run)
+      expect(member->returnBorrowOrigin == lang::BorrowOriginKind::Receiver &&
+                 member->returnBorrowParameters == std::vector<std::size_t>{0},
+             "a dispatched task holds its object and borrowing parameter");
+    expect(members(program, 4).size() == 1,
+           "the call operator has a task contract");
+  }
+  const auto forged = [&](const char *message, std::size_t arity,
+                          bool overrides, bool roots, auto &&mutate) {
+    lang::MirProgram program = frontend.mir;
+    bool changed = false;
+    for (auto *member : members(program, arity))
+      if (member->overrideMethod ? overrides : roots) {
+        mutate(*member);
+        changed = true;
+      }
+    expect(changed, "the fixture has what the forgery changes");
+    expect(!lang::verifyMirProgram(program).valid(), message);
+  };
+  const auto dropParameter = [](auto &member) {
+    member.returnBorrowParameters.clear();
+  };
+  const auto dropAll = [](auto &member) {
+    member.returnBorrowParameters.clear();
+    member.returnBorrowOrigin = lang::BorrowOriginKind::Global;
+  };
+  forged("MIR rejects an override whose task drops a parameter", 3, true, false,
+         dropParameter);
+  forged("MIR rejects a virtual member whose task drops a parameter", 3, false,
+         true, dropParameter);
+  forged("MIR rejects an override hierarchy whose task drops a parameter", 3,
+         true, true, dropParameter);
+  forged("MIR rejects an override hierarchy whose task holds nothing", 3, true,
+         true, dropAll);
+  forged("MIR rejects an override whose task holds its object exclusively", 3,
+         true, false, [](auto &member) {
+           member.returnBorrowAccess = lang::AccessMode::Mutable;
+         });
+  forged("MIR rejects a call operator whose task holds nothing", 4, false, true,
+         dropAll);
+  forged("MIR rejects a call operator whose task writes its object", 4, false,
+         true, [](auto &member) {
+           member.returnBorrowAccess = lang::AccessMode::Mutable;
+         });
+  // Only a call that keeps its callable supplies a task to another call.
+  {
+    lang::MirProgram program = frontend.mir;
+    const auto callees = members(program, 4);
+    lang::MirInstruction *call = nullptr;
+    if (!callees.empty())
+      for (auto &function : lang::MirProgramTestAccess::functions(program))
+        for (auto &block : function.body.blocks)
+          for (auto &instruction : block.instructions)
+            if (instruction.functionTarget == callees.front()->id)
+              call = &instruction;
+    expect(call != nullptr && call->callableInvocation ==
+                                  lang::CallableInvocationCapability::Read,
+           "the call operator's call reads its object");
+    if (call != nullptr) {
+      call->callableInvocation = lang::CallableInvocationCapability::Once;
+      expect(!lang::verifyMirProgram(program).valid(),
+             "MIR rejects a consuming call that supplies a kept task");
+    }
+  }
+}
+
+// A by-value text parameter's text is the caller's, so a relayed task may hold
+// it. A task that only reads an object which a call returned for writing holds
+// that object for reading.
+constexpr std::string_view textSource = R"(
+import std.async;
+async int32_t length(std::string_view text) {
+  await std::async::yield_now();
+  return int32_t(text.size());
+}
+std::task<int32_t> given(std::string_view a, std::string_view b, int32_t c) {
+  return length(a);
+}
+class Counter {
+  int32_t value = 1;
+public:
+  Counter() = default;
+  async int32_t add(int32_t& n) {
+    await std::async::yield_now();
+    return this.value + n;
+  }
+};
+class Slot {
+  mut Counter counter{};
+public:
+  Slot() = default;
+  mut Counter& at() mut { return this.counter; }
+};
+async int32_t caller(std::string_view text) {
+  mut Slot slot{};
+  int32_t n = 1;
+  auto measured = given(text, text, 3);
+  int32_t first = await measured;
+  auto adding = slot.at().add(n);
+  return first + await adding;
+}
+int main() { return 0; }
+)";
+
+void text() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  const lang::FrontendResult frontend = lang::Frontend().analyze(
+      "/tmp/gti-text-task-loans/main.gti", std::string(textSource),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(), "the text task fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
+         "the unmodified text task program verifies");
+  const auto forged = [&](const char *message, auto &&mutate) {
+    lang::MirProgram program = frontend.mir;
+    expect(mutate(program), "the fixture has what the forgery changes");
+    expect(!lang::verifyMirProgram(program).valid(), message);
+  };
+  // The loan of the one call in `given`, which takes `a`.
+  const auto given = [](lang::MirProgram &program, bool second) {
+    auto *found = relay(program, 3);
+    if (found == nullptr)
+      return false;
+    lang::MirPlaceId other = 0;
+    for (const auto &place : found->body.places)
+      if (place.root == lang::MirPlaceRootKind::Binding &&
+          place.projections.empty() &&
+          place.binding == found->parameterBindings[second ? 1 : 2])
+        other = place.id;
+    bool changed = false;
+    for (auto &loan : found->body.loans)
+      if (!loan.entry && loan.producedBy != 0 && other != 0) {
+        loan.source = other;
+        changed = true;
+      }
+    return changed;
+  };
+  forged("MIR rejects a relayed task that does not hold its text",
+         [](auto &program) {
+           auto *found = relay(program, 3);
+           if (found == nullptr)
+             return false;
+           found->returnBorrowOrigin = lang::BorrowOriginKind::Global;
+           return true;
+         });
+  forged("MIR rejects a relayed task tied to another text", [](auto &program) {
+    auto *found = relay(program, 3);
+    if (found == nullptr)
+      return false;
+    found->returnBorrowParameter = 1;
+    return true;
+  });
+  forged("MIR rejects a relayed task whose loan names another text",
+         [&](auto &program) { return given(program, true); });
+  forged("MIR rejects a relayed task whose loan names a copy",
+         [&](auto &program) { return given(program, false); });
+  // The task's loan of the counter is a child of the reference `at` returned.
+  const auto adding = [](lang::MirProgram &program) {
+    lang::MirLoan *found = nullptr;
+    for (auto &function : lang::MirProgramTestAccess::functions(program))
+      for (auto &loan : function.body.loans)
+        if (loan.kind == lang::MirLoanKind::Stored && loan.parent != 0 &&
+            !loan.additionalDependencies.empty())
+          found = &loan;
+    return found;
+  };
+  forged("MIR rejects a task that does not keep the reference it came through",
+         [&](auto &program) {
+           auto *loan = adding(program);
+           if (loan == nullptr)
+             return false;
+           loan->parent = 0;
+           return true;
+         });
+  forged("MIR rejects a task of a returned reference that drops its argument",
+         [&](auto &program) {
+           auto *loan = adding(program);
+           if (loan == nullptr)
+             return false;
+           loan->additionalDependencies.clear();
+           return true;
+         });
+}
+
+} // namespace
+} // namespace task_relay_loans
+
+GTI_UNIT_TEST(task_relay_loans) {
+  task_relay_loans::contracts();
+  task_relay_loans::dispatched();
+  task_relay_loans::text();
+  return task_relay_loans::failures == 0 ? 0 : 1;
+}
+
+// Async slice 6c: an async lambda's task holds its closure, at the access the
+// body needs, and every borrowing parameter, as an async member's does.
+namespace async_lambda_loans {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+
+// One lambda per arity, which is how the forgeries find them: a read-only one,
+// a mutating one, and one that borrows and is given a reference.
+constexpr std::string_view source = R"(
+import std.async;
+struct Buffer {
+  mut int32_t size;
+};
+async int32_t read(int32_t n) {
+  auto f = async [n]() -> int32_t {
+    await std::async::yield_now();
+    return n;
+  };
+  auto pending = f();
+  return await pending;
+}
+async int32_t count() {
+  mut int32_t total = 0;
+  mut auto f = async [mut &total](int32_t by) -> int32_t {
+    await std::async::yield_now();
+    total += by;
+    return total;
+  };
+  auto pending = f(2);
+  return await pending;
+}
+async int32_t view(Buffer held, Buffer given) {
+  auto f = async [&held](Buffer& other, int32_t bias) -> int32_t {
+    await std::async::yield_now();
+    return held.size + other.size + bias;
+  };
+  auto pending = f(given, 1);
+  return await pending;
+}
+int main() { return 0; }
+)";
+
+lang::FrontendResult analyze() {
+  const std::filesystem::path standardLibrary = std::filesystem::path(__FILE__)
+                                                    .parent_path()
+                                                    .parent_path()
+                                                    .parent_path() /
+                                                "stdlib";
+  return lang::Frontend().analyze(
+      "/tmp/gti-async-lambda-loans/main.gti", std::string(source),
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+}
+
+lang::MirLambdaInstance *lambda(lang::MirProgram &program, std::size_t arity) {
+  for (auto &candidate : lang::MirProgramTestAccess::lambdas(program))
+    if (candidate.body.async && candidate.parameterTypes.size() == arity)
+      return &candidate;
+  return nullptr;
+}
+
+struct TaskCall {
+  lang::MirInstruction *call = nullptr;
+  lang::MirLoan *loan = nullptr;
+};
+
+// The call of the fixture's lambda with `arity` parameters.
+TaskCall taskCall(lang::MirProgram &program, std::size_t arity) {
+  const auto *callee = lambda(program, arity);
+  for (auto &function : lang::MirProgramTestAccess::functions(program))
+    for (auto &block : function.body.blocks)
+      for (auto &instruction : block.instructions) {
+        if (callee == nullptr ||
+            instruction.kind != lang::MirInstructionKind::Call ||
+            instruction.lambdaTarget != callee->id || !instruction.loan)
+          continue;
+        for (auto &candidate : function.body.loans)
+          if (candidate.id == *instruction.loan)
+            return {&instruction, &candidate};
+      }
+  return {};
+}
+
+void contracts() {
+  const lang::FrontendResult frontend = analyze();
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode(), "the async lambda fixture reaches MIR");
+  if (!frontend.canGenerateCode())
+    return;
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
+         "the unmodified async lambda program verifies");
+  {
+    lang::MirProgram program = frontend.mir;
+    const auto *read = lambda(program, 0);
+    const auto *count = lambda(program, 1);
+    const auto *view = lambda(program, 2);
+    expect(read != nullptr &&
+               read->returnBorrowOrigin == lang::BorrowOriginKind::Receiver &&
+               read->returnBorrowAccess == lang::AccessMode::ReadOnly &&
+               read->returnBorrowParameters.empty(),
+           "a read-only lambda's task reads its closure");
+    expect(count != nullptr &&
+               count->returnBorrowOrigin == lang::BorrowOriginKind::Receiver &&
+               count->returnBorrowAccess == lang::AccessMode::Mutable,
+           "a mutating lambda's task holds its closure exclusively");
+    expect(view != nullptr &&
+               view->returnBorrowParameters == std::vector<std::size_t>{0},
+           "a lambda's task holds its borrowing parameter");
+    expect(taskCall(program, 0).loan != nullptr &&
+               taskCall(program, 1).loan != nullptr &&
+               taskCall(program, 2).loan != nullptr,
+           "each lambda call publishes a task loan");
+  }
+  const auto forged = [&](const char *message, auto &&mutate) {
+    lang::MirProgram program = frontend.mir;
+    expect(mutate(program), "the fixture has what the forgery changes");
+    expect(!lang::verifyMirProgram(program).valid(), message);
+  };
+  const auto contract = [&](const char *message, std::size_t arity,
+                            auto &&mutate) {
+    forged(message, [&](lang::MirProgram &program) {
+      auto *found = lambda(program, arity);
+      if (found != nullptr)
+        mutate(*found);
+      return found != nullptr;
+    });
+  };
+  const auto call = [&](const char *message, std::size_t arity, auto &&mutate) {
+    forged(message, [&](lang::MirProgram &program) {
+      const auto found = taskCall(program, arity);
+      if (found.loan != nullptr)
+        mutate(found);
+      return found.loan != nullptr;
+    });
+  };
+  contract("MIR rejects a lambda task that does not hold its closure", 0,
+           [](auto &found) {
+             found.returnBorrowOrigin = lang::BorrowOriginKind::Global;
+           });
+  contract("MIR rejects a mutating lambda task that only reads its closure", 1,
+           [](auto &found) {
+             found.returnBorrowAccess = lang::AccessMode::ReadOnly;
+           });
+  contract("MIR rejects a lambda task that drops a borrowing parameter", 2,
+           [](auto &found) { found.returnBorrowParameters.clear(); });
+  contract("MIR rejects a lambda task that names a non-borrowing parameter", 2,
+           [](auto &found) { found.returnBorrowParameters = {0, 1}; });
+  contract("MIR rejects an async lambda with another completion hook", 0,
+           [](auto &found) { found.asyncCompletionTarget = 1; });
+  contract("MIR rejects an async lambda whose body is not async", 0,
+           [](auto &found) { found.body.async = false; });
+  contract("MIR rejects an async lambda whose call does not return a task", 0,
+           [](auto &found) { found.returnType = found.body.returnType; });
+  for (const std::size_t arity :
+       {std::size_t{0}, std::size_t{1}, std::size_t{2}})
+    call("MIR rejects a lambda task call without its loan", arity,
+         [](const TaskCall &found) { found.call->loan.reset(); });
+  call("MIR rejects a lambda task call that names no origin", 0,
+       [](const TaskCall &found) {
+         found.call->borrowOrigin = lang::BorrowOriginKind::None;
+       });
+  call("MIR rejects a mutating lambda task loan that only reads", 1,
+       [](const TaskCall &found) {
+         found.loan->access = lang::AccessMode::ReadOnly;
+         for (auto &dependency : found.loan->additionalDependencies)
+           dependency.access = lang::AccessMode::ReadOnly;
+       });
+  call("MIR rejects a lambda task loan that drops its other inputs", 2,
+       [](const TaskCall &found) {
+         found.loan->additionalDependencies.clear();
+       });
+  // Each input of the borrowing lambda's task in turn: the closure itself and
+  // the reference argument.
+  lang::MirProgram counted = frontend.mir;
+  const auto counts = taskCall(counted, 2);
+  const std::size_t inputs =
+      counts.loan == nullptr ? 0 : counts.loan->additionalDependencies.size();
+  expect(inputs >= 2, "the borrowing lambda's task has further inputs");
+  for (std::size_t index = 0; index < inputs; ++index)
+    call("MIR rejects a lambda task loan that drops one input", 2,
+         [&](const TaskCall &found) {
+           auto &dependencies = found.loan->additionalDependencies;
+           dependencies.erase(dependencies.begin() +
+                              static_cast<std::ptrdiff_t>(index));
+         });
+}
+
+// The optimizer lowers async lambdas into frames as it does functions; the
+// verifier checks their frame records too.
+void frames() {
+  const lang::FrontendResult frontend = analyze();
+  if (!frontend.canGenerateCode())
+    return;
+  const auto forged = [&](const char *message, auto &&mutate) {
+    auto optimized = lang::OptimizationPipeline().run(
+        lang::OptimizationRequest{.hir = frontend.hir,
+                                  .mir = frontend.mir,
+                                  .level = lang::OptimizationLevel::O0,
+                                  .target = lang::TargetInfo::host()});
+    expect(optimized.valid() && lang::verifyMirProgram(optimized.mir).valid(),
+           "async lambdas lower to verified frames");
+    auto *found = lambda(optimized.mir, 0);
+    if (found == nullptr)
+      for (auto &candidate : lang::MirProgramTestAccess::lambdas(optimized.mir))
+        if (candidate.async && candidate.parameterTypes.empty())
+          found = &candidate;
+    expect(found != nullptr && found->async, "an async lambda has a frame");
+    if (found == nullptr || !found->async)
+      return;
+    mutate(*found);
+    expect(!lang::verifyMirProgram(optimized.mir).valid(), message);
+  };
+  forged("MIR rejects an async lambda that lost its frame",
+         [](auto &found) { found.async.reset(); });
+  forged("MIR rejects an async lambda's frame without its slots",
+         [](auto &found) { found.async->frame.slots.clear(); });
+  forged("MIR rejects an async lambda's frame without its states",
+         [](auto &found) { found.async->frame.states.clear(); });
+}
+
+} // namespace
+} // namespace async_lambda_loans
+
+GTI_UNIT_TEST(async_lambda_task_loans) {
+  async_lambda_loans::contracts();
+  async_lambda_loans::frames();
+  return async_lambda_loans::failures == 0 ? 0 : 1;
 }

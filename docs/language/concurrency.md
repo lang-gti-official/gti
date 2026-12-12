@@ -788,7 +788,9 @@ std::mutex<int32_t> count{0};
 non-transferable, non-shareable `std::mutex_guard<T>`. A guard represents both
 the native lock obligation and an exclusive owner dependency on that mutex.
 While it is live, safe source cannot lock or move the owner again. Moving the
-guard transfers the obligation and leaves the source guard inert.
+guard transfers the obligation and leaves the source guard inert. A guard is
+`[[not_across_await]]`: an async function cannot hold one at an `await`
+(`GTI-S2141`, [async](async.md#12-values-not-held-across-await)).
 
 `get()` returns `T&` from a read-only guard or `mut T&` from a mutable guard.
 The returned loan is bounded by both the guard and its mutex owner: it cannot
@@ -873,8 +875,11 @@ does provide manual unlock, recursive mutexes, and manual condition variables.
 Across both surfaces, detach, C-style thread exit,
 C-style thread-specific-storage keys, read/write mutexes, and arbitrary
 foreign-created-thread entry are not implemented.
-Persistent worker pools, dependency scheduling and asynchronous suspension are
-also separate facilities; synchronous scoped invocation does not provide them.
+Dependency scheduling is a separate facility; synchronous scoped invocation
+does not provide it. Async tasks are described in [async](async.md):
+`std::async::blocking` runs one operation on its own managed thread under this
+profile's transfer rules and lets a task wait for it without blocking its
+scheduler, and `std::async::pool` keeps worker threads that run async jobs.
 
 The absence of these APIs is not permission to call similarly named native
 facilities and treat their behavior as GTI synchronization.

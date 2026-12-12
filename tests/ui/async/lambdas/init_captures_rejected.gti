@@ -1,0 +1,11 @@
+// An initializer runs in the enclosing body: it can await only there.
+import std.async;
+
+async int32_t next(int32_t value) { return value + 1; }
+
+int32_t plain() {
+  auto call = async [value = await next(1)]() -> int32_t { return value; };  //~ ERROR GTI-S2132
+  return std::async::run(call());
+}
+
+int main() { return plain(); }

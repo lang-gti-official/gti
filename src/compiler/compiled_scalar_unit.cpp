@@ -100,11 +100,6 @@ projectPackageEntries(const SourceGraph &graph, const SemanticModel &model,
         !function->publishedTextFields.empty() ||
         function->dependentTextReturn ||
         mir_detail::mirTypeMayCarryTextOrReference(mir, function->returnType) ||
-        std::ranges::any_of(function->parameterTypes,
-                            [&](const auto &type) {
-                              return mir_detail::mirTypeMayCarryTextOrReference(
-                                  mir, type);
-                            }) ||
         ((function->returnType.kind == SemanticType::Reference ||
           function->returnBorrowOrigin != BorrowOriginKind::None) &&
          std::ranges::any_of(function->body.loans, [&](const auto &loan) {
@@ -161,11 +156,7 @@ projectPackageEntries(const SourceGraph &graph, const SemanticModel &model,
         // value that can carry text (its copy and move included): a client
         // verifies text relays against its field initializers, so it stays
         // a source body there.
-        mir_detail::constructorStoresTextInputs(mir, c) || [&] {
-          const auto *owner = mir.findClassInstance(c.owner);
-          return !owner ||
-                 mir_detail::mirTypeMayCarryTextOrReference(mir, owner->type);
-        }())
+        mir_detail::constructorStoresTextInputs(mir, c))
       continue;
     const auto retention = carriers.packageConstructor(c.id);
     if (!retention)

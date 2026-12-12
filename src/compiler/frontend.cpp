@@ -480,12 +480,13 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       }
     return false;
   };
-  // RFC 0004: a carrier result no input supplies is implicitly `static`.
+  // RFC 0004: a carrier result no input supplies is implicitly `static`. A
+  // task's contract comes from the body instead.
   const auto implicitStaticResult = [&](MirBodyKind kind, std::size_t owner) {
     if (kind != MirBodyKind::Function)
       return false;
     const auto *function = program.findFunctionInstance(owner);
-    return function != nullptr &&
+    return function != nullptr && !function->explicitReturnBorrowOrigin &&
            function->returnBorrowOrigin == BorrowOriginKind::Global &&
            !function->returnBorrowPlace &&
            function->returnType.kind != SemanticType::Reference;
@@ -759,7 +760,8 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         error.borrow.kind == MirBorrowRejectionKind::CallerReference ||
         error.borrow.kind == MirBorrowRejectionKind::ErasedRetention ||
         error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention ||
-        error.borrow.kind == MirBorrowRejectionKind::GuardedRetention) {
+        error.borrow.kind == MirBorrowRejectionKind::GuardedRetention ||
+        error.borrow.kind == MirBorrowRejectionKind::AwaitedBorrow) {
       std::optional<SourceSpan> span = error.source;
       const auto [lowered, source] =
           bodiesOf(error.body.kind, error.body.owner);
@@ -776,6 +778,12 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                   span = tokenSpan(token);
               }
             }
+      if (span && error.borrow.kind == MirBorrowRejectionKind::AwaitedBorrow) {
+        add(*span,
+            "Cannot tell what this awaited result borrows. Give the task "
+            "locals or parameters to borrow, or return an owned value.");
+        continue;
+      }
       // A rejection of a whole override names the function.
       if (!span &&
           error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention &&
@@ -2419,6 +2427,21 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
       const bool canConfirm = options.confirmSignatureOnlyMir &&
                               !includeLibraryBodies &&
                               hir.omittedInstanceBodies != 0;
+      // Proving a forbidden parameter store absent needs the retaining
+      // effects of callees. A signature-only helper can hide a write even
+      // when the partial program has no diagnostics to trigger a retry.
+      if (!includeLibraryBodies && hir.omittedInstanceBodies != 0 &&
+          std::ranges::any_of(
+              hir.program.functionInstances(), [](const auto &fn) {
+                return std::ranges::any_of(
+                    fn.declaredStores,
+                    [](const auto &store) { return !store.permitted; });
+              })) {
+        includeLibraryBodies = true;
+        result.confirmedWithLibraryBodies = true;
+        hir = {};
+        continue;
+      }
       // A speculative MIR diagnostic belongs only to this lowering. Keep
       // diagnostics from the primary semantic check, including late demands.
       std::vector<Diagnostic> primaryDiagnostics;
@@ -2640,12 +2663,36 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
                                               const HirProgram &source) {
     if (!check.diagnostics.empty())
       return;
+    // A still-owned task is the program's error, anchored at the task.
+    if (auto tasks =
+            mirTaskConsumptionDiagnostics(program, source, entryPath.string());
+        !tasks.empty()) {
+      check.internal = false;
+      check.diagnostics = std::move(tasks);
+      return;
+    }
     auto storage =
         mirPersistentStorageDiagnostics(program, source, entryPath.string());
     if (storage.empty())
       return;
     check.internal = false;
     check.diagnostics = std::move(storage);
+  };
+  // A value that a class author keeps from being held across an `await`
+  // (GTI-S2141) is judged on the same program, once its MIR is valid.
+  bool awaitsAudited = false;
+  const auto rejectedAwaitHolds = [&](const MirProgram &program,
+                                      const HirProgram &source) {
+    awaitsAudited = true;
+    auto holds =
+        mirAwaitHoldDiagnostics(program, source, model, entryPath.string());
+    if (holds.empty())
+      return false;
+    append(result.diagnostics, holds);
+    result.semanticValid = false;
+    result.mirBorrowRejected = true;
+    result.mirValid = false;
+    return true;
   };
   mir_detail::VerificationSession verification(
       options.mirVerificationCache.get(), options.workMetrics);
@@ -2707,6 +2754,8 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
           return;
         }
       } else {
+        if (rejectedAwaitHolds(complete.program, checked))
+          return;
         checkedApplication.emplace(std::move(complete.program));
       }
     }
@@ -2846,7 +2895,10 @@ void Frontend::verifyLowering(const std::filesystem::path &entryPath,
                                      std::move(primary), std::move(message));
     diagnostic.related = std::move(related);
     result.diagnostics.push_back(std::move(diagnostic));
+    return;
   }
+  if (!awaitsAudited)
+    (void)rejectedAwaitHolds(result.mir, result.hir);
 }
 
 void Frontend::appendParserDiagnostics(
@@ -2928,8 +2980,15 @@ verifyEditedBody(const SemanticModel &model, SemanticInstanceProvider &provider,
   auto mir = MirLowerer().lowerForDiagnostics(hir.program, metadata.metadata);
   if (!mir.diagnostics.empty() || cancelled())
     return std::nullopt;
-  if (mir.valid())
+  if (mir.valid()) {
+    // A value held across an await may relate to other declarations; the
+    // background pass reports it.
+    if (!mirAwaitHoldDiagnostics(mir.program, hir.program, model,
+                                 entry.string())
+             .empty())
+      return std::nullopt;
     return std::vector<Diagnostic>{};
+  }
   if (mir.errors.empty())
     return std::nullopt;
   for (const auto &error : mir.errors) {

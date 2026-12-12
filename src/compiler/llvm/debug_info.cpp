@@ -683,12 +683,34 @@ void DebugInfo::registerHostedStartupBody(MirBodyAddress address,
   impl->bodies.emplace(&function, address);
 }
 
+void DebugInfo::beginAsyncResume(MirBodyAddress address,
+                                 llvm::Function &function) {
+  const auto &program = impl->session.program().mir();
+  const auto *instance = address.kind == MirBodyKind::Function
+                             ? program.findFunctionInstance(address.owner)
+                             : nullptr;
+  const auto *lambda = address.kind == MirBodyKind::Lambda
+                           ? program.findLambda(address.owner)
+                           : nullptr;
+  if (!(instance ? instance->async.has_value() : lambda && lambda->async) ||
+      function.arg_size() != 1 || !function.getReturnType()->isVoidTy() ||
+      (instance && impl->session.hasSourceDefinition(address.owner, function)))
+    throw std::logic_error(
+        "LLVM debug resume function is not an async frame's resume body");
+  beginBody(address, function, true);
+}
+
 void DebugInfo::begin(MirBodyAddress address, llvm::Function &function) {
+  beginBody(address, function, false);
+}
+
+void DebugInfo::beginBody(MirBodyAddress address, llvm::Function &function,
+                          bool asyncResume) {
   if (function.getParent() != &impl->session.module())
     throw std::logic_error(
         "LLVM debug function belongs to another emission session");
   const auto &program = impl->session.program();
-  if (address.kind == MirBodyKind::Lambda) {
+  if (address.kind == MirBodyKind::Lambda && !asyncResume) {
     const auto found = impl->lambdaDefinitions.find(address.owner);
     if (found == impl->lambdaDefinitions.end() || found->second != &function)
       throw std::logic_error(
@@ -747,14 +769,16 @@ void DebugInfo::begin(MirBodyAddress address, llvm::Function &function) {
       throw std::logic_error("LLVM debug function lost its exact identity");
     if (mir->definitionKind != MirDefinitionKind::Source)
       return;
-    if (!impl->session.hasSourceDefinition(address.owner, function))
+    if (!asyncResume &&
+        !impl->session.hasSourceDefinition(address.owner, function))
       throw std::logic_error(
           "LLVM debug function does not match its source ABI identity");
     source = &instance->source;
     name =
         program.findFunctionDeclaration(instance->declaration)->qualifiedName;
-    for (const auto &parameter : impl->sourceParameters(address, function))
-      parameters.push_back(impl->type(parameter));
+    if (!asyncResume)
+      for (const auto &parameter : impl->sourceParameters(address, function))
+        parameters.push_back(impl->type(parameter));
   } else if (address.kind == MirBodyKind::Lambda) {
     const auto *instance = program.findLambdaInstance(address.owner);
     if (!instance)
@@ -762,8 +786,9 @@ void DebugInfo::begin(MirBodyAddress address, llvm::Function &function) {
           "LLVM debug lambda lost its concrete source identity");
     source = &instance->source;
     name = "<lambda>";
-    for (const auto &parameter : impl->sourceParameters(address, function))
-      parameters.push_back(impl->type(parameter));
+    if (!asyncResume)
+      for (const auto &parameter : impl->sourceParameters(address, function))
+        parameters.push_back(impl->type(parameter));
   } else if (address.kind == MirBodyKind::Constructor) {
     const auto *instance = program.findConstructorInstance(address.owner);
     if (!instance)
@@ -821,6 +846,9 @@ void DebugInfo::begin(MirBodyAddress address, llvm::Function &function) {
                                                impl->file(scope.source),
                                                scope.source.line, 0));
   }
+  // Optimization may reuse frame storage in ways these ranges do not see.
+  if (asyncResume && impl->optimized())
+    return;
   const std::vector<HirBindingId> *parameterBindings = nullptr;
   if (address.kind == MirBodyKind::Function)
     parameterBindings =
@@ -927,6 +955,17 @@ void DebugInfo::location(llvm::IRBuilder<> &ir, MirBodyAddress address,
   // Line zero denotes compiler-generated routing, not a fabricated user line.
   ir.SetCurrentDebugLocation(
       llvm::DILocation::get(impl->session.context(), 0, 0, scope));
+  // An await's own branches (is it ready, suspend) are routing too: their
+  // blocks evaluate nothing, so no local is readable there.
+  if (const auto *mir = findMirBody(impl->session.program().mir(), address);
+      mir && mir->asyncResume && instruction == 0)
+    if (const auto *routed = mir->findBlock(block);
+        routed && routed->terminator.hirValue != 0 &&
+        std::any_of(mir->awaitLocations.begin(), mir->awaitLocations.end(),
+                    [&](const MirAwaitLocation &row) {
+                      return row.await == routed->terminator.hirValue;
+                    }))
+      return;
   for (const auto &row : body->sourceLocations()) {
     if (row.block != block || row.instruction != instruction)
       continue;
@@ -1231,6 +1270,49 @@ void DebugInfo::point(llvm::IRBuilder<> &ir, MirDebugPoint point,
     if (auto *record = llvm::dyn_cast_if_present<llvm::DbgRecord *>(inserted))
       salvageScalarDebugValue(*llvm::cast<llvm::DbgVariableRecord>(record));
   }
+}
+
+void DebugInfo::finishAsyncResume(llvm::Function &function) {
+  if (!function.getSubprogram())
+    return;
+  // A frame local's address is an offset from the frame argument. Its value
+  // records name an entry instruction for it, which selection folds into each
+  // access, so give the address through the argument. An address record on an
+  // argument holds from its position onward, as a value record does, and
+  // survives the argument's spill, where LLVM misplaces the dereference of an
+  // offset value record.
+  auto *frame = function.getArg(0);
+  const auto &layout = impl->session.dataLayout();
+  for (auto &block : function)
+    for (auto &instruction : block)
+      for (auto &record :
+           llvm::make_early_inc_range(instruction.getDbgRecordRange())) {
+        auto *variable = llvm::dyn_cast<llvm::DbgVariableRecord>(&record);
+        if (!variable || !variable->isDbgValue() ||
+            variable->isKillLocation() || variable->hasArgList() ||
+            variable->getExpression()->getElements() !=
+                llvm::ArrayRef<std::uint64_t>{llvm::dwarf::DW_OP_deref})
+          continue;
+        auto *value = variable->getValue();
+        llvm::SmallVector<std::uint64_t, 3> address{
+            llvm::dwarf::DW_OP_plus_uconst, 0};
+        // An async member's receiver address is itself kept in the frame.
+        if (auto *load = llvm::dyn_cast<llvm::LoadInst>(value)) {
+          value = load->getPointerOperand();
+          address.push_back(llvm::dwarf::DW_OP_deref);
+        }
+        llvm::APInt offset(layout.getIndexTypeSizeInBits(value->getType()), 0);
+        if (value->stripAndAccumulateConstantOffsets(layout, offset, true) !=
+                frame ||
+            offset.isNegative())
+          continue;
+        address[1] = offset.getZExtValue();
+        llvm::DbgVariableRecord::createDVRDeclare(
+            frame, variable->getVariable(),
+            llvm::DIExpression::get(impl->session.context(), address),
+            variable->getDebugLoc().get(), *variable);
+        variable->eraseFromParent();
+      }
 }
 
 void DebugInfo::endLocal(llvm::IRBuilder<> &ir, const MirPlace &place) {

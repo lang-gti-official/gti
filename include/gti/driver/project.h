@@ -148,6 +148,10 @@ struct BuildScriptPlan {
   bool selectedPackage = false;
   std::string packageName;
   std::string packageVersion;
+  // Source owners for a GTI build program: the package itself, importing
+  // only its `[build-dependencies]`, then their closure. All are compiled
+  // for the host into the build program alone.
+  std::vector<PackageSourceRoot> programSources;
 };
 
 class ProjectBuildPlan final {

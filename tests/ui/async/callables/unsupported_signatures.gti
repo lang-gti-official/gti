@@ -1,0 +1,15 @@
+// Invocation pointers cannot return a task yet.
+import std.async;
+import std.functional;
+
+async int32_t twice(int32_t n) {
+  await std::async::yield_now();
+  return n * 2;
+}
+
+async int32_t pointer() {
+  std::function_ptr<std::task<int32_t>(int32_t)> f{twice};  //~ ERROR GTI-S2093
+  return await f(3);  //~ ERROR GTI-S2093
+}
+
+int main() { return 0; }

@@ -1,0 +1,44 @@
+// A combinator is a frame of the chain like any other, for both of its tasks
+// and for the loser it waits for after the winner finished.
+//@ slow
+//@ run-fail
+//@ revisions: first second loser
+//@ exit-code: 70
+//@[first] args: first
+//@[first] stderr-contains: while running async function 'slow'
+//@[second] args: second
+//@[second] stderr-contains: while running async function 'quick'
+//@[loser] args: loser
+//@[loser] stderr-contains: awaited in 'std::async::race' at <std/async>:
+import std.async;
+import std.panic;
+import std.string;
+import std.vector;
+
+async int32_t slow(bool early, bool late) {
+  await std::async::yield_now();
+  if (early) {
+    std::panic("early");
+  }
+  await std::async::yield_now();
+  await std::async::yield_now();
+  if (late) {
+    std::panic("late");
+  }
+  return 1;
+}
+
+async int32_t quick(bool fails) {
+  await std::async::yield_now();
+  if (fails) {
+    std::panic("quick");
+  }
+  return 2;
+}
+
+async int main(int argc, std::vector<std::string> argv) {
+  std::string &mode = argv[1];
+  auto winner = await std::async::race(slow(mode == "first", mode == "loser"),
+                                       quick(mode == "second"));
+  return 0;
+}

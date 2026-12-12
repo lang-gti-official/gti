@@ -75,6 +75,21 @@ MIR_LABELED_RECORD(HirSourceLocal, HIR_SOURCE_LOCAL_MEMBERS)
 #undef HIR_SOURCE_LOCAL_MEMBERS
 MIR_RECEIPT_FIELDS(LambdaEnclosingArguments, classTypes, functionTypes,
                    classValues, functionValues)
+MIR_RECEIPT_FIELDS(MirAsyncCall, block, instruction, callee, placement, slot)
+MIR_RECEIPT_FIELDS(MirAsyncFrame, slots, states, dispatchBlock, initialBlock,
+                   calls)
+MIR_RECEIPT_FIELDS(MirAsyncFunction, resultType, ramp, frame, completionTarget)
+MIR_RECEIPT_FIELDS(MirAsyncRamp, parameterSlots)
+MIR_RECEIPT_FIELDS(MirAsyncSlot, kind, binding, place, loan, value, callee,
+                   instruction, type, storage)
+#define MIR_ASYNC_STATE_MEMBERS(idOf)                                          \
+  index, idOf(Value, await), suspendBlock, resumeBlock
+MIR_LABELED_RECORD(MirAsyncState, MIR_ASYNC_STATE_MEMBERS)
+#undef MIR_ASYNC_STATE_MEMBERS
+#define MIR_AWAIT_LOCATION_MEMBERS(idOf)                                       \
+  idOf(Value, await), sourceUnit, line
+MIR_LABELED_RECORD(MirAwaitLocation, MIR_AWAIT_LOCATION_MEMBERS)
+#undef MIR_AWAIT_LOCATION_MEMBERS
 MIR_RECEIPT_FIELDS(MirBlock, id, programInitializationStep, failureParameter,
                    activeFailure, parameters, instructions, terminator,
                    reachable)
@@ -83,7 +98,8 @@ MIR_RECEIPT_FIELDS(MirBlock, id, programInitializationStep, failureParameter,
 MIR_LABELED_RECORD(MirBlockParameter, MIR_BLOCK_PARAMETER_MEMBERS)
 #undef MIR_BLOCK_PARAMETER_MEMBERS
 MIR_RECEIPT_FIELDS(MirBody, kind, hasCallerLocation,
-                   compilerTrustedSynchronization, placeDomain, entry,
+                   compilerTrustedSynchronization, async, asyncResume,
+                   awaitLocations, placeDomain, entry,
                    returnType, blocks, places, loans, fullExpressions,
                    cleanupBoundaries, dropObligations, failureRecords,
                    programConstantSubstitutions, rangeIterations, referentStores,
@@ -173,7 +189,7 @@ MIR_RECEIPT_FIELDS(MirOperand, kind, value, place, loan, literal, type)
   id, hostedStartupOperation, root, idOf(Binding, binding),                    \
       idOf(Symbol, symbol), capture, temporary, value, loan, projections,      \
       type, access, traits, idOf(Value, sourceValue), key, foreignStorage,     \
-      initiallyAvailable
+      initiallyAvailable, frameSlot
 MIR_LABELED_RECORD(MirPlace, MIR_PLACE_MEMBERS)
 #undef MIR_PLACE_MEMBERS
 #define MIR_PLACE_PROJECTION_MEMBERS(idOf)                                     \
@@ -287,7 +303,7 @@ MIR_RECEIPT_FIELDS(MirCallableSignature, returnType, parameterTypes,
                    requiredCapability, selectedCapability, functionTarget,
                    lambdaTarget, nativeCalleeType)
 MIR_RECEIPT_FIELDS(MirClassFieldInfo, field, symbol, type, access, dropKind,
-                   requiresActiveCleanup)
+                   requiresActiveCleanup, staticText)
 MIR_RECEIPT_FIELDS(MirClassFieldLifecycle, field, symbol, type, dropKind,
                    requiresActiveCleanup)
 MIR_RECEIPT_FIELDS(MirClassInstance, id, sourceUnit, declaration, type, traits,
@@ -340,13 +356,14 @@ MIR_RECEIPT_FIELDS(
     entryArgumentAppendTarget, staticMember, receiverMutability,
     overloadedOperator, constexprFunction, proceduralFunction, requiresUnsafe,
     neverReturns, tracksCaller, codegenAttributes, cThreadOperation,
-    threadConfinedCallback, processMemoryOperation, returnBorrowOrigin,
+    threadConfinedCallback, unborrowedParameters, processMemoryOperation, returnBorrowOrigin,
     explicitReturnBorrowOrigin, returnBorrowParameter, returnBorrowAccess,
     returnBorrowParameters, returnBorrowFields, completeReturnBorrow,
     returnBorrowPlace, restoresReferenceResult, restoredBorrowFields,
     ownedPointeeProjection, linkage, externalSymbol, cArrayCountParameter,
     virtualMethod, pureVirtual, overrideMethod, virtualRoots,
-    callableParameters, definitionKind, mayRaiseDefinedFailure, effectSummary)
+    callableParameters, definitionKind, mayRaiseDefinedFailure, effectSummary,
+    asyncCompletionTarget, async)
 MIR_RECEIPT_FIELDS(MirHostedStartupOperation, id, kind, failureBehavior, block,
                    instruction, place, value, dropObligation, failureRecord,
                    cleanupBoundary, terminator)
@@ -363,7 +380,8 @@ MIR_RECEIPT_FIELDS(MirIntegralEnum, declaration, type, sourceUnit,
       captureTypes, captureModes, capability, idOf(Symbol, captureSymbols), \
       captureRequiresActiveCleanup, lifecycleBoundBorrowCarrier, \
       returnBorrowOrigin, returnBorrowParameter, returnBorrowAccess, \
-      effectSummary, body
+      effectSummary, returnBorrowParameters, asyncCompletionTarget, async, \
+      body
 MIR_LABELED_RECORD(MirLambdaInstance, MIR_LAMBDA_INSTANCE_MEMBERS)
 #undef MIR_LAMBDA_INSTANCE_MEMBERS
 MIR_RECEIPT_FIELDS(MirNativeCallbackAdapter, id, target, type, cThreadCallback,
@@ -373,7 +391,7 @@ MIR_RECEIPT_FIELDS(MirPayloadEnum, declaration, sourceUnit, type, traits,
                    variants, requiresActiveCleanup)
 #define MIR_PAYLOAD_ENUM_VARIANT_MEMBERS(idOf) \
   variantIndex, payloadTypes, idOf(Symbol, payloadSymbols), \
-      payloadRequiresActiveCleanup
+      payloadRequiresActiveCleanup, payloadStaticText
 MIR_LABELED_RECORD(MirPayloadEnumVariant, MIR_PAYLOAD_ENUM_VARIANT_MEMBERS)
 #undef MIR_PAYLOAD_ENUM_VARIANT_MEMBERS
 #define MIR_PROGRAM_INITIALIZATION_LOCAL_MEMBERS(idOf) \
