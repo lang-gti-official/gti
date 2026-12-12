@@ -868,7 +868,60 @@ auto SemanticVisitor::Impl::validateCallableCapability(
 auto SemanticVisitor::Impl::analyzeLambdaCall(
     const Call &call, const SemanticType &calleeType,
     const std::vector<SemanticType> &argumentTypes) -> void {
-  const std::optional<LambdaInfo> lambda = lambdaInfoFor(calleeType);
+  if (auto query = requestSession.lambdaQuery;
+      query && query->id == calleeType.lambdaId &&
+      query->source->parameters().size() == argumentTypes.size()) {
+    if (query->arguments.empty())
+      query->arguments = argumentTypes;
+    currentType = SemanticType::Void;
+    return;
+  }
+  auto lambda = lambdaInfoFor(calleeType);
+  if (requestSession.lambdaQuery && lambda && lambda->declaration &&
+      lambda->parameterTypes.empty() && !argumentTypes.empty() &&
+      lambda->declaration->parameters().size() == argumentTypes.size()) {
+    // A different generic call can supply an argument to the queried call.
+    // Resolve it in this same isolated worker without scanning the tail again.
+    checkLambda(*lambda->declaration, nullptr, {}, argumentTypes);
+    const auto *typed = semanticModel.findLambda(*lambda->declaration);
+    currentType =
+        typed ? callExpressionType(typed->returnType) : SemanticType::Unknown;
+    return;
+  }
+  if (lambda && lambda->declaration && !requestSession.lambdaQuery &&
+      lambda->parameterTypes.size() == argumentTypes.size() &&
+      lambda->declaration->parameters().size() == argumentTypes.size()) {
+    for (std::size_t i = 0; i < argumentTypes.size(); ++i) {
+      if (i >= lambda->inferredParameters.size() ||
+          !lambda->inferredParameters[i])
+        continue;
+      const auto &formal = lambda->parameterTypes[i];
+      const auto &underlying = formal.kind == SemanticType::Reference
+                                   ? formal.arguments.front()
+                                   : formal;
+      // A forwarding pack is checked lane by lane by concreteCallArguments
+      // below. It is never a single argument type for deduction.
+      if (argumentTypes[i] == underlying ||
+          argumentTypes[i].kind == SemanticType::TypePack ||
+          argumentTypes[i] == SemanticType::Unknown)
+        continue;
+      if (lambda->lexicalFunction != currentFunctionDeclaration ||
+          lambda->ownerClass != currentClass.value_or(0)) {
+        report(call.paren(),
+               "Cannot specialize a generic lambda outside its declaring "
+               "function.",
+               "GTI-S2027");
+        currentType = SemanticType::Unknown;
+        return;
+      }
+      lambda = specializeLambda(*lambda, argumentTypes);
+      if (!lambda) {
+        currentType = SemanticType::Unknown;
+        return;
+      }
+      break;
+    }
+  }
   if (!lambda) {
     report(call.paren(), "Unknown lambda value.", "GTI-S2027");
     currentType = SemanticType::Unknown;
@@ -985,7 +1038,7 @@ auto SemanticVisitor::Impl::analyzeLambdaCall(
     valid = validateAsyncLambdaCallee(call) && valid;
   if (valid) {
     ResolvedLambdaCallInfo resolved{
-        .type = calleeType,
+        .type = lambda->type,
         .returnType = lambda->returnType,
         .parameterTypes = lambda->parameterTypes,
         .capability = lambda->capability,

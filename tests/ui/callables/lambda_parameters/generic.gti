@@ -1,0 +1,12 @@
+// An enclosing generic function specializes its own local lambda.
+//@ run-pass
+T read<T>(T& x) {
+  auto copy = [](&value) { return value; };
+  return copy(x);
+}
+int main() {
+  int x = 42;
+  bool y = true;
+  if (!read(y)) return 1;
+  return read(x) - 42;
+}

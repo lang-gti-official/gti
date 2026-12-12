@@ -2682,6 +2682,11 @@ auto SemanticVisitor::Impl::analyzeStatementsInRegion(
   const std::size_t enclosingRegion = loanFlow.currentRegion;
   const std::size_t enclosingOrder = loanFlow.currentOrder;
   const Stmt *enclosingStatement = loanFlow.currentStatement;
+  struct RestoreTail {
+    std::span<const StmtPtr> &tail;
+    std::span<const StmtPtr> previous;
+    ~RestoreTail() { tail = previous; }
+  } restoreTail{lambdaStatementTail, lambdaStatementTail};
   bool reachable = true;
   bool hasUnreachableTail = false;
   ScopeStack reachableScopes;
@@ -2699,6 +2704,7 @@ auto SemanticVisitor::Impl::analyzeStatementsInRegion(
     loanFlow.currentRegion = region;
     loanFlow.currentOrder = statementOffset + index + 1;
     loanFlow.currentStatement = statement.get();
+    lambdaStatementTail = std::span(statements).subspan(index);
     const auto statementStart = measureStatements
                                     ? std::chrono::steady_clock::now()
                                     : std::chrono::steady_clock::time_point{};

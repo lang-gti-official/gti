@@ -5057,7 +5057,12 @@ private:
     if (info == nullptr) {
       return 0;
     }
-    const SemanticType type = model.typeOf(lambda);
+    const SemanticType type =
+        info->specialization ? info->type : model.typeOf(lambda);
+    // The concrete semantic delta expires before MIR and debug consumers
+    // finish using the specialized parameter and body nodes.
+    if (info->specialization)
+      output.program.sourceStatementOwners_.push_back(info->specialization);
     auto &written = lambdaTargets[info->id];
     for (const auto &[candidate, id] : written)
       if (candidate == type)
@@ -5103,6 +5108,9 @@ private:
     }
     output.program.lambdas[id - 1] = {
         .id = id,
+        .environment = info->environmentType
+                           ? lambdaTargetFor(*info->environmentType)
+                           : std::nullopt,
         .declaration = info->id,
         .source = &lambda,
         .type = type,
@@ -8206,7 +8214,12 @@ private:
         }
         value.callableBoundary = resolved->boundary;
         value.callableInvocation = resolved->capability;
-        value.lambdaTarget = lambdaTargetFor(resolved->type);
+        if (const auto *target = model.findLambda(resolved->type.lambdaId);
+            target && target->specialization)
+          value.lambdaTarget = lowerLambda(*target->declaration, model,
+                                           classArguments, classValueArguments);
+        else
+          value.lambdaTarget = lambdaTargetFor(resolved->type);
       }
       if (model.findLambdaCall(*call) == nullptr &&
           model.findOperator(*call) == nullptr &&

@@ -2652,6 +2652,15 @@ failed candidates, and the presence or absence of any instantiation cannot
 change the generic declaration. Tooling presents the source declaration as
 instance-dependent `auto` rather than selecting an arbitrary concrete type.
 
+An omitted lambda parameter type creates a separate deduction position.
+The signature query uses an isolated semantic model to discover argument types
+from a call or a structural requirement. Only the type tuple returns to the
+declaration. The ordinary lambda checker evaluates captures and checks the
+first body in the declaration scope. Additional tuples use independent syntax
+keys for body facts and refer to the original capture symbols. HIR links
+each additional signature to its lexical environment and verifies the capture
+types, modes and binding identities before propagating construction context.
+
 A lambda's checked-reference result records its selected argument origin and
 result access in `LambdaReturnContext` and `LambdaInfo`. Parameter inference
 uses the shared return-summary machinery with a checked-reference reborrow

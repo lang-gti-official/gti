@@ -1,0 +1,8 @@
+// Concrete outer instances retain their own specialization syntax through native lowering.
+//@ run-pass
+int test<T>(T input) {
+  auto identity = [](x) { return x; };
+  auto first = identity(input);
+  return identity(42);
+}
+int main() { return test(true) + test(42) - 84; }

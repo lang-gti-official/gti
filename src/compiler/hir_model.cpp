@@ -1705,6 +1705,34 @@ verifyHirProgramPlans(const SemanticModel &semantics,
       ++incomingContexts[&lambda->body];
     }
   }
+  // An additional signature has no second construction expression. Require
+  // the original lexical creator, the same source and identical capture
+  // fields before propagating its construction context.
+  for (const auto &lambda : program.lambdaInstances()) {
+    if (!lambda.environment)
+      continue;
+    const auto *original = program.findLambda(*lambda.environment);
+    if (!original || original->environment || !original->source ||
+        !lambda.source ||
+        original->source->bracket().position !=
+            lambda.source->bracket().position ||
+        original->source->bracket().source.text() !=
+            lambda.source->bracket().source.text() ||
+        original->capability != lambda.capability ||
+        !std::equal(original->captures.begin(), original->captures.end(),
+                    lambda.captures.begin(), lambda.captures.end(),
+                    [](const auto &left, const auto &right) {
+                      return left.type == right.type &&
+                             left.mode == right.mode &&
+                             left.bindingSymbol == right.bindingSymbol;
+                    })) {
+      result.errors.emplace_back(
+          "generic lambda specialization has no matching closure environment");
+      continue;
+    }
+    contextEdges[&original->body].push_back(&lambda.body);
+    ++incomingContexts[&lambda.body];
+  }
   std::vector<const HirBody *> readyContexts;
   for (const auto *body : contextNodes)
     if (incomingContexts.at(body) == 0)

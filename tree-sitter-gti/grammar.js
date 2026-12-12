@@ -1502,10 +1502,20 @@ module.exports = grammar({
       seq(
         optional(field("async", "async")),
         field("captures", $.lambda_capture_list),
-        field("parameters", $.parameter_clause),
+        field("parameters", alias($.lambda_parameter_clause, $.parameter_clause)),
         optional(seq("->", optional("mut"), field("return_type", $.type))),
         field("body", $.block),
       ),
+
+    lambda_parameter_clause: ($) =>
+      seq("(", optional(commaSep1(choice(
+        $.parameter,
+        alias($.inferred_lambda_parameter, $.parameter),
+      ))), ")"),
+
+    inferred_lambda_parameter: ($) =>
+      prec(2, seq(optional(field("mutable", "mut")), optional("&"),
+                  field("name", $.identifier))),
 
     lambda_capture_list: ($) =>
       seq("[", optional(commaSep1($.lambda_capture)), "]"),

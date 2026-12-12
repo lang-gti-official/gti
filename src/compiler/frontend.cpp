@@ -866,6 +866,20 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                         MirBorrowRejectionKind::UnprotectedStore
                 ? "GTI-S2045"
                 : "GTI-S2017");
+        if (error.borrow.kind == MirBorrowRejectionKind::StaticRetention &&
+            check.diagnostics.size() > before && lowered) {
+          if (const auto *block = lowered->findBlock(error.block))
+            for (const auto &step : block->instructions) {
+              if (step.id != error.instruction || !step.functionTarget)
+                continue;
+              const auto *target =
+                  hir.findFunctionInstance(*step.functionTarget);
+              if (target && target->source)
+                check.diagnostics.back().related.push_back(
+                    {tokenSpan(target->source->name()),
+                     "This function can retain text in static storage."});
+            }
+        }
         if (error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention &&
             check.diagnostics.size() > before)
           check.diagnostics.back().hints.emplace_back(

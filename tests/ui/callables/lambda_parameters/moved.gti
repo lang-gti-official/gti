@@ -1,0 +1,9 @@
+// A later specialization preserves the lifetime of an explicitly moved input.
+import std.utility;
+int main() {
+  auto f = [](x) { return x; };
+  auto first = f(true);
+  int a = 3;
+  auto other = f(std::move(a));
+  return a;  //~ ERROR GTI-S2018
+}

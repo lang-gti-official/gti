@@ -1,0 +1,9 @@
+// Later specializations check all operations on their own parameter types.
+int main() {
+  auto twice = [](x) {
+    return x + x;  //~ ERROR GTI-S2004
+  };
+  int n = twice(2);
+  [[discard]] twice(true);
+  return n;
+}

@@ -9298,10 +9298,19 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
         return;
       }
     }
-    adoptFittingContextualIntegerLiteralArguments(
+    // A previous specialization cannot set a later literal's width.
+    auto parameters =
         std::vector<SemanticType>(calleeType.lambdaParameterTypes().begin(),
-                                  calleeType.lambdaParameterTypes().end()),
-        expr.arguments(), argumentTypes, &argumentAnalysis.deferred);
+                                  calleeType.lambdaParameterTypes().end());
+    if (const auto *info = semanticModel.findLambda(calleeType.lambdaId))
+      for (std::size_t i = 0;
+           i < std::min(parameters.size(), info->inferredParameters.size());
+           ++i)
+        if (info->inferredParameters[i])
+          parameters[i] = SemanticType::Unknown;
+    adoptFittingContextualIntegerLiteralArguments(parameters, expr.arguments(),
+                                                  argumentTypes,
+                                                  &argumentAnalysis.deferred);
     analyzeLambdaCall(expr, calleeType, argumentTypes);
     return;
   }
@@ -12073,6 +12082,64 @@ auto SemanticVisitor::Impl::analyzeCaptureValue(const LambdaCapture &capture)
 }
 
 auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
+  checkLambda(expr, nullptr, {}, {});
+}
+
+auto SemanticVisitor::Impl::specializeLambda(
+    const LambdaInfo &environment, const std::vector<SemanticType> &arguments)
+    -> std::optional<LambdaInfo> {
+  for (const auto &[owner, declaration] : lambdaSpecializations) {
+    if (owner != environment.type)
+      continue;
+    const auto *existing = semanticModel.findLambda(declaration);
+    if (!existing || existing->environmentType != owner ||
+        existing->parameterTypes.size() != arguments.size())
+      continue;
+    bool matches = true;
+    for (std::size_t i = 0; i < arguments.size(); ++i) {
+      if (!environment.inferredParameters[i])
+        continue;
+      const auto &type = existing->parameterTypes[i];
+      matches &= (type.kind == SemanticType::Reference ? type.arguments.front()
+                                                       : type) == arguments[i];
+    }
+    if (matches)
+      return *existing;
+  }
+  const auto before = diagnostics.size();
+  if (environment.captures.size() !=
+      environment.declaration->captures().size()) {
+    report(environment.declaration->bracket(),
+           "Generic lambda capture information is incomplete.", "GTI-S2027");
+    return std::nullopt;
+  }
+  auto syntax = std::make_shared<ExpressionStmt>(
+      environment.declaration->bracket(), cloneExpr(*environment.declaration));
+  const auto *copy = exprAs<Lambda>(syntax->expression().get());
+  if (copy) {
+    checkLambda(*copy, &environment, syntax, arguments);
+    if (const auto *facts = semanticModel.findLambda(*copy)) {
+      if (facts->capability != environment.capability)
+        report(copy->bracket(),
+               "Generic lambda specializations must use captures with the same "
+               "invocation capability.",
+               "GTI-S2027");
+      if (diagnostics.size() == before) {
+        lambdaSpecializations.emplace_back(environment.type, facts->id);
+        return *facts;
+      }
+    }
+  }
+  if (diagnostics.size() == before)
+    report(environment.declaration->bracket(),
+           "Cannot specialize this generic lambda.", "GTI-S2027");
+  return std::nullopt;
+}
+
+auto SemanticVisitor::Impl::checkLambda(
+    const Lambda &expr, const LambdaInfo *environment,
+    std::shared_ptr<const ExpressionStmt> specialization,
+    std::vector<SemanticType> deductions) -> void {
   const LambdaInfo *lexicalLambda =
       instanceAnalysisActive && instanceBaseModel != nullptr
           ? instanceBaseModel->findLambda(expr)
@@ -12091,8 +12158,79 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
         .id = lexicalLambda == nullptr ? nextLambdaId++ : lexicalLambda->id,
         .declaration = &expr};
   }
-  const LambdaId id = sourceIdentity->second.id;
+  const LambdaId id = environment ? nextLambdaId++ : sourceIdentity->second.id;
   nextLambdaId = std::max(nextLambdaId, id + 1);
+  std::vector<bool> inferredParameters;
+  bool generic = false;
+  for (const auto &p : expr.parameters()) {
+    // A single nominal type was already legal as an unnamed parameter.
+    const bool inferred =
+        environment ? environment->inferredParameters[inferredParameters.size()]
+                    : p.infersLambdaType() &&
+                          (p.type.reference ||
+                           typeOf(TypeRef(p.name)) == SemanticType::Unknown);
+    inferredParameters.push_back(inferred);
+    generic |= inferred;
+  }
+  if (generic && requestSession.lambdaQuery && deductions.empty()) {
+    // Only the isolated query may see a provisional callable. Its body and
+    // captures are checked in the real declaration scope once types are known.
+    currentType = SemanticType::lambdaType(id, SemanticType::Void, {}, {});
+    semanticModel.record(expr,
+                         LambdaInfo{.id = id,
+                                    .declaration = &expr,
+                                    .type = currentType,
+                                    .returnType = SemanticType::Void,
+                                    .traits = lambdaTraitsForCaptures({})});
+    return;
+  }
+  if (generic && !environment && deductions.empty()) {
+    // A directly initialized signature wrapper supplies one exact argument
+    // tuple. Its constructor must still accept the checked concrete closure.
+    const auto *direct =
+        exprAs<DirectInitializer>(contextualInitializerExpression);
+    if (direct && direct->arguments().size() == 1 &&
+        direct->arguments().front().get() == &expr &&
+        contextualInitializerType &&
+        contextualInitializerType->kind == SemanticType::Class &&
+        contextualInitializerType->arguments.size() == 1) {
+      const auto &signature = contextualInitializerType->arguments.front();
+      if (signature.kind == SemanticType::FunctionSignature &&
+          signature.arguments.size() == expr.parameters().size() + 1) {
+        for (std::size_t i = 1; i < signature.arguments.size(); ++i)
+          deductions.push_back(callExpressionType(signature.arguments[i]));
+      }
+    }
+  }
+  if (generic && !environment && deductions.empty()) {
+    auto probe = unevaluatedExpressionWorker();
+    auto query =
+        std::make_shared<RequestSessionContext::LambdaSignatureQuery>();
+    query->source = &expr;
+    query->id = id;
+    probe->requestSession.lambdaQuery = query;
+    probe->instanceAnalysisActive = instanceAnalysisActive;
+    probe->instanceBaseModel = instanceBaseModel;
+    probe->instanceTypeSubstitution = instanceTypeSubstitution;
+    probe->instanceValueSubstitution = instanceValueSubstitution;
+    auto remaining = lambdaStatementTail;
+    for (const auto &statement : lambdaStatementTail) {
+      probe->lambdaStatementTail = remaining;
+      remaining = remaining.subspan(1);
+      probe->analyze(statement);
+      if (!query->arguments.empty())
+        break;
+    }
+    deductions = std::move(query->arguments);
+    if (deductions.size() != expr.parameters().size()) {
+      report(expr.bracket(),
+             "Cannot deduce generic lambda parameters from a call of matching "
+             "arity.",
+             "GTI-S2027");
+      currentType = SemanticType::Unknown;
+      return;
+    }
+  }
   // An omitted annotation supplies no contextual type to any return.
   // Check both spellings against the same callable boundary once known.
   SemanticType returnType = SemanticType::Unknown;
@@ -12130,12 +12268,37 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   std::vector<SemanticType> parameterTypes;
   parameterTypes.reserve(expr.parameters().size());
   for (const Parameter &parameter : expr.parameters()) {
-    const bool previousAllowPack = allowPackTypeReference;
-    allowPackTypeReference = parameter.pack.has_value();
-    validateType(parameter.type);
-    allowPackTypeReference = previousAllowPack;
-    validateReferencePlacement(parameter.type, true, "lambda parameter");
-    const SemanticType declaredType = parameterBindingType(parameter);
+    SemanticType declaredType;
+    if (inferredParameters[parameterTypes.size()]) {
+      declaredType = deductions[parameterTypes.size()];
+      if (declaredType == SemanticType::Unknown ||
+          declaredType == SemanticType::Void ||
+          declaredType == SemanticType::Function ||
+          declaredType.kind == SemanticType::TypeName ||
+          declaredType.kind == SemanticType::Reference ||
+          declaredType.kind == SemanticType::TypePack ||
+          containsLambdaType(declaredType)) {
+        report(parameter.name,
+               "Cannot deduce this lambda parameter from a non-value argument.",
+               "GTI-S2027");
+        currentType = SemanticType::Unknown;
+        return;
+      }
+      if (parameter.type.reference)
+        declaredType = SemanticType::referenceTo(
+            declaredType, parameter.mutability == Mutability::Mutable
+                              ? AccessMode::Mutable
+                              : AccessMode::ReadOnly);
+    } else if (parameter.infersLambdaType()) {
+      declaredType = typeOf(TypeRef(parameter.name));
+    } else {
+      const bool previousAllowPack = allowPackTypeReference;
+      allowPackTypeReference = parameter.pack.has_value();
+      validateType(parameter.type);
+      allowPackTypeReference = previousAllowPack;
+      validateReferencePlacement(parameter.type, true, "lambda parameter");
+      declaredType = parameterBindingType(parameter);
+    }
     const SemanticType parameterType =
         parameter.pack && declaredType.kind == SemanticType::TypeParameter
             ? SemanticType::typePack(declaredType.genericParameterId)
@@ -12186,7 +12349,30 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
     ~CaptureListScope() { flag = enclosing; }
   } captureListScope{analyzingCaptureList, analyzingCaptureList};
   analyzingCaptureList = true;
-  for (const LambdaCapture &capture : expr.captures()) {
+  std::span<const LambdaCapture> initializers = expr.captures();
+  if (environment) {
+    initializers = {};
+    // Rebind the very same environment fields, including their loan modes.
+    // Never run a move, a copy constructor or an initializer a second time.
+    captures = environment->captures;
+    for (std::size_t i = 0; i < captures.size(); ++i) {
+      auto &field = captures[i];
+      const auto &syntax = expr.captures()[i];
+      field.initializer = syntax.initializer.get();
+      const bool mut = syntax.mutKeyword.has_value();
+      mutableCaptures |= mut;
+      captureScope.emplace(
+          field.capture.lexeme,
+          Symbol{.type = field.type,
+                 .sourceUnit = currentSourceUnit,
+                 .assignable = mut,
+                 .declaration = field.capture,
+                 .lambdaCapture = true,
+                 .bindingKind = SemanticBindingKind::LambdaCapture,
+                 .toolingSymbol = field.bindingSymbol});
+    }
+  }
+  for (const LambdaCapture &capture : initializers) {
     // A borrowing capture cannot name an enclosing closure's capture; a copy
     // or move of one reads or consumes that environment field.
     analyzingCaptureList = capture.borrow.has_value();
@@ -12591,6 +12777,8 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
   for (const Parameter &parameter : expr.parameters()) {
     if (!parameter.name.lexeme.empty()) {
       const auto index = std::size_t(&parameter - expr.parameters().data());
+      if (parameter.infersLambdaType() && !inferredParameters[index])
+        continue;
       const auto &type = parameterTypes[index];
       recordProgramCleanupEffects(type, tokenSpan(parameter.name));
       declare(parameter.name, type, parameter.mutability == Mutability::Mutable,
@@ -12762,33 +12950,38 @@ auto SemanticVisitor::Impl::visitLambdaExpr(const Lambda &expr) -> void {
                              returnType.kind == SemanticType::CString);
   semanticModel.record(
       expr,
-      LambdaInfo{.id = id,
-                 .declaration = &expr,
-                 .type = currentType,
-                 .ownerClass = currentClass.value_or(0),
-                 .returnType = callType,
-                 .parameterTypes = parameterTypes,
-                 .captures = std::move(captures),
-                 .traits = lambdaTraitsForCaptures(captureTypes),
-                 .capability =
-                     consumesCapture   ? CallableInvocationCapability::Once
-                     : mutableCaptures ? CallableInvocationCapability::Mutable
-                                       : CallableInvocationCapability::Read,
-                 .returnBorrowOrigin = expr.isAsync()
-                                           ? BorrowOriginKind::Receiver
-                                           : lambdaReturnOrigin,
-                 .returnBorrowParameter = lambdaReturnParameter,
-                 .returnBorrowAccess =
-                     expr.isAsync() ? closureAccess : lambdaReturnAccess,
-                 .async = expr.isAsync(),
-                 .returnBorrowParameters =
-                     expr.isAsync() ? asyncBorrowingParameters(parameterTypes)
-                                    : std::vector<std::size_t>{},
-                 .rawAccessFreeType =
-                     rawAccessFree && !containsOpenTypeParameter(currentType)
-                         ? currentType
-                         : SemanticType::Unknown,
-                 .capturedTextResult = capturedTextResult});
+      LambdaInfo{
+          .id = id,
+          .specialization = std::move(specialization),
+          .inferredParameters = std::move(inferredParameters),
+          .environmentType =
+              environment ? std::optional{environment->type} : std::nullopt,
+          .lexicalFunction = currentFunctionDeclaration,
+          .declaration = &expr,
+          .type = currentType,
+          .ownerClass = currentClass.value_or(0),
+          .returnType = callType,
+          .parameterTypes = parameterTypes,
+          .captures = std::move(captures),
+          .traits = lambdaTraitsForCaptures(captureTypes),
+          .capability = consumesCapture ? CallableInvocationCapability::Once
+                        : mutableCaptures
+                            ? CallableInvocationCapability::Mutable
+                            : CallableInvocationCapability::Read,
+          .returnBorrowOrigin =
+              expr.isAsync() ? BorrowOriginKind::Receiver : lambdaReturnOrigin,
+          .returnBorrowParameter = lambdaReturnParameter,
+          .returnBorrowAccess =
+              expr.isAsync() ? closureAccess : lambdaReturnAccess,
+          .async = expr.isAsync(),
+          .returnBorrowParameters =
+              expr.isAsync() ? asyncBorrowingParameters(parameterTypes)
+                             : std::vector<std::size_t>{},
+          .rawAccessFreeType =
+              rawAccessFree && !containsOpenTypeParameter(currentType)
+                  ? currentType
+                  : SemanticType::Unknown,
+          .capturedTextResult = capturedTextResult});
 }
 
 auto SemanticVisitor::Impl::layoutScalarKind(const SemanticType &type)

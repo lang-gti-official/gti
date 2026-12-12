@@ -1107,6 +1107,12 @@ struct LambdaCaptureInfo {
 
 struct LambdaInfo {
   LambdaId id = 0;
+  // Each additional parameter tuple owns distinct AST keys for its checked
+  // body. Only the lexical declaration evaluates the capture list.
+  std::shared_ptr<const ExpressionStmt> specialization;
+  std::vector<bool> inferredParameters;
+  std::optional<SemanticType> environmentType;
+  const FunctionDecl *lexicalFunction = nullptr;
   const Lambda *declaration = nullptr;
   // The lambda's type in the body that analyzed it. A model records one
   // LambdaInfo per written lambda, but a lambda written in generic code has

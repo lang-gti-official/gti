@@ -1,0 +1,8 @@
+// A generic body cannot inherit unsafe permission from its caller.
+int main() {
+  auto read = [](x) {
+    return *x;  //~ ERROR GTI-S2055
+  };
+  mut int i = 1;
+  unsafe { return read(&i); }
+}

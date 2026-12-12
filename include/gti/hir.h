@@ -594,6 +594,8 @@ hirInitializerReachabilityBatch(
 
 struct HirLambda {
   HirLambdaId id = 0;
+  // Secondary signatures use the lexical closure's one capture environment.
+  std::optional<HirLambdaId> environment;
   LambdaId declaration = 0;
   const Lambda *source = nullptr;
   SemanticType type = SemanticType::Unknown;

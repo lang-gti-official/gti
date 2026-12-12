@@ -896,6 +896,13 @@ struct Parameter {
 
   [[nodiscard]] bool hasDefault() const { return defaultArgument.has_value(); }
 
+  // The parser anchors an omitted lambda type at its name. An explicit
+  // 'auto' token is never such a parameter.
+  [[nodiscard]] bool infersLambdaType() const {
+    return type.name.last().kind == TokenKind::AUTO &&
+           type.name.last().lexeme.empty();
+  }
+
   // An omitted source name does not erase the formal's declaration location.
   [[nodiscard]] const Token &sourceAnchor() const {
     return name.lexeme.empty() ? type.name.last() : name;

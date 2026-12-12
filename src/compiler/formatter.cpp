@@ -493,7 +493,7 @@ public:
           --state.templateDepth;
           state.binaryOperator("=");
         } else if (lexeme.text == "&" &&
-                   isBorrowingCaptureMarker(lexemes, index)) {
+                   isLambdaBorrowMarker(lexemes, index, declaredTypes)) {
           if (previous != nullptr && previous->kind == Kind::Word)
             state.space();
           state.append("&");
@@ -2915,17 +2915,24 @@ private:
     return false;
   }
 
-  static bool isBorrowingCaptureMarker(const std::vector<Lexeme> &lexemes,
-                                       std::size_t index) {
+  static bool
+  isLambdaBorrowMarker(const std::vector<Lexeme> &lexemes, std::size_t index,
+                       const std::unordered_set<std::string> &declaredTypes) {
     const Lexeme *previous = previousSignificant(lexemes, index);
     if (previous != nullptr && previous->kind == Kind::Word &&
         previous->text == "mut")
       previous = previousSignificant(
           lexemes, static_cast<std::size_t>(previous - lexemes.data()));
     if (previous == nullptr ||
-        (previous->kind != Kind::LeftBracket && previous->kind != Kind::Comma))
+        (previous->kind != Kind::LeftBracket &&
+         previous->kind != Kind::LeftParen && previous->kind != Kind::Comma))
       return false;
     for (std::size_t current = index; current-- > 0;) {
+      if (lexemes[current].kind == Kind::LeftParen) {
+        const auto *before = previousSyntaxLexeme(lexemes, current);
+        return before && before->kind == Kind::RightBracket &&
+               isFunctionParameterClause(lexemes, current, declaredTypes);
+      }
       if (lexemes[current].kind == Kind::LeftBracket)
         return isLambdaCaptureStart(lexemes, current);
       if (lexemes[current].kind == Kind::RightBracket ||

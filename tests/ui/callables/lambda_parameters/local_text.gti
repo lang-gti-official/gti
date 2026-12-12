@@ -1,0 +1,15 @@
+// A local text field keeps its argument only while the owner is live.
+//@ run-pass
+import std.string;
+struct Label {
+  std::string_view text;
+  Label(std::string_view input) : text(input) {}
+};
+int main() {
+  std::string owner{"abc"};
+  auto size = [](view) {
+    Label label{view};
+    return int(label.text.size());
+  };
+  return size(owner.view()) - 3;
+}
