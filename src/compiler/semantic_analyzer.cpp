@@ -269,11 +269,14 @@ SemanticVisitor::Impl::diagnoseEditedBody(
   // same source token in different instances.
   if (generic && lookup && lookup->kind == TokenKind::RIGHT_PAREN)
     return std::nullopt;
-  if (!generic &&
-      (!function->requirements.empty() ||
-       function->returnType.kind == SemanticType::Reference ||
-       function->returnBorrowOrigin != BorrowOriginKind::None ||
-       !function->returnBorrowFields.empty() || function->dependentTextReturn))
+  const bool borrowedResult =
+      function->returnBorrowOrigin != BorrowOriginKind::None ||
+      !function->returnBorrowFields.empty() || function->dependentTextReturn;
+  const bool viewResult = !generic && borrowedResult &&
+                          function->returnType.kind == SemanticType::StringView;
+  if (!generic && (!function->requirements.empty() ||
+                   function->returnType.kind == SemanticType::Reference ||
+                   (borrowedResult && (!viewResult || lookup))))
     return std::nullopt;
   auto worker = unevaluatedExpressionWorker(&input.model);
   worker->sourceGraph = &input.graph;
@@ -288,6 +291,27 @@ SemanticVisitor::Impl::diagnoseEditedBody(
                                   function->sourceUnit, owner);
   Impl::DeclarationOrderScope order(*worker, input.declaration);
   try {
+    if (lookup && input.body.extent() &&
+        lookup->position < input.body.extent()->start) {
+      // A parameter type is independent of the statements and their
+      // deferred demands. Validate the actual edited type in its owning
+      // declaration context. A successful lookup here cannot clear an error.
+      if (generic || requiredLocal || lookup->kind != TokenKind::IDENTIFIER)
+        return std::nullopt;
+      for (const Parameter &parameter : input.declaration.parameters()) {
+        const auto &type = parameter.type;
+        if (type.name.segments.empty() || !type.arguments.empty() ||
+            type.qualifiedOwner ||
+            tokenSpan(type.name.last()) != tokenSpan(*lookup))
+          continue;
+        worker->validateType(type);
+        auto answer = worker->lookupDiagnosticAt(*lookup, function->sourceUnit);
+        if (answer && !answer->empty())
+          return answer;
+        break;
+      }
+      return std::nullopt;
+    }
     if (generic) {
       worker->beginTypeParameterScope(
           definitionOwnerParametersFor(input.declaration));
@@ -336,7 +360,11 @@ SemanticVisitor::Impl::diagnoseEditedBody(
       const auto stable = [&](const SourceSpan &span) {
         const auto *text = input.sources.find(span.source);
         return text && span.start <= span.end && span.end <= text->size() &&
-               (span.source != checked.source || span.end <= checked.start);
+               (span.source != checked.source || span.end <= checked.start ||
+                // Consteval can attach the evaluation trace to the
+                // very expression this worker just diagnosed.
+                (d.code == "GTI-S2057" && span == d.primary &&
+                 span.start >= checked.start && span.end <= checked.end));
       };
       if (!std::ranges::all_of(d.related, stable, &RelatedDiagnostic::span))
         return false;
@@ -382,6 +410,24 @@ SemanticVisitor::Impl::diagnoseEditedBody(
     if (missing.empty())
       return std::nullopt;
     return missing;
+  }
+  // A text operation can have an operand error independent of the
+  // function's inferred result lifetime. Do not reuse that lifetime to
+  // certify a repair or report a contract error. Require fresh body MIR
+  // before returning an empty answer.
+  if (viewResult) {
+    if (worker->diagnostics.empty()) {
+      if (!input.verify)
+        return std::nullopt;
+      auto verified = input.verify(worker->model(), *worker, function->id);
+      if (!verified || !verified->empty())
+        return std::nullopt;
+      return verified;
+    }
+    if (!std::ranges::all_of(worker->diagnostics, [](const auto &d) {
+          return d.code == "GTI-S2035";
+        }))
+      return std::nullopt;
   }
   // Some body checks point at the function name (for example a path
   // that falls through). The declaration header has identical source.

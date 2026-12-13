@@ -74,6 +74,26 @@ GTI_UNIT_TEST(editor_body_diagnostics) {
     std::cerr << "A later field's retained location could have shifted.\n";
     return 1;
   }
+  // The other body's primary error shifts, as does the overload set
+  // between the two bodies. Its retained candidate locations are stale.
+  const auto unresolved = [](std::string expression) {
+    return "int first() { return " + expression +
+           "; } int apply(int i) { return i; } int apply(bool b) { return 1; } "
+           "int main() { return apply(); }";
+  };
+  auto failed =
+      std::make_shared<lang::FrontendResult>(check(unresolved("0"), true));
+  auto recheck = lang::EditorBodyDiagnostics::takeFrom(failed);
+  if (!recheck || failed->diagnostics.size() != 1 ||
+      failed->diagnostics.front().related.empty() ||
+      recheck->check(unresolved("0")) != failed->diagnostics) {
+    std::cerr << "Expected a retained overload error with candidates.\n";
+    return 1;
+  }
+  if (recheck->check(unresolved("10 + 2"))) {
+    std::cerr << "Candidate declarations can move between two functions.\n";
+    return 1;
+  }
   std::atomic<bool> cancelled{true};
   if (query->check(prefix + "int sample = 1; " + suffix, &cancelled) ||
       query->check(prefix + "int sample = ; " + suffix) ||

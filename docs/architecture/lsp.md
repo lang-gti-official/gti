@@ -283,7 +283,23 @@ For a concrete body, the compiler can report overload candidates and field
 spelling suggestions using declarations in unchanged dependencies or before
 the edited body. The field replacement must match the original declaration
 and edit just the failed name. A related declaration after the body could
-have moved, so the complete frontend supplies that diagnostic.
+have moved, so the complete frontend supplies that diagnostic. Consteval
+notes at the exact expression just diagnosed are current. A text operand
+error in a function returning a string view can appear early, but clearing
+it through a body query requires fresh borrow verification.
+
+After a root rejection, returning to the identical text with unchanged
+dependencies can restore the failed diagnostic set (`diagnosticRestoration`).
+This makes no claim of successful verification. A completed primary check
+with an isolated body error can also support a change in a different
+function. The worker checks the edited body and rechecks the other body
+at its new location. It requires an exact match of the other error after
+adjusting its primary location. If a note or suggested fix could have moved
+with the edit, the worker declines.
+If there was also a failure in the edited function, the old check must
+reproduce that failure before replacing it. More complex failures defer
+to whole-program analysis. The server can release the failed checker once
+the foreground query finishes and the next analysis takes over.
 
 In a generic function or method, the query enters the same type-parameter
 and requirement scopes used to check the original definition. It can report
@@ -315,9 +331,10 @@ answer to project verification.
 
 The complete frontend still checks callers, lifetimes, cleanup and MIR for
 every settled edit. Its diagnostics replace the partial result and its snapshot
-serves navigation and other requests. Edits to declarations and compile-time
-bodies, and concrete functions with inferred reference results, still use
-syntax publication followed by complete analysis.
+serves navigation and other requests. A failed lookup of a simple parameter type can appear at
+`nameLookup` after registration of the current signatures. It cannot clear
+a previous finding. Other declaration edits, compile-time bodies and
+functions with inferred reference results generally require full analysis.
 
 Full verification shares compiler-owned dominance and cleanup-path proofs across
 revisions. Within one revision the compiler lowers callees first and
