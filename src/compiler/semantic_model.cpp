@@ -3115,6 +3115,38 @@ void SemanticModel::recordClassType(const ClassDecl &declaration,
   classTypesById.insert_or_assign(found->second.id, &declaration);
 }
 
+bool SemanticModel::containsProceduralSyntax(const SemanticType &type) const {
+  if (type.kind == SemanticType::Class) {
+    const auto *info = findClassType(type.classId);
+    if (info && (info->syntaxKind != CompileTimeSyntaxKind::None ||
+                 info->containsSyntax))
+      return true;
+  }
+  return std::any_of(
+      type.arguments.begin(), type.arguments.end(),
+      [&](const SemanticType &arg) { return containsProceduralSyntax(arg); });
+}
+
+void SemanticModel::classifySyntaxRecords() {
+  // Identities and field types are now complete. Propagate independently of
+  // declaration order, including through generic arguments and base classes.
+  bool changed;
+  do {
+    changed = false;
+    const auto carries = [&](const auto &field) {
+      return containsProceduralSyntax(field.type);
+    };
+    for (auto &[_, info] : classTypes) {
+      if (!info.containsSyntax &&
+          (std::any_of(info.fields.begin(), info.fields.end(), carries) ||
+           std::any_of(info.bases.begin(), info.bases.end(), carries))) {
+        info.containsSyntax = true;
+        changed = true;
+      }
+    }
+  } while (changed);
+}
+
 void SemanticModel::recordExactClassSpecialization(
     ClassId primary, ClassId specialization,
     std::vector<SemanticType> typeArguments,

@@ -1,0 +1,30 @@
+// A constexpr generator can satisfy a syntax requirement and preserve caller lookup.
+// --- main.gti
+import "library.gti";
+int main() {
+  int local = 7;
+  return forward!({local - 7});
+}
+// --- library.gti
+export module library;
+import std.syntax;
+concept Emitter<G, T> = requires (G& generator, T input) {
+  { generator.emit(input) } -> T;
+};
+
+constexpr std::syntax::expr expand<G>(G generator, std::syntax::tokens input)
+    requires Emitter<G, std::syntax::tokens> {
+  return std::syntax::parse(generator.emit(input));
+}
+
+struct Strip {
+  uint64_t skip;
+  constexpr Strip(uint64_t count) : skip(count) {}
+  constexpr std::syntax::tokens emit(std::syntax::tokens input) {
+    return std::syntax::slice(input, this.skip, std::syntax::size(input) - this.skip);
+  }
+};
+
+export #macro(proc) std::syntax::expr forward(std::syntax::tokens input) {
+  return expand(Strip(1u64), input);
+}

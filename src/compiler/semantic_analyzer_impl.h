@@ -4569,6 +4569,7 @@ private:
   [[nodiscard]] static std::optional<SemanticCallGeometry>
   callArgumentGeometry(const Call &call);
 
+  void recordProceduralUse(const Token &site);
   void recordSelectedCallOccurrence(const Call &call,
                                     ResolvedCallInfo resolved);
 
@@ -4915,8 +4916,8 @@ private:
   void validateArrayExtent(const ArrayExtentExprPtr &extent);
 
   void validateType(const TypeRef &type, bool allowNativeFunctionType = false);
-  void validateTypeAliasTarget(const TypeRef &type,
-                               bool allowNativeFunctionType = false);
+  void validateTypeWithSyntax(const TypeRef &type,
+                              bool allowNativeFunctionType = false);
 
   [[nodiscard]] CompilerCapabilityTypeKind
   compilerCapabilityType(const TypeRef &type,

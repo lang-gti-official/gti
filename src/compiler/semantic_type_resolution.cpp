@@ -1927,13 +1927,24 @@ auto SemanticVisitor::Impl::analyzeConstructorCall(
     const std::vector<CompileTimeValue> &valueArguments,
     const std::vector<SemanticType> &argumentTypes, const ExprList &arguments,
     const Token &paren) -> void {
-  if (classId &&
-      classInfo(classId).compilerType >= CompilerTypeKind::SyntaxTokens) {
-    report(paren,
-           "Syntax capabilities cannot be constructed as runtime values.",
-           "GTI-S2124");
-    currentType = SemanticType::Unknown;
-    return;
+  if (classId && compilerTypeClasses.contains(CompilerTypeKind::SyntaxTokens)) {
+    const auto *record = semanticModel.findClassType(classId);
+    const bool containsSyntax =
+        (record && record->containsSyntax) ||
+        std::any_of(typeArguments.begin(), typeArguments.end(),
+                    [&](const SemanticType &type) {
+                      return semanticModel.containsProceduralSyntax(type);
+                    });
+    if (classInfo(classId).compilerType >= CompilerTypeKind::SyntaxTokens ||
+        (containsSyntax && !allowProceduralSyntaxType)) {
+      report(paren,
+             "Syntax capabilities cannot be constructed as runtime values.",
+             "GTI-S2124");
+      currentType = SemanticType::Unknown;
+      return;
+    }
+    if (containsSyntax && functionDepth > 0)
+      recordProceduralUse(paren);
   }
   std::vector<AnalyzedCallArgument> analyzedArguments;
   analyzedArguments.reserve(argumentTypes.size());
@@ -4888,16 +4899,23 @@ auto SemanticVisitor::Impl::validateType(const TypeRef &type,
   }
   if (compilerTypeClasses.contains(CompilerTypeKind::SyntaxTokens)) {
     const SemanticType syntaxType = baseTypeOf(type, currentNamespace);
-    if (syntaxType.kind == SemanticType::Class && syntaxType.classId &&
-        classInfo(syntaxType.classId).compilerType >=
-            CompilerTypeKind::SyntaxTokens &&
-        (!allowProceduralSyntaxType || type.reference ||
-         !type.pointers.empty() || !type.arrayExtents.empty())) {
+    const bool capability = syntaxType.kind == SemanticType::Class &&
+                            syntaxType.classId &&
+                            classInfo(syntaxType.classId).compilerType >=
+                                CompilerTypeKind::SyntaxTokens;
+    if ((capability || semanticModel.containsProceduralSyntax(syntaxType)) &&
+        (!allowProceduralSyntaxType ||
+         (capability && (type.reference || !type.pointers.empty() ||
+                         !type.arrayExtents.empty())))) {
       report(
           type.name.last(),
-          "Syntax capabilities are compile-time-only; use them in procedural "
-          "macros or constexpr helpers, without pointers, references or "
-          "arrays.",
+          capability
+              ? "Syntax capabilities are compile-time-only; use them in "
+                "procedural "
+                "macros or constexpr helpers, without pointers, references or "
+                "arrays."
+              : "Records containing syntax are compile-time-only; use them in "
+                "procedural macros or constexpr helpers.",
           "GTI-S2124");
       return;
     }
@@ -8756,7 +8774,7 @@ auto SemanticVisitor::Impl::resolveRequirements(
   // patterns once, so a restated copy does not report them again.
   for (const TypeRef *argument : argumentsToValidate) {
     if (!restated) {
-      validateType(*argument);
+      validateTypeWithSyntax(*argument);
     }
     recordTypeUse(*argument);
   }

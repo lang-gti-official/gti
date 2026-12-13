@@ -8223,35 +8223,68 @@ auto SemanticVisitor::Impl::callArgumentGeometry(const Call &call)
   return geometry;
 }
 
+auto SemanticVisitor::Impl::recordProceduralUse(const Token &site) -> void {
+  // A requires-expression selects a signature without executing it.
+  if (expressionRequirementDepth != 0)
+    return;
+  if (currentConstructorDeclaration &&
+      currentConstructorDeclaration->isConstexpr()) {
+    // A constructor with an otherwise ordinary signature is also callable
+    // at runtime. Only a syntax-bearing owner or input confines it to staging.
+    const auto *ctor =
+        semanticModel.findConstructor(*currentConstructorDeclaration);
+    if (ctor &&
+        (semanticModel.containsProceduralSyntax(
+             SemanticType::classType(ctor->owner)) ||
+         std::any_of(ctor->parameterTypes.begin(), ctor->parameterTypes.end(),
+                     [&](const auto &type) {
+                       return semanticModel.containsProceduralSyntax(type);
+                     }) ||
+         std::any_of(instanceTypeSubstitution.begin(),
+                     instanceTypeSubstitution.end(), [&](const auto &entry) {
+                       return semanticModel.containsProceduralSyntax(
+                           entry.second);
+                     })))
+      return;
+  }
+  if (!currentFunctionDeclaration ||
+      (!currentFunctionDeclaration->isConstexpr() &&
+       !currentFunctionDeclaration->isProceduralMacro())) {
+    report(site,
+           "Syntax operations require a procedural macro or constexpr helper.",
+           "GTI-S2124");
+  } else if (const auto *owner =
+                 semanticModel.findFunction(*currentFunctionDeclaration);
+             owner && !owner->proceduralOnly) {
+    auto updated = *owner;
+    updated.proceduralOnly = true;
+    semanticModel.record(*currentFunctionDeclaration, std::move(updated));
+  }
+}
+
 auto SemanticVisitor::Impl::recordSelectedCallOccurrence(
     const Call &call, ResolvedCallInfo resolved) -> void {
   // A statement template has a source-level selection for editor queries,
   // not an executable call/parameter boundary. Its expanded calls own effects.
   const FunctionInfo *target = semanticModel.findFunction(resolved.function);
   const auto syntaxType = [&](const SemanticType &type) {
-    const auto *owner = classInfo(type);
-    return owner && owner->compilerType >= CompilerTypeKind::SyntaxTokens;
+    return semanticModel.containsProceduralSyntax(type);
   };
   const bool syntaxUse =
-      syntaxIntrinsic(resolved.intrinsic) ||
-      (target && (target->proceduralOnly || syntaxType(target->returnType) ||
-                  std::any_of(target->parameterTypes.begin(),
-                              target->parameterTypes.end(), syntaxType)));
-  if (syntaxUse) {
-    if (!currentFunctionDeclaration ||
-        (!currentFunctionDeclaration->isConstexpr() &&
-         !currentFunctionDeclaration->isProceduralMacro())) {
-      report(
-          call.paren(),
-          "Syntax operations require a procedural macro or constexpr helper.",
-          "GTI-S2124");
-    } else if (const auto *owner =
-                   semanticModel.findFunction(*currentFunctionDeclaration)) {
-      auto updated = *owner;
-      updated.proceduralOnly = true;
-      semanticModel.record(*currentFunctionDeclaration, std::move(updated));
-    }
-  }
+      compilerTypeClasses.contains(CompilerTypeKind::SyntaxTokens) &&
+      (syntaxIntrinsic(resolved.intrinsic) || syntaxType(resolved.returnType) ||
+       std::any_of(resolved.typeArguments.begin(), resolved.typeArguments.end(),
+                   syntaxType) ||
+       std::any_of(resolved.parameterTypes.begin(),
+                   resolved.parameterTypes.end(), syntaxType) ||
+       (target && (target->proceduralOnly ||
+                   (target->ownerClass &&
+                    syntaxType(SemanticType::classType(target->ownerClass))) ||
+                   syntaxType(target->returnType) ||
+                   std::any_of(target->parameterTypes.begin(),
+                               target->parameterTypes.end(), syntaxType))));
+  if (syntaxUse)
+    recordProceduralUse(call.paren());
   if (target == nullptr || !target->macroExpansion)
     recordRawBorrowCall(call, resolved);
   const Token token =

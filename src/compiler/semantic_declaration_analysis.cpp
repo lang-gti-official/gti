@@ -1789,10 +1789,11 @@ auto SemanticVisitor::Impl::resolveTypeAliasDependencies(
   }
 }
 
-auto SemanticVisitor::Impl::validateTypeAliasTarget(
-    const TypeRef &type, bool allowNativeFunctionType) -> void {
-  // Naming a capability never constructs or stores it. Apply this during
-  // registration as well as lexical and instantiated alias validation.
+auto SemanticVisitor::Impl::validateTypeWithSyntax(const TypeRef &type,
+                                                   bool allowNativeFunctionType)
+    -> void {
+  // Type-only contexts and request-local storage can name capabilities.
+  // Pointer, reference and array restrictions still apply.
   struct Restore {
     bool &flag;
     bool previous;
@@ -1882,7 +1883,7 @@ auto SemanticVisitor::Impl::resolveTypeAlias(TypeAliasId id, const Token *use)
     targetFormValid = false;
   }
   if (targetFormValid) {
-    validateTypeAliasTarget(target, target.isNativeFunction());
+    validateTypeWithSyntax(target, target.isNativeFunction());
   }
   const SemanticType resolved = typeOf(target, alias.lookupScope);
   if (!target.reference && !validateTypeAliasReference(target, resolved))

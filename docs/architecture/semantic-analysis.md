@@ -46,6 +46,15 @@ capability types, including discovery through concrete generic analyses. Syntax
 capability classes likewise have no runtime layout inventory, even under full
 declaration discovery.
 
+After field registration, semantics propagates syntax containment through
+fields and bases to a fixed point. Type queries also inspect concrete generic
+arguments. The resulting property restricts storage and calls and excludes
+those instances from executable HIR. Only the built-in handle types have a
+syntax kind. A containing record uses ordinary fields and lifecycle operations
+in staged MIR, including implicit copies and moves with no constructor body.
+Concept expressions may select a syntax signature without executing a call
+or marking the querying function as procedural.
+
 `std.syntax` declares `tokens`, `expr`, `span`, and `binding` through trusted
 `@compiler_type` identities. Its intrinsic declarations are recognized only in
 the trusted `std/syntax` unit and namespace, never by application spelling. The

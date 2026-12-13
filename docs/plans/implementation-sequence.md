@@ -10210,6 +10210,11 @@ follow-ups:
 
 ### L-CONST-01: Remaining Bounded Compile-Time Programming
 
+- **Procedural syntax records and generators:** A procedural request can
+  build records with syntax fields and vector-backed children and dispatch
+  to constrained constexpr generator methods. The record and its handles
+  stay in the request. See [procedural syntax tests](../../tests/ui/macros/procedural_syntax).
+
 - **Embedded bytes:** Literal-path `embed_bytes` resolves a source-owned file
   input during compilation. The published static byte span uses the ordinary
   verified-MIR constexpr array read path. The [span contract](../language/ranges.md#embedding-files-as-bytes)
