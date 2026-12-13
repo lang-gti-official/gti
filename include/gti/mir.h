@@ -2,6 +2,7 @@
 
 #include "gti/failure_metadata.h"
 #include "gti/hir.h"
+#include "gti/optional_payload.h"
 #include <map>
 
 #include <algorithm>
@@ -709,46 +710,6 @@ enum class MirLiteralProvenanceKind {
   Count,
 };
 
-// Store large, infrequent instruction payloads out of line. MIR snapshots
-// can be edited independently and compare payloads by value.
-template <typename T> class MirOptionalPayload {
-public:
-  MirOptionalPayload() = default;
-  template <typename U>
-    requires std::constructible_from<T, U &&>
-  MirOptionalPayload(U &&value)
-      : payload(std::make_unique<T>(std::forward<U>(value))) {}
-  MirOptionalPayload(std::optional<T> value)
-      : payload(value ? std::make_unique<T>(std::move(*value)) : nullptr) {}
-  MirOptionalPayload(const MirOptionalPayload &other)
-      : payload(other ? std::make_unique<T>(*other) : nullptr) {}
-  MirOptionalPayload(MirOptionalPayload &&) noexcept = default;
-  MirOptionalPayload &operator=(MirOptionalPayload other) noexcept {
-    payload = std::move(other.payload);
-    return *this;
-  }
-
-  [[nodiscard]] bool has_value() const { return bool(payload); }
-  explicit operator bool() const { return has_value(); }
-  T &operator*() { return *payload; }
-  const T &operator*() const { return *payload; }
-  T *operator->() { return payload.get(); }
-  const T *operator->() const { return payload.get(); }
-  void reset() { payload.reset(); }
-
-  friend bool operator==(const MirOptionalPayload &lhs,
-                         const MirOptionalPayload &rhs) {
-    return lhs && rhs ? *lhs == *rhs : bool(lhs) == bool(rhs);
-  }
-  friend bool operator==(const MirOptionalPayload &lhs,
-                         const std::optional<T> &rhs) {
-    return lhs && rhs ? *lhs == *rhs : bool(lhs) == rhs.has_value();
-  }
-
-private:
-  std::unique_ptr<T> payload;
-};
-
 // Every MIR Compute/Literal instruction says whether it came directly from
 // lowering or from a verified optimizer rewrite. A rewrite retains its
 // original MIR input rather than asking a backend to recover transformation
@@ -815,7 +776,7 @@ struct MirInstruction {
   bool rawMemoryAccess = false;
   std::optional<MirValueId> result;
   std::optional<MirPlaceId> destination;
-  std::optional<MirOperand> receiver;
+  OptionalPayload<MirOperand> receiver;
   std::vector<MirOperand> operands;
   std::vector<SemanticType> parameterTypes;
   std::vector<SemanticType> closureCaptureTypes;
@@ -850,22 +811,22 @@ struct MirInstruction {
   std::optional<FunctionControlContract> intrinsicCallContract;
   // Concrete queried representation; only ObjectSize/ObjectAlignment may
   // carry this field. It is not a runtime argument or a borrow origin.
-  MirOptionalPayload<SemanticType> objectLayoutType;
+  OptionalPayload<SemanticType> objectLayoutType;
   bool neverReturns = false;
   bool noNormalBorrowResult = false;
   bool tracksCaller = false;
   std::optional<CallerLocationOrigin> callerLocation;
   FailureSiteId callerLocationSite = 0;
   bool forwardsCallerLocation = false;
-  std::optional<SourceLocationLiteral> sourceLocation;
+  OptionalPayload<SourceLocationLiteral> sourceLocation;
   SynchronizationOperation synchronization;
   DefinedFailureOperation definedFailure;
   // Exact contained element cleanup for general object destruction and
   // explicit optional-slot destruction. The operation retires the slot before
   // executing this recipe; a destructor failure propagates its original record
   // through Invoke.
-  MirOptionalPayload<MirDropType> elementCleanup;
-  MirOptionalPayload<MirDropType> replacementCleanup;
+  OptionalPayload<MirDropType> elementCleanup;
+  OptionalPayload<MirDropType> replacementCleanup;
   // Symmetric exact instruction pair: CleanupBeforeAssign <-> Assign.
   MirInstructionId replacementPair = 0;
   std::vector<FailureSiteId> localFailureSites;
@@ -875,7 +836,7 @@ struct MirInstruction {
   std::optional<HirFunctionInstanceId> functionTarget;
   std::optional<HirFunctionInstanceId> functionPointerFunctionTarget;
   std::optional<HirLambdaId> functionPointerLambdaTarget;
-  MirOptionalPayload<SemanticType> nativeCalleeType;
+  OptionalPayload<SemanticType> nativeCalleeType;
   std::optional<MirNativeCallbackAdapterId> nativeCallbackAdapter;
   std::optional<MirThreadTaskAdapterId> threadTaskAdapter;
   std::vector<MirScopedThreadTask> scopedThreadTasks;
@@ -890,7 +851,7 @@ struct MirInstruction {
   std::optional<CallableBoundary> callableBoundary;
   std::optional<CallableInvocationCapability> callableInvocation;
   ExpressionInfo info;
-  std::optional<OwnershipEvent> ownership;
+  OptionalPayload<OwnershipEvent> ownership;
   std::vector<MirLifecycleEvent> lifecycle;
   HirFullExpressionId fullExpressionEnd = 0;
   // A control-flow expression may end the same source full expression on a
@@ -1420,7 +1381,7 @@ requiresMirFailureControlFlow(const MirInstruction &instruction);
 // A read that leaves its place available has nothing for a failure edge to
 // restore, so it never decides whether an operation can take an Invoke edge.
 [[nodiscard]] bool
-isStatePreservingOwnership(const std::optional<OwnershipEvent> &event);
+isStatePreservingOwnership(const OptionalPayload<OwnershipEvent> &event);
 struct MirFieldDrop {
   HirBindingId field = 0;
   SymbolId symbol = 0;

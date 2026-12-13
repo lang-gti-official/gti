@@ -37,7 +37,7 @@ template <class T> struct ArchiveType {
   };
 CONTAINER(std::vector, Vector)
 CONTAINER(std::optional, Optional)
-CONTAINER(MirOptionalPayload, Payload)
+CONTAINER(OptionalPayload, Payload)
 CONTAINER(std::unique_ptr, Unique)
 CONTAINER(std::shared_ptr, Shared)
 CONTAINER(std::variant, Variant)

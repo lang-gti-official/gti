@@ -504,7 +504,7 @@ void SemanticVisitor::useInstanceAnalysisCache(
 }
 
 void SemanticVisitor::publishInstanceAnalyses() {
-  impl->publishInstanceAnalyses();
+  impl->finishInstanceDiscovery();
 }
 
 SemanticInstanceAnalysis SemanticVisitor::analyzeFunctionInstance(

@@ -3173,7 +3173,8 @@ private:
           if (value != body.values.end()) {
             concrete.functionTarget = value->functionTarget;
             concrete.lambdaTarget = value->lambdaTarget;
-            concrete.nativeCalleeType = value->nativeCalleeType;
+            if (value->nativeCalleeType)
+              concrete.nativeCalleeType = *value->nativeCalleeType;
           }
         }
         lowered.signatures.emplace_back(std::move(concrete));
@@ -3214,6 +3215,9 @@ private:
     if (bodyDeclaration->body())
       captureSourceDebug(SourceDebugBodyKind::Function, bodyDeclaration, *model,
                          body);
+    // No more values are appended to this body. Release geometric growth
+    // capacity before the completed HIR coexists with its MIR.
+    body.values.shrink_to_fit();
     output.program.functions[index].body = std::move(body);
     output.program.functions[index].parameterBindings =
         std::move(parameterBindings);

@@ -304,9 +304,12 @@ MirLoweringResult MirLowerer::lower(const HirProgram &source,
                                     ProofRetention retention) const {
   mir_detail::discardRecentMirVerifications();
   MirLoweringResult result = lowerVerified(source, failureMetadata, retention);
-  if (result.valid()) {
+  if (result.valid() || (!shareExitCleanup_ && !shareFailureCleanup_)) {
     return result;
   }
+  // A retry replaces both the program and its diagnostics. Release the
+  // rejected graph before allocating its successor.
+  result = {};
   // Program verification also reads each body's lowered cleanup. Should a
   // shared schedule ever fail it, lower the program again in its established
   // forms: first with every normal exit destroying its own owners, then with
@@ -326,11 +329,9 @@ MirLoweringResult MirLowerer::lower(const HirProgram &source,
     if (result.valid() || !shareFailureCleanup_) {
       return result;
     }
+    result = {};
     const Unshared unsharedFailureCleanup(shareFailureCleanup_);
     return lowerVerified(source, failureMetadata, retention);
-  }
-  if (!shareFailureCleanup_) {
-    return result;
   }
   const Unshared unsharedFailureCleanup(shareFailureCleanup_);
   return lowerVerified(source, failureMetadata, retention);

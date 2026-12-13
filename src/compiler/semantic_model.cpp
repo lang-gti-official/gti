@@ -412,7 +412,7 @@ SemanticDatabase::occurrencesForSymbol(SymbolId id) const {
     return result;
   }
   for (const auto &[_, unitOccurrences] : occurrencesByUnit) {
-    for (const SemanticOccurrence &occurrence : unitOccurrences) {
+    for (const SemanticOccurrence &occurrence : *unitOccurrences) {
       if (occurrence.symbol == id) {
         result.push_back(&occurrence);
       }
@@ -425,7 +425,7 @@ SemanticDatabase::occurrencesForSymbol(SymbolId id) const {
 SemanticDatabase::occurrences(SourceUnitId sourceUnit) const {
   static const std::vector<SemanticOccurrence> empty;
   const auto found = occurrencesByUnit.find(sourceUnit);
-  return found == occurrencesByUnit.end() ? empty : found->second;
+  return found == occurrencesByUnit.end() ? empty : *found->second;
 }
 
 [[nodiscard]] const SemanticOccurrence *
@@ -655,7 +655,8 @@ void SemanticDatabase::record(SemanticOccurrence occurrence) {
       occurrence.span.end <= occurrence.span.start) {
     return;
   }
-  occurrencesByUnit[occurrence.sourceUnit].push_back(std::move(occurrence));
+  editable(occurrencesByUnit[occurrence.sourceUnit])
+      .push_back(std::move(occurrence));
 }
 
 void SemanticDatabase::setToolingOccurrencesEnabled(bool enabled) {
@@ -664,7 +665,7 @@ void SemanticDatabase::setToolingOccurrencesEnabled(bool enabled) {
 
 void SemanticDatabase::finalize() {
   for (auto &[_, unitOccurrences] : occurrencesByUnit) {
-    finalizeUnit(unitOccurrences);
+    finalizeUnit(editable(unitOccurrences));
   }
 }
 
@@ -672,8 +673,17 @@ void SemanticDatabase::finalize(const std::unordered_set<SourceUnitId> &units) {
   for (const SourceUnitId unit : units) {
     if (const auto found = occurrencesByUnit.find(unit);
         found != occurrencesByUnit.end())
-      finalizeUnit(found->second);
+      finalizeUnit(editable(found->second));
   }
+}
+
+SemanticDatabase::Occurrences &
+SemanticDatabase::editable(UnitOccurrences &records) {
+  if (!records)
+    records = std::make_shared<Occurrences>();
+  else if (records.use_count() != 1)
+    records = std::make_shared<Occurrences>(*records);
+  return *records;
 }
 
 void SemanticDatabase::finalizeUnit(
@@ -721,10 +731,8 @@ void SemanticDatabase::finalizeUnit(
 // AST identities remain valid while the analyzed Program is alive.
 [[nodiscard]] const ExpressionInfo *
 SemanticModel::findExpression(const Expr &expression) const {
-  const auto found = expressions.find(&expression);
-  if (found != expressions.end()) {
-    return &found->second;
-  }
+  if (const auto *fact = expressions.lookup(&expression))
+    return fact;
   return base == nullptr ? nullptr : base->findExpression(expression);
 }
 
@@ -868,10 +876,8 @@ bool SemanticModel::isProgramConstantSubstitution(
 
 [[nodiscard]] const PlaceKey *
 SemanticModel::findPlace(const Expr &expression) const {
-  const auto found = places.find(&expression);
-  if (found != places.end()) {
-    return &found->second;
-  }
+  if (const auto *fact = places.lookup(&expression))
+    return fact;
   const PlaceKey *inherited =
       base == nullptr ? nullptr : base->findPlace(expression);
   if (inherited != nullptr)
@@ -881,10 +887,8 @@ SemanticModel::findPlace(const Expr &expression) const {
 
 [[nodiscard]] const OwnershipEvent *
 SemanticModel::findOwnershipEvent(const Expr &expression) const {
-  const auto found = ownershipEvents.find(&expression);
-  if (found != ownershipEvents.end()) {
-    return &found->second;
-  }
+  if (const auto *fact = ownershipEvents.lookup(&expression))
+    return fact;
   return base == nullptr ? nullptr : base->findOwnershipEvent(expression);
 }
 
@@ -1012,10 +1016,8 @@ SemanticModel::findType(const Expr &expression) const {
 
 [[nodiscard]] std::optional<ConstantValue>
 SemanticModel::findConstant(const Expr &expression) const {
-  const auto found = constants.find(&expression);
-  if (found != constants.end()) {
-    return found->second;
-  }
+  if (const auto *fact = constants.lookup(&expression))
+    return *fact;
   return base == nullptr ? std::nullopt : base->findConstant(expression);
 }
 
@@ -1068,7 +1070,7 @@ SemanticModel::findArrayExtent(const ArrayExtentExpr &extent) const {
 }
 
 [[nodiscard]] bool SemanticModel::hasType(const Expr &expression) const {
-  return expressions.contains(&expression) ||
+  return expressions.lookup(&expression) ||
          (base != nullptr && base->hasType(expression));
 }
 
@@ -2748,7 +2750,7 @@ void SemanticModel::rebaseReusedInstance(const SemanticModel &baseModel) {
 std::size_t SemanticModel::estimatedInstanceBytes() const {
   std::size_t occurrences = 0;
   for (const auto &[_, unit] : semanticDatabase.occurrencesByUnit)
-    occurrences += unit.size();
+    occurrences += unit->size();
   std::size_t borrowedDependencies = 0;
   for (const auto &[_, complete] : expressionBorrowDependencies) {
     if (!complete)
@@ -2813,7 +2815,7 @@ SemanticModel::materializeFunction(const FunctionDecl &declaration) {
 }
 
 void SemanticModel::record(const Expr &expression, ExpressionInfo info) {
-  expressions.insert_or_assign(&expression, std::move(info));
+  expressions.record(&expression, std::move(info));
 }
 
 void SemanticModel::recordDefinedFailure(const Expr &expression,
@@ -2886,7 +2888,7 @@ void SemanticModel::recordFullExpression(
 
 void SemanticModel::recordConstant(const Expr &expression,
                                    ConstantValue value) {
-  constants.insert_or_assign(&expression, std::move(value));
+  constants.record(&expression, std::move(value));
 }
 
 void SemanticModel::recordUnsafeOperation(const Expr &expression,
@@ -2895,15 +2897,15 @@ void SemanticModel::recordUnsafeOperation(const Expr &expression,
 }
 
 void SemanticModel::recordPlace(const Expr &expression, PlaceKey place) {
-  places.insert_or_assign(&expression, std::move(place));
+  places.record(&expression, std::move(place));
 }
 
 void SemanticModel::recordOwnershipEvent(const Expr &expression,
                                          OwnershipEvent event) {
-  if (!ownershipEvents.contains(&expression)) {
+  if (!ownershipEvents.lookup(&expression)) {
     ownershipEventOrder.push_back(&expression);
   }
-  ownershipEvents.insert_or_assign(&expression, std::move(event));
+  ownershipEvents.record(&expression, std::move(event));
 }
 
 void SemanticModel::recordImplicitReturnMove(const Expr &expression,
@@ -2920,7 +2922,10 @@ void SemanticModel::recordLambdaCaptureMode(SymbolId symbol,
 
 void SemanticModel::markOwnershipEventsUnreachableFrom(std::size_t first) {
   for (std::size_t index = first; index < ownershipEventOrder.size(); ++index) {
-    ownershipEvents[ownershipEventOrder[index]].reachable = false;
+    const auto *key = ownershipEventOrder[index];
+    auto event = *ownershipEvents.lookup(key);
+    event.reachable = false;
+    ownershipEvents.record(key, std::move(event));
   }
 }
 
@@ -3582,7 +3587,7 @@ std::unordered_map<SourceUnitId, std::size_t>
 SemanticModel::occurrenceCounts() const {
   std::unordered_map<SourceUnitId, std::size_t> counts;
   for (const auto &[unit, occurrences] : semanticDatabase.occurrencesByUnit)
-    counts.emplace(unit, occurrences.size());
+    counts.emplace(unit, occurrences->size());
   return counts;
 }
 
@@ -3675,7 +3680,8 @@ void SemanticModel::finalizeCallableArguments(
     const auto found = semanticDatabase.occurrencesByUnit.find(unit);
     if (found == semanticDatabase.occurrencesByUnit.end())
       continue;
-    for (SemanticOccurrence &occurrence : found->second) {
+    for (SemanticOccurrence &occurrence :
+         SemanticDatabase::editable(found->second)) {
       if (occurrence.selectedCall) {
         finalizeCallableArguments(*occurrence.selectedCall);
       }
@@ -3688,7 +3694,8 @@ void SemanticModel::finalizeCallableArguments() {
     finalizeCallableArguments(call);
   }
   for (auto &[_, occurrences] : semanticDatabase.occurrencesByUnit) {
-    for (SemanticOccurrence &occurrence : occurrences) {
+    for (SemanticOccurrence &occurrence :
+         SemanticDatabase::editable(occurrences)) {
       if (occurrence.selectedCall) {
         finalizeCallableArguments(*occurrence.selectedCall);
       }

@@ -175,17 +175,18 @@ static std::vector<bool> deriveMirFunctionDefinedFailureEffects(
            !instruction.receiver && owner != nullptr &&
            instruction.dispatchOwner == owner->type;
   };
-  const auto scalarOwnership = [](const std::optional<OwnershipEvent> &event) {
-    return !event ||
-           ((event->kind == OwnershipEventKind::Read ||
-             event->kind == OwnershipEventKind::Reinitialize) &&
-            event->before == OwnershipStateSet::Available &&
-            event->after == OwnershipStateSet::Available && event->reachable);
-  };
+  const auto scalarOwnership =
+      [](const OptionalPayload<OwnershipEvent> &event) {
+        return !event || ((event->kind == OwnershipEventKind::Read ||
+                           event->kind == OwnershipEventKind::Reinitialize) &&
+                          event->before == OwnershipStateSet::Available &&
+                          event->after == OwnershipStateSet::Available &&
+                          event->reachable);
+      };
   // Moving a trivially dropped, borrow-free value only leaves its source
   // unavailable. Verification owns that dataflow; the event does no cleanup.
   const auto passiveMoveOwnership =
-      [](const std::optional<OwnershipEvent> &event) {
+      [](const OptionalPayload<OwnershipEvent> &event) {
         return !event ||
                (event->kind == OwnershipEventKind::Move &&
                 event->before == OwnershipStateSet::Available &&

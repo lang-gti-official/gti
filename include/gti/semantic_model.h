@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/concurrency.h"
+#include "gti/optional_payload.h"
 #include "gti/process_memory_runtime.h"
 #include "gti/program_request.h"
 #include "gti/semantic_core.h"
@@ -2139,8 +2140,8 @@ struct SemanticOccurrence {
   const ConceptDecl *conceptDeclaration = nullptr;
   const ConstructorDecl *constructor = nullptr;
   const DestructorDecl *destructor = nullptr;
-  std::optional<ResolvedCallInfo> selectedCall;
-  std::optional<ResolvedConstructionInfo> selectedConstruction;
+  OptionalPayload<ResolvedCallInfo> selectedCall;
+  OptionalPayload<ResolvedConstructionInfo> selectedConstruction;
   std::optional<SemanticCallGeometry> callGeometry;
   bool staticMember = false;
   bool threadLocal = false;
@@ -2241,8 +2242,11 @@ private:
   std::vector<SymbolRecord> symbolRecords;
   std::unordered_map<DeclarationKey, SymbolId, DeclarationKeyHash>
       symbolsByDeclaration;
-  std::unordered_map<SourceUnitId, std::vector<SemanticOccurrence>>
-      occurrencesByUnit;
+  // Snapshot readers share each unit until a writer needs to change it.
+  using Occurrences = std::vector<SemanticOccurrence>;
+  using UnitOccurrences = std::shared_ptr<Occurrences>;
+  static Occurrences &editable(UnitOccurrences &records);
+  std::unordered_map<SourceUnitId, UnitOccurrences> occurrencesByUnit;
   // Instance-delta base; see beginInstanceDelta.
   const SemanticDatabase *base = nullptr;
   SymbolId baseSymbolCount = 0;
@@ -3590,7 +3594,48 @@ private:
   [[nodiscard]] const FunctionDecl &
   canonicalFunctionDeclaration(const FunctionDecl &declaration) const;
 
-  std::unordered_map<const Expr *, ExpressionInfo> expressions;
+  // A preamble owns the syntax of its checked expressions. Share its
+  // immutable facts across resumptions and keep later writes local, including
+  // replacements of a prefix fact. Instance-delta lookup remains separate.
+  template <typename T> class ExpressionFacts {
+    using Table = std::unordered_map<const Expr *, T>;
+    std::shared_ptr<const Table> prefix;
+    Table local;
+    std::size_t replacements = 0;
+
+  public:
+    void freeze() {
+      if (!prefix && !local.empty()) {
+        auto frozen = std::make_shared<Table>();
+        frozen->swap(local);
+        prefix = std::move(frozen);
+      }
+    }
+    void clear() {
+      prefix.reset();
+      local.clear();
+      replacements = 0;
+    }
+    const T *lookup(const Expr *key) const {
+      if (const auto it = local.find(key); it != local.end())
+        return &it->second;
+      if (prefix) {
+        if (const auto it = prefix->find(key); it != prefix->end())
+          return &it->second;
+      }
+      return nullptr;
+    }
+    std::size_t size() const {
+      return local.size() + (prefix ? prefix->size() : 0) - replacements;
+    }
+    void record(const Expr *key, T value) {
+      if (local.insert_or_assign(key, std::move(value)).second && prefix &&
+          prefix->contains(key))
+        ++replacements;
+    }
+  };
+
+  ExpressionFacts<ExpressionInfo> expressions;
   std::unordered_map<const Stmt *, std::vector<SemanticFullExpression>>
       statementFullExpressions;
   std::unordered_map<const ConstructorInitializer *,
@@ -3598,7 +3643,7 @@ private:
       constructorFullExpressions;
   std::vector<SemanticFullExpression> fullExpressionOrder;
   SemanticAnalysisSeal semanticAnalysisSeal;
-  std::unordered_map<const Expr *, ConstantValue> constants;
+  ExpressionFacts<ConstantValue> constants;
   std::unordered_map<const Expr *, ImmediateInvocationInfo>
       immediateInvocations;
   struct ImmediateVoidCompletion {
@@ -3616,8 +3661,8 @@ private:
   ProgramKind programKind_ = ProgramKind::Executable;
   std::optional<SemanticEmbeddingPlan> embeddingPlan_;
   std::unordered_set<const Expr *> programConstantSubstitutions;
-  std::unordered_map<const Expr *, PlaceKey> places;
-  std::unordered_map<const Expr *, OwnershipEvent> ownershipEvents;
+  ExpressionFacts<PlaceKey> places;
+  ExpressionFacts<OwnershipEvent> ownershipEvents;
   std::unordered_map<const Expr *, ImplicitReturnMoveInfo> implicitReturnMoves;
   std::unordered_map<SymbolId, LambdaCaptureMode> lambdaCaptureModes;
   std::vector<const Expr *> ownershipEventOrder;

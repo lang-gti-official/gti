@@ -10761,7 +10761,7 @@ bool mirBodyRoutesFailureEdges(const MirBody &body) {
   return true;
 }
 
-bool isStatePreservingOwnership(const std::optional<OwnershipEvent> &event) {
+bool isStatePreservingOwnership(const OptionalPayload<OwnershipEvent> &event) {
   return !event ||
          (event->kind == OwnershipEventKind::Read &&
           event->before == OwnershipStateSet::Available &&

@@ -987,6 +987,26 @@ Written source digests, ranges, diagnostics and generations remain unchanged.
 
 ### Reusable frontend work
 
+Semantic snapshots share occurrence tables by source unit. Recording or
+finalizing occurrences first detaches a shared table, so readers keep the
+original positions and call selections. Large optional details such as the
+selected call, constructor, HIR call plan and MIR receiver occupy separate
+storage only when present. They still copy by value. Once instance discovery
+finishes, the analyzer releases its constant evaluation worker before MIR
+verification. A later evaluation can rebuild the worker from the current
+model. These storage changes preserve the same diagnostic and verification
+passes.
+
+On a parsed open whose source bytes exceed the analysis budget and whose
+imports include an application module, the server builds a missing preamble
+inline. This avoids checking the same imports concurrently in the preamble
+worker and the first edit. Prefix construction can delay the first type
+diagnostics on open. Edits keep the ordinary deferred policy. The large open
+also starts the eight-check window for complete library lowering. A
+diagnostic still triggers the ordinary scoped retry after HIR. Completed
+function bodies release spare HIR value capacity, and a cleanup retry
+releases the rejected MIR before constructing the next program.
+
 The shared frontend can [reuse a checked integer return](semantic-analysis.md#application-return-reuse)
 while checking an unrelated broken body. Trace fields `applicationBodyHits`
 and `applicationInstanceBodyHits` count ordinary and concrete return trees
@@ -1235,7 +1255,7 @@ body can be incomplete without any semantic error. MIR checks only programs
 that parsed: borrow and lifetime diagnostics return once the parse error is
 fixed, and the parse error is never joined by an internal MIR error.
 
-The LSP also clears `lowerLibraryOnlyInstanceBodies`. A library-only
+The LSP normally clears `lowerLibraryOnlyInstanceBodies`. A library-only
 instance (a compiler-trusted declaration whose arguments name only
 compiler-trusted types) is analysed and its own diagnostics are reported; its
 callers depend only on its signature contract, so the editor does not need
@@ -1316,7 +1336,8 @@ that every imported module can be checked independently of the open file.
 The frontend still checks every body in the open file, including callers of
 an edited function. Changing an imported body selects a new preamble for
 dependent files. See "Trusted Prefix Preamble" in
-[semantic-analysis.md](semantic-analysis.md). No snapshot waits for a build: analysis and
+[semantic-analysis.md](semantic-analysis.md). Except on the large module opens
+described above, analysis and
 completion set `FrontendOptions::deferPreambleBuild`, so a snapshot whose
 import graph has no cached preamble is analysed without one (bounded
 analysis, which reports the same diagnostics) and hands the build to a
