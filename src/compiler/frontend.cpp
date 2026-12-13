@@ -907,7 +907,12 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       check.internal = true;
       continue;
     }
-    if (error.borrow.kind == MirBorrowRejectionKind::NestedCapture) {
+    if (error.borrow.kind == MirBorrowRejectionKind::Supplier) {
+      add(*error.source,
+          "Cannot return this reference because the stored view does not "
+          "identify an exact external owner for the result.",
+          "GTI-S2085");
+    } else if (error.borrow.kind == MirBorrowRejectionKind::NestedCapture) {
       const std::size_t before = check.diagnostics.size();
       add(*error.source,
           "A lambda cannot borrow an enclosing lambda's by-reference "

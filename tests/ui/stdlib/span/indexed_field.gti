@@ -1,0 +1,34 @@
+// Read a span field through a vector element and through a local copy.
+//@ run-pass
+// --- main.gti
+import std.span;
+import std.vector;
+
+struct Entry<lifetime a> {
+  std::span<uint8_t, a> bytes;
+  Entry(std::span<uint8_t, a> bytes) : bytes(bytes) {}
+};
+
+class Table {
+  mut std::vector<Entry> entries{};
+public:
+  Table() = default;
+  uint8_t read(std::size_t row, std::size_t column) {
+    return this.entries[row].bytes[column];
+  }
+  uint8_t copied(std::size_t row, std::size_t column) {
+    auto view = this.entries[row].bytes;
+    return view[column];
+  }
+  void add(Entry entry) mut {
+    this.entries.push_back(std::move(entry));
+  }
+};
+
+int main() {
+  mut Table table{};
+  table.add(Entry(embed_bytes("data.txt")));
+  return table.read(0, 1) == 0x54 && table.copied(0, 2) == 0x49 ? 0 : 1;
+}
+// --- data.txt
+GTI
