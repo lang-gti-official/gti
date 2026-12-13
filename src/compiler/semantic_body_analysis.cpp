@@ -11134,11 +11134,31 @@ auto SemanticVisitor::Impl::visitConditionalExpr(const ConditionalExpr &expr)
   }
 
   const SemanticTypeTraits traits = typeTraits(currentType);
-  // A view join carries the union of its arms' text dependencies. Field
-  // initialization still requires a representable constructor storage contract.
-  const bool viewJoin = currentType.kind == SemanticType::StringView &&
-                        !analyzingConstructorInitializer &&
-                        !analyzingFieldInitializer;
+  // The joined view can be the input to an owning field construction.
+  // Follow only the value arms and grouping, never an unrelated argument
+  // nested in the initializer. MIR still checks both loans at the call.
+  const auto copiedIntoField = [&] {
+    if (!analyzingConstructorInitializer || analyzingFieldInitializer ||
+        contextualType.kind != SemanticType::Class ||
+        containsBorrowedState(contextualType) ||
+        mayRetainText(contextualType, TextStorageCheck::StoredValue))
+      return false;
+    const auto suppliesValue = [&](const auto &self,
+                                   const Expr *value) -> bool {
+      while (const auto *group = exprAs<Grouping>(value))
+        value = group->expression().get();
+      if (value == &expr)
+        return true;
+      const auto *join = exprAs<ConditionalExpr>(value);
+      return join && (self(self, join->thenExpression().get()) ||
+                      self(self, join->elseExpression().get()));
+    };
+    return suppliesValue(suppliesValue, contextualInitializerExpression);
+  };
+  const bool viewJoin =
+      currentType.kind == SemanticType::StringView &&
+      ((!analyzingConstructorInitializer && !analyzingFieldInitializer) ||
+       copiedIntoField());
   if (traits.containsBorrowedState ||
       (!viewJoin && (isOwnerDependentTextExpression(expr.thenExpression()) ||
                      isOwnerDependentTextExpression(expr.elseExpression())))) {

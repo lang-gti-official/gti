@@ -631,6 +631,21 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       return {nullptr, nullptr};
     }
   };
+  // An implicit constructor has no expression of its own. Its contextual
+  // construction record identifies the initializer that supplied the input.
+  const auto borrowSite =
+      [](const HirBody &source,
+         const MirInstruction &instruction) -> const Expr * {
+    const auto id =
+        instruction.hirValue ? instruction.hirValue : instruction.callSite;
+    const auto *value = source.findValue(id);
+    if (!value || value->source)
+      return value ? value->source : nullptr;
+    for (const auto &entry : source.contextualConstructions)
+      if (entry.value == id)
+        return entry.source;
+    return nullptr;
+  };
   const auto ownerlessRequirement = [&](MirBodyKind kind, std::size_t owner,
                                         MirBlockId blockId,
                                         MirInstructionId site) {
@@ -641,11 +656,10 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
     for (const auto &instruction : block->instructions) {
       if (instruction.id != site)
         continue;
-      const auto *value = source->findValue(
-          instruction.hirValue ? instruction.hirValue : instruction.callSite);
-      if (!value || !value->source)
+      const Expr *siteExpression = borrowSite(*source, instruction);
+      if (!siteExpression)
         return false;
-      const Token token = expressionAnchorToken(*value->source);
+      const Token token = expressionAnchorToken(*siteExpression);
       if (token.lexeme.empty())
         return false;
       add(tokenSpan(token),
@@ -782,11 +796,8 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         if (const auto *block = lowered->findBlock(error.block))
           for (const auto &instruction : block->instructions)
             if (instruction.id == error.instruction) {
-              const auto *value = source->findValue(instruction.hirValue
-                                                        ? instruction.hirValue
-                                                        : instruction.callSite);
-              if (value && value->source) {
-                const Token token = expressionAnchorToken(*value->source);
+              if (const Expr *site = borrowSite(*source, instruction)) {
+                const Token token = expressionAnchorToken(*site);
                 if (!token.lexeme.empty())
                   span = tokenSpan(token);
               }

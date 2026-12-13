@@ -1,0 +1,12 @@
+// A user constructor wrapping a view does not make it owning.
+import std.string;
+
+struct Label {
+  std::string_view text;
+  implicit Label(std::string_view value) : text(value) {}
+};
+
+struct Plan {
+  Label key;
+  Plan(std::string& path, bool page) : key(page ? path.view() : "") {}  //~ ERROR GTI-S2051
+};

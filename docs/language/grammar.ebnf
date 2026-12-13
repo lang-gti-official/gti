@@ -1587,8 +1587,10 @@ conditional-expression = logical-or-expression
 (* Conditional expressions evaluate the condition first and exactly one arm.
    The condition uses GTI's exact contextual-bool rule. Both arms must have the
    same exact type, and the result is always a value: place arms copy, while a
-   move-only place requires explicit `std::move`. A std::string_view value can retain dynamic
-   text dependencies from either arm outside field and constructor initializers.
+   move-only place requires explicit `std::move`. A std::string_view value
+   can retain dynamic text dependencies from either arm. In an initializer
+   for a field, such a join is permitted only as the direct value passed
+   to construct a non-retaining field in a constructor initializer list.
    Other results containing borrowed state remain invalid.
 *)
 
