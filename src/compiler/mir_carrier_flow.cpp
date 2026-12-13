@@ -1725,6 +1725,79 @@ bool textHolding(const MirProgram &program, const SemanticType &type) {
   return mir_detail::textReach(program, type) != mir_detail::TextReach::None;
 }
 
+// A source call can publish ownerless text in a fresh record while reading a
+// temporary by reference. Its CallArgument loan protects only the temporary
+// during the call. Require every other input to be ownerless, and account for
+// every field of the result independently of the callee's store effects.
+bool ownerlessTextPublication(AnalysisContext &context, const MirBody &body,
+                              const State &state, const MirInstruction &call) {
+  if (!context.program || !call.functionTarget || call.receiver ||
+      call.dispatch != CallDispatch::Static ||
+      call.info.category != ValueCategory::Value ||
+      call.info.type.kind != SemanticType::Class ||
+      call.info.traits.containsBorrowedState || call.dependentTextPublication ||
+      call.borrowOrigin != BorrowOriginKind::None || !call.borrowFields.empty())
+    return false;
+  const auto &program = *context.program;
+  const auto *target = program.findFunctionInstance(*call.functionTarget);
+  if (!target || target->publishedTextFields.empty() ||
+      target->definitionKind != MirDefinitionKind::Source ||
+      target->linkage != LanguageLinkage::Gti || target->virtualMethod ||
+      target->returnType != call.info.type || target->dependentTextReturn ||
+      target->returnBorrowOrigin != BorrowOriginKind::None ||
+      !target->returnBorrowFields.empty() || target->completeReturnBorrow ||
+      target->parameterTypes.size() != call.operands.size())
+    return false;
+  bool temporary = false;
+  for (std::size_t i = 0; i < call.operands.size(); ++i) {
+    const auto &operand = call.operands[i];
+    const auto held = operandFact(body, state, operand);
+    if (!held || operandFact(body, state, operand, true) != empty())
+      return false;
+    const auto &type = target->parameterTypes[i];
+    if (type.kind != SemanticType::Reference) {
+      if (!held->empty())
+        return false;
+      continue;
+    }
+    const auto *loan =
+        held->size() == 1 ? body.findLoan(held->front()) : nullptr;
+    if (!loan || loan->kind != MirLoanKind::CallArgument ||
+        loan->producedBy != call.hirValue || loan->storedDependency ||
+        type.referenceAccess != AccessMode::ReadOnly ||
+        type.arguments.size() != 1 ||
+        !holdsNoBorrow(context, type.arguments.front()))
+      return false;
+    temporary = true;
+  }
+  if (!temporary)
+    return false;
+  const auto *record =
+      findMirClassByType(program, call.info.type, MirClassTypeMatch::First);
+  if (!record ||
+      record->compilerCapability != CompilerCapabilityTypeKind::None ||
+      record->unionLayout || record->cOpaqueHandle ||
+      record->lifecycleBoundBorrowCarrier || record->mutexGuardBorrowCarrier ||
+      !record->bases.empty() || !record->structuralBases.empty() ||
+      !call.info.type.arguments.empty())
+    return false;
+  for (const auto &field : record->declaredFields) {
+    if (holdsNoBorrow(context, field.type, false, true))
+      continue;
+    if (!mir_detail::directTextField(program, call.info.type, field.symbol) ||
+        std::none_of(
+            target->publishedTextFields.begin(),
+            target->publishedTextFields.end(), [&](const auto &publication) {
+              return publication.field == field.symbol &&
+                     publication.parameter < target->parameterTypes.size() &&
+                     target->parameterTypes[publication.parameter].kind ==
+                         SemanticType::StringView;
+            }))
+      return false;
+  }
+  return true;
+}
+
 // The loan of a call that starts a task, if the task's owned result holds
 // none of it: only references and borrowed state lend more than text, and
 // text in a value's own fields never comes from those.
@@ -4985,6 +5058,11 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         expiredProduced = checkedCallEffects && modeledCallReturn
                               ? expiredCallReturned
                               : Fact{};
+        if (!produced && !symbolicSummary &&
+            ownerlessTextPublication(context, body, state, instruction)) {
+          produced = empty();
+          expiredProduced = empty();
+        }
         // Invocation pointer formation checks that the target has no
         // result dependency. Preserve that contract through source wrappers.
         if (!produced && invocationRetentionContract &&

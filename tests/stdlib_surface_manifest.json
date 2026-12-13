@@ -2684,7 +2684,8 @@
       "expected": {
         "exit_code": 65,
         "stderr_contains": [
-          "GTI-S2045"
+          "regex_result_escape.gti:8:44: error[GTI-S2017]",
+          "The returned value holds a view whose owner is not covered by the result lifetime."
         ]
       }
     },

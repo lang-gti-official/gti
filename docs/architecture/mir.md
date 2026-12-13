@@ -2695,6 +2695,17 @@ differs from the temporary's input index. The declared publication, exact
 source mapping, stored result dependency, call-scoped loan, and full-expression
 drop obligations remain independently verified.
 
+For a static source call with no result loan, concrete carrier flow can
+also prove that a fresh record holds no owner when its published text
+comes from ownerless by-value views. Each reference input must be a
+read-only temporary borrowed for this call alone, with no stored borrow
+and a borrow-free referent. All other inputs must have known empty
+dependencies. Each result field must either be borrow-free or a direct
+text field mapped to a view parameter by the publication contract.
+This does not establish the callee's store effects. For example,
+`std::regex_search("ab", std::regex("^b"), 1)` keeps the literal and
+owns its match metadata. A dynamic subject still requires its own loan.
+
 A derived value carries its base constructor's receiver stores. MIR propagates
 their inputs through construction and forwarding calls, including inherited
 text fields. For a single view field sharing a named region with one
