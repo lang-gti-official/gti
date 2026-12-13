@@ -15302,6 +15302,19 @@ auto SemanticVisitor::Impl::noteCaptureConsumption(const Symbol &symbol)
 auto SemanticVisitor::Impl::analyzeMoveCall(
     const Call &expr, const CallableCandidate *declaration,
     bool immediateReceiver) -> void {
+  // Signature discovery replays the enclosing statement after the real
+  // receiver or an earlier argument has already moved. Reuse only that
+  // exact checked AST node. A different move of the same place must still
+  // see its consumed state, as must the real closure's capture checks.
+  if (!lambdaReplayEvents.empty() &&
+      std::ranges::find(lambdaReplayEvents, &expr) !=
+          lambdaReplayEvents.end()) {
+    if (const auto *prior = semanticModel.findCall(expr);
+        prior && prior->intrinsic == IntrinsicKind::Move) {
+      currentType = prior->returnType;
+      return;
+    }
+  }
 
   for (const TypeRef &argument : expr.typeArguments()) {
     validateType(argument);

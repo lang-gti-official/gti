@@ -6280,6 +6280,9 @@ private:
   [[nodiscard]] SourceUnitId statementSourceUnit(const Stmt &statement) const;
 
   std::span<const StmtPtr> lambdaStatementTail;
+  std::size_t lambdaStatementEventStart = 0;
+  // Only the worker replaying the suspended statement sees this prefix.
+  std::span<const Expr *const> lambdaReplayEvents;
   std::vector<std::pair<SemanticType, LambdaId>> lambdaSpecializations;
   void analyze(const StmtList &statements);
   void analyzeStatementsInRegion(const StmtList &statements, std::size_t region,
