@@ -12486,11 +12486,17 @@ auto SemanticVisitor::Impl::checkLambda(
     probe->instanceBaseModel = instanceBaseModel;
     probe->instanceTypeSubstitution = instanceTypeSubstitution;
     probe->instanceValueSubstitution = instanceValueSubstitution;
+    // The fork inherits flow after the prefix of the current statement.
+    // Only this first replay can revisit moves already applied to that flow.
+    probe->lambdaReplayEvents =
+        semanticModel.ownershipEventExpressions().subspan(
+            lambdaStatementEventStart);
     auto remaining = lambdaStatementTail;
     for (const auto &statement : lambdaStatementTail) {
       probe->lambdaStatementTail = remaining;
       remaining = remaining.subspan(1);
       probe->analyze(statement);
+      probe->lambdaReplayEvents = {};
       if (!query->arguments.empty())
         break;
     }

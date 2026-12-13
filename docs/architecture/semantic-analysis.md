@@ -2742,7 +2742,12 @@ instance-dependent `auto` rather than selecting an arbitrary concrete type.
 An omitted lambda parameter type creates a separate deduction position.
 The signature query uses an isolated semantic model to discover argument types
 from a call or a structural requirement. Only the type tuple returns to the
-declaration. When discovery revisits a procedural call whose result is being
+declaration. The worker inherits the move state at the lambda. On its
+first statement only, it reuses the checked type of a move already recorded
+in that statement's ownership events. Matching uses the exact expression
+node. Another move of the same place still observes its consumed state,
+and the ordinary analysis checks captures, loans and subsequent uses.
+When discovery revisits a procedural call whose result is being
 checked, it analyzes the same sealed expression in the isolated model. The
 active invocation and selected function identify that expression. This keeps
 the original hygiene domains and lambda identity without expanding twice.

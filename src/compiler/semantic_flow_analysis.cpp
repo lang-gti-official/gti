@@ -2685,8 +2685,14 @@ auto SemanticVisitor::Impl::analyzeStatementsInRegion(
   struct RestoreTail {
     std::span<const StmtPtr> &tail;
     std::span<const StmtPtr> previous;
-    ~RestoreTail() { tail = previous; }
-  } restoreTail{lambdaStatementTail, lambdaStatementTail};
+    std::size_t &eventStart;
+    std::size_t previousStart;
+    ~RestoreTail() {
+      tail = previous;
+      eventStart = previousStart;
+    }
+  } restoreTail{lambdaStatementTail, lambdaStatementTail,
+                lambdaStatementEventStart, lambdaStatementEventStart};
   bool reachable = true;
   bool hasUnreachableTail = false;
   ScopeStack reachableScopes;
@@ -2705,6 +2711,7 @@ auto SemanticVisitor::Impl::analyzeStatementsInRegion(
     loanFlow.currentOrder = statementOffset + index + 1;
     loanFlow.currentStatement = statement.get();
     lambdaStatementTail = std::span(statements).subspan(index);
+    lambdaStatementEventStart = semanticModel.ownershipEventCount();
     const auto statementStart = measureStatements
                                     ? std::chrono::steady_clock::now()
                                     : std::chrono::steady_clock::time_point{};

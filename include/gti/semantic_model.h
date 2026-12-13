@@ -2820,6 +2820,9 @@ public:
   [[nodiscard]] std::size_t placeSelection(const Expr &expression) const;
 
   [[nodiscard]] std::size_t ownershipEventCount() const;
+  [[nodiscard]] std::span<const Expr *const> ownershipEventExpressions() const {
+    return ownershipEventOrder;
+  }
 
   [[nodiscard]] CompilerCapabilityTypeKind
   compilerCapabilityType(const TypeRef &type) const;
