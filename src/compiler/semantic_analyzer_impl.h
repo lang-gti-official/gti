@@ -6612,6 +6612,9 @@ private:
     std::optional<ClassId> ownerClass;
     bool staticMember = false;
     bool definition = false;
+    // A constructed identifier's diagnostic span cannot provide import
+    // authority.
+    std::size_t definitionOffset = 0;
     // Opaque identity of a syntax::fresh binder, independent of its spelling.
     std::uint32_t localBindingIdentity = 0;
     // A definition may see only lexical frames created within its expansion.
@@ -7042,6 +7045,7 @@ private:
       Conflict,
       InvalidSignature,
       SameUnit,
+      NotYetVisible,
       Resolved
     };
     Status status = Status::Missing;
@@ -7050,7 +7054,7 @@ private:
   };
   [[nodiscard]] MacroInputDiscovery
   discoverMacroInput(const std::optional<Symbol> &symbol,
-                     const Token &invocation) const;
+                     const Call &call) const;
 
   [[nodiscard]] std::optional<Symbol>
   resolveExpressionSymbol(const ExprPtr &expression) const;

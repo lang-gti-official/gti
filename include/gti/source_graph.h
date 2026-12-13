@@ -250,6 +250,11 @@ public:
   [[nodiscard]] bool isCompilerTrusted(SourceUnitId id) const;
   [[nodiscard]] bool isVisible(SourceUnitId requester,
                                SourceUnitId declaration) const;
+  // Only direct imports in the written prefix participate. Re-exported
+  // interfaces have already been loaded in full by that point.
+  [[nodiscard]] bool isVisibleBefore(SourceUnitId requester,
+                                     SourceUnitId declaration,
+                                     std::size_t offset) const;
   [[nodiscard]] bool isDeclarationVisible(SourceUnitId requester,
                                           SourceUnitId declaration,
                                           std::size_t nameOffset) const;

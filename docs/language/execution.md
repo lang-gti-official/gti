@@ -94,6 +94,11 @@ parsing an expression. Parsing does not evaluate the input. An invocation is
 an expression, so an expression statement still requires a trailing `;`.
 Typed macros continue to require parentheses around their argument list.
 
+A procedural macro must be visible before its invocation. Import its defining
+module or a module that re-exports it before the call. Namespace aliases in
+the callee must also be visible at that point. Later imports still participate
+in ordinary function lookup.
+
 The initial profile accepts one imported namespace-scope declaration,
 exactly one `tokens` parameter and an `expr` result. Overloads, defaults, packs,
 generics, member/operator forms and same-module invocation are not supported.

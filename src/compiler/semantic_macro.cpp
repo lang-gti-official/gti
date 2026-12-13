@@ -12,7 +12,7 @@
 namespace lang {
 
 auto SemanticVisitor::Impl::discoverMacroInput(
-    const std::optional<Symbol> &symbol, const Token &invocation) const
+    const std::optional<Symbol> &symbol, const Call &call) const
     -> MacroInputDiscovery {
   using Status = MacroInputDiscovery::Status;
   if (!symbol || symbol->type != SemanticType::Function)
@@ -27,8 +27,39 @@ auto SemanticVisitor::Impl::discoverMacroInput(
         return {Status::InvalidSignature, decl, {}};
       // Use the written invocation's unit even for a generated callee with
       // a definition-owned lookup context.
-      if (sourceUnitFor(decl->name()) == sourceUnitFor(invocation))
+      const auto provider = sourceUnitFor(decl->name());
+      if (provider == sourceUnitFor(call.paren()))
         return {Status::SameUnit, decl, {}};
+      const auto *path = exprAs<QualifiedName>(call.callee().get());
+      const auto *variable = exprAs<Variable>(call.callee().get());
+      const Token &name = path       ? path->name().last()
+                          : variable ? variable->name()
+                                     : call.paren();
+      const auto *context = macroContext(name);
+      const auto requester =
+          context ? context->sourceUnit : sourceUnitFor(name);
+      const auto offset = name.generated && context && context->definition
+                              ? context->definitionOffset
+                              : name.position;
+      const auto visible = [&](SourceUnitId unit, std::size_t position) {
+        return unit == requester
+                   ? position < offset
+                   : !sourceGraph ||
+                         sourceGraph->isVisibleBefore(requester, unit, offset);
+      };
+      if (!visible(provider, decl->name().position))
+        return {Status::NotYetVisible, decl, {}};
+      if (path && requester == currentSourceUnit) {
+        const auto &segments = path->name().segments;
+        const NamePath qualifier(
+            std::vector<Token>(segments.begin(), segments.end() - 1));
+        for (const auto &segment :
+             resolveNamespaceSegments(qualifier, currentNamespace)) {
+          if (const auto *alias = findNamespaceAlias(segment.declaration);
+              alias && !visible(alias->sourceUnit, alias->declaration.position))
+            return {Status::NotYetVisible, decl, {}};
+        }
+      }
       return {Status::Resolved, decl, input};
     }
   }
@@ -52,7 +83,7 @@ auto SemanticVisitor::Impl::analyzeCapturedCall(const Call &call) -> bool {
     return true;
   }
   const auto symbol = resolveExpressionSymbol(call.callee());
-  const auto selected = discoverMacroInput(symbol, call.paren());
+  const auto selected = discoverMacroInput(symbol, call);
   using Status = MacroInputDiscovery::Status;
   const auto *procedural = selected.declaration;
   if (selected.status == Status::Resolved) {
@@ -65,6 +96,9 @@ auto SemanticVisitor::Impl::analyzeCapturedCall(const Call &call) -> bool {
     if (selected.status == Status::Conflict)
       message = "A procedural macro name cannot have overloads or mix with "
                 "functions or typed macros.";
+    else if (selected.status == Status::NotYetVisible)
+      message = "The procedural macro and its namespace aliases must be "
+                "visible before invocation.";
     else if (selected.status == Status::InvalidSignature ||
              (selected.status == Status::Resolved &&
               selected.input != ProceduralInputKind::Tokens))
@@ -219,6 +253,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       MacroLookupContext{.namespaceScope = function->namespaceScope,
                          .sourceUnit = function->sourceUnit,
                          .definition = true,
+                         .definitionOffset = definition.name().position,
                          .localScopeBegin = scopes.size(),
                          .lexicalLambdaDepth = lambdaDepth,
                          .declarationOrder =
@@ -1434,6 +1469,7 @@ auto SemanticVisitor::Impl::analyzeMacroCall(const Call &writtenCall,
       MacroLookupContext{.namespaceScope = function->namespaceScope,
                          .sourceUnit = function->sourceUnit,
                          .definition = true,
+                         .definitionOffset = definition.name().position,
                          .localScopeBegin = scopes.size(),
                          .lexicalLambdaDepth = lambdaDepth,
                          .declarationOrder =
