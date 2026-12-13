@@ -1,0 +1,18 @@
+// A mutable receiver may copy a view into fresh independently owned text.
+import std.memory;
+import std.string;
+
+struct Layout {
+  mut std::shared_ptr<std::string> text{};
+  Layout() = default;
+  void layout(std::string_view value) mut {
+    this.text = std::make_shared<std::string>(value);
+  }
+};
+
+int main() {
+  mut Layout root{};
+  std::string_view title = "ok";
+  root.layout(title);
+  return root.text->view() == title ? 0 : 1;
+}
