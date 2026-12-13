@@ -1,0 +1,11 @@
+// A helper with an ordinary signature cannot construct a syntax container at runtime.
+import std.syntax;
+import std.vector;
+struct Leaf { std::syntax::tokens body; };
+constexpr int helper() {
+  std::vector<Leaf> leaves{};
+  return 1;
+}
+int main() {
+  return helper();  //~ ERROR GTI-S2124
+}

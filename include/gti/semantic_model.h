@@ -1286,6 +1286,8 @@ struct ClassTypeInfo {
   CompilerCapabilityTypeKind compilerCapability =
       CompilerCapabilityTypeKind::None;
   CompileTimeSyntaxKind syntaxKind = CompileTimeSyntaxKind::None;
+  // A record containing a syntax capability is confined to the same request.
+  bool containsSyntax = false;
 };
 
 struct EnumConstant {
@@ -3022,6 +3024,7 @@ public:
   findClassType(const ClassDecl &declaration) const;
 
   [[nodiscard]] const ClassTypeInfo *findClassType(ClassId id) const;
+  [[nodiscard]] bool containsProceduralSyntax(const SemanticType &type) const;
 
   // Whether any class is declared `[[not_across_await]]`.
   [[nodiscard]] bool hasNotAcrossAwaitClass() const {
@@ -3404,6 +3407,7 @@ private:
   void recordLambdaTypeDiscovery(LambdaInfo info);
 
   void recordClassType(const ClassDecl &declaration, ClassTypeInfo info);
+  void classifySyntaxRecords();
 
   void
   recordExactClassSpecialization(ClassId primary, ClassId specialization,

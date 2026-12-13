@@ -9,6 +9,12 @@
 namespace lang {
 
 namespace {
+struct SyntaxTypeScope {
+  bool &flag;
+  bool saved;
+  ~SyntaxTypeScope() { flag = saved; }
+};
+
 // Only layout comes from source text. The parser owns the insertion token and
 // semantic coverage supplies the exact missing alternatives.
 std::optional<FixIt>
@@ -451,6 +457,8 @@ auto SemanticVisitor::Impl::registerDeclarations(const StmtList &declarations)
   throwIfCancelled();
   validateInterfaceCapabilities();
   recordClassTypes();
+  if (compilerTypeClasses.contains(CompilerTypeKind::SyntaxTokens))
+    semanticModel.classifySyntaxRecords();
   throwIfCancelled();
   rememberTypes();
   recordClassLifecycles();
@@ -1009,7 +1017,7 @@ auto SemanticVisitor::Impl::analyzeClassFieldInitializers(
           self(self, *branch);
         }
       } else if (const auto *alias = stmtAs<TypeAliasDecl>(member.get())) {
-        validateTypeAliasTarget(alias->target());
+        validateTypeWithSyntax(alias->target());
         if (const TypeAliasInfo *primary =
                 semanticModel.findTypeAlias(*alias)) {
           TypeAliasInfo concrete = *primary;
@@ -2355,6 +2363,9 @@ auto SemanticVisitor::Impl::visitConstructorDecl(const ConstructorDecl &stmt)
   const DeclarationOrderScope declarationOrder{*this, stmt};
   validateCodegenAttributes(stmt.functionAttributes(), stmt.body() != nullptr,
                             true);
+  SyntaxTypeScope syntaxScope{allowProceduralSyntaxType,
+                              allowProceduralSyntaxType};
+  allowProceduralSyntaxType = stmt.isConstexpr();
   const std::size_t constructorDiagnosticStart = diagnostics.size();
   if (!currentClass) {
     report(stmt.name(),
@@ -4828,11 +4839,8 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
     const FunctionDecl &stmt, const FunctionInfo *functionInfo,
     bool declarationErrors, bool constexprDeclarationValid,
     bool explainMissingReturnAfterBody, const BlockStmt *editedBody) -> void {
-  struct SyntaxTypeScope {
-    bool &flag;
-    bool saved;
-    ~SyntaxTypeScope() { flag = saved; }
-  } syntaxScope{allowProceduralSyntaxType, allowProceduralSyntaxType};
+  SyntaxTypeScope syntaxScope{allowProceduralSyntaxType,
+                              allowProceduralSyntaxType};
   allowProceduralSyntaxType = stmt.isProceduralMacro() || stmt.isConstexpr();
   // While a preamble is built, a body that bounded analysis would defer is
   // analysed now but reported only once an analysis resumed from the
@@ -7711,7 +7719,7 @@ auto SemanticVisitor::Impl::visitTypeAliasDecl(const TypeAliasDecl &stmt)
   // execute constexpr predicates. Check them at this declaration's lexical
   // position, after preceding definitions have been analyzed, even if the
   // alias is never used. Registration cannot supply those body-derived facts.
-  validateTypeAliasTarget(stmt.target(), stmt.target().isNativeFunction());
+  validateTypeWithSyntax(stmt.target(), stmt.target().isNativeFunction());
   const TypeAliasInfo *info = semanticModel.findTypeAlias(stmt);
   const SemanticType type =
       info == nullptr ? SemanticType::Unknown : info->type;
@@ -7853,13 +7861,23 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
       recordThreadLocalDeclaration(stmt);
     return;
   }
-  if (!declarationChecked(stmt.name()))
-    validateType(stmt.type());
   const bool localReference = functionDepth > 0 && !localStatic;
   const bool instanceField =
       currentClass && functionDepth == 0 && !stmt.isStatic();
   const ClassInfo *fieldOwner =
       instanceField ? &classInfo(*currentClass) : nullptr;
+  // A field's implicit initialization is checked with its declaration.
+  // A runtime use of the enclosing record is rejected at the use site.
+  SyntaxTypeScope syntaxScope{allowProceduralSyntaxType,
+                              allowProceduralSyntaxType};
+  if (fieldOwner)
+    allowProceduralSyntaxType = !fieldOwner->cAbiRecord &&
+                                !fieldOwner->polymorphic &&
+                                fieldOwner->kind != ClassKind::Union;
+  if (localStatic)
+    allowProceduralSyntaxType = false;
+  if (!declarationChecked(stmt.name()))
+    validateType(stmt.type());
   validateReferencePlacement(
       stmt.type(), localReference || instanceField,
       localReference ? "local binding"

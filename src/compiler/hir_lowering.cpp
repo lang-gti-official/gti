@@ -571,8 +571,7 @@ private:
     // Syntax capabilities are request-local compile-time values, not dormant
     // runtime layouts. Full declaration discovery must not publish them merely
     // because an imported library exports a procedural macro.
-    if (!constantClosure &&
-        declaration->syntaxKind != CompileTimeSyntaxKind::None)
+    if (!constantClosure && baseModel->containsProceduralSyntax(resolvedType))
       return std::nullopt;
     // These trusted declarations establish primitive identities in semantics;
     // they have no nominal class representation or executable lifecycle.
@@ -717,15 +716,24 @@ private:
           declaration.declaration->isProceduralMacro()))
       return 0;
     const auto syntaxType = [&](const SemanticType &type) {
-      const auto *owner = type.kind == SemanticType::Class
-                              ? baseModel->findClassType(type.classId)
-                              : nullptr;
-      return owner && owner->syntaxKind != CompileTimeSyntaxKind::None;
+      return baseModel->containsProceduralSyntax(type);
     };
+    const auto *ownerInfo =
+        declaration.ownerClass
+            ? baseModel->findClassType(declaration.ownerClass)
+            : nullptr;
     if (!constantClosure &&
-        ((declaration.declaration &&
+        ((ownerInfo && ownerInfo->containsSyntax) ||
+         (declaration.declaration &&
           declaration.declaration->isProceduralMacro()) ||
          declaration.proceduralOnly || syntaxIntrinsic(declaration.intrinsic) ||
+         syntaxType(returnType) ||
+         std::any_of(parameterTypes.begin(), parameterTypes.end(),
+                     syntaxType) ||
+         std::any_of(classTypeArguments.begin(), classTypeArguments.end(),
+                     syntaxType) ||
+         std::any_of(functionTypeArguments.begin(), functionTypeArguments.end(),
+                     syntaxType) ||
          syntaxType(declaration.returnType) ||
          std::any_of(declaration.parameterTypes.begin(),
                      declaration.parameterTypes.end(), syntaxType)))
@@ -959,7 +967,13 @@ private:
                            construction.declaration->specifier()->kind ==
                                SpecialMemberSpecifierKind::Defaulted &&
                            construction.declaration->parameters().size() == 1;
-    if (constantClosure && !construction.generatedDefault &&
+    // A selected implicit copy or move is a structural transfer. It has no
+    // source body to stage. Declared constructors still require completion.
+    const bool implicitTransfer =
+        construction.kind != ConstructorKind::Ordinary &&
+        construction.declaration == nullptr && construction.constructor == 0;
+    if (constantClosure && !implicitTransfer &&
+        !construction.generatedDefault &&
         (!constant ||
          (!defaulted &&
           std::find(constantConstructors.begin(), constantConstructors.end(),
@@ -1504,6 +1518,11 @@ private:
   void seedPackageConstructor(const ConstructorDecl &declaration,
                               const ConstructorInfo &info) {
     const ClassTypeInfo *owner = baseModel->findClassType(info.owner);
+    if (std::any_of(info.parameterTypes.begin(), info.parameterTypes.end(),
+                    [&](const SemanticType &type) {
+                      return baseModel->containsProceduralSyntax(type);
+                    }))
+      return;
     if (!owner || !owner->genericParameters.empty() || !declaration.body() ||
         info.kind != ConstructorKind::Ordinary || info.compilerPrivate ||
         info.parameterPack || !info.genericParameters.empty() ||

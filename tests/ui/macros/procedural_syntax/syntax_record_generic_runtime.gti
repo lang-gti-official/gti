@@ -1,0 +1,7 @@
+// A generic wrapper and alias cannot hide a syntax field in runtime storage.
+import std.syntax;
+struct Leaf { std::syntax::tokens body; };
+struct Box<T> { T value; };
+using Hidden = Box<Leaf>;
+int consume(Hidden input) { return 1; }  //~ ERROR GTI-S2124
+int main() { return 0; }

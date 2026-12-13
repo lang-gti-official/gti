@@ -114,6 +114,28 @@ non-UTF-8 value, a range boundary inside a code point, or a generated token.
 Generated literals and non-UTF-8 values can still be read, and `location` can
 provide the whole-token diagnostic origin.
 
+A procedural parser can build an ordinary record tree for the duration of
+the expansion. For example, a node may hold a `std::syntax::tokens` field, a
+`std::syntax::span` and a `std::vector<Node>` of children. Use a `constexpr`
+constructor to initialize the fields. Nested records and generic containers
+carrying these handles are confined to the same expansion. A raw syntax
+handle still cannot be constructed, addressed or stored in a runtime value.
+
+A constrained helper can take a generator object. A requirement checks the
+signature without running the method. The selected implementation must be
+executable in the constexpr profile when expansion reaches it.
+
+```gti
+concept Emitter<G, T> = requires (G& generator, T input) {
+  { generator.emit(input) } -> T;
+};
+
+constexpr std::syntax::expr expand<G>(G generator, std::syntax::tokens input)
+    requires Emitter<G, std::syntax::tokens> {
+  return std::syntax::parse(generator.emit(input));
+}
+```
+
 Generated identifiers resolve in
 the definition context; spliced caller tokens preserve caller lookup. `fresh`
 and `reference` create a binding independent of similarly spelled caller names.
