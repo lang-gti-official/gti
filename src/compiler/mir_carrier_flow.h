@@ -102,6 +102,9 @@ struct MirCarrierFlow {
   // Reads of values whose owners are unknown at a point where a local loan
   // of this body has already ended: the borrow check cannot show them valid.
   std::vector<MirInstructionId> unknownReadsAfterEnd;
+  // A read or store relied on the absence of an implementation in this
+  // exact class inventory. A different program must recheck the body.
+  bool requiresClassInventory = false;
   // Receiver-only reads preserve the distinction from other call arguments
   // for direct operator calls without a separate CallInput instruction.
   std::map<MirInstructionId, MirCarriedLoans> receiverReads;
@@ -292,6 +295,8 @@ public:
   explicit MirCarrierAnalysis(const MirProgram &program);
   ~MirCarrierAnalysis();
   [[nodiscard]] const MirProgram &program() const;
+  // Does this body require verification with the client's class inventory?
+  [[nodiscard]] bool requiresClassInventory(const MirBody &body);
   [[nodiscard]] MirCarrierFlow flow(const MirBody &body,
                                     bool includeBlockEntries = false);
   [[nodiscard]] MirRetainingStoreEffects
