@@ -93,8 +93,11 @@ predictably. Executor carriers are private transient values, checked against the
 request's exact syntax types and handle table. Builders retain diagnostic spans
 separately from lookup authority. Call-site tokens keep caller lookup, generated
 identifiers use definition lookup, and fresh binding/reference pairs receive
-unique contexts from the existing `MacroLookupContext` registry. Generated local
-declarations retain their lookup unit independently of their caller-facing
+unique contexts from the existing `MacroLookupContext` registry. Lambda capture lists use
+the same local binding keys for duplicate checks, initial analysis and
+specialization. Stored borrow paths identify the exact capture declaration,
+so fresh names with identical spelling retain independent loans. Generated
+local declarations retain their lookup unit independently of their caller-facing
 source span, including types used inside generated lambda bodies.
 For generated tokens, `MacroLookupContext` records the invocation's evaluation
 order separately from the definition's declaration order. A generated closing

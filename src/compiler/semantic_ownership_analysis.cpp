@@ -56,7 +56,7 @@ auto SemanticVisitor::Impl::reportMissingLambdaCapture(const Token &use)
   if (lambdaUncapturedLocals.empty()) {
     return false;
   }
-  const auto found = lambdaUncapturedLocals.back().find(use.lexeme);
+  const auto found = lambdaUncapturedLocals.back().find(localSymbolKey(use));
   if (found == lambdaUncapturedLocals.back().end()) {
     return false;
   }
@@ -7080,20 +7080,22 @@ auto SemanticVisitor::Impl::storedFieldSymbols(
       const auto *lambda = type.hasLambdaShape()
                                ? semanticModel.findLambda(type.lambdaId)
                                : nullptr;
-      if (lambda == nullptr)
+      if (lambda == nullptr || lambda->declaration == nullptr)
         return {};
-      const auto capture =
-          std::find_if(lambda->captures.begin(), lambda->captures.end(),
-                       [&](const auto &candidate) {
-                         return candidate.capture.lexeme == field.name().lexeme;
-                       });
-      if (capture == lambda->captures.end() || capture->bindingSymbol == 0)
+      // Stored paths carry the original capture declaration. Two distinct
+      // fields may have the same spelling in a generated environment.
+      const auto &declarations = lambda->declaration->captures();
+      const auto capture = std::find_if(
+          declarations.begin(), declarations.end(),
+          [&](const auto &candidate) { return &candidate == field.capture; });
+      if (capture == declarations.end())
         return {};
-      const auto index = std::size_t(capture - lambda->captures.begin());
+      const auto index = std::size_t(capture - declarations.begin());
       const auto types = type.lambdaCaptureTypes();
-      if (index >= types.size())
+      if (index >= types.size() || index >= lambda->captures.size() ||
+          lambda->captures[index].bindingSymbol == 0)
         return {};
-      result.push_back(capture->bindingSymbol);
+      result.push_back(lambda->captures[index].bindingSymbol);
       // The capture view aliases type's payload; copy before replacing it.
       type = SemanticType(types[index]);
       continue;

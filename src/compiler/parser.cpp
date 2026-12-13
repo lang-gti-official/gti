@@ -5263,8 +5263,11 @@ private:
                         "bind the selected place to a reference first.");
           initializer = assignment();
         } else {
-          Token source =
-              generatedToken(TokenKind::IDENTIFIER, name.lexeme, name);
+          // Shorthand captures read the same binding named in the list,
+          // including a procedural macro's fresh local identity.
+          Token source = name;
+          source.generated = true;
+          source.completion = false;
           initializer = name.kind == TokenKind::THIS
                             ? ExprPtr(std::make_unique<This>(name))
                             : generatedVariable(source);
