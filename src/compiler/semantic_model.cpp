@@ -1340,6 +1340,27 @@ SemanticModel::shareMacroExpansion(const Call &call) const {
   return inherited;
 }
 
+std::optional<ProceduralInputKind>
+SemanticModel::proceduralInputKind(const FunctionDecl &declaration) const {
+  if (!declaration.isProceduralMacro() ||
+      !declaration.genericParameters().empty() ||
+      declaration.requiresClause() || declaration.parameters().size() != 1 ||
+      declaration.parameters().front().pack ||
+      declaration.parameters().front().hasDefault())
+    return std::nullopt;
+  const auto *function = findFunction(declaration);
+  const auto capability = [&](const SemanticType &type) {
+    const auto *info = type.kind == SemanticType::Class && type.classId
+                           ? findClassType(type.classId)
+                           : nullptr;
+    return info ? info->syntaxKind : CompileTimeSyntaxKind::None;
+  };
+  if (!function || function->parameterTypes.size() != 1)
+    return std::nullopt;
+  return classifyProceduralInput(capability(function->parameterTypes.front()),
+                                 capability(function->returnType));
+}
+
 const FunctionDecl *
 SemanticModel::findMacroDeclaration(const Call &call) const {
   if (const auto found = macroValueDeclarations.find(&call);

@@ -1226,7 +1226,32 @@ struct ClassVirtualDispatch {
                          const ClassVirtualDispatch &) = default;
 };
 
-enum class CompileTimeSyntaxKind { None, Tokens, Expression, Span, Binding };
+enum class CompileTimeSyntaxKind {
+  None,
+  Tokens,
+  Expression,
+  Span,
+  Binding,
+  DecodedString,
+  Source
+};
+
+// Classify already resolved capabilities. Selection alone does not permit
+// a capability to be declared or used in the current execution profile.
+[[nodiscard]] constexpr std::optional<ProceduralInputKind>
+classifyProceduralInput(CompileTimeSyntaxKind parameter,
+                        CompileTimeSyntaxKind result) {
+  if (result != CompileTimeSyntaxKind::Expression)
+    return std::nullopt;
+  switch (parameter) {
+  case CompileTimeSyntaxKind::Tokens:
+    return ProceduralInputKind::Tokens;
+  case CompileTimeSyntaxKind::Source:
+    return ProceduralInputKind::Source;
+  default:
+    return std::nullopt;
+  }
+}
 
 struct ClassTypeInfo {
   ClassId id = 0;
@@ -2880,6 +2905,10 @@ public:
   // Source-level declaration identity without inventing an eager call edge.
   [[nodiscard]] const FunctionDecl *
   findMacroDeclaration(const Call &call) const;
+  // Query only a uniquely selected procedural declaration in this snapshot.
+  // No fallback based on the written callee, parameter spelling or payload.
+  [[nodiscard]] std::optional<ProceduralInputKind>
+  proceduralInputKind(const FunctionDecl &declaration) const;
   [[nodiscard]] std::vector<MacroExpansionSite> macroExpansionSites() const;
   [[nodiscard]] const Token *findMacroDefault(const Expr &expression) const;
   // A substituted integer literal keeps the selected macro parameter's type

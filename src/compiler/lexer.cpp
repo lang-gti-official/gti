@@ -1,5 +1,7 @@
 #include "gti/lexer.h"
 #include "gti/build_inputs.h"
+#include "gti/compile_limits.h"
+#include "gti/syntax_capture.h"
 
 #include "source_text.h"
 
@@ -81,6 +83,96 @@ std::vector<Token> Lexer::consume(const std::filesystem::path &path) {
   std::ostringstream buffer;
   buffer << file.rdbuf();
   return scan(std::move(buffer).str(), path.string());
+}
+
+ProceduralGroupScan
+Lexer::scanProceduralGroup(std::string unit, std::string name,
+                           std::size_t opening, ProceduralInputKind kind,
+                           const CompileLimits &limits,
+                           const std::function<bool()> &cancelled) {
+  using Problem = ProceduralGroupScan::Problem;
+  reset(std::move(name));
+  if (opening >= unit.size() || unit[opening] != '{')
+    return {Problem::ExpectedOpening, opening, {}, {}};
+
+  // Bound even a single unterminated GTI string or comment. A successful
+  // prefix never validates or diagnoses the following caller text.
+  const bool clipped = unit.size() - opening > limits.syntaxBytes;
+  if (clipped)
+    unit.resize(opening + limits.syntaxBytes);
+  source = std::move(unit);
+  current = opening;
+  line = lineAt(opening);
+  std::vector<TokenKind> closers;
+  ProceduralGroupScan result{Problem::None, opening, {}, {}};
+  bool quoted = false;
+  const bool mixed = kind == ProceduralInputKind::Source;
+  while (!isAtEnd()) {
+    if (cancelled && cancelled())
+      return {Problem::Cancelled, current, {}, {}};
+    start = current;
+    if (mixed && closers.size() == 1) {
+      // Escapes affect boundaries only. Keep the backslash and the escaped
+      // byte in the original source. Neither apostrophes nor URLs start GTI.
+      const char ch = advance();
+      if (ch == '\n')
+        ++line;
+      if (ch == '\\' &&
+          (peek() == '\\' || peek() == '"' || peek() == '{' || peek() == '}')) {
+        advance();
+        continue;
+      }
+      if (ch == '"')
+        quoted = !quoted;
+      if (quoted || (ch != '{' && ch != '}'))
+        continue;
+      addToken(ch == '{' ? TokenKind::LEFT_BRACE : TokenKind::RIGHT_BRACE);
+    } else {
+      const auto before = tokens.size();
+      scanToken();
+      if (hadError()) {
+        if (clipped && isAtEnd())
+          return {Problem::Bytes, current, {}, {}};
+        return {
+            Problem::InvalidSource, diagnostics.front().primary.start, {}, {}};
+      }
+      if (tokens.size() == before)
+        continue;
+    }
+    if (tokens.size() > limits.syntaxTokens)
+      return {Problem::Tokens, start, {}, {}};
+    const auto token = tokens.back().kind;
+    if (syntaxDirective(token))
+      return {Problem::Directive, start, {}, {}};
+    const auto close = syntaxClosingDelimiter(token);
+    if (close != TokenKind::END_OF_FILE) {
+      if (closers.size() >= limits.syntaxDepth)
+        return {Problem::Depth, start, {}, {}};
+      if (mixed && closers.size() == 1)
+        result.interpolations.emplace_back(tokens.size() - 1, 0);
+      closers.push_back(close);
+    } else if (token == TokenKind::RIGHT_BRACE ||
+               token == TokenKind::RIGHT_PAREN ||
+               token == TokenKind::RIGHT_BRACKET) {
+      if (closers.empty() || closers.back() != token)
+        return {Problem::Mismatched, start, {}, {}};
+      closers.pop_back();
+      if (mixed && closers.size() == 1)
+        result.interpolations.back().second = tokens.size();
+      if (!closers.empty())
+        continue;
+      const auto group =
+          std::string_view(source).substr(opening, current - opening);
+      if (const auto invalid = source_text::firstInvalidUtf8(group))
+        return {Problem::InvalidSource, opening + *invalid, {}, {}};
+      if (const auto cr = source_text::firstLoneCarriageReturn(group))
+        return {Problem::InvalidSource, opening + *cr, {}, {}};
+      result.offset = current;
+      result.capture = captureSyntax(tokens, source);
+      return result;
+    }
+  }
+  return {clipped ? Problem::Bytes : Problem::Unterminated, current, {}, {}};
 }
 
 std::vector<Token> Lexer::scan(std::string sourceText, std::string sourceName) {
