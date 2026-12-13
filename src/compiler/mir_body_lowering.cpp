@@ -3562,10 +3562,13 @@ private:
     return ending;
   }
 
-  void
-  endScopeLoansBeforeCleanup(const Scope &scope, std::vector<MirLoanId> &ended,
-                             const std::vector<MirDropObligationId> &consumed) {
+  void endScopeLoansBeforeCleanup(
+      const Scope &scope, std::vector<MirLoanId> &ended,
+      const std::vector<MirDropObligationId> &consumed,
+      const std::unordered_set<MirLoanId> &retained = {}) {
     for (const auto id : scopeLoansToEnd(scope, ended, true, consumed)) {
+      if (retained.contains(id))
+        continue;
       (void)appendInstruction(
           {.kind = MirInstructionKind::EndBorrow, .loan = id});
       ended.push_back(id);
@@ -3617,24 +3620,81 @@ private:
     }
   }
 
-  void emitFailureTemporaryCleanup(
-      const std::vector<TemporaryDrop> &activeTemporaries,
-      const std::vector<MirDropObligationId> &consumedDrops,
-      std::vector<MirLoanId> &endedLoans) {
-    std::vector<MirDropObligationId> cleanup;
-    auto retired = consumedDrops;
-    cleanup.reserve(activeTemporaries.size());
-    for (auto candidate = activeTemporaries.rbegin();
-         candidate != activeTemporaries.rend(); ++candidate) {
-      if (containsDrop(consumedDrops, candidate->obligation)) {
-        continue;
+  void emitFailureBindingDrop(MirDropObligationId obligation,
+                              const MirPlace &place,
+                              std::vector<MirLoanId> &endedLoans) {
+    const auto lifecycleLoans = lifecycleLoansForPlace(place);
+    (void)appendFailureCleanupDrop(
+        obligation, place.id,
+        ExpressionInfo{.type = place.type,
+                       .category = ValueCategory::Place,
+                       .access = place.access,
+                       .traits = place.traits});
+    for (const auto loan : lifecycleLoans)
+      if (!containsLoan(endedLoans, loan)) {
+        (void)appendInstruction(
+            {.kind = MirInstructionKind::EndBorrow, .loan = loan});
+        endedLoans.push_back(loan);
       }
+  }
+
+  // A local is published before the initializer's full-expression cleanup.
+  // If one of those destructors fails, the new local must precede any older
+  // temporary still awaiting cleanup. Merge just the overlapping suffix of
+  // lexical drops. Obligation IDs are verified construction ordinals.
+  void emitLifecycleFailureDrain(std::vector<MirDropObligationId> consumedDrops,
+                                 std::vector<MirLoanId> &endedLoans) {
+    auto prefix = temporaryDrops;
+    if (pendingReturnDrop != 0)
+      prefix.push_back({.obligation = pendingReturnDrop});
+    std::erase_if(prefix, [&](const TemporaryDrop &entry) {
+      return containsDrop(consumedDrops, entry.obligation);
+    });
+    auto retired = consumedDrops;
+    if (!prefix.empty()) {
+      const auto oldest =
+          std::ranges::min_element(prefix, {}, &TemporaryDrop::obligation)
+              ->obligation;
+      for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope) {
+        for (auto it = scope->drops.rbegin(); it != scope->drops.rend(); ++it) {
+          const auto id = dropObligationForLocalPlace(output.findPlace(*it));
+          if (id <= oldest)
+            break;
+          if (!containsDrop(consumedDrops, id))
+            prefix.push_back({.obligation = id});
+        }
+      }
+      std::ranges::sort(prefix, {}, &TemporaryDrop::obligation);
+    }
+    std::vector<MirDropObligationId> cleanup;
+    cleanup.reserve(prefix.size());
+    for (auto candidate = prefix.rbegin(); candidate != prefix.rend();
+         ++candidate) {
       const MirDropObligation *obligation =
           output.findDropObligation(candidate->obligation);
       const MirPlace *place =
           obligation == nullptr ? nullptr : output.findPlace(obligation->place);
       if (obligation == nullptr || place == nullptr) {
         valid = false;
+        continue;
+      }
+      if (obligation->kind == MirDropObligationKind::Binding) {
+        // A nested result region may have borrowed this local after it
+        // was initialized. Retire ordinary aliases child-first, preserving
+        // the dependencies of any older temporary still awaiting its drop.
+        const auto retained = temporaryCarrierLoans(retired, true);
+        for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope) {
+          endScopeLoansBeforeCleanup(*scope, endedLoans, retired, retained);
+          if (std::find(scope->drops.begin(), scope->drops.end(), place->id) !=
+              scope->drops.end())
+            break;
+        }
+        emitFailureBindingDrop(candidate->obligation, *place, endedLoans);
+        // The later lexical drain must neither repeat this drop nor count it
+        // as a pending observer of a borrowed owner.
+        consumedDrops.push_back(candidate->obligation);
+        cleanup.push_back(candidate->obligation);
+        retired.push_back(candidate->obligation);
         continue;
       }
       (void)appendFailureCleanupDrop(
@@ -3653,7 +3713,7 @@ private:
       // own loan before draining that owner. The source value ties the staged
       // parameter drop to its exact producing Stored loan.
       if (const MirLoanId held = retiringPreparedParameterLoan(
-              candidate->obligation, activeTemporaries, retired, endedLoans)) {
+              candidate->obligation, temporaryDrops, retired, endedLoans)) {
         (void)appendInstruction(
             {.kind = MirInstructionKind::EndBorrow, .loan = held});
         endedLoans.push_back(held);
@@ -3667,6 +3727,8 @@ private:
     }
     endUncarriedLifecycleLoans(false, &endedLoans);
     appendFailureCleanupBoundary(std::move(cleanup));
+    for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope)
+      emitFailureScopeCleanup(*scope, consumedDrops, endedLoans);
   }
 
   void
@@ -3687,19 +3749,7 @@ private:
         valid = false;
         continue;
       }
-      const auto lifecycleLoans = lifecycleLoansForPlace(*place);
-      (void)appendFailureCleanupDrop(
-          obligation, *drop,
-          ExpressionInfo{.type = place->type,
-                         .category = ValueCategory::Place,
-                         .access = place->access,
-                         .traits = place->traits});
-      for (const auto loan : lifecycleLoans)
-        if (!containsLoan(endedLoans, loan)) {
-          (void)appendInstruction(
-              {.kind = MirInstructionKind::EndBorrow, .loan = loan});
-          endedLoans.push_back(loan);
-        }
+      emitFailureBindingDrop(obligation, *place, endedLoans);
       retired.push_back(obligation);
       endScopeLoansBeforeCleanup(scope, endedLoans, retired);
       cleanup.push_back(obligation);
@@ -4530,15 +4580,7 @@ private:
           failureEndedLoans.push_back(*loan);
         }
       }
-      auto failureTemporaries = temporaryDrops;
-      if (pendingReturnDrop != 0) {
-        failureTemporaries.push_back({.obligation = pendingReturnDrop});
-      }
-      emitFailureTemporaryCleanup(failureTemporaries, consumedDrops,
-                                  failureEndedLoans);
-      for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope) {
-        emitFailureScopeCleanup(*scope, consumedDrops, failureEndedLoans);
-      }
+      emitLifecycleFailureDrain(consumedDrops, failureEndedLoans);
     }
     // A constructor publishes stored references into its result, not into a
     // normal local scope. Successful completion exports those dependencies;
