@@ -158,6 +158,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   instanceValueSubstitution.clear();
   nextLambdaId = 1;
   requestSession.sourceLambdaIdentities.clear();
+  requestSession.instanceLambdaCalls.reset();
   nextPlaceSelectionId = 1;
   instanceSymbolCeiling = 0;
   instanceLambdaCeiling = 0;
@@ -9509,7 +9510,7 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
     auto parameters =
         std::vector<SemanticType>(calleeType.lambdaParameterTypes().begin(),
                                   calleeType.lambdaParameterTypes().end());
-    if (const auto *info = semanticModel.findLambda(calleeType.lambdaId))
+    if (const auto *info = lambdaCallRecord(calleeType))
       for (std::size_t i = 0;
            i < std::min(parameters.size(), info->inferredParameters.size());
            ++i)

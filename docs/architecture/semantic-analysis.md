@@ -2771,6 +2771,17 @@ and MIR consume the same contract. This extends direct and generic lambda
 invocation without changing named-function inference or the existing
 signature-erased invocation-pointer contract.
 
+A dependent `if constexpr` can introduce a lambda only while checking a
+concrete instance. A later instance calling that value still needs its
+signature, invocation capability and result borrow facts. After late demand
+and effect checks, a successful instance supplies these facts to a request-local
+table keyed by the complete concrete lambda type. This includes the enclosing
+type and value arguments. Lexical records retain priority. The table contains
+no body, capture bindings or declaration pointers, so it cannot authorize a
+new specialization or stand in for the producing instance in HIR. Speculative
+workers see a copy-on-write snapshot. Failed instances publish nothing and
+a fresh request starts empty.
+
 A lambda type separates physical closure shape from concrete identity. Its
 ordinary type arguments hold the result, parameters, and captures; dedicated
 identity fields retain the lexical declaration plus the enclosing

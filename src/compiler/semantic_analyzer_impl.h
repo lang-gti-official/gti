@@ -847,6 +847,9 @@ public:
     stagedWorker = {};
   }
 
+  void finishInstanceResult(const InstanceAnalysisKey &key,
+                            SemanticInstanceAnalysis &result);
+
   template <typename Analyze>
   [[nodiscard]] SemanticInstanceAnalysis
   analyzeReusableInstance(InstanceAnalysisKey key, Analyze analyze) {
@@ -855,7 +858,7 @@ public:
         !prepareInstanceReuse()) {
       recordInstanceWork(WorkKind::InstanceUnavailable);
       auto result = withLateDemand(analyze);
-      preserveInvalidProgramEffectDiagnostics(key, result);
+      finishInstanceResult(key, result);
       return result;
     }
     // Keep trusted queries in the session tier, so fresh analyses still
@@ -866,7 +869,7 @@ public:
       if (workMetrics != nullptr)
         ++workMetrics->semanticInstanceReuseIneligible;
       SemanticInstanceAnalysis result = withLateDemand(analyze);
-      preserveInvalidProgramEffectDiagnostics(key, result);
+      finishInstanceResult(key, result);
       reserveInstanceRange(result.model);
       return result;
     }
@@ -878,7 +881,7 @@ public:
     SemanticInstanceAnalysis result =
         withLateDemand(analyze, &consulted, &reuse);
     journalNextInstance = false;
-    preserveInvalidProgramEffectDiagnostics(key, result);
+    finishInstanceResult(key, result);
     if (reuse.hit) {
       if (!privateTier && workMetrics != nullptr)
         ++workMetrics->semanticInstanceReuseHits;
@@ -5205,6 +5208,11 @@ private:
 
   void prepareInstanceAnalysis();
 
+  // A lexical record or an exact instance-only invocation contract. Only
+  // lexical records can grant access to syntax for further specialization.
+  [[nodiscard]] const LambdaInfo *
+  lambdaCallRecord(const SemanticType &type) const;
+
   // The facts of one lambda type, which may come from another instance, or
   // another generic body, than the one that recorded the lambda's ID.
   [[nodiscard]] std::optional<LambdaInfo>
@@ -8428,6 +8436,12 @@ private:
       std::vector<SemanticType> arguments;
     };
     std::shared_ptr<LambdaSignatureQuery> lambdaQuery;
+    // Calls in another concrete body can refer to a lambda that never
+    // appeared during symbolic analysis. Forks read a snapshot until a
+    // completed instance contributes new checked signatures.
+    using InstanceLambdaCalls =
+        std::unordered_map<SemanticType, LambdaInfo, SemanticCatalog::TypeHash>;
+    std::shared_ptr<InstanceLambdaCalls> instanceLambdaCalls;
     LambdaId nextLambdaId = 1;
     struct SourceLambdaIdentity {
       LambdaId id = 0;

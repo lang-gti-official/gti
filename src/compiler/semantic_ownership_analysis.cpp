@@ -12605,9 +12605,7 @@ auto SemanticVisitor::Impl::exactThreadTaskEntry(const SemanticType &type,
         !type.lambdaParameterTypes().empty()) {
       return std::nullopt;
     }
-    const LambdaInfo *lambda = semanticModel.findLambda(type.lambdaId);
-    if (lambda == nullptr && instanceBaseModel != nullptr)
-      lambda = instanceBaseModel->findLambda(type.lambdaId);
+    const LambdaInfo *lambda = lambdaCallRecord(type);
     return ResolvedThreadTaskEntry{
         .lambda = type.lambdaId,
         .capability = lambda == nullptr ? CallableInvocationCapability::Read
