@@ -1076,6 +1076,8 @@ consumers = [
 area = "stdlib-memory-resources"
 paths = [
   "stdlib/std/memory.gti",
+  "tests/fixtures/shared_ownership_upcast.gti",
+  "tests/fixtures/weak_ownership_failure.gti",
   "stdlib/std/ref_cell.gti",
   "stdlib/std/resource.gti",
   "stdlib/std/resource_vector.gti",

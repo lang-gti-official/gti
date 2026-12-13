@@ -8256,6 +8256,8 @@ auto SemanticVisitor::Impl::trustedIntrinsicKind(
     if (scope.front() != "gti_internal") {
       return IntrinsicKind::None;
     }
+    if (name == "object_type_identity")
+      return IntrinsicKind::MetaTypeIdentity;
     if (name == "erase_reference")
       return IntrinsicKind::EraseReference;
     if (name == "erase_reference_mut")
@@ -13399,6 +13401,7 @@ metaQueryShape(IntrinsicKind intrinsic) {
   case IntrinsicKind::MetaFieldIsPublic:
   case IntrinsicKind::MetaFieldHasDefault:
     return MetaQueryShape{.indices = 1, .result = SemanticType::Bool};
+  case IntrinsicKind::MetaTypeIdentity:
   case IntrinsicKind::MetaTypeName:
     return MetaQueryShape{.result = SemanticType::StringView};
   case IntrinsicKind::MetaTypeKind:
@@ -13532,6 +13535,115 @@ auto SemanticVisitor::Impl::metaQueryAcceptsOpenSubject(
   // class specializations must retain their primary's class/struct kind.
   // Unknown/computed projections still have no category proof.
   return metaTypeKind(subject) != 0;
+}
+
+// Rebinding an erased address requires equality of complete types. Display
+// names, hashes and per-analysis symbol ordinals are not such a proof. Encode
+// declaration provenance with unambiguous lengths and no digest. A type
+// without a reproducible recipe gets no key.
+std::string
+SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
+  std::string key = "T1";
+  auto number = [&](auto value) {
+    key += std::to_string(static_cast<std::uint64_t>(value));
+    key += ':';
+  };
+  auto text = [&](std::string_view value) {
+    number(value.size());
+    key += value;
+  };
+  auto nominal = [&](const auto &info) {
+    const auto *unit =
+        sourceGraph ? sourceGraph->findUnit(info.sourceUnit) : nullptr;
+    if (!unit || !info.declaration || info.name.generated ||
+        info.name.expansion)
+      return false;
+    if (unit->standardLibraryName) {
+      key += 'S';
+      text(*unit->standardLibraryName);
+    } else if (unit->packageIdentity && unit->packageRelativePath) {
+      key += 'P';
+      text(*unit->packageIdentity);
+      text(*unit->packageRelativePath);
+    } else if (unit->moduleDeclaration) {
+      const auto *module = sourceGraph->findModule(unit->moduleId);
+      if (!module)
+        return false;
+      key += 'M';
+      text(module->ownerIdentity);
+      text(module->name);
+    } else {
+      if (unit->path.empty())
+        return false;
+      key += 'F';
+      text(unit->path.generic_string());
+    }
+    number(info.name.position);
+    text(qualifiedName(info.namespaceScope, info.name.lexeme));
+    return true;
+  };
+  auto append = [&](const auto &self, const SemanticType &type) -> bool {
+    // Reconstruct the supported shape and require full semantic equality.
+    // In particular never collapse different lambda or function identities.
+    SemanticType expected(type.kind);
+    number(type.kind);
+    switch (type.kind) {
+    case SemanticType::Unknown:
+    case SemanticType::TypeName:
+    case SemanticType::TypeParameter:
+    case SemanticType::TypePack:
+    case SemanticType::Function:
+    case SemanticType::FunctionItem:
+    case SemanticType::Lambda:
+      return false;
+    case SemanticType::Class: {
+      const auto *info = classInfo(type);
+      if (!info || !nominal(*info))
+        return false;
+      expected.classId = type.classId;
+      break;
+    }
+    case SemanticType::Enum:
+      if (!type.enumId || type.enumId > enums.size() ||
+          !nominal(enums[type.enumId - 1]))
+        return false;
+      expected.enumId = type.enumId;
+      break;
+    case SemanticType::RawPointer:
+      number(expected.pointerAccess = type.pointerAccess);
+      break;
+    case SemanticType::Reference:
+      number(expected.referenceAccess = type.referenceAccess);
+      break;
+    case SemanticType::Array:
+      number(expected.arrayLength = type.arrayLength);
+      break;
+    case SemanticType::FunctionSignature:
+      number(expected.signatureReceiver = type.signatureReceiver);
+      break;
+    default:
+      number(expected.nativeCScalar = type.nativeCScalar);
+      break;
+    }
+    expected.arguments = type.arguments;
+    expected.valueArguments = type.valueArguments;
+    if (type != expected)
+      return false;
+    number(type.arguments.size());
+    for (const auto &arg : type.arguments)
+      if (!self(self, arg))
+        return false;
+    number(type.valueArguments.size());
+    for (const auto &arg : type.valueArguments) {
+      if (arg != CompileTimeValue::uint64(arg.value))
+        return false;
+      number(arg.value);
+    }
+    return true;
+  };
+  if (!append(append, subject))
+    return {};
+  return key;
 }
 
 // The constant a concrete reflection query denotes, or nullopt when the field
@@ -13766,6 +13878,8 @@ auto SemanticVisitor::Impl::metaQueryConstant(
     return unsignedConstant(metaFieldCount(subject));
   case IntrinsicKind::MetaTypeKind:
     return unsignedConstant(metaTypeKind(subject));
+  case IntrinsicKind::MetaTypeIdentity:
+    return ConstantValue{objectTypeIdentity(subject)};
   case IntrinsicKind::MetaTypeName:
     return ConstantValue{typeSpelling(subject)};
   case IntrinsicKind::MetaFieldName:

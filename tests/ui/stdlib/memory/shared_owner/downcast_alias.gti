@@ -1,0 +1,15 @@
+// Holding a separate credit for the allocation cannot shorten a borrow of the downcast result.
+import std.memory;
+interface Slot { int kind(); };
+struct Count : public Slot {
+    int value;
+    Count(int value) : value(value) {}
+    int kind() override { return this.value; }
+};
+int main() {
+    auto source = std::upcast_shared<Slot, Count>(std::make_shared<Count>(1));
+    mut auto restored = source.downcast<Count>();
+    auto& reference = *restored;
+    restored.reset();  //~ ERROR GTI-S2017
+    return reference.kind() + source->kind();
+}

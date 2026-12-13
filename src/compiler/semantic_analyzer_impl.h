@@ -6483,6 +6483,8 @@ private:
                               const SemanticType &subject) const;
   [[nodiscard]] bool
   metaHasStableDeclarations(const SemanticType &subject) const;
+  [[nodiscard]] std::string
+  objectTypeIdentity(const SemanticType &subject) const;
   [[nodiscard]] std::optional<ConstantValue>
   metaQueryConstant(IntrinsicKind intrinsic, const SemanticType &subject,
                     const std::optional<SemanticType> &attribute,

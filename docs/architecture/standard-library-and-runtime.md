@@ -668,6 +668,26 @@ unique-owner recipe, executed only on final release; passive pointees still
 have allocation cleanup. Release is a synchronization and unknown-memory
 barrier, including through aggregate and callable effect summaries.
 
+For source-defined shared downcasts, the captureless dispatch function
+created by `make_shared<T>` also answers a type query. A null address selects
+comparison with the exact construction type. A non-null address still selects
+payload or block disposal. Thus the handle and control block keep their
+existing sizes. Only a nonempty match permits restoration of the complete
+object address. The live source protects that address through the same
+checked strong-count increment as `clone()`. Unsafe adoption must preserve
+this exact-type contract in addition to the cleanup and concurrency contracts.
+
+The private memory capability `object_type_identity<T>` folds to static
+counted text in semantics before executable HIR. A length-delimited recipe
+identifies the declaration by source owner and unit, declaration site and
+qualified name, then encodes the complete concrete arguments. It includes
+array extents, access modes and native scalar distinctions. The empty
+result for an unsupported type is never evidence of equality. Display
+names and hashes cannot establish the required identity. No executable
+reflection primitive, registration table or runtime string allocation
+is required. The checked call, reference counts and cleanup use ordinary
+verified MIR and LLVM function-pointer execution.
+
 The native control block uses an atomic count shared by typed move-only inert
 shells. A verified upcast changes only the consuming shell's view pointer; it
 retains the same block, does not change the count, and relies on the existing

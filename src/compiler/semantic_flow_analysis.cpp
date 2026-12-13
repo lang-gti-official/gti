@@ -3893,6 +3893,7 @@ auto SemanticVisitor::Impl::classifyDefinedFailure(
         case IntrinsicKind::MetaFieldIsPublic:
         case IntrinsicKind::MetaFieldHasDefault:
         case IntrinsicKind::MetaTypeName:
+        case IntrinsicKind::MetaTypeIdentity:
         case IntrinsicKind::MetaTypeKind:
         case IntrinsicKind::MetaFieldAttributeCount:
         case IntrinsicKind::MetaFieldHasAttribute:

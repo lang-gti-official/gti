@@ -2602,6 +2602,32 @@ heterogeneous shared interfaces such as logger sink collections; a public
 second reference-counted pointer type. Ordinary calls do not perform this
 conversion implicitly.
 
+#### Checked shared downcasts
+
+`base.downcast<Derived>()` borrows a shared handle to a polymorphic public
+base. The requested type must be a storage element publicly derived from
+that base. There is no implicit conversion. A null source or an allocation
+of any other type returns an empty handle without changing either count.
+An intermediate base does not match an allocation of a further derived type.
+
+```gti
+auto slot = std::upcast_shared<Slot, Counter>(std::make_shared<Counter>(1));
+auto counter = slot.downcast<Counter>();
+if (counter != nullptr) { std::println(counter->read()); }
+```
+
+Success retains exactly one strong credit on the original block. The
+caller can release either handle first. A reference through the result
+still borrows that handle. This adds no mutable access, allocation or
+change to destruction. An upgraded weak base handle uses the same check.
+Normal transfer and sharing requirements continue to apply.
+
+Aliases of the same type match. Private declarations in distinct modules,
+different generic type or value arguments and different access modes remain
+distinct. A requested type containing a closure or function item with no
+portable identity is rejected statically. The identity is internal to a
+build and cannot be supplied by the caller.
+
 Shared handles can cross threads only when `T` is both transfer-capable and
 share-capable: another thread can perform the last release. Atomic reference
 counts do not make the pointee's ordinary mutable methods safe. Synchronized

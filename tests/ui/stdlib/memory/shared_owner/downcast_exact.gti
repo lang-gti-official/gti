@@ -1,0 +1,35 @@
+// Only the original concrete instantiation recovers a shared credit, even through a weak view.
+//@ run-pass
+//@ stdout: 42
+import std.memory;
+
+interface Slot { int read(); };
+struct Item<T, uint64_t N> : public Slot {
+  int value;
+  Item(int value) : value(value) {}
+  int read() override { return this.value; }
+  ~Item() { std::println(this.value); }
+};
+using Count = Item<int, 3>;
+
+int main() {
+  std::shared_ptr<Slot> empty{};
+  if (empty.downcast<Count>() != nullptr) return 1;
+  mut auto slot = std::upcast_shared<Slot, Count>(std::make_shared<Count>(42));
+  auto observer = slot.downgrade();
+  if (slot.downcast<Item<uint32_t, 3>>() != nullptr) return 2;
+  if (slot.downcast<Item<int, 4>>() != nullptr) return 3;
+  if (slot.use_count() != 1 || slot->read() != 42) return 4;
+  {
+    mut auto alias = slot.downcast<Item<int32_t, 3>>();
+    if (alias == nullptr || slot.use_count() != 2 || alias->read() != 42) return 5;
+    slot.reset();
+    auto promoted = observer.lock();
+    auto again = promoted.downcast<Count>();
+    if (again == nullptr || alias.use_count() != 3) return 6;
+    alias.reset();
+    if (again->read() != 42) return 7;
+  }
+  if (!observer.expired()) return 8;
+  return 0;
+}

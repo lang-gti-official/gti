@@ -1,0 +1,18 @@
+export module views;
+import std.memory;
+export namespace views {
+interface Slot { int kind(); };
+struct Count : public Slot {
+  int value;
+  Count(int n) : value(n) {}
+  int kind() override { return this.value; }
+};
+[[noinline]] std::shared_ptr<Slot> make() {
+  return std::upcast_shared<Slot, Count>(std::make_shared<Count>(42));
+}
+[[noinline]] bool check(std::shared_ptr<Slot>& slot) {
+  auto back = slot.downcast<Count>();
+  return back != nullptr && back->kind() == 18;
+}
+[[noinline]] int version() { return 3; }
+}
