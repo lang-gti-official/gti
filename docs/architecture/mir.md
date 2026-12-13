@@ -5299,7 +5299,9 @@ owning declaration initializers arm rollback on the field's binding place
 (their place domain roots fields in bindings rather than `this`), they route
 defined-failure edges under the same body-wide unarmed-transfer rule, and
 the emission analysis treats a fully armed body as carrying its complete
-construction schedule.
+construction schedule. Both the instruction verifier and the checked-integer
+contract verifier decide routing once per immutable body during their pass.
+They still check each instruction and failure record independently.
 Initializer bodies may also evaluate lexical locals inside scoped result
 regions. HIR exempts only exact program-storage and declared-field binding
 identities from lexical obligations; those locals retain ordinary `Binding`

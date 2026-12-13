@@ -215,6 +215,14 @@ Other findings remain until their owning checks run. A corrected name
 can therefore disappear from the editor before MIR checks the document and its
 callers. Exact restoration of a verified buffer still restores its warnings.
 
+When a previous full check stopped at the primary type check, the editor
+records that origin on its errors. A clean `typeChecking` result can retract
+the set if the root has a verified baseline with current inputs and every
+previous diagnostic belongs to that check and the edited file. This also covers semantic errors from parser recovery. Looking at the
+diagnostic phase alone would be insufficient because instantiation and MIR
+can issue semantic diagnostics too. A warning or a later finding prevents
+this replacement.
+
 The worker performs the ordinary configured analysis and its verification
 fallbacks. It hands an owned diagnostic list to a publisher outside crash
 recovery and continues checking. On open, once the compiler registers the
@@ -262,6 +270,37 @@ different verified root transfers ownership to that root. Dependency and
 project changes invalidate the baseline. Newer edits cancel earlier queries,
 and publication checks the document generation.
 
+A completed type environment can also serve local type queries if MIR
+rejected only imported code. Every error, related location and repair must
+be in a known source outside the edited file. In this case the query cannot
+issue a borrow proof or label an undo as verified. The full check still owns
+the dependency errors. An undo restores their original locations, while a
+different edit cannot resurrect a finding dropped by a later full check.
+The server releases this extra type environment once the new root passes
+primary checking so it need not coexist with the next program's HIR and MIR.
+
+For a concrete body, the compiler can report overload candidates and field
+spelling suggestions using declarations in unchanged dependencies or before
+the edited body. The field replacement must match the original declaration
+and edit just the failed name. A related declaration after the body could
+have moved, so the complete frontend supplies that diagnostic. Consteval
+notes at the exact expression just diagnosed are current. A text operand
+error in a function returning a string view can appear early, but clearing
+it through a body query requires fresh borrow verification.
+
+After a root rejection, returning to the identical text with unchanged
+dependencies can restore the failed diagnostic set (`diagnosticRestoration`).
+This makes no claim of successful verification. A completed primary check
+with an isolated body error can also support a change in a different
+function. The worker checks the edited body and rechecks the other body
+at its new location. It requires an exact match of the other error after
+adjusting its primary location. If a note or suggested fix could have moved
+with the edit, the worker declines.
+If there was also a failure in the edited function, the old check must
+reproduce that failure before replacing it. More complex failures defer
+to whole-program analysis. The server can release the failed checker once
+the foreground query finishes and the next analysis takes over.
+
 In a generic function or method, the query enters the same type-parameter
 and requirement scopes used to check the original definition. It can report
 an undefined name in the edited body, including inside a lambda, and a missing
@@ -292,9 +331,10 @@ answer to project verification.
 
 The complete frontend still checks callers, lifetimes, cleanup and MIR for
 every settled edit. Its diagnostics replace the partial result and its snapshot
-serves navigation and other requests. Edits to declarations and compile-time
-bodies, and concrete functions with inferred reference results, still use
-syntax publication followed by complete analysis.
+serves navigation and other requests. A failed lookup of a simple parameter type can appear at
+`nameLookup` after registration of the current signatures. It cannot clear
+a previous finding. Other declaration edits, compile-time bodies and
+functions with inferred reference results generally require full analysis.
 
 Full verification shares compiler-owned dominance and cleanup-path proofs across
 revisions. Within one revision the compiler lowers callees first and
@@ -956,7 +996,12 @@ With the generic bound such a file evicted its own rows on every edit, reloaded,
 re-lexed and re-parsed the whole library, and could reuse no instance
 analysis. Lexical rows retain
 exact source text, tokens, and lexer diagnostics. Parsed rows retain immutable
-statement trees and parser diagnostics. A key includes canonical source path,
+statement trees and parser diagnostics. Under byte pressure, a clean
+parse shared with a snapshot or preamble can release its trees and keep
+weak references in the same bounded cache. The row still counts against
+the entry and byte limits. Reuse requires every declaration and any
+lifetime names to be alive under the original key. An expired reference,
+invalidation or eviction causes a normal parse. A key includes canonical source path,
 that source's generation, stable exact-content digest, exact post-directive
 token-stream digest, a transitive dependency-input digest, normalized target
 data layout and configuration flags, and the completion offset where
@@ -1041,6 +1086,12 @@ is already running, that first edit can run as soon as cancellation frees the
 slot. A request cancelled during project resolution skips source loading and
 parsing. The scheduler still enforces the same memory budget, one active
 analysis per document and any explicitly pinned update delay.
+
+After a completed analysis, the first single-line edit from a progressive
+client can start immediately if no foreground body query is available.
+If the query declines, it wakes the matching pending analysis. Further edits
+before completion coalesce normally. A successful foreground query leaves
+the background delay intact.
 
 Ordinarily an edit-triggered analysis waits for the document's median recent analysis
 time, bounded to 50-150 ms, and every further edit restarts the wait, so a
@@ -1263,7 +1314,14 @@ dependent files. See "Trusted Prefix Preamble" in
 completion set `FrontendOptions::deferPreambleBuild`, so a snapshot whose
 import graph has no cached preamble is analysed without one (bounded
 analysis, which reports the same diagnostics) and hands the build to a
-dedicated preamble worker. A cold prefix analysed completely costs several
+dedicated preamble worker. On open, registration can hand off the deferred
+build while the foreground worker checks bodies if the prefix includes
+application imports and the loaded graph fits within the scheduling budget.
+Trusted-only prefixes keep the normal handoff to preserve first-edit
+library instance reuse. Larger graphs wait until the foreground check
+finishes to avoid overlapping their peak memory.
+The trace field `preambleAtRegistration` records this early handoff.
+A cold prefix analysed completely costs several
 times a bounded analysis of the file: for `import std` about 9 s against
 about 3 s, so the first diagnostics after opening a file or adding an import
 no longer wait for it. The worker runs one build at a time, newest first; it

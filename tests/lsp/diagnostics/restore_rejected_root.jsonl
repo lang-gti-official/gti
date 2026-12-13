@@ -1,0 +1,24 @@
+// Undo restores the prior rejection itself without claiming successful verification.
+{"send": {"jsonrpc": "2.0", "method": "initialize", "params": {"capabilities": {}, "initializationOptions": {"openFileDiagnostics": true}}, "id": 1}}
+{"expect": {"id": 1, "result": {}}}
+{"send": {"jsonrpc": "2.0", "method": "initialized", "params": {}}}
+{"file": {"name": "main.gti", "text": "void keep(int& x) {} int f() { return 1; } int main() { mut int owner = 1; mut int& parent = owner; mut int& child = parent; keep(parent); keep(child); return f(); }"}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "$URI", "languageId": "gti", "version": 1, "text": "void keep(int& x) {} int f() { return 1; } int main() { mut int owner = 1; mut int& parent = owner; mut int& child = parent; keep(parent); keep(child); return f(); }"}}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": "$URI"}}, "id": 2}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 1, "diagnostics": [], "gtiDiagnosticStage": "typeChecking"}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 1, "diagnostics": {"$contains": [{"code": "GTI-S2017"}]}}}}
+{"expect": {"id": 2, "result": {}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 2}, "contentChanges": [{"text": "void keep(int& x) {} int f() { return true; } int main() { mut int owner = 1; mut int& parent = owner; mut int& child = parent; keep(parent); keep(child); return f(); }"}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 2, "diagnostics": {"$contains": [{"code": "GTI-S2003"}]}}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": "$URI"}}, "id": 6}}
+{"expect": {"id": 6, "result": {}}}
+{"analysisTrace": {"generation": 2, "mirVerified": false}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 3}, "contentChanges": [{"text": "void keep(int& x) {} int f() { return 1; } int main() { mut int owner = 1; mut int& parent = owner; mut int& child = parent; keep(parent); keep(child); return f(); }"}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 3, "diagnostics": {"$contains": [{"code": "GTI-S2017"}]}, "gtiDiagnosticStage": "diagnosticRestoration"}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": "$URI"}}, "id": 4}}
+{"expect": {"id": 4, "result": {}}}
+{"analysisTrace": {"generation": 3, "mirVerified": false}}
+{"send": {"jsonrpc": "2.0", "method": "shutdown", "params": {}, "id": 5}}
+{"expect": {"id": 5, "result": null}}
+{"send": {"jsonrpc": "2.0", "method": "exit", "params": {}}}
+{"exit": 0}

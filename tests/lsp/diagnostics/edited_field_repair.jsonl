@@ -1,0 +1,22 @@
+// A field spelling edit retains its declaration location and repair and clears on a different valid expression.
+{"send": {"jsonrpc": "2.0", "method": "initialize", "params": {"capabilities": {"workspace": {"workspaceEdit": {"documentChanges": true}}, "textDocument": {"publishDiagnostics": {"dataSupport": true, "relatedInformation": true}, "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix"]}}}}}, "initializationOptions": {"openFileDiagnostics": true}}, "id": 1}}
+{"expect": {"id": 1, "result": {}}}
+{"send": {"jsonrpc": "2.0", "method": "initialized", "params": {}}}
+{"file": {"name": "main.gti", "text": "struct Ball { int center = 2; Ball() = default; }; int f(Ball b) { return b.center; } int main() { return f(Ball()); }"}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "$URI", "languageId": "gti", "version": 1, "text": "struct Ball { int center = 2; Ball() = default; }; int f(Ball b) { return b.center; } int main() { return f(Ball()); }"}}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": "$URI"}}, "id": 2}}
+{"expect": {"id": 2, "result": {}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 2}, "contentChanges": [{"text": "struct Ball { int center = 2; Ball() = default; }; int f(Ball b) { return b.centr; } int main() { return f(Ball()); }"}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 2, "diagnostics": [{"code": "GTI-S2000", "data": {"fixes": [{"replacement": "center"}]}, "relatedInformation": [{"location": {"uri": "$URI", "range": {"start": {"line": 0, "character": 18}}}}]}], "gtiDiagnosticStage": "bodyChecking"}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": "$URI"}}, "id": 6}}
+{"expect": {"id": 6, "result": {}}}
+{"analysisTrace": {"generation": 2, "mirVerified": false}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 3}, "contentChanges": [{"text": "struct Ball { int center = 2; Ball() = default; }; int f(Ball b) { return (b.center); } int main() { return f(Ball()); }"}]}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 3, "diagnostics": [], "gtiDiagnosticStage": "bodyChecking"}}}
+{"send": {"jsonrpc": "2.0", "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": "$URI"}}, "id": 4}}
+{"expect": {"id": 4, "result": {}}}
+{"analysisTrace": {"generation": 3, "mirVerified": true}}
+{"send": {"jsonrpc": "2.0", "method": "shutdown", "params": {}, "id": 5}}
+{"expect": {"id": 5, "result": null}}
+{"send": {"jsonrpc": "2.0", "method": "exit", "params": {}}}
+{"exit": 0}

@@ -209,7 +209,8 @@ readParsedBodies(std::string_view bytes, const SourceUnit &unit,
 }
 
 const FunctionDecl *editedFunction(const StmtList &items, std::string_view path,
-                                   std::size_t start, std::size_t end) {
+                                   std::size_t start, std::size_t end,
+                                   bool includeHeader = false) {
   for (const auto &item : items) {
     if (!item)
       continue;
@@ -217,14 +218,22 @@ const FunctionDecl *editedFunction(const StmtList &items, std::string_view path,
       if (!fn->body() || !fn->body()->extent())
         continue;
       const auto &span = *fn->body()->extent();
-      if (span.source == path && span.start < start && end < span.end)
+      if (span.source != path)
+        continue;
+      if (span.start < start && end < span.end)
+        return fn;
+      // Only registration-time lookup sees a newly parsed header. An edit
+      // against a retained body must stay strictly inside its braces.
+      if (includeHeader && fn->extent() && fn->extent()->start <= start &&
+          end <= span.start)
         return fn;
     } else if (const auto *space = stmtAs<NamespaceDecl>(item.get())) {
-      if (const auto *fn =
-              editedFunction(space->declarations(), path, start, end))
+      if (const auto *fn = editedFunction(space->declarations(), path, start,
+                                          end, includeHeader))
         return fn;
     } else if (const auto *owner = stmtAs<ClassDecl>(item.get())) {
-      if (const auto *fn = editedFunction(owner->members(), path, start, end))
+      if (const auto *fn =
+              editedFunction(owner->members(), path, start, end, includeHeader))
         return fn;
     }
   }
@@ -1947,9 +1956,9 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
     // Until the lexical walk reaches this declaration, a discarded branch or
     // source macro may depend on body facts that are still unavailable.
     const Token &token = result.editedLookup->token;
-    result.editedLookup->function =
-        editedFunction(result.program.declarations(), token.source.text(),
-                       token.position, token.position + token.lexeme.size());
+    result.editedLookup->function = editedFunction(
+        result.program.declarations(), token.source.text(), token.position,
+        token.position + token.lexeme.size(), true);
     if (const auto *fn = result.editedLookup->function) {
       const auto &extent = *fn->body()->extent();
       for (auto it = lookupTokens->begin(); it != lookupTokens->end(); ++it) {
@@ -2378,8 +2387,10 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
       }
     }
     append(result.diagnostics, semantic.errors());
-    if (applyErrorLimit(result.diagnostics, options.limits.errorLimit))
+    if (applyErrorLimit(result.diagnostics, options.limits.errorLimit)) {
+      result.stoppedAtPrimaryCheck = attempt == 0 && !options.completionOffset;
       return result;
+    }
     std::size_t semanticDiagnosticCount = semantic.errors().size();
     // Complete the requested inference phases before applying CI policy, so
     // Strict and Warn discover the same concrete bodies and audit findings.
@@ -2436,8 +2447,30 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
     if (!result.sourceValid || !result.semanticValid ||
         options.completionOffset ||
         options.stopAfter == FrontendPhase::Semantics) {
+      result.stoppedAtPrimaryCheck = attempt == 0 && !options.completionOffset;
+      semantic.setApplicationBodies(nullptr);
       result.semantics = semantic.takeModel();
       applyAuditPolicy();
+      if (options.retainBodyQueryContext && result.stoppedAtPrimaryCheck &&
+          result.sourceValid && result.syntaxValid && !result.semanticValid &&
+          !result.hadSuppressedDiagnostics && !result.diagnostics.empty() &&
+          result.diagnostics.size() <= 2) {
+        // One existing error and, at most, one more in the edited function.
+        const auto *entry =
+            result.sourceGraph.findUnit(result.sourceGraph.entryUnit());
+        if (entry &&
+            std::ranges::all_of(result.diagnostics, [&](const auto &d) {
+              return d.phase == DiagnosticPhase::Semantics &&
+                     d.severity == DiagnosticSeverity::Error &&
+                     d.primary.source == entry->path.string() &&
+                     editedFunction(result.program.declarations(),
+                                    d.primary.source, d.primary.start,
+                                    d.primary.end);
+            })) {
+          semantic.detachBodyQueryContext();
+          result.bodyQueryContext = std::move(semanticOwner);
+        }
+      }
       return result;
     }
 
@@ -3020,8 +3053,35 @@ std::shared_ptr<const EditorBodyDiagnostics> EditorBodyDiagnostics::takeFrom(
     const std::shared_ptr<FrontendResult> &snapshot) {
   if (!snapshot)
     return {};
-  if (!snapshot->bodyQueryContext || !snapshot->canGenerateCode() ||
-      hasErrorDiagnostics(snapshot->diagnostics) || snapshot->cancelled) {
+  // A late MIR rejection still has a complete type environment. Only
+  // admit it when the rejection is wholly outside the edited source.
+  const auto importedRejection = [&] {
+    if (!snapshot->mirBorrowRejected || !snapshot->sourceValid ||
+        !snapshot->syntaxValid || !snapshot->hirValid ||
+        !snapshot->failureMetadataValid || snapshot->hadSuppressedDiagnostics ||
+        !hasErrorDiagnostics(snapshot->diagnostics))
+      return false;
+    const auto &graph = snapshot->sourceGraph;
+    const auto *unit = graph.findUnit(graph.entryUnit());
+    if (!unit)
+      return false;
+    const auto path = unit->path.string();
+    const auto external = [&](const SourceSpan &span) {
+      return !span.source.empty() && span.source != path &&
+             snapshot->sources.find(span.source);
+    };
+    return std::ranges::all_of(snapshot->diagnostics, [&](const auto &d) {
+      return d.severity != DiagnosticSeverity::Error ||
+             (d.phase == DiagnosticPhase::Semantics && external(d.primary) &&
+              std::ranges::all_of(d.related, external,
+                                  &RelatedDiagnostic::span) &&
+              std::ranges::all_of(d.fixes, external, &FixIt::span));
+    });
+  };
+  if (!snapshot->bodyQueryContext || snapshot->cancelled ||
+      ((!snapshot->canGenerateCode() ||
+        hasErrorDiagnostics(snapshot->diagnostics)) &&
+       !snapshot->stoppedAtPrimaryCheck && !importedRejection())) {
     snapshot->bodyQueryContext.reset();
     return {};
   }
@@ -3137,8 +3197,11 @@ std::optional<std::vector<Diagnostic>> EditorBodyDiagnostics::checkEdit(
   while (first < source.size() && first < original->size() &&
          source[first] == (*original)[first])
     ++first;
-  if (first == source.size() && first == original->size())
+  if (first == source.size() && first == original->size()) {
+    if (baseline->stoppedAtPrimaryCheck)
+      return baseline->diagnostics;
     return std::vector<Diagnostic>{};
+  }
   std::size_t past = original->size(), newPast = source.size();
   while (past > first && newPast > first &&
          (*original)[past - 1] == source[newPast - 1]) {
@@ -3158,23 +3221,32 @@ std::optional<std::vector<Diagnostic>> EditorBodyDiagnostics::checkEdit(
   const auto scanned = lexer.scan(source, path);
   if (lexer.hadError() || scanned.empty())
     return std::nullopt;
-  std::vector<Token> tokens;
-  for (const auto &token : scanned) {
-    if (token.position < span.start || token.position >= bodyEnd)
-      continue;
-    if (isDirectiveToken(token.kind) || token.kind == TokenKind::HASH_MACRO ||
-        token.kind == TokenKind::EMBED_BYTES)
-      return std::nullopt;
-    tokens.push_back(token);
-  }
-  tokens.push_back(scanned.back());
-  Parser parser(std::move(tokens), source);
-  parser.setErrorLimit(recoveryLimit.value_or(1));
-  auto changed = parser.parseFunctionBody();
-  if (!changed || (parser.hadError() && !recoveryLimit) ||
-      !parser.lifetimeNames().empty() ||
-      changed->extent()->start != span.start ||
-      changed->extent()->end != bodyEnd)
+  std::vector<Diagnostic> recovery;
+  auto parse = [&](std::size_t start, std::size_t end,
+                   bool recover) -> std::unique_ptr<BlockStmt> {
+    std::vector<Token> tokens;
+    for (const auto &token : scanned) {
+      if (token.position < start || token.position >= end)
+        continue;
+      if (isDirectiveToken(token.kind) || token.kind == TokenKind::HASH_MACRO ||
+          token.kind == TokenKind::EMBED_BYTES)
+        return nullptr;
+      tokens.push_back(token);
+    }
+    tokens.push_back(scanned.back());
+    Parser parser(std::move(tokens), source);
+    parser.setErrorLimit(recover ? recoveryLimit.value_or(1) : 1);
+    auto body = parser.parseFunctionBody();
+    if (!body || (parser.hadError() && !recover) ||
+        !parser.lifetimeNames().empty() || body->extent()->start != start ||
+        body->extent()->end != end)
+      return nullptr;
+    if (parser.hadError())
+      recovery = parser.errors();
+    return body;
+  };
+  auto changed = parse(span.start, bodyEnd, recoveryLimit.has_value());
+  if (!changed)
     return std::nullopt;
 
   auto sources = baseline->sources;
@@ -3186,21 +3258,88 @@ std::optional<std::vector<Diagnostic>> EditorBodyDiagnostics::checkEdit(
                            *prior,
                            *changed,
                            {}};
-  if (borrowProof && !parser.hadError()) {
+  const auto *function = baseline->semantics.findFunction(*prior);
+  const bool viewResult =
+      function && function->returnType.kind == SemanticType::StringView;
+  if ((borrowProof || viewResult) && baseline->mirValid && recovery.empty()) {
     input.verify =
         [&](const SemanticModel &model, SemanticInstanceProvider &provider,
             FunctionId root) -> std::optional<std::vector<Diagnostic>> {
       auto result = verifyEditedBody(model, provider, root, *changed,
                                      input.graph, sources, unit->path, cancel);
-      *borrowProof = result.has_value();
+      if (borrowProof)
+        *borrowProof = result.has_value();
       return result;
     };
   }
   auto answer = context->diagnoseEditedBody(input, cancel);
-  if (!answer || !parser.hadError())
-    return answer;
-  answer->insert(answer->begin(), parser.errors().begin(),
-                 parser.errors().end());
+  if (!answer)
+    return std::nullopt;
+  if (baseline->stoppedAtPrimaryCheck) {
+    // A single outstanding body error can coexist with the edit only if
+    // the unchanged body independently reproduces it at its current bytes.
+    // Never use a partial environment to retract its original rejection.
+    const FunctionDecl *other = nullptr;
+    Diagnostic expected;
+    for (const auto &d : baseline->diagnostics) {
+      const auto *owner = editedFunction(input.program.declarations(), path,
+                                         d.primary.start, d.primary.end);
+      if (!owner)
+        return std::nullopt;
+      if (owner == prior) {
+        // An error in the edited body must have been independently
+        // reproducible too. Otherwise a clean partial check can't retire it.
+        EditedFunctionBody before{
+            input.program, input.model,    input.graph, baseline->sources,
+            *prior,        *prior->body(), {}};
+        auto replay = context->diagnoseEditedBody(before, cancel);
+        if (!replay || replay->size() != 1 || replay->front() != d)
+          return std::nullopt;
+      } else {
+        if (other)
+          return std::nullopt;
+        other = owner;
+        expected = d;
+      }
+    }
+    if (!other || other->isConstexpr() || other->isProceduralMacro() ||
+        recoveryLimit)
+      return std::nullopt;
+    // A candidate between the two functions precedes the rechecked
+    // body, yet changed position in this edit. The retained declaration
+    // catalog cannot establish its new range. Only the primary moves.
+    const auto moved = [&](const SourceSpan &site) {
+      return site.source == path && site.end > span.start;
+    };
+    if (std::ranges::any_of(expected.related, moved,
+                            &RelatedDiagnostic::span) ||
+        std::ranges::any_of(expected.fixes, moved, &FixIt::span))
+      return std::nullopt;
+    const auto &old = *other->body()->extent();
+    if (old.end > original->size() ||
+        (old.start < span.end && span.start < old.end))
+      return std::nullopt;
+    const bool follows = old.start >= span.end;
+    const auto position = [&](std::size_t offset) {
+      return follows ? source.size() - (original->size() - offset) : offset;
+    };
+    auto otherBody = parse(position(old.start), position(old.end), false);
+    if (!otherBody)
+      return std::nullopt;
+    expected.primary.start = position(expected.primary.start);
+    expected.primary.end = position(expected.primary.end);
+    expected.primary.line =
+        static_cast<int>(sources.locate(expected.primary).line);
+    EditedFunctionBody existing{
+        input.program, input.model, input.graph, sources,
+        *other,        *otherBody,  {}};
+    auto checked = context->diagnoseEditedBody(existing, cancel);
+    if (!checked || checked->size() != 1 || checked->front() != expected)
+      return std::nullopt;
+    answer->insert(follows ? answer->end() : answer->begin(),
+                   std::move(checked->front()));
+  }
+  answer->insert(answer->begin(), recovery.begin(), recovery.end());
   return answer;
 }
 

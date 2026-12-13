@@ -13667,9 +13667,12 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                      "failure-record table has an invalid identity or edge");
     }
   }
+  // Construction routing examines transfers across the entire immutable
+  // body. Reuse that decision for every instruction's invoke check.
+  const bool routesFailureEdges = mirBodyRoutesFailureEdges(body);
   if ((body.kind == MirBodyKind::Constructor ||
        body.kind == MirBodyKind::FieldInitializers) &&
-      !mirBodyRoutesFailureEdges(body) && !body.failureRecords.empty()) {
+      !routesFailureEdges && !body.failureRecords.empty()) {
     return failure(body, owner,
                    "construction body with an unarmed subobject transfer "
                    "must not carry defined-failure edges");
@@ -19521,8 +19524,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
     const std::size_t invokeCount = invokedInstructions[instructionId];
     const std::optional<PreparedCallArgumentContext> argumentContext =
         preparedCallArgumentContext(*instruction);
-    const bool requiresEdge = mirBodyRoutesFailureEdges(body) &&
-                              requiresMirFailureControlFlow(*instruction);
+    const bool requiresEdge =
+        routesFailureEdges && requiresMirFailureControlFlow(*instruction);
     if ((requiresEdge && invokeCount != 1) ||
         (!requiresEdge && invokeCount != 0)) {
       return failure(body, owner,

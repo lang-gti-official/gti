@@ -13102,12 +13102,14 @@ private:
   std::unordered_map<MirInstructionId, std::vector<const MirFailureRecord *>>
       recordsByProducer;
   std::unordered_map<MirFailureRecordId, std::size_t> recordEndpoints;
+  bool routesFailureEdges = false;
   bool indexed = false;
   const auto index = [&] {
     if (indexed) {
       return;
     }
     indexed = true;
+    routesFailureEdges = mirBodyRoutesFailureEdges(body);
     for (const MirFullExpression &expression : body.fullExpressions) {
       fullExpressionRoots.insert(expression.roots.begin(),
                                  expression.roots.end());
@@ -13208,8 +13210,7 @@ private:
             block.id, instruction.id);
       }
 
-      if ((mirBodyRoutesFailureEdges(body) &&
-           fullExpressionRoot(instruction)) ||
+      if ((routesFailureEdges && fullExpressionRoot(instruction)) ||
           !records.empty()) {
         if (records.size() != 1) {
           return verificationFailure(

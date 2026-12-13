@@ -98,6 +98,8 @@ public:
   struct ParseEntry {
     FrontendUnitCacheKey key;
     CachedParsedUnit value;
+    std::vector<std::weak_ptr<Stmt>> live;
+    std::optional<std::weak_ptr<const LifetimeNames>> names;
     std::size_t estimatedBytes = 0;
     std::uint64_t lastUse = 0;
   };
@@ -124,6 +126,32 @@ public:
     application.reset();
   }
 
+  // Dropping the last cache-owned reference need not lose the identity
+  // of trees held by a live snapshot or semantic preamble. On byte
+  // pressure give a shared, clean parse one more turn in the same LRU,
+  // charging its handles. Never displace another row to exceed the count.
+  bool releaseTrees() {
+    auto &row = parseEntries.front();
+    const auto &parsed = row.value;
+    if (parsed.declarations.empty() || parsed.hadError ||
+        !parsed.diagnostics.empty() || parsed.completionContext ||
+        std::ranges::any_of(parsed.declarations, [](const auto &stmt) {
+          return stmt.use_count() <= 1;
+        }))
+      return false;
+    row.live.assign(parsed.declarations.begin(), parsed.declarations.end());
+    if (parsed.lifetimeNames)
+      row.names = parsed.lifetimeNames;
+    row.value = {};
+    estimatedBytes -= row.estimatedBytes;
+    row.estimatedBytes = sizeof(ParseEntry) + keyBytes(row.key) +
+                         row.live.capacity() * sizeof(std::weak_ptr<Stmt>);
+    estimatedBytes += row.estimatedBytes;
+    row.lastUse = ++clock;
+    parseEntries.splice(parseEntries.end(), parseEntries, parseEntries.begin());
+    return true;
+  }
+
   void evict() {
     while (entries() > limits.maximumEntries ||
            estimatedBytes > limits.maximumEstimatedBytes) {
@@ -140,7 +168,7 @@ public:
            lexEntries.front().lastUse <= parseEntries.front().lastUse);
       if (evictLex) {
         eraseLex(lexEntries.begin());
-      } else {
+      } else if (entries() > limits.maximumEntries || !releaseTrees()) {
         eraseParse(parseEntries.begin());
       }
     }
@@ -297,7 +325,27 @@ FrontendCache::lookupParsed(const FrontendUnitCacheKey &key) {
   found->second->lastUse = ++impl->clock;
   impl->parseEntries.splice(impl->parseEntries.end(), impl->parseEntries,
                             found->second);
-  return found->second->value;
+  const auto &row = *found->second;
+  if (row.live.empty())
+    return row.value;
+
+  // Require the entire original unit. Do not resurrect a partial tree
+  // or silently omit lifetime syntax if another worker just released it.
+  CachedParsedUnit result;
+  if (row.names && !(result.lifetimeNames = row.names->lock())) {
+    impl->eraseParse(found->second);
+    return std::nullopt;
+  }
+  result.declarations.reserve(row.live.size());
+  for (const auto &ref : row.live) {
+    auto stmt = ref.lock();
+    if (!stmt) {
+      impl->eraseParse(found->second);
+      return std::nullopt;
+    }
+    result.declarations.push_back(std::move(stmt));
+  }
+  return result;
 }
 
 void FrontendCache::storeParsed(FrontendUnitCacheKey key,
