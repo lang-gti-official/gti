@@ -1,0 +1,16 @@
+// A read-only argument borrows the selected temporary through invocation.
+//@ run-pass
+import std.string;
+int read(std::string_view& text) { return int(text.size()); }
+int select(bool first, bool blank) {
+  mut std::string a{"one"};
+  mut std::string b{"four"};
+  int n = read(blank ? "" : (first ? a.view() : b.view()));
+  a.clear();
+  b.clear();
+  return n;
+}
+int main() {
+  return select(true, false) == 3 && select(false, false) == 4 &&
+         select(true, true) == 0 ? 0 : 1;
+}

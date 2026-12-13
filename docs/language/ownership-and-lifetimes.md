@@ -3808,6 +3808,15 @@ This path currently excludes classes with user-defined destructors, as described
 under Source-Defined Vector above. Moving a view does not move its owner, and
 conditional expressions cannot erase a dynamic operand's dependency.
 
+A conditional with two `std::string_view` arms can select a dynamic view,
+as in `length(hidden ? "" : path.view())`. Only the selected arm runs.
+The result keeps all possible owners borrowed through its last use, including
+when passed to a read-only reference parameter. A later argument cannot
+consume or mutate a possible owner. The usual escape checks still apply to
+a returned or stored view. Dynamic view joins in field and constructor
+initializers still lack a storage contract and are rejected with `GTI-S2051`,
+as are other conditional results carrying borrowed state.
+
 A method that writes a text parameter into its receiver, or through one of its
 receiver's reference members, keeps the caller's text there: the caller's
 owner stays borrowed while the object is used, and a later use after the owner

@@ -1,0 +1,11 @@
+// A variadic formatter reads the selected view alongside another dynamic view.
+//@ run-pass
+import std.format;
+import std.string;
+std::string key(bool mounted, std::string& path) {
+  return std::format("A{}:{}", mounted ? "" : path.view(), path.view());
+}
+int main() {
+  std::string path{"/3"};
+  return key(true, path).view() == "A:/3" && key(false, path).view() == "A/3:/3" ? 0 : 1;
+}

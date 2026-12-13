@@ -1,0 +1,10 @@
+// The copied view retains the dependencies of both arms inside the closure.
+import std.string;
+int test(bool first) {
+  mut std::string a{"one"};
+  std::string b{"four"};
+  auto text = first ? a.view() : b.view();
+  auto size = [text]() { return int(text.size()); };
+  a.clear();  //~ ERROR GTI-S2017
+  return size();
+}
