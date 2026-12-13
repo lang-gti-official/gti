@@ -1,0 +1,11 @@
+// A user function named move cannot establish a consuming receiver.
+import std.utility;
+namespace app {
+  P move<P>(P p) { return std::move(p); }
+}
+int finish<P>(P p) requires requires(P parent) {
+  { app::move(parent).finish() } -> int;
+} {
+  return std::move(p).finish();  //~ ERROR GTI-S2000
+}
+int main() { return 0; }

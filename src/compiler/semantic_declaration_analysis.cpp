@@ -1501,6 +1501,7 @@ auto SemanticVisitor::Impl::resolveConcept(ConceptId id, const Token *use)
             pattern.kind = fact->kind;
             pattern.memberName = fact->memberName;
             pattern.mutableReceiver = fact->mutableReceiver;
+            pattern.consumingOperands = fact->consumingOperands;
             pattern.requiresUnsafe = fact->requiresUnsafe;
             pattern.borrowSource = fact->borrowSource;
             pattern.freeCallQuery = fact->freeCallQuery;
@@ -1627,6 +1628,7 @@ auto SemanticVisitor::Impl::resolveConcept(ConceptId id, const Token *use)
         mapped.kind = pattern.kind;
         mapped.memberName = pattern.memberName;
         mapped.mutableReceiver = pattern.mutableReceiver;
+        mapped.consumingOperands = pattern.consumingOperands;
         mapped.requiresUnsafe = pattern.requiresUnsafe;
         mapped.borrowSource = pattern.borrowSource;
         mapped.freeCallQuery = pattern.freeCallQuery;

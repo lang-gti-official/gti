@@ -3287,7 +3287,7 @@ auto SemanticVisitor::Impl::analyzeRangeForStatement(const RangeForStmt &stmt)
     return findMember(sourceType, generated(TokenKind::IDENTIFIER, name)) !=
                nullptr ||
            symbolicRangeMemberReturnType(sourceType, name).has_value() ||
-           symbolicReadMemberReturnType(sourceType, name).has_value();
+           symbolicMemberReturnType(sourceType, name).has_value();
   };
   // Existing begin/end ranges retain their protocol. An owning next-value
   // range has no borrowed dereference: each take_next call returns a new owner.
@@ -9769,23 +9769,34 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
             ? SemanticType::Unknown
             : memberAccessObjectType(*member);
     if (containsOpenTypeParameter(receiverType)) {
-      if (const auto result = symbolicReadMemberReturnType(
-              receiverType, member->name().lexeme)) {
+      if (const auto result = symbolicMemberReturnType(
+              receiverType, member->name().lexeme, true)) {
         std::optional<ExpandedStructuralRequirement> selected;
         bool ambiguous = false;
+        const bool moved = isExplicitMoveReceiver(member->object());
         for (const auto &requirement : activeStructuralRequirements()) {
           if (requirement.kind != StructuralConstraintKind::ReadMember ||
               requirement.memberName != member->name().lexeme ||
               requirement.arguments.size() != argumentTypes.size() + 2 ||
               requirement.arguments[0] != receiverType ||
+              requirement.consumingOperands.has_value() != moved ||
+              (moved && member->access().kind != TokenKind::DOT) ||
               (requirement.mutableReceiver &&
                !memberReceiverIsMutable(*member)))
             continue;
           bool matches = true;
-          for (std::size_t index = 0; index < argumentTypes.size(); ++index)
+          for (std::size_t index = 0; index < argumentTypes.size(); ++index) {
+            if (requirement.consumingOperands &&
+                (requirement.arguments[index + 2] != argumentTypes[index] ||
+                 (*requirement.consumingOperands)[index] !=
+                     isExplicitMoveReceiver(expr.arguments()[index]))) {
+              matches = false;
+              break;
+            }
             matches &= callArgumentMatches(requirement.arguments[index + 2],
                                            argumentTypes[index],
                                            expr.arguments()[index]);
+          }
           if (!matches)
             continue;
           if (selected && selected->mutableReceiver &&
@@ -9819,7 +9830,8 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
             .returnType = selected->arguments[1],
             .parameterTypes = std::vector<SemanticType>(
                 selected->arguments.begin() + 2, selected->arguments.end()),
-            .receiverMode = selected->mutableReceiver
+            .receiverMode = moved ? CallReceiverMode::Consuming
+                            : selected->mutableReceiver
                                 ? CallReceiverMode::MutablePlace
                                 : CallReceiverMode::ReadOnlyPlace};
         if (selected->borrowSource) {
@@ -11755,7 +11767,7 @@ auto SemanticVisitor::Impl::visitGetExpr(const Get &expr) -> void {
     return;
   }
   if (containsOpenTypeParameter(objectType) &&
-      symbolicReadMemberReturnType(objectType, expr.name().lexeme)) {
+      symbolicMemberReturnType(objectType, expr.name().lexeme, true)) {
     if (!analyzingCallCallee) {
       report(expr.name(), "Required member names must be called immediately.");
     }

@@ -1,0 +1,27 @@
+// Composed requirements preserve distinct moved operands, reinitialization and cleanup.
+//@ run-pass
+import std.utility;
+mut int drops = 0;
+struct Item {
+  int n;
+  Item(int n) : n(n) {}
+  ~Item() { drops++; }
+};
+struct Row {
+  mut int value;
+  Row(int n) : value(n) {}
+  Row child(Item item) && { this.value += item.n; return std::move(this); }
+  Row child(int n) && { this.value += n; return std::move(this); }
+};
+concept Accepts<P, T> = requires(P p, T item) {
+  { std::move(p).child(std::move(item)) } -> P;
+};
+concept Parent<P> = Accepts<P, int> && Accepts<P, Item>;
+P fill<P>(mut P p, Item item, int n) requires Parent<P> {
+  p = std::move(p).child(std::move(item));
+  return std::move(p).child(std::move(n));
+}
+int main() {
+  auto row = fill(Row(30), Item(10), 2);
+  return row.value == 42 && drops == 1 ? 0 : 1;
+}

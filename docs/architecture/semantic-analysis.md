@@ -3325,6 +3325,16 @@ temporary read-borrow rules without recognizing library names. HIR rejects a
 remaining provisional marker, even if other target fields are populated;
 neither it nor MIR treats the open-body signature as executable proof.
 
+A direct member query that moves its owned receiver retains an optional
+operand move mask on the structural pattern and its expansion. Presence
+distinguishes consuming calls even at arity zero. Only the move intrinsic
+can introduce this fact. Named concepts, substitution, disjunction and
+implication preserve both the receiver mode and the operand transfers.
+An open body matches the exact moved call against those facts after ordinary
+move analysis and records a provisional consuming receiver. This proof
+grants no read or mutable capability. The existing concrete member selection,
+MIR transfer and cleanup machinery own execution without extra runtime state.
+
 Query recursion is bounded to 64 active checks. Re-entering the same in-flight query
 with identical syntax, resolved argument types and exact type/value-generic
 substitutions fails immediately rather than expanding a branching probe tree.

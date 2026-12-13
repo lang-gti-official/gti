@@ -1,0 +1,12 @@
+// A disjunction cannot lose the receiver mode or the input transfer mode.
+import std.utility;
+concept Moved<P> = requires(P p, int n) { { std::move(p).put(std::move(n)) } -> int; };
+concept Plain<P> = requires(P p, int n) { { std::move(p).put(n) } -> int; };
+concept Read<P> = requires(P& p, int n) { { p.put(n) } -> int; };
+int either<P>(P p, int x) requires Moved<P> || Plain<P> {
+  return std::move(p).put(x);  //~ ERROR GTI-S2000
+}
+int access<P>(P p, int x) requires Read<P> || Plain<P> {
+  return std::move(p).put(x);  //~ ERROR GTI-S2000
+}
+int main() { return 0; }
