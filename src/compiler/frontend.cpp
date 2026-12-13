@@ -519,8 +519,7 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       for (const auto &candidate : hir.functionInstances())
         if (candidate.id == owner && candidate.source != nullptr) {
           const auto &parameters = candidate.source->parameters();
-          if (candidate.returnBorrowOrigin == BorrowOriginKind::Argument &&
-              candidate.returnBorrowParameter < parameters.size())
+          if (candidate.returnBorrowParameter < parameters.size())
             supplier = parameters[candidate.returnBorrowParameter].name.lexeme;
           if (candidate.source->returnType().reference)
             description = "reference";
@@ -909,7 +908,10 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       continue;
     }
     if (error.borrow.kind == MirBorrowRejectionKind::Supplier) {
-      addSupplier(*error.source, error.body.kind, error.body.owner);
+      add(*error.source,
+          "Cannot return this reference because the stored view does not "
+          "identify an exact external owner for the result.",
+          "GTI-S2085");
     } else if (error.borrow.kind == MirBorrowRejectionKind::NestedCapture) {
       const std::size_t before = check.diagnostics.size();
       add(*error.source,

@@ -17,7 +17,7 @@ public:
     return byte;
   }
   uint8_t& escape(std::size_t row) {
-    return this.entries[row].bytes[0];  //~ ERROR GTI-S2085
+    return this.entries[row].bytes[0];  //~ ERROR GTI-S2085 Cannot return this reference because the stored view
   }
 };
 
