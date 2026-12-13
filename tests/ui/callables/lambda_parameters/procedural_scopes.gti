@@ -1,0 +1,23 @@
+// Reused macro syntax infers the argument type and capture in each calling scope.
+//@ run-pass
+// --- main.gti
+import "wrap.gti";
+int first() {
+  int n = 41;
+  int offset = 1;
+  return pass!({[offset](x) { return x + offset; }(n)});
+}
+double second() {
+  double n = 0.5;
+  double offset = 1.25;
+  return pass!({[offset](x) { return x + offset; }(n)});
+}
+int main() {
+  return first() == 42 && second() == 1.75 ? 0 : 1;
+}
+// --- wrap.gti
+export module wrap;
+import std.syntax;
+export #macro(proc) std::syntax::expr pass(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64));
+}

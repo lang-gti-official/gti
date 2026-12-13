@@ -6717,7 +6717,14 @@ private:
   std::unordered_map<std::string, std::size_t> proceduralPortableExpansions;
   std::size_t proceduralCacheBytes = 0;
 
-  std::vector<std::pair<FunctionId, std::string>> proceduralActive;
+  struct ActiveProceduralExpansion {
+    FunctionId function;
+    std::string input;
+    const Call *invocation;
+    // Set only once the result is sealed, while its caller checks it.
+    std::shared_ptr<const Expr> expression;
+  };
+  std::vector<ActiveProceduralExpansion> proceduralActive;
   bool allowProceduralSyntaxType = false;
   std::unordered_map<std::string, bool> proceduralNameKinds;
   [[nodiscard]] std::unique_ptr<Impl> makeMacroProbe(const Call &call);
