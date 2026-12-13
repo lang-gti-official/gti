@@ -4881,8 +4881,14 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                   self->projections.empty() && instruction.result &&
                   self->value == *instruction.result &&
                   instruction.kind == MirInstructionKind::Call &&
-                  ((instruction.operands.empty() && !instruction.receiver) ||
-                   mirSelfOriginLoan(body, *carrier)))
+                  !instruction.receiver &&
+                  (instruction.operands.empty() ||
+                   (mirSelfOriginLoan(body, *carrier) &&
+                    std::all_of(instruction.operands.begin(),
+                                instruction.operands.end(),
+                                [](const MirOperand &operand) {
+                                  return isPassiveScalarValueType(operand.type);
+                                }))))
                 return;
               const auto source = storage(body, state, place);
               if (!source) {
