@@ -314,6 +314,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
                              declarationOrders.contains(&definition)
                                  ? declarationOrders.at(&definition)
                                  : currentDeclarationOrder,
+                         .evaluationOrder = currentDeclarationOrder,
                          .invocation = expressionToken(call)});
   try {
     std::vector<std::uint32_t> freshContexts;
@@ -974,7 +975,8 @@ SemanticVisitor::Impl::MacroLookupScope::MacroLookupScope(
   owner.currentSourceUnit = context.sourceUnit;
   owner.currentClass = context.ownerClass;
   owner.currentStaticMemberFunction = context.staticMember;
-  owner.currentDeclarationOrder = context.declarationOrder;
+  owner.currentDeclarationOrder =
+      context.evaluationOrder.value_or(context.declarationOrder);
 }
 
 SemanticVisitor::Impl::MacroLookupScope::~MacroLookupScope() {
