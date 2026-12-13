@@ -1,0 +1,16 @@
+// A field construction copies the selected view before either source changes.
+//@ run-pass
+import std.string;
+
+struct Plan {
+  std::string key;
+  Plan(std::string& path, bool page) : key(page ? path.view() : "") {}
+};
+
+int main() {
+  mut std::string path{"/people/42"};
+  Plan page{path, true};
+  Plan layout{path, false};
+  path.clear();
+  return page.key.view() == "/people/42" && layout.key.empty() ? 0 : 1;
+}

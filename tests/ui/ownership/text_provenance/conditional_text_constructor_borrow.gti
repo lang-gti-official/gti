@@ -1,0 +1,7 @@
+// A field that stores a borrowed view cannot assume the selected text is static.
+import std.string;
+
+struct Borrow {
+  std::string_view key;
+  Borrow(std::string& path, bool page) : key(page ? path.view() : "") {}  //~ ERROR GTI-S2051
+};

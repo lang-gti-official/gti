@@ -3813,9 +3813,13 @@ as in `length(hidden ? "" : path.view())`. Only the selected arm runs.
 The result keeps all possible owners borrowed through its last use, including
 when passed to a read-only reference parameter. A later argument cannot
 consume or mutate a possible owner. The usual escape checks still apply to
-a returned or stored view. Dynamic view joins in field and constructor
-initializers still lack a storage contract and are rejected with `GTI-S2051`,
-as are other conditional results carrying borrowed state.
+a returned or stored view. A constructor can initialize an owning field
+directly from the selected text, as in `key(page ? path.view() : "")` for
+a `std::string key`. The field constructor must consume the view without
+retaining it. This also permits user-defined destinations proven unable
+to carry the borrow. A conditional that would initialize a view field
+or a wrapper retaining text still receives `GTI-S2051`. The same restriction
+applies to default field initializers and other borrowed result types.
 
 A method that writes a text parameter into its receiver, or through one of its
 receiver's reference members, keeps the caller's text there: the caller's
