@@ -4,6 +4,7 @@
 #include "gti/concurrency.h"
 #include "gti/diagnostic.h"
 #include "gti/hir_instance_index.h"
+#include "gti/optional_payload.h"
 #include "gti/semantic_model.h"
 #include "gti/target.h"
 #include <map>
@@ -259,9 +260,10 @@ struct HirValue {
   std::optional<ConstantValue> constant;
   bool programConstantSubstitution = false;
   IntrinsicKind intrinsic = IntrinsicKind::None;
-  std::optional<SemanticIntrinsicCallContractProof> intrinsicCallContractProof;
+  OptionalPayload<SemanticIntrinsicCallContractProof>
+      intrinsicCallContractProof;
   // A runtime representation query names a type, never an object or loan.
-  std::optional<SemanticType> objectLayoutType;
+  OptionalPayload<SemanticType> objectLayoutType;
   // Checked source control-flow contracts, retained independently of the
   // backend's private status-returning failure convention.
   bool neverReturns = false;
@@ -269,8 +271,8 @@ struct HirValue {
       noNormalBorrowResultProof;
   bool tracksCaller = false;
   std::optional<CallerLocationOrigin> callerLocation;
-  std::optional<SemanticCallerLocationProof> callerLocationProof;
-  std::optional<SourceLocationLiteral> sourceLocation;
+  OptionalPayload<SemanticCallerLocationProof> callerLocationProof;
+  OptionalPayload<SourceLocationLiteral> sourceLocation;
   SynchronizationOperation synchronization;
   DefinedFailureOperation definedFailure;
   BorrowOriginKind borrowOrigin = BorrowOriginKind::None;
@@ -301,9 +303,9 @@ struct HirValue {
   CallDispatch dispatch = CallDispatch::Static;
   SemanticType dispatchOwner = SemanticType::Unknown;
   std::optional<HirValueId> receiver;
-  std::optional<HirCallPlan> callPlan;
-  std::optional<HirPropagationPlan> propagation;
-  std::optional<HirAwaitPlan> await;
+  OptionalPayload<HirCallPlan> callPlan;
+  OptionalPayload<HirPropagationPlan> propagation;
+  OptionalPayload<HirAwaitPlan> await;
   // Evaluations that must complete in order before this value begins, such
   // as a comma's left operand. Their results are discarded; they share the
   // enclosing full-expression lifetime, not a nested scope.
@@ -318,7 +320,7 @@ struct HirValue {
   std::optional<HirFunctionInstanceId> functionTarget;
   std::optional<HirFunctionInstanceId> functionPointerFunctionTarget;
   std::optional<HirLambdaId> functionPointerLambdaTarget;
-  std::optional<SemanticType> nativeCalleeType;
+  OptionalPayload<SemanticType> nativeCalleeType;
   std::optional<HirNativeCallbackAdapterId> nativeCallbackAdapter;
   std::optional<HirThreadTaskAdapterId> threadTaskAdapter;
   std::vector<HirThreadTaskAdapterId> scopedThreadTasks;
@@ -337,7 +339,7 @@ struct HirValue {
   std::optional<std::size_t> payloadIndex;
   std::optional<PayloadExtractionKind> payloadExtractionKind;
   std::optional<PlaceKey> place;
-  std::optional<OwnershipEvent> ownership;
+  OptionalPayload<OwnershipEvent> ownership;
   HirFullExpressionId fullExpression = 0;
   std::optional<HirDropObligationId> dropObligation;
 };

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/concurrency.h"
+#include "gti/optional_payload.h"
 #include "gti/process_memory_runtime.h"
 #include "gti/program_request.h"
 #include "gti/semantic_core.h"
@@ -2110,8 +2111,8 @@ struct SemanticOccurrence {
   const ConceptDecl *conceptDeclaration = nullptr;
   const ConstructorDecl *constructor = nullptr;
   const DestructorDecl *destructor = nullptr;
-  std::optional<ResolvedCallInfo> selectedCall;
-  std::optional<ResolvedConstructionInfo> selectedConstruction;
+  OptionalPayload<ResolvedCallInfo> selectedCall;
+  OptionalPayload<ResolvedConstructionInfo> selectedConstruction;
   std::optional<SemanticCallGeometry> callGeometry;
   bool staticMember = false;
   bool threadLocal = false;
@@ -2212,8 +2213,11 @@ private:
   std::vector<SymbolRecord> symbolRecords;
   std::unordered_map<DeclarationKey, SymbolId, DeclarationKeyHash>
       symbolsByDeclaration;
-  std::unordered_map<SourceUnitId, std::vector<SemanticOccurrence>>
-      occurrencesByUnit;
+  // Snapshot readers share each unit until a writer needs to change it.
+  using Occurrences = std::vector<SemanticOccurrence>;
+  using UnitOccurrences = std::shared_ptr<Occurrences>;
+  static Occurrences &editable(UnitOccurrences &records);
+  std::unordered_map<SourceUnitId, UnitOccurrences> occurrencesByUnit;
   // Instance-delta base; see beginInstanceDelta.
   const SemanticDatabase *base = nullptr;
   SymbolId baseSymbolCount = 0;

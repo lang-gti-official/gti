@@ -839,6 +839,13 @@ public:
                       SemanticInstanceAnalysis &analysis,
                       const std::unordered_set<FunctionId> &consulted);
   void publishInstanceAnalyses();
+  void finishInstanceDiscovery() {
+    publishInstanceAnalyses();
+    // Discovery has finished. Don't keep the staging copy of the model alive
+    // through MIR verification or in a retained editor context. A retry that
+    // evaluates another constant recreates it from the current model.
+    stagedWorker = {};
+  }
 
   template <typename Analyze>
   [[nodiscard]] SemanticInstanceAnalysis

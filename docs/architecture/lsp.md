@@ -941,6 +941,16 @@ Written source digests, ranges, diagnostics and generations remain unchanged.
 
 ### Reusable frontend work
 
+Semantic snapshots share occurrence tables by source unit. Recording or
+finalizing occurrences first detaches a shared table, so readers keep the
+original positions and call selections. Large optional details such as the
+selected call, constructor, HIR call plan and MIR receiver occupy separate
+storage only when present. They still copy by value. Once instance discovery
+finishes, the analyzer releases its constant evaluation worker before MIR
+verification. A later evaluation can rebuild the worker from the current
+model. These storage changes preserve the same diagnostic and verification
+passes.
+
 The shared frontend can [reuse a checked integer return](semantic-analysis.md#application-return-reuse)
 while checking an unrelated broken body. Trace fields `applicationBodyHits`
 and `applicationInstanceBodyHits` count ordinary and concrete return trees

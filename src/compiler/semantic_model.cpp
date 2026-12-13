@@ -412,7 +412,7 @@ SemanticDatabase::occurrencesForSymbol(SymbolId id) const {
     return result;
   }
   for (const auto &[_, unitOccurrences] : occurrencesByUnit) {
-    for (const SemanticOccurrence &occurrence : unitOccurrences) {
+    for (const SemanticOccurrence &occurrence : *unitOccurrences) {
       if (occurrence.symbol == id) {
         result.push_back(&occurrence);
       }
@@ -425,7 +425,7 @@ SemanticDatabase::occurrencesForSymbol(SymbolId id) const {
 SemanticDatabase::occurrences(SourceUnitId sourceUnit) const {
   static const std::vector<SemanticOccurrence> empty;
   const auto found = occurrencesByUnit.find(sourceUnit);
-  return found == occurrencesByUnit.end() ? empty : found->second;
+  return found == occurrencesByUnit.end() ? empty : *found->second;
 }
 
 [[nodiscard]] const SemanticOccurrence *
@@ -655,7 +655,8 @@ void SemanticDatabase::record(SemanticOccurrence occurrence) {
       occurrence.span.end <= occurrence.span.start) {
     return;
   }
-  occurrencesByUnit[occurrence.sourceUnit].push_back(std::move(occurrence));
+  editable(occurrencesByUnit[occurrence.sourceUnit])
+      .push_back(std::move(occurrence));
 }
 
 void SemanticDatabase::setToolingOccurrencesEnabled(bool enabled) {
@@ -664,7 +665,7 @@ void SemanticDatabase::setToolingOccurrencesEnabled(bool enabled) {
 
 void SemanticDatabase::finalize() {
   for (auto &[_, unitOccurrences] : occurrencesByUnit) {
-    finalizeUnit(unitOccurrences);
+    finalizeUnit(editable(unitOccurrences));
   }
 }
 
@@ -672,8 +673,17 @@ void SemanticDatabase::finalize(const std::unordered_set<SourceUnitId> &units) {
   for (const SourceUnitId unit : units) {
     if (const auto found = occurrencesByUnit.find(unit);
         found != occurrencesByUnit.end())
-      finalizeUnit(found->second);
+      finalizeUnit(editable(found->second));
   }
+}
+
+SemanticDatabase::Occurrences &
+SemanticDatabase::editable(UnitOccurrences &records) {
+  if (!records)
+    records = std::make_shared<Occurrences>();
+  else if (records.use_count() != 1)
+    records = std::make_shared<Occurrences>(*records);
+  return *records;
 }
 
 void SemanticDatabase::finalizeUnit(
@@ -2727,7 +2737,7 @@ void SemanticModel::rebaseReusedInstance(const SemanticModel &baseModel) {
 std::size_t SemanticModel::estimatedInstanceBytes() const {
   std::size_t occurrences = 0;
   for (const auto &[_, unit] : semanticDatabase.occurrencesByUnit)
-    occurrences += unit.size();
+    occurrences += unit->size();
   std::size_t borrowedDependencies = 0;
   for (const auto &[_, complete] : expressionBorrowDependencies) {
     if (!complete)
@@ -3561,7 +3571,7 @@ std::unordered_map<SourceUnitId, std::size_t>
 SemanticModel::occurrenceCounts() const {
   std::unordered_map<SourceUnitId, std::size_t> counts;
   for (const auto &[unit, occurrences] : semanticDatabase.occurrencesByUnit)
-    counts.emplace(unit, occurrences.size());
+    counts.emplace(unit, occurrences->size());
   return counts;
 }
 
@@ -3654,7 +3664,8 @@ void SemanticModel::finalizeCallableArguments(
     const auto found = semanticDatabase.occurrencesByUnit.find(unit);
     if (found == semanticDatabase.occurrencesByUnit.end())
       continue;
-    for (SemanticOccurrence &occurrence : found->second) {
+    for (SemanticOccurrence &occurrence :
+         SemanticDatabase::editable(found->second)) {
       if (occurrence.selectedCall) {
         finalizeCallableArguments(*occurrence.selectedCall);
       }
@@ -3667,7 +3678,8 @@ void SemanticModel::finalizeCallableArguments() {
     finalizeCallableArguments(call);
   }
   for (auto &[_, occurrences] : semanticDatabase.occurrencesByUnit) {
-    for (SemanticOccurrence &occurrence : occurrences) {
+    for (SemanticOccurrence &occurrence :
+         SemanticDatabase::editable(occurrences)) {
       if (occurrence.selectedCall) {
         finalizeCallableArguments(*occurrence.selectedCall);
       }

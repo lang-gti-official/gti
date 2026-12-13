@@ -244,7 +244,7 @@ public:
     if (value)
       write(*value);
   }
-  template <typename T> void write(const MirOptionalPayload<T> &value) {
+  template <typename T> void write(const OptionalPayload<T> &value) {
     write(value.has_value());
     if (value)
       write(*value);

@@ -12143,11 +12143,10 @@ private:
     };
     MirLoanId originLoan = 0;
     if (value.borrowOrigin == BorrowOriginKind::Receiver) {
-      const std::optional<MirOperand> &receiver =
-          sourceReceiver ? sourceReceiver : call.receiver;
-      if (receiver) {
-        originLoan = operandLoan(*receiver);
-      }
+      if (sourceReceiver)
+        originLoan = operandLoan(*sourceReceiver);
+      else if (call.receiver)
+        originLoan = operandLoan(*call.receiver);
       // A consuming receiver moved out of a binding relays that binding's
       // retained loan, as a moved argument does.
       if (originLoan == 0)

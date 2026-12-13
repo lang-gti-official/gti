@@ -3173,7 +3173,8 @@ private:
           if (value != body.values.end()) {
             concrete.functionTarget = value->functionTarget;
             concrete.lambdaTarget = value->lambdaTarget;
-            concrete.nativeCalleeType = value->nativeCalleeType;
+            if (value->nativeCalleeType)
+              concrete.nativeCalleeType = *value->nativeCalleeType;
           }
         }
         lowered.signatures.emplace_back(std::move(concrete));
