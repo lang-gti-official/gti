@@ -1,0 +1,9 @@
+// A nonpolymorphic class does not participate in checked shared downcasts.
+import std.memory;
+struct Base { int n = 0; Base() = default; };
+struct Derived : public Base { int m = 0; Derived() = default; };
+int main() {
+  std::shared_ptr<Base> base{};
+  auto wrong = base.downcast<Derived>();  //~ ERROR GTI-S2079 polymorphic source
+  return 0;
+}

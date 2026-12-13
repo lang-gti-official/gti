@@ -1,0 +1,7 @@
+// Recover the same concrete type in either direction across a detached library boundary.
+$ cd producer
+$ gti build views
+$ sh -c "cp build/gti/dev/*/views.gtilib ../consumer/views.gtilib"
+$ cd ../consumer
+$ gti run client --verbose
+stderr: reused compiled package code

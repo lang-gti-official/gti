@@ -23,6 +23,8 @@ export mut erased_object& erase_reference_mut<T>(mut T& object);
 export unsafe T& restore_reference<T>(erased_object& object);
 export unsafe mut T& restore_reference_mut<T>(mut erased_object& object);
 
+// An opaque build-local exact identity. Empty identities never match.
+export std::string_view object_type_identity<T>();
 export uint64_t object_size<T>();
 export uint64_t object_alignment<T>();
 export void object_destroy<T>(T* address);

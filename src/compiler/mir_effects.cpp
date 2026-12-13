@@ -369,6 +369,7 @@ constexpr auto intrinsicEffects = std::to_array<MirEffectTraits>({
     harmless(), // MetaFieldIsPublic
     harmless(), // MetaFieldHasDefault
     harmless(), // MetaTypeName
+    harmless(), // MetaTypeIdentity
     harmless(), // MetaTypeKind
     harmless(), // MetaFieldAttributeCount
     harmless(), // MetaFieldHasAttribute
@@ -837,6 +838,7 @@ constexpr auto intrinsicNames = std::to_array<std::string_view>({
     "meta-field-is-public",
     "meta-field-has-default",
     "meta-type-name",
+    "meta-type-identity",
     "meta-type-kind",
     "meta-field-attribute-count",
     "meta-field-has-attribute",

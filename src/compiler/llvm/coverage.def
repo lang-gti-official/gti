@@ -494,6 +494,7 @@ LLVM_COVERAGE_ENTRY(MetaFieldName, 8, VerifiedNonExecuting, MustBeAbsent, "query
 LLVM_COVERAGE_ENTRY(MetaFieldIsPublic, 8, VerifiedNonExecuting, MustBeAbsent, "query must resolve upstream to constants, places or selected construction")
 LLVM_COVERAGE_ENTRY(MetaFieldHasDefault, 8, VerifiedNonExecuting, MustBeAbsent, "query must resolve upstream to constants, places or selected construction")
 LLVM_COVERAGE_ENTRY(MetaTypeName, 8, VerifiedNonExecuting, MustBeAbsent, "query must resolve upstream to constants, places or selected construction")
+LLVM_COVERAGE_ENTRY(MetaTypeIdentity, 8, VerifiedNonExecuting, MustBeAbsent, "query must resolve upstream to constants, places or selected construction")
 LLVM_COVERAGE_ENTRY(MetaTypeKind, 8, VerifiedNonExecuting, MustBeAbsent, "query must resolve upstream to constants, places or selected construction")
 LLVM_COVERAGE_ENTRY(MetaFieldAttributeCount, 8, VerifiedNonExecuting, MustBeAbsent, "query must resolve upstream to constants, places or selected construction")
 LLVM_COVERAGE_ENTRY(MetaFieldHasAttribute, 8, VerifiedNonExecuting, MustBeAbsent, "query must resolve upstream to constants, places or selected construction")

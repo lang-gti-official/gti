@@ -441,6 +441,8 @@ enum class IntrinsicKind {
   MetaFieldIsPublic,
   MetaFieldHasDefault,
   MetaTypeName,
+  // Exact type identity for checked erasure, empty if unavailable.
+  MetaTypeIdentity,
   MetaTypeKind,
   MetaFieldAttributeCount,
   MetaFieldHasAttribute,
