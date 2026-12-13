@@ -1,0 +1,14 @@
+// A procedural expansion cannot let a mutable inferred argument upgrade a read-only place.
+// --- main.gti
+import "wrap.gti";
+int main() {
+  int n = 0;
+  pass!({[](mut &x) { x = 1; }(n)});  //~ ERROR GTI-S2017
+  return n;
+}
+// --- wrap.gti
+export module wrap;
+import std.syntax;
+export #macro(proc) std::syntax::expr pass(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64));
+}

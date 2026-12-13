@@ -141,6 +141,29 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
          "The procedural macro is declared here."});
     currentType = SemanticType::Unknown;
   };
+  // Signature discovery revisits the enclosing statement in an isolated
+  // worker. Expanding again would assign fresh hygiene domains and a new
+  // lambda identity. Only the exact suspended invocation can supply syntax.
+  // Analyze it in the worker so no speculative bindings or loans escape.
+  if (requestSession.lambdaQuery && function) {
+    for (auto *owner = macroLookupBase; owner; owner = owner->macroLookupBase) {
+      for (const auto &active : owner->proceduralActive) {
+        if (active.invocation != &call ||
+            active.request.first != function->id || !active.expression)
+          continue;
+        const auto start = diagnostics.size();
+        currentType = analyze(*active.expression);
+        if (hasErrorDiagnostics(std::span(diagnostics).subspan(start))) {
+          currentType = SemanticType::Unknown;
+          return true;
+        }
+        semanticModel.recordExpressionAlias(call, active.expression);
+        if (const auto *info = semanticModel.findExpression(*active.expression))
+          semanticModel.record(call, *info);
+        return true;
+      }
+    }
+  }
   noteConstexprAvailabilityObserved();
   const auto complete = [&] {
     (void)requireBody(&definition);
@@ -181,8 +204,9 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       capture.textRanges[capture.tokens.size() - 1 - groupStart].second;
   const auto activeRequest =
       std::pair{function->id, capture.text.substr(begin, end - begin)};
-  if (std::find(proceduralActive.begin(), proceduralActive.end(),
-                activeRequest) != proceduralActive.end()) {
+  if (std::ranges::find(proceduralActive, activeRequest,
+                        &ActiveProceduralExpansion::request) !=
+      proceduralActive.end()) {
     reject(
         "A recursive procedural expansion requires its own unfinished result.");
     return true;
@@ -196,7 +220,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
   } expansionScope{*this};
   ++macroExpansionDepth;
   ++macroExpandedBodies;
-  proceduralActive.push_back(activeRequest);
+  proceduralActive.push_back({activeRequest, &call, {}});
   MacroLookupContext caller{.namespaceScope = currentNamespace,
                             .sourceUnit = currentSourceUnit,
                             .ownerClass = currentClass,
@@ -586,6 +610,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       }
     }
     const auto expression = sealed->expression;
+    proceduralActive.back().expression = expression;
     const auto diagnosticStart = diagnostics.size();
     const auto resultType = analyze(*expression);
     if (hasErrorDiagnostics(std::span(diagnostics).subspan(diagnosticStart))) {
