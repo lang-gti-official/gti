@@ -888,9 +888,10 @@ auto SemanticVisitor::Impl::analyzeLambdaCall(
         typed ? callExpressionType(typed->returnType) : SemanticType::Unknown;
     return;
   }
-  if (lambda && lambda->declaration && !requestSession.lambdaQuery &&
+  if (lambda && !requestSession.lambdaQuery &&
       lambda->parameterTypes.size() == argumentTypes.size() &&
-      lambda->declaration->parameters().size() == argumentTypes.size()) {
+      (!lambda->declaration ||
+       lambda->declaration->parameters().size() == argumentTypes.size())) {
     for (std::size_t i = 0; i < argumentTypes.size(); ++i) {
       if (i >= lambda->inferredParameters.size() ||
           !lambda->inferredParameters[i])
@@ -905,7 +906,8 @@ auto SemanticVisitor::Impl::analyzeLambdaCall(
           argumentTypes[i].kind == SemanticType::TypePack ||
           argumentTypes[i] == SemanticType::Unknown)
         continue;
-      if (lambda->lexicalFunction != currentFunctionDeclaration ||
+      if (!lambda->declaration ||
+          lambda->lexicalFunction != currentFunctionDeclaration ||
           lambda->ownerClass != currentClass.value_or(0)) {
         report(call.paren(),
                "Cannot specialize a generic lambda outside its declaring "

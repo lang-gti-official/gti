@@ -8995,12 +8995,60 @@ auto SemanticVisitor::Impl::prepareInstanceAnalysis() -> void {
   currentReturnType = SemanticType::Unknown;
 }
 
+void SemanticVisitor::Impl::finishInstanceResult(
+    const InstanceAnalysisKey &key, SemanticInstanceAnalysis &result) {
+  preserveInvalidProgramEffectDiagnostics(key, result);
+  if (!lateDemandResultClean || lateDemandFailed || !result.valid())
+    return;
+  for (const auto &[declaration, info] : result.model.lambdas) {
+    if (info.specialization || semanticModel.findLambda(info.id) ||
+        !info.type.hasLambdaShape() || containsOpenTypeParameter(info.type))
+      continue;
+    // A dependent constexpr branch can first introduce its lambda in this
+    // instance. Export only the call contract, never AST pointers, capture
+    // bindings or a body. The complete type distinguishes enclosing arguments.
+    auto &calls = requestSession.instanceLambdaCalls;
+    if (!calls)
+      calls = std::make_shared<RequestSessionContext::InstanceLambdaCalls>();
+    else if (calls.use_count() != 1)
+      calls =
+          std::make_shared<RequestSessionContext::InstanceLambdaCalls>(*calls);
+    calls->insert_or_assign(
+        info.type,
+        LambdaInfo{.id = info.id,
+                   .inferredParameters = info.inferredParameters,
+                   .type = info.type,
+                   .returnType = info.returnType,
+                   .parameterTypes = info.parameterTypes,
+                   .capability = info.capability,
+                   .returnBorrowOrigin = info.returnBorrowOrigin,
+                   .returnBorrowParameter = info.returnBorrowParameter,
+                   .returnBorrowAccess = info.returnBorrowAccess,
+                   .async = info.async,
+                   .returnBorrowParameters = info.returnBorrowParameters,
+                   .capturedTextResult = info.capturedTextResult});
+  }
+}
+
+auto SemanticVisitor::Impl::lambdaCallRecord(const SemanticType &type) const
+    -> const LambdaInfo * {
+  if (const auto *written = semanticModel.findLambda(type.lambdaId))
+    return written;
+  if (instanceBaseModel)
+    if (const auto *written = instanceBaseModel->findLambda(type.lambdaId))
+      return written;
+  if (const auto &calls = requestSession.instanceLambdaCalls) {
+    const auto found = calls->find(type);
+    if (found != calls->end())
+      return &found->second;
+  }
+  return nullptr;
+}
+
 auto SemanticVisitor::Impl::lambdaInfoFor(const SemanticType &type) const
     -> std::optional<LambdaInfo> {
-  const LambdaInfo *written = semanticModel.findLambda(type.lambdaId);
-  if (written == nullptr && instanceBaseModel != nullptr)
-    written = instanceBaseModel->findLambda(type.lambdaId);
-  if (written == nullptr)
+  const LambdaInfo *written = lambdaCallRecord(type);
+  if (!written)
     return std::nullopt;
   LambdaInfo result = *written;
   if (!type.hasLambdaShape() || written->type == type)

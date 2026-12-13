@@ -158,6 +158,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   instanceValueSubstitution.clear();
   nextLambdaId = 1;
   requestSession.sourceLambdaIdentities.clear();
+  requestSession.instanceLambdaCalls.reset();
   nextPlaceSelectionId = 1;
   instanceSymbolCeiling = 0;
   instanceLambdaCeiling = 0;
@@ -8585,8 +8586,9 @@ auto SemanticVisitor::Impl::visitAssignExpr(const Assign &expr) -> void {
       moveCall->arguments().size() == 1;
   const Variable *movedSource =
       explicitMove ? movedVariable(moveCall->arguments().front()) : nullptr;
-  const bool directSelfMove = movedSource != nullptr &&
-                              movedSource->name().lexeme == expr.name().lexeme;
+  const bool directSelfMove =
+      movedSource != nullptr &&
+      localSymbolKey(movedSource->name()) == localSymbolKey(expr.name());
   const bool directSelfPlace =
       samePlace(targetPlace, movedSourcePlace(expr.value()));
   if (directSelfMove || directSelfPlace) {
@@ -9509,7 +9511,7 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
     auto parameters =
         std::vector<SemanticType>(calleeType.lambdaParameterTypes().begin(),
                                   calleeType.lambdaParameterTypes().end());
-    if (const auto *info = semanticModel.findLambda(calleeType.lambdaId))
+    if (const auto *info = lambdaCallRecord(calleeType))
       for (std::size_t i = 0;
            i < std::min(parameters.size(), info->inferredParameters.size());
            ++i)
@@ -12666,7 +12668,7 @@ auto SemanticVisitor::Impl::checkLambda(
       const bool mut = syntax.mutKeyword.has_value();
       mutableCaptures |= mut;
       captureScope.emplace(
-          field.capture.lexeme,
+          localSymbolKey(field.capture),
           Symbol{.type = field.type,
                  .sourceUnit = currentSourceUnit,
                  .assignable = mut,
@@ -12680,7 +12682,10 @@ auto SemanticVisitor::Impl::checkLambda(
     // A borrowing capture cannot name an enclosing closure's capture; a copy
     // or move of one reads or consumes that environment field.
     analyzingCaptureList = capture.borrow.has_value();
-    if (!capturedNames.insert(capture.name.lexeme).second) {
+    // A procedural macro can introduce distinct captures with identical
+    // display names. Use the same identity as declaration and body lookup.
+    const auto captureKey = localSymbolKey(capture.name);
+    if (!capturedNames.insert(captureKey).second) {
       report(capture.name,
              "Lambda capture '" + capture.name.lexeme +
                  "' is listed more than once.",
@@ -12771,14 +12776,13 @@ auto SemanticVisitor::Impl::checkLambda(
           !instanceAnalysisActive &&
               diagnostics.size() == diagnosticsBeforeValue);
       captureScope.emplace(
-          capture.name.lexeme,
-          Symbol{.type = SemanticType::Unknown,
-                 .sourceUnit = currentSourceUnit,
-                 .assignable = mutableCapture,
-                 .declaration = capture.name,
-                 .lambdaCapture = true,
-                 .bindingKind = SemanticBindingKind::LambdaCapture,
-                 .toolingSymbol = recoverySymbol});
+          captureKey, Symbol{.type = SemanticType::Unknown,
+                             .sourceUnit = currentSourceUnit,
+                             .assignable = mutableCapture,
+                             .declaration = capture.name,
+                             .lambdaCapture = true,
+                             .bindingKind = SemanticBindingKind::LambdaCapture,
+                             .toolingSymbol = recoverySymbol});
       continue;
     }
     const ExpressionInfo *captureValue =
@@ -12942,15 +12946,14 @@ auto SemanticVisitor::Impl::checkLambda(
         !receiverCapture && source != nullptr && source->ownerlessText &&
         (mode == LambdaCaptureMode::Copy || mode == LambdaCaptureMode::Move);
     captureScope.emplace(
-        capture.name.lexeme,
-        Symbol{.type = captureType,
-               .sourceUnit = sourceBinding.sourceUnit,
-               .assignable = mutableCapture,
-               .declaration = capture.name,
-               .lambdaCapture = true,
-               .ownerlessText = ownerlessCapture,
-               .bindingKind = SemanticBindingKind::LambdaCapture,
-               .toolingSymbol = bindingSymbol});
+        captureKey, Symbol{.type = captureType,
+                           .sourceUnit = sourceBinding.sourceUnit,
+                           .assignable = mutableCapture,
+                           .declaration = capture.name,
+                           .lambdaCapture = true,
+                           .ownerlessText = ownerlessCapture,
+                           .bindingKind = SemanticBindingKind::LambdaCapture,
+                           .toolingSymbol = bindingSymbol});
   }
   // Capture initializers are evaluated in order, like call arguments, and the
   // closure keeps every borrow they make.

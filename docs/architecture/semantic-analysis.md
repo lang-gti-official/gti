@@ -93,8 +93,11 @@ predictably. Executor carriers are private transient values, checked against the
 request's exact syntax types and handle table. Builders retain diagnostic spans
 separately from lookup authority. Call-site tokens keep caller lookup, generated
 identifiers use definition lookup, and fresh binding/reference pairs receive
-unique contexts from the existing `MacroLookupContext` registry. Generated local
-declarations retain their lookup unit independently of their caller-facing
+unique contexts from the existing `MacroLookupContext` registry. Lambda capture lists use
+the same local binding keys for duplicate checks, initial analysis and
+specialization. Stored borrow paths identify the exact capture declaration,
+so fresh names with identical spelling retain independent loans. Generated
+local declarations retain their lookup unit independently of their caller-facing
 source span, including types used inside generated lambda bodies.
 For generated tokens, `MacroLookupContext` records the invocation's evaluation
 order separately from the definition's declaration order. A generated closing
@@ -2770,6 +2773,17 @@ reanalysis retains the selected expanded argument index and access, so HIR
 and MIR consume the same contract. This extends direct and generic lambda
 invocation without changing named-function inference or the existing
 signature-erased invocation-pointer contract.
+
+A dependent `if constexpr` can introduce a lambda only while checking a
+concrete instance. A later instance calling that value still needs its
+signature, invocation capability and result borrow facts. After late demand
+and effect checks, a successful instance supplies these facts to a request-local
+table keyed by the complete concrete lambda type. This includes the enclosing
+type and value arguments. Lexical records retain priority. The table contains
+no body, capture bindings or declaration pointers, so it cannot authorize a
+new specialization or stand in for the producing instance in HIR. Speculative
+workers see a copy-on-write snapshot. Failed instances publish nothing and
+a fresh request starts empty.
 
 A lambda type separates physical closure shape from concrete identity. Its
 ordinary type arguments hold the result, parameters, and captures; dedicated

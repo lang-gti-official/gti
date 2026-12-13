@@ -1,0 +1,33 @@
+// A scope guard keeps its loan across cleanup of a consuming builder chain.
+//@ run-fail
+//@ exit-code: 70
+//@ stdout: 3
+//@ stdout: 4
+//@ stdout: 2
+//@ stdout: 11
+//@ stdout: 1
+//@ stderr-contains: GTI-R0017
+import std.io;
+import std.panic;
+class Builder {
+public:
+  int id;
+  Builder(int id) : id(id) {}
+  ~Builder() {
+    std::println(this.id);
+    if (this.id == 3) std::panic("receiver");
+  }
+  Builder child(int n) && { return Builder(n); }
+};
+class Guard {
+  mut Builder& owner;
+public:
+  Guard(mut Builder& owner) : owner(owner) {}
+  ~Guard() { std::println(this.owner.id + 10); }
+};
+int main() {
+  mut Builder owner{1};
+  Guard guard{owner};
+  auto result = Builder(2).child(3).child(4);
+  return 0;
+}

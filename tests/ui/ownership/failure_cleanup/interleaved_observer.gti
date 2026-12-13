@@ -1,0 +1,31 @@
+// The interleaved binding's own loan lasts through its observing destructor.
+//@ run-fail
+//@ exit-code: 70
+//@ stdout: 3
+//@ stdout: 11
+//@ stdout: 2
+//@ stdout: 1
+//@ stderr-contains: GTI-R0017
+import std.io;
+import std.panic;
+class Trace {
+public:
+  int id;
+  Trace(int id) : id(id) {}
+  int read() { return this.id; }
+  ~Trace() {
+    std::println(this.id);
+    if (this.id == 3) std::panic("initializer");
+  }
+};
+class Guard {
+  Trace& owner;
+public:
+  Guard(Trace& owner, int a, int b) : owner(owner) {}
+  ~Guard() { std::println(this.owner.id + 10); }
+};
+int main() {
+  Trace owner{1};
+  Guard guard{owner, Trace(2).read(), Trace(3).read()};
+  return 0;
+}
