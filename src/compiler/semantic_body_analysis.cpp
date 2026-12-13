@@ -3417,6 +3417,12 @@ auto SemanticVisitor::Impl::analyzeRangeForStatement(const RangeForStmt &stmt)
           "reference without 'mut'.");
       diagnostics.emplace_back(std::move(diagnostic));
       reportedMutableRangeContract = true;
+    } else if (sourceInfo != nullptr &&
+               sourceInfo->category == ValueCategory::Place &&
+               sourceInfo->access == AccessMode::Mutable) {
+      // Forming mutable element references uses the range owner's mutable
+      // binding even when each write occurs through the loop variable.
+      recordMutableBindingUse(source);
     }
   }
 

@@ -12,7 +12,6 @@ namespace {
 class Releaser final {
 public:
   Releaser() : thread_([this] { run(); }) {}
-  // What is still waiting ends with the process.
   ~Releaser() {
     {
       const std::lock_guard lock(mutex_);
@@ -20,7 +19,6 @@ public:
     }
     ready_.notify_one();
     thread_.join();
-    new std::vector(std::move(waiting_));
   }
   void add(std::shared_ptr<void> value) {
     {
@@ -35,7 +33,7 @@ private:
     std::unique_lock lock(mutex_);
     for (;;) {
       ready_.wait(lock, [this] { return ended_ || !waiting_.empty(); });
-      if (ended_)
+      if (waiting_.empty() && ended_)
         return;
       auto value = std::move(waiting_.back());
       waiting_.pop_back();
@@ -63,6 +61,8 @@ void BackgroundRelease::start() {
   if (!releaser())
     releaser().emplace();
 }
+
+void BackgroundRelease::stop() { releaser().reset(); }
 
 void BackgroundRelease::release(std::shared_ptr<void> value) {
   if (value && releaser())

@@ -242,7 +242,7 @@ public:
 public:
   arena_mut_iterator(mut storage<T>& slots, size_t limit, size_t position)
       : slots(slots), limit(limit), position(position) {
-    gti_internal::require_container_argument(position <= limit && limit <= slots.capacity());
+    gti_internal::require_container_argument(position <= limit && limit <= this.slots.capacity());
   }
   T& operator*() {
     if constexpr (Reverse != 0) {

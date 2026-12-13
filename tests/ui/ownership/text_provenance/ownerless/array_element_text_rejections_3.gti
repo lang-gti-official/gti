@@ -47,7 +47,7 @@ std::string_view labelled(std::string_view prefix) {
 }
 std::string_view throughReferences() {
   // A false positive: the loop writes the elements (gti#975).
-  mut std::string_view words[2] = {"a", "bc"};  //~ WARN GTI-S2096
+  mut std::string_view words[2] = {"a", "bc"};
   for (mut std::string_view& word : words) {
     word = "q";
   }

@@ -3179,6 +3179,60 @@ private:
     return std::find(loans.begin(), loans.end(), loan) != loans.end();
   }
 
+  [[nodiscard]] MirLoanId retiringPreparedParameterLoan(
+      MirDropObligationId obligationId,
+      const std::vector<TemporaryDrop> &activeTemporaries,
+      const std::vector<MirDropObligationId> &retired,
+      const std::vector<MirLoanId> &alreadyEnded) const {
+    const MirDropObligation *drop = output.findDropObligation(obligationId);
+    const MirPlace *place =
+        drop == nullptr ? nullptr : output.findPlace(drop->place);
+    if (drop == nullptr ||
+        drop->kind != MirDropObligationKind::PreparedParameter ||
+        place == nullptr || place->sourceValue == 0)
+      return 0;
+    const MirLoanId id = loanForValue(place->sourceValue);
+    const MirLoan *loan = output.findLoan(id);
+    if (loan == nullptr || loan->kind != MirLoanKind::Stored ||
+        !loan->lifecycleBound || loan->entry || loan->escapes ||
+        !loan->carriers.empty() || loan->producedBy != place->sourceValue ||
+        !loanIsActive(scopes, id) || containsLoan(alreadyEnded, id))
+      return 0;
+    // A repeated staging of one source keeps its loan until the last such
+    // prepared value is destroyed on this path.
+    for (const TemporaryDrop &other : activeTemporaries) {
+      if (containsDrop(retired, other.obligation))
+        continue;
+      const MirDropObligation *next =
+          output.findDropObligation(other.obligation);
+      const MirPlace *nextPlace =
+          next == nullptr ? nullptr : output.findPlace(next->place);
+      if (next != nullptr &&
+          next->kind == MirDropObligationKind::PreparedParameter &&
+          nextPlace != nullptr && nextPlace->sourceValue == place->sourceValue)
+        return 0;
+    }
+    return id;
+  }
+
+  [[nodiscard]] std::vector<MirLoanId>
+  transferredPreparedParameterLoans(const MirInstruction &call) const {
+    std::vector<MirLoanId> result;
+    if (call.kind != MirInstructionKind::Call)
+      return result;
+    for (const MirLifecycleEvent &event : call.lifecycle) {
+      if (event.kind != MirLifecycleEventKind::TransferOut || event.source == 0)
+        continue;
+      const MirLoanId id = retiringPreparedParameterLoan(
+          event.source, temporaryDrops, {}, result);
+      if (id == 0 ||
+          (call.loan && mirLoanRetainsDependency(output, *call.loan, id)))
+        continue;
+      result.push_back(id);
+    }
+    return childFirstMirLoans(result);
+  }
+
   [[nodiscard]] std::vector<MirLoanId>
   lifecycleLoansForPlace(const MirPlace &place,
                          const std::vector<Scope> &scopeState) const {
@@ -3593,6 +3647,17 @@ private:
       endPendingReturnLoanAfterDrop(candidate->obligation, endedLoans);
       cleanup.push_back(candidate->obligation);
       retired.push_back(candidate->obligation);
+      // A by-value prepared call argument can carry a cleanup-bound borrow
+      // of an earlier temporary owner. On an argument's failure edge the
+      // callee never receives it: destroy the prepared value, then end its
+      // own loan before draining that owner. The source value ties the staged
+      // parameter drop to its exact producing Stored loan.
+      if (const MirLoanId held = retiringPreparedParameterLoan(
+              candidate->obligation, activeTemporaries, retired, endedLoans)) {
+        (void)appendInstruction(
+            {.kind = MirInstructionKind::EndBorrow, .loan = held});
+        endedLoans.push_back(held);
+      }
       for (const auto loan : retiringTemporaryCarrierLoans(
                candidate->obligation, retired, endedLoans, true)) {
         (void)appendInstruction(
@@ -4036,7 +4101,9 @@ private:
     // read. The rebuild and whole-program verification check every body.
     if (!retainingProgram && !retainingAnalysis)
       return;
-    const auto owner = function ? function->id : 0;
+    const auto owner = function      ? function->id
+                       : constructor ? constructor->id
+                                     : 0;
     verification = retainingAnalysis
                        ? verifyMirBody(output, owner, *retainingAnalysis,
                                        verificationSession)
@@ -4382,6 +4449,12 @@ private:
             loanIsActive(scopes, dependency->id))
           consumedConstructedLoans.push_back(dependency->id);
       }
+    }
+    if (failedProducer && failedProducer->kind == MirInstructionKind::Call) {
+      const auto transferred =
+          transferredPreparedParameterLoans(*failedProducer);
+      consumedConstructedLoans.insert(consumedConstructedLoans.end(),
+                                      transferred.begin(), transferred.end());
     }
     for (const auto loan : childFirstMirLoans(consumedConstructedLoans)) {
       if (!containsLoan(failureEndedLoans, loan)) {
@@ -5106,8 +5179,11 @@ private:
         continue;
       }
       consumedDrops.push_back(candidate->obligation);
-      const auto endedLoans =
+      auto endedLoans =
           retiringTemporaryCarrierLoans(candidate->obligation, consumedDrops);
+      if (const MirLoanId held = retiringPreparedParameterLoan(
+              candidate->obligation, temporaryDrops, consumedDrops, endedLoans))
+        endedLoans.push_back(held);
       (void)appendNormalDrop(candidate->obligation, obligation->place,
                              ExpressionInfo{.type = obligation->dropType.type,
                                             .category = ValueCategory::Place,
@@ -13106,6 +13182,25 @@ private:
                   soleStoredReferencePath(selectedReceiverPlace->type);
               path && path->first == receiverMapping->sourceFields)
             output.loans[carrier.loan->id - 1].designatedFields = path->first;
+      // A result borrowing a named carrier's physical shell is not a child
+      // of a Stored group protecting contents that shell holds elsewhere.
+      // The binding continues to carry that group for its own lifetime; its
+      // borrow result protects the shell without copying the external loan.
+      const MirPlace *resultOrigin = output.findPlace(origin);
+      const MirLoan *candidateParent = output.findLoan(parent);
+      const bool ownedShellWithExternalContents =
+          kind == MirLoanKind::Stored &&
+          value.borrowOrigin == BorrowOriginKind::Receiver &&
+          value.borrowFields.empty() && value.borrowArguments.empty() &&
+          parent != 0 && parent == originLoan && candidateParent != nullptr &&
+          candidateParent->kind == MirLoanKind::Stored &&
+          !candidateParent->entry && candidateParent->source != origin &&
+          resultOrigin != nullptr &&
+          resultOrigin->root == MirPlaceRootKind::Binding &&
+          resultOrigin->projections.empty() &&
+          resultOrigin->type.kind != SemanticType::Reference;
+      if (ownedShellWithExternalContents)
+        parent = 0;
       const MirLoanId loan = createLoan(kind, origin, value.borrowAccess,
                                         value.id, 0, 0, parent, twoPhase);
       if (shellContract) {
@@ -13901,6 +13996,7 @@ private:
       std::erase_if(movedArgumentLoans, [&](MirLoanId input) {
         return mirLoanRetainsDependency(output, *call.loan, input);
       });
+    const auto consumedPreparedLoans = transferredPreparedParameterLoans(call);
     (void)appendInstruction(std::move(call), true, true, !deferredUnreachable);
     for (const auto loan : movedArgumentLoans) {
       if (const auto shared = sharedMovedCarriers.find(loan);
@@ -13947,6 +14043,15 @@ private:
         callTransferredLoanEndpoints.insert_or_assign(loan, endpoint);
       }
     }
+    // By-value prepared arguments are destroyed by the callee before this
+    // continuation. Their uncarried, cleanup-bound loans no longer protect
+    // caller temporaries, including on the call's failure edge above.
+    for (const MirLoanId loan : consumedPreparedLoans)
+      if (loanIsActive(scopes, loan)) {
+        (void)appendInstruction(
+            {.kind = MirInstructionKind::EndBorrow, .loan = loan});
+        removeLoanFromState(loan, scopes, bindingLoans);
+      }
     if (allocation != 0) {
       // appendInstruction leaves us on the construction-success continuation.
       // No failure edge may relinquish unconstructed storage to the result.
@@ -17607,13 +17712,13 @@ private:
               source->capture == 0 &&
               source->root == MirPlaceRootKind::Binding &&
               source->projections.empty() &&
-              source->traits.containsBorrowedState &&
               operandValue->info.category == ValueCategory::Place &&
               (operandValue->info.type.kind == SemanticType::Class ||
                operandValue->info.type.kind == SemanticType::Lambda ||
                operandValue->info.type.kind == SemanticType::StringView ||
                operandValue->info.type.kind == SemanticType::CString) &&
-              operandValue->info.traits.containsBorrowedState) {
+              source->type == operandValue->info.type &&
+              shell->source != sourcePlace) {
             const auto prefixed = [&](const std::vector<SymbolId> &fields) {
               std::vector<SymbolId> result{capture.bindingSymbol};
               result.insert(result.end(), fields.begin(), fields.end());

@@ -918,6 +918,40 @@ findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place) {
               return root.source == id && staticCarrierRootLoan(body, root);
             }))
       return true;
+    // A by-reference switch payload is a place within its named enum, even
+    // though PayloadExtract represents the selected field with an SSA value.
+    // That value has no independent cleanup to pair with this carrier. Accept
+    // only the exact checked extraction from an owned, named enum; ordinary
+    // loan flow still protects the enum while the derived carrier is live.
+    if (owner->root == MirPlaceRootKind::Value && owner->value != 0 &&
+        owner->projections.empty()) {
+      const MirInstruction *extraction = nullptr;
+      for (const MirBlock &block : body.blocks)
+        for (const MirInstruction &instruction : block.instructions)
+          if (instruction.result == owner->value) {
+            if (extraction != nullptr)
+              return false;
+            extraction = &instruction;
+          }
+      const MirPlace *subject =
+          extraction != nullptr && extraction->operands.size() == 1
+              ? body.findPlace(extraction->operands.front().place)
+              : nullptr;
+      if (extraction != nullptr &&
+          extraction->kind == MirInstructionKind::Compute &&
+          extraction->operation == MirOperation::PayloadExtract &&
+          extraction->payloadExtractionKind ==
+              PayloadExtractionKind::BorrowValue &&
+          extraction->hirValue == owner->sourceValue &&
+          extraction->info.category == ValueCategory::Place &&
+          extraction->info.type == owner->type &&
+          extraction->operands.front().kind == MirOperandKind::BorrowRead &&
+          subject != nullptr && subject->root == MirPlaceRootKind::Binding &&
+          subject->projections.empty() &&
+          subject->type.kind == SemanticType::Enum &&
+          subject->type.enumId == extraction->enumOwner)
+        return true;
+    }
     // A closure without cleanup has no drop to pair: no operation ends its
     // value, which an async lambda's task borrows.
     if (owner->root == MirPlaceRootKind::Value &&
@@ -3467,6 +3501,69 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
       for (const auto &instruction : block.instructions)
         if (publishesForwardedBaseCarrier(body, block, instruction))
           baseCarrierLoans.insert(*instruction.loan);
+  // An exclusive reference formal remains usable while its initializer is
+  // evaluated. Once that initializer stores it in `this`, the original
+  // formal no longer grants a second access to the referent. The entry loan
+  // itself stays live as the constructed object's published dependency.
+  std::unordered_map<MirInstructionId, std::vector<MirLoanId>> publications;
+  std::unordered_set<MirLoanId> unknownPublications;
+  if (body.kind == MirBodyKind::Constructor) {
+    const MirConstructorInstance *instance =
+        program != nullptr ? program->findConstructorInstance(owner) : nullptr;
+    // Standalone body verification may lack the constructor inventory.
+    // Lowering and whole-program verification supply the selected instance
+    // and can locate the exact initializer that transfers this entry loan.
+    if (instance != nullptr)
+      for (const MirLoan &loan : body.loans) {
+        const MirPlace *source = body.findPlace(loan.source);
+        if (!loan.entry || loan.kind != MirLoanKind::Stored || !loan.escapes ||
+            loan.access != AccessMode::Mutable || source == nullptr ||
+            source->type.kind != SemanticType::Reference)
+          continue;
+        bool found = false;
+        if (loan.storedField != 0) {
+          for (std::size_t index = 0; index < instance->initializers.size();
+               ++index) {
+            const auto &initializer = instance->initializers[index];
+            if (initializer.kind != ConstructorInitializerTargetKind::Field ||
+                initializer.field != loan.storedField ||
+                !initializer.storesReference)
+              continue;
+            for (const auto &expression : body.fullExpressions)
+              if (expression.constructorInitializer == index + 1)
+                for (const auto &block : body.blocks)
+                  for (const auto &instruction : block.instructions)
+                    if (instruction.fullExpressionEnd == expression.id &&
+                        !instruction.earlyExitFullExpressionEnd) {
+                      publications[instruction.id].push_back(loan.id);
+                      found = true;
+                    }
+          }
+        } else if (loan.storedField == 0) {
+          for (const auto &block : body.blocks)
+            for (const auto &instruction : block.instructions) {
+              if (instruction.kind != MirInstructionKind::InitializeBase)
+                continue;
+              for (const auto &operand : instruction.operands) {
+                const auto *input =
+                    operand.kind == MirOperandKind::Value
+                        ? mir_detail::definitionFor(body, operand.value)
+                        : nullptr;
+                if (input != nullptr &&
+                    input->kind == MirInstructionKind::CallInput &&
+                    input->operands.size() == 1 &&
+                    input->operands.front().kind == MirOperandKind::Loan &&
+                    input->operands.front().loan == loan.id) {
+                  publications[instruction.id].push_back(loan.id);
+                  found = true;
+                }
+              }
+            }
+        }
+        if (!found)
+          unknownPublications.insert(loan.id);
+      }
+  }
   const auto plainSharedDependency = [&](MirLoanId id) {
     return mirPlainSharedDependency(body.findLoan(id));
   };
@@ -4320,6 +4417,9 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
     return loans;
   };
   std::vector<std::optional<LoanSnapshot>> blockEntries(body.blocks.size());
+  std::vector<std::unordered_set<MirLoanId>> publishedEntries(
+      body.blocks.size());
+  publishedEntries[body.entry - 1] = unknownPublications;
   SparseLoans entryState;
   for (const MirLoan &loan : body.loans) {
     if (loan.entry) {
@@ -4336,6 +4436,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
     const MirBlockId blockId = pending.front();
     pending.pop();
     const MirBlock &block = body.blocks[blockId - 1];
+    auto published = publishedEntries[blockId - 1];
     for (const auto id : liveLoans)
       active[id - 1] = MirLoanFlowState::Inactive;
     liveLoans.clear();
@@ -4691,15 +4792,21 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             MirLoanId exemptLoan = 0) -> std::optional<MirVerificationResult> {
       const auto opaqueBorrowCarrierAccess = [&](const MirLoan &loan) {
         const MirPlace *accessed = body.findPlace(placeId);
+        const MirPlace *loanSource = body.findPlace(loan.source);
+        const bool transferredReference =
+            published.contains(loan.id) && loan.escapes &&
+            loan.access == AccessMode::Mutable && loanSource != nullptr &&
+            loanSource->type.kind == SemanticType::Reference;
         const bool storedEntryCarrier =
             loan.kind == MirLoanKind::Stored && loan.entry &&
-            accessed != nullptr &&
+            !transferredReference && accessed != nullptr &&
             accessed->root == MirPlaceRootKind::Binding &&
             std::find(loan.carriers.begin(), loan.carriers.end(),
                       accessed->binding) != loan.carriers.end();
         const bool canonicalStoredEntryCarrier =
             loan.kind == MirLoanKind::Stored && loan.entry &&
-            !place.ambiguous && place.root == MirPlaceRootKind::Binding &&
+            !transferredReference && !place.ambiguous &&
+            place.root == MirPlaceRootKind::Binding &&
             std::find(loan.carriers.begin(), loan.carriers.end(),
                       place.binding) != loan.carriers.end();
         const bool externalCarrierTransfer =
@@ -5024,7 +5131,13 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
         if (loanState == MirLoanFlowState::Inactive ||
             isParkedLoan(loanState) || loan.id == exemptLoan ||
             siblingPayloadLoans.contains(loan.id) ||
-            loan.id == place.throughLoan ||
+            (loan.id == place.throughLoan &&
+             !(published.contains(loan.id) &&
+               loan.kind == MirLoanKind::Stored && loan.entry && loan.escapes &&
+               loan.access == AccessMode::Mutable &&
+               body.findPlace(loan.source) != nullptr &&
+               body.findPlace(loan.source)->type.kind ==
+                   SemanticType::Reference)) ||
             passedElement(loan.id, place.throughLoan, instruction) ||
             (place.throughLoan != 0 &&
              isLoanAncestor(body, loan.id, place.throughLoan)) ||
@@ -5631,6 +5744,17 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
     observeBorrowing({block.id, 0, false, true}, true);
     std::optional<MirLoanId> activatedForCommit;
     for (const MirInstruction &instruction : block.instructions) {
+      struct PublishAtEnd {
+        std::unordered_set<MirLoanId> &published;
+        const std::unordered_map<MirInstructionId, std::vector<MirLoanId>>
+            &publications;
+        MirInstructionId instruction;
+        ~PublishAtEnd() {
+          if (const auto found = publications.find(instruction);
+              found != publications.end())
+            published.insert(found->second.begin(), found->second.end());
+        }
+      } publication{published, publications, instruction.id};
       loanStateChanged = false;
       observeBorrowing({block.id, instruction.id, false});
       struct BorrowObservation {
@@ -8140,14 +8264,31 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                 !loanFlowContains(incoming, MirLoanFlowState::Suspended))));
     };
     for (const MirBlockId successor : successors(block.terminator)) {
+      auto successorPublications = published;
+      if (block.terminator.kind == MirTerminatorKind::Invoke &&
+          successor == block.terminator.elseTarget)
+        if (const auto found =
+                publications.find(block.terminator.invokeInstruction);
+            found != publications.end())
+          for (const MirLoanId loan : found->second)
+            successorPublications.erase(loan);
+      auto &knownPublications = publishedEntries[successor - 1];
+      const auto beforePublications = knownPublications.size();
+      knownPublications.insert(successorPublications.begin(),
+                               successorPublications.end());
+      const bool publicationChanged =
+          knownPublications.size() != beforePublications;
       auto &entry = blockEntries[successor - 1];
       if (!entry) {
         entry = outgoing;
         pending.push(successor);
         continue;
       }
-      if (*entry == outgoing)
+      if (*entry == outgoing) {
+        if (publicationChanged)
+          pending.push(successor);
         continue;
+      }
       if (std::holds_alternative<MirLoanState>(*entry) ||
           std::holds_alternative<MirLoanState>(outgoing)) {
         MirLoanState joined(body.loans.size(), MirLoanFlowState::Inactive);
@@ -8172,7 +8313,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
               static_cast<unsigned>(before) | static_cast<unsigned>(incoming));
           changed = changed || joined[i] != before;
         }
-        if (changed) {
+        if (changed || publicationChanged) {
           entry = std::move(joined);
           pending.push(successor);
         }
@@ -8205,7 +8346,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                                       static_cast<unsigned>(before) |
                                       static_cast<unsigned>(incoming)));
       }
-      if (joined != previousLoans) {
+      if (joined != previousLoans || publicationChanged) {
         entry = snapshot(std::move(joined));
         pending.push(successor);
       }

@@ -425,12 +425,12 @@ namespace std {
     public:
       string_mut_iterator(mut prefix_owner<char>& source, size_t end)
           : data(source), current_position(size_t(0)), final_position(end) {
-        if (end > source.length()) { gti_internal::index_bounds_check(end, source.length()); }
+        if (end > this.data.length()) { gti_internal::index_bounds_check(end, this.data.length()); }
       }
       string_mut_iterator(mut prefix_owner<char>& source, size_t position, size_t end)
           : data(source), current_position(position), final_position(end) {
         if (position > end) { gti_internal::index_bounds_check(position, end); }
-        if (end > source.length()) { gti_internal::index_bounds_check(end, source.length()); }
+        if (end > this.data.length()) { gti_internal::index_bounds_check(end, this.data.length()); }
       }
       char& operator*() {
         mut size_t position = this.current_position;
