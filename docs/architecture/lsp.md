@@ -976,7 +976,12 @@ With the generic bound such a file evicted its own rows on every edit, reloaded,
 re-lexed and re-parsed the whole library, and could reuse no instance
 analysis. Lexical rows retain
 exact source text, tokens, and lexer diagnostics. Parsed rows retain immutable
-statement trees and parser diagnostics. A key includes canonical source path,
+statement trees and parser diagnostics. Under byte pressure, a clean
+parse shared with a snapshot or preamble can release its trees and keep
+weak references in the same bounded cache. The row still counts against
+the entry and byte limits. Reuse requires every declaration and any
+lifetime names to be alive under the original key. An expired reference,
+invalidation or eviction causes a normal parse. A key includes canonical source path,
 that source's generation, stable exact-content digest, exact post-directive
 token-stream digest, a transitive dependency-input digest, normalized target
 data layout and configuration flags, and the completion offset where
