@@ -177,6 +177,10 @@ constexpr auto intrinsicEffects = std::to_array<MirEffectTraits>({
     MirEffectTraits{.mayTrap = true}, // SyntaxText
     MirEffectTraits{.mayTrap = true}, // SyntaxKind
     MirEffectTraits{.mayTrap = true}, // SyntaxAdjacent
+    MirEffectTraits{.mayTrap = true}, // SyntaxRawText
+    MirEffectTraits{.mayTrap = true}, // SyntaxInterpolations
+    MirEffectTraits{.mayTrap = true}, // SyntaxLex
+    MirEffectTraits{.mayTrap = true}, // SyntaxRawSpan
     MirEffectTraits{.mayTrap = true}, // SyntaxSlice
     MirEffectTraits{.mayTrap = true}, // SyntaxGroup
     MirEffectTraits{.mayTrap = true}, // SyntaxSpan
@@ -727,6 +731,10 @@ constexpr auto intrinsicNames = std::to_array<std::string_view>({
     "syntax-text",
     "syntax-kind",
     "syntax-adjacent",
+    "syntax-raw-text",
+    "syntax-interpolations",
+    "syntax-lex",
+    "syntax-raw-span",
     "syntax-slice",
     "syntax-group",
     "syntax-span",

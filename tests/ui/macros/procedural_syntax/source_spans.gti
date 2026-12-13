@@ -1,0 +1,18 @@
+// Text, written spans and explicit range lexing use interior UTF-8 byte offsets.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+int main() {
+  int result = 42;
+  return view! {☕ result} - 42;
+}
+// --- library.gti
+export module library;
+import std.syntax;
+import std.string_view;
+export #macro(proc) std::syntax::expr view(std::syntax::source input) {
+  if (std::syntax::raw_text(input) != "☕ result") {
+    return std::syntax::fail(std::syntax::raw_span(input, 0u64, 3u64), "text differs");
+  }
+  return std::syntax::parse(std::syntax::lex(input, 4u64, 10u64));
+}

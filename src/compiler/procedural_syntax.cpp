@@ -165,6 +165,50 @@ SyntaxTokens SyntaxArena::capture(SyntaxCapture input) {
   return {session_, generation_,
           put({.syntax = std::make_shared<SyntaxCapture>(std::move(input))})};
 }
+// Half-open byte offsets are relative to the written interior of the braces.
+SyntaxSpan SyntaxArena::rawSpan(SyntaxTokens input, std::size_t first,
+                                std::size_t end) {
+  const auto captured = materialize(get(input));
+  const auto &text = captured->text;
+  if (captured->tokens.size() < 2 || captured->tokens.front().generated ||
+      captured->tokens.back().generated || text.size() < 2 ||
+      text.front() != '{' || text.back() != '}' || first > end ||
+      end > text.size() - 2 ||
+      (static_cast<unsigned char>(text[first + 1]) & 0xc0) == 0x80 ||
+      (static_cast<unsigned char>(text[end + 1]) & 0xc0) == 0x80)
+    throw SyntaxError("Invalid raw source byte range.");
+  const auto &open = captured->origins.front();
+  charge(first + 1);
+  const int line =
+      open.line + static_cast<int>(
+                      std::count(text.begin(), text.begin() + first + 1, '\n'));
+  return {session_, generation_,
+          put({.category = SyntaxCategory::Span,
+               .sourceSpan = {open.source, open.start + first + 1,
+                              open.start + end + 1, line}})};
+}
+
+SyntaxTokens SyntaxArena::lex(SyntaxTokens input, std::size_t first,
+                              std::size_t end) {
+  const auto at = get(rawSpan(input, first, end)).sourceSpan;
+  charge(end - first);
+  const auto captured = materialize(get(input));
+  Lexer lexer;
+  const auto source = captured->text.substr(first + 1, end - first);
+  auto tokens = lexer.scan(source, at.source);
+  if (lexer.hadError())
+    throw SyntaxError("Unable to lex GTI expression in source range.");
+  tokens.pop_back();
+  auto piece = captureSyntax(tokens, source);
+  piece.start += at.start;
+  for (std::size_t i = 0; i < piece.tokens.size(); ++i) {
+    auto &token = piece.tokens[i];
+    token.position += at.start;
+    token.line += at.line - 1;
+    piece.origins[i] = tokenSpan(token);
+  }
+  return capture(std::move(piece));
+}
 std::size_t SyntaxArena::size(SyntaxTokens input) const {
   return get(input).tokenCount;
 }

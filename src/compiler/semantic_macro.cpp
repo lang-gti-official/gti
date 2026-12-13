@@ -99,9 +99,7 @@ auto SemanticVisitor::Impl::analyzeCapturedCall(const Call &call) -> bool {
     else if (selected.status == Status::NotYetVisible)
       message = "The procedural macro and its namespace aliases must be "
                 "visible before invocation.";
-    else if (selected.status == Status::InvalidSignature ||
-             (selected.status == Status::Resolved &&
-              selected.input != ProceduralInputKind::Tokens))
+    else if (selected.status == Status::InvalidSignature)
       message =
           "The selected procedural macro has no supported input signature.";
     else if (!call.typeArguments().empty() || !call.capturedArguments())
@@ -122,6 +120,10 @@ auto SemanticVisitor::Impl::analyzeCapturedCall(const Call &call) -> bool {
       else if (selected.status == Status::SameUnit)
         message = "The initial procedural macro profile requires an imported "
                   "definition.";
+      else if (tokens[groupStart].proceduralSource !=
+               (selected.input == ProceduralInputKind::Source))
+        message = "The procedural input grammar does not match the resolved "
+                  "signature.";
       else
         return executeProceduralMacro(call, *procedural, groupStart);
     }
@@ -134,6 +136,16 @@ auto SemanticVisitor::Impl::analyzeCapturedCall(const Call &call) -> bool {
   }
   if (!call.capturedArguments())
     return false;
+  const auto &capture = call.capturedArguments()->tokens;
+  const auto opening = braced ? 0u : 1u;
+  if (opening < capture.size() && capture[opening].proceduralSource) {
+    diagnostics.push_back(
+        makeDiagnostic(DiagnosticId::MacroExpansion, capture[opening],
+                       {"The source macro is unavailable in this scope or "
+                        "build configuration."}));
+    currentType = SemanticType::Unknown;
+    return true;
+  }
   if (symbol && symbol->type == SemanticType::Function &&
       std::any_of(symbol->overloads.begin(), symbol->overloads.end(),
                   [](const auto &candidate) {
@@ -319,6 +331,9 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       key += std::to_string(value.size()) + ":";
       key += value;
     };
+    const auto grammar =
+        capture.tokens[groupStart].proceduralSource ? "source" : "tokens";
+    part(grammar);
     part(std::to_string(function->id));
     part(std::to_string(currentSourceUnit));
     part(std::to_string(currentClass.value_or(0)));
@@ -378,6 +393,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         portableKey += std::to_string(value.size()) + ":";
         portableKey += value;
       };
+      portablePart(grammar);
       portablePart(std::to_string(function->id));
       portablePart(compileLimitsIdentity(compileLimits));
       portablePart(written.text);

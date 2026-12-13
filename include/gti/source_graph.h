@@ -173,6 +173,9 @@ struct SourceUnit {
   // analysis. Retain its exact roles so tooling does not need to reconstruct
   // directive grammar from neighbouring lexical tokens.
   std::vector<ConfigurationToken> configurationTokens;
+  // Half-open byte ranges of prose, excluding all GTI interpolation groups.
+  // Survives transfer of the unit tokens to the parser.
+  std::vector<std::pair<std::size_t, std::size_t>> proceduralText;
   // Source-level interfaces only; no backend or binary-module identity.
   std::optional<Token> moduleDeclaration;
   std::optional<SourceSpan> moduleDeclarationSpan;

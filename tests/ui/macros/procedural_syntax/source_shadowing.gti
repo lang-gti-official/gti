@@ -1,0 +1,26 @@
+// A conditional namespace declaration and its using fallback must agree on grammar.
+//@ define: UI
+// --- main.gti
+import "library.gti";
+namespace ui {
+  int read() {
+    using namespace fallback;
+    return choose! { 42 };  //~ ERROR GTI-S2124
+  }
+}
+int main() { return ui::read(); }
+// --- library.gti
+export module library;
+import std.syntax;
+namespace fallback {
+export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::literal("7", std::syntax::location(input, 0u64, 1u64)));
+}
+}
+namespace ui {
+#ifdef UI
+  export #macro(proc) std::syntax::expr choose(std::syntax::source input) {
+    return std::syntax::parse(std::syntax::literal("3", std::syntax::raw_span(input, 0u64, 1u64)));
+  }
+#endif
+}

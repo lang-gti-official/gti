@@ -28,8 +28,9 @@ Procedural declarations are a distinct `FunctionDecl` mode. `name!({...})`
 resolves the name without probing captured expressions. It requires one imported,
 non-overloaded namespace-scope declaration and one braced group. Local shadowing
 applies normally; an ordinary callable never gains procedural behavior from its
-spelling. The signature is exactly `std::syntax::expr name(std::syntax::tokens
-input)`, without generics, defaults, packs, member/operator forms or constraints.
+spelling. The signature takes one by-value `std::syntax::tokens` or
+`std::syntax::source` parameter and returns `std::syntax::expr`, without
+generics, defaults, packs, member/operator forms or constraints.
 
 Before argument analysis, `discoverMacroInput` consumes the symbol resolved
 in the caller's scope and the invocation site. The ordinary resolver owns
@@ -37,10 +38,11 @@ namespace aliases, using declarations, shadowing, imports and re-exports.
 `SemanticModel::proceduralInputKind` checks the resolved signature using the
 same compiler capability identities for declaration validation and invocation.
 A conflict, invalid signature or same-unit definition supplies no input kind.
-This query does not inspect or execute the argument group. It runs during
-semantics, after ordinary lexing. The source kind is reserved internally for
-[the source input proposal](https://github.com/lang-gti-official/rfcs/pull/19).
-Only the token capability is admitted by the current procedural profile.
+This query runs after lexical discovery and excludes inactive declarations.
+The active capability must agree with the selected opening brace. A source
+capture cannot fall through to typed argument substitution. The verified
+MIR interpreter distinguishes source handles from tokens. Range operations
+check UTF-8 boundaries and preserve the written caller context.
 
 Procedural definitions, like constexpr definitions, are checked eagerly even
 inside trusted library units: reachable-body deferral must not postpone the

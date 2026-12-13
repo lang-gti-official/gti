@@ -1,0 +1,30 @@
+// Explicit qualification selects a stable grammar for both branches.
+//@ run-pass
+//@ define: UI
+// --- main.gti
+import "library.gti";
+namespace ui {
+  int read() {
+#ifdef UI
+    return ui::choose! { Don't miss Café };
+#else
+    return fallback::choose! { 7 /* } */ };
+#endif
+  }
+}
+int main() { return ui::read() - 3; }
+// --- library.gti
+export module library;
+import std.syntax;
+namespace fallback {
+export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::literal("7", std::syntax::location(input, 0u64, 1u64)));
+}
+}
+namespace ui {
+#ifdef UI
+  export #macro(proc) std::syntax::expr choose(std::syntax::source input) {
+    return std::syntax::parse(std::syntax::literal("3", std::syntax::raw_span(input, 0u64, 1u64)));
+  }
+#endif
+}

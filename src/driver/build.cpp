@@ -2847,6 +2847,7 @@ public:
         positions.push_back(static_cast<char>(encoded >> (8 * i)));
     }
     id.add("parser.tokens", positions);
+    id.add("parser.syntax", std::to_string(unit.syntaxDigest));
     return id.finish();
   }
   std::optional<std::string> read(std::string_view key) const override {

@@ -100,8 +100,58 @@ the callee must also be visible at that point. Later imports still participate
 in ordinary function lookup.
 
 The initial profile accepts one imported namespace-scope declaration,
-exactly one `tokens` parameter and an `expr` result. Overloads, defaults, packs,
-generics, member/operator forms and same-module invocation are not supported.
+exactly one by-value `std::syntax::tokens` or `std::syntax::source` parameter
+and a `std::syntax::expr` result. Overloads, defaults, packs, generics,
+member/operator forms and same-module invocation are unsupported.
+
+The parameter selects the input grammar for both spellings. A token macro
+uses GTI lexical rules throughout, so a closing brace in a comment or a
+character literal stays inside that token. A source macro accepts UTF-8
+text interleaved with braced GTI groups. For example, a macro that parses
+one embedded expression can accept an apostrophe and a URL in its text.
+
+```gti
+export module labels;
+import std.syntax;
+export #macro(proc) std::syntax::expr label(std::syntax::source input) {
+  auto groups = std::syntax::interpolations(input);
+  return std::syntax::parse(std::syntax::slice(
+      groups, 1u64, std::syntax::size(groups) - 1u64));
+}
+// In a caller that imported labels
+// int n = 41;
+// return label! { Don't miss Café ☕ https://example.org {n + 1} };
+```
+
+Outside the embedded groups, unescaped double quotes delimit quoted text.
+Braces inside it are literal. A backslash protects a brace, a double quote
+or another backslash. The original bytes survive these escapes. Unquoted,
+unescaped opening braces enter GTI, including its strings, comments,
+nested braces and lambdas. Every group and quote must close. Only the
+library decides which embedded groups to parse and evaluate.
+
+- `std::syntax::raw_text(input)` gives the exact interior, excluding the
+  outer braces and including the spelling of embedded groups.
+- `std::syntax::interpolations(input)` returns the ordered braced GTI
+  groups as one token sequence. Use `group` and `slice` to isolate a group.
+- `std::syntax::raw_span(input, begin, end)` maps a half-open interior
+  byte range to its written origin for diagnostics.
+- `std::syntax::lex(input, begin, end)` scans that range as GTI tokens
+  with caller locations. Both range operations require ordered endpoints
+  on UTF-8 boundaries inside the input.
+
+Literal text cannot issue directives. Directives and imports in embedded
+GTI or explicitly lexed ranges are errors. The source handle only exists
+during expansion. Generated expressions use ordinary ownership checks.
+
+Conditional declarations may provide the grammar even when disabled.
+Every alternative of one procedural declaration, including through type
+aliases, must agree on the input kind. The same applies to all possible
+bindings of a written call. If a conditional declaration shadows a
+`using namespace` fallback of a different kind, qualify the call
+(e.g. `ui::view! { ... }` or `fallback::view! { ... }`). A disabled
+declaration supplies no callable body. An active call still needs an
+active, accessible definition.
 
 The completed body and constexpr helpers execute through the bounded MIR
 constant engine. `std::syntax` provides inspection, token construction,

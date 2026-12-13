@@ -1883,6 +1883,7 @@ private:
     SyntaxSpan,
     SyntaxBinding,
     SyntaxDecodedString,
+    SyntaxSource,
   };
 
   struct ClassInfo {

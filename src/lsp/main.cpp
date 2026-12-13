@@ -1346,8 +1346,9 @@ private:
 };
 
 void collectCommentTokens(std::string_view source,
-                          std::vector<SemanticToken> &result) {
-  SemanticTokenWriter writer(source, result);
+                          std::vector<SemanticToken> &result,
+                          std::string_view original) {
+  SemanticTokenWriter writer(original, result);
   for (std::size_t index = 0; index < source.size();) {
     if (source[index] == 'R' && index + 1 < source.size() &&
         source[index + 1] == '"' &&
@@ -1549,8 +1550,19 @@ std::vector<SemanticToken>
 collectSemanticTokens(std::string_view source,
                       const lang::FrontendResult *snapshot = nullptr,
                       lang::SourceUnitId sourceUnit = 0) {
+  // Use original bytes for UTF-16 positions but skip prose during both
+  // GTI tokenization and comment recognition.
+  const auto *resolved = snapshot && sourceUnit
+                             ? snapshot->sourceGraph.findUnit(sourceUnit)
+                             : nullptr;
+  std::string code(source);
+  if (resolved)
+    for (auto [begin, end] : resolved->proceduralText)
+      for (auto i = begin; i < end && i < code.size(); ++i)
+        if (code[i] != '\n' && code[i] != '\r')
+          code[i] = ' ';
   lang::Lexer lexer;
-  const std::vector<lang::Token> tokens = lexer.scan(std::string(source));
+  const std::vector<lang::Token> tokens = lexer.scan(code);
   std::vector<std::optional<SemanticClassification>> classifications;
   std::vector<bool> inactive(tokens.size(), false);
   const lang::SourceUnit *unit = nullptr;
@@ -1669,7 +1681,7 @@ collectSemanticTokens(std::string_view source,
   }
 
   const auto lexicalCount = result.size();
-  collectCommentTokens(source, result);
+  collectCommentTokens(code, result, source);
   std::inplace_merge(
       result.begin(), result.begin() + lexicalCount, result.end(),
       [](const SemanticToken &left, const SemanticToken &right) {
@@ -3809,7 +3821,28 @@ private:
                   << ':' << issue.line << ": " << issue.message << '\n';
       }
     }
-    const std::string formatted = lang::Formatter(options).format(source);
+    AnalysisSnapshot snapshot;
+    {
+      const std::lock_guard lock(stateMutex);
+      const auto found = analysisSnapshots.find(uri);
+      const auto current = analysisGenerations.find(uri);
+      if (found != analysisSnapshots.end() &&
+          current != analysisGenerations.end() &&
+          found->second.generation == current->second &&
+          documents.contains(uri) && documents.at(uri) == source)
+        snapshot = found->second;
+    }
+    const auto *unit =
+        snapshot.frontend
+            ? snapshot.frontend->sourceGraph.findUnit(
+                  snapshot.frontend->sourceGraph.sourceUnitForPath(
+                      snapshot.rootPath))
+            : nullptr;
+    const lang::Formatter formatter(options);
+    const std::string formatted =
+        unit && !unit->proceduralText.empty()
+            ? formatter.format(source, unit->proceduralText)
+            : formatter.format(source);
     if (formatted == source) {
       sendJson(response(id, JsonValue(std::move(edits))));
       return;

@@ -4,9 +4,11 @@
 #include "diagnostic_registry.h"
 
 #include "configuration_directive_processor.h"
+#include "gti/lexer.h"
 #include "gti/module_name.h"
 #include "gti/syntax_capture.h"
 #include "loaded_lexical_unit.h"
+#include "procedural_input.h"
 
 #include <fstream>
 #include <llvm/Support/JSON.h>
@@ -77,6 +79,8 @@ std::uint64_t syntaxDigest(const std::vector<Token> &tokens) {
     digestLiteral(result, token.literal);
     digestInteger(result, token.completion ? 1 : 0);
     digestInteger(result, token.generated ? 1 : 0);
+    if (token.proceduralSource)
+      digestText(result, "source-group");
     digestInteger(result, token.configurationFlagReference ? 1 : 0);
     digestInteger(result, token.configurationFlagDefined.has_value() ? 1 : 0);
     if (token.configurationFlagDefined) {
@@ -119,6 +123,8 @@ SourceGraph SourceLoader::load(
   packageMetadataSources.clear();
   graph.clear();
   sourceManager.clear();
+  proceduralInputs =
+      std::make_shared<ProceduralInputs>(graph, sourceManager, diagnostics);
   this->entrySource = std::move(entrySource);
   this->completionOffset = completionOffset;
   targetInfo = std::move(target);
@@ -908,6 +914,8 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
   std::shared_ptr<const ProcessedSourceUnit> processed;
   std::shared_ptr<const std::vector<Token>> lexedTokens;
   std::optional<LoadedLexicalUnit> lexical;
+  bool inputDependent = false;
+  std::unordered_map<std::size_t, ResolvedImport> prefixImports;
   if (!processed) {
     std::string deferredText;
     std::optional<std::string_view> exactSource;
@@ -961,6 +969,71 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
       unit->sourceDigest = lexical->sourceDigest;
     }
 
+    // The source-only lexical cache stores a neutral GTI scan. Do not
+    // forward diagnostics or replay directives until any marked input has
+    // been selected against the current dependency interfaces.
+    if (lexical->tokens) {
+      const auto &initial = *lexical->tokens;
+      for (std::size_t i = 2; i < initial.size(); ++i) {
+        if (initial[i].kind != TokenKind::LEFT_BRACE)
+          continue;
+        const auto end = i - (initial[i - 1].kind == TokenKind::LEFT_PAREN);
+        if (end >= 2 && initial[end - 1].kind == TokenKind::BANG &&
+            initial[end - 2].kind == TokenKind::IDENTIFIER) {
+          inputDependent = true;
+          break;
+        }
+      }
+    }
+    if (inputDependent) {
+      ProceduralPrefix prefix(
+          *proceduralInputs,
+          [&](const std::vector<Token> &tokens, std::size_t i, bool exported) {
+            const auto result = resolveImport(tokens, i, path, 0, 0, exported);
+            prefixImports.emplace(tokens[i].position, result);
+            return result.dependency;
+          });
+      Lexer scanner;
+      scanner.setErrorLimit(errorLimit);
+      scanner.selectProceduralSource(
+          [&](const auto &tokens, auto end) {
+            return prefix.selectsSource(tokens, end);
+          },
+          inputLimits, inputCancelled);
+      try {
+        auto scanned = unitCompletionOffset
+                           ? scanner.scanForCompletion(
+                                 lexical->source, *unitCompletionOffset, key)
+                           : scanner.scan(lexical->source, key);
+        if (!scanner.hadError()) {
+          auto &ranges = graph.findUnit(unitId)->proceduralText;
+          for (std::size_t cursor = 0; cursor < scanned.size(); ++cursor) {
+            if (!scanned[cursor].proceduralSource)
+              continue;
+            auto from = scanned[cursor].position + 1;
+            while (++cursor < scanned.size()) {
+              const auto &next = scanned[cursor];
+              if (next.position > from)
+                ranges.emplace_back(from, next.position);
+              if (next.kind != TokenKind::LEFT_BRACE)
+                break;
+              const auto group = balancedSyntax(scanned, cursor);
+              if (!group.complete)
+                break;
+              cursor = group.end;
+              from = scanned[cursor].position + 1;
+            }
+          }
+        }
+        lexical->tokens =
+            std::make_shared<std::vector<Token>>(std::move(scanned));
+        lexical->diagnostics = scanner.errors();
+        lexical->hadError = scanner.hadError();
+      } catch (const ProceduralPrefix::AmbiguousInput &) {
+        states[key].state = LoadState::Loaded;
+        return unitId;
+      }
+    }
     for (const Diagnostic &diagnostic : lexical->diagnostics) {
       Diagnostic forwarded = diagnostic;
       if (includeToken != nullptr) {
@@ -1113,6 +1186,7 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
 
   const auto finishLoad = [&] {
     states[key].state = LoadState::Loaded;
+    proceduralInputs->registerUnit(unitId);
     if (moduleInterface) {
       activeFlags = std::move(importerFlags);
     }
@@ -1138,9 +1212,13 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
                "interface.",
                "GTI-I0012");
       }
+      const auto importIndex = index + (exportImport ? 1 : 0);
+      const auto early = prefixImports.find(tokens[importIndex].position);
       const ResolvedImport imported =
-          resolveImport(tokens, index + (exportImport ? 1 : 0), path,
-                        braceDepth, conditionalDepth, exportImport);
+          early != prefixImports.end()
+              ? early->second
+              : resolveImport(tokens, importIndex, path, braceDepth,
+                              conditionalDepth, exportImport);
       if (imported.dependency != 0) {
         graph.addDependency({.source = unitId,
                              .target = imported.dependency,
@@ -1218,21 +1296,22 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
       });
   const auto store = [&](ProcessedSourceUnit unit) {
     auto shared = std::make_shared<const ProcessedSourceUnit>(std::move(unit));
-    if (cache != nullptr) {
+    if (cache != nullptr && !inputDependent) {
       cache->storeProcessed(lexical->cacheKey, lexical->source, shared);
     }
     publish(std::move(shared));
   };
   if (!requiresDirectiveProcessing) {
     if (configurationFree) {
-      store({.tokens = lexedTokens, .syntaxDigest = lexical->sourceDigest});
+      store({.tokens = lexedTokens,
+             .syntaxDigest =
+                 inputDependent ? syntaxDigest(lexed) : lexical->sourceDigest});
     } else {
       SourceUnit *loadedUnit = graph.findUnit(unitId);
       loadedUnit->syntaxDigest = lexical->sourceDigest;
       loadedUnit->tokens = lexedTokens;
     }
-    states[key].state = LoadState::Loaded;
-    return unitId;
+    return finishLoad();
   }
 
   // The directive processor resolves configuration flag references in place.

@@ -1,0 +1,16 @@
+// Conditional aliases cannot change one declaration's input grammar.
+//@ define: UI
+// --- main.gti
+import "library.gti";
+int main() { return 0; }
+// --- library.gti
+export module library;
+import std.syntax;
+#ifdef UI
+using Input = std::syntax::source;
+#else
+using Input = std::syntax::tokens;
+#endif
+export #macro(proc) std::syntax::expr view(Input input) {  //~ ERROR GTI-S2124
+  return std::syntax::fail(std::syntax::raw_span(input, 0u64, 1u64), "unavailable");
+}
