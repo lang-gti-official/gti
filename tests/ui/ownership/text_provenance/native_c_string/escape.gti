@@ -1,0 +1,10 @@
+// Returning a foreign relay cannot extend a local string's lifetime.
+import std.string;
+extern "C" { c_string relay(c_string input); }
+
+c_string escape() {
+  std::string owner{"some text"};
+  return relay(owner.c_string());  //~ ERROR GTI-S2045
+}
+
+int main() { return escape() == nullptr ? 1 : 0; }
