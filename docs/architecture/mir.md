@@ -1527,10 +1527,16 @@ in the existing Temporary-rooted join rather than inventing a second value slot.
 Verification requires one exact same-typed, source-identified Move transport
 from that temporary, and binds final publication to that SSA result. Prefix
 `?` error returns use the same pending-return protocol as explicit returns.
-Failure cleanup without lifecycle-bound loans drains temporary, lexical, and
-pending-return obligations together in reverse construction order; those
-lifetimes can interleave when an initializer publishes a binding before its
-older full-expression temporaries are retired.
+Failure cleanup drains temporary, lexical and pending-return obligations in
+reverse construction order. A binding can be initialized before destruction
+of its initializer's older temporaries. If a temporary destructor fails, the
+newer binding is destroyed before the remaining older temporaries. With
+lifecycle-bound loans, lowering merges overlapping lexical drops into the
+temporary cleanup sequence. At each such drop the inner and declaring
+scopes release ordinary aliases child-first, keeping dependencies of live
+temporaries. Each observing binding retains its loans through
+its own destructor and is then excluded from the remaining scope cleanup.
+Uncarried lifecycle loans still end after the last temporary.
 Program v71/body v61 retain zero-based capture projections in aggregate
 cleanup recipes. A closure recipe contains each active capture exactly once
 in reverse capture order; its source-destructor targets contribute to normal
