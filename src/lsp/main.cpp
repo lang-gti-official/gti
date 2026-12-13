@@ -2000,6 +2000,7 @@ struct DocumentAnalysis {
   bool mirSignatureOnlyFallback = false;
   unsigned remainingCompleteMirEdits = 0;
   unsigned frontendPasses = 0;
+  bool preambleAtRegistration = false;
   std::unordered_map<std::string, lang::lsp::FrontendSourceIdentity>
       sourceIdentities;
 };
@@ -3984,10 +3985,28 @@ private:
       result.workMetrics = std::move(resume->metrics);
       ++result.frontendPasses;
     }
+    // On a bounded open the deferred preamble can use the time between
+    // registration and publication. The worker owns its compilation state
+    // and always looks up the exact prefix again before building.
+    std::shared_ptr<lang::SemanticPreambleBuild> scheduled;
+    auto observe = observer;
+    if (resume && observer && request.trigger == AnalysisTrigger::Opened &&
+        result.workMetrics.sourceBytes <= lang::lsp::AnalysisBudget::capacity) {
+      observe = [&](auto stage, const auto &checked, const auto &model,
+                    auto diagnostics) {
+        observer(stage, checked, model, diagnostics);
+        if (stage == lang::Frontend::DiagnosticStage::Registered &&
+            checked.deferredPreambleBuild && !scheduled) {
+          scheduled = checked.deferredPreambleBuild;
+          schedulePreambleBuild(scheduled, uri, request.generation);
+          result.preambleAtRegistration = true;
+        }
+      };
+    }
     lang::FrontendResult frontend =
         resume ? lang::Frontend(frontendOptions)
                      .analyzeParsed(*filePath, std::move(*resume->frontend),
-                                    observer)
+                                    observe)
                : analyze();
     // Remember only a choice of lowering order. Always check the current
     // source. Periodically probe again so a changed program can recover the
@@ -4035,7 +4054,8 @@ private:
             .count());
     if (resume)
       result.frontendElapsedMicroseconds += resume->elapsed;
-    if (frontend.deferredPreambleBuild)
+    if (frontend.deferredPreambleBuild &&
+        frontend.deferredPreambleBuild != scheduled)
       schedulePreambleBuild(std::move(frontend.deferredPreambleBuild), uri,
                             request.generation);
     // HIR and MIR run so that instantiated generic bodies and body-local
@@ -6694,6 +6714,8 @@ private:
     }
     if (!requestId.empty())
       record["requestId"] = std::string(requestId);
+    if (analysis)
+      record["preambleAtRegistration"] = analysis->preambleAtRegistration;
     if (frontendPasses != 0)
       record["frontendPasses"] = static_cast<std::int64_t>(frontendPasses);
     const std::string encoded =

@@ -996,7 +996,12 @@ With the generic bound such a file evicted its own rows on every edit, reloaded,
 re-lexed and re-parsed the whole library, and could reuse no instance
 analysis. Lexical rows retain
 exact source text, tokens, and lexer diagnostics. Parsed rows retain immutable
-statement trees and parser diagnostics. A key includes canonical source path,
+statement trees and parser diagnostics. Under byte pressure, a clean
+parse shared with a snapshot or preamble can release its trees and keep
+weak references in the same bounded cache. The row still counts against
+the entry and byte limits. Reuse requires every declaration and any
+lifetime names to be alive under the original key. An expired reference,
+invalidation or eviction causes a normal parse. A key includes canonical source path,
 that source's generation, stable exact-content digest, exact post-directive
 token-stream digest, a transitive dependency-input digest, normalized target
 data layout and configuration flags, and the completion offset where
@@ -1309,7 +1314,12 @@ dependent files. See "Trusted Prefix Preamble" in
 completion set `FrontendOptions::deferPreambleBuild`, so a snapshot whose
 import graph has no cached preamble is analysed without one (bounded
 analysis, which reports the same diagnostics) and hands the build to a
-dedicated preamble worker. A cold prefix analysed completely costs several
+dedicated preamble worker. On open, if the loaded graph fits within
+the analysis scheduling budget, registration can hand off the deferred
+build while the foreground worker checks bodies. Larger graphs wait until
+the foreground check finishes to avoid overlapping their peak memory.
+The trace field `preambleAtRegistration` records this early handoff.
+A cold prefix analysed completely costs several
 times a bounded analysis of the file: for `import std` about 9 s against
 about 3 s, so the first diagnostics after opening a file or adding an import
 no longer wait for it. The worker runs one build at a time, newest first; it
