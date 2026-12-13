@@ -99,10 +99,17 @@ module or a module that re-exports it before the call. Namespace aliases in
 the callee must also be visible at that point. Later imports still participate
 in ordinary function lookup.
 
-The initial profile accepts one imported namespace-scope declaration,
+Files registered in one logical module share its private procedural
+declarations. A call can use a macro defined in another member file,
+including in a namespace initializer, regardless of registration order.
+A cycle in the required macro definitions is an error. This rule does
+not change runtime initialization order or make later ordinary
+`constexpr` functions available early.
+
+The initial profile accepts one visible namespace-scope declaration in a different file,
 exactly one by-value `std::syntax::tokens` or `std::syntax::source` parameter
 and a `std::syntax::expr` result. Overloads, defaults, packs, generics,
-member/operator forms and same-module invocation are unsupported.
+member/operator forms and same-file invocation are unsupported.
 
 The parameter selects the input grammar for both spellings. A token macro
 uses GTI lexical rules throughout, so a closing brace in a comment or a

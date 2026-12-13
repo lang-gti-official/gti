@@ -1,0 +1,4 @@
+export module api;
+import std.string;
+int mark(int x) { std::print(x); return x; }
+export int read();

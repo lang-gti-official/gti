@@ -5421,6 +5421,34 @@ auto SemanticVisitor::Impl::ensureBodyAnalyzed(const FunctionInfo &function)
     currentDeclarationOrder = enclosingOrder;
     return;
   }
+  // A private macro and its compile-time helpers can be needed by an
+  // initializer. Complete only the selected dependency, with no authority
+  // to drive the enclosing lexical pass across runtime declarations.
+  if (onDemandBodyAnalysis || declaration->isProceduralMacro()) {
+    if (function.ownerClass ||
+        visitedFunctionDeclarations.contains(declaration) ||
+        !lexicallyReachableFunctions.contains(declaration) ||
+        !(declaration->isConstexpr() || declaration->isProceduralMacro()))
+      return;
+    if (bodiesInProgress.size() >= stagedNestingLimit) {
+      diagnostics.push_back(makeDiagnostic(
+          DiagnosticId::MacroExpansion, declaration->name(),
+          {"Procedural definition dependency nesting limit exceeded."}));
+      return;
+    }
+    auto enclosing = captureBodyLocalState();
+    onDemandBodyAnalysis = true;
+    enterDeclarationContext(function.namespaceScope, function.sourceUnit,
+                            std::nullopt);
+    visitFunctionDecl(*declaration);
+    exitDeclarationContext(std::nullopt);
+    restoreBodyLocalState(std::move(enclosing));
+    // The lexical pass will still assign this declaration its actual order
+    // before skipping its already checked body. A demand must not make a
+    // forward constexpr call legal in an unrelated initializer.
+    declarationOrders.erase(declaration);
+    return;
+  }
   if (visitedFunctionDeclarations.contains(declaration) ||
       !lexicallyReachableFunctions.contains(declaration) ||
       !lexicalAdvanceAllowed()) {

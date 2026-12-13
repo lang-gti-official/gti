@@ -4,6 +4,7 @@
 #include <memory>
 
 namespace lang {
+struct CompileLimits;
 // One load owns this index. Its entries are lexical facts only, including
 // declarations from branches never admitted to the semantic symbol table.
 class ProceduralInputs {
@@ -26,7 +27,10 @@ public:
                                             std::size_t, bool)>;
   ProceduralPrefix(ProceduralInputs &, Import);
   ~ProceduralPrefix();
+  void stageMember(SourceUnitId, const std::vector<Token> &, std::size_t begin,
+                   std::size_t end);
   void includeMember(SourceUnitId);
+  void advanceMembers(const CompileLimits &, const std::function<bool()> &);
   bool selectsSource(const std::vector<Token> &, std::size_t);
 
 private:

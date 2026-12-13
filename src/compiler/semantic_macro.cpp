@@ -197,11 +197,14 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
                "this module.");
         return false;
       }
-      // Resume the ordinary declaration walk in the provider's context.
-      // This preserves lexical visibility and global initialization order.
       if (!visitedFunctionDeclarations.contains(&definition)) {
+        const auto before = diagnostics.size();
         ensureBodyAnalyzed(*function);
         function = semanticModel.findFunction(definition);
+        if (hasErrorDiagnostics(std::span(diagnostics).subspan(before))) {
+          currentType = SemanticType::Unknown;
+          return false;
+        }
       }
     }
     (void)requireBody(&definition);

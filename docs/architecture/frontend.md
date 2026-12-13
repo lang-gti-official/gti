@@ -52,6 +52,18 @@ bindings. A conditional binding leaves its fallback in consideration.
 Conflicting grammars produce GTI-S2124 before the suffix can supply imports.
 An unavailable grammar leaves ordinary token scanning in force.
 
+For split modules the loader stages private signatures from each proven
+prefix before loading the other registered members. The temporary parser
+can close an unfinished body to extract its header. It never publishes a
+body. When another member supplies a grammar, discovery can advance past
+that call and expose later declarations. An unresolved call with a common
+closing byte under both grammars can be crossed without choosing either
+interpretation for execution. A circular dependency on divergent boundaries
+requires a declaration before the calls. These scans use only the proven
+imports of the file being scanned. Module membership does not import a
+sibling's private dependencies. The registration pass retains authority
+over runtime initialization order.
+
 The opening brace records the selected grammar. A source group contains
 delimiter tokens and the GTI islands. The unit retains the complementary
 prose byte intervals for tooling. Semantic analysis checks the active

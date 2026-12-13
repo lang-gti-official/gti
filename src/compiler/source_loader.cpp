@@ -914,6 +914,7 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
   std::shared_ptr<const ProcessedSourceUnit> processed;
   std::shared_ptr<const std::vector<Token>> lexedTokens;
   std::optional<LoadedLexicalUnit> lexical;
+  std::size_t firstCallee = 0;
   bool inputDependent = false;
   std::unordered_map<std::size_t, ResolvedImport> prefixImports;
   if (!processed) {
@@ -980,6 +981,7 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
         const auto end = i - (initial[i - 1].kind == TokenKind::LEFT_PAREN);
         if (end >= 2 && initial[end - 1].kind == TokenKind::BANG &&
             initial[end - 2].kind == TokenKind::IDENTIFIER) {
+          firstCallee = end - 2;
           inputDependent = true;
           break;
         }
@@ -1014,6 +1016,9 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
               member = canonicalPath(member);
             if (std::find(members.begin(), members.end(), path) !=
                 members.end()) {
+              if (header->tokenEnd <= firstCallee)
+                prefix.stageMember(unitId, *lexical->tokens, header->tokenEnd,
+                                   firstCallee);
               for (const auto &member : members) {
                 if (member == path || packageForPath(member) != owner ||
                     member.extension() != ".gti")
@@ -1024,6 +1029,7 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
                 activeFlags = std::move(savedFlags);
                 prefix.includeMember(peer);
               }
+              prefix.advanceMembers(inputLimits, inputCancelled);
             }
           }
         }

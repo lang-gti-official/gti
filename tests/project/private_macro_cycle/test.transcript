@@ -1,0 +1,8 @@
+// A cycle between private procedural definitions is diagnosed in both registration orders.
+$ gti check
+? 65
+stderr: error[GTI-S2124]: Circular dependency
+$ cp reverse.toml gti.toml
+$ gti check
+? 65
+stderr: error[GTI-S2124]: Circular dependency

@@ -25,8 +25,8 @@ loan verification is its only consumer.
 ## Typed statement macro expansion
 
 Procedural declarations are a distinct `FunctionDecl` mode. `name!({...})`
-resolves the name without probing captured expressions. It requires one imported,
-non-overloaded namespace-scope declaration and one braced group. Local shadowing
+resolves the name without probing captured expressions. It requires one accessible,
+non-overloaded namespace-scope declaration in another source file and one braced group. Local shadowing
 applies normally; an ordinary callable never gains procedural behavior from its
 spelling. The signature takes one by-value `std::syntax::tokens` or
 `std::syntax::source` parameter and returns `std::syntax::expr`, without
@@ -43,6 +43,14 @@ The active capability must agree with the selected opening brace. A source
 capture cannot fall through to typed argument substitution. The verified
 MIR interpreter distinguishes source handles from tokens. Range operations
 check UTF-8 boundaries and preserve the written caller context.
+
+For a cross-file macro in one logical module, body demand isolates the
+provider's declaration context and visits only the macro and its required
+compile-time helpers. The in-progress body set detects dependency cycles.
+This path cannot advance the lexical walk across unrelated initializers.
+The ordinary walk assigns each demanded declaration its lexical order
+when it reaches it, skipping the checked body. A completed private macro
+can be staged before that point. An ordinary constexpr call cannot.
 
 Procedural definitions, like constexpr definitions, are checked eagerly even
 inside trusted library units: reachable-body deferral must not postpone the
