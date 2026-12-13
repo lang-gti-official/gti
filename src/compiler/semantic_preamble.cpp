@@ -83,11 +83,22 @@ auto SemanticVisitor::Impl::freezePreamble() -> void {
       requestSession.mutableLocalCandidates.size();
   requestSession.preambleGenericDefaultConstantUses =
       genericDefaultConstantUses.size();
+  semanticModel.expressions.freeze();
+  semanticModel.places.freeze();
+  semanticModel.ownershipEvents.freeze();
+  semanticModel.constants.freeze();
   requestSession.preambleOccurrenceCounts = semanticModel.occurrenceCounts();
   requestSession.preambleFirstLambda = nextLambdaId;
 }
 
 auto SemanticVisitor::Impl::detachFromCaller() -> void {
+  // Both preamble adoption and edited-body workers create fresh request
+  // caches. Don't pin staged HIR/MIR and idle query workers to the snapshot.
+  requestSession.stagedConstants.reset();
+  requestSession.completeReturnQueries.reset();
+  requestSession.rawResultQueries.reset();
+  requestSession.collectingRawResult.reset();
+  requestSession.openReanalyses.reset();
   sourceGraph = nullptr;
   sources = nullptr;
   workMetrics = nullptr;

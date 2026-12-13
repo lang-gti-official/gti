@@ -2425,15 +2425,21 @@ symbol. Reaching the function replays its original diagnostic before lowering.
   declarations, so a caller can run it on another thread after the analysis
   has finished; it stores its result in the same cache, and reuses an entry
   another build stored meanwhile. A complete prefix costs several times a
-  bounded analysis of one file, so the editor builds it off the path to its
-  first diagnostics.
+  bounded analysis of one file. The editor normally builds it in the
+  background, with an exception for large module graphs on open
+  (see [Reusable frontend work](lsp.md#reusable-frontend-work)).
   Prefix construction receives the caller's cancellation token and uses the
   same cancellation checkpoints and catching boundary as ordinary `check`.
   An invalid or interrupted prefix returns no preamble. Interrupted state is
   never frozen or cached, and the frontend reports cancellation. A completed
   preamble detaches caller-owned source, metrics and cancellation pointers
   before caching. Cancelling a later resumed analysis preserves that complete
-  cached prefix.
+  cached prefix. Frozen expression types, places, ownership events and
+  constants use immutable tables shared by resumed models. A local record
+  takes precedence over the prefix for the same syntax node. Expression
+  counts include each such node once. The model still applies instance
+  inheritance separately. Request-only staging and query caches are released
+  on detachment because adoption and editor queries start with fresh caches.
 - **Resuming.** `SemanticVisitor::adoptPreamble` makes the next `check` copy
   the preamble's session state (the compiler-generated copy of
   `RequestSessionState`, with the catalog deep-copied and request-local

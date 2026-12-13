@@ -3881,8 +3881,8 @@ private:
     // adopted by every later snapshot; see SemanticPreambleCache.
     frontendOptions.preambleCache =
         request.inputs->frontendSources.preambleCache;
-    // A missing preamble is built on the preamble worker, not before this
-    // snapshot's diagnostics: see `runPreambleWorker`.
+    // Normally defer missing preambles to runPreambleWorker. Large module
+    // opens can opt into synchronous adoption after parsing.
     frontendOptions.deferPreambleBuild = true;
     frontendOptions.sourceGenerations =
         request.inputs->frontendSources.generations;
@@ -3968,6 +3968,26 @@ private:
       return result;
     }
     const SteadyClock::time_point frontendStart = SteadyClock::now();
+    // A large module graph can occupy the whole scheduling budget on
+    // its own. Build the prefix once on open, so the first edit can adopt
+    // it instead of checking those imports alongside a preamble worker.
+    constexpr unsigned completeMirWindow = 8;
+    unsigned completeEdits = request.remainingCompleteMirEdits;
+    if (resume && !request.audit &&
+        request.trigger == AnalysisTrigger::Opened &&
+        resume->metrics.sourceBytes > lang::lsp::AnalysisBudget::capacity) {
+      const auto &graph = resume->frontend->sourceGraph;
+      if (std::ranges::any_of(graph.sourceUnits(), [&](const auto &unit) {
+            return !unit.entry && unit.moduleDeclaration &&
+                   !graph.isCompilerTrusted(unit.id);
+          })) {
+        frontendOptions.deferPreambleBuild = false;
+        // Start with the complete graph to avoid a second large lowering.
+        // The usual scoped retry still controls diagnostic visibility.
+        frontendOptions.lowerLibraryOnlyInstanceBodies = true;
+        completeEdits = completeMirWindow;
+      }
+    }
     frontendOptions.confirmSignatureOnlyMir =
         !frontendOptions.lowerLibraryOnlyInstanceBodies;
     const auto analyze = [&] {
@@ -3986,7 +4006,6 @@ private:
     // Remember only a choice of lowering order. Always check the current
     // source. Periodically probe again so a changed program can recover the
     // cheaper path. An early semantic error does not use up a MIR attempt.
-    constexpr unsigned completeMirWindow = 8;
     // An editor hint for the entry unit cannot originate in an omitted library
     // body. It should neither trigger a repeat pass nor shorten the reuse
     // window.
@@ -3995,7 +4014,7 @@ private:
           return d.severity != lang::DiagnosticSeverity::Hint;
         });
     if (frontendOptions.lowerLibraryOnlyInstanceBodies) {
-      result.remainingCompleteMirEdits = request.remainingCompleteMirEdits;
+      result.remainingCompleteMirEdits = completeEdits;
       if (frontend.mirValid)
         --result.remainingCompleteMirEdits;
       // Omitted instances can have diagnostics of their own. If complete

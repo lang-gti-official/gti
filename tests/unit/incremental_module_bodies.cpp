@@ -61,6 +61,28 @@ GTI_UNIT_TEST(incremental_module_bodies) {
         std::cerr << d.message << '\n';
       return 1;
     }
+    if (warm.semanticValid) {
+      // Independent entry edits share the checked dependency's expression
+      // facts. The entry still contributes its own facts.
+      const Expr *literal = nullptr;
+      for (const auto &decl : warm.program.declarations()) {
+        const auto *fn = dynamic_cast<const FunctionDecl *>(decl.get());
+        if (!fn || fn->name().lexeme != "enabled" || !fn->body() ||
+            fn->body()->statements().empty())
+          continue;
+        if (const auto *ret = dynamic_cast<const ReturnStmt *>(
+                fn->body()->statements().back().get()))
+          literal = ret->value().get();
+      }
+      const auto other = Frontend(options).analyze(
+          main, entry + " ", {}, {{api.string(), dependency}}, {}, {owner});
+      if (!literal || !other.semanticValid ||
+          !warm.semantics.findExpression(*literal) ||
+          warm.semantics.findExpression(*literal) !=
+              other.semantics.findExpression(*literal) ||
+          warm.semantics.expressionCount() != fresh.semantics.expressionCount())
+        return 1;
+    }
     if (!warm.semanticValid &&
         (warm.diagnostics.front().code !=
              (edit.localError ? "GTI-S2003" : "GTI-S2079") ||
