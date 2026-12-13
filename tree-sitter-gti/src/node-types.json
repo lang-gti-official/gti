@@ -4342,6 +4342,10 @@
           {
             "type": "macro_argument_list",
             "named": true
+          },
+          {
+            "type": "syntax_group",
+            "named": true
           }
         ]
       },

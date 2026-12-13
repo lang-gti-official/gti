@@ -376,7 +376,8 @@ SyntaxCapture lexicalCapture(std::string_view text, std::size_t start,
   tokens.pop_back();
   auto balanced = balancedSyntax(tokens, 0);
   if (!balanced.complete || balanced.end + 1 != tokens.size() ||
-      tokens.front().kind != TokenKind::LEFT_PAREN ||
+      (tokens.front().kind != TokenKind::LEFT_PAREN &&
+       tokens.front().kind != TokenKind::LEFT_BRACE) ||
       tokens.front().position != 0 ||
       tokens.back().position + tokens.back().lexeme.size() != text.size())
     invalid("invalid macro argument delimiters");
@@ -433,8 +434,10 @@ void readMacroCapture(Input &in, Call &call) {
       !call.leftParen() || call.leftParen()->position != start)
     invalid("invalid macro argument location");
   auto capture = lexicalCapture(text, start, static_cast<int>(line), in.path);
-  if (capture.tokens.back().position != call.paren().position)
-    invalid("invalid macro closing parenthesis");
+  if (capture.tokens.front().kind != call.leftParen()->kind ||
+      capture.tokens.back().kind != call.paren().kind ||
+      capture.tokens.back().position != call.paren().position)
+    invalid("invalid macro argument delimiters");
   if (in.macroSource)
     in.macroSource->restore(start, text);
   call.setCapturedArguments(

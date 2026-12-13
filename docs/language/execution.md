@@ -84,13 +84,17 @@ export #macro(proc) std::syntax::expr identity(std::syntax::tokens input) {
   return std::syntax::parse(std::syntax::slice(
       input, uint64_t(1), std::syntax::size(input) - uint64_t(1)));
 }
-// An importing consumer writes: identity!({value + 1})
+// An importing consumer can write identity! {value + 1} or identity!({value + 1}).
 ```
 
-The `!` marks every macro invocation. The declaration determines whether its
-arguments are typed expressions or opaque procedural input. Input includes the outer braces; the example
-slices those off before parsing an expression. Parsing does not evaluate the
-input. The initial profile accepts one imported namespace-scope declaration,
+The `!` marks every macro invocation. For procedural macros, `name! { ... }`
+and `name!({ ... })` pass the same single group, including its braces and all
+interior comments and whitespace. The example slices off those braces before
+parsing an expression. Parsing does not evaluate the input. An invocation is
+an expression, so an expression statement still requires a trailing `;`.
+Typed macros continue to require parentheses around their argument list.
+
+The initial profile accepts one imported namespace-scope declaration,
 exactly one `tokens` parameter and an `expr` result. Overloads, defaults, packs,
 generics, member/operator forms and same-module invocation are not supported.
 

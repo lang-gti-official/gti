@@ -1636,10 +1636,10 @@ call-suffix            = [ generic-argument-clause ]
                          "(" [ argument-list ] ")" ;
 
 (* The callee of a macro invocation must be a qualified or unqualified name.
-   Typed macros use the normal argument grammar; procedural macros capture a
-   balanced raw token group and resolve their input grammar in the macro body. *)
-macro-call-suffix      = [ generic-argument-clause ] "!"
-                         "(" [ argument-list | syntax-group ] ")" ;
+   Typed macros use the normal argument grammar. Only procedural macros can
+   omit parentheses around their single balanced raw token group. *)
+macro-call-suffix      = [ generic-argument-clause ] "!" "(" [ argument-list ] ")"
+                       | "!" ( syntax-group | "(" syntax-group ")" ) ;
 syntax-group           = "{" { syntax-token | syntax-group | "(" { syntax-token | syntax-group } ")"
                                     | "[" { syntax-token | syntax-group } "]" } "}" ;
 (* syntax-token is a GTI lexical token excluding unbalanced delimiters. *)

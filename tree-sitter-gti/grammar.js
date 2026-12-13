@@ -1421,7 +1421,7 @@ module.exports = grammar({
 
     macro_invocation: ($) => prec(PREC.postfix, seq(
       field("name", choice($._qualified_identifier, $.generic_function)), "!",
-      field("arguments", $.macro_argument_list))),
+      field("arguments", choice($.macro_argument_list, $.syntax_group)))),
     // Braced macro input is structurally opaque until declaration resolution.
     // Other typed arguments retain normal expression nodes for editor queries.
     macro_argument_list: ($) => seq("(", optional(choice(

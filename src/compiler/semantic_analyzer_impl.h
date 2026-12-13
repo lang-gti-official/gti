@@ -6684,7 +6684,8 @@ private:
   [[nodiscard]] bool
   analyzeMacroCall(const Call &call, const ExpressionStmt *statement = nullptr);
   bool analyzeCapturedCall(const Call &call);
-  bool executeProceduralMacro(const Call &call, const FunctionDecl &definition);
+  bool executeProceduralMacro(const Call &call, const FunctionDecl &definition,
+                              std::size_t groupStart);
   std::shared_ptr<ConstexprWorkBudget> proceduralWork;
   std::shared_ptr<SyntaxBudget> proceduralSyntaxBudget;
   struct ProceduralCachedExpansion {

@@ -362,9 +362,9 @@ nested lambda bodies; intervening comments keep their normal placement.
 
 Procedural macro syntax captures retain their exact interior text, including
 whitespace and comments, because that text belongs to the macro's grammar.
-The surrounding delimiters use compact spacing: `name!({ ... });`. Lexical
-boundary checks treat the brace-delimited capture as opaque even when the
-small lookbehind window does not include the preceding `!(`.
+The formatter keeps the written invocation form, using `name! { ... };` or
+`name!({ ... });`. Lexical boundary checks treat the brace-delimited capture as
+opaque even when the small lookbehind window omits the preceding `!`.
 
 ## Dot method chains
 

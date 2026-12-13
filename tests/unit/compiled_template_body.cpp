@@ -69,6 +69,14 @@ for concept Reader<int> { int read(int& value) { return value; } };
   require(conformance.bodies.size() == 1,
           "conformance operation recorded twice");
 }
+void checkBracedCapture() {
+  const std::string source = R"gti(
+int render<T>(T value) { return view! { <tag> /* exact */ {value} </tag> }; }
+)gti";
+  auto module = roundTrip(source);
+  require(module.bodies.size() == 1,
+          "braced macro body did not survive compilation");
+}
 void checkControlFlow() {
   const std::string source = R"gti(
 int total<T>(T& values, int offset) {
@@ -332,6 +340,7 @@ GTI_UNIT_TEST(compiled_template_body) {
     return 5;
   checkEmbeddedInputs();
   checkDeclarationUnits();
+  checkBracedCapture();
   checkControlFlow();
   checkLifetimes();
   checkAsyncForms();

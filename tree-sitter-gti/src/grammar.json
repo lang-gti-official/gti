@@ -9264,8 +9264,17 @@
             "type": "FIELD",
             "name": "arguments",
             "content": {
-              "type": "SYMBOL",
-              "name": "macro_argument_list"
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "macro_argument_list"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "syntax_group"
+                }
+              ]
             }
           }
         ]

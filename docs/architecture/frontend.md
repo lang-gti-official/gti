@@ -3,9 +3,9 @@
 Status: Current implementation.
 
 The procedural macro frontend recognizes `#macro(proc)` and the explicit
-`name!({...})` invocation. This spelling was selected by the owner during RFC
-0001 implementation. All macro invocations now require the marker; typed generic
-calls spell `name<T>!(...)`, while ordinary functions keep `name(...)`.
+`name! {...}` and `name!({...})` invocations. All macro invocations require
+the marker. Typed generic calls spell `name<T>!(...)`, while ordinary functions
+keep `name(...)`.
 `SyntaxCapture` retains immutable tokens, exact input text, source spans and
 text-relative token ranges. Brackets, braces and parentheses balance using GTI
 lexical rules; embedded-language structure is not a frontend grammar.
@@ -38,9 +38,13 @@ implicit void or explicit typed result and a retained macro declaration identity
 text replacement directives consumed by `SourceLoader`. Names, generic
 parameters, exact typed value parameters, defaults, constraints, attributes and
 braced bodies use the ordinary parsed syntax; semantics owns eligibility and
-expansion. A marked `Call` retains the `!` token and both raw capture and parsed
-expression arguments. The parser attempts the typed argument grammar under its
-existing nesting budget, retaining any errors on that alternative. Semantic name
+expansion. A marked `Call` retains the `!` token and its raw capture with
+the written opening and closing delimiters. A bare brace group has no typed
+alternative. Its tokens go directly to procedural execution after declaration
+lookup, and compiled bodies retain the braces and their original locations.
+A parenthesized invocation can also carry parsed expression arguments. The
+parser attempts the typed argument grammar under its existing nesting budget,
+retaining any errors on that alternative. Semantic name
 resolution selects typed arguments or opaque procedural input before argument
 analysis; raw input never executes parser or loader directives. This keeps typed
 macro substitution structural even when macros invoke other macros, without

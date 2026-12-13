@@ -1229,7 +1229,9 @@ public:
     macroArgumentErrors_ = std::move(errors);
   }
 
-  // Includes the outer parentheses. Ordinary function calls have no capture.
+  // Includes the written delimiters. For name! {...}, leftParen() and paren()
+  // are the braces and there is no typed argument alternative. Ordinary
+  // function calls have no capture.
   [[nodiscard]] const std::shared_ptr<const SyntaxCapture> &
   capturedArguments() const {
     return capturedArguments_;
