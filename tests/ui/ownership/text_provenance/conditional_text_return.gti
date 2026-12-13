@@ -1,0 +1,6 @@
+// Grouping a conditional cannot hide the escaping local view.
+import std.string;
+std::string_view test(bool visible) {
+  std::string owner{"value"};
+  return (visible ? owner.view() : "");  //~ ERROR GTI-S2045
+}

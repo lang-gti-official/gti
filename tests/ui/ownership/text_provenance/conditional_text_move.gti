@@ -1,0 +1,9 @@
+// A later argument cannot consume a possible owner of the earlier borrowed view.
+import std.string;
+import std.utility;
+int read(std::string_view& text, int n) { return int(text.size()) + n; }
+int consume(std::string value) { return int(value.size()); }
+int test(bool visible) {
+  std::string owner{"value"};
+  return read(visible ? owner.view() : "", consume(std::move(owner)));  //~ ERROR GTI-S2017
+}

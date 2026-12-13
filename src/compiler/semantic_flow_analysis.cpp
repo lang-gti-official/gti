@@ -2917,6 +2917,11 @@ auto SemanticVisitor::Impl::classifyExpression(const Expr &expr,
                                 sourceInfo->access);
   };
 
+  if (const auto *join = exprAs<ConditionalExpr>(&expr);
+      join && type.kind == SemanticType::StringView &&
+      (isOwnerDependentTextExpression(join->thenExpression()) ||
+       isOwnerDependentTextExpression(join->elseExpression())))
+    return ownerDependentTextInfo(std::move(type));
   if (kind == ExprKind::Grouping) {
     return preserveCategory(*static_cast<const Grouping &>(expr).expression());
   }
@@ -9240,6 +9245,15 @@ auto SemanticVisitor::Impl::freshTemporaryBorrowValue(
   const Expr *producer = transparentTemporaryProducer(expression);
   if (producer == nullptr) {
     result.failure = FreshTemporaryValueFailure::UnsupportedProducer;
+    return result;
+  }
+  // The conditional materializes one view. Its arm loans are independently
+  // checked through the call, just like a directly produced view.
+  if (allowFullExpressionOwners &&
+      result.type.kind == SemanticType::StringView &&
+      exprAs<ConditionalExpr>(producer)) {
+    result.eligible = true;
+    result.failure = FreshTemporaryValueFailure::None;
     return result;
   }
   bool ordinaryProducer = false;

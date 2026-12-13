@@ -26,6 +26,25 @@ mirCleanupObservesContents(const MirProgram *program, const MirBody &body,
 [[nodiscard]] bool mirPlainSharedDependency(const MirLoan *loan,
                                             bool allowLifecycleBound = false);
 
+// Unlike a carrier from a single call, a joined text temporary need not
+// have a unique stored loan. A read-only argument aliases this exact slot,
+// so operandFact reads its current and expired contents at invocation.
+[[nodiscard]] inline bool
+mirJoinedView(const MirPlace &place,
+              const MirTemporaryMaterialization &materialization) {
+  const auto *load = materialization.producer;
+  return materialization && place.root == MirPlaceRootKind::Temporary &&
+         place.projections.empty() &&
+         place.type.kind == SemanticType::StringView &&
+         place.traits.containsBorrowedState &&
+         load->kind == MirInstructionKind::Load &&
+         load->info.type == place.type &&
+         load->info.traits.containsBorrowedState &&
+         load->operands.size() == 1 &&
+         load->operands.front().kind == MirOperandKind::Copy &&
+         load->operands.front().place == place.id;
+}
+
 // The owner that one reference field of a group's carrier refers to, when the
 // group records it exactly, with the access it has. A carrier with a sole
 // stored reference may leave the field out.

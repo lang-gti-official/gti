@@ -8571,8 +8571,8 @@ private:
   }
 
   [[nodiscard]] BindingLoanSet valueLoansOf(HirValueId id) const {
-    if (const auto contents = copiedCallContents.find(id);
-        contents != copiedCallContents.end())
+    if (const auto contents = copiedValueContents.find(id);
+        contents != copiedValueContents.end())
       return contents->second;
     if (const auto direct = valueLoans.find(id); direct != valueLoans.end()) {
       return BindingLoanSet{direct->second};
@@ -9072,6 +9072,10 @@ private:
         materialized->sourceValue != temporary->id ||
         !materialized->projections.empty() ||
         (temporary->info.traits.containsBorrowedState &&
+         !(conditionalResult && access == AccessMode::ReadOnly &&
+           mirJoinedView(*materialized,
+                         findMirTemporaryMaterialization(output, *materialized,
+                                                         temporary->id))) &&
          !findMirTemporaryCarrierDependency(output, *materialized))) {
       valid = false;
       return {};
@@ -11261,7 +11265,8 @@ private:
       } else {
         inputLoan = createLoan(MirLoanKind::CallArgument, source->id,
                                AccessMode::ReadOnly, callSite);
-        if (source->traits.containsBorrowedState) {
+        if (source->traits.containsBorrowedState &&
+            !mirJoinedView(*source, materialization)) {
           // A fresh borrowed carrier keeps its producer's stored dependency
           // live through the call, as a capturing lambda keeps its captures.
           const auto dependency =
@@ -12528,7 +12533,7 @@ private:
                                  held->access == AccessMode::ReadOnly &&
                                  !held->lifecycleBound;
                         })) {
-          copiedCallContents.insert_or_assign(value.id, std::move(contents));
+          copiedValueContents.insert_or_assign(value.id, std::move(contents));
           copiesReferenceContents = true;
         }
       }
@@ -12563,7 +12568,7 @@ private:
                                  held->access == AccessMode::ReadOnly;
                         });
         if (textResult && entryOnly) {
-          copiedCallContents.insert_or_assign(value.id, contents);
+          copiedValueContents.insert_or_assign(value.id, contents);
           copiesReferenceContents = true;
           contents.groups.clear();
         }
@@ -12635,7 +12640,7 @@ private:
                                  held->access == AccessMode::ReadOnly &&
                                  !held->lifecycleBound;
                         })) {
-          copiedCallContents.insert_or_assign(value.id, std::move(contents));
+          copiedValueContents.insert_or_assign(value.id, std::move(contents));
           copiesReferenceContents = true;
         }
       }
@@ -12688,7 +12693,7 @@ private:
             }
           }
           if (represented && !contents.groups.empty())
-            copiedCallContents.insert_or_assign(value.id, std::move(contents));
+            copiedValueContents.insert_or_assign(value.id, std::move(contents));
         }
       }
     }
@@ -12709,7 +12714,7 @@ private:
                         return held && held->kind == MirLoanKind::Stored &&
                                !held->lifecycleBound;
                       }))
-        copiedCallContents.insert_or_assign(value.id, std::move(contents));
+        copiedValueContents.insert_or_assign(value.id, std::move(contents));
     }
     if (!copiesReferenceContents &&
         value.borrowOrigin != BorrowOriginKind::None && origin != 0 &&
@@ -15809,6 +15814,19 @@ private:
           registerTemporary(resultObligation);
         }
         (void)appendInstruction(std::move(initialize));
+        if (value.info.type.kind == SemanticType::StringView &&
+            value.info.traits.containsBorrowedState) {
+          // Keep each possible owner. Only a newly issued plain shared loan
+          // needs a conditional endpoint; incoming loans keep their lifetime.
+          const auto held = loansForValue(arm);
+          auto &joined = copiedValueContents[value.id];
+          for (const auto loan : held.groups) {
+            joined.groups.insert(loan);
+            if (!loanIsActive(incomingScopes, loan) &&
+                plainSharedDependency(loan))
+              conditionalRetainedLoans.insert(loan);
+          }
+        }
       } else {
         emitValue(arm, true);
       }
@@ -23661,7 +23679,7 @@ private:
   // its arm, including mixed copied/borrowed bindings of passive enums.
   std::unordered_map<HirValueId, MirOperand> payloadSwitchSubjects;
   std::unordered_map<HirValueId, MirLoanId> valueLoans;
-  std::unordered_map<HirValueId, BindingLoanSet> copiedCallContents;
+  std::unordered_map<HirValueId, BindingLoanSet> copiedValueContents;
   std::unordered_map<HirValueId, HirValueId> forwardedBorrowValues;
   BindingLoanState bindingLoans;
   std::unordered_set<HirBindingId> copiedContractText;
