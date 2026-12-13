@@ -4503,6 +4503,44 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                        ? Fact{std::vector<MirLoanId>{*instruction.loan}}
                        : Fact{};
         expiredProduced = produced ? empty() : Fact{};
+        // A constructor taking a shared carrier by value can relay that
+        // argument's stored reference. Its fresh loan names the parameter
+        // slot, but the referent belongs to the caller. Preserve the exact
+        // entry group in both concrete flow and the retaining-store summary.
+        // A reference argument could instead borrow the slot itself.
+        if (instruction.kind == MirInstructionKind::Construct &&
+            instruction.borrowOrigin == BorrowOriginKind::Argument &&
+            (instruction.borrowArguments.empty() ||
+             (instruction.borrowArguments.size() == 1 &&
+              instruction.borrowArguments.front() ==
+                  instruction.borrowArgument)) &&
+            instruction.borrowArgument < instruction.operands.size()) {
+          const auto &input = instruction.operands[instruction.borrowArgument];
+          const auto *fresh = body.findLoan(*instruction.loan);
+          const auto *source = fresh ? body.findPlace(fresh->source) : nullptr;
+          if (source && source->root == MirPlaceRootKind::Binding &&
+              source->initiallyAvailable && source->projections.empty() &&
+              !source->capture && source->type == input.type &&
+              input.type.kind == SemanticType::Class &&
+              mirPlainSharedDependency(fresh) && fresh->carriers.empty() &&
+              fresh->additionalDependencies.empty() &&
+              fresh->conditions.empty() && !fresh->storedField &&
+              !fresh->referenceSelection) {
+            const auto held = operandFact(body, state, input);
+            const auto *entry = held && held->size() == 1
+                                    ? body.findLoan(held->front())
+                                    : nullptr;
+            if (entry && entry->entry && entry->kind == MirLoanKind::Stored &&
+                entry->source == fresh->source && entry->conditions.empty() &&
+                !entry->parent && !entry->storedDependency &&
+                !entry->referenceSelection &&
+                entry->access == AccessMode::ReadOnly &&
+                entry->additionalDependencies.empty() &&
+                !state.unavailable.contains(entry->id) &&
+                operandFact(body, state, input, true) == empty())
+              produced = held;
+          }
+        }
         // Copy construction of a shared carrier (`Carrier copy{source};`)
         // stages a transient Stored loan for the same owners, while the copy
         // joins the source's own group. The copy holds what the source holds;
@@ -4835,16 +4873,16 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                           : expired->second);
                 return;
               }
-              // A call with no arguments and no receiver cannot return a
-              // borrow of anything its caller holds, only static storage,
-              // as a Rust function without reference inputs returns only
-              // 'static borrows: its result, its own source, holds nothing.
+              // A verified static result can take scalar selectors. Its
+              // own value is not pre-existing storage to read. Still join
+              // any dependencies relayed by the call summary above.
               if (const auto *self = body.findPlace(place);
                   self && self->root == MirPlaceRootKind::Value &&
                   self->projections.empty() && instruction.result &&
                   self->value == *instruction.result &&
                   instruction.kind == MirInstructionKind::Call &&
-                  instruction.operands.empty() && !instruction.receiver)
+                  ((instruction.operands.empty() && !instruction.receiver) ||
+                   mirSelfOriginLoan(body, *carrier)))
                 return;
               const auto source = storage(body, state, place);
               if (!source) {

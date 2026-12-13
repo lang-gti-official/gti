@@ -1,0 +1,35 @@
+// Neither a local owner nor mutable global data proves immutable storage.
+import std.span;
+import std.vector;
+
+struct Entry<lifetime a> {
+  std::span<uint8_t, a> bytes;
+  Entry(std::span<uint8_t, a> bytes) : bytes(bytes) {}
+};
+
+class Table {
+  mut std::vector<Entry> entries{};
+public:
+  Table() = default;
+  void add<lifetime a>(std::span<uint8_t, a> data) mut {
+    this.entries.push_back(Entry(data));
+  }
+};
+
+void fill(mut Table& table) {
+  std::vector<uint8_t> local{1u64};
+  table.add(local.as_span());  //~ ERROR GTI-S2045
+}
+
+mut uint8_t shared_bytes[2] = {1, 2};
+
+void fill_shared(mut Table& table) {
+  table.add(shared_bytes.as_span());  //~ ERROR GTI-S2045
+}
+
+int main() {
+  mut Table table{};
+  fill(table);
+  fill_shared(table);
+  return 0;
+}

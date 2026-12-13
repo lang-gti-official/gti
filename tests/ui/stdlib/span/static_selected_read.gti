@@ -1,0 +1,34 @@
+// A selector does not own the static view returned through a helper.
+//@ run-pass
+// --- main.gti
+import std.span;
+import std.vector;
+
+std::span<uint8_t, static> select_bytes(bool first) {
+  if (first) return embed_bytes("first.txt");
+  return embed_bytes("second.txt");
+}
+
+uint8_t read_byte(std::span<uint8_t, static> bytes) { return bytes[0]; }
+
+class Store {
+  mut std::vector<uint32_t> slots{};
+public:
+  Store() = default;
+  uint8_t get(bool first) mut {
+    auto bytes = select_bytes(first);
+    if (bytes.size() == 0u64) return 0u8;
+    if (this.slots.empty()) this.slots.resize(bytes.size());
+    if (this.slots[0] == 0u32) return read_byte(bytes);
+    return 1u8;
+  }
+};
+
+int main() {
+  mut Store store{};
+  return store.get(false) == 0x42 && store.get(true) == 0x41 ? 0 : 1;
+}
+// --- first.txt
+A
+// --- second.txt
+B

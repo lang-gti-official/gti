@@ -2356,6 +2356,9 @@ public:
     return programInitialization;
   }
 
+  // Immutable data with no borrowed contents can outlive a caller store.
+  [[nodiscard]] bool immutableStaticData(SymbolId symbol) const;
+
   // The initialized globals and statics whose declared type is text, known
   // from HIR before any body is lowered, so that analyses running during
   // lowering see them although their storage places do not exist yet.
@@ -2516,6 +2519,8 @@ private:
   std::optional<MirEmbeddingPlan> embeddingPlan_;
   MirProgramInitializationPlan programInitialization;
   std::vector<SymbolId> textStaticSymbols_;
+  // Lowering only. Discarded when the module storage places become available.
+  std::vector<SymbolId> pendingImmutableData_;
   std::optional<MirHostedStartupPlan> hostedStartupPlan_;
   std::optional<MirBody> hostedStartupBody;
   MirBody moduleBody;

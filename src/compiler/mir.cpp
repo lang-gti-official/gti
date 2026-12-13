@@ -5747,6 +5747,20 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           if (held &&
               (mirCallerStorage(body, target) || mirMovedFormal(body, target)))
             for (const auto loan : *held) {
+              // A shared loan of immutable module data has no local
+              // owner. Check each stored loan independently, including
+              // other inputs retained by the same call.
+              const auto *group = body.findLoan(loan);
+              const auto *source =
+                  group ? body.findPlace(group->source) : nullptr;
+              if (source && source->root == MirPlaceRootKind::Symbol &&
+                  !source->capture && !source->foreignStorage &&
+                  source->projections.empty() &&
+                  source->access == AccessMode::ReadOnly &&
+                  mirPlainSharedDependency(group) &&
+                  group->additionalDependencies.empty() && program &&
+                  program->immutableStaticData(source->symbol))
+                continue;
               const bool text = bodyText(loan);
               // Static storage outlives every caller.
               const bool global =
@@ -12440,6 +12454,23 @@ verifyMirRangeIterations(const MirBody &body, std::size_t owner) {
 }
 
 } // namespace
+
+bool MirProgram::immutableStaticData(SymbolId symbol) const {
+  if (findThreadLocalStorage(symbol))
+    return false;
+  if (std::binary_search(pendingImmutableData_.begin(),
+                         pendingImmutableData_.end(), symbol))
+    return true;
+  const auto *step = programInitializationPlan().findStepForSymbol(symbol);
+  if (!step || step->role != ProgramInitializationStepRole::DataOnly)
+    return false;
+  const auto *storage = module().findPlace(step->storagePlace);
+  return storage && storage->symbol == symbol &&
+         storage->root == MirPlaceRootKind::Binding &&
+         storage->projections.empty() && !storage->foreignStorage &&
+         storage->access == AccessMode::ReadOnly &&
+         !storage->traits.containsBorrowedState;
+}
 
 const MirPlace *findMirConstantStorage(const MirProgram &program,
                                        SymbolId symbol) {
