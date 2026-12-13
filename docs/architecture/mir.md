@@ -6878,6 +6878,15 @@ ordinary returned/stored carriers keep their independently verified transfer
 rules. Program verification checks the exact ordinary producer and selected
 non-borrowing method, and the backend consumes this same verified schedule.
 
+For a conditional `std::string_view`, lowering keeps the union of the arms'
+stored loans on the loaded result. Each completing arm initializes the same
+hidden slot. The verifier reconstructs the possible shared groups from the
+initialization operands. This permits conditional join and cleanup only.
+A read-only call argument can borrow that exact slot through its matching
+copy load and full-expression drop. The argument aliases the slot, so carrier
+flow observes its current and expired contents again at invocation. The shell
+loan has no single external owner to stand in for the arm set.
+
 Calls inside conditional and short-circuit arms retain these dependencies
 through the arm's existing conditional value drop. Only dependencies proven
 against that drop, and their required ancestors, may have joined loan-state

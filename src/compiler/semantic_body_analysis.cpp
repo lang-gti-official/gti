@@ -11132,9 +11132,14 @@ auto SemanticVisitor::Impl::visitConditionalExpr(const ConditionalExpr &expr)
   }
 
   const SemanticTypeTraits traits = typeTraits(currentType);
+  // A view join carries the union of its arms' text dependencies. Field
+  // initialization still requires a representable constructor storage contract.
+  const bool viewJoin = currentType.kind == SemanticType::StringView &&
+                        !analyzingConstructorInitializer &&
+                        !analyzingFieldInitializer;
   if (traits.containsBorrowedState ||
-      isOwnerDependentTextExpression(expr.thenExpression()) ||
-      isOwnerDependentTextExpression(expr.elseExpression())) {
+      (!viewJoin && (isOwnerDependentTextExpression(expr.thenExpression()) ||
+                     isOwnerDependentTextExpression(expr.elseExpression())))) {
     report(expr.question(),
            "Conditional expressions cannot yet produce a value of type '" +
                typeSpelling(currentType) +

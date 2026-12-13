@@ -1,0 +1,9 @@
+// Either possible local owner must survive through the last view use.
+import std.string;
+int test(bool first) {
+  std::string a{"one"};
+  mut std::string b{"four"};
+  auto text = first ? a.view() : b.view();
+  b.clear();  //~ ERROR GTI-S2017
+  return int(text.size());
+}

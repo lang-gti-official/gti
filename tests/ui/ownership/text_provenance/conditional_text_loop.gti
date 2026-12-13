@@ -1,0 +1,13 @@
+// Repeated joins release their owners after the last read in each iteration.
+//@ run-pass
+import std.string;
+int main() {
+  mut int total = 0;
+  mut std::string path{"abc"};
+  for (mut int i = 0; i < 3; i++) {
+    auto text = i == 1 ? "" : path.view();
+    total += int(text.size());
+    path.clear();
+  }
+  return total - 3;
+}

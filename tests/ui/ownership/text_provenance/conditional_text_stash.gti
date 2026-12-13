@@ -1,0 +1,8 @@
+// Staging a read-only argument must not launder a conditional view into static storage.
+import std.string;
+mut std::string_view kept = "";
+void save(std::string_view& text) { kept = text; }
+void test(bool hidden) {
+  std::string owner{"value"};
+  save(hidden ? "" : owner.view());  //~ ERROR GTI-S2045
+}
