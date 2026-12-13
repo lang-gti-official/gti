@@ -624,6 +624,13 @@ value whose storage remains valid for the program's lifetime. This region is
 compile-time metadata; the native representation remains one pointer. Naming
 a region does not establish NUL termination or make raw memory access safe.
 
+When an unannotated C import returns `c_string` and takes a single
+`c_string` plus an optional `c_int*` in either position, GTI treats the
+result as potentially borrowing the input. You can pass
+`owner.c_string()` directly, check the result for null and copy it before
+mutating or dropping `owner`. If the native function returns scratch
+storage, follow its own rules for how soon that storage may be overwritten.
+
 The only implicit production conversion in the current bounded slice is from
 `std::string_view` to a `c_string` **call parameter**. Only a complete,
 statically known literal-backed view qualifies; ordinary dynamic views and

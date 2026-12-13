@@ -1,0 +1,10 @@
+// Reading the result after mutating the string would use invalid storage.
+import std.string;
+extern "C" { c_string relay(c_string input); }
+
+int main() {
+  mut std::string owner{"some text"};
+  auto result = relay(owner.c_string());
+  owner.clear();  //~ ERROR GTI-S2017
+  return result == nullptr ? 1 : 0;
+}

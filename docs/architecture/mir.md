@@ -2493,6 +2493,14 @@ and `ownerlessTextFields`, are retired, as are `verifyViewedText` and
 - An erased function pointer's target may not keep one input's borrows in
   another; the declared-store verifier checks that.
 
+For an unannotated external C declaration returning `c_string` with one
+`c_string` parameter and optionally one `c_int*` in either position, semantic
+analysis conservatively binds the result to the text input. The usual
+argument loan keeps an inline observer's owner live through the last use.
+This bound does not guarantee that native scratch storage stays valid
+across calls. Unsafe callers still have to check the native API's lifetime
+requirements. Multiple text inputs and other pointer types do not qualify.
+
 An external C declaration returning an untracked `c_string` is also an exact
 text producer. Its pointer validity and retention obligations belong to the
 native boundary; the verifier does not require a source body for that call.

@@ -9094,6 +9094,31 @@ auto SemanticVisitor::Impl::dynamicTextReturnBorrowSummary(
     -> std::optional<FunctionReturnBorrowSummary> {
   if (function.declaration == nullptr)
     return std::nullopt;
+  // A native C string may alias its only C-string input. Bound the result
+  // by that input even if the actual pointer is native scratch storage.
+  // The unsafe caller still owes native validity. Do not guess a supplier
+  // for other pointer shapes, multiple strings or an explicit contract.
+  if (function.linkage == LanguageLinkage::C &&
+      function.returnType.kind == SemanticType::CString &&
+      function.intrinsic == IntrinsicKind::None &&
+      !function.explicitReturnBorrowOrigin &&
+      function.bodyDeclaration()->body() == nullptr) {
+    const auto &params = function.parameterTypes;
+    std::optional<std::size_t> supplier;
+    const auto status =
+        SemanticType::nativeCScalarType(NativeCScalarKind::Int, target);
+    for (std::size_t i = 0; i < params.size(); ++i) {
+      if (params[i].kind == SemanticType::CString && !supplier)
+        supplier = i;
+      else if (params.size() != 2 || !status ||
+               params[i] != SemanticType::rawPointerTo(*status))
+        return std::nullopt;
+    }
+    if (supplier)
+      return FunctionReturnBorrowSummary{.origin = BorrowOriginKind::Argument,
+                                         .parameter = *supplier,
+                                         .access = AccessMode::ReadOnly};
+  }
   // Virtual dispatch selects an override's body, but a call reads its root's
   // summary: an override's text result keeps its root's contract in the
   // override's own instance of the root's class, whose signature is the
