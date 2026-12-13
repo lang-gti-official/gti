@@ -2327,6 +2327,15 @@ the selected parameter types. `ResolvedCallInfo` and
 the concrete fixed-array parameter types. Braces never acquire an independent
 semantic type.
 
+For designated arguments a known, common struct target permits immediate
+analysis. Otherwise the argument and its effectful suffix wait for selection
+of a concrete by-value destination. Selection never probes field expressions
+to distinguish struct overloads. Value fields use the ordinary implicit
+argument conversion check. Reference fields bind places directly. The model
+maps each input back to its field by identity for ownership and provenance.
+The evaluation permutation fills explicit slots in written order and leaves
+omitted default slots fixed.
+
 A written integer literal argument is analyzed at its default type and may
 match a candidate's integer parameter of another type as a
 `CallArgumentMatchKind::ContextualIntegerLiteral` when its mathematical value

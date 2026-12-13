@@ -224,7 +224,7 @@ MIR_RECEIPT_FIELDS(HirAwaitPlan, operand, movedPlace, waker, suspend,
                    resumeWaker, resume, location)
 MIR_RECEIPT_FIELDS(HirPropagationPlan, operand, movedPlace, test, output,
                    residual, residualReturn, consumesOperand, exitWaits)
-MIR_RECEIPT_FIELDS(HirCallPlan, receiver, arguments)
+MIR_RECEIPT_FIELDS(HirCallPlan, receiver, arguments, designatedOrder)
 MIR_RECEIPT_FIELDS(ParameterDefault, equal, expression)
 MIR_RECEIPT_FIELDS(TypeRef, name, arguments, qualifiedOwner, pointers,
                    arrayExtents, reference, lifetimeArguments,

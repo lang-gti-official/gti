@@ -181,6 +181,9 @@ struct HirCallArgument {
 struct HirCallPlan {
   std::optional<HirCallReceiver> receiver;
   std::vector<HirCallArgument> arguments;
+  // Only a reordered designated constructor has a non-identity schedule.
+  // The arguments themselves remain indexed by the constructor signature.
+  std::vector<std::size_t> designatedOrder;
 };
 
 struct HirPackFoldElement {

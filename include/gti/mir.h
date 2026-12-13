@@ -801,6 +801,9 @@ struct MirInstruction {
   std::optional<MirCallInputRole> callInputRole;
   std::size_t callInputIndex = 0;
   HirCallInputKind callInputKind = HirCallInputKind::Value;
+  // One-based preparation order for reordered designated constructors only.
+  // callInputIndex always identifies the destination parameter.
+  std::uint32_t designatedOrdinal = 0;
   // A retained pointee invocation consumes availability of this owning field,
   // not its accessor-result loan. Physical owner cleanup remains active.
   std::optional<MirPlaceId> retainedOwnerPlace;

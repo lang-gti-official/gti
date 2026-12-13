@@ -1753,6 +1753,8 @@ private:
     } else {
       output << '-';
     }
+    if (value.designatedOrdinal)
+      output << " designated-ordinal=" << value.designatedOrdinal;
     output << " call-input-index=" << value.callInputIndex
            << " call-input-kind=" << callInputKindName(value.callInputKind)
            << " default-argument=" << value.defaultArgument

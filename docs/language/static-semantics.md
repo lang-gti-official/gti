@@ -748,10 +748,17 @@ Point other{.y = 8}; // x uses its declaration default
 ```
 
 The destination supplies the exact struct type. Names refer to public instance
-fields, must occur at most once, and must follow declaration order. Positional
-and designated entries cannot be mixed. Omitted fields require declaration
-initializers; there is no implicit zero initialization of missing fields.
+fields and must occur at most once, in any order. Positional and designated
+entries cannot be mixed. Omitted fields require declaration initializers.
 Nested designated lists receive their destination field's type.
+
+A call can supply the destination through an unambiguous by-value struct
+parameter, including a constructor parameter. For example, given
+`void plot(Point point)`, `plot({.y = 4, .x = 3})` constructs a Point.
+Designators do not select between competing struct types or infer a type
+on their own. A value field can use the same single implicit constructor
+conversion as an ordinary argument, including immediate evaluation for an
+`implicit consteval` constructor. Reference bindings still require places.
 
 This form is limited to structs with public fields and no inheritance.
 A struct without declared constructors can bind direct reference fields.
@@ -779,8 +786,11 @@ accepted, while transferring a named move-only value requires `std::move`.
 Nonliteral numeric values require the exact field type in this initial slice;
 use an explicit numeric conversion when the types differ. Integer literals
 retain the usual representable-value initialization rules.
-Field inputs are evaluated in declaration order, including omitted defaults;
-prepared owning inputs have the ordinary constructor-argument rollback rules.
+Written inputs evaluate left to right. Omitted defaults keep their declaration
+slots in the evaluation sequence. For example, given fields x, y, z, writing
+z then x evaluates z, the default for y, then x. The resulting fields retain
+declaration order. On failure, prepared owning inputs are cleaned up in
+reverse evaluation order.
 Existing backend limits on declaration-time field initializers still apply;
 in particular, arbitrary function calls in declaration defaults are not newly
 supported by this syntax. Such calls can be supplied explicitly in a

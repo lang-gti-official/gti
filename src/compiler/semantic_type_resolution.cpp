@@ -905,7 +905,23 @@ auto SemanticVisitor::Impl::analyzeContextualCallArguments(
   bool deferred = false;
   for (std::size_t index = 0; index < arguments.size(); ++index) {
     const ExprPtr &argument = arguments[index];
-    deferred = deferred || isContextualArrayArgument(argument) ||
+    // A known struct destination can be checked now. In particular a
+    // later argument may still supply an unrelated generic parameter.
+    if (!deferred && isDesignatedArgument(argument) && index < uses.size() &&
+        uses[index]) {
+      const auto &targets = uses[index]->targets;
+      if (!targets.empty() && targets.front().kind == SemanticType::Class &&
+          !containsOpenTypeParameter(targets.front()) &&
+          std::all_of(targets.begin(), targets.end(), [&](const auto &target) {
+            return target == targets.front();
+          })) {
+        result.types.push_back(analyzeInitializer(argument, targets.front()));
+        result.deferred.push_back(false);
+        continue;
+      }
+    }
+    deferred = deferred || isDesignatedArgument(argument) ||
+               isContextualArrayArgument(argument) ||
                isContextualCallableResultArgument(argument);
     // A namespace function name has no evaluation effects. Its selection may
     // wait for the exact signature without postponing later ordinary arguments
@@ -933,7 +949,7 @@ bool SemanticVisitor::Impl::resumeDeferredConstructorArguments(
   bool contextualArrayTail = false;
   for (std::size_t index = 0; index < expr.arguments().size(); ++index) {
     contextualArrayTail =
-        contextualArrayTail ||
+        contextualArrayTail || isDesignatedArgument(expr.arguments()[index]) ||
         isContextualArrayArgument(expr.arguments()[index]) ||
         isContextualCallableResultArgument(expr.arguments()[index]);
     if (!contextualArrayTail && analysis.deferred[index])
@@ -947,6 +963,14 @@ auto SemanticVisitor::Impl::contextualCallArgumentPotentiallyMatches(
     const ExprPtr &expression, bool deferred) const -> bool {
   if (!deferred) {
     return callArgumentMatches(parameter, argument, expression);
+  }
+  // Do not evaluate fields speculatively or use their names to rank
+  // overloads. Only a by-value struct parameter can supply this context.
+  if (isDesignatedArgument(expression)) {
+    const auto *record =
+        parameter.kind == SemanticType::Class ? classInfo(parameter) : nullptr;
+    return record && record->kind == ClassKind::Struct &&
+           record->designatedConstructor.has_value();
   }
   if (isContextualArrayArgument(expression)) {
     const auto *initializer = exprAs<ArrayInitializer>(expression.get());
@@ -998,7 +1022,11 @@ auto SemanticVisitor::Impl::finishContextualCallArguments(
         parameter.arguments.front().kind == SemanticType::FunctionItem &&
         parameter.arguments.front() == analysis.types[index] &&
         isContextualNativeFunctionArgument(arguments[index]);
-    if (isContextualArrayArgument(arguments[index])) {
+    if (isDesignatedArgument(arguments[index])) {
+      analysis.types[index] = analyzeInitializer(arguments[index], parameter);
+      if (analysis.types[index] == SemanticType::Unknown)
+        valid = false;
+    } else if (isContextualArrayArgument(arguments[index])) {
       if (parameter.kind != SemanticType::Array ||
           parameter.arrayLengthParameterId != 0) {
         report(expressionToken(arguments[index]),
@@ -1954,7 +1982,8 @@ auto SemanticVisitor::Impl::analyzeConstructorCall(
         index < arguments.size() ? &arguments[index] : nullptr;
     deferred =
         deferred || (expression != nullptr &&
-                     (isContextualArrayArgument(*expression) ||
+                     (isDesignatedArgument(*expression) ||
+                      isContextualArrayArgument(*expression) ||
                       (argumentTypes[index] == SemanticType::Unknown &&
                        isContextualCallableResultArgument(*expression))));
     if (expression != nullptr &&
@@ -2801,7 +2830,11 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
         continue;
       }
       const SemanticType &parameter = selected.parameterTypes[index];
-      if (isContextualArrayArgument(*argument.expression)) {
+      if (isDesignatedArgument(*argument.expression)) {
+        argument.type = analyzeInitializer(*argument.expression, parameter);
+        if (argument.type == SemanticType::Unknown)
+          valid = false;
+      } else if (isContextualArrayArgument(*argument.expression)) {
         if (parameter.kind != SemanticType::Array ||
             parameter.arrayLengthParameterId != 0) {
           report(expressionToken(*argument.expression),

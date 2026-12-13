@@ -143,7 +143,8 @@ MIR_LABELED_RECORD(MirFullExpression, MIR_FULL_EXPRESSION_MEMBERS)
       idOf(Symbol, threadLocalStorage), idOf(Value, hirValue),                 \
       idOf(Statement, hirStatement), idOf(Value, callSite),                    \
       constructorInitializer, callInputRole, callInputIndex, callInputKind,    \
-      retainedOwnerPlace, defaultArgument, preparedParameterDrop,              \
+      designatedOrdinal, retainedOwnerPlace, defaultArgument,                 \
+      preparedParameterDrop,                                                  \
       successResultDrop, successResultDestination, unsafeOperation,            \
       rawMemoryAccess, result, destination, receiver, operands,                \
       parameterTypes, closureCaptureTypes, closureCaptureModes, loan,          \

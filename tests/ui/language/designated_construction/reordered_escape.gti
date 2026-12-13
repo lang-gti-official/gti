@@ -1,0 +1,8 @@
+// Swapping field order cannot smuggle a local reference out through a sibling.
+struct Pair { int& outer; int& local; };
+int& escape(int& x) {
+  int temp = 8;
+  Pair p{.local = temp, .outer = x};
+  return p.local;  //~ ERROR GTI-S2017
+}
+int main() { return 0; }

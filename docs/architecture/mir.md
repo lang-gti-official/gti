@@ -3023,6 +3023,12 @@ schedule for concrete ordinary constructor invocations with supported
 arguments. A scheduled constructor has
 one exact constructor target, no receiver, source-ordered argument checkpoints,
 and a final `Construct` that consumes only those one-use prepared values.
+A reordered designated construction marks prepared stages with a one-based
+`designatedOrdinal`. The verifier checks a complete evaluation sequence
+independently of parameter indices and checks rollback against that sequence.
+The final operands retain field order. Staged package format GTI-STAGED-MIR-3
+carries the new ordering data and rejects older records.
+
 Version 12 added exact global/static borrow-origin places to function summaries
 and call instructions. Version 11 added exact class-copy and class-move
 parameter checkpoints to the

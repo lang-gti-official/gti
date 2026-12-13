@@ -1530,6 +1530,9 @@ struct ResolvedConstructionInfo {
   // Designated struct construction supplies every field in declaration order,
   // including declaration defaults. These are caller-side MIR inputs.
   std::vector<const Expr *> designatedArguments;
+  // Parameter indices in evaluation order. Empty is the identity schedule.
+  [[nodiscard]] std::vector<std::size_t>
+  designatedEvaluationOrder(const DirectInitializer &initializer) const;
   BorrowOriginKind borrowOrigin = BorrowOriginKind::None;
   std::size_t borrowArgument = 0;
   AccessMode borrowAccess = AccessMode::ReadOnly;

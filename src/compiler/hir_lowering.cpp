@@ -8824,6 +8824,16 @@ private:
                   model.findConstruction(*raw)->ephemeralBorrowArguments)) {
         value.callPlan = HirCallPlan{.receiver = std::nullopt,
                                      .arguments = std::move(*plannedArguments)};
+        if (value.designatedConstruction) {
+          const auto *init = exprAs<DirectInitializer>(raw);
+          if (init == nullptr)
+            lifecycleValid = false;
+          else
+            value.callPlan->designatedOrder =
+                model.findConstruction(*raw)->designatedEvaluationOrder(*init);
+        }
+      } else if (value.designatedConstruction) {
+        lifecycleValid = false;
       }
     }
     if (!value.callPlan && value.functionTarget && !value.operands.empty()) {

@@ -14273,6 +14273,10 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           !successResultDestination->projections.empty() ||
           successResultDestination->type != instruction.info.type)) ||
         (!callInput && instruction.callInputIndex != 0) ||
+        (instruction.designatedOrdinal &&
+         (!callInput ||
+          instruction.callInputRole != MirCallInputRole::Argument ||
+          !instruction.callSite || instruction.defaultArgument)) ||
         (!callInput && instruction.callInputRole) ||
         (instruction.kind != MirInstructionKind::CallInput &&
          instruction.kind != MirInstructionKind::Call &&
@@ -19237,6 +19241,28 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
         }
         inputs.push_back(argument);
       }
+      // Parameter positions above prove the ABI mapping independently of
+      // the strict preparation chain. A reordered constructor must supply
+      // every ordinal exactly once, including slots filled by defaults.
+      if (std::any_of(inputs.begin(), inputs.end(), [](const auto *input) {
+            return input->designatedOrdinal != 0;
+          })) {
+        if (invocation.kind != MirInstructionKind::Construct ||
+            invocation.constructorKind != ConstructorKind::Ordinary ||
+            !invocation.constructorTarget || invocation.receiver)
+          return failure(body, owner,
+                         "designated input outside an ordinary constructor",
+                         block.id, invocation.id);
+        std::vector<const MirInstruction *> ordered(inputs.size());
+        for (const auto *input : inputs) {
+          const auto ordinal = input->designatedOrdinal;
+          if (!ordinal || ordinal > ordered.size() || ordered[ordinal - 1])
+            return failure(body, owner, "invalid designated preparation order",
+                           block.id, invocation.id);
+          ordered[ordinal - 1] = input;
+        }
+        inputs.swap(ordered);
+      }
       const MirInstruction *previous = nullptr;
       std::unordered_set<MirDropObligationId> preparedDrops;
       const bool preparedConstructor =
@@ -19508,8 +19534,22 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
       if (invocation.receiver) {
         addPriorStage(callInputFor(*invocation.receiver));
       }
-      for (std::size_t prior = 0; prior < index; ++prior) {
-        addPriorStage(callInputFor(invocation.operands[prior]));
+      if (argument->designatedOrdinal) {
+        // Earlier prepared owners can have higher parameter indices.
+        // The verified ordinal permutation is the rollback schedule.
+        std::vector<const MirInstruction *> prior(argument->designatedOrdinal -
+                                                  1);
+        for (const auto &operand : invocation.operands) {
+          const auto *input = callInputFor(operand);
+          if (input && input->designatedOrdinal &&
+              input->designatedOrdinal < argument->designatedOrdinal)
+            prior[input->designatedOrdinal - 1] = input;
+        }
+        for (const auto *input : prior)
+          addPriorStage(input);
+      } else {
+        for (std::size_t prior = 0; prior < index; ++prior)
+          addPriorStage(callInputFor(invocation.operands[prior]));
       }
       if (!context.priorPreparedDrops.empty() ||
           (detector.kind == MirInstructionKind::Construct &&

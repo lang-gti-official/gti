@@ -1,0 +1,19 @@
+// Implicit runtime field construction keeps the ownership of its input.
+//@ run-pass
+mut int drops = 0;
+struct Item {
+  int value;
+  Item(int n) : value(n) {}
+  ~Item() { drops++; }
+};
+struct Box { Item item; implicit Box(Item i) : item(std::move(i)) {} };
+struct Wrapper { int& id; Box box; };
+int main() {
+  int id = 1;
+  {
+    Item item{41};
+    Wrapper w{.box = std::move(item), .id = id};
+    if (w.id + w.box.item.value != 42) return 1;
+  }
+  return drops - 1;
+}

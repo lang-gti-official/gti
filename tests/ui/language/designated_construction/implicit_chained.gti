@@ -1,0 +1,8 @@
+// An implicit constructor cannot feed another implicit constructor.
+struct Inner { implicit Inner(int n) {} };
+struct Outer { implicit Outer(Inner value) {} };
+struct Data { Outer field; };
+int main() {
+  Data data{.field = 4};  //~ ERROR GTI-S2091
+  return 0;
+}

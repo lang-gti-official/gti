@@ -282,6 +282,7 @@ static std::vector<bool> deriveMirFunctionDefinedFailureEffects(
             !instruction.rawMemoryAccess && instruction.callSite == 0 &&
             instruction.constructorInitializer == 0 &&
             !instruction.callInputRole && instruction.callInputIndex == 0 &&
+            !instruction.designatedOrdinal &&
             instruction.callInputKind == HirCallInputKind::Value &&
             !instruction.preparedParameterDrop &&
             !instruction.successResultDrop &&
@@ -2428,11 +2429,12 @@ bool MirOwnedFailureClosure::proveSingleFieldTransferConstructor(
   for (const MirInstruction &instruction : block.instructions) {
     if (!commonInstruction(instruction) || instruction.callSite != 0 ||
         instruction.callInputRole || instruction.callInputIndex != 0 ||
-        instruction.preparedParameterDrop || instruction.successResultDrop ||
-        instruction.successResultDestination || instruction.receiver ||
-        !instruction.parameterTypes.empty() || instruction.functionTarget ||
-        instruction.constructorTarget || instruction.bodyTarget ||
-        instruction.operation != MirOperation::None || instruction.literal ||
+        instruction.designatedOrdinal || instruction.preparedParameterDrop ||
+        instruction.successResultDrop || instruction.successResultDestination ||
+        instruction.receiver || !instruction.parameterTypes.empty() ||
+        instruction.functionTarget || instruction.constructorTarget ||
+        instruction.bodyTarget || instruction.operation != MirOperation::None ||
+        instruction.literal ||
         instruction.definedFailure.propagation !=
             FailurePropagationKind::None) {
       return false;
