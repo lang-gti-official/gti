@@ -1,0 +1,11 @@
+// Changing the provider signature and then its re-export invalidates unchanged caller syntax and expansions.
+$ gti run
+? 7
+$ python3 edit.py switch
+$ gti run
+? 10
+$ python3 edit.py reexport
+$ gti run
+? 12
+$ gti run --no-cache
+? 12

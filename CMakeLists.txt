@@ -721,6 +721,7 @@ add_library(
   "src/compiler/semantic_type_printer.cpp"
   "src/compiler/source_graph.cpp"
   "src/compiler/source_loader.cpp"
+  "src/compiler/procedural_input.cpp"
   "src/compiler/background_release.cpp"
   "src/compiler/source_prefetch.cpp"
   "src/compiler/standard_library.cpp"

@@ -1,0 +1,22 @@
+// A namespace alias and a using declaration retain their scope across namespace blocks.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+namespace ui {
+  namespace widgets = controls;
+  using widgets::view;
+}
+namespace ui {
+  int render() { return view! { Café {42} }; }
+}
+int main() { return ui::render() - 42; }
+// --- library.gti
+export module library;
+import std.syntax;
+namespace controls {
+  using std::syntax::source;
+  export #macro(proc) std::syntax::expr view(source input) {
+    auto groups = std::syntax::interpolations(input);
+    return std::syntax::parse(std::syntax::slice(groups, 1u64, 2u64));
+  }
+}

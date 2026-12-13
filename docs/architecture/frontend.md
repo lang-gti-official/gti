@@ -7,8 +7,8 @@ The procedural macro frontend recognizes `#macro(proc)` and the explicit
 the marker. Typed generic calls spell `name<T>!(...)`, while ordinary functions
 keep `name(...)`.
 `SyntaxCapture` retains immutable tokens, exact input text, source spans and
-text-relative token ranges. Brackets, braces and parentheses balance using GTI
-lexical rules; embedded-language structure is not a frontend grammar.
+text-relative token ranges. Token inputs and embedded GTI groups balance
+delimiters using GTI lexical rules. Libraries own the surrounding markup.
 Procedural string reads use the decoded token payload. The syntax arena
 maps substrings lazily using escape boundaries from the ordinary lexer decoder
 and the captured token's written source origin. Generated tokens carry only an
@@ -41,12 +41,45 @@ characters and nested delimiters. A failed scan returns a problem and offset
 without a partial capture. Both modes check syntax byte, token and depth
 limits and reject directive tokens. Literal text has no loader effects.
 
-This is a compiler API for the first phase of
-[draft RFC 0016](https://github.com/lang-gti-official/rfcs/pull/19).
-The loader still tokenizes written calls as GTI. Selecting a source boundary
-during loading, proving lookup across divergent candidate extents, integrating
-editor and cache consumers and exposing the source capability to GTI are
-remaining prerequisites for source macros.
+The loader and the standalone lexical operation share the group scanner.
+For a marked braced invocation, the loader advances a `ProceduralPrefix`
+through the tokens preceding the opening brace. It resolves earlier imports
+once, following their re-exports. A per-load `ProceduralInputs` index reads
+the providers’ declaration syntax, including inactive branches. Only
+compiler-bound types from the trusted syntax module establish a grammar.
+Aliases, namespace scopes and earlier using declarations contribute possible
+bindings. A conditional binding leaves its fallback in consideration.
+Conflicting grammars produce GTI-S2124 before the suffix can supply imports.
+An unavailable grammar leaves ordinary token scanning in force.
+
+For split modules the loader stages private signatures from each proven
+prefix before loading the other registered members. The temporary parser
+can close an unfinished body to extract its header. It never publishes a
+body. When another member supplies a grammar, discovery can advance past
+that call and expose later declarations. An unresolved call with a common
+closing byte under both grammars can be crossed without choosing either
+interpretation for execution. A circular dependency on divergent boundaries
+requires a declaration before the calls. These scans use only the proven
+imports of the file being scanned. Module membership does not import a
+sibling's private dependencies. The registration pass retains authority
+over runtime initialization order.
+
+The opening brace records the selected grammar. A source group contains
+delimiter tokens and the GTI islands. The unit retains the complementary
+prose byte intervals for tooling. Semantic analysis checks the active
+binding and its parameter again before admitting an expansion. See
+[the language contract](../language/execution.md#procedural-expression-macros)
+and [draft RFC 0016](https://github.com/lang-gti-official/rfcs/pull/19).
+
+The lexical cache retains the original independent scan of marked callers.
+Each load reselects their groups with the current imports before accepting
+diagnostics or processing directives. Their processed tokens cannot replace
+that independent row. Parsed-unit, body and expansion keys distinguish the
+selected grammar, even for identical empty groups. Portable body records
+use a zero line tag followed by the source opening offset and the real
+line for source captures. Restoration validates the group and wrapper and
+reconstructs the original token locations. Existing token records keep
+their encoding.
 
 The frontend converts one entry source and its dependency graph into a
 syntax-preserving `Program`, then hands that owned tree to semantic analysis.
@@ -327,8 +360,8 @@ the dependency graph and resolves every import directive for every
 snapshot, so the cache cannot bypass path, overlay, visibility, or active-branch
 authority.
 
-A lexical row whose unit has no configuration directive, lexical diagnostic, or
-token-level loading diagnostic also carries that unit's processed form, which
+A lexical row whose unit has no configuration directive, dependency-selected
+macro input, lexical diagnostic or token-level loading diagnostic also carries that unit's processed form, which
 replaces its raw tokens. No incoming flag set can change such a unit's selected
 syntax. The processed form holds:
 

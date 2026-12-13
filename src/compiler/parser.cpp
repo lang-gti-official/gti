@@ -4688,9 +4688,10 @@ private:
         input->origins.push_back(syntaxInput->origins[i]);
       }
     }
-    // Only procedural macros accept a bare group. Do not speculate on a
-    // typed argument list or synthesize parentheses around the caller's text.
-    if (opening.kind == TokenKind::LEFT_BRACE) {
+    // Bare and source groups have no typed argument alternative. Prose is
+    // absent from the GTI tokens, so parsing them as arguments would lose it.
+    if (opening.kind == TokenKind::LEFT_BRACE ||
+        (begin + 1 < group.end && tokens[begin + 1].proceduralSource)) {
       current = group.end + 1;
       auto call =
           std::make_unique<Call>(std::move(callee), std::move(typeArguments),

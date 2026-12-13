@@ -1,0 +1,10 @@
+// Private macro dependencies run at compile time. Global initializers still run in registration order.
+$ gti run
+stdout: 34
+// The earlier macro demand must not publish answer() to ordinary forward calls.
+$ gti check -D CHECK_FORWARD
+? 65
+stderr: error[GTI-S2057]
+$ cp reverse.toml gti.toml
+$ gti run
+stdout: 43

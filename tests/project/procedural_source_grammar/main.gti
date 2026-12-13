@@ -1,0 +1,2 @@
+import "bridge.gti";
+int main() { return view! { 3 } + view!({ 4 }); }

@@ -3821,12 +3821,12 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
         reportContract(parameter.name,
                        "Macro expression parameter names must be unique.");
     if (stmt.isProceduralMacro()) {
-      if (semanticModel.proceduralInputKind(stmt) !=
-          ProceduralInputKind::Tokens)
-        reportContract(keyword, "A procedural macro requires exactly one "
-                                "std::syntax::tokens parameter and "
-                                "a std::syntax::expr result, without generics, "
-                                "defaults, packs or constraints.");
+      if (!semanticModel.proceduralInputKind(stmt))
+        reportContract(
+            keyword, "A procedural macro requires exactly one "
+                     "std::syntax::tokens or std::syntax::source parameter and "
+                     "a std::syntax::expr result, without generics, "
+                     "defaults, packs or constraints.");
     }
   }
   for (const auto &contract : stmt.functionAttributes()) {
@@ -5419,6 +5419,34 @@ auto SemanticVisitor::Impl::ensureBodyAnalyzed(const FunctionInfo &function)
     exitDeclarationContext(body.owner);
     restoreBodyLocalState(std::move(enclosing));
     currentDeclarationOrder = enclosingOrder;
+    return;
+  }
+  // A private macro and its compile-time helpers can be needed by an
+  // initializer. Complete only the selected dependency, with no authority
+  // to drive the enclosing lexical pass across runtime declarations.
+  if (onDemandBodyAnalysis || declaration->isProceduralMacro()) {
+    if (function.ownerClass ||
+        visitedFunctionDeclarations.contains(declaration) ||
+        !lexicallyReachableFunctions.contains(declaration) ||
+        !(declaration->isConstexpr() || declaration->isProceduralMacro()))
+      return;
+    if (bodiesInProgress.size() >= stagedNestingLimit) {
+      diagnostics.push_back(makeDiagnostic(
+          DiagnosticId::MacroExpansion, declaration->name(),
+          {"Procedural definition dependency nesting limit exceeded."}));
+      return;
+    }
+    auto enclosing = captureBodyLocalState();
+    onDemandBodyAnalysis = true;
+    enterDeclarationContext(function.namespaceScope, function.sourceUnit,
+                            std::nullopt);
+    visitFunctionDecl(*declaration);
+    exitDeclarationContext(std::nullopt);
+    restoreBodyLocalState(std::move(enclosing));
+    // The lexical pass will still assign this declaration its actual order
+    // before skipping its already checked body. A demand must not make a
+    // forward constexpr call legal in an unrelated initializer.
+    declarationOrders.erase(declaration);
     return;
   }
   if (visitedFunctionDeclarations.contains(declaration) ||

@@ -368,9 +368,37 @@ std::optional<SourceSpan> readOrigin(Input &in) {
 // Only contiguous parser captures can be represented by a single lexical
 // interval. Preserve trivia as well as tokens: it is observable to a macro.
 SyntaxCapture lexicalCapture(std::string_view text, std::size_t start,
-                             int firstLine, std::string_view path) {
+                             int firstLine, std::string_view path,
+                             std::optional<std::size_t> sourceOpening) {
   Lexer lexer;
-  auto tokens = lexer.scan(std::string(text), std::string(path));
+  std::string code(text);
+  std::optional<ProceduralGroupScan> source;
+  if (sourceOpening) {
+    source =
+        lexer.scanProceduralGroup(code, std::string(path), *sourceOpening,
+                                  ProceduralInputKind::Source, CompileLimits{});
+    if (source->problem != ProceduralGroupScan::Problem::None)
+      invalid("invalid source macro syntax");
+    // Validate the wrapper and its trivia independently of the chosen group.
+    for (auto i = *sourceOpening + 1; i + 1 < source->offset; ++i)
+      if (code[i] != '\n' && code[i] != '\r')
+        code[i] = ' ';
+  }
+  auto tokens = lexer.scan(std::move(code), std::string(path));
+  if (source) {
+    const std::size_t first = *sourceOpening ? 1 : 0;
+    if (tokens.size() != 3 + 2 * first ||
+        (first && tokens.front().kind != TokenKind::LEFT_PAREN) ||
+        tokens[first].kind != TokenKind::LEFT_BRACE ||
+        tokens[first].position != *sourceOpening ||
+        tokens[first + 1].kind != TokenKind::RIGHT_BRACE ||
+        tokens[first + 1].position + 1 != source->offset)
+      invalid("invalid source macro wrapper");
+    auto &group = source->capture.tokens;
+    auto where =
+        tokens.erase(tokens.begin() + first, tokens.begin() + first + 2);
+    tokens.insert(where, group.begin(), group.end());
+  }
   if (lexer.hadError() || tokens.size() < 3 || tokens.size() > itemLimit)
     invalid("invalid captured macro syntax");
   tokens.pop_back();
@@ -406,8 +434,12 @@ void writeMacroCapture(Output &out, const Call &call) {
   if (capture.tokens.empty())
     invalid("empty macro capture");
   const auto &start = capture.tokens.front();
+  const std::size_t first = start.kind == TokenKind::LEFT_PAREN ? 1 : 0;
+  std::optional<std::size_t> opening;
+  if (capture.tokens.size() > first && capture.tokens[first].proceduralSource)
+    opening = capture.tokens[first].position - capture.start;
   auto expected = lexicalCapture(capture.text, capture.start, start.line,
-                                 start.source.text());
+                                 start.source.text(), opening);
   if (expected.origins != capture.origins ||
       expected.textRanges != capture.textRanges ||
       expected.tokens.size() != capture.tokens.size())
@@ -416,10 +448,17 @@ void writeMacroCapture(Output &out, const Call &call) {
     const auto &token = capture.tokens[i];
     if (token.kind != expected.tokens[i].kind ||
         token.lexeme != expected.tokens[i].lexeme || token.generated ||
+        token.proceduralSource != expected.tokens[i].proceduralSource ||
         token.expansion || token.configurationFlagReference || token.completion)
       invalid("unsupported transformed macro capture");
   }
   out.number(capture.start);
+  // Zero is never a valid source line. It introduces an explicit source
+  // group offset while retaining the existing token-only encoding.
+  if (opening) {
+    out.number(0);
+    out.number(*opening);
+  }
   out.number(start.line);
   out.text(capture.text);
 }
@@ -427,13 +466,20 @@ void readMacroCapture(Input &in, Call &call) {
   auto bang = get<std::optional<Token>>(in);
   if (!bang)
     return;
-  const auto start = in.number(), line = in.number();
+  const auto start = in.number();
+  auto line = in.number();
+  std::optional<std::size_t> opening;
+  if (!line) {
+    opening = in.number();
+    line = in.number();
+  }
   auto text = in.text();
   if (bang->kind != TokenKind::BANG || !line || line > INT_MAX ||
       start > in.extent || text.size() > in.extent - start ||
       !call.leftParen() || call.leftParen()->position != start)
     invalid("invalid macro argument location");
-  auto capture = lexicalCapture(text, start, static_cast<int>(line), in.path);
+  auto capture =
+      lexicalCapture(text, start, static_cast<int>(line), in.path, opening);
   if (capture.tokens.front().kind != call.leftParen()->kind ||
       capture.tokens.back().kind != call.paren().kind ||
       capture.tokens.back().position != call.paren().position)

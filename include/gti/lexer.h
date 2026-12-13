@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gti/compile_limits.h"
 #include "gti/diagnostic.h"
 #include "gti/token.h"
 
@@ -50,13 +51,22 @@ struct StringLiteralEscapeEnd {
   std::size_t written;
 };
 
-struct CompileLimits;
 struct ProceduralGroupScan;
 enum class ProceduralInputKind;
 
 class Lexer {
 public:
   Lexer() = default;
+  // Called just before a marked brace, with only the already scanned prefix.
+  using SourceSelection =
+      std::function<bool(const std::vector<Token> &, std::size_t)>;
+  void selectProceduralSource(SourceSelection selection,
+                              const CompileLimits &limits,
+                              std::function<bool()> cancelled = {}) {
+    sourceSelection = std::move(selection);
+    inputLimits = limits;
+    inputCancelled = std::move(cancelled);
+  }
   void setErrorLimit(std::size_t limit) { errorLimit = limit; }
   Lexer(Lexer &&) = default;
   Lexer(const Lexer &) = delete;
@@ -92,6 +102,13 @@ public:
                    const std::function<void(StringLiteralEscapeEnd)> &onEscape);
 
 private:
+  SourceSelection sourceSelection;
+  CompileLimits inputLimits;
+  std::function<bool()> inputCancelled;
+  ProceduralGroupScan scanGroup(std::size_t opening, ProceduralInputKind kind,
+                                const CompileLimits &limits,
+                                const std::function<bool()> &cancelled,
+                                bool clipped, bool inlineGroup);
   void reset(std::string sourceName = {});
   [[nodiscard]] bool isAtEnd() const;
   bool match(char expected);

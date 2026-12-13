@@ -191,6 +191,10 @@ MirOptimizationCoverage optimizationCoverage(IntrinsicKind intrinsic) {
   case IntrinsicKind::SyntaxText:
   case IntrinsicKind::SyntaxKind:
   case IntrinsicKind::SyntaxAdjacent:
+  case IntrinsicKind::SyntaxRawText:
+  case IntrinsicKind::SyntaxInterpolations:
+  case IntrinsicKind::SyntaxLex:
+  case IntrinsicKind::SyntaxRawSpan:
   case IntrinsicKind::SyntaxSlice:
   case IntrinsicKind::SyntaxGroup:
   case IntrinsicKind::SyntaxSpan:

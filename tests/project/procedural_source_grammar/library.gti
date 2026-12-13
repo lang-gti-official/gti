@@ -1,0 +1,5 @@
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr view(std::syntax::source input) {
+  return std::syntax::parse(std::syntax::lex(input, 1u64, 2u64));
+}

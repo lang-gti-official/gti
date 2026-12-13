@@ -1,0 +1,16 @@
+// Source interpolation preserves caller names and lambda captures under either spelling.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+int main() {
+  int n = 40;
+  auto clicked = view! { <button>Don't miss Café ☕ {[n]() { return n + 1; }}</button> };
+  return view!({ https://example.org {clicked() /* } */ + 1} }) - 42;
+}
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr view(std::syntax::source input) {
+  auto groups = std::syntax::interpolations(input);
+  return std::syntax::parse(std::syntax::slice(groups, 1u64, std::syntax::size(groups) - 1u64));
+}

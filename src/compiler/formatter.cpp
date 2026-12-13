@@ -25,7 +25,9 @@ public:
     }
   }
 
-  FormatResult format(std::string_view source, std::string sourceName) const {
+  FormatResult format(
+      std::string_view source, std::string sourceName,
+      std::span<const std::pair<std::size_t, std::size_t>> prose = {}) const {
     if (options.disableFormat) {
       return {.text = std::string(source)};
     }
@@ -34,8 +36,29 @@ public:
     // UTF-8 and lone carriage returns before scanning, and non-ASCII text
     // outside comments and literals while scanning.
     Lexer validationLexer;
-    static_cast<void>(
-        validationLexer.scan(std::string(source), std::move(sourceName)));
+    std::string code(source);
+    for (auto [begin, end] : prose) {
+      if (begin > end || end > source.size())
+        return {.text = std::string(source)};
+      for (auto i = begin; i < end; ++i)
+        if (code[i] != '\n' && code[i] != '\r')
+          code[i] = ' ';
+    }
+    const auto checked = validationLexer.scan(code, std::move(sourceName));
+    // Standalone formatting has no import graph. If either interpretation
+    // can consume different bytes, leave the buffer alone until a checked
+    // snapshot is available. Never decide a grammar from which parse worked.
+    if (prose.empty() && !opaqueGroups(checked).empty() &&
+        !source_text::firstInvalidUtf8(source) &&
+        !source_text::firstLoneCarriageReturn(source)) {
+      Lexer alternate;
+      alternate.selectProceduralSource([](const auto &, auto) { return true; },
+                                       CompileLimits{});
+      const auto mixed = alternate.scan(code);
+      if (alternate.hadError() || validationLexer.hadError() ||
+          opaqueGroups(mixed) != opaqueGroups(checked))
+        return {.text = std::string(source)};
+    }
     std::vector<Diagnostic> rejections;
     for (const LexDiagnostic &diagnostic : validationLexer.errors()) {
       if (diagnostic.code == "GTI-L0013" || diagnostic.code == "GTI-L0014" ||
@@ -56,7 +79,13 @@ public:
       }
     }
 
-    const std::vector<Lexeme> lexemes = scan(normalizedSource);
+    // Keep original byte offsets and CRLF inside opaque captures. The
+    // layout scanner already treats a carriage return as whitespace.
+    const bool marked =
+        std::any_of(checked.begin(), checked.end(),
+                    [](const Token &t) { return t.kind == TokenKind::BANG; });
+    const std::vector<Lexeme> lexemes =
+        marked ? scan(source, &checked) : scan(normalizedSource);
     const auto delimiters = layoutDelimiters(lexemes);
     const auto methodLayout = methodChainLayout(lexemes, delimiters.closes);
     const std::vector<RequiresBrace> requiresLayout =
@@ -2118,10 +2147,9 @@ private:
     return parameters != nullptr && parameters->kind == Kind::LeftParen;
   }
 
-  static std::vector<Lexeme> scan(std::string_view source) {
-    std::vector<Lexeme> result;
-    Lexer lexer;
-    const auto tokens = lexer.scan(std::string(source));
+  static std::unordered_map<std::size_t, std::size_t>
+  opaqueGroups(const std::vector<Token> &tokens,
+               std::size_t extent = std::string::npos) {
     std::unordered_map<std::size_t, std::size_t> opaque;
     for (std::size_t i = 2; i < tokens.size(); ++i) {
       if (tokens[i].kind != TokenKind::LEFT_BRACE ||
@@ -2134,9 +2162,21 @@ private:
       opaque.emplace(tokens[i].position,
                      group.complete ? tokens[group.end].position +
                                           tokens[group.end].lexeme.size()
-                                    : source.size());
+                                    : extent);
       i = group.end;
     }
+    return opaque;
+  }
+
+  static std::vector<Lexeme> scan(std::string_view source,
+                                  const std::vector<Token> *known = nullptr) {
+    std::vector<Lexeme> result;
+    Lexer lexer;
+    std::vector<Token> scanned;
+    if (!known)
+      scanned = lexer.scan(std::string(source));
+    const auto &tokens = known ? *known : scanned;
+    const auto opaque = opaqueGroups(tokens, source.size());
     std::size_t current =
         source_text::hasUtf8Bom(source) ? source_text::utf8Bom.size() : 0;
 
@@ -3109,6 +3149,12 @@ Formatter::Formatter(FormatOptions options) : options(std::move(options)) {
 
 std::string Formatter::format(std::string_view source) const {
   return FormatterImpl(options).format(source, {}).text;
+}
+
+std::string Formatter::format(
+    std::string_view source,
+    std::span<const std::pair<std::size_t, std::size_t>> prose) const {
+  return FormatterImpl(options).format(source, {}, prose).text;
 }
 
 FormatResult Formatter::formatSource(std::string_view source,

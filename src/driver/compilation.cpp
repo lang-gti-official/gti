@@ -520,7 +520,7 @@ CompilationInputs loadCompilationInputs(
     const CompilationRequest &request, SourceLoader &sourceLoader,
     ProgressObserver *progress,
     const std::unordered_map<std::string, std::string> &overrides) {
-  sourceLoader.setErrorLimit(request.compileLimits().errorLimit);
+  sourceLoader.setCompileLimits(request.compileLimits());
   CompilationInputs inputs;
   std::vector<std::filesystem::path> preludes{
       request.standardLibrary().prelude};

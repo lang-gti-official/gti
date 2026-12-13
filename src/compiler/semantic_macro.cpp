@@ -12,7 +12,7 @@
 namespace lang {
 
 auto SemanticVisitor::Impl::discoverMacroInput(
-    const std::optional<Symbol> &symbol, const Token &invocation) const
+    const std::optional<Symbol> &symbol, const Call &call) const
     -> MacroInputDiscovery {
   using Status = MacroInputDiscovery::Status;
   if (!symbol || symbol->type != SemanticType::Function)
@@ -27,8 +27,39 @@ auto SemanticVisitor::Impl::discoverMacroInput(
         return {Status::InvalidSignature, decl, {}};
       // Use the written invocation's unit even for a generated callee with
       // a definition-owned lookup context.
-      if (sourceUnitFor(decl->name()) == sourceUnitFor(invocation))
+      const auto provider = sourceUnitFor(decl->name());
+      if (provider == sourceUnitFor(call.paren()))
         return {Status::SameUnit, decl, {}};
+      const auto *path = exprAs<QualifiedName>(call.callee().get());
+      const auto *variable = exprAs<Variable>(call.callee().get());
+      const Token &name = path       ? path->name().last()
+                          : variable ? variable->name()
+                                     : call.paren();
+      const auto *context = macroContext(name);
+      const auto requester =
+          context ? context->sourceUnit : sourceUnitFor(name);
+      const auto offset = name.generated && context && context->definition
+                              ? context->definitionOffset
+                              : name.position;
+      const auto visible = [&](SourceUnitId unit, std::size_t position) {
+        return unit == requester
+                   ? position < offset
+                   : !sourceGraph ||
+                         sourceGraph->isVisibleBefore(requester, unit, offset);
+      };
+      if (!visible(provider, decl->name().position))
+        return {Status::NotYetVisible, decl, {}};
+      if (path && requester == currentSourceUnit) {
+        const auto &segments = path->name().segments;
+        const NamePath qualifier(
+            std::vector<Token>(segments.begin(), segments.end() - 1));
+        for (const auto &segment :
+             resolveNamespaceSegments(qualifier, currentNamespace)) {
+          if (const auto *alias = findNamespaceAlias(segment.declaration);
+              alias && !visible(alias->sourceUnit, alias->declaration.position))
+            return {Status::NotYetVisible, decl, {}};
+        }
+      }
       return {Status::Resolved, decl, input};
     }
   }
@@ -52,7 +83,7 @@ auto SemanticVisitor::Impl::analyzeCapturedCall(const Call &call) -> bool {
     return true;
   }
   const auto symbol = resolveExpressionSymbol(call.callee());
-  const auto selected = discoverMacroInput(symbol, call.paren());
+  const auto selected = discoverMacroInput(symbol, call);
   using Status = MacroInputDiscovery::Status;
   const auto *procedural = selected.declaration;
   if (selected.status == Status::Resolved) {
@@ -65,9 +96,10 @@ auto SemanticVisitor::Impl::analyzeCapturedCall(const Call &call) -> bool {
     if (selected.status == Status::Conflict)
       message = "A procedural macro name cannot have overloads or mix with "
                 "functions or typed macros.";
-    else if (selected.status == Status::InvalidSignature ||
-             (selected.status == Status::Resolved &&
-              selected.input != ProceduralInputKind::Tokens))
+    else if (selected.status == Status::NotYetVisible)
+      message = "The procedural macro and its namespace aliases must be "
+                "visible before invocation.";
+    else if (selected.status == Status::InvalidSignature)
       message =
           "The selected procedural macro has no supported input signature.";
     else if (!call.typeArguments().empty() || !call.capturedArguments())
@@ -88,6 +120,10 @@ auto SemanticVisitor::Impl::analyzeCapturedCall(const Call &call) -> bool {
       else if (selected.status == Status::SameUnit)
         message = "The initial procedural macro profile requires an imported "
                   "definition.";
+      else if (tokens[groupStart].proceduralSource !=
+               (selected.input == ProceduralInputKind::Source))
+        message = "The procedural input grammar does not match the resolved "
+                  "signature.";
       else
         return executeProceduralMacro(call, *procedural, groupStart);
     }
@@ -100,6 +136,16 @@ auto SemanticVisitor::Impl::analyzeCapturedCall(const Call &call) -> bool {
   }
   if (!call.capturedArguments())
     return false;
+  const auto &capture = call.capturedArguments()->tokens;
+  const auto opening = braced ? 0u : 1u;
+  if (opening < capture.size() && capture[opening].proceduralSource) {
+    diagnostics.push_back(
+        makeDiagnostic(DiagnosticId::MacroExpansion, capture[opening],
+                       {"The source macro is unavailable in this scope or "
+                        "build configuration."}));
+    currentType = SemanticType::Unknown;
+    return true;
+  }
   if (symbol && symbol->type == SemanticType::Function &&
       std::any_of(symbol->overloads.begin(), symbol->overloads.end(),
                   [](const auto &candidate) {
@@ -166,6 +212,24 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
   }
   noteConstexprAvailabilityObserved();
   const auto complete = [&] {
+    if (function && sourceGraph &&
+        sourceGraph->sameModule(sourceUnitFor(call.paren()),
+                                function->sourceUnit)) {
+      if (bodiesInProgress.contains(&definition)) {
+        reject("Circular dependency between procedural macro definitions in "
+               "this module.");
+        return false;
+      }
+      if (!visitedFunctionDeclarations.contains(&definition)) {
+        const auto before = diagnostics.size();
+        ensureBodyAnalyzed(*function);
+        function = semanticModel.findFunction(definition);
+        if (hasErrorDiagnostics(std::span(diagnostics).subspan(before))) {
+          currentType = SemanticType::Unknown;
+          return false;
+        }
+      }
+    }
     (void)requireBody(&definition);
     if (function && constexprDefinitionsAnalyzed.contains(&definition))
       return true;
@@ -243,6 +307,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       MacroLookupContext{.namespaceScope = function->namespaceScope,
                          .sourceUnit = function->sourceUnit,
                          .definition = true,
+                         .definitionOffset = definition.name().position,
                          .localScopeBegin = scopes.size(),
                          .lexicalLambdaDepth = lambdaDepth,
                          .declarationOrder =
@@ -308,6 +373,9 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       key += std::to_string(value.size()) + ":";
       key += value;
     };
+    const auto grammar =
+        capture.tokens[groupStart].proceduralSource ? "source" : "tokens";
+    part(grammar);
     part(std::to_string(function->id));
     part(std::to_string(currentSourceUnit));
     part(std::to_string(currentClass.value_or(0)));
@@ -367,6 +435,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         portableKey += std::to_string(value.size()) + ":";
         portableKey += value;
       };
+      portablePart(grammar);
       portablePart(std::to_string(function->id));
       portablePart(compileLimitsIdentity(compileLimits));
       portablePart(written.text);
@@ -1459,6 +1528,7 @@ auto SemanticVisitor::Impl::analyzeMacroCall(const Call &writtenCall,
       MacroLookupContext{.namespaceScope = function->namespaceScope,
                          .sourceUnit = function->sourceUnit,
                          .definition = true,
+                         .definitionOffset = definition.name().position,
                          .localScopeBegin = scopes.size(),
                          .lexicalLambdaDepth = lambdaDepth,
                          .declarationOrder =

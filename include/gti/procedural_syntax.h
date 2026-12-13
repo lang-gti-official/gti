@@ -22,6 +22,7 @@ enum class SyntaxCategory {
   Span,
   Binding,
   DecodedString,
+  Source,
   Count
 };
 template <SyntaxCategory Category> class SyntaxHandle {
@@ -88,6 +89,8 @@ public:
   SyntaxArena(const SyntaxArena &) = delete;
   SyntaxArena &operator=(const SyntaxArena &) = delete;
   SyntaxTokens capture(SyntaxCapture input);
+  SyntaxTokens lex(SyntaxTokens input, std::size_t begin, std::size_t end);
+  SyntaxSpan rawSpan(SyntaxTokens input, std::size_t begin, std::size_t end);
   [[nodiscard]] std::size_t size(SyntaxTokens input) const;
   [[nodiscard]] Token token(SyntaxTokens input, std::size_t index) const;
   [[nodiscard]] std::string text(SyntaxTokens input) const;

@@ -281,7 +281,7 @@ MIR_LABELED_RECORD(SwitchCaseValue, SWITCH_CASE_VALUE_MEMBERS)
 #undef SWITCH_CASE_VALUE_MEMBERS
 MIR_RECEIPT_FIELDS(SynchronizationOperation, kind, order, failureOrder)
 MIR_RECEIPT_FIELDS(Token, kind, numericSuffix, sourceLength, lexeme, literal,
-                   position, line, source, completion, generated, expansion,
+                   position, line, source, completion, generated, proceduralSource, expansion,
                    leadingDocumentationMarkdown, configurationFlagDefined,
                    configurationFlagReference)
 MIR_RECEIPT_FIELDS(CallableOwnedTransport, kind, destinationType, field)

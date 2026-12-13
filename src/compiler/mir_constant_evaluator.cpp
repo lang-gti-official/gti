@@ -120,12 +120,15 @@ public:
       }
       const auto *entry = program.findFunctionInstance(root);
       if (!entry || !entry->proceduralFunction ||
-          entry->parameterTypes !=
-              std::vector<SemanticType>{procedural->types[0]} ||
+          entry->parameterTypes.size() != 1 ||
+          (entry->parameterTypes.front() != procedural->types[0] &&
+           entry->parameterTypes.front() != procedural->types[5]) ||
           entry->returnType != procedural->types[1])
-        throw SyntaxError(
-            "Procedural MIR requires a tokens-to-expression root.");
-      const auto input = syntaxValue(procedural->input);
+        throw SyntaxError("Procedural MIR requires a tokens or source "
+                          "parameter and an expression result.");
+      const auto input = entry->parameterTypes.front() == procedural->types[5]
+                             ? syntaxValue(RawSource{procedural->input})
+                             : syntaxValue(procedural->input);
       const std::array<ConstantValue, 1> arguments{input};
       output.execution = run({MirBodyKind::Function, root}, arguments, {});
       if (output.execution && output.execution.value) {
@@ -4154,8 +4157,12 @@ private:
     return found == slots->second.end() ? 0 : found->second;
   }
 
-  using SyntaxValue = std::variant<SyntaxTokens, SyntaxExpression, SyntaxSpan,
-                                   SyntaxBinding, SyntaxDecodedString>;
+  struct RawSource {
+    SyntaxTokens capture;
+  };
+  using SyntaxValue =
+      std::variant<SyntaxTokens, SyntaxExpression, SyntaxSpan, SyntaxBinding,
+                   SyntaxDecodedString, RawSource>;
   bool syntaxType(const SemanticType &type) const {
     return procedural &&
            std::find(procedural->types.begin(), procedural->types.end(),
@@ -4207,6 +4214,22 @@ private:
     case IntrinsicKind::SyntaxAdjacent:
       parameters = {tokensType, indexType};
       resultType = SemanticType::Bool;
+      break;
+    case IntrinsicKind::SyntaxRawText:
+      parameters = {types[5]};
+      resultType = SemanticType::StringView;
+      break;
+    case IntrinsicKind::SyntaxInterpolations:
+      parameters = {types[5]};
+      resultType = tokensType;
+      break;
+    case IntrinsicKind::SyntaxLex:
+      parameters = {types[5], indexType, indexType};
+      resultType = tokensType;
+      break;
+    case IntrinsicKind::SyntaxRawSpan:
+      parameters = {types[5], indexType, indexType};
+      resultType = spanType;
       break;
     case IntrinsicKind::SyntaxSlice:
       parameters = {tokensType, indexType, indexType};
@@ -4328,6 +4351,27 @@ private:
                   to_string(arena.token(tokens(0), index(1)).kind))};
     case IntrinsicKind::SyntaxAdjacent:
       return {.value = arena.adjacent(tokens(0), index(1))};
+    case IntrinsicKind::SyntaxRawText: {
+      auto raw = arena.text(syntaxHandle<RawSource>(argument(0)).capture);
+      if (raw.size() < 2 || raw.front() != '{' || raw.back() != '}')
+        throw SyntaxError("Invalid source capture.");
+      if (!charge(raw.size()))
+        throw SyntaxLimitError(&CompileLimits::constexprSteps,
+                               "Procedural constexpr-steps limit exceeded.");
+      return {.value = raw.substr(1, raw.size() - 2)};
+    }
+    case IntrinsicKind::SyntaxInterpolations: {
+      const auto all = syntaxHandle<RawSource>(argument(0)).capture;
+      return {.value = syntaxValue(arena.slice(all, 1, arena.size(all) - 1))};
+    }
+    case IntrinsicKind::SyntaxLex:
+      return {.value = syntaxValue(
+                  arena.lex(syntaxHandle<RawSource>(argument(0)).capture,
+                            index(1), index(2)))};
+    case IntrinsicKind::SyntaxRawSpan:
+      return {.value = syntaxValue(
+                  arena.rawSpan(syntaxHandle<RawSource>(argument(0)).capture,
+                                index(1), index(2)))};
     case IntrinsicKind::SyntaxSlice:
       return {.value = syntaxValue(arena.slice(tokens(0), index(1), index(2)))};
     case IntrinsicKind::SyntaxGroup:

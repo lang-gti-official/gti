@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gti/compile_limits.h"
 #include "gti/configuration_flags.h"
 #include "gti/diagnostic.h"
 #include "gti/frontend_cache.h"
@@ -83,6 +84,12 @@ public:
     archivedPackage = std::move(inputs);
   }
   void setErrorLimit(std::size_t limit) { errorLimit = limit; }
+  void setCompileLimits(CompileLimits limits,
+                        std::function<bool()> cancelled = {}) {
+    inputLimits = limits;
+    errorLimit = limits.errorLimit;
+    inputCancelled = std::move(cancelled);
+  }
   [[nodiscard]] bool hadError() const;
 
   [[nodiscard]] const std::vector<SourceDiagnostic> &errors() const;
@@ -148,6 +155,9 @@ private:
               std::string code = "GTI-I0000");
 
   std::shared_ptr<const ArchivedPackageInputs> archivedPackage;
+  std::shared_ptr<class ProceduralInputs> proceduralInputs;
+  CompileLimits inputLimits;
+  std::function<bool()> inputCancelled;
   std::size_t errorLimit = 0;
   std::vector<SourceDiagnostic> diagnostics;
   SourceGraph graph;

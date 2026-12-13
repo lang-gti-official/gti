@@ -3,6 +3,7 @@
 #include "gti/compile_limits.h"
 #include "gti/syntax_capture.h"
 
+#include "diagnostic_registry.h"
 #include "source_text.h"
 
 #include <algorithm>
@@ -103,11 +104,25 @@ Lexer::scanProceduralGroup(std::string unit, std::string name,
   source = std::move(unit);
   current = opening;
   line = lineAt(opening);
+  return scanGroup(opening, kind, limits, cancelled, clipped, false);
+}
+
+ProceduralGroupScan Lexer::scanGroup(std::size_t opening,
+                                     ProceduralInputKind kind,
+                                     const CompileLimits &limits,
+                                     const std::function<bool()> &cancelled,
+                                     bool clipped, bool inlineGroup) {
+  using Problem = ProceduralGroupScan::Problem;
+  const auto base = tokens.size();
+  const auto priorErrors = diagnostics.size();
+  std::size_t proseStart = opening + 1;
   std::vector<TokenKind> closers;
   ProceduralGroupScan result{Problem::None, opening, {}, {}};
   bool quoted = false;
   const bool mixed = kind == ProceduralInputKind::Source;
   while (!isAtEnd()) {
+    if (current - opening >= limits.syntaxBytes)
+      return {Problem::Bytes, current, {}, {}};
     if (cancelled && cancelled())
       return {Problem::Cancelled, current, {}, {}};
     start = current;
@@ -126,20 +141,26 @@ Lexer::scanProceduralGroup(std::string unit, std::string name,
         quoted = !quoted;
       if (quoted || (ch != '{' && ch != '}'))
         continue;
+      if (collectCompletionExclusions)
+        completionExclusions.emplace_back(proseStart, current);
       addToken(ch == '{' ? TokenKind::LEFT_BRACE : TokenKind::RIGHT_BRACE);
     } else {
       const auto before = tokens.size();
       scanToken();
-      if (hadError()) {
+      if (diagnostics.size() != priorErrors) {
         if (clipped && isAtEnd())
           return {Problem::Bytes, current, {}, {}};
-        return {
-            Problem::InvalidSource, diagnostics.front().primary.start, {}, {}};
+        return {Problem::InvalidSource,
+                diagnostics[priorErrors].primary.start,
+                {},
+                {}};
       }
       if (tokens.size() == before)
         continue;
     }
-    if (tokens.size() > limits.syntaxTokens)
+    if (current - opening > limits.syntaxBytes)
+      return {Problem::Bytes, current, {}, {}};
+    if (tokens.size() - base > limits.syntaxTokens)
       return {Problem::Tokens, start, {}, {}};
     const auto token = tokens.back().kind;
     if (syntaxDirective(token))
@@ -148,7 +169,9 @@ Lexer::scanProceduralGroup(std::string unit, std::string name,
     if (close != TokenKind::END_OF_FILE) {
       if (closers.size() >= limits.syntaxDepth)
         return {Problem::Depth, start, {}, {}};
-      if (mixed && closers.size() == 1)
+      if (mixed && closers.empty())
+        tokens.back().proceduralSource = true;
+      if (mixed && closers.size() == 1 && !inlineGroup)
         result.interpolations.emplace_back(tokens.size() - 1, 0);
       closers.push_back(close);
     } else if (token == TokenKind::RIGHT_BRACE ||
@@ -157,10 +180,17 @@ Lexer::scanProceduralGroup(std::string unit, std::string name,
       if (closers.empty() || closers.back() != token)
         return {Problem::Mismatched, start, {}, {}};
       closers.pop_back();
-      if (mixed && closers.size() == 1)
-        result.interpolations.back().second = tokens.size();
+      if (mixed && closers.size() == 1) {
+        proseStart = current;
+        if (!inlineGroup)
+          result.interpolations.back().second = tokens.size();
+      }
       if (!closers.empty())
         continue;
+      if (inlineGroup) {
+        result.offset = current;
+        return result;
+      }
       const auto group =
           std::string_view(source).substr(opening, current - opening);
       if (const auto invalid = source_text::firstInvalidUtf8(group))
@@ -202,6 +232,40 @@ std::vector<Token> Lexer::scan(std::string sourceText, std::string sourceName) {
 
   while (!isAtEnd() && !errorLimitReached(diagnostics, errorLimit)) {
     start = current;
+    if (sourceSelection && peek() == '{' && tokens.size() >= 2) {
+      const auto end =
+          tokens.size() - (tokens.back().kind == TokenKind::LEFT_PAREN);
+      if (end >= 2 && tokens[end - 1].kind == TokenKind::BANG &&
+          tokens[end - 2].kind == TokenKind::IDENTIFIER &&
+          sourceSelection(tokens, end - 2)) {
+        const auto before = diagnostics.size();
+        const auto group = scanGroup(current, ProceduralInputKind::Source,
+                                     inputLimits, inputCancelled, false, true);
+        using Problem = ProceduralGroupScan::Problem;
+        if (group.problem == Problem::None)
+          continue;
+        if (diagnostics.size() == before) {
+          const SourceSpan at{this->sourceName.text(), group.offset,
+                              std::min(source.size(), group.offset + 1), line};
+          if (group.problem == Problem::Directive)
+            diagnostics.push_back(
+                makeDiagnostic(DiagnosticId::CapturedSyntaxDirective, at));
+          else if (group.problem == Problem::Bytes ||
+                   group.problem == Problem::Tokens ||
+                   group.problem == Problem::Depth)
+            diagnostics.push_back(
+                makeDiagnostic(DiagnosticId::MacroExpansion, at,
+                               {"Source input exceeds the configured "
+                                "procedural syntax limit."}));
+          else
+            diagnostics.push_back(
+                makeDiagnostic(DiagnosticId::UnbalancedProceduralInput, at));
+        }
+        // No suffix of an unfinished capture can become a directive.
+        start = current = source.size();
+        break;
+      }
+    }
     scanToken();
   }
 

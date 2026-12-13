@@ -364,6 +364,8 @@ struct Token {
   TokenSourceName source;
   bool completion = false;
   bool generated = false;
+  // Only set on an opening brace scanned with the source grammar.
+  bool proceduralSource = false;
   // Nonzero on tokens of an AST copy made by compile-time expansion
   // (`constexpr for`); together with the source span it distinguishes the
   // declarations of one copy from those of another and of the original.

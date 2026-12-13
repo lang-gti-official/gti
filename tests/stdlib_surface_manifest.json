@@ -9283,11 +9283,15 @@
       "status": "executable",
       "operations": [
         "std::syntax::fresh",
+        "std::syntax::interpolations",
         "std::syntax::join",
         "std::syntax::keyword",
+        "std::syntax::lex",
         "std::syntax::location",
         "std::syntax::parse",
         "std::syntax::punctuation",
+        "std::syntax::raw_span",
+        "std::syntax::raw_text",
         "std::syntax::read_string_literal",
         "std::syntax::reference",
         "std::syntax::size",
@@ -9305,6 +9309,7 @@
         "caller expression",
         "fresh generated local",
         "decoded literal and mapped source range",
+        "source text, interpolations and selected UTF-8 ranges",
         "move-only destructor-bearing expression"
       ],
       "evidence": [

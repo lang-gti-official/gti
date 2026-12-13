@@ -1628,7 +1628,9 @@ FrontendResult Frontend::analyze(
   SourceLoader sourceLoader(options.workMetrics, options.cache,
                             &options.sourceGenerations, &options.sourceDigests,
                             frontendCacheContext);
-  sourceLoader.setErrorLimit(options.limits.errorLimit);
+  sourceLoader.setCompileLimits(options.limits, [&] {
+    return options.cancellation && options.cancellation->load();
+  });
   const auto sourceLoadStart = std::chrono::steady_clock::now();
   {
     const PhaseTimeScope timeScope("gti-source-load");

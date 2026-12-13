@@ -5222,6 +5222,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         // the matching text-contract rule). The view it returns holds no
         // dependency, as a string literal does not.
         if ((instruction.intrinsic == IntrinsicKind::SyntaxText ||
+             instruction.intrinsic == IntrinsicKind::SyntaxRawText ||
              instruction.intrinsic == IntrinsicKind::SyntaxKind) &&
             instruction.info.type == SemanticType::StringView) {
           produced = empty();
@@ -5382,6 +5383,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
       // names are static program text.
       if (!produced && instruction.kind == MirInstructionKind::Call &&
           (instruction.intrinsic == IntrinsicKind::SyntaxText ||
+           instruction.intrinsic == IntrinsicKind::SyntaxRawText ||
            instruction.intrinsic == IntrinsicKind::SyntaxKind ||
            instruction.intrinsic == IntrinsicKind::SyntaxStringValue ||
            instruction.intrinsic == IntrinsicKind::SourceFileName ||

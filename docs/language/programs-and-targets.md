@@ -194,8 +194,11 @@ equivalent to `#if defined(NAME)`; `#ifndef NAME` is equivalent to
 `#if !defined(NAME)`. Conditions compose target comparisons and `defined(...)`
 with `!`, `&&`, `||`, and parentheses using ordinary boolean precedence.
 
-Every branch is parsed and must be syntactically valid; only the selected
-branch participates in semantic analysis, HIR/MIR lowering, and execution.
+Every branch is parsed and must be syntactically valid. Only the selected
+branch participates in semantic analysis, HIR/MIR lowering and execution.
+To delimit [procedural input](execution.md#procedural-expression-macros),
+the loader also examines reachable, inactive macro signatures and their
+parameter aliases. This grants no visibility to inactive declarations.
 Conditional compilation is not a textual macro processor and no directive
 lowers to a native preprocessor directive.
 

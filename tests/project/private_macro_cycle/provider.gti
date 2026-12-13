@@ -1,0 +1,5 @@
+module api;
+import std.syntax;
+#macro(proc) std::syntax::expr view(std::syntax::source input) {
+  return other! { 1 };
+}
