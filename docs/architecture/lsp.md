@@ -215,6 +215,14 @@ Other findings remain until their owning checks run. A corrected name
 can therefore disappear from the editor before MIR checks the document and its
 callers. Exact restoration of a verified buffer still restores its warnings.
 
+When a previous full check stopped at the primary type check, the editor
+records that origin on its errors. A clean `typeChecking` result can retract
+the set if the root has a verified baseline with current inputs and every
+previous diagnostic belongs to that check and the edited file. This also covers semantic errors from parser recovery. Looking at the
+diagnostic phase alone would be insufficient because instantiation and MIR
+can issue semantic diagnostics too. A warning or a later finding prevents
+this replacement.
+
 The worker performs the ordinary configured analysis and its verification
 fallbacks. It hands an owned diagnostic list to a publisher outside crash
 recovery and continues checking. On open, once the compiler registers the
@@ -261,6 +269,21 @@ another file no longer displaces the edited root's recovery state. Editing a
 different verified root transfers ownership to that root. Dependency and
 project changes invalidate the baseline. Newer edits cancel earlier queries,
 and publication checks the document generation.
+
+A completed type environment can also serve local type queries if MIR
+rejected only imported code. Every error, related location and repair must
+be in a known source outside the edited file. In this case the query cannot
+issue a borrow proof or label an undo as verified. The full check still owns
+the dependency errors. An undo restores their original locations, while a
+different edit cannot resurrect a finding dropped by a later full check.
+The server releases this extra type environment once the new root passes
+primary checking so it need not coexist with the next program's HIR and MIR.
+
+For a concrete body, the compiler can report overload candidates and field
+spelling suggestions using declarations in unchanged dependencies or before
+the edited body. The field replacement must match the original declaration
+and edit just the failed name. A related declaration after the body could
+have moved, so the complete frontend supplies that diagnostic.
 
 In a generic function or method, the query enters the same type-parameter
 and requirement scopes used to check the original definition. It can report
@@ -1041,6 +1064,12 @@ is already running, that first edit can run as soon as cancellation frees the
 slot. A request cancelled during project resolution skips source loading and
 parsing. The scheduler still enforces the same memory budget, one active
 analysis per document and any explicitly pinned update delay.
+
+After a completed analysis, the first single-line edit from a progressive
+client can start immediately if no foreground body query is available.
+If the query declines, it wakes the matching pending analysis. Further edits
+before completion coalesce normally. A successful foreground query leaves
+the background delay intact.
 
 Ordinarily an edit-triggered analysis waits for the document's median recent analysis
 time, bounded to 50-150 ms, and every further edit restarts the wait, so a

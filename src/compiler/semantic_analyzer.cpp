@@ -329,6 +329,30 @@ SemanticVisitor::Impl::diagnoseEditedBody(
   const auto localEvidence = [&](const Diagnostic &d) {
     if (d.related.empty() && d.fixes.empty())
       return true;
+    if (!generic && !d.localNameRepair) {
+      // Candidate and field declarations can come from the retained catalog.
+      // A later declaration in this file may have shifted, even when the
+      // spelling is unchanged. Never index its old location in edited text.
+      const auto stable = [&](const SourceSpan &span) {
+        const auto *text = input.sources.find(span.source);
+        return text && span.start <= span.end && span.end <= text->size() &&
+               (span.source != checked.source || span.end <= checked.start);
+      };
+      if (!std::ranges::all_of(d.related, stable, &RelatedDiagnostic::span))
+        return false;
+      if (d.fixes.empty())
+        return true;
+      // A field spelling suggestion edits exactly the failed name. Check
+      // its target spelling against the unchanged declaration as well.
+      if (d.related.size() != 1 || d.fixes.size() != 1 ||
+          d.fixes.front().span != d.primary ||
+          d.primary.start < checked.start || d.primary.end > checked.end)
+        return false;
+      const auto &span = d.related.front().span;
+      return std::string_view(*input.sources.find(span.source))
+                 .substr(span.start, span.end - span.start) ==
+             d.fixes.front().replacement;
+    }
     if (!d.localNameRepair || d.related.size() != 1 || d.fixes.size() != 1 ||
         d.fixes.front().span != d.primary)
       return false;

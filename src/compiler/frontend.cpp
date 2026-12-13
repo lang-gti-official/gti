@@ -2431,6 +2431,7 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
     if (!result.sourceValid || !result.semanticValid ||
         options.completionOffset ||
         options.stopAfter == FrontendPhase::Semantics) {
+      result.stoppedAtPrimaryCheck = attempt == 0 && !options.completionOffset;
       result.semantics = semantic.takeModel();
       applyAuditPolicy();
       return result;
@@ -3015,8 +3016,35 @@ std::shared_ptr<const EditorBodyDiagnostics> EditorBodyDiagnostics::takeFrom(
     const std::shared_ptr<FrontendResult> &snapshot) {
   if (!snapshot)
     return {};
-  if (!snapshot->bodyQueryContext || !snapshot->canGenerateCode() ||
-      hasErrorDiagnostics(snapshot->diagnostics) || snapshot->cancelled) {
+  // A late MIR rejection still has a complete type environment. Only
+  // admit it when the rejection is wholly outside the edited source.
+  const auto importedRejection = [&] {
+    if (!snapshot->mirBorrowRejected || !snapshot->sourceValid ||
+        !snapshot->syntaxValid || !snapshot->hirValid ||
+        !snapshot->failureMetadataValid || snapshot->hadSuppressedDiagnostics ||
+        !hasErrorDiagnostics(snapshot->diagnostics))
+      return false;
+    const auto &graph = snapshot->sourceGraph;
+    const auto *unit = graph.findUnit(graph.entryUnit());
+    if (!unit)
+      return false;
+    const auto path = unit->path.string();
+    const auto external = [&](const SourceSpan &span) {
+      return !span.source.empty() && span.source != path &&
+             snapshot->sources.find(span.source);
+    };
+    return std::ranges::all_of(snapshot->diagnostics, [&](const auto &d) {
+      return d.severity != DiagnosticSeverity::Error ||
+             (d.phase == DiagnosticPhase::Semantics && external(d.primary) &&
+              std::ranges::all_of(d.related, external,
+                                  &RelatedDiagnostic::span) &&
+              std::ranges::all_of(d.fixes, external, &FixIt::span));
+    });
+  };
+  if (!snapshot->bodyQueryContext || snapshot->cancelled ||
+      ((!snapshot->canGenerateCode() ||
+        hasErrorDiagnostics(snapshot->diagnostics)) &&
+       !importedRejection())) {
     snapshot->bodyQueryContext.reset();
     return {};
   }
@@ -3181,7 +3209,7 @@ std::optional<std::vector<Diagnostic>> EditorBodyDiagnostics::checkEdit(
                            *prior,
                            *changed,
                            {}};
-  if (borrowProof && !parser.hadError()) {
+  if (borrowProof && baseline->mirValid && !parser.hadError()) {
     input.verify =
         [&](const SemanticModel &model, SemanticInstanceProvider &provider,
             FunctionId root) -> std::optional<std::vector<Diagnostic>> {

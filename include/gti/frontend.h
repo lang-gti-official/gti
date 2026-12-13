@@ -262,6 +262,9 @@ struct FrontendResult {
   // source-language (Semantics-phase) errors, so semanticValid is false too;
   // this records that the rejection came from MIR rather than semantics.
   bool mirBorrowRejected = false;
+  // The completed diagnostic set came entirely from loading, parsing and
+  // primary type checking. Later checks can also emit Semantics errors.
+  bool stoppedAtPrimaryCheck = false;
   bool confirmedWithLibraryBodies = false;
 
   [[nodiscard]] bool
@@ -297,7 +300,7 @@ private:
   std::shared_ptr<const SemanticVisitor> bodyQueryContext;
 };
 
-// An edited body can be type-checked against a verified declaration
+// An edited body can be type-checked against a completed declaration
 // environment. The context and the snapshot whose identities it uses have
 // one owner. A partial result is for editor diagnostics only.
 class EditorBodyDiagnostics {
@@ -305,6 +308,11 @@ public:
   static std::shared_ptr<const EditorBodyDiagnostics>
   takeFrom(const std::shared_ptr<FrontendResult> &snapshot);
   [[nodiscard]] bool matchesSource(std::string_view source) const;
+  // Only dependencies use these retained locations. The root must always
+  // be indexed against the text supplied to check().
+  [[nodiscard]] const SourceManager &baselineSources() const {
+    return baseline->sources;
+  }
   std::optional<std::vector<Diagnostic>>
   check(const std::string &source, const std::atomic<bool> *cancel = nullptr,
         bool *borrowProof = nullptr) const;

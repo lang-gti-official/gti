@@ -245,6 +245,7 @@ struct LspDiagnostic {
   std::string repairSnapshot;
   std::shared_ptr<const RepairInputs> earlyRepairInputs;
   bool provisionalLookup = false;
+  bool primaryError = false;
 };
 
 // Bind only diagnostics proved by this publication. A retained diagnostic
@@ -947,10 +948,10 @@ private:
       const auto *found = sources.find(span.source);
       const bool root = span.source.empty() || span.source == rootPath;
       std::string_view bytes;
-      if (found)
-        bytes = *found;
-      else if (root)
+      if (root)
         bytes = rootSource;
+      else if (found)
+        bytes = *found;
       auto text = std::make_shared<const std::string>(bytes);
       it = indexed
                .emplace(span.source,
@@ -1980,6 +1981,7 @@ struct CheckedDeclarations {
 };
 
 struct DocumentAnalysis {
+  bool primaryClean = false;
   std::vector<lang::HoverInfo> declarationHovers;
   std::shared_ptr<const lang::EditorBodyDiagnostics> bodyContext;
   std::vector<LspDiagnostic> diagnostics;
@@ -2011,6 +2013,7 @@ struct ParsedDocument {
 };
 
 struct BodyBaseline {
+  bool importedRejection = false;
   std::string uri;
   std::string path;
   std::shared_ptr<const lang::EditorBodyDiagnostics> context;
@@ -4651,6 +4654,17 @@ private:
     lastBodyBorrowProof = false;
   }
 
+  // Only the first small edit after a completed analysis can start early.
+  // A second keystroke before completion still coalesces with the burst.
+  bool settledEditLocked(const AnalysisRequest &request) const {
+    if (fixedUpdateDebounce || !request.singleLineProgressiveEdit ||
+        request.trigger != AnalysisTrigger::DocumentChanged)
+      return false;
+    const auto prior = analysisSnapshots.find(request.uri);
+    return prior != analysisSnapshots.end() &&
+           prior->second.generation + 1 == request.generation;
+  }
+
   void runBodyWorker() {
     while (true) {
       BodyEdit request;
@@ -4678,7 +4692,7 @@ private:
       // The full frontend is scheduled independently, even if the foreground
       // query cannot answer, is superseded, or reaches a compiler limit.
       std::optional<std::vector<lang::Diagnostic>> answer;
-      const bool verified = baseline->context->matchesSource(request.source);
+      const bool restored = baseline->context->matchesSource(request.source);
       bool reproduced = false;
       bool borrowProof = false;
       try {
@@ -4688,7 +4702,7 @@ private:
         // A recovery pass may diagnose both a missing expression and the
         // resulting incomplete function. Only retire its published set if
         // the same isolated checker can account for every diagnostic.
-        if (answer && recovery && !verified)
+        if (answer && recovery && !restored)
           reproduced = baseline->context->reproducesRecovery(
               recovery->source, recovery->diagnostics,
               request.cancellation.get());
@@ -4697,8 +4711,19 @@ private:
       } catch (...) {
         std::cerr << "Body diagnostic query failed with an unknown exception\n";
       }
-      if (!answer)
+      if (!answer) {
+        // The foreground checker declined. The full frontend is the only
+        // source of diagnostics for this edit, so release its first slot.
+        std::lock_guard lock(stateMutex);
+        const auto pending = pendingAnalyses.find(request.uri);
+        if (pending != pendingAnalyses.end() &&
+            pending->second.generation == request.generation &&
+            settledEditLocked(pending->second)) {
+          pending->second.readyAt = SteadyClock::now();
+          analysisCondition.notify_one();
+        }
         continue;
+      }
       const std::lock_guard publicationLock(analysisPublicationMutex);
       std::vector<DiagnosticPublication> publications;
       {
@@ -4726,7 +4751,7 @@ private:
                                 }) &&
             std::ranges::equal(previous->second, recovery->diagnostics, {},
                                &LspDiagnostic::diagnostic);
-        if (!verified && !ownsRecovery &&
+        if (!restored && !ownsRecovery &&
             !std::ranges::equal(previous->second, lastBodyDiagnostics, {},
                                 &LspDiagnostic::diagnostic))
           continue;
@@ -4740,14 +4765,21 @@ private:
           const auto inRoot = [&](const auto &location) {
             return location.uri == request.uri;
           };
-          if (verified ||
+          // A completed type error can have stopped the full pass before
+          // MIR. Do not bring back imported errors for different root text.
+          if (!restored && baseline->importedRejection &&
+              d.diagnostic.severity == lang::DiagnosticSeverity::Error &&
+              std::ranges::find(previous->second, d.diagnostic,
+                                &LspDiagnostic::diagnostic) ==
+                  previous->second.end())
+            continue;
+          if (restored ||
               (!inRoot(d) && !std::ranges::any_of(d.related, inRoot) &&
                !std::ranges::any_of(d.fixes, inRoot)))
             current.push_back(d);
         }
-        lang::SourceManager source;
-        source.set(baseline->path, request.source);
-        DiagnosticConverter converter(source, baseline->path, request.uri,
+        DiagnosticConverter converter(baseline->context->baselineSources(),
+                                      baseline->path, request.uri,
                                       request.source);
         for (const auto &d : *answer)
           current.push_back(converter.convert(d));
@@ -4769,9 +4801,9 @@ private:
       }
       std::string_view stage;
       if (progressiveOpenDiagnostics)
-        stage = verified      ? "verifiedRestoration"
-                : borrowProof ? "borrowChecking"
-                              : "bodyChecking";
+        stage = restored && !baseline->importedRejection ? "verifiedRestoration"
+                : borrowProof                            ? "borrowChecking"
+                                                         : "bodyChecking";
       publish(std::move(publications), stage);
     }
   }
@@ -4812,10 +4844,13 @@ private:
         // document, whose result would only be discarded.
         // Rechecking an applied compiler fix is interactive: the client
         // needs the updated diagnostics as soon as the compiler proves them.
-        request.readyAt = (replacesOpen || request.appliedPublishedFix) &&
-                                  !fixedUpdateDebounce
-                              ? now
-                              : now + updateDebounceLocked(request.uri);
+        const bool noBodyQuery =
+            !pendingBodyQuery || pendingBodyQuery->uri != request.uri;
+        const bool immediate = ((replacesOpen || request.appliedPublishedFix) &&
+                                !fixedUpdateDebounce) ||
+                               (noBodyQuery && settledEditLocked(request));
+        request.readyAt =
+            immediate ? now : now + updateDebounceLocked(request.uri);
         break;
       }
       case AnalysisTrigger::Opened:
@@ -5236,6 +5271,7 @@ private:
                     }))
               return;
             if (!declaration && !lookup && checked.semanticValid) {
+              packet->primaryClean = diagnostics.empty();
               packet->declarationHovers =
                   lang::LanguageQueries().declarationHovers(checked, model);
             }
@@ -5459,6 +5495,12 @@ private:
           ++it;
         }
       }
+      // A type-only context can help across a failed edit and repair. Once
+      // the new root has passed primary checking, retire that old graph
+      // before allocating HIR and MIR for the entire application.
+      if (checked.primaryClean && bodyBaseline &&
+          bodyBaseline->uri == request.uri && bodyBaseline->importedRejection)
+        forgetBodyBaselineLocked();
       if (diagnosticStage && progressiveOpenDiagnostics) {
         auto &previous = diagnosticsByRoot[request.uri];
         const bool initial = request.trigger == AnalysisTrigger::Opened &&
@@ -5481,12 +5523,28 @@ private:
         const bool confirmedRepair = lookup && request.editedRange &&
                                      request.editedRange->requiredLocal &&
                                      checked.diagnostics.empty();
+        // Only a completed clean primary check can replace a previous
+        // primary rejection. A Semantics phase tag alone is insufficient:
+        // generic instantiation and MIR also produce semantic errors.
+        const bool repairedPrimary =
+            request.trigger == AnalysisTrigger::DocumentChanged &&
+            checked.primaryClean && checked.diagnostics.empty() &&
+            !previous.empty() && bodyBaseline &&
+            bodyBaseline->uri == request.uri &&
+            !bodyBaseline->importedRejection &&
+            sourceInputsCurrentLocked(bodyBaseline->dependencies,
+                                      bodyBaseline->documentGenerations,
+                                      bodyBaseline->inputs) &&
+            std::ranges::all_of(previous, [&](const LspDiagnostic &d) {
+              return d.uri == request.uri && d.primaryError;
+            });
         const auto owned = [&](const LspDiagnostic &d) {
-          return lookup && request.priorLookup &&
-                 (d.provisionalLookup || replacedSpelling || confirmedRepair ||
-                  (request.trigger == AnalysisTrigger::DependencyChanged &&
-                   checked.diagnostics.empty())) &&
-                 d.diagnostic == *request.priorLookup;
+          return repairedPrimary ||
+                 (lookup && request.priorLookup &&
+                  (d.provisionalLookup || replacedSpelling || confirmedRepair ||
+                   (request.trigger == AnalysisTrigger::DependencyChanged &&
+                    checked.diagnostics.empty())) &&
+                  d.diagnostic == *request.priorLookup);
         };
         const auto currentRange = [&](const auto &location) {
           if (location.uri == request.uri)
@@ -5611,20 +5669,33 @@ private:
             diagnostic.repairSnapshot =
                 request.uri + ":" + std::to_string(request.generation);
         }
-        std::shared_ptr<const BodyBaseline> verifiedBody;
+        std::shared_ptr<const BodyBaseline> retainedBody;
         if (analysis.bodyContext && analysis.frontend &&
-            analysis.frontend->mirValid &&
-            std::ranges::none_of(analysis.diagnostics, [](const auto &d) {
-              return d.diagnostic.severity == lang::DiagnosticSeverity::Error;
+            std::ranges::none_of(analysis.diagnostics, [&](const auto &d) {
+              return d.diagnostic.severity == lang::DiagnosticSeverity::Error &&
+                     (!analysis.frontend->mirBorrowRejected ||
+                      d.uri == request.uri);
             })) {
           if (bodyBaseline && bodyBaseline->uri == request.uri)
             forgetBodyBaselineLocked();
-          verifiedBody = std::make_shared<BodyBaseline>(BodyBaseline{
-              request.uri, analysis.rootPath, std::move(analysis.bodyContext),
+          retainedBody = std::make_shared<BodyBaseline>(BodyBaseline{
+              analysis.frontend->mirBorrowRejected, request.uri,
+              analysis.rootPath, std::move(analysis.bodyContext),
               analysis.dependencies, request.inputs->documentGenerations,
               request.inputs->frontendSources, analysis.diagnostics});
         } else if (bodyBaseline && bodyBaseline->uri == request.uri) {
           bodyRecovery.reset();
+          // The full frontend stops before MIR for a type error. Relinquish
+          // imported findings it no longer published, then require exact
+          // equality for every remaining diagnostic, as for a clean baseline.
+          if (bodyBaseline->importedRejection &&
+              std::ranges::all_of(analysis.diagnostics, [&](const auto &d) {
+                return d.uri == request.uri;
+              }))
+            std::erase_if(lastBodyDiagnostics, [&](const auto &d) {
+              return d.primary.source != bodyBaseline->path &&
+                     d.severity == lang::DiagnosticSeverity::Error;
+            });
           if (!std::ranges::equal(analysis.diagnostics, lastBodyDiagnostics, {},
                                   &LspDiagnostic::diagnostic)) {
             lastBodyDiagnostics.clear();
@@ -5647,6 +5718,18 @@ private:
               bodyRecovery =
                   std::make_shared<const BodyRecovery>(std::move(recovery));
             }
+          }
+        }
+        if (analysis.frontend && analysis.frontend->stoppedAtPrimaryCheck &&
+            !analysis.frontend->hadSuppressedDiagnostics) {
+          for (auto &d : analysis.diagnostics) {
+            const auto phase = d.diagnostic.phase;
+            d.primaryError =
+                d.diagnostic.severity == lang::DiagnosticSeverity::Error &&
+                (phase == lang::DiagnosticPhase::SourceLoading ||
+                 phase == lang::DiagnosticPhase::Lexing ||
+                 phase == lang::DiagnosticPhase::Parsing ||
+                 phase == lang::DiagnosticPhase::Semantics);
           }
         }
         diagnosticsByRoot[request.uri] = std::move(analysis.diagnostics);
@@ -5687,7 +5770,7 @@ private:
             .generation = request.generation,
             .rootPath = std::move(analysis.rootPath),
             .frontend = std::move(analysis.frontend),
-            .body = std::move(verifiedBody),
+            .body = std::move(retainedBody),
             .includeSuggestionsRequested = includeSuggestionsRequested,
             .remainingCompleteMirEdits = analysis.remainingCompleteMirEdits};
         switch (request.trigger) {

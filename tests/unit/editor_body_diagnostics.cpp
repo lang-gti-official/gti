@@ -54,6 +54,26 @@ GTI_UNIT_TEST(editor_body_diagnostics) {
     std::cerr << "An additional diagnostic requires the complete check.\n";
     return 1;
   }
+  // The field is before the method, so its spelling repair and related
+  // declaration must agree with the full frontend, including exact ranges.
+  const auto typo =
+      prefix + "return this.valu + n; } }; }\nint main() { return 0; }\n";
+  const auto field = query->check(typo);
+  if (!field || field->empty() || field->front().related.empty() ||
+      field->front().fixes.empty() || *field != check(typo).diagnostics) {
+    std::cerr << "Field repair lost its checked declaration.\n";
+    return 1;
+  }
+  const auto late = [](std::string name) {
+    return "struct Cell { int read() { return this." + name +
+           "; } int value = 3; }; int main() { return 0; }";
+  };
+  auto later = lang::EditorBodyDiagnostics::takeFrom(
+      std::make_shared<lang::FrontendResult>(check(late("value"), true)));
+  if (!later || later->check(late("valu"))) {
+    std::cerr << "A later field's retained location could have shifted.\n";
+    return 1;
+  }
   std::atomic<bool> cancelled{true};
   if (query->check(prefix + "int sample = 1; " + suffix, &cancelled) ||
       query->check(prefix + "int sample = ; " + suffix) ||
