@@ -2488,12 +2488,20 @@ and `ownerlessTextFields`, are retired, as are `verifyViewedText` and
   through virtual calls, whose overrides keep only what the named method
   declares. Assumed writes take text inputs' loans, and a callee whose
   outside writes are unknown leaves the call's effects incomplete.
+  When checking an override's static helper, an incomplete source mapping
+  with no known retaining writes can still have a complete, empty set of
+  caller-visible store targets. That independent proof discharges only the
+  dispatch store check. Unknown targets and known writes remain obligations,
+  and the proof supplies no information about the returned owners.
 - A read of a value that can hold a borrow, whose owners the carrier flow
   does not know, at a point where one of the body's local loans has
   ended (`MirCarrierFlow`'s `ended` set), is rejected. A result whose type cannot
   hold a borrow (`holdsNoBorrow`: by-value closure captures, owned
   polymorphic classes judged by their own members, and a polymorphic object
-  held by value, which is exactly its class) has an empty fact. Syntax text
+  held by value, which is exactly its class) has an empty fact. The same
+  rule applies at each nested unique-owner edge. An owned polymorphic
+  callable's invocation parameters add no stored dependencies. Its fields,
+  bases and the enclosing object's other fields are still inspected. Syntax text
   of a procedural request and a caller's source file and function names hold
   no owner.
 - An erased function pointer's target may not keep one input's borrows in

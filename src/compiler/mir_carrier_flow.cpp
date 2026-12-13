@@ -1476,6 +1476,9 @@ bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
   std::vector<const SemanticType *> pending{&root};
   std::set<const SemanticType *> visited;
   std::set<const SemanticType *> inexact;
+  std::set<const SemanticType *> ownedViews;
+  if (ownedPolymorphic)
+    ownedViews.insert(&root);
   if (!exactRoot)
     inexact.insert(&root);
   while (!pending.empty()) {
@@ -1517,6 +1520,11 @@ bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
           return false;
         continue;
       }
+      // A nested unique owner has the same allocation guarantee. Mark
+      // just its pointee, not every generic class in the containing object.
+      // Stay in this traversal so recursive ownership graphs terminate.
+      if (type->kind == SemanticType::UniqueOwner)
+        ownedViews.insert(&type->arguments.front());
       // Untyped memory is its owner's: a class names what it keeps there
       // among its generic arguments.
       if (type->arguments.front().kind != SemanticType::Void) {
@@ -1606,8 +1614,8 @@ bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
         if (!field.staticText)
           pending.push_back(&field.type);
       for (const auto &argument : type->arguments)
-        if (!(ownedPolymorphic && type == &root &&
-              (record->polymorphic || record->abstract)) &&
+        if (!((record->polymorphic || record->abstract) &&
+              ownedViews.contains(type)) &&
             (argument.kind != SemanticType::Class ||
              std::none_of(
                  record->declaredFields.begin(), record->declaredFields.end(),
