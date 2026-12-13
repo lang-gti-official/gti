@@ -18439,6 +18439,44 @@ private:
                   .type = value->info.type};
         }
       }
+      // A field or element of a call's returned reference is a subobject of
+      // that call's checked referent, whether the call is a method, an
+      // overloaded `operator->` or an overloaded `operator*`. Retain the
+      // call-result loan, as a reference bound to the returned reference
+      // itself does, and keep the projected place as the address. A Local
+      // loan on the semantic origin could not name that address, and one on
+      // the projected place would leave the call's owner unborrowed. Through
+      // a reference carrier the call reborrows the same semantic parent the
+      // binding names, so it retains that link too. When the call's receiver
+      // is itself a returned reference (`root.child_at(0).computed().field`)
+      // the semantic parent is the innermost call's parent, and the retained
+      // chain keeps every link up to it live.
+      const auto retainProjectedCallResult =
+          [&](MirLoanId ancestor) -> std::optional<MirOperand> {
+        if (existing != 0)
+          return std::nullopt;
+        const MirPlace *projected = output.findPlace(placeForValue(valueId));
+        if (projected == nullptr || projected->root != MirPlaceRootKind::Loan ||
+            projected->projections.empty() ||
+            !std::all_of(projected->projections.begin(),
+                         projected->projections.end(),
+                         [](const MirPlaceProjection &projection) {
+                           return projection.kind == MirProjectionKind::Field ||
+                                  projection.kind == MirProjectionKind::Index;
+                         }))
+          return std::nullopt;
+        const MirLoan *selected = output.findLoan(projected->loan);
+        if (selected == nullptr ||
+            !projectedCallResultChain(selected->id, ancestor,
+                                      bindingReferenceAccess(binding)))
+          return std::nullopt;
+        bindCarrier(selected->id, binding);
+        return MirOperand{.kind = MirOperandKind::Loan,
+                          .place = projected->id,
+                          .loan = selected->id,
+                          .type = value->info.type};
+      };
+
       // A range's staged element borrows below a parameter's entry loan;
       // it never carries the caller's loan itself.
       // Which loan this reference carries is MIR's decision: it joins the
@@ -18449,6 +18487,12 @@ private:
                                         output.loans[reuseLoan - 1].entry &&
                                         isStagedRangeElementBinding(binding);
       if (reuseLoan != 0 && !stagedElementOfEntry) {
+        // A shared alias can reuse the receiver's authority, but a
+        // projection of a fresh accessor result must keep that result
+        // as its address base. The selected field need not even have
+        // the type returned by the accessor.
+        if (auto retained = retainProjectedCallResult(reuseLoan))
+          return *retained;
         // A by-reference capture's entry loan is held by the closure
         // environment, not by a binding, so a local alias never joins it as
         // a carrier; it carries a physical loan below that entry instead.
@@ -18580,43 +18624,6 @@ private:
       // The loan this reference reborrows, from its referent's own place.
       const MirLoanId referentParent =
           referentParentLoan(placeForValue(valueId));
-      // A field or element of a call's returned reference is a subobject of
-      // that call's checked referent, whether the call is a method, an
-      // overloaded `operator->` or an overloaded `operator*`. Retain the
-      // call-result loan, as a reference bound to the returned reference
-      // itself does, and keep the projected place as the address. A Local
-      // loan on the semantic origin could not name that address, and one on
-      // the projected place would leave the call's owner unborrowed. Through
-      // a reference carrier the call reborrows the same semantic parent the
-      // binding names, so it retains that link too. When the call's receiver
-      // is itself a returned reference (`root.child_at(0).computed().field`)
-      // the semantic parent is the innermost call's parent, and the retained
-      // chain keeps every link up to it live.
-      const auto retainProjectedCallResult =
-          [&](MirLoanId ancestor) -> std::optional<MirOperand> {
-        if (existing != 0)
-          return std::nullopt;
-        const MirPlace *projected = output.findPlace(placeForValue(valueId));
-        if (projected == nullptr || projected->root != MirPlaceRootKind::Loan ||
-            projected->projections.empty() ||
-            !std::all_of(projected->projections.begin(),
-                         projected->projections.end(),
-                         [](const MirPlaceProjection &projection) {
-                           return projection.kind == MirProjectionKind::Field ||
-                                  projection.kind == MirProjectionKind::Index;
-                         }))
-          return std::nullopt;
-        const MirLoan *selected = output.findLoan(projected->loan);
-        if (selected == nullptr ||
-            !projectedCallResultChain(selected->id, ancestor,
-                                      bindingReferenceAccess(binding)))
-          return std::nullopt;
-        bindCarrier(selected->id, binding);
-        return MirOperand{.kind = MirOperandKind::Loan,
-                          .place = projected->id,
-                          .loan = selected->id,
-                          .type = value->info.type};
-      };
       const auto desiredSourcePlace = [&]() {
         // Semantic places describe overlap, not every executable projection.
         // In particular a reference field's identity omits its dereference.
