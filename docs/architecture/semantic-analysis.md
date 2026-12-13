@@ -86,6 +86,11 @@ identifiers use definition lookup, and fresh binding/reference pairs receive
 unique contexts from the existing `MacroLookupContext` registry. Generated local
 declarations retain their lookup unit independently of their caller-facing
 source span, including types used inside generated lambda bodies.
+For generated tokens, `MacroLookupContext` records the invocation's evaluation
+order separately from the definition's declaration order. A generated closing
+parenthesis can anchor a call without hiding a constexpr or consteval body
+already available to the caller, including an implicit conversion constructor.
+Generated identifiers still resolve in the definition's lexical environment.
 
 Joins retain immutable backwards edges instead of repeatedly copying prefixes.
 Node and edge allocation is charged immediately; flattening for text, slicing,

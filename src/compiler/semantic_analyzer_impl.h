@@ -6624,6 +6624,9 @@ private:
     // frames. Identity, not a reused numeric index, owns that permission.
     std::vector<ScopeOverlay> queryScopes;
     std::size_t declarationOrder = 0;
+    // Generated syntax keeps definition-site name lookup, but a sealed
+    // expression can evaluate bodies available at its invocation.
+    std::optional<std::size_t> evaluationOrder;
     std::optional<CallerLocationOrigin> caller;
     std::optional<Token> invocation;
     // Expression copies retain the lexical identity of caller-written

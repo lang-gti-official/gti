@@ -1,0 +1,18 @@
+// Generated calls cannot stage a definition after the invocation.
+// --- main.gti
+import "wrapper.gti";
+int main() { return invoke! {later 41}; }  //~ ERROR GTI-S2057
+consteval int later(int x) { return x + 1; }
+
+// --- wrapper.gti
+export module wrapper;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr invoke(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  auto callee = std::syntax::slice(input, 1u64, 2u64);
+  auto argument = std::syntax::slice(input, 2u64, 3u64);
+  auto start = std::syntax::join(callee, std::syntax::punctuation("(", at));
+  auto end = std::syntax::join(argument, std::syntax::punctuation(")", at));
+  return std::syntax::parse(std::syntax::join(start, end));
+}
