@@ -78,6 +78,79 @@ auto SemanticVisitor::Impl::registerConstraintPredicateDeclarations(
   }
 }
 
+auto SemanticVisitor::Impl::constraintCallDeclaration(
+    const Call &expression) const -> const ConstraintPredicateDeclaration * {
+  const Expr *callee = expression.callee().get();
+  while (const auto *group = exprAs<Grouping>(callee))
+    callee = group->expression().get();
+  std::optional<NamePath> path;
+  if (const auto *qualified = exprAs<QualifiedName>(callee)) {
+    if (qualified->ownerType())
+      return nullptr;
+    path = qualified->name();
+  } else if (const auto *variable = exprAs<Variable>(callee)) {
+    path = NamePath(variable->name());
+  } else {
+    return nullptr;
+  }
+
+  // Use the same namespace alias and source visibility policy as ordinary
+  // lookup. Ambiguous declarations yield no proof, never a guessed winner.
+  const ConstraintPredicateDeclaration *selected = nullptr;
+  auto select = [&](const std::string &name) {
+    const auto found = catalog.constraintPredicateDeclarations.find(name);
+    if (found == catalog.constraintPredicateDeclarations.end())
+      return false;
+    bool visible = false;
+    for (const auto &entry : found->second) {
+      if (!declarationVisible(entry.sourceUnit, entry.syntax->name()) ||
+          (entry.syntax->staticKeyword() &&
+           entry.sourceUnit != currentSourceUnit) ||
+          (compilerPrivateDeclaration(entry.sourceUnit, entry.namespaceScope) &&
+           !isCompilerTrustedUnit(currentSourceUnit)))
+        continue;
+      visible = true;
+      if (selected != nullptr)
+        return true;
+      selected = &entry;
+    }
+    return visible;
+  };
+  if (path->segments.size() == 1) {
+    for (std::size_t depth = currentNamespace.size() + 1; depth > 0; --depth) {
+      if (select(
+              qualifiedName(currentNamespace, depth - 1, path->last().lexeme)))
+        break;
+    }
+  } else {
+    const NamePath prefix(
+        std::vector<Token>(path->segments.begin(), path->segments.end() - 1));
+    const auto space = resolveNamespacePath(prefix, currentNamespace);
+    if (!space || !select(*space + "::" + path->last().lexeme))
+      return nullptr;
+  }
+  if (selected == nullptr)
+    return nullptr;
+
+  // A second visible declaration, even a default-argument overload, makes
+  // this early index insufficient to establish exact call identity.
+  const auto &entries = catalog.constraintPredicateDeclarations.at(
+      qualifiedName(selected->namespaceScope, selected->syntax->name().lexeme));
+  std::size_t visibleCount = 0;
+  for (const auto &entry : entries) {
+    if (declarationVisible(entry.sourceUnit, entry.syntax->name()) &&
+        (!entry.syntax->staticKeyword() ||
+         entry.sourceUnit == currentSourceUnit) &&
+        (!compilerPrivateDeclaration(entry.sourceUnit, entry.namespaceScope) ||
+         isCompilerTrustedUnit(currentSourceUnit)))
+      ++visibleCount;
+  }
+  if (visibleCount != 1)
+    return nullptr;
+
+  return selected;
+}
+
 auto SemanticVisitor::Impl::constraintPredicateCapability(
     const Call &call, const std::vector<SemanticType> &typeArguments,
     bool admitNegation) -> std::optional<PredicateCapability> {
@@ -95,78 +168,9 @@ auto SemanticVisitor::Impl::constraintPredicateCapability(
     if (!expression.arguments().empty() ||
         active.size() >= predicateCapabilityDepthLimit)
       return std::nullopt;
-    const Expr *callee = expression.callee().get();
-    while (const auto *group = exprAs<Grouping>(callee))
-      callee = group->expression().get();
-    std::optional<NamePath> path;
-    if (const auto *qualified = exprAs<QualifiedName>(callee)) {
-      if (qualified->ownerType())
-        return std::nullopt;
-      path = qualified->name();
-    } else if (const auto *variable = exprAs<Variable>(callee)) {
-      path = NamePath(variable->name());
-    } else {
+    const auto *selected = constraintCallDeclaration(expression);
+    if (!selected)
       return std::nullopt;
-    }
-
-    // Use the same namespace alias and source visibility policy as ordinary
-    // lookup. Ambiguous declarations yield no proof, never a guessed winner.
-    const ConstraintPredicateDeclaration *selected = nullptr;
-    auto select = [&](const std::string &name) {
-      const auto found = catalog.constraintPredicateDeclarations.find(name);
-      if (found == catalog.constraintPredicateDeclarations.end())
-        return false;
-      bool visible = false;
-      for (const auto &entry : found->second) {
-        if (!declarationVisible(entry.sourceUnit, entry.syntax->name()) ||
-            (entry.syntax->staticKeyword() &&
-             entry.sourceUnit != currentSourceUnit) ||
-            (compilerPrivateDeclaration(entry.sourceUnit,
-                                        entry.namespaceScope) &&
-             !isCompilerTrustedUnit(currentSourceUnit)))
-          continue;
-        visible = true;
-        if (selected != nullptr)
-          return true;
-        selected = &entry;
-      }
-      return visible;
-    };
-    if (path->segments.size() == 1) {
-      for (std::size_t depth = currentNamespace.size() + 1; depth > 0;
-           --depth) {
-        if (select(qualifiedName(currentNamespace, depth - 1,
-                                 path->last().lexeme)))
-          break;
-      }
-    } else {
-      const NamePath prefix(
-          std::vector<Token>(path->segments.begin(), path->segments.end() - 1));
-      const auto space = resolveNamespacePath(prefix, currentNamespace);
-      if (!space || !select(*space + "::" + path->last().lexeme))
-        return std::nullopt;
-    }
-    if (selected == nullptr)
-      return std::nullopt;
-
-    // A second visible declaration, even a default-argument overload, makes
-    // this early index insufficient to establish exact call identity.
-    const auto &entries =
-        catalog.constraintPredicateDeclarations.at(qualifiedName(
-            selected->namespaceScope, selected->syntax->name().lexeme));
-    std::size_t visibleCount = 0;
-    for (const auto &entry : entries) {
-      if (declarationVisible(entry.sourceUnit, entry.syntax->name()) &&
-          (!entry.syntax->staticKeyword() ||
-           entry.sourceUnit == currentSourceUnit) &&
-          (!compilerPrivateDeclaration(entry.sourceUnit,
-                                       entry.namespaceScope) ||
-           isCompilerTrustedUnit(currentSourceUnit)))
-        ++visibleCount;
-    }
-    if (visibleCount != 1)
-      return std::nullopt;
-
     const FunctionDecl &function = *selected->syntax;
     if (!function.parameters().empty())
       return std::nullopt;

@@ -1,0 +1,17 @@
+// A named consuming requirement selects a concrete generic method with the exact result.
+//@ run-pass
+import std.utility;
+concept AcceptsChild<P, T> = requires(P parent, T child) {
+    { std::move(parent).child(std::move(child)) } -> P;
+};
+struct Row {
+    int value;
+    Row(int n) : value(n) {}
+    Row child<T>(T n) && requires std::integral<T> {
+        return Row(this.value + int(n));
+    }
+};
+P append<P, T>(P parent, T child) requires AcceptsChild<P, T> {
+    return std::move(parent).child(std::move(child));
+}
+int main() { auto result = append(Row(40), 2); return result.value - 42; }

@@ -1334,6 +1334,9 @@ private:
     std::string memberName;
     bool mutableReceiver = false;
     bool requiresUnsafe = false;
+    // Present only for a moved receiver. Each operand retains whether the
+    // requirement explicitly moved it, including an empty list for f().
+    std::optional<std::vector<bool>> consumingOperands;
     // Index in arguments: receiver=0, result=1 (never an origin), operands>=2.
     std::optional<std::size_t> borrowSource;
     // Free calls retain their declaration-site query and lookup scope. Their
@@ -2108,6 +2111,9 @@ private:
       std::string memberName;
       bool mutableReceiver = false;
       bool requiresUnsafe = false;
+      // Present only for a moved receiver. Each operand retains whether the
+      // requirement explicitly moved it, including an empty list for f().
+      std::optional<std::vector<bool>> consumingOperands;
       std::optional<std::size_t> borrowSource;
       const MemberRequirement *freeCallQuery = nullptr;
       std::vector<std::string> freeCallScope;
@@ -4147,8 +4153,9 @@ private:
   };
   mutable std::vector<ActiveMemberRequirement> activeMemberRequirements;
   [[nodiscard]] std::optional<SemanticType>
-  symbolicReadMemberReturnType(const SemanticType &receiver,
-                               std::string_view member) const;
+  symbolicMemberReturnType(const SemanticType &receiver,
+                           std::string_view member,
+                           bool includeConsuming = false) const;
   [[nodiscard]] TypeSubstitution
   conceptSubstitution(const RegisteredConcept &conceptInfo,
                       std::span<const SemanticType> arguments) const;
@@ -5456,6 +5463,8 @@ private:
   void
   registerConstraintPredicateDeclarations(const StmtList &statements,
                                           std::vector<std::string> scope = {});
+  [[nodiscard]] const ConstraintPredicateDeclaration *
+  constraintCallDeclaration(const Call &expression) const;
   void recordConstraintPredicateUses(
       const std::vector<ConceptApplication> &requirements);
   [[nodiscard]] std::optional<PredicateCapability>

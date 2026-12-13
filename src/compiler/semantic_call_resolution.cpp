@@ -1686,6 +1686,7 @@ auto SemanticVisitor::Impl::expandStructuralRequirements(
           .memberName = pattern.memberName,
           .mutableReceiver = pattern.mutableReceiver,
           .requiresUnsafe = pattern.requiresUnsafe,
+          .consumingOperands = pattern.consumingOperands,
           .borrowSource = pattern.borrowSource,
           .freeCallQuery = pattern.freeCallQuery,
           .freeCallScope = pattern.freeCallScope};
@@ -1733,6 +1734,7 @@ auto SemanticVisitor::Impl::expandStructuralRequirements(
     return left.kind == right.kind && left.arguments == right.arguments &&
            left.memberName == right.memberName &&
            left.mutableReceiver == right.mutableReceiver &&
+           left.consumingOperands == right.consumingOperands &&
            left.borrowSource == right.borrowSource &&
            left.requiresUnsafe == right.requiresUnsafe &&
            left.freeCallQuery == right.freeCallQuery &&
@@ -1909,6 +1911,7 @@ auto SemanticVisitor::Impl::activeStructuralRequirements() const
     for (const auto &narrow : result) {
       if (narrow.kind != broad.kind || narrow.memberName != broad.memberName ||
           narrow.mutableReceiver != broad.mutableReceiver ||
+          narrow.consumingOperands != broad.consumingOperands ||
           (narrow.requiresUnsafe && !broad.requiresUnsafe) ||
           narrow.arguments.size() != broad.arguments.size() ||
           narrow.arguments[0] != broad.arguments[0] ||
@@ -6427,12 +6430,13 @@ auto SemanticVisitor::Impl::argumentResultUses(
   return uses;
 }
 
-auto SemanticVisitor::Impl::symbolicReadMemberReturnType(
-    const SemanticType &receiver, std::string_view member) const
-    -> std::optional<SemanticType> {
+auto SemanticVisitor::Impl::symbolicMemberReturnType(
+    const SemanticType &receiver, std::string_view member,
+    bool includeConsuming) const -> std::optional<SemanticType> {
   std::optional<SemanticType> result;
   for (const auto &requirement : activeStructuralRequirements()) {
     if (requirement.kind != StructuralConstraintKind::ReadMember ||
+        (!includeConsuming && requirement.consumingOperands) ||
         requirement.memberName != member || requirement.arguments.size() < 2 ||
         requirement.arguments[0] != receiver) {
       continue;
@@ -6476,6 +6480,7 @@ auto SemanticVisitor::Impl::readMemberRequirementSatisfied(
     for (const auto &requirement : activeStructuralRequirements()) {
       if (requirement.kind == StructuralConstraintKind::ReadMember &&
           requirement.memberName == member && !requirement.borrowSource &&
+          !requirement.consumingOperands &&
           requirement.mutableReceiver == mutableReceiver &&
           (requiresUnsafe || !requirement.requiresUnsafe) &&
           requirement.arguments.size() == parameters.size() + 2 &&
@@ -6721,7 +6726,8 @@ auto SemanticVisitor::Impl::symbolicOperatorRequirements(
       break;
 
     case StructuralConstraintKind::ReadMember:
-      if (requirement.memberName == operatorFunctionName(kind) &&
+      if (!requirement.consumingOperands &&
+          requirement.memberName == operatorFunctionName(kind) &&
           requirement.arguments.size() == argumentTypes.size() + 2 &&
           requirement.arguments[0] == receiverType) {
         bool same = true;

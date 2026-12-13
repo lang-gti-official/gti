@@ -1,0 +1,9 @@
+// Use after a required consuming call remains a move error.
+import std.utility;
+int twice<P>(P p) requires requires(P parent) {
+  { std::move(parent).finish() } -> int;
+} {
+  int first = std::move(p).finish();
+  return first + std::move(p).finish();  //~ ERROR GTI-S2018
+}
+int main() { return 0; }

@@ -1,0 +1,14 @@
+// Concrete lookup still checks visibility, unsafe obligations and exact results.
+import std.utility;
+concept Finish<T> = requires(T p) { { std::move(p).finish() } -> int; };
+int run<T>(T p) requires Finish<T> { return std::move(p).finish(); }
+class Private { int finish() && { return 0; } };
+struct Wrong { bool finish() && { return false; } };
+struct Unsafe { unsafe int finish() && { return 0; } };
+struct Exact { Exact() = default; int finish() && { return 0; } };
+int main() {
+  static_assert(!Finish<Private>);
+  static_assert(!Finish<Wrong>);
+  static_assert(!Finish<Unsafe>);
+  return run(Exact());
+}
