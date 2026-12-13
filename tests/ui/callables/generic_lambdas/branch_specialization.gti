@@ -1,0 +1,14 @@
+// A helper cannot add a specialization to a lambda from a selected branch.
+import std.utility;
+concept Tag<T> = requires(T t) { { t + t } -> int; };
+void apply<G>(G g) {
+  g(true);  //~ ERROR GTI-S2027 outside its declaring function
+}
+void wrap<T>(T t) {
+  if constexpr (Tag<T>) {
+    auto f = [](x) {};
+    f(1);
+    apply(std::move(f));
+  }
+}
+int main() { wrap(42); return 0; }

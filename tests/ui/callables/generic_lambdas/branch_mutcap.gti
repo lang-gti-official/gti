@@ -1,0 +1,17 @@
+// A branch-local callback that mutates its capture requires mutable access.
+import std.utility;
+mut int count = 0;
+void apply<G>(G g) {
+  g(1);  //~ ERROR GTI-S2046 requires mutable access
+         //~| ERROR GTI-S2046 requires mutable invocation
+}
+concept Empty<F> = requires(F& callback) { { callback() } -> void; };
+void wrap<F>(F f) {
+  if constexpr (Empty<F>) {
+    apply([mut n = 0, f = std::move(f)](int x) { f(); n += x; count += n; });
+  } else { panic("bad"); }
+}
+int main() {
+  wrap([]() { count += 42; });
+  return count - 43;
+}
