@@ -26,6 +26,7 @@ public:
                                             std::size_t, bool)>;
   ProceduralPrefix(ProceduralInputs &, Import);
   ~ProceduralPrefix();
+  void includeMember(SourceUnitId);
   bool selectsSource(const std::vector<Token> &, std::size_t);
 
 private:

@@ -1358,9 +1358,18 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       expressionEntry         ? stagingModel.findFunction(*expressionEntry)
       : function && *function ? stagingModel.findFunction(**function)
                               : nullptr;
+  // A private procedural declaration in another file of the same logical
+  // module is available through membership once its body demand completes.
+  // This exception is confined to the selected macro root. Ordinary constexpr
+  // calls keep their lexical declaration order.
+  const bool moduleMacro =
+      context.procedural && function && *function &&
+      (*function)->isProceduralMacro() && info && sourceGraph &&
+      currentSourceUnit != info->sourceUnit &&
+      sourceGraph->sameModule(currentSourceUnit, info->sourceUnit);
   if ((function && !expressionRoot &&
        (info == nullptr || !constexprDefinitionsAnalyzed.contains(*function) ||
-        !declaredBeforeCurrent(*function))) ||
+        (!moduleMacro && !declaredBeforeCurrent(*function)))) ||
       (construction && !construction->generatedDefault &&
        (!constexprConstructorsAnalyzed.contains(construction->declaration) ||
         !declaredBeforeCurrent(construction->declaration)))) {

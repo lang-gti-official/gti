@@ -189,6 +189,21 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
   };
   noteConstexprAvailabilityObserved();
   const auto complete = [&] {
+    if (function && sourceGraph &&
+        sourceGraph->sameModule(sourceUnitFor(call.paren()),
+                                function->sourceUnit)) {
+      if (bodiesInProgress.contains(&definition)) {
+        reject("Circular dependency between procedural macro definitions in "
+               "this module.");
+        return false;
+      }
+      // Resume the ordinary declaration walk in the provider's context.
+      // This preserves lexical visibility and global initialization order.
+      if (!visitedFunctionDeclarations.contains(&definition)) {
+        ensureBodyAnalyzed(*function);
+        function = semanticModel.findFunction(definition);
+      }
+    }
     (void)requireBody(&definition);
     if (function && constexprDefinitionsAnalyzed.contains(&definition))
       return true;

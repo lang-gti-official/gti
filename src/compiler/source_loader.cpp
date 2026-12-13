@@ -993,6 +993,41 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
             prefixImports.emplace(tokens[i].position, result);
             return result.dependency;
           });
+      // Module membership is explicit and independent of import order.
+      // The ordinary registration pass still owns the initialization order.
+      if (const auto header = parseModuleHeader(*lexical->tokens)) {
+        const auto *owner = packageForPath(path);
+        if (owner) {
+          const auto &name = header->declaration.lexeme;
+          const auto face =
+              std::find_if(owner->modules.begin(), owner->modules.end(),
+                           [&](const auto &m) { return m.first == name; });
+          const auto bodies =
+              std::find_if(owner->moduleImplementations.begin(),
+                           owner->moduleImplementations.end(),
+                           [&](const auto &m) { return m.first == name; });
+          if (face != owner->modules.end() &&
+              bodies != owner->moduleImplementations.end()) {
+            auto members = bodies->second;
+            members.push_back(face->second);
+            for (auto &member : members)
+              member = canonicalPath(member);
+            if (std::find(members.begin(), members.end(), path) !=
+                members.end()) {
+              for (const auto &member : members) {
+                if (member == path || packageForPath(member) != owner ||
+                    member.extension() != ".gti")
+                  continue;
+                auto savedFlags = activeFlags;
+                activeFlags = initialFlags;
+                const auto peer = loadFile(member, false, false, nullptr);
+                activeFlags = std::move(savedFlags);
+                prefix.includeMember(peer);
+              }
+            }
+          }
+        }
+      }
       Lexer scanner;
       scanner.setErrorLimit(errorLimit);
       scanner.selectProceduralSource(

@@ -45,6 +45,7 @@ struct Surface {
   std::unordered_map<std::string, Names> namespaces;
   std::unordered_map<std::string, std::vector<Binding>> aliases;
   std::unordered_map<std::string, unsigned> capabilities;
+  std::unordered_map<std::string, Candidate> members;
   std::unordered_map<std::string, Candidate> exports;
 };
 void collect(const StmtList &items, const std::string &scope, bool guarded,
@@ -86,7 +87,7 @@ void collect(const StmtList &items, const std::string &scope, bool guarded,
       collect(record->members(), scope + record->name().lexeme + "::", guarded,
               exported, false, surface);
     } else if (auto *decl = stmtAs<FunctionDecl>(item.get());
-               decl && decl->isProceduralMacro() &&
+               decl && decl->isProceduralMacro() && !decl->isStatic() &&
                decl->parameters().size() == 1) {
       surface.macros.push_back({qualified(decl->parameters().front().type.name),
                                 scope, guarded, exported, decl->name()});
@@ -220,7 +221,7 @@ void ProceduralInputs::registerUnit(SourceUnitId id) {
   auto &surface = impl->units[id];
   if (surface.macros.empty())
     return;
-  std::unordered_map<std::string, Candidate> all;
+
   for (auto &decl : surface.macros) {
     Names visiting;
     const auto mode = impl->resolve(id, decl.scope, decl.target, visiting,
@@ -229,7 +230,7 @@ void ProceduralInputs::registerUnit(SourceUnitId id) {
       continue;
     const auto name = decl.scope + decl.name.lexeme;
     const Candidate candidate{mode, !decl.conditional, decl.name};
-    auto &aggregate = all[name];
+    auto &aggregate = surface.members[name];
     aggregate.add(candidate);
     if (aggregate.mode == Conflict) {
       auto d = makeDiagnostic(DiagnosticId::MacroExpansion, decl.name,
@@ -406,6 +407,19 @@ struct ProceduralPrefix::Impl {
 ProceduralPrefix::ProceduralPrefix(ProceduralInputs &inputs, Import load)
     : impl(new Impl{*inputs.impl, std::move(load)}) {}
 ProceduralPrefix::~ProceduralPrefix() = default;
+// Registered files share private declarations. This does not import a
+// sibling's dependencies or expose those declarations to external clients.
+void ProceduralPrefix::includeMember(SourceUnitId id) {
+  const auto found = impl->index.units.find(id);
+  if (found == impl->index.units.end())
+    return;
+  for (const auto &[name, candidate] : found->second.members)
+    impl->imported[name].add(candidate);
+  for (const auto &[name, bindings] : found->second.aliases)
+    for (const auto &binding : bindings)
+      if (binding.name.kind != TokenKind::USING)
+        impl->aliases[name].insert(binding.target);
+}
 bool ProceduralPrefix::selectsSource(const std::vector<Token> &tokens,
                                      std::size_t end) {
   impl->advance(tokens, end);
