@@ -3810,20 +3810,8 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
         reportContract(parameter.name,
                        "Macro expression parameter names must be unique.");
     if (stmt.isProceduralMacro()) {
-      const auto hasKind = [&](const SemanticType &type,
-                               CompilerTypeKind kind) {
-        return type.kind == SemanticType::Class && type.classId != 0 &&
-               classInfo(type.classId).compilerType == kind;
-      };
-      if (!functionInfo || !stmt.genericParameters().empty() ||
-          stmt.requiresClause() || stmt.parameters().size() != 1 ||
-          stmt.parameters().front().pack ||
-          stmt.parameters().front().hasDefault() ||
-          !hasKind(functionInfo->returnType,
-                   CompilerTypeKind::SyntaxExpression) ||
-          functionInfo->parameterTypes.size() != 1 ||
-          !hasKind(functionInfo->parameterTypes.front(),
-                   CompilerTypeKind::SyntaxTokens))
+      if (semanticModel.proceduralInputKind(stmt) !=
+          ProceduralInputKind::Tokens)
         reportContract(keyword, "A procedural macro requires exactly one "
                                 "std::syntax::tokens parameter and "
                                 "a std::syntax::expr result, without generics, "

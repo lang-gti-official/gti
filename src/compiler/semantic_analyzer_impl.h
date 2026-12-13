@@ -7031,6 +7031,25 @@ private:
                               const SemanticType &subjectType,
                               bool consumingSubject);
 
+  // Inspect the symbol selected in the active caller scope. No captured
+  // arguments, parser diagnostics, macro execution or body demands enter this
+  // query.
+  struct MacroInputDiscovery {
+    enum class Status {
+      Missing,
+      Conflict,
+      InvalidSignature,
+      SameUnit,
+      Resolved
+    };
+    Status status = Status::Missing;
+    const FunctionDecl *declaration = nullptr;
+    std::optional<ProceduralInputKind> input;
+  };
+  [[nodiscard]] MacroInputDiscovery
+  discoverMacroInput(const std::optional<Symbol> &symbol,
+                     const Token &invocation) const;
+
   [[nodiscard]] std::optional<Symbol>
   resolveExpressionSymbol(const ExprPtr &expression) const;
 

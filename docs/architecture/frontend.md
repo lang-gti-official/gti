@@ -30,6 +30,24 @@ cache includes the library and transitive helper source graph, so body, input,
 trivia and helper edits cannot reuse a stale executable. See
 [RFC 0001](https://github.com/lang-gti-official/rfcs/pull/1).
 
+The compiler also has a bounded lexical operation for one already selected
+braced group, `Lexer::scanProceduralGroup`. It accepts an input kind and
+opening byte offset and returns the exact group, its end and half-open token
+ranges for interpolations. The token mode uses ordinary GTI throughout. The
+source mode treats unescaped braces outside double quotes as delimiters.
+Backslashes protect braces, double quotes and backslashes without changing the
+bytes. Inside interpolations the ordinary lexer owns comments, strings,
+characters and nested delimiters. A failed scan returns a problem and offset
+without a partial capture. Both modes check syntax byte, token and depth
+limits and reject directive tokens. Literal text has no loader effects.
+
+This is a compiler API for the first phase of
+[draft RFC 0016](https://github.com/lang-gti-official/rfcs/pull/19).
+The loader still tokenizes written calls as GTI. Selecting a source boundary
+during loading, proving lookup across divergent candidate extents, integrating
+editor and cache consumers and exposing the source capability to GTI are
+remaining prerequisites for source macros.
+
 The frontend converts one entry source and its dependency graph into a
 syntax-preserving `Program`, then hands that owned tree to semantic analysis.
 

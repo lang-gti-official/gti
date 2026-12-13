@@ -1,8 +1,7 @@
 #include "gti/syntax_capture.h"
 
 namespace lang {
-namespace {
-TokenKind closing(TokenKind kind) {
+TokenKind syntaxClosingDelimiter(TokenKind kind) {
   switch (kind) {
   case TokenKind::LEFT_PAREN:
     return TokenKind::RIGHT_PAREN;
@@ -14,17 +13,16 @@ TokenKind closing(TokenKind kind) {
     return TokenKind::END_OF_FILE;
   }
 }
-} // namespace
 
 BalancedSyntax balancedSyntax(std::span<const Token> tokens,
                               std::size_t start) {
   if (start >= tokens.size() ||
-      closing(tokens[start].kind) == TokenKind::END_OF_FILE)
+      syntaxClosingDelimiter(tokens[start].kind) == TokenKind::END_OF_FILE)
     return {start, false};
   std::vector<TokenKind> stack;
   for (std::size_t i = start; i < tokens.size(); ++i) {
     const TokenKind kind = tokens[i].kind;
-    const TokenKind end = closing(kind);
+    const TokenKind end = syntaxClosingDelimiter(kind);
     if (end != TokenKind::END_OF_FILE) {
       stack.push_back(end);
     } else if (kind == TokenKind::RIGHT_PAREN ||

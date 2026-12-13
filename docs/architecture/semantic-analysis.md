@@ -31,6 +31,17 @@ applies normally; an ordinary callable never gains procedural behavior from its
 spelling. The signature is exactly `std::syntax::expr name(std::syntax::tokens
 input)`, without generics, defaults, packs, member/operator forms or constraints.
 
+Before argument analysis, `discoverMacroInput` consumes the symbol resolved
+in the caller's scope and the invocation site. The ordinary resolver owns
+namespace aliases, using declarations, shadowing, imports and re-exports.
+`SemanticModel::proceduralInputKind` checks the resolved signature using the
+same compiler capability identities for declaration validation and invocation.
+A conflict, invalid signature or same-unit definition supplies no input kind.
+This query does not inspect or execute the argument group. It runs during
+semantics, after ordinary lexing. The source kind is reserved internally for
+[the source input proposal](https://github.com/lang-gti-official/rfcs/pull/19).
+Only the token capability is admitted by the current procedural profile.
+
 Procedural definitions, like constexpr definitions, are checked eagerly even
 inside trusted library units: reachable-body deferral must not postpone the
 semantic facts required by expansion.
