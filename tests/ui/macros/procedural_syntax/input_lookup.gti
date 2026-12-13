@@ -1,0 +1,37 @@
+// A type alias and re-export preserve procedural identity through lexical lookup.
+//@ run-pass
+// --- main.gti
+import "bridge.gti";
+namespace alias = lib;
+int via_using() {
+  using namespace lib;
+  return pick!({1 /* } */ + 2});
+}
+namespace typed {
+  int local() { return pick!(5); }
+}
+int main() {
+  int value = 4;
+  return via_using() + alias::pick!({value // }   ordinary comment
+    + 1}) + other::pick!({'}'}) + typed::local() - 20;
+}
+// --- bridge.gti
+export module bridge;
+export import "library.gti";
+// --- library.gti
+export module library;
+import std.syntax;
+using Input = std::syntax::tokens;
+namespace lib {
+  export #macro(proc) std::syntax::expr pick(Input group) {
+    return std::syntax::parse(std::syntax::slice(group, 1u64, std::syntax::size(group) - 1u64));
+  }
+}
+namespace other {
+  export #macro(proc) std::syntax::expr pick(Input group) {
+    return std::syntax::parse(std::syntax::literal("7", std::syntax::location(group, 0u64, 1u64)));
+  }
+}
+namespace typed {
+  export #macro int pick(int value) { return value; }
+}

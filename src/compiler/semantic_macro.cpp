@@ -11,6 +11,30 @@
 
 namespace lang {
 
+auto SemanticVisitor::Impl::discoverMacroInput(
+    const std::optional<Symbol> &symbol, const Token &invocation) const
+    -> MacroInputDiscovery {
+  using Status = MacroInputDiscovery::Status;
+  if (!symbol || symbol->type != SemanticType::Function)
+    return {};
+  for (const auto &candidate : symbol->overloads) {
+    const auto *decl = candidate.declaration;
+    if (decl && decl->isProceduralMacro()) {
+      if (symbol->overloads.size() != 1)
+        return {Status::Conflict, decl, {}};
+      const auto input = semanticModel.proceduralInputKind(*decl);
+      if (!input)
+        return {Status::InvalidSignature, decl, {}};
+      // Use the written invocation's unit even for a generated callee with
+      // a definition-owned lookup context.
+      if (sourceUnitFor(decl->name()) == sourceUnitFor(invocation))
+        return {Status::SameUnit, decl, {}};
+      return {Status::Resolved, decl, input};
+    }
+  }
+  return {};
+}
+
 auto SemanticVisitor::Impl::analyzeCapturedCall(const Call &call) -> bool {
   // Resolution selects one syntax alternative before argument analysis.
   // Procedural definitions receive raw tokens; typed definitions use the
@@ -28,20 +52,24 @@ auto SemanticVisitor::Impl::analyzeCapturedCall(const Call &call) -> bool {
     return true;
   }
   const auto symbol = resolveExpressionSymbol(call.callee());
-  const FunctionDecl *procedural = nullptr;
-  if (symbol && symbol->type == SemanticType::Function) {
-    for (const auto &candidate : symbol->overloads)
-      if (candidate.declaration && candidate.declaration->isProceduralMacro())
-        procedural = candidate.declaration;
+  const auto selected = discoverMacroInput(symbol, call.paren());
+  using Status = MacroInputDiscovery::Status;
+  const auto *procedural = selected.declaration;
+  if (selected.status == Status::Resolved) {
+    semanticModel.recordMacroDeclaration(call, *procedural);
   }
   const bool braced = call.paren().kind == TokenKind::RIGHT_BRACE;
   if (procedural) {
     currentType = SemanticType::Unknown;
-    semanticModel.recordMacroDeclaration(call, *procedural);
     std::string message;
-    if (symbol->overloads.size() != 1)
+    if (selected.status == Status::Conflict)
       message = "A procedural macro name cannot have overloads or mix with "
                 "functions or typed macros.";
+    else if (selected.status == Status::InvalidSignature ||
+             (selected.status == Status::Resolved &&
+              selected.input != ProceduralInputKind::Tokens))
+      message =
+          "The selected procedural macro has no supported input signature.";
     else if (!call.typeArguments().empty() || !call.capturedArguments())
       message = "A procedural macro invocation requires name! {...} or "
                 "name!({...}) without explicit type arguments.";
@@ -57,10 +85,7 @@ auto SemanticVisitor::Impl::analyzeCapturedCall(const Call &call) -> bool {
                  return syntaxDirective(token.kind);
                }))
         message = "Directives are forbidden in procedural macro input.";
-      // Generated calls retain the original invocation's source attribution.
-      // Definition lookup must not turn an imported nested invocation into a
-      // same-module call merely because it resolves a definition-owned name.
-      else if (sourceUnitFor(procedural->name()) == sourceUnitFor(call.paren()))
+      else if (selected.status == Status::SameUnit)
         message = "The initial procedural macro profile requires an imported "
                   "definition.";
       else

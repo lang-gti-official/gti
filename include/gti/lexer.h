@@ -50,6 +50,10 @@ struct StringLiteralEscapeEnd {
   std::size_t written;
 };
 
+struct CompileLimits;
+struct ProceduralGroupScan;
+enum class ProceduralInputKind;
+
 class Lexer {
 public:
   Lexer() = default;
@@ -62,6 +66,12 @@ public:
 
   std::vector<Token> consume(const std::filesystem::path &path);
   std::vector<Token> scan(std::string sourceText, std::string sourceName = {});
+  // Scan one written braced group with an already selected input kind.
+  // The suffix beyond its closing delimiter belongs to the caller.
+  [[nodiscard]] ProceduralGroupScan
+  scanProceduralGroup(std::string unit, std::string name, std::size_t opening,
+                      ProceduralInputKind kind, const CompileLimits &limits,
+                      const std::function<bool()> &cancelled = {});
   // Project discovery reads only a leading module declaration, not its body.
   std::vector<Token> scanModuleHeader(std::string sourceText,
                                       std::string sourceName = {});
