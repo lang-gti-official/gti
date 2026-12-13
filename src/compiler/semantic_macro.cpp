@@ -112,8 +112,8 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
   if (requestSession.lambdaQuery && function) {
     for (auto *owner = macroLookupBase; owner; owner = owner->macroLookupBase) {
       for (const auto &active : owner->proceduralActive) {
-        if (active.invocation != &call || active.function != function->id ||
-            !active.expression)
+        if (active.invocation != &call ||
+            active.request.first != function->id || !active.expression)
           continue;
         const auto start = diagnostics.size();
         currentType = analyze(*active.expression);
@@ -165,11 +165,11 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
   // around its enclosing invocation parentheses cannot defeat cycle identity.
   const auto begin = capture.textRanges[1].first;
   const auto end = capture.textRanges[capture.tokens.size() - 2].second;
-  const auto inputText =
-      std::string_view(capture.text).substr(begin, end - begin);
-  if (std::ranges::any_of(proceduralActive, [&](const auto &active) {
-        return active.function == function->id && active.input == inputText;
-      })) {
+  const auto activeRequest =
+      std::pair{function->id, capture.text.substr(begin, end - begin)};
+  if (std::ranges::find(proceduralActive, activeRequest,
+                        &ActiveProceduralExpansion::request) !=
+      proceduralActive.end()) {
     reject(
         "A recursive procedural expansion requires its own unfinished result.");
     return true;
@@ -183,7 +183,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
   } expansionScope{*this};
   ++macroExpansionDepth;
   ++macroExpandedBodies;
-  proceduralActive.push_back({function->id, std::string(inputText), &call, {}});
+  proceduralActive.push_back({activeRequest, &call, {}});
   MacroLookupContext caller{.namespaceScope = currentNamespace,
                             .sourceUnit = currentSourceUnit,
                             .ownerClass = currentClass,

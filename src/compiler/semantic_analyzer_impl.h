@@ -6718,8 +6718,8 @@ private:
   std::size_t proceduralCacheBytes = 0;
 
   struct ActiveProceduralExpansion {
-    FunctionId function;
-    std::string input;
+    // Recursion compares the selected function and the observable input text.
+    std::pair<FunctionId, std::string> request;
     const Call *invocation;
     // Set only once the result is sealed, while its caller checks it.
     std::shared_ptr<const Expr> expression;
