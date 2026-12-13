@@ -1,0 +1,15 @@
+// A native result keeps the temporary observer's owner until its last use.
+//@ check-pass
+import std.string;
+extern "C" { c_string relay(c_string input); }
+
+int main() {
+  mut std::string owner{"some text"};
+  unsafe {
+    auto result = relay(owner.c_string());
+    if (result == nullptr) return 1;
+    auto copy = std::string::try_from_c_string(result);
+    owner.clear();
+    return copy ? 0 : 1;
+  }
+}
