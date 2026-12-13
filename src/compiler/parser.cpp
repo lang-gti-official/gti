@@ -4632,7 +4632,9 @@ private:
           throw error(previous(), "A macro invocation requires a "
                                   "namespace-qualified or unqualified name.");
         const Token bang = previous();
-        consume(TokenKind::LEFT_PAREN, "Expect '(' after the macro '!'.");
+        if (!match({TokenKind::LEFT_BRACE}))
+          consume(TokenKind::LEFT_PAREN,
+                  "Expect '(' or '{' after the macro '!'.");
         expr = finishMacroCall(std::move(expr), {}, bang);
       } else if (match({TokenKind::LEFT_PAREN})) {
         expr = finishCall(std::move(expr), {});
@@ -4664,7 +4666,7 @@ private:
 
   ExprPtr finishMacroCall(ExprPtr callee, std::vector<TypeRef> typeArguments,
                           Token bang) {
-    Token leftParen = previous();
+    Token opening = previous();
     const std::size_t begin = current - 1;
     const auto group = balancedSyntax(tokens, begin);
     if (!group.complete)
@@ -4685,6 +4687,18 @@ private:
                                            first);
         input->origins.push_back(syntaxInput->origins[i]);
       }
+    }
+    // Only procedural macros accept a bare group. Do not speculate on a
+    // typed argument list or synthesize parentheses around the caller's text.
+    if (opening.kind == TokenKind::LEFT_BRACE) {
+      current = group.end + 1;
+      auto call =
+          std::make_unique<Call>(std::move(callee), std::move(typeArguments),
+                                 tokens[group.end], ExprList{});
+      call->setArgumentGeometry(std::move(opening), {});
+      call->setMacroBang(std::move(bang));
+      call->setCapturedArguments(std::move(input));
+      return call;
     }
     // Typed macros need ordinary AST arguments for hygienic substitution.
     // A procedural macro instead consumes the untouched capture, even when
@@ -4729,7 +4743,7 @@ private:
       parsed =
           std::make_unique<Call>(std::move(callee), std::move(typeArguments),
                                  tokens[group.end], ExprList{});
-      static_cast<Call &>(*parsed).setArgumentGeometry(leftParen, {});
+      static_cast<Call &>(*parsed).setArgumentGeometry(std::move(opening), {});
     }
     current = group.end + 1;
     auto &call = static_cast<Call &>(*parsed);

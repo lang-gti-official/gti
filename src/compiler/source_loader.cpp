@@ -1012,8 +1012,10 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
   bool invalidCapture = false;
   for (std::size_t i = 2;
        i < lexed.size() && !errorLimitReached(diagnostics, errorLimit); ++i) {
-    if (!macroNameBefore(i - 2) || lexed[i - 1].kind != TokenKind::BANG ||
-        lexed[i].kind != TokenKind::LEFT_PAREN)
+    if (lexed[i - 1].kind != TokenKind::BANG ||
+        (lexed[i].kind != TokenKind::LEFT_PAREN &&
+         lexed[i].kind != TokenKind::LEFT_BRACE) ||
+        !macroNameBefore(i - 2))
       continue;
     const auto group = balancedSyntax(lexed, i);
     if (!group.complete) {

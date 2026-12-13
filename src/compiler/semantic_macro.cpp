@@ -34,6 +34,7 @@ auto SemanticVisitor::Impl::analyzeCapturedCall(const Call &call) -> bool {
       if (candidate.declaration && candidate.declaration->isProceduralMacro())
         procedural = candidate.declaration;
   }
+  const bool braced = call.paren().kind == TokenKind::RIGHT_BRACE;
   if (procedural) {
     currentType = SemanticType::Unknown;
     semanticModel.recordMacroDeclaration(call, *procedural);
@@ -42,13 +43,14 @@ auto SemanticVisitor::Impl::analyzeCapturedCall(const Call &call) -> bool {
       message = "A procedural macro name cannot have overloads or mix with "
                 "functions or typed macros.";
     else if (!call.typeArguments().empty() || !call.capturedArguments())
-      message = "A procedural macro invocation requires name!({...}) with "
-                "exactly one braced syntax group.";
+      message = "A procedural macro invocation requires name! {...} or "
+                "name!({...}) without explicit type arguments.";
     else {
       const auto &tokens = call.capturedArguments()->tokens;
-      const auto group = balancedSyntax(tokens, 1);
-      if (tokens.size() < 4 || tokens[1].kind != TokenKind::LEFT_BRACE ||
-          !group.complete || group.end + 2 != tokens.size())
+      const std::size_t groupStart = braced ? 0 : 1;
+      const auto group = balancedSyntax(tokens, groupStart);
+      if (!group.complete || tokens[groupStart].kind != TokenKind::LEFT_BRACE ||
+          group.end + 1 + groupStart != tokens.size())
         message = "A procedural macro invocation requires exactly one braced "
                   "syntax group.";
       else if (std::any_of(tokens.begin(), tokens.end(), [](const auto &token) {
@@ -62,7 +64,7 @@ auto SemanticVisitor::Impl::analyzeCapturedCall(const Call &call) -> bool {
         message = "The initial procedural macro profile requires an imported "
                   "definition.";
       else
-        return executeProceduralMacro(call, *procedural);
+        return executeProceduralMacro(call, *procedural, groupStart);
     }
     diagnostics.push_back(
         makeDiagnostic(DiagnosticId::MacroExpansion, call.paren(), {message}));
@@ -78,6 +80,14 @@ auto SemanticVisitor::Impl::analyzeCapturedCall(const Call &call) -> bool {
                   [](const auto &candidate) {
                     return candidate.record().macroExpansion;
                   })) {
+    if (braced) {
+      diagnostics.push_back(makeDiagnostic(
+          DiagnosticId::MacroExpansion,
+          call.capturedArguments()->tokens.front(),
+          {"A typed macro requires a parenthesized argument list after '!'."}));
+      currentType = SemanticType::Unknown;
+      return true;
+    }
     if (call.macroArgumentErrors().empty())
       return false;
     diagnostics.insert(diagnostics.end(), call.macroArgumentErrors().begin(),
@@ -95,7 +105,8 @@ auto SemanticVisitor::Impl::analyzeCapturedCall(const Call &call) -> bool {
 // Execute only the selected imported declaration. Generated expressions then
 // re-enter the caller's ordinary semantic and ownership flow through an alias.
 auto SemanticVisitor::Impl::executeProceduralMacro(
-    const Call &call, const FunctionDecl &definition) -> bool {
+    const Call &call, const FunctionDecl &definition, std::size_t groupStart)
+    -> bool {
   const auto *function = semanticModel.findFunction(definition);
   const auto reject = [&](std::string message) {
     diagnostics.push_back(makeDiagnostic(DiagnosticId::MacroExpansion,
@@ -140,8 +151,9 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
   const auto &capture = *call.capturedArguments();
   // Only the braced group is observable by the macro. Spacing introduced
   // around its enclosing invocation parentheses cannot defeat cycle identity.
-  const auto begin = capture.textRanges[1].first;
-  const auto end = capture.textRanges[capture.tokens.size() - 2].second;
+  const auto begin = capture.textRanges[groupStart].first;
+  const auto end =
+      capture.textRanges[capture.tokens.size() - 1 - groupStart].second;
   const auto activeRequest =
       std::pair{function->id, capture.text.substr(begin, end - begin)};
   if (std::find(proceduralActive.begin(), proceduralActive.end(),
@@ -222,7 +234,8 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
           proceduralWork->steps += work;
         });
     const auto captured = arena.capture(*call.capturedArguments());
-    const auto input = arena.group(captured, 1);
+    const auto input =
+        groupStart == 0 ? captured : arena.group(captured, groupStart);
     MirProceduralRequest request{
         .arena = arena, .input = input, .cancelled = [&] {
           throwIfCancelled();

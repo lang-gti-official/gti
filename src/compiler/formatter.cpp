@@ -106,6 +106,8 @@ public:
 
       switch (lexeme.kind) {
       case Kind::OpaqueSyntax:
+        if (previous && previous->text == "!")
+          state.space();
         state.append(lexeme.text);
         break;
       case Kind::Directive:
@@ -2122,9 +2124,10 @@ private:
     const auto tokens = lexer.scan(std::string(source));
     std::unordered_map<std::size_t, std::size_t> opaque;
     for (std::size_t i = 2; i < tokens.size(); ++i) {
-      if (tokens[i - 2].kind != TokenKind::BANG ||
-          tokens[i - 1].kind != TokenKind::LEFT_PAREN ||
-          tokens[i].kind != TokenKind::LEFT_BRACE)
+      if (tokens[i].kind != TokenKind::LEFT_BRACE ||
+          !(tokens[i - 1].kind == TokenKind::BANG ||
+            (tokens[i - 2].kind == TokenKind::BANG &&
+             tokens[i - 1].kind == TokenKind::LEFT_PAREN)))
         continue;
       const auto group = balancedSyntax(tokens, i);
       // Preserve incomplete editor input through EOF as well.
@@ -2366,7 +2369,7 @@ private:
   static bool retokenizes(const std::vector<const Lexeme *> &window) {
     // Captured syntax starts with '{' and, when complete, ends with '}'.
     // Those delimiters cannot fuse with adjacent tokens. Re-scanning a small
-    // window without the preceding '!(' loses the capture context and would
+    // window without the preceding '!' loses the capture context and would
     // mistake its contents for a changed token stream. Incomplete captures
     // consume EOF, so they have no following token to merge with either.
     if (std::any_of(window.begin(), window.end(), [](const Lexeme *lexeme) {
