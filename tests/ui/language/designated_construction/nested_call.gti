@@ -1,0 +1,16 @@
+// A selected generic, a method and a constructor supply nested field contexts.
+//@ run-pass
+struct Size { int w; int h; };
+struct Window { Size size; bool visible = true; };
+struct Layout {
+  int area;
+  Layout(Size size) : area(size.w * size.h) {}
+  int draw(Window window) { return window.visible ? window.size.w * window.size.h : 0; }
+};
+T identity<T>(T value) { return std::move(value); }
+int main() {
+  Layout layout = Layout({.h = 7, .w = 6});
+  int area = layout.draw({.size = {.h = 7, .w = 6}});
+  auto w = identity<Window>({.size = {.w = 6, .h = 7}});
+  return layout.area == 42 && area == 42 && w.size.h == 7 ? 0 : 1;
+}

@@ -1,0 +1,8 @@
+// A later-written expression cannot read an owner moved into an earlier one.
+struct Item { int id; Item(int n) : id(n) {} ~Item() {} };
+struct Panel { int title; Item children; };
+int render(Panel props) { return props.title; }
+int main() {
+  Item child{2};
+  return render({.children = std::move(child), .title = child.id});  //~ ERROR GTI-S2018
+}

@@ -6685,15 +6685,22 @@ auto SemanticVisitor::Impl::constructionArguments(
     return {};
   const auto &written = direct->arguments();
   if (!construction || construction->designatedArguments.empty() ||
-      construction->designatedArguments.size() == written.size())
+      std::equal(written.begin(), written.end(),
+                 construction->designatedArguments.begin(),
+                 construction->designatedArguments.end(),
+                 [](const auto &arg, const Expr *value) {
+                   return arg.get() == value;
+                 }))
     return ResolvedCallArguments(written);
   const auto &fields = classInfo(construction->constructedType.classId).fields;
   std::vector<const ExprPtr *> ordered;
   ordered.reserve(fields.size());
-  auto input = written.begin();
   for (const Expr *value : construction->designatedArguments) {
-    if (input != written.end() && input->get() == value) {
-      ordered.push_back(&*input++);
+    const auto input =
+        std::find_if(written.begin(), written.end(),
+                     [value](const auto &arg) { return arg.get() == value; });
+    if (input != written.end()) {
+      ordered.push_back(&*input);
     } else {
       const auto &fallback =
           fields.at(ordered.size()).declaration->initializer();

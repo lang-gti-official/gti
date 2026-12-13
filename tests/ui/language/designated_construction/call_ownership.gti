@@ -1,0 +1,15 @@
+// A move-only field transfers exactly once into a contextual argument.
+//@ run-pass
+mut int drops = 0;
+struct Item {
+  int id;
+  Item(int id) : id(id) {}
+  ~Item() { drops++; }
+};
+struct Panel { int title; Item children; };
+int render(Panel props) { return props.title + props.children.id; }
+int main() {
+  Item child{2};
+  int value = render({.children = std::move(child), .title = 40});
+  return value == 42 && drops == 1 ? 0 : 1;
+}

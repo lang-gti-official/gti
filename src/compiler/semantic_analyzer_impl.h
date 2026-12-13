@@ -4658,6 +4658,10 @@ private:
     candidates = std::move(retained);
   }
 
+  [[nodiscard]] static bool isDesignatedArgument(const ExprPtr &expression) {
+    const auto *init = exprAs<DirectInitializer>(expression.get());
+    return init && !init->designators().empty();
+  }
   [[nodiscard]] bool isContextualArrayArgument(const ExprPtr &expression) const;
 
   [[nodiscard]] static bool

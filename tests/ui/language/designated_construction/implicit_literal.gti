@@ -1,0 +1,10 @@
+// A checked literal in a designated field uses its implicit immediate constructor.
+//@ run-pass
+import std.string_view;
+struct Choice {
+  bool outline;
+  implicit consteval Choice(std::string_view text) : outline(text == "outline") {}
+};
+struct Props { Choice variant; int children; };
+int render(Props p) { return p.variant.outline ? p.children : 0; }
+int main() { return render({.children = 42, .variant = "outline"}) - 42; }

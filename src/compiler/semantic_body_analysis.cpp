@@ -9430,8 +9430,10 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
        calleeType.kind == SemanticType::FunctionItem ||
        calleeType.kind == SemanticType::NativeFunction) &&
       std::any_of(expr.arguments().begin(), expr.arguments().end(),
-                  [](const ExprPtr &argument) {
-                    return consultsResultUse(argument.get());
+                  [&](const ExprPtr &argument) {
+                    return consultsResultUse(argument.get()) ||
+                           (calleeType == SemanticType::Function &&
+                            isDesignatedArgument(argument));
                   }))
     argumentUses = argumentResultUses(
         expr, calleeType,
@@ -10059,7 +10061,12 @@ auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
             }
             continue;
           }
-          if (isContextualArrayArgument(expr.arguments()[index])) {
+          if (isDesignatedArgument(expr.arguments()[index])) {
+            report(
+                expressionToken(expr.arguments()[index]),
+                "A designated argument requires an eligible struct parameter.",
+                "GTI-S2091");
+          } else if (isContextualArrayArgument(expr.arguments()[index])) {
             const auto *initializer =
                 exprAs<ArrayInitializer>(expr.arguments()[index].get());
             if (resolved.parameterTypes[index].kind != SemanticType::Array) {
@@ -11256,7 +11263,6 @@ auto SemanticVisitor::Impl::analyzeDesignatedInitializer(
   if (owner->storedReference)
     arguments.resize(inputs.size());
   std::vector<SemanticType> types;
-  std::optional<std::size_t> previous;
   bool valid = true;
   std::vector<BorrowedFieldOrigin> textOrigins;
   for (const FieldInfo &entry : owner->fields) {
@@ -11293,21 +11299,35 @@ auto SemanticVisitor::Impl::analyzeDesignatedInitializer(
       continue;
     }
     const std::size_t index = std::distance(owner->fields.begin(), found);
-    if (inputs[index] != nullptr || (previous && index < *previous)) {
+    if (inputs[index] != nullptr) {
       report(name,
-             inputs[index] != nullptr
-                 ? "Duplicate designated initializer for field '" +
-                       name.lexeme + "'."
-                 : "Designated fields must follow struct declaration order.",
+             "Duplicate designated initializer for field '" + name.lexeme +
+                 "'.",
              "GTI-S2091");
       valid = false;
+      continue;
     }
-    previous = index;
     inputs[index] = expr.arguments()[i].get();
     const bool reference = types[index].kind == SemanticType::Reference;
-    const SemanticType actual =
+    SemanticType actual =
         reference ? analyze(expr.arguments()[i])
                   : analyzeInitializer(expr.arguments()[i], types[index]);
+    // The destination is already selected. As at a by-value call boundary,
+    // permit one implicit constructor after exact initialization fails.
+    // Reference fields always bind the original place.
+    bool converted = false;
+    if (!reference && types[index].kind == SemanticType::Class &&
+        actual != types[index] &&
+        !isOwnershipAssignable(types[index], actual, expr.arguments()[i]) &&
+        implicitArgumentPotential(expr.arguments()[i], actual, types[index])) {
+      if (!applyImplicitArgument(expr.arguments()[i], actual, types[index],
+                                 found->declaration->name())) {
+        valid = false;
+        continue;
+      }
+      actual = types[index];
+      converted = true;
+    }
     if (reference && actual != SemanticType::Unknown) {
       const auto before = diagnostics.size();
       validateReferenceBinding(types[index], actual, expr.arguments()[i]);
@@ -11320,7 +11340,7 @@ auto SemanticVisitor::Impl::analyzeDesignatedInitializer(
         actual != types[index] && isNumeric(actual) &&
         isNumeric(types[index]) &&
         !isContextualIntegerLiteral(expr.arguments()[i].get());
-    if (!reference && actual != SemanticType::Unknown &&
+    if (!reference && !converted && actual != SemanticType::Unknown &&
         (needsExplicitNumericConversion ||
          !isOwnershipAssignable(types[index], actual, expr.arguments()[i]))) {
       Diagnostic diagnostic =
@@ -11446,8 +11466,9 @@ auto SemanticVisitor::Impl::visitDirectInitializerExpr(
   argumentTypes.reserve(expr.arguments().size());
   bool deferredCallableTail = false;
   for (const ExprPtr &argument : expr.arguments()) {
-    deferredCallableTail =
-        deferredCallableTail || isContextualCallableResultArgument(argument);
+    deferredCallableTail = deferredCallableTail ||
+                           isDesignatedArgument(argument) ||
+                           isContextualCallableResultArgument(argument);
     argumentTypes.emplace_back(deferredCallableTail ? SemanticType::Unknown
                                                     : analyze(argument));
   }

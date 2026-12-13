@@ -11180,7 +11180,8 @@ private:
                    MirCallInputRole role, std::size_t index, MirOperand operand,
                    bool stageOwningParameter, bool defaultArgument = false,
                    MirDropObligationId movedBindingDrop = 0,
-                   std::size_t constructorInitializer = 0) {
+                   std::size_t constructorInitializer = 0,
+                   std::uint32_t designatedOrdinal = 0) {
     ExpressionInfo info{.type = type,
                         .category = ValueCategory::Value,
                         .access = AccessMode::ReadOnly,
@@ -11197,6 +11198,7 @@ private:
                          .callInputRole = role,
                          .callInputIndex = index,
                          .callInputKind = inputKind,
+                         .designatedOrdinal = designatedOrdinal,
                          .defaultArgument = defaultArgument,
                          .result = result,
                          .operands = {std::move(operand)},
@@ -11744,8 +11746,29 @@ private:
     }
 
     if (value.callPlan) {
-      for (const HirCallArgument &argument : value.callPlan->arguments) {
-        call.parameterTypes.push_back(argument.parameterType);
+      const auto &plan = *value.callPlan;
+      const auto count = plan.arguments.size();
+      const auto &order = plan.designatedOrder;
+      if (!order.empty() && (!value.designatedConstruction ||
+                             order.size() != count || plan.receiver)) {
+        valid = false;
+        return;
+      }
+      // Stage in expression order, including loans and rollback obligations.
+      // Store the results by parameter so the construction ABI and all
+      // parameter-indexed borrowing summaries keep the same meaning.
+      call.parameterTypes.resize(count);
+      call.operands.resize(count);
+      sourceArguments.resize(count);
+      argumentDependencies.resize(count);
+      for (std::size_t position = 0; position < count; ++position) {
+        const auto index = order.empty() ? position : order[position];
+        if (index >= count) {
+          valid = false;
+          return;
+        }
+        const auto &argument = plan.arguments[index];
+        call.parameterTypes[index] = argument.parameterType;
         MirOperand sourceArgument =
             argument.kind == HirCallInputKind::ReadTemporaryBorrow
                 ? temporaryBorrowOperand(
@@ -11764,15 +11787,16 @@ private:
         sourceArgument = retainingReferenceInput(
             argument.parameterIndex, argument.value, argument.parameterType,
             std::move(sourceArgument));
-        sourceArguments.push_back(std::move(sourceArgument));
+        sourceArguments[index] = std::move(sourceArgument);
         PreparedCallInput prepared = prepareCallInput(
             value.id, argument.value, argument.parameterType, argument.kind,
             MirCallInputRole::Argument, argument.parameterIndex,
-            sourceArguments.back(),
+            sourceArguments[index],
             argument.kind != HirCallInputKind::ReadTemporaryBorrow,
-            argument.defaultArgument);
-        call.operands.push_back(std::move(prepared.operand));
-        argumentDependencies.push_back(loanForValue(argument.value));
+            argument.defaultArgument, 0, 0,
+            order.empty() ? 0 : static_cast<std::uint32_t>(position + 1));
+        call.operands[index] = std::move(prepared.operand);
+        argumentDependencies[index] = loanForValue(argument.value);
         if (prepared.loan != 0) {
           temporaryArgumentLoans.push_back(prepared.loan);
         }

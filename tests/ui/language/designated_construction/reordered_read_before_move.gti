@@ -1,0 +1,9 @@
+// Read a field before the owner moves even though the owner is declared first.
+//@ run-pass
+struct Item { int id; Item(int n) : id(n) {} ~Item() {} };
+struct Panel { Item children; int title; };
+int render(Panel props) { return props.title + props.children.id; }
+int main() {
+  Item child{21};
+  return render({.title = child.id, .children = std::move(child)}) - 42;
+}

@@ -1,0 +1,13 @@
+// After successful construction cleanup follows field order in reverse.
+//@ run-pass
+mut int log = 0;
+struct Token {
+  int id;
+  Token(int n) : id(n) { log = log * 10 + n; }
+  ~Token() { log = log * 10 + this.id; }
+};
+struct Slots { Token left; Token right; };
+int main() {
+  { Slots pair{.right = Token(2), .left = Token(1)}; }
+  return log == 2121 ? 0 : 1;
+}
