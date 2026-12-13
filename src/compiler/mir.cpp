@@ -3475,6 +3475,20 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
   const auto plainStoredDependency = [&](MirLoanId id) {
     return mirPlainStoredDependency(body.findLoan(id));
   };
+  // Ending the temporary access does not expire the underlying
+  // immutable data. Check each retained loan independently so a static
+  // input cannot hide a local dependency of the same store.
+  const auto immutableDataLoan = [&](MirLoanId id) {
+    const auto *group = body.findLoan(id);
+    const auto *source = group ? body.findPlace(group->source) : nullptr;
+    return source && source->root == MirPlaceRootKind::Symbol &&
+           !source->capture && !source->foreignStorage &&
+           source->projections.empty() &&
+           source->access == AccessMode::ReadOnly &&
+           mirPlainSharedDependency(group) &&
+           group->additionalDependencies.empty() && program &&
+           program->immutableStaticData(source->symbol);
+  };
   std::unordered_set<MirLoanId> replacedDependencies;
   std::unordered_set<MirLoanId> directSubviewStores;
   for (const auto &block : body.blocks)
@@ -5683,7 +5697,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                  (observingCleanup && body.findLoan(loan) &&
                   body.findLoan(loan)->lifecycleBound)) &&
                 instruction.loan != loan && !mirReferentFormal(body, loan) &&
-                !viewOfFormal(viewOfFormal, loan, 8)) {
+                !viewOfFormal(viewOfFormal, loan, 8) &&
+                !immutableDataLoan(loan)) {
               auto rejected =
                   failure(body, owner,
                           "stored value uses unavailable dependency loan " +
@@ -5726,7 +5741,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           instruction.loan && body.findLoan(*instruction.loan) &&
           !body.findLoan(*instruction.loan)->storedDependency)
         for (const auto loan : *held->second)
-          if (mirBodyDependency(
+          if (!immutableDataLoan(loan) &&
+              mirBodyDependency(
                   body, loan,
                   !body.findLoan(loan)->additionalDependencies.empty())) {
             auto rejected =
@@ -5747,19 +5763,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           if (held &&
               (mirCallerStorage(body, target) || mirMovedFormal(body, target)))
             for (const auto loan : *held) {
-              // A shared loan of immutable module data has no local
-              // owner. Check each stored loan independently, including
-              // other inputs retained by the same call.
-              const auto *group = body.findLoan(loan);
-              const auto *source =
-                  group ? body.findPlace(group->source) : nullptr;
-              if (source && source->root == MirPlaceRootKind::Symbol &&
-                  !source->capture && !source->foreignStorage &&
-                  source->projections.empty() &&
-                  source->access == AccessMode::ReadOnly &&
-                  mirPlainSharedDependency(group) &&
-                  group->additionalDependencies.empty() && program &&
-                  program->immutableStaticData(source->symbol))
+              if (immutableDataLoan(loan))
                 continue;
               const bool text = bodyText(loan);
               // Static storage outlives every caller.

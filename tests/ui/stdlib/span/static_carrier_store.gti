@@ -20,6 +20,7 @@ public:
 
 void fill(mut Table& table) {
   table.add(embed_bytes("data.txt"));
+  table.add(embed_bytes("more.txt"));
 }
 
 int main() {
@@ -29,3 +30,5 @@ int main() {
 }
 // --- data.txt
 GTI
+// --- more.txt
+bytes
