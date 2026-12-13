@@ -384,11 +384,15 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
   auto &[foreignStorage, nativeObjectLayout, semanticSnapshot, valid,
          sourceDebugProfile, target, executionProfile, programKind,
          failureMetadata, embeddingPlan, programInitialization,
-         textStaticSymbols, hostedStartupPlan, hostedStartupBody, moduleBody,
-         threadLocalStorage, payloadEnums, integralEnums, classes,
-         noAmbientStorageImports, checkedPackageDefinitions, packageRetentions,
-         packageConstructors, packageDestructors, functions, nativeCallbacks,
-         threadTasks, constructors, destructors, lambdas] = program;
+         textStaticSymbols, pendingImmutableData, hostedStartupPlan,
+         hostedStartupBody, moduleBody, threadLocalStorage, payloadEnums,
+         integralEnums, classes, noAmbientStorageImports,
+         checkedPackageDefinitions, packageRetentions, packageConstructors,
+         packageDestructors, functions, nativeCallbacks, threadTasks,
+         constructors, destructors, lambdas] = program;
+  // Provisional HIR facts are never part of a staged program.
+  if (!pendingImmutableData.empty())
+    throw BadArchive{};
   // A staged payload must never confer checked package provenance.
   if (!checkedPackageDefinitions.empty() || !packageRetentions.empty() ||
       !packageConstructors.empty() || !packageDestructors.empty())

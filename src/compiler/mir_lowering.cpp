@@ -393,10 +393,18 @@ MirLowerer::lowerProgram(const HirProgram &source,
       globals.emplace(binding.id, &binding);
     for (const auto &step : source.programInitializationPlan().steps)
       if (const auto found = globals.find(step.binding);
-          found != globals.end() &&
-          (found->second->info.type.kind == SemanticType::StringView ||
-           found->second->info.type.kind == SemanticType::CString))
-        result.program.textStaticSymbols_.push_back(step.symbol);
+          found != globals.end()) {
+        const auto &info = found->second->info;
+        if (info.type.kind == SemanticType::StringView ||
+            info.type.kind == SemanticType::CString)
+          result.program.textStaticSymbols_.push_back(step.symbol);
+        if (info.access == AccessMode::ReadOnly && !info.foreignStorage &&
+            !info.threadLocal && !info.traits.containsBorrowedState &&
+            step.role == ProgramInitializationStepRole::DataOnly)
+          result.program.pendingImmutableData_.push_back(step.symbol);
+      }
+    std::sort(result.program.pendingImmutableData_.begin(),
+              result.program.pendingImmutableData_.end());
   }
   result.program.target_ = source.analysisSeal().target;
   result.program.semanticSnapshot_ = source.analysisSeal().programSnapshot;
@@ -1107,6 +1115,7 @@ MirLowerer::lowerProgram(const HirProgram &source,
       retainingAnalysis, valid, result.errors, 0, false, nullptr, nullptr,
       nullptr, nullptr, &source.programInitializationPlan(),
       &result.program.programInitialization);
+  result.program.pendingImmutableData_.clear();
 
   for (std::size_t i = 0; i < source.threadLocalStorage().size(); ++i) {
     const auto &storage = source.threadLocalStorage()[i];

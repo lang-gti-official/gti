@@ -2441,6 +2441,16 @@ that success through its one exact designated reference path; the Return
 operand retains both the external owner loan and the separately verified
 runtime field/dereference place, never the carrier shell's address.
 
+A constructor that forwards a single shared borrow from a by-value
+parameter preserves the parameter’s entry loan in the store summary. The
+caller checks the actual owner when that wrapper enters caller storage.
+During function lowering, the HIR initialization plan identifies immutable
+data with no borrowed contents, including embedded byte arrays. Once the
+module exists, verification uses its storage places and initialization plan.
+A call whose verified global result names itself can take scalar selectors
+without reading its own result before initialization. Any dependencies
+reported by the callee still participate in the result.
+
 Text stores are ordinary borrow stores (L-OWN-02 phase 4). The ownerless
 text contracts that `verifyOwnerlessTextContracts` derived for parameters and
 fields, and their equality check against semantic `ownerlessTextParameters`
