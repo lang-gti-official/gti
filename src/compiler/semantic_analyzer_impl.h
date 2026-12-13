@@ -2848,14 +2848,16 @@ private:
   // text field: a class without borrowed state, bases or a destructor, so no
   // code outside the creating body reads the field as ownerless text.
   [[nodiscard]] bool textPublicationOwner(const SemanticType &type) const;
-  // A publishable class with a text path under it: a text field, a text
-  // payload of a payload-enum field, or such a class in a field or payload.
-  // A dependent value of it nests its paths (L-OWN-02 phase 3). The
-  // polymorphic-storage guard also walks arrays and pointer pointees before
-  // erasing a model whose fields may retain a borrow.
-  [[nodiscard]] bool nestedTextClass(const SemanticType &type,
-                                     std::size_t depth = 0,
-                                     bool includePolymorphic = false) const;
+  // Publication follows passive classes that can carry a text origin.
+  // StoredValue also checks all by-value storage of a mixed reference
+  // result. Polymorphic checks pointer pointees before erasing the model.
+  enum class TextStorageCheck { Publication, StoredValue, Polymorphic };
+  [[nodiscard]] bool mayRetainText(const SemanticType &type,
+                                   TextStorageCheck check,
+                                   std::size_t depth = 0) const;
+  [[nodiscard]] bool nestedTextClass(const SemanticType &type) const {
+    return mayRetainText(type, TextStorageCheck::Publication);
+  }
   // Whether a payload or field of `type` holds text: it is text, or a
   // nested text class.
   [[nodiscard]] bool holdsText(const SemanticType &type) const;
@@ -6104,6 +6106,11 @@ private:
   void resolveFunctionBorrowSummaries();
 
   void recordClassLifecycles();
+  [[nodiscard]] bool
+  canGenerateDesignatedConstructor(const ClassInfo &owner) const;
+  [[nodiscard]] ResolvedCallArguments
+  constructionArguments(const Expr *expression,
+                        const ResolvedConstructionInfo *construction) const;
   void registerDesignatedConstructors();
   void analyzeDesignatedInitializer(const DirectInitializer &expr);
 

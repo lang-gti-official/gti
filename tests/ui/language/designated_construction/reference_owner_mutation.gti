@@ -1,0 +1,8 @@
+// A default before a reference must not hide a conflict with its owner.
+struct Reader { int skip = 0; int& value; bool flag = false; };
+int main() {
+  mut int owner = 3;
+  Reader view{.value = owner};
+  owner = 4;  //~ ERROR GTI-S2017
+  return view.value;
+}

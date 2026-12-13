@@ -11242,25 +11242,40 @@ auto SemanticVisitor::Impl::analyzeDesignatedInitializer(
       !owner->designatedConstructor) {
     report(
         expr.brace(),
-        "Designated construction requires a struct with public value fields, "
+        "Designated construction requires a struct with public fields, "
         "no constructors other than a structural default, and no inheritance; "
-        "reference, fixed-array, "
-        "borrowed-state, and native-layout fields are not supported here.",
+        "fixed-array, nested borrowed-state, and native-layout fields are "
+        "not supported here.",
         "GTI-S2091");
     currentType = SemanticType::Unknown;
     return;
   }
   const ConstructorInfo &constructor = *owner->designatedConstructor;
   std::vector<const Expr *> inputs(owner->fields.size(), nullptr);
+  std::vector<AnalyzedCallArgument> arguments;
+  if (owner->storedReference)
+    arguments.resize(inputs.size());
   std::vector<SemanticType> types;
   std::optional<std::size_t> previous;
   bool valid = true;
   std::vector<BorrowedFieldOrigin> textOrigins;
   for (const FieldInfo &entry : owner->fields) {
-    types.push_back(
-        substituteSymbol(
-            owner->members.at(entry.declaration->name().lexeme).symbol, target)
-            .type);
+    const Symbol &declared =
+        owner->members.at(entry.declaration->name().lexeme).symbol;
+    const auto &field =
+        types.emplace_back(substituteSymbol(declared, target).type);
+    // Open value parameters can acquire a carrier only at substitution.
+    // A generated value transfer is not a direct reference binding.
+    if (declared.type.kind != SemanticType::Reference &&
+        !containsOpenTypeParameter(field) && containsBorrowedState(field)) {
+      report(expr.brace(),
+             "Designated construction cannot initialize nested borrowed state "
+             "in field '" +
+                 entry.declaration->name().lexeme + "'.",
+             "GTI-S2091");
+      currentType = SemanticType::Unknown;
+      return;
+    }
   }
   for (std::size_t i = 0; i < expr.designators().size(); ++i) {
     const Token &name = expr.designators()[i];
@@ -11289,13 +11304,23 @@ auto SemanticVisitor::Impl::analyzeDesignatedInitializer(
     }
     previous = index;
     inputs[index] = expr.arguments()[i].get();
+    const bool reference = types[index].kind == SemanticType::Reference;
     const SemanticType actual =
-        analyzeInitializer(expr.arguments()[i], types[index]);
+        reference ? analyze(expr.arguments()[i])
+                  : analyzeInitializer(expr.arguments()[i], types[index]);
+    if (reference && actual != SemanticType::Unknown) {
+      const auto before = diagnostics.size();
+      validateReferenceBinding(types[index], actual, expr.arguments()[i]);
+      if (diagnostics.size() != before)
+        valid = false;
+    }
+    if (owner->storedReference)
+      arguments[index] = {.type = actual, .expression = &expr.arguments()[i]};
     const bool needsExplicitNumericConversion =
         actual != types[index] && isNumeric(actual) &&
         isNumeric(types[index]) &&
         !isContextualIntegerLiteral(expr.arguments()[i].get());
-    if (actual != SemanticType::Unknown &&
+    if (!reference && actual != SemanticType::Unknown &&
         (needsExplicitNumericConversion ||
          !isOwnershipAssignable(types[index], actual, expr.arguments()[i]))) {
       Diagnostic diagnostic =
@@ -11368,6 +11393,9 @@ auto SemanticVisitor::Impl::analyzeDesignatedInitializer(
         valid = false;
       } else {
         const SemanticType actual = semanticModel.typeOf(*inputs[index]);
+        if (owner->storedReference)
+          arguments[index] = {.type = actual,
+                              .expression = &field.initializer()};
         if (actual != types[index] && isNumeric(actual) &&
             isNumeric(types[index]) &&
             !isContextualIntegerLiteral(inputs[index])) {
@@ -11381,6 +11409,13 @@ auto SemanticVisitor::Impl::analyzeDesignatedInitializer(
         }
       }
     }
+  }
+  if (valid && owner->storedReference) {
+    // Use the ordinary binding, exclusivity, lifetime and publication checks.
+    analyzeConstructorCallArguments(expr, target.classId, target.arguments,
+                                    target.valueArguments, std::move(arguments),
+                                    expr.brace());
+    return;
   }
   if (valid) {
     ResolvedConstructionInfo construction{

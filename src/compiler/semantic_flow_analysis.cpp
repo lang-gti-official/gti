@@ -12349,7 +12349,7 @@ auto SemanticVisitor::Impl::rawProducedFields(
   const ResolvedCallArguments arguments =
       invocation ? ResolvedCallArguments(invocation->arguments)
       : call     ? ResolvedCallArguments(*call, resolved)
-      : direct   ? ResolvedCallArguments(direct->arguments())
+      : direct   ? constructionArguments(direct, construction)
                  : ResolvedCallArguments{};
   const std::size_t argumentCount = contextual ? 1 : arguments.size();
   const auto actualArgument = [&](std::size_t index) -> const Expr * {
@@ -12529,7 +12529,8 @@ auto SemanticVisitor::Impl::rawCallPointerOrigins(const Expr &expression,
         addReference(member->object());
     }
   } else if (const auto *direct = exprAs<DirectInitializer>(&expression)) {
-    arguments = ResolvedCallArguments(direct->arguments());
+    arguments = constructionArguments(
+        direct, semanticModel.findConstruction(expression));
   }
   if (const auto *construction = semanticModel.findConstruction(expression))
     parameters = &construction->parameterTypes;
@@ -12850,7 +12851,7 @@ auto SemanticVisitor::Impl::applyRawCallWrites(const Expr &expression,
   const ResolvedCallArguments arguments =
       invocation ? ResolvedCallArguments(invocation->arguments)
       : call     ? ResolvedCallArguments(*call, resolved)
-      : direct   ? ResolvedCallArguments(direct->arguments())
+      : direct   ? constructionArguments(direct, construction)
                  : ResolvedCallArguments{};
   const auto span =
       tokenSpan(invocation ? invocation->site : expressionToken(expression));

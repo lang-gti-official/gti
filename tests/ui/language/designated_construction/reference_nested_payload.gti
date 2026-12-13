@@ -1,0 +1,11 @@
+// A nested payload can carry a dynamic view through a return.
+import std.string_view;
+enum Label { text(std::string_view value), none };
+enum Tooltip { title(Label label), empty };
+struct Frame { Tooltip tooltip; int& count; };
+Frame get(std::string_view name, int& x) {
+  auto label = Label::text(name);
+  Frame frame{.tooltip = Tooltip::title(label), .count = x};  //~ ERROR GTI-S2045
+  return frame;
+}
+int main() { return 0; }

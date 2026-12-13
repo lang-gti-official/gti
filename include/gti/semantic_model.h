@@ -1714,21 +1714,30 @@ public:
   ResolvedCallArguments(std::span<const ExprPtr> arguments)
       : written_(arguments) {}
   ResolvedCallArguments(const ExprList &arguments) : written_(arguments) {}
+  explicit ResolvedCallArguments(std::vector<const ExprPtr *> ordered)
+      : ordered_(std::move(ordered)) {}
   ResolvedCallArguments(const Call &call, const ResolvedCallInfo *resolved)
       : call_(&call), resolved_(resolved) {}
   [[nodiscard]] std::size_t size() const {
-    return call_ ? resolvedCallArgumentCount(*call_, resolved_)
-                 : written_.size();
+    return call_              ? resolvedCallArgumentCount(*call_, resolved_)
+           : ordered_.empty() ? written_.size()
+                              : ordered_.size();
   }
   [[nodiscard]] const ExprPtr &operator[](std::size_t index) const {
-    return call_ ? *resolvedCallArgument(*call_, resolved_, index)
-                 : written_[index];
+    return call_              ? *resolvedCallArgument(*call_, resolved_, index)
+           : ordered_.empty() ? written_[index]
+                              : *ordered_[index];
+  }
+
+  [[nodiscard]] const ExprPtr *argument(std::size_t index) const {
+    return index < size() ? &(*this)[index] : nullptr;
   }
 
 private:
   const Call *call_ = nullptr;
   const ResolvedCallInfo *resolved_ = nullptr;
   std::span<const ExprPtr> written_;
+  std::vector<const ExprPtr *> ordered_;
 };
 
 // A lexical unsafe raw dereference returned under an explicit declaration

@@ -1,0 +1,7 @@
+// A static reference slot rejects a local.
+struct Reader { int&<static> value; };
+int main() {
+  int x = 42;
+  Reader reader{.value = x};  //~ ERROR GTI-S2127
+  return reader.value;
+}

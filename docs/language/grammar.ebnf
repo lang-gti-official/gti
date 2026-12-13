@@ -1194,9 +1194,11 @@ base-type              = primitive-type
    construction (`Point p{.x = 1}` or `Point p = {.x = 1}`). Designators are
    unique public instance fields in declaration order; missing fields need
    declaration defaults, and positional/designated entries cannot mix. The
-   admitted struct has no declared constructor, base or unsupported borrowed,
-   array or native-layout field. Nested entries receive their field's exact
-   type. This is not an untyped general expression.
+   admitted struct has no base, nested borrowed value, array or native-layout
+   field. A direct reference field requires an explicit binding. Only
+   value-only structs can also declare a structural default constructor.
+   Other declared constructors exclude this form. Nested entries receive their
+   field's exact type. This is not an untyped general expression.
 
    A class-typed `C values = {elements}` may instead use the source-defined
    `collection_init`/`collection_insert` protocol, including nested designated
