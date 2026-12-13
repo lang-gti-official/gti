@@ -10791,6 +10791,20 @@ private:
           // number of fields in the result. Composing several such inputs
           // must preserve each opaque entry identity independently.
           return loan->source;
+        // A container accessor can carry the caller's opaque entry group.
+        // Its single dependency already names the owner of the selected
+        // view. The view's field path is not a path into the container.
+        if (input && loan->entry && loan->kind == MirLoanKind::Stored &&
+            loan->designatedFields.empty() && loan->conditions.empty() &&
+            loan->additionalDependencies.empty() &&
+            loan->access == AccessMode::ReadOnly &&
+            mapping.origin == BorrowOriginKind::Receiver &&
+            mapping.sourceConditions.empty() &&
+            value.info.category == ValueCategory::Place &&
+            value.borrowAccess == AccessMode::ReadOnly)
+          if (const auto path = soleStoredReferencePath(input->info.type);
+              path && path->first == mapping.sourceFields)
+            return loan->source;
         if (loan->entry && loan->kind == MirLoanKind::Stored)
           return projectBorrowFields(loan->source, mapping.sourceFields,
                                      mapping.sourceConditions);
@@ -22918,7 +22932,22 @@ private:
                             output.findPlace(sourcePlace)->binding ==
                                 returnBorrowParameterBinding()));
             if (!validTail || transientChain.empty()) {
-              valid = false;
+              // An opaque receiver dependency suffices to read a view
+              // during the call. It cannot establish a more precise
+              // external supplier for a returned reference.
+              const auto *tail = output.findLoan(transient);
+              const auto *origin =
+                  tail ? output.findPlace(tail->source) : nullptr;
+              if (!validTail && !transientChain.empty() &&
+                  function->returnBorrowOrigin == BorrowOriginKind::Receiver &&
+                  tail && tail->entry && tail->kind == MirLoanKind::Stored &&
+                  tail->designatedFields.empty() && origin &&
+                  origin->root == MirPlaceRootKind::This &&
+                  sourcePlace == tail->source)
+                rejectSource(*statement.value,
+                             MirBorrowRejectionKind::Supplier);
+              else
+                valid = false;
             } else {
               const HirValue *value = findValue(*statement.value);
               if (value == nullptr || output.returnType.arguments.size() != 1 ||
