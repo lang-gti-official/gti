@@ -1,0 +1,15 @@
+// A designated reference retains the caller's buffer and a trailing default.
+//@ run-pass
+struct Buffer {
+  int value;
+};
+struct InputProps {
+  Buffer& buffer;
+  bool disabled = false;
+};
+int read(InputProps props) { return props.disabled ? 0 : props.buffer.value; }
+int main() {
+  Buffer buffer{.value = 42};
+  InputProps props{.buffer = buffer};
+  return read(props) - 42;
+}

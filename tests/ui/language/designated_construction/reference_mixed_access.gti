@@ -1,0 +1,17 @@
+// Omitted defaults between a shared and mutable field preserve both suppliers.
+//@ run-pass
+struct Transfer {
+  int& source;
+  int step = 2;
+  mut int& destination;
+};
+void update(int& a, mut int& b) {
+  mut Transfer transfer{.source = a, .destination = b};
+  transfer.destination = transfer.source + transfer.step;
+}
+int main() {
+  int value = 40;
+  mut int out = 0;
+  update(value, out);
+  return out - 42;
+}

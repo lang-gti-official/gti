@@ -1424,6 +1424,14 @@ of its element dependencies. Carriers with exclusive reference paths remain
 non-assignable. This revises the earlier blanket restriction on assignment of
 reference-bearing carriers.
 
+A plain struct can supply that constructor through
+[designated construction](static-semantics.md). The generated constructor
+takes a reference parameter for each direct reference field and binds the
+field to that parameter. Omitting a sibling's value default leaves every
+reference bound to the same caller place. For example, a designated
+`mut int&` needs writable storage, and moving the resulting struct transfers
+its exclusive borrow. A local used as a supplier cannot escape with the struct.
+
 A read-only carrier permits copy construction when its ordinary fields are
 copy-constructible, and move construction when they are movable. A copy
 constructs a new carrier shell, copies its ordinary fields independently, and
@@ -3894,6 +3902,17 @@ field's referent. It may outlive `tag` unless the field is `mut`, where it
 borrows through the object that holds it.
 
 ### Owner-tracked view fields
+
+A constructor that stores references and also takes text by value to store
+in a field requires evidence that the text has no local owner (`GTI-S2045`).
+A literal or an immutable static text parameter suffices. This applies to
+declared constructors and designated bindings alike. The stored-reference
+contract cannot yet express a separate dynamic text owner alongside the
+reference suppliers. When storing an entire record or enum, GTI checks the
+field and payload types recursively. A nested ordinary text view can still
+carry a dynamic owner even if a particular instance was created from a
+literal. Declare those nested views with the static text qualifier when
+they are always ownerless. An owning string needs no such proof.
 
 A value may hold a view of a named local owner in a direct text field when
 the value stays in the body that creates it. A constructor whose initializer

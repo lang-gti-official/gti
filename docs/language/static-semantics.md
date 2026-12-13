@@ -753,10 +753,27 @@ and designated entries cannot be mixed. Omitted fields require declaration
 initializers; there is no implicit zero initialization of missing fields.
 Nested designated lists receive their destination field's type.
 
-This form is limited to structs with public value fields and no inheritance.
-An optional structural `Type() = default;` declaration is permitted; other
-declared constructors exclude this form. Reference, fixed-array, borrowed-state, and native-layout
-records are excluded from this first slice. Classes retain constructor-based
+This form is limited to structs with public fields and no inheritance.
+A struct without declared constructors can bind direct reference fields.
+
+```gti
+struct Reader {
+  bool paused = false;
+  int& sample;
+};
+int read(int& value) {
+  Reader reader{.sample = value};
+  return reader.sample;
+}
+```
+
+Every reference needs an explicit designator and a stable place that can
+supply the declared access. Ordinary stored-reference checks apply, including
+exclusive access, return lifetimes and movement of the resulting value.
+Neither positional nor empty construction can select these field bindings.
+A value-only struct may also declare a structural `Type() = default;`.
+Other declared constructors, fixed-array fields, nested borrowed values and
+native-layout records remain excluded. Classes retain constructor-based
 initialization. Normal ownership rules still apply: a fresh owning value is
 accepted, while transferring a named move-only value requires `std::move`.
 Nonliteral numeric values require the exact field type in this initial slice;
@@ -3125,9 +3142,9 @@ generic method of the producer taking the field metaobject), which yields
 production and is the result, and the values produced so far are destroyed by
 the ordinary cleanup of the values a call holds. When every field has a
 value, `T` is initialized through the same generated constructor that
-designated construction uses, so the eligibility is designated
-construction's: a struct with public value fields and no bases or declared
-constructors other than an optional structural `Type() = default;`
+designated construction uses for value fields. The producer supplies values,
+so this operation still excludes references. It requires a struct with public
+value fields and no bases or declared constructors other than an optional structural `Type() = default;`
 (`GTI-S2118` otherwise). Constructors and invariants are
 never bypassed, nothing is default-constructed and then assigned, and no
 storage is written before its object exists. The compiler-private step

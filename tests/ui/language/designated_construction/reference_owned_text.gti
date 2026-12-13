@@ -1,0 +1,17 @@
+// Owned text beside a reference remains independent of its input.
+//@ run-pass
+import std.string;
+import std.string_view;
+
+struct Frame { std::string label; int& count; };
+Frame get(std::string_view name, int& x) {
+  Frame frame{.label = std::string(name), .count = x};
+  return frame;
+}
+int main() {
+  mut std::string title{"Original"};
+  int x = 1;
+  auto frame = get(title.view(), x);
+  title.clear();
+  return frame.label.size() == 8 && frame.count == 1 ? 0 : 1;
+}

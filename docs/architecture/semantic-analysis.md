@@ -2051,6 +2051,18 @@ constructor roots match the generated HIR schedule by its generated-default
 identity and exact owner, rather than the explicit source declaration ID; this
 preserves compile-time construction when replacing an implicit default.
 
+For a struct with public direct reference fields and no declared constructor,
+stored-reference validation and generated constructor registration use the
+same eligibility check. A generated reference initializer names its exact
+reference parameter directly. Only value parameters use a generated move.
+Designated lists for these structs go through ordinary constructor argument
+selection, including place exclusivity, lifetime requirements and the checked
+field-to-parameter mapping. Semantic borrow and effect queries project written
+expressions and declaration defaults onto the same parameter order that HIR
+lowers. Ordinary MIR constructor and stored-loan verification own execution.
+No reverse-order reflection constructor is generated for a reference-bearing
+struct, and declaration attributes still require value fields.
+
 `SemanticAnalysisSeal` binds the stable `Program` snapshot, full `TargetInfo`,
 active-statement preorder, and exact ordered source-graph/prelude provenance.
 HIR copies that seal and must match the same program and target before
