@@ -3995,8 +3995,16 @@ private:
       observe = [&](auto stage, const auto &checked, const auto &model,
                     auto diagnostics) {
         observer(stage, checked, model, diagnostics);
-        if (stage == lang::Frontend::DiagnosticStage::Registered &&
-            checked.deferredPreambleBuild && !scheduled) {
+        if (stage != lang::Frontend::DiagnosticStage::Registered ||
+            !checked.deferredPreambleBuild || scheduled)
+          return;
+        // For a trusted-only prefix, keep the ordinary handoff. Switching
+        // to a synthesized preamble on the first edit can displace the
+        // library instances the opening analysis just cached.
+        const auto &units = checked.deferredPreambleBuild->key().units;
+        if (std::ranges::any_of(units, [&](const auto &unit) {
+              return !checked.sourceGraph.isCompilerTrusted(unit.id);
+            })) {
           scheduled = checked.deferredPreambleBuild;
           schedulePreambleBuild(scheduled, uri, request.generation);
           result.preambleAtRegistration = true;

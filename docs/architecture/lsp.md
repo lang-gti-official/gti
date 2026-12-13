@@ -1314,10 +1314,12 @@ dependent files. See "Trusted Prefix Preamble" in
 completion set `FrontendOptions::deferPreambleBuild`, so a snapshot whose
 import graph has no cached preamble is analysed without one (bounded
 analysis, which reports the same diagnostics) and hands the build to a
-dedicated preamble worker. On open, if the loaded graph fits within
-the analysis scheduling budget, registration can hand off the deferred
-build while the foreground worker checks bodies. Larger graphs wait until
-the foreground check finishes to avoid overlapping their peak memory.
+dedicated preamble worker. On open, registration can hand off the deferred
+build while the foreground worker checks bodies if the prefix includes
+application imports and the loaded graph fits within the scheduling budget.
+Trusted-only prefixes keep the normal handoff to preserve first-edit
+library instance reuse. Larger graphs wait until the foreground check
+finishes to avoid overlapping their peak memory.
 The trace field `preambleAtRegistration` records this early handoff.
 A cold prefix analysed completely costs several
 times a bounded analysis of the file: for `import std` about 9 s against
