@@ -1,7 +1,7 @@
 ; Syntax hints only. Restrict the template parser to markup-shaped groups
 ; and known spellings. No manifest I/O or macro execution on the typing path.
 ((macro_invocation
-  name: (_) @_macro
+  name: [(identifier) (scoped_identifier)] @_macro
   arguments: [
     (syntax_group . (syntax_token) @_first) @injection.content
     (macro_argument_list . (syntax_group . (syntax_token) @_first) @injection.content .)
