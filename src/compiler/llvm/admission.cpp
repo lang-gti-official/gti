@@ -919,23 +919,28 @@ public:
   std::optional<Shape> borrowed(const MirBody &body,
                                 const MirOperand &operand) {
     // A borrow of a closure holding hierarchy storage names its whole
-    // environment: a local or a hidden temporary, never another closure's
-    // capture or foreign storage. Its body selects each capture itself.
+    // environment. Its body selects each capture itself.
     if ((operand.kind == MirOperandKind::BorrowRead ||
          operand.kind == MirOperandKind::BorrowWrite ||
          operand.kind == MirOperandKind::Address) &&
         unreference(operand.type).kind == SemanticType::Lambda) {
       const auto &target = unreference(operand.type);
       const auto *place = body.findPlace(operand.place);
-      // A closure owned by value as another closure's capture is selected
-      // in place in that closure's own body.
-      const bool captured =
-          place && ownedCapture(body, *place) && place->projections.empty();
-      if (!place || place->type != target || place->foreignStorage ||
-          (place->capture && !captured) || !place->projections.empty() ||
-          (place->root != MirPlaceRootKind::Binding &&
-           place->root != MirPlaceRootKind::Temporary &&
-           place->root != MirPlaceRootKind::Value && !captured))
+      if (!place || place->type != target || place->foreignStorage)
+        return {};
+      const bool whole =
+          place->projections.empty() &&
+          (place->capture ? ownedCapture(body, *place)
+                          : place->root == MirPlaceRootKind::Binding ||
+                                place->root == MirPlaceRootKind::Temporary ||
+                                place->root == MirPlaceRootKind::Value);
+      // A callable wrapper invokes its own closure field in place. The
+      // field is a complete environment, even for a retained receiver.
+      const bool field =
+          !place->capture && place->root == MirPlaceRootKind::This &&
+          place->projections.size() == 1 &&
+          place->projections.front().kind == MirProjectionKind::Field;
+      if (!whole && !field)
         return {};
       const bool mut = operand.kind == MirOperandKind::BorrowWrite ||
                        (operand.type.kind == SemanticType::Reference &&
@@ -1294,7 +1299,7 @@ private:
     return result;
   }
   bool metadataClass(const MirClassInstance &owner,
-                     std::set<HirClassInstanceId> &path) const {
+                     std::set<HirClassInstanceId> &path) {
     // A compiler-bound inline slot holds at most one object whose dynamic
     // type implements its interface; payloads are proved where constructed.
     if (native_llvm::polymorphicStorageRepresentation(program, owner)) {
@@ -1361,10 +1366,13 @@ private:
     path.erase(owner.id);
     return valid;
   }
-  // Inline hierarchy storage of a field: a class, a fixed array of it, or a
-  // payload enum whose alternatives hold it.
+  // A field can itself be a closure, as in an erased callable model.
+  // Hierarchy classification has already ruled out inline cycles. Reuse
+  // the complete environment proof, including capture modes and layout.
   bool metadataStorage(const SemanticType &type,
-                       std::set<HirClassInstanceId> &path) const {
+                       std::set<HirClassInstanceId> &path) {
+    if (type.kind == SemanticType::Lambda)
+      return metadata(type) == Shape::NativeHierarchyCapture;
     if (type.kind == SemanticType::Array)
       return type.arguments.size() == 1 && !type.arrayLengthParameterId &&
              metadataStorage(type.arguments.front(), path);

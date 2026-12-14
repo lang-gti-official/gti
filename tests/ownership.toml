@@ -145,6 +145,7 @@ paths = [
   "src/compiler/standard_library.cpp",
   "src/compiler/frontend.cpp",
   "src/compiler/frontend_cache.cpp",
+  "src/compiler/application_body_cache.h",
   "src/compiler/instance_analysis_cache.cpp",
   "include/gti/source_loader.h",
   "include/gti/source_graph.h",

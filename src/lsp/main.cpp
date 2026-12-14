@@ -6600,6 +6600,12 @@ private:
          static_cast<std::int64_t>(metrics.semanticBodyMicroseconds)},
         {"semanticTrustedBodyMicroseconds",
          static_cast<std::int64_t>(metrics.semanticTrustedBodyMicroseconds)},
+        {"proceduralExecutions",
+         static_cast<std::int64_t>(metrics.proceduralExecutions)},
+        {"proceduralExpansionReuses",
+         static_cast<std::int64_t>(metrics.proceduralExpansionReuses)},
+        {"proceduralClosureReuses",
+         static_cast<std::int64_t>(metrics.proceduralClosureReuses)},
         {"semanticApplicationBodyMicroseconds",
          static_cast<std::int64_t>(
              metrics.semanticApplicationBodyMicroseconds)},
