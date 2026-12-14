@@ -5529,18 +5529,18 @@ this covers a whole closure binding moved into a fresh local and a by-value
 closure parameter moved into a managed-thread spawn. The closure's cleanup
 ends its captures in reverse declaration order.
 
-A moved closure binding also relocates into a by-value argument's prepared
-storage, through a return into its caller's destination, and into its slot of
-another closure, whose body calls it in place as an owned capture. Each
-publication must take the moved value's drop obligation: the prepared
-parameter's, the return's transfer-out, or the outer aggregate's.
-
 A concrete element of a by-value parameter pack can also be an owned closure.
 When forwarding it directly, MIR moves the element's entry cleanup to the
 prepared parameter without an intermediate value drop. The transfer requires
 the whole pack element, its exact move event, a single argument destination
 and matching cleanup recipes. Generated relocation rebuilds the captured
 objects in that destination. Only the new owner runs cleanup on either exit.
+
+A moved closure binding also relocates into a by-value argument's prepared
+storage, through a return into its caller's destination, and into its slot of
+another closure, whose body calls it in place as an owned capture. Each
+publication must take the moved value's drop obligation: the prepared
+parameter's, the return's transfer-out, or the outer aggregate's.
 
 Copies of hierarchy storage use the generated copy and never transport bytes.
 A by-copy capture `[leaf]` of a complete object reads a checked source. If the
