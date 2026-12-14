@@ -1,0 +1,35 @@
+// A consuming erased factory transfers its sole resource to an invoked or discarded callback.
+//@ run-pass
+import std.functional;
+import std.utility;
+
+using Cleanup = std::move_only_function<void() &&>;
+using Setup = std::move_only_function<Cleanup() &&>;
+mut int seen = 0;
+mut int drops = 0;
+
+struct Token {
+  int id;
+  Token(int id) : id(id) {}
+  Token(Token& other) = delete;
+  Token(Token&& other) = default;
+  ~Token() { drops++; }
+};
+
+int run(bool invoke) {
+  Token token{42};
+  Setup start{[held = std::move(token)]() -> Cleanup {
+    return Cleanup([owner = std::move(held)]() { seen = owner.id; });
+  }};
+  auto stop = std::move(start)();
+  if (seen != 0 || drops != 0) return 1;
+  if (invoke) std::move(stop)();
+  return 0;
+}
+
+int main() {
+  if (run(false) != 0 || seen != 0 || drops != 1) return 1;
+  drops = 0;
+  if (run(true) != 0 || seen != 42 || drops != 1) return 2;
+  return 0;
+}
