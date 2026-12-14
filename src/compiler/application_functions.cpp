@@ -165,6 +165,8 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
       [&](const std::vector<MirStorageSummary> &rows,
           std::size_t id) -> std::pair<const MirStorageSummary *, bool> {
     const auto *row = id <= rows.size() ? &rows[id - 1] : nullptr;
+    if (row && row->requiresClassInventory)
+      return {row, false};
     return {row, !row || std::ranges::all_of(row->accesses, [&](auto &access) {
               return names.contains(access.symbol);
             })};
@@ -177,6 +179,8 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
       continue;
     const auto [storage, known] = summary(summaries.functions, f.id);
     auto contract = applicationContract(keys, hir, f);
+    if (storage && storage->requiresClassInventory)
+      continue;
     // Nothing calls the entry.
     if (f.entryKind != ProgramEntryKind::None) {
       auto &row = result.functions[f.id];

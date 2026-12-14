@@ -29,6 +29,7 @@ struct MirPersistentStorageAccess {
 struct MirStorageSummary {
   std::vector<MirPersistentStorageAccess> accesses;
   bool unknown = true;
+  bool requiresClassInventory = false;
 };
 
 // Summaries by instance position within each kind of body.

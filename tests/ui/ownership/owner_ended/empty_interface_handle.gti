@@ -1,0 +1,14 @@
+// A separate strong credit does not free the handle that lent a reference.
+import std.memory;
+interface Slot { int kind(); };
+struct Value : public Slot {
+  Value() = default;
+  int kind() override { return 1; }
+};
+int main() {
+  mut auto handle = std::upcast_shared<Slot, Value>(std::make_shared<Value>());
+  auto alias = handle.clone();
+  auto& borrowed = *handle;
+  handle.reset();  //~ ERROR GTI-S2017
+  return borrowed.kind();
+}

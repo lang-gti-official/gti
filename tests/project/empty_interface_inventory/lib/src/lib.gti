@@ -1,0 +1,29 @@
+export module slots;
+import std.functional;
+import std.memory;
+import std.vector;
+export namespace slots {
+interface Slot { int kind(); };
+struct Stored<T> : public Slot {
+  Stored() = default;
+  int kind() override { return 1; }
+};
+
+struct Pass {
+  mut std::vector<std::shared_ptr<Slot>> items{};
+  Pass() = default;
+  bool check() mut {
+    this.items.emplace_back();
+    auto copy = this.items.back().clone();
+    this.items.clear();
+    return copy == nullptr;
+  }
+};
+
+[[noinline]] int version() { return 3; }
+bool render() {
+  mut Pass pass{};
+  return pass.check();
+}
+std::function_ptr<bool()> callback() { return std::function_ptr<bool()>(render); }
+}
