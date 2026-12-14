@@ -2275,7 +2275,8 @@ CompiledLibraryInputs loadExecutableInputs(
       if (!bound && inputs.compilation.succeeded())
         inputs.unusedToolchainPackage = unused =
             "it was not built from this standard library";
-      if (bound || toolchain == ToolchainPackageUse::Dependencies)
+      if (bound || (toolchain == ToolchainPackageUse::Dependencies &&
+                    inputs.compilation.succeeded()))
         return inputs;
       // The installed bundles do not depend on the sources beside them.
       fromSource = std::move(inputs);
@@ -2431,6 +2432,18 @@ CompiledLibraryInputs loadExecutableInputs(
     }
     inputs.compilation.standardLibraryBundleDigest = hash(receipts);
     validateModuleDependencies(inputs, root);
+  }
+  if (fromSource && fromSource->compilation.packageCode) {
+    // Source loading failed, for example in an installation with only
+    // module bundles. A project library can still call the toolchain's
+    // native entries. Keep those link inputs without authorizing direct
+    // bindings against a different declaration graph.
+    inputs.compilation.packageCode =
+        std::move(fromSource->compilation.packageCode);
+    std::ranges::move(fromSource->objects, std::back_inserter(inputs.objects));
+    inputs.compilation.standardLibraryBundleDigest =
+        hash(fromSource->compilation.standardLibraryBundleDigest +
+             inputs.compilation.standardLibraryBundleDigest);
   }
   inputs.unusedToolchainPackage = std::move(unused);
   return inputs;
