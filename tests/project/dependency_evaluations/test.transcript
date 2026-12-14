@@ -20,7 +20,17 @@ $ python3 ../edit.py syntax
 $ gti run --verbose
 ? 11
 !stderr: dependency macro expansion
+// Validation mode reconstructs and verifies the entire staging closure.
+// Exercise production replay separately, then compare an uncached check.
+$ python3 ../edit.py replay
+unset GTI_COMPILER_VALIDATION
+$ gti run --verbose
+? 12
+!stderr: dependency macro expansion
 stderr: reran 1 dependency macro program
+env GTI_COMPILER_VALIDATION=1
+$ gti run --no-cache
+? 12
 $ python3 ../edit.py program
 $ gti run --verbose
 ? 10

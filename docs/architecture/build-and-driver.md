@@ -1253,6 +1253,13 @@ effects again. These conditions supplement the ordinary storage and
 retention checks for native dependencies. They do not change what a library
 can export to other applications.
 
+While checking a recorded edit, the compiler can defer inline overrides in
+a verified package whose declarations have matching checked contracts.
+This avoids walking an unused renderer from its virtual methods. HIR still
+requests every virtual member when it instantiates the class, even when
+the only call uses an interface. Virtual bodies remain ineligible for
+native substitution.
+
 **Linking.** The new object defines the affected functions strongly, so they
 override the recorded ones. It refers to the recorded program's storage by
 name. Equal text literals are weak symbols named by their content, so they
