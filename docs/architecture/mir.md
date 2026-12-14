@@ -28,6 +28,12 @@ arguments require provenance from a checked GTI definition. This fact is
 distinct from the proof of no ambient storage access and is excluded from
 staged archives. The ordinary producer, loan and result checks still apply.
 
+An override can need a helper's proof of no external stores even when
+the mapping of stored inputs is incomplete. For a function taking text
+views or C strings by value with a partial relation and no mapped stores,
+the package keeps the body available to verify that proof at the call site.
+An empty partial relation alone establishes neither safety nor return origins.
+
 MIR records absence of ambient storage access only for an entry whose
 producer proved it for the complete call graph. A checked entry that touches
 package scalar globals carries its transitive read and write set instead.

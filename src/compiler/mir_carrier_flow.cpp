@@ -5894,6 +5894,15 @@ retentionRecord(const Callable &function,
 std::optional<std::string>
 packageRetention(const MirFunctionInstance &function,
                  const MirRetainingStoreEffects &effects) {
+  // A partial relation cannot encode the separate proof that no store
+  // reaches external storage. Overrides passing text by value may need
+  // that proof, so keep the body available for the client's analysis.
+  if (!effects.complete && effects.effects.empty() &&
+      std::ranges::any_of(function.parameterTypes, [](const auto &type) {
+        return type.kind == SemanticType::StringView ||
+               type.kind == SemanticType::CString;
+      }))
+    return std::nullopt;
   return retentionRecord(function, effects);
 }
 
