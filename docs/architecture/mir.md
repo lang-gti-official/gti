@@ -957,7 +957,17 @@ traverse the complete chain, and access authority is capped at each edge;
 retaining an outer shell cannot lose protection for an intermediate shell or
 the ultimate owner. Reference formals and receivers seed an abstract
 `Stored` entry naming their concrete reference-field paths, separate from the
-physical reference loan. Program verification independently binds function,
+physical reference loan. When a method borrows an owned field of a local
+carrier, the carrier's stored group cannot parent the physical result if
+every designated path diverges from the selected field. The same test keeps
+an unrelated receiver entry from becoming the stored dependency of a
+reference into a sibling field of `this`. Both checks require exact named
+field projections and compare the primary and all additional paths. An
+unknown path, a shared prefix without a divergence, or an intervening
+dereference retains the ordinary dependency rules. The selected field
+remains protected for the lifetime of the result.
+
+Program verification independently binds function,
 lambda and constructor-reference-formal entries to the exact formal (or the
 function/lambda receiver) and checks field access against
 the concrete class layout. Concrete parameter packs retain a separate entry for
