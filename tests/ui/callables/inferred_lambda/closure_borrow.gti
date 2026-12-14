@@ -1,0 +1,7 @@
+// An inferred closure result cannot retain a borrow of the creating call.
+int main() {
+  auto make = [](int id) {
+    return [&id]() { return id; };  //~ ERROR GTI-S2027
+  };
+  return 0;
+}
