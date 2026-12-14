@@ -1480,6 +1480,9 @@ bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
   std::vector<const SemanticType *> pending{&root};
   std::set<const SemanticType *> visited;
   std::set<const SemanticType *> inexact;
+  std::set<const SemanticType *> ownedViews;
+  if (ownedPolymorphic)
+    ownedViews.insert(&root);
   if (!exactRoot)
     inexact.insert(&root);
   while (!pending.empty()) {
@@ -1521,6 +1524,11 @@ bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
           return false;
         continue;
       }
+      // A nested unique owner has the same allocation guarantee. Mark
+      // just its pointee, not every generic class in the containing object.
+      // Stay in this traversal so recursive ownership graphs terminate.
+      if (type->kind == SemanticType::UniqueOwner)
+        ownedViews.insert(&type->arguments.front());
       // Untyped memory is its owner's: a class names what it keeps there
       // among its generic arguments.
       if (type->arguments.front().kind != SemanticType::Void) {
@@ -1621,8 +1629,8 @@ bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
         if (!field.staticText)
           pending.push_back(&field.type);
       for (const auto &argument : type->arguments)
-        if (!(ownedPolymorphic && type == &root &&
-              (record->polymorphic || record->abstract)) &&
+        if (!((record->polymorphic || record->abstract) &&
+              ownedViews.contains(type)) &&
             (argument.kind != SemanticType::Class ||
              std::none_of(
                  record->declaredFields.begin(), record->declaredFields.end(),
@@ -5909,6 +5917,15 @@ retentionRecord(const Callable &function,
 std::optional<std::string>
 packageRetention(const MirFunctionInstance &function,
                  const MirRetainingStoreEffects &effects) {
+  // A partial relation cannot encode the separate proof that no store
+  // reaches external storage. Overrides passing text by value may need
+  // that proof, so keep the body available for the client's analysis.
+  if (!effects.complete && effects.effects.empty() &&
+      std::ranges::any_of(function.parameterTypes, [](const auto &type) {
+        return type.kind == SemanticType::StringView ||
+               type.kind == SemanticType::CString;
+      }))
+    return std::nullopt;
   return retentionRecord(function, effects);
 }
 
