@@ -5512,6 +5512,14 @@ another closure, whose body calls it in place as an owned capture. Each
 publication must take the moved value's drop obligation: the prepared
 parameter's, the return's transfer-out, or the outer aggregate's.
 
+A constructor can also move a closure into its own field. The initializer
+must name the exact field and closure type. For an active environment, the
+field's construction rollback obligation takes over the moved value's cleanup
+until construction succeeds. The wrapper can invoke that complete environment
+in place through a direct field of `this`, including a retained receiver in
+a consuming wrapper. Its captures still use the same layout, relocation and
+cleanup checks as a standalone closure.
+
 Copies of hierarchy storage use the generated copy and never transport bytes.
 A by-copy capture `[leaf]` of a complete object reads a checked source. If the
 class has a generated inert copy, the generated logical-field copy writes the

@@ -1,0 +1,35 @@
+// A move-only function owns a derived capture through invocation or abandonment.
+//@ run-pass
+//@ stdout: 42
+//@ stdout: 17
+import std.functional;
+import std.memory;
+import std.utility;
+
+struct Resource {
+  int value;
+  Resource(int value) : value(value) {}
+  ~Resource() { std::println(this.value); }
+};
+
+class Base {
+public:
+  std::shared_ptr<Resource> data;
+  Base(int value) : data(std::make_shared<Resource>(value)) {}
+};
+
+class Buffer : public Base {
+public:
+  Buffer(int value) : Base(value) {}
+};
+
+int main() {
+  {
+    std::move_only_function<int() &&> read{
+        [buffer = Buffer(42)]() -> int { return buffer.data->value; }};
+    if (std::move(read)() != 42) return 1;
+  }
+  std::move_only_function<int() &&> unused{
+      [buffer = Buffer(17)]() -> int { return buffer.data->value; }};
+  return 0;
+}
