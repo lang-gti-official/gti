@@ -630,13 +630,8 @@ soleReferencePath(const MirProgram &program, const SemanticType &type,
     if (current.kind != SemanticType::Class ||
         std::find(visiting.begin(), visiting.end(), current) != visiting.end())
       return false;
-    const MirClassInstance *record = nullptr;
-    for (const auto &candidate : program.classInstances())
-      if (candidate.type == current) {
-        if (record)
-          return false;
-        record = &candidate;
-      }
+    const auto *record =
+        findMirClassByType(program, current, MirClassTypeMatch::Unique);
     if (!record || !record->bases.empty() || !record->structuralBases.empty() ||
         record->unionLayout || record->cOpaqueHandle ||
         record->compilerCapability != CompilerCapabilityTypeKind::None)
@@ -1582,11 +1577,10 @@ bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
       continue;
     }
     case SemanticType::Class: {
-      const auto record = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &candidate) { return candidate.type == *type; });
-      if (record == program.classInstances().end() || record->cOpaqueHandle ||
-          record->unionLayout || record->lifecycleBoundBorrowCarrier ||
+      const auto *record =
+          findMirClassByType(program, *type, MirClassTypeMatch::First);
+      if (!record || record->cOpaqueHandle || record->unionLayout ||
+          record->lifecycleBoundBorrowCarrier ||
           record->mutexGuardBorrowCarrier)
         return false;
       // The trusted slot's construct verifier admits only completed payloads
@@ -1726,23 +1720,24 @@ bool hasScalarLayout(AnalysisContext &context, const SemanticType &type) {
     return constantIntegerDomain(type).has_value() ||
            semanticFloatFormat(type).has_value() ||
            type.kind == SemanticType::Bool || type.kind == SemanticType::Char;
-  for (const auto &record : program.classInstances()) {
-    if (record.type != type)
-      continue;
-    return inspect(record.type, [&] {
-      return record.compilerCapability == CompilerCapabilityTypeKind::None &&
-             !record.cOpaqueHandle && !record.unionLayout &&
-             !record.polymorphic && !record.lifecycleBoundBorrowCarrier &&
-             !record.requiresActiveCleanup &&
-             !record.traits.containsBorrowedState && record.bases.empty() &&
-             record.structuralBases.empty() && !record.declaredFields.empty() &&
-             std::all_of(record.declaredFields.begin(),
-                         record.declaredFields.end(), [&](const auto &field) {
-                           return hasScalarLayout(context, field.type);
-                         });
-    });
-  }
-  return false;
+  const auto *record =
+      findMirClassByType(program, type, MirClassTypeMatch::First);
+  return record && inspect(record->type, [&] {
+           return record->compilerCapability ==
+                      CompilerCapabilityTypeKind::None &&
+                  !record->cOpaqueHandle && !record->unionLayout &&
+                  !record->polymorphic &&
+                  !record->lifecycleBoundBorrowCarrier &&
+                  !record->requiresActiveCleanup &&
+                  !record->traits.containsBorrowedState &&
+                  record->bases.empty() && record->structuralBases.empty() &&
+                  !record->declaredFields.empty() &&
+                  std::all_of(record->declaredFields.begin(),
+                              record->declaredFields.end(),
+                              [&](const auto &field) {
+                                return hasScalarLayout(context, field.type);
+                              });
+         });
 }
 
 bool asyncTaskType(const MirProgram &program, const SemanticType &type) {
