@@ -1607,6 +1607,24 @@ invocation-only reference parameters do not count as stored state. An opaque
 native handle pointer is address-only; it contributes no checked borrow to a
 containing value. A separate view or reference field still contributes one.
 
+For a read after a local loan ends, or an initialization or assignment to
+represented storage, an abstract view may have no implementations in the
+program. A complete base graph proves the selection empty. The view's own
+fields, bases and type arguments still require proof. Known expired reads
+still reject. In particular, cloning an empty shared handle from a vector
+requires no dummy implementation, and swapping two such vectors does not
+store a borrow of the object that owns them.
+
+The loan receipt records when a read or store depends on that class inventory.
+A package or incremental client can introduce an implementation that holds
+borrowed state even if all existing implementations are borrow-free.
+Such reads, stores and their transitive callers stay available for
+source verification. The reverse direction matters too. Bodies that mention
+an implementation with checked dependencies or its abstract view cannot
+hide that implementation from the client. The dependency follows callback
+and function pointer formation as well as calls, without counting the
+deferred target's storage effects as an immediate invocation.
+
 For an owned initialization, a proof that the exact completed source type
 cannot hold a borrow makes the stored dependency set empty, including in
 symbolic call summaries. Copying such an element from a span into a vector
