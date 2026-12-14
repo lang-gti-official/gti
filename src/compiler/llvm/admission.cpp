@@ -3107,12 +3107,18 @@ private:
       if (stage.kind == MirInstructionKind::Call && stage.receiver &&
           stage.lambdaTarget && !stage.functionTarget &&
           stage.callableInvocation &&
-          *stage.callableInvocation != CallableInvocationCapability::Once &&
           unreference(stage.receiver->type).kind == SemanticType::Lambda &&
-          contains(unreference(stage.receiver->type)))
+          contains(unreference(stage.receiver->type))) {
+        if (*stage.callableInvocation == CallableInvocationCapability::Once) {
+          const auto *input = stagedBorrow(body, *stage.receiver);
+          if (!input ||
+              input->callInputKind != HirCallInputKind::RetainedReceiver)
+            return {};
+        }
         return borrowed(body, *stage.receiver)
                    ? std::optional(Shape::NativeHierarchyCapture)
                    : std::nullopt;
+      }
       if (stage.kind == MirInstructionKind::Call && stage.receiver &&
           (borrowedUse(body, *stage.receiver) ||
            (stage.functionTarget &&

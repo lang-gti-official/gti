@@ -4,6 +4,7 @@
 //@ stdout: 17
 import std.functional;
 import std.memory;
+import std.optional;
 import std.utility;
 
 struct Resource {
@@ -23,10 +24,17 @@ public:
   Buffer(int value) : Base(value) {}
 };
 
+struct Props {
+  std::optional<Buffer> buffer{};
+  Props() = default;
+};
+
+int consume(Props props) { return props.buffer.value().data->value; }
+
 int main() {
   {
     std::move_only_function<int() &&> read{
-        [buffer = Buffer(42)]() -> int { return buffer.data->value; }};
+        [buffer = Buffer(42)]() -> int { return consume({.buffer = std::move(buffer)}); }};
     if (std::move(read)() != 42) return 1;
   }
   std::move_only_function<int() &&> unused{
