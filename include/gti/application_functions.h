@@ -3,6 +3,7 @@
 #include "gti/hir.h"
 
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 
@@ -12,6 +13,7 @@ class MirProgram;
 class PackageInstanceKeys;
 class SemanticModel;
 class SourceGraph;
+struct PersistentInstanceIdentities;
 
 // What the callers of a function rely on.
 struct ApplicationFunction {
@@ -48,7 +50,20 @@ inline constexpr std::string_view applicationScope = "application";
 [[nodiscard]] std::map<std::string, SymbolId>
 applicationStorage(const SemanticModel &, const SourceGraph &);
 
+// Every dynamic view, including one with no concrete implementation.
+// A true entry means that the concrete type cannot carry a checked borrow.
+struct ApplicationInventory {
+  std::map<std::string, std::map<std::string, bool>> implementations;
+  std::set<std::string> pointerTargets;
+  [[nodiscard]] bool covers(const ApplicationInventory &edited) const;
+};
+[[nodiscard]] std::optional<ApplicationInventory>
+applicationInventory(const SemanticModel &, const SourceGraph &,
+                     const HirProgram &, const MirProgram &,
+                     const PersistentInstanceIdentities &, bool partial);
+
 struct ApplicationBodies {
+  std::optional<ApplicationInventory> inventory;
   std::map<HirFunctionInstanceId, ApplicationFunction> functions;
   // The facts of those whose users need not see the body.
   std::map<HirConstructorInstanceId, std::string> constructors;
@@ -64,6 +79,7 @@ struct ApplicationBodyIds {
 [[nodiscard]] ApplicationBodies
 applicationBodies(const SemanticModel &, const SourceGraph &,
                   const HirProgram &, const MirProgram &,
-                  const ApplicationBodyIds *only = nullptr);
+                  const ApplicationBodyIds *only = nullptr,
+                  const PersistentInstanceIdentities *ids = nullptr);
 
 } // namespace lang

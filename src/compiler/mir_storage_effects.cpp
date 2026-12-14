@@ -629,11 +629,14 @@ MirVerificationResult analyzePersistentStorageEffects(
     exports->functions.resize(program.functionInstances().size());
     exports->constructors.resize(program.constructorInstances().size());
     exports->destructors.resize(program.destructorInstances().size());
+    if (checkInventory)
+      exports->lambdas.resize(program.lambdaInstances().size());
     for (auto &node : nodes) {
       auto *rows =
           node.address.kind == MirBodyKind::Function ? &exports->functions
           : node.address.kind == MirBodyKind::Constructor
               ? &exports->constructors
+          : node.address.kind == MirBodyKind::Lambda     ? &exports->lambdas
           : node.address.kind == MirBodyKind::Destructor ? &exports->destructors
                                                          : nullptr;
       if (rows && node.address.owner && node.address.owner <= rows->size())

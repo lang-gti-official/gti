@@ -34,7 +34,7 @@ struct MirStorageSummary {
 
 // Summaries by instance position within each kind of body.
 struct MirStorageSummaries {
-  std::vector<MirStorageSummary> functions, constructors, destructors;
+  std::vector<MirStorageSummary> functions, constructors, destructors, lambdas;
 };
 [[nodiscard]] MirStorageSummaries
 packageStorageSummaries(const MirProgram &program);

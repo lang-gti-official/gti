@@ -17,6 +17,9 @@ struct MirProceduralRequest {
   std::array<SemanticType, static_cast<std::size_t>(SyntaxCategory::Count)>
       types;
   std::function<bool()> cancelled;
+  // A successful top-level dependency invocation may leave a reference to
+  // its checked program. No invocation tokens or arena handles go into it.
+  std::string programReference;
 };
 
 struct MirProceduralEvaluation {

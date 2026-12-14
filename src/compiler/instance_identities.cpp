@@ -98,6 +98,7 @@ class Identities {
   std::map<LambdaId, std::vector<const HirLambda *>> lambdaTypes;
   std::map<std::pair<Kind, std::size_t>, Slot> slots;
   unsigned depth = 0;
+  bool captureLayout = false;
 
   void record(const HirBody &body, Item parent) {
     // Rank distinct written lambdas within this creator. Multiple expansions
@@ -440,6 +441,14 @@ class Identities {
       types(r, context.functionTypes);
       values(r, context.classValues);
       values(r, context.functionValues);
+      if (captureLayout) {
+        r.number(l.lifecycleBoundBorrowCarrier);
+        r.number(l.captures.size());
+        for (const auto &capture : l.captures) {
+          r.number(static_cast<unsigned>(capture.mode));
+          type(r, capture.type);
+        }
+      }
       break;
     }
     case Kind::Fields:
@@ -644,6 +653,10 @@ public:
       return {};
     }
   }
+  std::vector<std::string> classShapes() {
+    captureLayout = true;
+    return collect(Kind::Class, hir.classInstances().size());
+  }
   PersistentInstanceIdentities build() {
     return {collect(Kind::Class, hir.classInstances().size()),
             collect(Kind::Function, hir.functionInstances().size()),
@@ -656,6 +669,10 @@ public:
 PersistentInstanceIdentities
 persistentInstanceIdentities(const SemanticModel &m, const HirProgram &h) {
   return Identities(m, h).build();
+}
+std::vector<std::string> applicationClassShapes(const SemanticModel &m,
+                                                const HirProgram &h) {
+  return Identities(m, h).classShapes();
 }
 std::string packageBorrowContract(const FunctionInfo &f) {
   // At declaration time there is no instance environment in which to

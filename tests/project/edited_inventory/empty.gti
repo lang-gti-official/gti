@@ -1,0 +1,28 @@
+import std.memory;
+import std.vector;
+import std.string;
+
+interface Slot { int kind(); };
+
+struct Names<T> : public Slot {
+  mut std::vector<std::string_view> views{};
+  Names() = default;
+  int kind() override { return 1; }
+};
+
+struct Pass {
+  mut std::vector<std::shared_ptr<Slot>> items{};
+  Pass() = default;
+  bool check() mut {
+    this.items.emplace_back();
+    auto copy = this.items.back().clone();
+    this.items.clear();
+    return copy == nullptr;
+  }
+};
+
+int version() { return 3; }
+int main() {
+  mut Pass pass{};
+  return pass.check() ? version() : 1;
+}

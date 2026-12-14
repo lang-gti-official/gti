@@ -1,0 +1,14 @@
+import std.string;
+import std.vector;
+
+interface Slot { int kind(); };
+struct Names : public Slot {
+  mut std::vector<std::string_view> views{};
+  Names() = default;
+  int kind() override { return 1; }
+};
+
+int read_slot() { Names names{}; return names.kind() + 1; }
+int render() { return read_slot(); }
+int panel() { return render(); }
+int main() { return panel(); }

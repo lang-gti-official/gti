@@ -1,8 +1,11 @@
 #include "mir_carrier_flow.h"
 
+#include "gti/application_functions.h"
+#include "gti/instance_identities.h"
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 #include "gti/optimization/dataflow.h"
+#include "gti/source_graph.h"
 #include "mir_flow_array.h"
 #include "mir_flow_map.h"
 #include "mir_function_summary.h"
@@ -287,11 +290,20 @@ Fact ownLoans(const Fact &fact) {
 // is closed: every object an owner can hold has a concrete class instance in
 // it, and that instance is or derives from the owner's pointee view. A class
 // with an unresolved base makes the selection unknown for every view.
+bool omittedEntry(const MirProgram &program) {
+  return std::ranges::any_of(program.functionInstances(), [&](const auto &f) {
+    return f.entryKind != ProgramEntryKind::None &&
+           program.checkedPackageDefinition(f.id);
+  });
+}
+
 struct DynamicCleanupSelections {
+  bool partial;
   bool complete = true;
   std::map<HirClassInstanceId, std::vector<HirClassInstanceId>> concrete;
 
-  explicit DynamicCleanupSelections(const MirProgram &program) {
+  explicit DynamicCleanupSelections(const MirProgram &program)
+      : partial(omittedEntry(program)) {
     for (const auto &owner : program.classInstances()) {
       if (owner.abstract)
         continue;
@@ -319,7 +331,10 @@ struct DynamicCleanupSelections {
   using Recipes = std::vector<std::optional<MirDropType>>;
   [[nodiscard]] const Recipes *recipes(const MirProgram &program,
                                        HirClassInstanceId view) const {
-    if (!complete || !program.findClassInstance(view))
+    // A verified entry may hide a borrow-free implementation whose
+    // destructor still has effects. Never infer a private or exhaustive
+    // cleanup from just the visible implementations in that case.
+    if (partial || !complete || !program.findClassInstance(view))
       return nullptr;
     const auto [cached, fresh] = recipeCache.try_emplace(view);
     if (fresh)
@@ -615,13 +630,8 @@ soleReferencePath(const MirProgram &program, const SemanticType &type,
     if (current.kind != SemanticType::Class ||
         std::find(visiting.begin(), visiting.end(), current) != visiting.end())
       return false;
-    const MirClassInstance *record = nullptr;
-    for (const auto &candidate : program.classInstances())
-      if (candidate.type == current) {
-        if (record)
-          return false;
-        record = &candidate;
-      }
+    const auto *record =
+        findMirClassByType(program, current, MirClassTypeMatch::Unique);
     if (!record || !record->bases.empty() || !record->structuralBases.empty() ||
         record->unionLayout || record->cOpaqueHandle ||
         record->compilerCapability != CompilerCapabilityTypeKind::None)
@@ -1567,11 +1577,10 @@ bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
       continue;
     }
     case SemanticType::Class: {
-      const auto record = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &candidate) { return candidate.type == *type; });
-      if (record == program.classInstances().end() || record->cOpaqueHandle ||
-          record->unionLayout || record->lifecycleBoundBorrowCarrier ||
+      const auto *record =
+          findMirClassByType(program, *type, MirClassTypeMatch::First);
+      if (!record || record->cOpaqueHandle || record->unionLayout ||
+          record->lifecycleBoundBorrowCarrier ||
           record->mutexGuardBorrowCarrier)
         return false;
       // The trusted slot's construct verifier admits only completed payloads
@@ -1711,23 +1720,24 @@ bool hasScalarLayout(AnalysisContext &context, const SemanticType &type) {
     return constantIntegerDomain(type).has_value() ||
            semanticFloatFormat(type).has_value() ||
            type.kind == SemanticType::Bool || type.kind == SemanticType::Char;
-  for (const auto &record : program.classInstances()) {
-    if (record.type != type)
-      continue;
-    return inspect(record.type, [&] {
-      return record.compilerCapability == CompilerCapabilityTypeKind::None &&
-             !record.cOpaqueHandle && !record.unionLayout &&
-             !record.polymorphic && !record.lifecycleBoundBorrowCarrier &&
-             !record.requiresActiveCleanup &&
-             !record.traits.containsBorrowedState && record.bases.empty() &&
-             record.structuralBases.empty() && !record.declaredFields.empty() &&
-             std::all_of(record.declaredFields.begin(),
-                         record.declaredFields.end(), [&](const auto &field) {
-                           return hasScalarLayout(context, field.type);
-                         });
-    });
-  }
-  return false;
+  const auto *record =
+      findMirClassByType(program, type, MirClassTypeMatch::First);
+  return record && inspect(record->type, [&] {
+           return record->compilerCapability ==
+                      CompilerCapabilityTypeKind::None &&
+                  !record->cOpaqueHandle && !record->unionLayout &&
+                  !record->polymorphic &&
+                  !record->lifecycleBoundBorrowCarrier &&
+                  !record->requiresActiveCleanup &&
+                  !record->traits.containsBorrowedState &&
+                  record->bases.empty() && record->structuralBases.empty() &&
+                  !record->declaredFields.empty() &&
+                  std::all_of(record->declaredFields.begin(),
+                              record->declaredFields.end(),
+                              [&](const auto &field) {
+                                return hasScalarLayout(context, field.type);
+                              });
+         });
 }
 
 bool asyncTaskType(const MirProgram &program, const SemanticType &type) {
@@ -6960,6 +6970,74 @@ MirCarrierFlow MirCarrierAnalysis::flow(const MirBody &body,
   auto result = deriveFlow(body, context, false, {.all = includeBlockEntries});
   if (memoized)
     impl.flows.emplace(std::pair{&body, includeBlockEntries}, result);
+  return result;
+}
+
+std::optional<ApplicationInventory>
+applicationInventory(const SemanticModel &model, const SourceGraph &graph,
+                     const HirProgram &hir, const MirProgram &program,
+                     const PersistentInstanceIdentities &ids, bool partial) {
+  if (partial != omittedEntry(program))
+    return std::nullopt;
+  AnalysisContext context{.program = &program};
+  const auto &choices = context.selections();
+  if (!choices.complete)
+    return std::nullopt;
+  const auto shapes = applicationClassShapes(model, hir);
+  ApplicationInventory result;
+  // The set of address-taken bodies is a whole-program input too. Never
+  // reason about an indirect call with hidden targets. Admit only already
+  // known, dependency-defined lambda adapters in the edited fragment.
+  const auto *entry = graph.findUnit(graph.entryUnit());
+  if (!entry)
+    return std::nullopt;
+  for (const auto address : enumerateMirBodyAddresses(program)) {
+    const auto *body = findMirBody(program, address);
+    if (!body)
+      continue;
+    for (const auto &block : body->blocks)
+      for (const auto &inst : block.instructions) {
+        if (inst.tombstone)
+          continue;
+        if (partial && (inst.functionPointerFunctionTarget ||
+                        inst.intrinsic == IntrinsicKind::FunctionPointerInvoke))
+          return std::nullopt;
+        if (!inst.functionPointerLambdaTarget)
+          continue;
+        const auto id = *inst.functionPointerLambdaTarget;
+        if (!id || id > ids.lambdas.size() || ids.lambdas[id - 1].empty())
+          return std::nullopt;
+        const auto *source = hir.lambdaInstances()[id - 1].source;
+        if (partial &&
+            (!source || source->bracket().generated ||
+             source->bracket().expansion ||
+             std::ranges::none_of(graph.sourceUnits(), [&](const auto &unit) {
+               return (unit.role != SourceUnitRole::Application ||
+                       unit.packageIdentity != entry->packageIdentity) &&
+                      unit.path.string() == source->bracket().source.text();
+             })))
+          return std::nullopt;
+        result.pointerTargets.insert(ids.lambdas[id - 1]);
+      }
+  }
+  for (const auto &view : program.classInstances()) {
+    if (!view.abstract && !view.polymorphic)
+      continue;
+    if (!view.id || view.id > shapes.size() || shapes[view.id - 1].empty())
+      return std::nullopt;
+    auto &entries = result.implementations[shapes[view.id - 1]];
+    if (const auto found = choices.concrete.find(view.id);
+        found != choices.concrete.end())
+      for (auto id : found->second) {
+        if (!id || id > shapes.size() || shapes[id - 1].empty())
+          return std::nullopt;
+        const auto *type = program.findClassInstance(id);
+        if (!type)
+          return std::nullopt;
+        entries.emplace(shapes[id - 1],
+                        holdsNoBorrow(context, type->type, false, true));
+      }
+  }
   return result;
 }
 

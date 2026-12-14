@@ -5580,6 +5580,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       if (unitQueries.evaluations) {
         unitStore->write(ProjectCheckedInputs::evaluationKey,
                          unitQueries.evaluations->snapshot());
+        result.cache.rerunDependencyPrograms =
+            unitQueries.evaluations->programs;
         result.cache.restoredExpansions = unitQueries.evaluations->expansions;
         result.cache.restoredEvaluations = unitQueries.evaluations->constants;
       }
