@@ -22,7 +22,7 @@
 namespace lang::driver::detail {
 namespace {
 
-constexpr std::string_view schema = "gti-application-records-2";
+constexpr std::string_view schema = "gti-application-records-3";
 
 class Writer {
 public:
@@ -291,8 +291,9 @@ void ApplicationRecords::save(const FrontendResult &built,
             last = std::max<std::size_t>(last, at->line);
           }
   const auto ids = persistentInstanceIdentities(built.semantics, built.hir);
-  const auto recorded = applicationBodies(built.semantics, built.sourceGraph,
-                                          built.hir, built.mir);
+  const auto recorded = applicationBodies(built.semantics, graph, built.hir,
+                                          built.mir, nullptr, &ids);
+  const auto &inventory = recorded.inventory;
   const auto &functions = recorded.functions;
   std::map<const FunctionDecl *, const HirFunctionInstance *> bound;
   for (const auto &row : built.hir.functionInstances())
@@ -456,6 +457,21 @@ void ApplicationRecords::save(const FrontendResult &built,
     out.text(identity);
     out.number(owned);
   }
+  out.number(inventory.has_value());
+  if (inventory) {
+    out.number(inventory->pointerTargets.size());
+    for (const auto &target : inventory->pointerTargets)
+      out.text(target);
+    out.number(inventory->implementations.size());
+    for (const auto &[view, entries] : inventory->implementations) {
+      out.text(view);
+      out.number(entries.size());
+      for (const auto &[type, empty] : entries) {
+        out.text(type);
+        out.number(empty);
+      }
+    }
+  }
   out.number(built.mir.requiresCThreadRuntime());
   out.number(definitions.runsTasks);
   const auto &failures = built.failureMetadata;
@@ -579,6 +595,18 @@ bool ApplicationRecords::read() {
   for (auto count = in.number(); count != 0; --count) {
     const auto identity = in.text();
     polymorphic_.emplace(identity, in.number() != 0);
+  }
+  if (in.number()) {
+    inventory_.emplace();
+    for (auto count = in.number(); count != 0; --count)
+      inventory_->pointerTargets.insert(in.text());
+    for (auto count = in.number(); count != 0; --count) {
+      auto &entries = inventory_->implementations[in.text()];
+      for (auto size = in.number(); size != 0; --size) {
+        const auto type = in.text();
+        entries.emplace(type, in.number() != 0);
+      }
+    }
   }
   startsThreads_ = in.number() != 0;
   runsTasks_ = in.number() != 0;
@@ -1017,8 +1045,12 @@ ApplicationRecords::replacement(const FrontendResult &built) {
     holds = false;
     return affect(*function, path);
   };
-  const auto now = applicationBodies(built.semantics, built.sourceGraph, hir,
-                                     built.mir, &edited);
+  const auto now =
+      applicationBodies(built.semantics, built.sourceGraph, hir, built.mir,
+                        &edited, inventory_ ? &ids : nullptr);
+  if (inventory_ && (!now.inventory || !inventory_->covers(*now.inventory)))
+    return miss("the dynamic call targets could not be proved unchanged"),
+           std::nullopt;
   for (const auto id : edited.functions) {
     const auto &row = hir.functionInstances()[id - 1];
     if (ids.functions[id - 1].empty())

@@ -15,13 +15,21 @@ $ python3 ../edit.py tamper
 $ gti run --verbose
 ? 8
 !stderr: dependency macro expansion
+!stderr: dependency macro program
 $ python3 ../edit.py syntax
 $ gti run --verbose
 ? 11
 !stderr: dependency macro expansion
+stderr: reran 1 dependency macro program
+$ python3 ../edit.py program
+$ gti run --verbose
+? 10
+!stderr: dependency macro expansion
+!stderr: dependency macro program
 $ python3 ../edit.py helper
 $ gti run --verbose
 ? 31
 !stderr: dependency macro expansion
+!stderr: dependency macro program
 $ gti run --no-cache
 ? 31

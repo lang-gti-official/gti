@@ -1078,6 +1078,18 @@ Only results from a successful diagnostic-free check are published. A miss,
 damaged entry or disabled cache leaves normal evaluation in place. Verbose
 output counts reused expansions separately from restored programs.
 
+When the invocation tokens change, that same table can link a top-level
+macro in a fixed dependency to its authenticated, verified interpreter
+program. The record binds the definition, input grammar, limits, local
+symbols, layout answers and staging cost. Both records must authenticate.
+The interpreter checks declaration ownership and reissues intrinsic
+contracts against the current model. Its private copy has no current
+failure metadata and cannot be emitted. The compiler runs it with fresh
+input and hygiene, charges the recorded staging cost, and checks the
+generated expression normally. A missing layout answer, diagnostic or
+failed execution discards the attempt and stages normally with the original
+budget and arena. Seal-validation mode always uses the ordinary path.
+
 The same table can answer a call to an imported constant function or
 constructor before lowering the evaluation program. The frontend first
 selects the current overload and checks its availability. It keys each result
@@ -1226,6 +1238,20 @@ body changes. A program that runs tasks on threads has its own rules for a
 failed cleanup, so the record says whether it does, and an edit follows it. As a
 final check, an unaffected or virtual function that now fails where it could not
 before, or the reverse, makes the build compile everything.
+
+**Dynamic targets.** A verified entry whose checks depend on the set of
+implementations can be retained conditionally. A complete build records
+every dynamic view, including empty ones, and its concrete implementations
+through ordinary and structural bases. The identity includes the capture
+layout of closures. An edited fragment cannot introduce a new implementation
+or omit a possible borrow carrier for a view it uses. A hidden borrow-free
+implementation can still have an active destructor, so a partial program
+treats dynamic cleanup as unknown. An edited fragment that invokes function
+pointers, forms a named pointer or adds an adapter falls back. A previously
+known dependency lambda adapter must be proved free of persistent storage
+effects again. These conditions supplement the ordinary storage and
+retention checks for native dependencies. They do not change what a library
+can export to other applications.
 
 **Linking.** The new object defines the affected functions strongly, so they
 override the recorded ones. It refers to the recorded program's storage by

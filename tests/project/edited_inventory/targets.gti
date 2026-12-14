@@ -1,0 +1,63 @@
+import std.memory;
+import std.functional;
+import std.string;
+import std.vector;
+
+interface Slot { int kind(); };
+struct Names : public Slot {
+  mut std::vector<std::string_view> views{};
+  Names() = default;
+  int kind() override { return 1; }
+};
+struct Box {
+  mut std::string name;
+  Box() : name("long enough for the heap and a live loan") {}
+};
+mut Box g{};
+interface Shape { int32_t sides(); };
+class Triangle : public Shape {
+  mut int32_t drops = 0;
+
+public:
+  Triangle() = default;
+  ~Triangle() { g.name.clear(); }
+  int32_t sides() override { return 3; }
+};
+class Square : public Shape {
+public:
+  Square() = default;
+  int32_t sides() override { return 4; }
+};
+
+std::unique_ptr<Shape> triangle() {
+  return std::upcast_unique<Shape, Triangle>(std::make_unique<Triangle>());
+}
+
+uint64_t show(Box& b, std::unique_ptr<Shape> shape) {
+  std::string_view v = b.name.view();
+  { auto owned = std::move(shape); }
+  return v.size();
+}
+int render() {
+  Names names{};
+  Box local{};
+  return show(local, triangle()) > 0 ? 0 : 1;
+}
+void clobber() { g.name = std::string("a different heap allocation"); }
+void quiet() {}
+std::function_ptr<void()> factory(int n) {
+  Names names{};
+  int check = 6 / n;
+  return std::function_ptr<void()>(clobber);
+}
+int invoke() {
+  Box local{};
+  auto other = std::function_ptr<void()>(quiet);
+  auto fn = factory(1);
+  auto v = local.name.view();
+  fn();
+  other();
+  return v.empty() ? 1 : 0;
+}
+
+int main() { return render() + invoke(); }

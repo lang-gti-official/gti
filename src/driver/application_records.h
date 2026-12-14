@@ -108,6 +108,7 @@ private:
   std::map<std::string, SymbolId> storage_;
   // Polymorphic classes, and whether the program allocates objects of each.
   std::map<std::string, bool> polymorphic_;
+  std::optional<ApplicationInventory> inventory_;
   bool startsThreads_ = false;
   bool runsTasks_ = false;
   LlvmBaseDefinitions base_;
