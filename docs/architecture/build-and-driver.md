@@ -1199,16 +1199,22 @@ outside function bodies must have the same tokens. The build then compiles:
 - every function that mentions the name of one that was added, removed or
   redeclared, or of an edited function that callers see into, because it is
   generic or `constexpr`;
-- after checking those, every function that mentions the name of one whose
-  facts are no longer as recorded, and so on for at most four rounds.
+- before checking, the callers of any edited definition for which the last
+  build has native code but no comparable facts, following the chain until
+  it reaches recorded facts or needs a complete build;
+- after checking those, the callers of functions whose facts are no longer
+  as recorded, and so on for at most four rounds.
 
 An unaffected function is bound in HIR like a package function: its recorded
 facts are installed and its body is neither checked nor lowered. An edited
 function that the recorded program did not reach has no facts, so whatever
-mentions it counts as affected. Finding callers by name finds too many rather
-than too few. A function that contains no edit, but whose position moved, is
-not recompiled; the failure table is rewritten so that its errors report
-current lines.
+mentions it counts as affected. A direct call in a non-generic free function
+can have a recorded HIR target. When declarations and the calling file are
+unchanged, that target distinguishes same-named free functions. Module headers
+are never calls. Other references, including dispatch and macro expansions,
+still conservatively count by name. When an unchanged function moves, the
+build updates its failure table to report current lines without recompiling
+its body.
 
 Some code depends on an edit without mentioning it by name. An instance that
 has a lambda or a named function among its type arguments contains a call to

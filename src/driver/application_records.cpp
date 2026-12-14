@@ -22,7 +22,7 @@
 namespace lang::driver::detail {
 namespace {
 
-constexpr std::string_view schema = "gti-application-records-1";
+constexpr std::string_view schema = "gti-application-records-2";
 
 class Writer {
 public:
@@ -218,6 +218,57 @@ std::size_t linesBefore(std::string_view text, std::size_t end) {
       std::ranges::count(text.substr(0, end), '\n'));
 }
 
+using SourceName = std::pair<std::string, std::size_t>;
+using DirectCalls = std::map<std::string, std::map<std::size_t, SourceName>>;
+DirectCalls directCalls(const FrontendResult &built, const SourceUnit &entry) {
+  // A written direct call in a non-template body has one resolved target.
+  // Never infer a negative dependency from missing HIR (unreachable code),
+  // dispatch, a macro expansion or the body of a generic instance.
+  DirectCalls calls;
+  for (const auto &caller : built.hir.functionInstances()) {
+    if (caller.owner || !caller.source ||
+        !separateApplicationBody(*caller.source) ||
+        !caller.typeArguments.empty() || !caller.valueArguments.empty())
+      continue;
+    const auto &extent = caller.source->body()->extent();
+    const auto *unit = built.sourceGraph.findUnit(caller.sourceUnit);
+    if (!extent || !unit || unit->role != SourceUnitRole::Application ||
+        unit->packageIdentity != entry.packageIdentity)
+      continue;
+    for (const auto &value : caller.body.values) {
+      if (value.kind != HirValueKind::Call || !value.functionTarget ||
+          value.dispatch != CallDispatch::Static || value.receiver ||
+          !value.source)
+        continue;
+      const auto *call = exprAs<Call>(value.source);
+      if (!call)
+        continue;
+      const Token *name = nullptr;
+      if (const auto *variable = exprAs<Variable>(call->callee().get()))
+        name = &variable->name();
+      else if (const auto *qualified =
+                   exprAs<QualifiedName>(call->callee().get()))
+        name = &qualified->name().last();
+      const auto &target =
+          built.hir.functionInstances()[*value.functionTarget - 1];
+      if (!name || name->generated || name->expansion ||
+          name->source.text() != extent->source ||
+          name->position < extent->start || name->position >= extent->end ||
+          target.owner || !target.source ||
+          !separateApplicationBody(*target.source) ||
+          name->lexeme != target.source->name().lexeme)
+        continue;
+      const auto &to = target.source->name();
+      const SourceName resolved(to.source.text(), to.position);
+      auto [row, unique] =
+          calls[extent->source].emplace(name->position, resolved);
+      if (!unique && row->second != resolved)
+        row->second = {};
+    }
+  }
+  return calls;
+}
+
 } // namespace
 
 void ApplicationRecords::save(const FrontendResult &built,
@@ -249,6 +300,15 @@ void ApplicationRecords::save(const FrontendResult &built,
         row.source && found != functions.end() &&
         !found->second.contract.empty() && found->second.mayRaiseDefinedFailure)
       bound.emplace(row.source, &row);
+  // If a native definition lacks comparable facts, replacement() would
+  // always require its callers (or a full build for the program entry).
+  std::map<const FunctionDecl *, Recheck> unrecorded;
+  for (const auto &row : built.hir.functionInstances())
+    if (row.source && !functions.contains(row.id) &&
+        definitions.bodies.contains({MirBodyKind::Function, row.id}))
+      unrecorded[row.source] = row.entryKind == ProgramEntryKind::None
+                                   ? Recheck::Callers
+                                   : Recheck::Program;
   std::map<std::string, std::vector<Body>> bodies;
   functionsIn(
       built.program.declarations(), false,
@@ -266,8 +326,13 @@ void ApplicationRecords::save(const FrontendResult &built,
           checked->nativeEntry =
               compiled_module::checkedFunctionSuffices(*info, *row->second);
         bodies[function.body()->extent()->source].push_back(
-            {.name = function.name().position, .checked = std::move(*checked)});
+            {.name = function.name().position,
+             .checked = std::move(*checked),
+             .recheck = unrecorded.contains(&function)
+                            ? unrecorded.at(&function)
+                            : Recheck::Compare});
       });
+  auto calls = directCalls(built, *entry);
   Writer out;
   out.text(schema);
   out.text(producer_);
@@ -295,7 +360,16 @@ void ApplicationRecords::save(const FrontendResult &built,
       out.number(0);
       out.text(body.checked.borrowContract);
       out.number(body.checked.nativeEntry);
+      out.number(static_cast<unsigned>(body.recheck));
     }
+    const auto &sites = calls[path];
+    out.number(own ? sites.size() : 0);
+    if (own)
+      for (const auto &[site, target] : sites) {
+        out.number(site);
+        out.text(target.first);
+        out.number(target.second);
+      }
   }
   const auto name = [&](MirBodyKind kind, std::size_t owner) -> std::string {
     const auto *rows = kind == MirBodyKind::Function      ? &ids.functions
@@ -462,6 +536,15 @@ bool ApplicationRecords::read() {
         (void)in.number();
       checked.borrowContract = in.text();
       checked.nativeEntry = in.number() != 0;
+      const auto value = in.number();
+      if (value > static_cast<unsigned>(Recheck::Program))
+        return miss("the last build is damaged");
+      body.recheck = static_cast<Recheck>(value);
+    }
+    for (auto count = in.number(); count != 0; --count) {
+      const auto site = in.number();
+      auto path = in.text();
+      unit.calls.emplace(site, SourceName(std::move(path), in.number()));
     }
   }
   for (auto count = in.number(); count != 0; --count) {
@@ -558,6 +641,7 @@ bool ApplicationRecords::edit(const std::string &path,
     return miss("a macro or a generic constructor changed");
   if (!edited_.emplace(path, function.position).second)
     return true;
+  pending_.emplace_back(path, function.position);
   // What an object's constructor stores can depend on what a getter returns.
   if (function.method)
     for (const auto &unit : units_)
@@ -574,14 +658,21 @@ bool ApplicationRecords::edit(const std::string &path,
 }
 
 // Whatever uses a function must be compiled again.
-bool ApplicationRecords::affect(const SourceFunction &function) {
+bool ApplicationRecords::affect(const SourceFunction &function,
+                                const std::string &path) {
   const auto &name = function.name;
   if (affected_.contains(name))
     return true;
   if (function.constructor || function.destructor || function.macro ||
       function.unnamed || implicitlyNamed(name))
     return miss("functions that use an edited function cannot be found");
-  affected_.insert(name);
+  const bool exact = !path.empty() && !function.method && !redeclared_;
+  if (exact) {
+    if (!propagated_.emplace(path, function.position).second)
+      return true;
+  } else {
+    affected_.insert(name);
+  }
   for (const auto &unit : units_) {
     const auto *text = sources_->find(unit.path);
     if (!text)
@@ -598,8 +689,25 @@ bool ApplicationRecords::affect(const SourceFunction &function) {
     if (!source)
       return miss("a file has errors");
     for (const auto &token : source->tokens) {
-      if (token.kind != TokenKind::IDENTIFIER || token.lexeme != name)
+      if (token.kind != TokenKind::IDENTIFIER || token.lexeme != name ||
+          token.position < source->moduleEnd)
         continue;
+      // Reuse a binding only when lookup has not changed and the caller's
+      // text is identical. All other mentions still count as potential uses.
+      if (exact && !kept_.contains(unit.path)) {
+        const auto call = unit.calls.find(token.position);
+        if (call != unit.calls.end() && !call->second.first.empty()) {
+          const auto &[file, old] = call->second;
+          if (file != path)
+            continue;
+          const auto moved = kept_.find(file);
+          if (moved == kept_.end()
+                  ? old != function.position
+                  : moved->second.contains(old) &&
+                        moved->second.at(old) != function.position)
+            continue;
+        }
+      }
       const auto next = std::ranges::upper_bound(
           source->functions, token.position, {}, &SourceFunction::start);
       const auto *user =
@@ -619,6 +727,7 @@ bool ApplicationRecords::affect(const SourceFunction &function) {
 
 // A function is new, or gone.
 bool ApplicationRecords::redeclare(const SourceFunction &function) {
+  redeclared_ = true;
   if (function.constructor || function.destructor || function.dispatched ||
       function.foreign)
     return miss("a constructor, destructor, virtual function or C function was "
@@ -631,6 +740,14 @@ bool ApplicationRecords::redeclare(const SourceFunction &function) {
            text->find("operator_list") != std::string::npos))
         return miss("a class that the program may inspect changed");
   return affect(function);
+}
+
+void ApplicationRecords::restore(const Unit &unit, const Body &body,
+                                 std::size_t position) {
+  const SourceName name(unit.path, position);
+  checked_.emplace(name, body.checked);
+  if (body.recheck != Recheck::Compare)
+    unrecorded_.emplace(name, body.recheck);
 }
 
 bool ApplicationRecords::findEdits(const Unit &unit, const std::string &after) {
@@ -646,7 +763,7 @@ bool ApplicationRecords::findEdits(const Unit &unit, const std::string &after) {
   for (const auto &body : unit.bodies)
     if (const auto found = change->kept.find(body.name);
         found != change->kept.end())
-      checked_.emplace(SourceName(unit.path, found->second), body.checked);
+      restore(unit, body, found->second);
   for (auto &row : change->moved) {
     row.logicalSource = unit.logicalName;
     // Code that asks for its line has it built in.
@@ -694,7 +811,7 @@ bool ApplicationRecords::load(const CompilationInputs &inputs) {
       return miss("an embedded file changed or moved");
     if (units[i].sourceDigest == unit.digest) {
       for (const auto &body : unit.bodies)
-        checked_.emplace(SourceName(unit.path, body.name), body.checked);
+        restore(unit, body, body.name);
     } else if (const auto *text = inputs.sources.find(unit.path);
                unit.text.empty() || !text) {
       return miss("a dependency changed");
@@ -705,15 +822,36 @@ bool ApplicationRecords::load(const CompilationInputs &inputs) {
         !findEdits(units_[i], *inputs.sources.find(units_[i].path)))
       return false;
   if (!edited_.empty())
-    return true;
+    return expandUnrecorded();
   // Something must be compiled, if only to say where the source has moved.
   for (const auto &unit : units)
     if (const auto *source = unit.entry ? read(unit.path.string()) : nullptr)
       for (const auto &function : source->functions)
-        if (function.name == "main" && !function.method &&
-            edited_.emplace(unit.path.string(), function.position).second)
-          return true;
+        if (function.name == "main" && !function.method)
+          return edit(unit.path.string(), function) && expandUnrecorded();
   return miss("the program's entry cannot be found");
+}
+
+// Close over known misses before spending a frontend pass discovering each
+// one. Never infer a hit here: the fresh comparison remains authoritative.
+bool ApplicationRecords::expandUnrecorded() {
+  while (!pending_.empty()) {
+    auto name = std::move(pending_.back());
+    pending_.pop_back();
+    const auto found = unrecorded_.find(name);
+    if (found == unrecorded_.end())
+      continue;
+    if (found->second == Recheck::Program)
+      return miss("the entry has no reusable facts");
+    const auto &[path, position] = name;
+    const auto *source = read(path);
+    const auto *function = source ? source->find(position) : nullptr;
+    if (!function)
+      return miss("an edited function cannot be found");
+    if (!affect(*function, path))
+      return false;
+  }
+  return true;
 }
 
 std::shared_ptr<const CheckedPackageEntries>
@@ -873,10 +1011,11 @@ ApplicationRecords::replacement(const FrontendResult &built) {
         source ? source->find(declaration.name().position) : nullptr;
     if (!function)
       return miss("an edited function cannot be found");
-    if (affected_.contains(function->name))
+    if (affected_.contains(function->name) ||
+        propagated_.contains({path, function->position}))
       return true;
     holds = false;
-    return affect(*function);
+    return affect(*function, path);
   };
   const auto now = applicationBodies(built.semantics, built.sourceGraph, hir,
                                      built.mir, &edited);
@@ -934,6 +1073,8 @@ ApplicationRecords::replacement(const FrontendResult &built) {
             now.destructors))
     return miss("what a constructor or destructor does changed"), std::nullopt;
   if (!holds) {
+    if (!expandUnrecorded())
+      return std::nullopt;
     widened_ = edited_.size() != before;
     if (widened_)
       return std::nullopt;

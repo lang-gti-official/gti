@@ -40,6 +40,8 @@ struct SourceFunction {
 
 struct SourceText {
   std::vector<Token> tokens;
+  // Tokens before this offset name the module, never a function.
+  std::size_t moduleEnd = 0;
   // In order.
   std::vector<SourceFunction> functions;
 

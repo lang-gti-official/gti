@@ -1,0 +1,16 @@
+// The interface can hide a borrow. None of the callers have reusable facts.
+$ gti run
+? 2
+$ sh -c "sed 's/kind() + 1/kind() + 2/' src/main.gti > edit && mv edit src/main.gti"
+$ gti run --verbose
+? 3
+stderr: compiled every function, because the entry has no reusable facts
+stderr: in 1 program pass
+// Changing which calls can fail affects only the resolved caller chain.
+$ cp calls.gti src/main.gti
+$ gti run
+? 16
+$ sh -c "sed 's/value + 2/value/' src/compute.gti > edit && mv edit src/compute.gti"
+$ gti run --verbose
+? 14
+stderr: compiled only 3 edited functions;
