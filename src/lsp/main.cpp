@@ -2381,6 +2381,14 @@ private:
       completion(id, params);
     } else if (method == "textDocument/codeAction") {
       codeActions(id, params);
+    } else if (method == "gti/embeddedLanguages") {
+      JsonObject languages;
+      if (const auto file = filePathFromUri(
+              stringMember(member(params, "textDocument"), "uri")))
+        for (const auto &[name, language] :
+             lang::driver::projectEmbeddedLanguages(*file))
+          languages[name] = language;
+      sendJson(response(id, JsonValue(std::move(languages))));
     } else if (method == "textDocument/formatting") {
       documentFormatting(id, params);
     } else if (id != nullptr && !method.empty()) {
@@ -2446,7 +2454,8 @@ private:
         {"documentHighlightProvider", true},
         {"documentSymbolProvider", true},
         {"experimental",
-         JsonObject{{"macroExpansionProvider",
+         JsonObject{{"embeddedLanguagesProvider", true},
+                    {"macroExpansionProvider",
                      JsonObject{{"method", "gti/inspectMacroExpansion"},
                                 {"readOnly", true}}}}},
         {"signatureHelpProvider",

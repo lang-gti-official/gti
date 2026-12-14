@@ -29,7 +29,7 @@ RELEASE_PREFIXES = (
     "lsp/",
     "lua/gti/",
     "plugin/",
-    "queries/gti/",
+    "queries/",
     "runtime/",
     "src/",
     "stdlib/",

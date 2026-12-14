@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -17,9 +18,11 @@ namespace lang::format_detail {
 // This is an editor convention, not a symbol resolver. Keep declarations
 // visible before the invocation opaque, and prefer the frontend's known
 // prose boundaries when formatting a checked document generation.
-struct MarkupSelection {
+struct SourceSelection {
   std::string_view source;
-  const std::vector<std::string> &names;
+  const FormatOptions &options;
+  std::unordered_map<std::size_t, const FormatOptions::EmbeddedFormat *>
+      &providers;
   std::span<const std::pair<std::size_t, std::size_t>> prose;
   bool hasSnapshot;
   std::unordered_set<std::string> local;
@@ -32,7 +35,7 @@ struct MarkupSelection {
     if (open == source.npos || source[open] != '{')
       return false;
     const auto start = source.find_first_not_of(" \t\r\n", open + 1);
-    if (start == source.npos || source[start] != '<')
+    if (start == source.npos)
       return false;
     if (hasSnapshot) {
       const auto it = std::lower_bound(
@@ -63,7 +66,14 @@ struct MarkupSelection {
                          prefix[name - 1].kind == TokenKind::ARROW))) {
       return false;
     }
-    return std::find(names.begin(), names.end(), qualified) != names.end();
+    if (auto provider = options.embeddedMacros.find(qualified);
+        provider != options.embeddedMacros.end()) {
+      providers.emplace(open, &provider->second);
+      return true;
+    }
+    const auto &names = options.markupMacros;
+    return source[start] == '<' &&
+           std::find(names.begin(), names.end(), qualified) != names.end();
   }
 };
 

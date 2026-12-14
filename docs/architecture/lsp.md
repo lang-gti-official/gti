@@ -64,8 +64,19 @@ selected binaries; compiler/LSP version disagreement remains visible.
 Tree-sitter parsers are process-global in Neovim: after one selected parser is
 loaded, buffers selecting another parser fall back to regex syntax with a
 warning. Query compatibility is checked before enabling structural highlights.
-Separate editor instances can use different grammars; separate LSP clients
+Separate editor instances can use different grammars. Separate LSP clients
 can already use different toolchains within one instance.
+
+The plugin selects `queries/` beside the installed `parser/gti.so` before
+the first buffer attaches. It reads GTI and `gti_markup` highlights,
+injections, indentation, folds, locals and rainbow delimiters as data,
+without adding the install prefix to `runtimepath`. Markup inherits the
+installed GTI query for each kind. Neovim's explicit query API replaces
+cached runtime queries for those kinds, including checkout overrides.
+An incomplete or incompatible bundle disables structural highlighting
+with a warning. A legacy parser with no bundle continues to use plugin
+queries. Update the plugin once for this selection behavior. Restart
+Neovim after switching parsers. `:GTIInfo` shows the selected query source.
 
 ### Embedded markup highlighting
 
@@ -100,6 +111,20 @@ while typing. Highlighting loads no executable code from dependencies.
 To test live captures after building `gti_tree_sitter`, run
 `nvim --headless -u NONE -i NONE -l test/markup.lua ../build-release/gti.so`
 from `tree-sitter-gti/`.
+
+For [package-provided languages](formatting.md#package-provided-languages),
+the server advertises `experimental.embeddedLanguagesProvider`. The plugin
+requests `gti/embeddedLanguages` with a `textDocument.uri` on attach.
+The response maps written macro names to installed Tree-sitter language
+names. An empty value suppresses a conflicting binding. No parser paths,
+queries or commands come from the package. Install the desired parser and
+highlight queries separately. Missing parsers leave ordinary GTI highlighting.
+For languages other than the bundled markup parser, injection covers the
+inside of a complete brace group, including in `name!({ ... })`. Edits to
+invocations use the live buffer. Reattach the client after editing package
+metadata. Run `nvim --headless -u NONE -i NONE -n -l
+tree-sitter-gti/test/embedded.lua build-release` from the repository root
+for an end-to-end example using Neovim's Lua parser.
 
 The LSP is an adapter over compiler-owned semantics:
 

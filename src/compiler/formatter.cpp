@@ -47,9 +47,11 @@ public:
         if (code[i] != '\n' && code[i] != '\r')
           code[i] = ' ';
     }
-    if (!options.markupMacros.empty())
+    std::unordered_map<std::size_t, const FormatOptions::EmbeddedFormat *>
+        providers;
+    if (!options.markupMacros.empty() || !options.embeddedMacros.empty())
       validationLexer.selectProceduralSource(
-          format_detail::MarkupSelection{source, options.markupMacros, prose,
+          format_detail::SourceSelection{source, options, providers, prose,
                                          hasSnapshot},
           CompileLimits{});
     const auto checked = validationLexer.scan(code, std::move(sourceName));
@@ -146,7 +148,14 @@ public:
       case Kind::OpaqueSyntax:
         if (previous && previous->text == "!")
           state.space();
-        if (lexeme.markup) {
+        if (lexeme.selectedGroup) {
+          const auto provider = providers.find(*lexeme.selectedGroup);
+          if (provider != providers.end()) {
+            const auto rendered = embeddedGroup(lexeme.text, *provider->second,
+                                                state.indentationColumns());
+            state.append(rendered ? *rendered : lexeme.text);
+            break;
+          }
           auto rendered =
               format_detail::MarkupLayout(
                   lexeme.text, options,
@@ -606,6 +615,53 @@ public:
   }
 
 private:
+  // Only complete, unambiguous source groups reach this callback. A foreign
+  // layout may change whitespace, never GTI islands or the group boundary.
+  std::optional<std::string>
+  embeddedGroup(const std::string &group,
+                const FormatOptions::EmbeddedFormat &provider,
+                std::size_t columns) const {
+    const auto scan = [](const std::string &text) {
+      return Lexer().scanProceduralGroup(
+          text, {}, 0, ProceduralInputKind::Source, CompileLimits{});
+    };
+    const auto before = scan(group);
+    if (before.problem != ProceduralGroupScan::Problem::None ||
+        before.offset != group.size() || group.size() < 2)
+      return std::nullopt;
+    if (!provider)
+      return std::nullopt;
+    auto body = provider(std::string_view(group).substr(1, group.size() - 2),
+                         options, columns);
+    if (!body || body->size() > CompileLimits{}.syntaxBytes)
+      return std::nullopt;
+    std::string result = "{" + *body + "}";
+    auto after = scan(result);
+    if (after.problem != ProceduralGroupScan::Problem::None ||
+        after.offset != result.size() ||
+        before.interpolations.size() != after.interpolations.size())
+      return std::nullopt;
+    auto island = [](std::string_view text, const auto &parsed, std::size_t i) {
+      const auto [begin, end] = parsed.interpolations[i];
+      const auto &tokens = parsed.capture.tokens;
+      const auto start = tokens[begin].position;
+      return text.substr(start, tokens[end - 1].position + 1 - start);
+    };
+    for (std::size_t i = 0; i < before.interpolations.size(); ++i)
+      if (island(group, before, i) != island(result, after, i))
+        return std::nullopt;
+    auto compact = [](std::string_view text) {
+      std::string out;
+      for (char c : text)
+        if (c != ' ' && c != '\t' && c != '\r' && c != '\n')
+          out += c;
+      return out;
+    };
+    if (compact(group) != compact(result))
+      return std::nullopt;
+    return result;
+  }
+
   // An incomplete interpolation cannot authorize edits to its parent.
   // Reuse GTI's expression parser and verify the emitted lexical stream.
   std::string markupExpression(std::string_view body,
@@ -620,6 +676,7 @@ private:
       return {};
     auto child = options;
     child.markupMacros.clear();
+    child.embeddedMacros.clear();
     auto text =
         FormatterImpl(std::move(child)).format(body, {}, {}, columns).text;
     const auto first = text.find_first_not_of(" \t\r\n");
@@ -674,7 +731,7 @@ private:
   struct Lexeme {
     Kind kind;
     std::string text;
-    bool markup = false;
+    std::optional<std::size_t> selectedGroup = std::nullopt;
   };
 
   enum class ConstructorLayout { None, Colon, Separator, Body };
@@ -2252,7 +2309,8 @@ private:
       if (const auto found = opaque.find(current); found != opaque.end()) {
         add(Kind::OpaqueSyntax,
             source.substr(current, found->second - current));
-        result.back().markup = markup.contains(current);
+        if (markup.contains(current))
+          result.back().selectedGroup = current;
         current = found->second;
         continue;
       }
