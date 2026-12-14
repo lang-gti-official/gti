@@ -2291,6 +2291,12 @@ therefore survive through each iteration's last use, break, continue, return
 and defined-failure cleanup. Mutable iteration retains its existing direct
 exclusive parent/element contract; no shared access is widened.
 
+When retiring a reborrow, the child-first endpoint calculation folds in
+uncarried temporary ancestors up to the first entry loan. A reference field
+on a receiver can have no local carrier and still belong to the caller.
+Its entry survives a loop's cleanup so another traversal can borrow it.
+Explicit entry endpoints and independent verifier checks are unchanged.
+
 Targetless generated move construction preserves the source carrier's complete
 dependency set: origin places, permissions, ancestry and destination field
 paths. Its reference-shaped special-member formal does not describe an ordinary

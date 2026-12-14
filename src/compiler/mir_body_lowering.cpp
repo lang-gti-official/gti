@@ -15145,12 +15145,11 @@ private:
              std::find(result.begin(), result.end(), ancestor) ==
                  result.end()) {
         const MirLoan &candidate = output.loans[ancestor - 1];
-        // A by-reference capture's entry loan carries no binding because the
-        // closure environment holds it for the whole call; it is not a
-        // transient link.
-        if (!candidate.carriers.empty() || candidate.escapes ||
-            capturedReferenceEntry(candidate) ||
-            !loanIsActive(activeScopes, ancestor)) {
+        // Caller-owned entries can lack a local carrier, including stored
+        // reference fields of a receiver and by-reference captures. Ending
+        // a reborrow never makes its entry a transient expression link.
+        if (candidate.entry || !candidate.carriers.empty() ||
+            candidate.escapes || !loanIsActive(activeScopes, ancestor)) {
           break;
         }
         // The external owner can also be retained by an independently live
