@@ -63,7 +63,10 @@ vim.api.nvim_create_autocmd("LspAttach", {
     if not client or client.name ~= "gti_lsp" then
       return
     end
-    require("gti.treesitter").discover(client, args.buf)
+    local experimental = (client.server_capabilities or {}).experimental
+    if type(experimental) == "table" and experimental.embeddedLanguagesProvider then
+      require("gti.treesitter").discover(client, args.buf)
+    end
     local running = running_toolchains[client.id] or capture_running_toolchain(client)
     running_toolchains[client.id] = running
     local info
