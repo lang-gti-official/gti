@@ -412,21 +412,11 @@ void invocationFields(A &archive, MacroInvocation &invocation) {
   archive.fields(invocation.key, invocation.locals.symbols,
                  invocation.placeSnapshot, invocation.root, invocation.steps,
                  invocation.nativeLayout);
-  if constexpr (std::is_same_v<A, Archive<true>>) {
-    auto n = archive.number();
-    if (n > 4096)
-      throw BadArchive{};
-    invocation.layouts.resize(n);
-  } else {
-    archive.number(invocation.layouts.size());
-  }
-  for (auto &[type, layout] : invocation.layouts)
-    archive.fields(type, layout.size, layout.alignment, layout.valid);
 }
 } // namespace
 
 std::string StagedProgramCodec::reference(MacroInvocation &invocation) {
-  if (invocation.key.empty() || invocation.layouts.size() > 4096)
+  if (invocation.key.empty())
     return {};
   try {
     Archive<false> out;

@@ -528,7 +528,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     std::optional<SealedSyntaxExpression> sealed;
     std::string programKey;
     if (independent && !requestSession.layoutAssertionWork) {
-      programKey = "program-v1:" + std::to_string(function->sourceUnit) + ":" +
+      programKey = "program-v2:" + std::to_string(function->sourceUnit) + ":" +
                    std::to_string(definition.name().position) + ":" +
                    std::to_string(function->id) + ":" + grammar + ":" +
                    compileLimitsIdentity(compileLimits);
@@ -660,10 +660,25 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
             .steps = compileLimits.constexprSteps -
                      std::min(stepsBefore, compileLimits.constexprSteps),
             .callDepth = compileLimits.constexprDepth};
+        // The new tokens can take a path which needs different layouts.
+        // Query the current frontend just like ordinary staged evaluation,
+        // committing the target requirement only after successful execution.
+        bool nativeLayout = false;
+        limits.objectLayout =
+            [this, &nativeLayout](
+                const SemanticType &type) -> std::optional<ObjectLayout> {
+          const auto layout = evaluateLayout(type);
+          if (!layout)
+            return std::nullopt;
+          nativeLayout |= layout.nativeRepresentation;
+          return ObjectLayout{.size = layout.sizeBytes,
+                              .alignment = layout.abiAlignmentBytes};
+        };
         auto replay = StagedMirProgram::replayMacro(
             *proceduralVerificationCache, semanticModel, function->id,
             programKey, attempt, limits, context.proceduralNativeLayout);
         if (replay) {
+          context.proceduralNativeLayout |= nativeLayout;
           if (context.proceduralNativeLayout)
             semanticModel.requireNativeObjectLayout();
           ++cache->programs;

@@ -4593,18 +4593,9 @@ std::optional<MirProceduralEvaluation> StagedMirProgram::replayMacro(
       return {};
   }
   limits.steps -= invocation->steps;
-  bool missing = false;
-  limits.objectLayout =
-      [&](const SemanticType &type) -> std::optional<ObjectLayout> {
-    for (const auto &[known, layout] : invocation->layouts)
-      if (type == known)
-        return layout;
-    missing = true;
-    return {};
-  };
   StagedMirProgram program(std::move(*restored));
   auto result = program.evaluateProcedural(invocation->root, request, limits);
-  if (missing || !result.expression || !result.execution || result.diagnostic)
+  if (!result.expression || !result.execution || result.diagnostic)
     return {};
   result.execution.steps += invocation->steps;
   nativeLayout = invocation->nativeLayout;

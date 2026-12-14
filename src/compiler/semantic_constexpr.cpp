@@ -1903,8 +1903,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                 context.procedural->programReference)
           : std::nullopt;
   limits.objectLayout =
-      [this, &nativeObjectLayout,
-       &invocation](const SemanticType &type) -> std::optional<ObjectLayout> {
+      [this, &nativeObjectLayout](
+          const SemanticType &type) -> std::optional<ObjectLayout> {
     const LayoutEvaluation layout = evaluateLayout(type);
     if (!layout)
       return std::nullopt;
@@ -1912,18 +1912,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       nativeObjectLayout = true;
       semanticModel.requireNativeObjectLayout();
     }
-    ObjectLayout result{.size = layout.sizeBytes,
+    return ObjectLayout{.size = layout.sizeBytes,
                         .alignment = layout.abiAlignmentBytes};
-    if (invocation &&
-        std::ranges::none_of(invocation->layouts, [&](const auto &entry) {
-          return entry.first == type;
-        })) {
-      if (invocation->layouts.size() >= 4096)
-        invocation.reset();
-      else
-        invocation->layouts.emplace_back(type, result);
-    }
-    return result;
   };
   auto result = [&] {
     const PhaseTimeScope evaluateScope("constexpr-staged-evaluate");
@@ -1936,7 +1926,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
           !enclosingDepth && !context.callDepth && !expressionRoot &&
           storageDependencies.empty() && !requestSession.layoutAssertionWork) {
         invocation->steps = closure->steps;
-        invocation->nativeLayout = nativeObjectLayout;
+        invocation->nativeLayout = closure->nativeObjectLayout;
         invocation->root = root.owner;
         context.procedural->programReference =
             mir_detail::StagedProgramCodec::reference(*invocation);

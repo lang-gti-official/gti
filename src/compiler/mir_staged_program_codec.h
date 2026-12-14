@@ -1,7 +1,6 @@
 #pragma once
 
 #include "gti/mir.h"
-#include "gti/object_layout.h"
 
 #include "mir_body_verification_key.h"
 
@@ -16,7 +15,6 @@ struct MacroInvocation {
   HirFunctionInstanceId root = 0;
   std::size_t steps = 0;
   bool nativeLayout = false;
-  std::vector<std::pair<SemanticType, ObjectLayout>> layouts;
 };
 // A cache artifact for the staged MIR interpreter. The driver authenticates
 // the bytes. Only a verified staging request may publish or accept them.

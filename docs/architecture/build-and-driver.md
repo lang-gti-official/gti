@@ -1081,13 +1081,14 @@ output counts reused expansions separately from restored programs.
 When the invocation tokens change, that same table can link a top-level
 macro in a fixed dependency to its authenticated, verified interpreter
 program. The record binds the definition, input grammar, limits, local
-symbols, layout answers and staging cost. Both records must authenticate.
+symbols and staging cost. Both records must authenticate.
 The interpreter checks declaration ownership and reissues intrinsic
 contracts against the current model. Its private copy has no current
 failure metadata and cannot be emitted. The compiler runs it with fresh
 input and hygiene, charges the recorded staging cost, and checks the
-generated expression normally. A missing layout answer, diagnostic or
-failed execution discards the attempt and stages normally with the original
+generated expression normally. Layout queries use the current frontend,
+including queries reached only by the new input. A diagnostic or failed
+execution discards the attempt and stages normally with the original
 budget and arena. Seal-validation mode always uses the ordinary path.
 
 The same table can answer a call to an imported constant function or

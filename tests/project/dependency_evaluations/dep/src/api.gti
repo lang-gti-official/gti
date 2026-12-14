@@ -1,10 +1,18 @@
 export module framework;
 import std.syntax;
+import std.vector;
 
 constexpr std::syntax::tokens selected(std::syntax::tokens input) {
   return std::syntax::slice(input, uint64_t(1), uint64_t(2));
 }
 
 export #macro(proc) std::syntax::expr select(std::syntax::tokens input) {
+  // Only the edited input allocates, so its first layout query is new.
+  if (std::syntax::size(input) > 3u64) {
+    mut std::vector<uint64_t> indexes{};
+    indexes.push_back(1u64);
+    indexes.push_back(2u64);
+    return std::syntax::parse(std::syntax::slice(input, indexes[0], indexes[1]));
+  }
   return std::syntax::parse(selected(input));
 }
