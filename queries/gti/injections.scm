@@ -10,3 +10,16 @@
   (#lua-match? @_first "^<")
   (#set! injection.language "gti_markup")
   (#set! injection.include-children))
+
+; Other providers use their own installed Tree-sitter language and receive
+; only the bytes inside the macro braces.
+((macro_invocation
+  name: [(identifier) (scoped_identifier)] @_macro
+  arguments: [
+    (syntax_group) @injection.content
+    (macro_argument_list . (syntax_group) @injection.content .)
+  ])
+  (#gti-embedded? @_macro @injection.content)
+  (#gti-language! @_macro)
+  (#offset! @injection.content 0 1 0 -1)
+  (#set! injection.include-children))

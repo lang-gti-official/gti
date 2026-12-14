@@ -37,12 +37,68 @@ vim.treesitter.query.add_predicate("gti-markup?", function(match, _, source, pre
   local names = type(source) == "number" and vim.b[source].gti_markup_names
   local node = match[predicate[2]][1]
   local name = vim.treesitter.get_node_text(node, source)
-  if names then return names[name] == true end
+  if names and names[name] then return true end
+  local langs = type(source) == "number" and vim.b[source].gti_embedded_languages
+  if langs and langs[name] ~= nil then return not names and langs[name] == "gti_markup" end
+  if names then return false end
   for i = 3, #predicate do
     if predicate[i] == name then return true end
   end
   return false
 end, { all = true, force = true })
+
+-- An installed parser owns the contents only. Exclude GTI braces and
+-- avoid offsets crossing the end of a still-incomplete group.
+local function embedded_language(match, source, id)
+  if type(source) ~= "number" then return end
+  local langs = vim.b[source].gti_embedded_languages
+  if not langs then return end
+  local name = vim.treesitter.get_node_text(match[id][1], source)
+  local explicit = vim.b[source].gti_markup_names
+  if explicit and explicit[name] then return end
+  local lang = langs[name]
+  if lang and lang ~= "gti_markup" and lang ~= "" then return lang end
+end
+
+vim.treesitter.query.add_predicate("gti-embedded?", function(match, _, source, predicate)
+  if not embedded_language(match, source, predicate[2]) then return false end
+  local group = match[predicate[3]][1]
+  local last = group:child(group:child_count() - 1)
+  local _, _, start, _, _, finish = group:range(true)
+  return last and last:type() == "}" and not last:missing() and finish - start > 2
+end, { all = true, force = true })
+
+vim.treesitter.query.add_directive("gti-language!", function(match, _, source, directive, metadata)
+  metadata["injection.language"] = embedded_language(match, source, directive[2])
+end, { all = true, force = true })
+
+-- Request only names from the existing server. The project never supplies
+-- a grammar path, query file, directive or executable for Neovim to load.
+function M.discover(client, buffer)
+  local experimental = (client.server_capabilities or {}).experimental
+  if type(experimental) ~= "table" or not experimental.embeddedLanguagesProvider or not configured then return end
+  if vim.b[buffer].gti_treesitter_selected == false then return end
+  local uri = vim.uri_from_bufnr(buffer)
+  local params = { textDocument = { uri = uri } }
+  client:request("gti/embeddedLanguages", params, function(err, result)
+    if err or type(result) ~= "table" or not vim.api.nvim_buf_is_loaded(buffer)
+        or not vim.lsp.buf_is_attached(buffer, client.id) or vim.uri_from_bufnr(buffer) ~= uri then return end
+    local langs = {}
+    for name, lang in pairs(result) do
+      if type(name) == "string" and type(lang) == "string" and lang ~= "gti"
+          and (lang == "" or lang:match("^[a-z_][a-z0-9_]*$")) then
+        langs[name] = lang
+      end
+    end
+    if next(langs) == nil and not vim.b[buffer].gti_embedded_languages then return end
+    vim.b[buffer].gti_embedded_languages = langs
+    local parser = vim.treesitter.get_parser(buffer, "gti", { error = false })
+    if parser then
+      parser:invalidate(true)
+      parser:parse(true, function() vim.cmd.redraw() end)
+    end
+  end, buffer)
+end
 
 -- Without explicit links Neovim falls back to @tag for the entire tag.
 -- Fill the gaps for this language only, retaining theme and user overrides.
@@ -59,6 +115,7 @@ end
 
 local function start_buffer(buffer)
   vim.b[buffer].gti_markup_names = markup_names(buffer)
+  vim.b[buffer].gti_embedded_languages = nil
   local ok = pcall(vim.treesitter.start, buffer, "gti")
   if not ok then
     return
