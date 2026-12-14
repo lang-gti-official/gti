@@ -4000,10 +4000,10 @@ also check optimized code generation or compare source and packaged execution.
 
 ### Toolchain package of standard-library code
 
-The bundles above save parsing. A development build spends its time checking,
-lowering and generating code for the standard-library functions a program
-calls, so the toolchain also ships those as a compiled package,
-`share/gti/precompiled-stdlib/packages/<target>/dev/std.gtilib`. It is an ordinary
+The bundles above save parsing. To reuse checked functions and native code,
+the toolchain also ships a compiled package for each of `dev` and `release` at
+`share/gti/precompiled-stdlib/packages/<target>/<profile>/std.gtilib`.
+Each has its own checksum receipt and is an ordinary
 package-profile library. Its project is `cmake/precompiled-stdlib`, and
 `src/instances.gti` there is the list of what it contains: the functions it
 calls and everything they reach. There is no rule about particular
@@ -4012,10 +4012,11 @@ arguments it owns or takes from the toolchain, and a consumer looks it up by the
 same identity as any other package entry. An instance with a type argument
 from an application or another package belongs to that program instead.
 
-A build uses the package when it is an LLVM project build at `-O0`, single-threaded,
+A build uses the matching package when it is an LLVM project build at
+`-O0` (dev) or `-O3` (release), single-threaded,
 with the capability to start threads and without debug information or
 instrumentation, and it produces an executable or a package-profile library. `--no-cache`
-makes no difference. The rest compile from source: optimized, test, debug and
+makes no difference. Other configurations include `-O1`, `-O2`, test, debug and
 instrumented builds, `gti check`, direct compilation of one file, the C++
 backend and the language server. A host that embeds the driver opts in with
 `StandardLibraryLayout::useInstalledBundles`.
@@ -4033,8 +4034,11 @@ everywhere else. `gti build --verbose` then says why.
 
 A function is therefore skipped only because this compiler already checked its
 source. Its callers are checked against its declaration as for any
-package entry. Development builds read the standard library's source when
-this package is usable, rather than the bundles.
+package entry. With a matching package, both library producers and executable
+consumers read the same standard-library source declarations. This lets the
+consumer match the producer's checked source closure even when module bundles
+are installed. The optimized producer still leaves small bodies available
+for inlining in the consumer.
 
 The digest of the package is part of the identity of every library built
 with it, so replacing it rebuilds them. A library producer binds the

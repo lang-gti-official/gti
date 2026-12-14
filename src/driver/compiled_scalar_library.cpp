@@ -427,15 +427,19 @@ toolchainPackage(const CompilationRequest &request,
   const auto &target = request.target();
   if (!request.standardLibrary().useInstalledBundles ||
       request.backend() != BackendKind::Llvm ||
-      request.optimization() != OptimizationLevel::O0 || request.debugInfo() ||
+      (request.optimization() != OptimizationLevel::O0 &&
+       request.optimization() != OptimizationLevel::O3) ||
+      request.debugInfo() ||
       request.llvmInstrumentation() != LlvmInstrumentationMode::None ||
       request.program().kind != ProgramKind::Executable ||
       request.program().testSuite ||
       target.executionProfile != ExecutionProfile::SingleThreaded ||
       !target.runtimeCapabilities.threads)
     return {};
+  const auto *profile =
+      request.optimization() == OptimizationLevel::O3 ? "release" : "dev";
   const auto relative = std::filesystem::path("precompiled-stdlib") /
-                        "packages" / targetTriple(target) / "dev" /
+                        "packages" / targetTriple(target) / profile /
                         "std.gtilib";
   // Beside the installed sources, or beside a compiler in its build tree.
   std::error_code error;
