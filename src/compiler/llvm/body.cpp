@@ -470,7 +470,7 @@ private:
     const auto &valueType = selected->info.type;
     const bool hierarchy =
         addressValue(session.program().mir(), valueType) &&
-        containsHierarchyStorage(session.program().mir(), valueType);
+        needsHierarchyTransfer(session.program().mir(), valueType);
     if (stage && stage->result && *stage->result == value)
       if (const auto publication = recordPublication(*stage);
           publication.matched()) {
@@ -534,8 +534,7 @@ private:
           throw BackendUnsupportedError(
               "LLVM nested hierarchy destination is not admitted");
       }
-      if (hierarchy ||
-          containsHierarchyStorage(session.program().mir(), type)) {
+      if (hierarchy || needsHierarchyTransfer(session.program().mir(), type)) {
         // The aggregate's own storage is its producer's destination.
         const MirInstruction *outer = nullptr;
         for (const auto &block : input.blocks)
@@ -847,7 +846,7 @@ private:
     if ((operand.kind == MirOperandKind::Copy ||
          operand.kind == MirOperandKind::Move) &&
         addressValue(session.program().mir(), operand.type) &&
-        containsHierarchyStorage(session.program().mir(), operand.type))
+        needsHierarchyTransfer(session.program().mir(), operand.type))
       throw BackendUnsupportedError(
           "LLVM hierarchy object copy/move transport is not admitted");
     if (operand.literal)
@@ -1399,7 +1398,7 @@ private:
       auto *to = ir.CreateStructGEP(storage, destination,
                                     static_cast<unsigned>(index));
       if (!isBorrowingCapture(environment->captureModes[index]) &&
-          containsHierarchyStorage(session.program().mir(), capture)) {
+          needsHierarchyTransfer(session.program().mir(), capture)) {
         copyHierarchy(to, from, capture);
         continue;
       }
@@ -1440,8 +1439,8 @@ private:
       // installs the copy's own dispatch state, never a byte transport.
       if (source.kind == MirOperandKind::Copy && source.place &&
           target.captureModes[index] == LambdaCaptureMode::Copy &&
-          containsHierarchyStorage(session.program().mir(),
-                                   target.captureTypes[index])) {
+          needsHierarchyTransfer(session.program().mir(),
+                                 target.captureTypes[index])) {
         copyHierarchy(slot, memory.address(source.place),
                       target.captureTypes[index]);
         continue;
@@ -1494,7 +1493,7 @@ private:
       if (!instruction.constructorTarget) {
         const auto &type = instruction.parameterTypes[0].arguments[0];
         if (instruction.operands.size() == argumentOffset + 1 &&
-            containsHierarchyStorage(session.program().mir(), type)) {
+            needsHierarchyTransfer(session.program().mir(), type)) {
           // A moved owned argument relocates with its exact cleanup state; a
           // copy writes logical fields and installs its own dispatch state.
           auto *value = operand(instruction.operands[argumentOffset]);
@@ -1541,7 +1540,7 @@ private:
       }
       if (!instruction.constructorTarget) {
         if (type.kind == SemanticType::Class &&
-            containsHierarchyStorage(session.program().mir(), type) &&
+            needsHierarchyTransfer(session.program().mir(), type) &&
             (session.layouts().instance(type).polymorphic ||
              !instruction.operands.empty())) {
           if (instruction.constructorKind == ConstructorKind::Copy)
@@ -1666,7 +1665,7 @@ private:
         const auto &type = instruction.parameterTypes[0].arguments[0];
         auto *target = operand(instruction.operands[0]);
         auto *source = operand(instruction.operands[2]);
-        if (containsHierarchyStorage(session.program().mir(), type)) {
+        if (needsHierarchyTransfer(session.program().mir(), type)) {
           ir.CreateCall(lifetimes.generatedRelocation(type), {target, source});
         } else {
           store(load(source, type), target, type);
@@ -1685,7 +1684,7 @@ private:
         auto *value = operand(instruction.operands[2]);
         // The owner operand is evaluated/staged normally, but carries only
         // checked lifetime authority; it is not an extra runtime allocation.
-        if (containsHierarchyStorage(session.program().mir(), type)) {
+        if (needsHierarchyTransfer(session.program().mir(), type)) {
           ir.CreateCall(lifetimes.generatedRelocation(type), {target, value});
         } else {
           store(value, target, type);
@@ -2226,8 +2225,8 @@ private:
       }
       if (instruction.operation == MirOperation::PayloadExtract &&
           isFreshHierarchyTransferProducer(instruction) &&
-          containsHierarchyStorage(session.program().mir(),
-                                   instruction.info.type)) {
+          needsHierarchyTransfer(session.program().mir(),
+                                 instruction.info.type)) {
         // A hierarchy field moved out of its alternative is relocated into
         // the fresh local its planned publication names.
         result = freshTransfer(instruction);
@@ -2348,8 +2347,8 @@ private:
                                         ? input.findValue(source.value)
                                         : nullptr;
                 value && value->info.category == ValueCategory::Place &&
-                containsHierarchyStorage(session.program().mir(),
-                                         type.arguments.at(0))) {
+                needsHierarchyTransfer(session.program().mir(),
+                                       type.arguments.at(0))) {
               copyHierarchy(slot, operand(source), type.arguments.at(0));
               continue;
             }
@@ -2408,8 +2407,8 @@ private:
       // Only a planned producer transfers; another place-category Load of
       // hierarchy storage observes its address for a reference consumer.
       if (isFreshHierarchyTransferProducer(instruction) &&
-          containsHierarchyStorage(session.program().mir(),
-                                   instruction.info.type) &&
+          needsHierarchyTransfer(session.program().mir(),
+                                 instruction.info.type) &&
           (instruction.info.category != ValueCategory::Place ||
            placement.fresh(*instruction.result))) {
         result = freshTransfer(instruction);
@@ -2445,8 +2444,8 @@ private:
           instruction.destination && instruction.operands.size() == 1 &&
           instruction.operands.front().kind == MirOperandKind::Copy &&
           instruction.operands.front().place &&
-          containsHierarchyStorage(session.program().mir(),
-                                   instruction.info.type)) {
+          needsHierarchyTransfer(session.program().mir(),
+                                 instruction.info.type)) {
         auto *destination = memory.address(*instruction.destination);
         copyHierarchy(destination,
                       memory.address(instruction.operands.front().place),
@@ -2509,7 +2508,7 @@ private:
           instruction.operation == MirOperation::Assign &&
           instruction.operands.size() == 1 &&
           addressValue(session.program().mir(), place.type) &&
-          containsHierarchyStorage(session.program().mir(), place.type)) {
+          needsHierarchyTransfer(session.program().mir(), place.type)) {
         // The paired cleanup, if any, ended the previous object. A replacing
         // value relocates with its cleanup state; an observed checked view is
         // copied by logical fields. Either installs the destination's state.
@@ -2545,7 +2544,7 @@ private:
           place.type.kind == SemanticType::Lambda &&
           instruction.operands.size() == 1 &&
           instruction.operands.front().kind == MirOperandKind::Value &&
-          containsHierarchyStorage(session.program().mir(), place.type))
+          needsHierarchyTransfer(session.program().mir(), place.type))
         if (const auto *copied =
                 closureCopyLoad(instruction.operands.front())) {
           copyClosure(memory.address(place.id),
@@ -2611,8 +2610,8 @@ private:
     }
     case MirInstructionKind::Construct: {
       if (isFreshHierarchyTransferProducer(instruction) &&
-          containsHierarchyStorage(session.program().mir(),
-                                   instruction.info.type)) {
+          needsHierarchyTransfer(session.program().mir(),
+                                 instruction.info.type)) {
         result = freshTransfer(instruction);
         break;
       }
@@ -2648,8 +2647,8 @@ private:
       } else if (instruction.constructorKind == ConstructorKind::Ordinary &&
                  instruction.operands.empty() &&
                  instruction.info.type.kind == SemanticType::Class) {
-        if (containsHierarchyStorage(session.program().mir(),
-                                     instruction.info.type)) {
+        if (needsHierarchyTransfer(session.program().mir(),
+                                   instruction.info.type)) {
           lifetimes.generatedEmpty(ir, target, input, instruction);
         } else {
           const auto &object =
@@ -3718,7 +3717,7 @@ private:
       auto *destination = ir.CreateStructGEP(layout.object.storage, thisAddress,
                                              layout.payloadIndex);
       if (lifetimes.transferMutexes(ir, destination, source, *payload)) {
-      } else if (containsHierarchyStorage(session.program().mir(), *payload)) {
+      } else if (needsHierarchyTransfer(session.program().mir(), *payload)) {
         // A hierarchy payload is relocated by its generated relocation,
         // which rebuilds its dispatch state inside the shell; object bytes
         // never move.
@@ -4276,7 +4275,7 @@ void Bodies::emitAsyncRamp(llvm::Function &ramp, const FunctionAbi &plan,
           frame.parameterOffsets[parameter.sourceIndex]);
       if (addressValue(program, type) && parameter.indirect) {
         // The argument object becomes the frame's: relocate, never copy.
-        if (containsHierarchyStorage(program, type))
+        if (needsHierarchyTransfer(program, type))
           ir.CreateCall(lifetimes.generatedRelocation(type),
                         {target, argument});
         else
