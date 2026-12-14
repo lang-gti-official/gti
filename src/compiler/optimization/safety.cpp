@@ -12140,9 +12140,10 @@ MirClosedCallSafetyAnalysis
 analyzeMirClosedCallSafetyChecks(const MirProgram &program) {
   const PhaseTimeScope timeScope("mir-safety-analysis");
   constexpr std::size_t kMaximumBodyAnalyses = 32;
-  // Instructions to analyze before each body has only a share of the work
-  // left. A large program's largest bodies mostly join other bodies' calls.
-  constexpr std::size_t kUnmeteredInstructions = 8 * 1024;
+  // Let ordinary storage wrappers finish propagating allocation and
+  // relocation summaries before metering large bodies more tightly. Their
+  // initial analysis includes the transitive standard-library bodies.
+  constexpr std::size_t kUnmeteredInstructions = 32 * 1024;
   constexpr std::size_t kMeteredInstructions = 1024;
   constexpr std::size_t kWidenAfterContextUpdates = 4;
   constexpr std::size_t kMaximumContextUpdates = 8;
