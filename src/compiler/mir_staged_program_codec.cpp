@@ -406,6 +406,65 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
                  destructors, lambdas);
 }
 
+namespace {
+template <class A>
+void invocationFields(A &archive, MacroInvocation &invocation) {
+  archive.fields(invocation.key, invocation.locals.symbols,
+                 invocation.placeSnapshot, invocation.root, invocation.steps,
+                 invocation.nativeLayout);
+}
+} // namespace
+
+std::string StagedProgramCodec::reference(MacroInvocation &invocation) {
+  if (invocation.key.empty())
+    return {};
+  try {
+    Archive<false> out;
+    invocationFields(out, invocation);
+    return std::move(out.output);
+  } catch (const BadArchive &) {
+    return {};
+  }
+}
+std::optional<MacroInvocation>
+StagedProgramCodec::invocation(std::string_view bytes) {
+  try {
+    Archive<true> in;
+    in.input = bytes;
+    MacroInvocation result;
+    invocationFields(in, result);
+    if (!in.input.empty() || result.key.empty())
+      return {};
+    return result;
+  } catch (const BadArchive &) {
+    return {};
+  }
+}
+std::optional<MirProgram>
+StagedProgramCodec::restore(std::string_view bytes, const SemanticModel &model,
+                            const StagedLocals &locals,
+                            std::uint64_t placeSnapshot) {
+  if (bytes.size() > limit || !bytes.starts_with(format))
+    return {};
+  try {
+    MirProgram program;
+    Archive<true> archive;
+    archive.model = &model;
+    archive.locals = &locals;
+    archive.snapshot = model.analysisSeal().programSnapshot;
+    archive.placeSnapshot = placeSnapshot;
+    archive.input = bytes.substr(format.size());
+    contents(program, archive);
+    if (!archive.input.empty())
+      return {};
+    program.target_ = model.analysisSeal().target;
+    program.semanticSnapshot_ = archive.snapshot;
+    return program;
+  } catch (const BadArchive &) {
+    return {};
+  }
+}
+
 std::string StagedProgramCodec::encode(const MirProgram &program,
                                        const SemanticModel &model,
                                        const StagedLocals &locals) {
@@ -427,26 +486,15 @@ StagedProgramCodec::decode(std::string_view bytes, const HirProgram &hir,
                            const FailureMetadata &metadata,
                            const SemanticModel &model,
                            const StagedLocals &locals) {
-  if (bytes.size() > limit || !bytes.starts_with(format))
+  if (hir.analysisSeal().programSnapshot !=
+          model.analysisSeal().programSnapshot ||
+      hir.analysisSeal().target != model.analysisSeal().target)
     return {};
-  try {
-    MirProgram program;
-    Archive<true> archive;
-    archive.model = &model;
-    archive.locals = &locals;
-    archive.snapshot = hir.analysisSeal().programSnapshot;
-    archive.placeSnapshot = hir.module().placeDomain.snapshot;
-    archive.input = bytes.substr(format.size());
-    contents(program, archive);
-    if (!archive.input.empty())
-      return {};
-    program.target_ = hir.analysisSeal().target;
-    program.semanticSnapshot_ = archive.snapshot;
-    program.failureMetadata_ = metadata;
-    return program;
-  } catch (const BadArchive &) {
-    return {};
-  }
+  auto program =
+      restore(bytes, model, locals, hir.module().placeDomain.snapshot);
+  if (program)
+    program->failureMetadata_ = metadata;
+  return program;
 }
 } // namespace lang::mir_detail
 
@@ -464,7 +512,7 @@ void StagedDependencyCache::prepare(std::string outline,
   fixedUnits = std::move(fixed);
   previous.clear();
   current.clear();
-  expansions = constants = bytes = 0;
+  expansions = programs = constants = bytes = 0;
   if (!authenticated.starts_with(resultFormat))
     return;
   try {

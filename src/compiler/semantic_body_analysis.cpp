@@ -5045,8 +5045,8 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
 }
 
 // The reachable policy can also defer checked package definitions that
-// have portable contracts. Dispatch can reach polymorphic members without
-// a resolved declaration, so those and entry-file bodies stay eager.
+// have portable contracts. A deferred override is never bound natively:
+// processing a concrete class requests every virtual member from HIR.
 auto SemanticVisitor::Impl::deferTrustedBody(const FunctionDecl &stmt) const
     -> bool {
   if (trustedBodies == TrustedBodyAnalysis::Complete ||
@@ -5141,7 +5141,23 @@ auto SemanticVisitor::Impl::reachableDeferrable(const FunctionDecl &stmt) const
     }
   }
   if (stmt.isVirtual() || stmt.isOverride() || stmt.isPure()) {
-    return false;
+    // A recorded edit can leave entire implementations unreachable. Only
+    // defer a previously checked inline override in an unchanged dependency.
+    // processClass enqueues all virtual members, including indirect targets,
+    // and requirePrimaryBody obtains their facts before concrete lowering.
+    if (!stmt.isOverride() || stmt.isPure() || !currentClass ||
+        !stmt.genericParameters().empty() || !stmt.body() ||
+        stmt.name().expansion || toolingOccurrences || unit->entry ||
+        !unit->verifiedPackageBodies || unit->recordedBodies ||
+        sourceGraph->isCompilerTrusted(unit->id) ||
+        std::ranges::none_of(unit->packageEntries,
+                             [](const auto &row) { return row->application; }))
+      return false;
+    const FunctionDemandScope inspectingDeclaration(semanticModel, nullptr);
+    const auto *info = semanticModel.findFunction(stmt);
+    if (!info || info->definition || info->bodyDeclaration() != &stmt ||
+        info->ownerClass != *currentClass || info->sourceUnit != unit->id)
+      return false;
   }
   if (currentClass && classInfo(*currentClass).kind == ClassKind::Interface &&
       !stmt.isStatic()) {

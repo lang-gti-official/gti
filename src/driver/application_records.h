@@ -59,9 +59,11 @@ public:
 private:
   // A source file and a position in it.
   using SourceName = std::pair<std::string, std::size_t>;
+  enum class Recheck { Compare, Callers, Program };
   struct Body {
     std::size_t name = 0;
     CheckedPackageFunction checked;
+    Recheck recheck = Recheck::Compare;
   };
   struct Unit {
     std::string path;
@@ -72,6 +74,8 @@ private:
     // Only for the application's own files.
     std::string text;
     std::vector<Body> bodies;
+    // Direct call name offset -> resolved definition in the complete build.
+    std::map<std::size_t, SourceName> calls;
     // Not the compiler's own.
     bool ordinary = false;
   };
@@ -90,7 +94,10 @@ private:
   [[nodiscard]] const SourceText *read(const std::string &path);
   [[nodiscard]] bool findEdits(const Unit &, const std::string &text);
   [[nodiscard]] bool edit(const std::string &path, const SourceFunction &);
-  [[nodiscard]] bool affect(const SourceFunction &);
+  void restore(const Unit &, const Body &, std::size_t position);
+  [[nodiscard]] bool expandUnrecorded();
+  [[nodiscard]] bool affect(const SourceFunction &,
+                            const std::string &path = {});
   [[nodiscard]] bool redeclare(const SourceFunction &);
 
   std::filesystem::path file_;
@@ -101,6 +108,7 @@ private:
   std::map<std::string, SymbolId> storage_;
   // Polymorphic classes, and whether the program allocates objects of each.
   std::map<std::string, bool> polymorphic_;
+  std::optional<ApplicationInventory> inventory_;
   bool startsThreads_ = false;
   bool runsTasks_ = false;
   LlvmBaseDefinitions base_;
@@ -110,7 +118,11 @@ private:
   std::map<std::string, std::optional<SourceText>> read_;
   // The functions to compile, and the names whose users are among them.
   std::set<SourceName> edited_;
+  std::map<SourceName, Recheck> unrecorded_;
+  std::vector<SourceName> pending_;
   std::set<std::string> affected_;
+  std::set<SourceName> propagated_;
+  bool redeclared_ = false;
   // Functions that are gone, by their old positions.
   std::set<SourceName> removed_;
   bool widened_ = false;

@@ -2772,6 +2772,10 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     if (result.cache.restoredStagedMacroPrograms)
       std::cerr << "; restored " << result.cache.restoredStagedMacroPrograms
                 << " compiled procedural macro programs";
+    if (result.cache.rerunDependencyPrograms)
+      std::cerr << "; reran " << result.cache.rerunDependencyPrograms
+                << " dependency macro program"
+                << (result.cache.rerunDependencyPrograms == 1 ? "" : "s");
     if (result.cache.restoredExpansions)
       std::cerr << "; reused " << result.cache.restoredExpansions
                 << " dependency macro expansion"

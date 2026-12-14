@@ -24,7 +24,14 @@ public:
                 const SourceGraph &graph, const SemanticModel &model,
                 MirVerificationCache &cache,
                 mir_detail::VerificationSession &reuse, bool canRetryPending,
-                bool procedural, std::vector<MirLoweringError> &errors);
+                bool procedural, std::vector<MirLoweringError> &errors,
+                std::string *reference);
+  // Re-execute an authenticated fixed dependency with fresh input. No MIR
+  // escapes this interpreter-only operation, including on a cache miss.
+  static std::optional<MirProceduralEvaluation>
+  replayMacro(MirVerificationCache &, const SemanticModel &, FunctionId,
+              std::string_view key, MirProceduralRequest &, MirConstantLimits,
+              bool &nativeLayout);
 
   [[nodiscard]] const MirProgram &program() const { return program_; }
   [[nodiscard]] MirConstantEvaluation

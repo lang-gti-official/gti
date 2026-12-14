@@ -1,5 +1,6 @@
 #include "gti/frontend_cache.h"
 #include "application_body_cache.h"
+#include "gti/staged_dependency_cache.h"
 
 #include <algorithm>
 #include <functional>
@@ -230,8 +231,26 @@ void ApplicationBodyRequest::stage(std::string key, ApplicationAnswer answer) {
     pending.estimatedBytes += bytes;
 }
 
+// The checked imports have no visibility of the entry. The preamble
+// identity is process-local, changes on dependency or configuration edits,
+// and is never shared with a new parse of the same source.
+void ApplicationBodyRequest::prepareMacros(const SourceGraph &graph,
+                                           std::uint64_t preamble) {
+  std::vector<bool> fixed(graph.sourceUnits().size() + 1, false);
+  for (const auto &unit : graph.sourceUnits())
+    fixed[unit.id] = !unit.entry;
+  macros = std::make_shared<StagedDependencyCache>();
+  macros->prepare(std::to_string(preamble), std::move(fixed),
+                  previous ? std::string_view(previous->expansions)
+                           : std::string_view{});
+}
+
 void ApplicationBodyRequest::publish() {
-  if (pending.answers.empty())
+  if (macros) {
+    pending.expansions = macros->snapshot();
+    pending.estimatedBytes += pending.expansions.capacity();
+  }
+  if (pending.answers.empty() && pending.expansions.empty())
     return;
   auto &impl = *cache.impl;
   std::lock_guard lock(impl.mutex);
