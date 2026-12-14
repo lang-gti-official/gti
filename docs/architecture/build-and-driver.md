@@ -1056,6 +1056,12 @@ system temporary directory ties each project record and its expression-boundary
 facts to the compiler configuration that produced them. A missing, replaced
 or damaged stamp sends the function through normal verification.
 Verbose output counts restored function proofs and expression boundaries separately.
+
+When a project builds a procedural macro program, independent MIR bodies can
+use the same worker limit as ordinary project lowering and verification.
+Checks still complete before interpretation and report in program order.
+The interpreter runs the invocation once on the requesting thread.
+
 Project builds on macOS and Linux can also restore a verified procedural macro
 program from an earlier compiler process. The frontend checks the current
 macro and its reachable helpers and constructs their HIR. The cache key covers

@@ -307,6 +307,7 @@ public:
   // StagedConstantResults, which carries it.
   bool reuseConstantEvaluations = true;
   std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
+  unsigned proceduralBodyJobs = 1;
   // FrontendOptions::deferConstexprBodies: reachableDeferrable accepts
   // trusted constexpr definitions too.
   bool deferConstexprBodies = true;
@@ -2344,6 +2345,7 @@ private:
     // so tests can prove a program means the same with and without them.
     bool enabled = true;
     std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
+    unsigned proceduralBodyJobs = 1;
     std::shared_ptr<FailureMetadataBuilder::Session> failureSources;
     // Interned environments: whether a concrete reanalysis is open, then the
     // definitions and constructors a worker may execute and those HIR may

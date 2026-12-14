@@ -123,7 +123,8 @@ public:
   // FrontendOptions::reuseConstantEvaluations. Set before check().
   void setConstantEvaluationReuse(bool reuse);
   void
-  setProceduralVerificationCache(std::shared_ptr<MirVerificationCache> cache);
+  setProceduralVerificationCache(std::shared_ptr<MirVerificationCache> cache,
+                                 unsigned bodyJobs = 1);
   // FrontendOptions::deferConstexprBodies (test-only). Set before check() or
   // buildPreamble().
   void setConstexprBodyDeferral(bool defer);

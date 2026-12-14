@@ -9,6 +9,7 @@
 #include "mir_body_verification_key.h"
 #include "mir_staged_program_codec.h"
 #include "mir_verification_queries.h"
+#include "mir_verification_session.h"
 #include "mir_verification_support.h"
 #include "staged_mir_program.h"
 
@@ -4477,7 +4478,10 @@ StagedMirProgram::lower(const HirProgram &source,
   // This path performs every final borrow, cleanup and whole-program check.
   // The owned result itself witnesses the check, so no second snapshot is
   // needed.
-  auto result = MirLowerer(reuse).lowerForDiagnostics(source, metadata);
+  MirLowerer lowerer(reuse);
+  if (reuse)
+    lowerer.functionJobs = reuse->bodyJobs;
+  auto result = lowerer.lowerForDiagnostics(source, metadata);
   if (!result.valid()) {
     errors = std::move(result.errors);
     return nullptr;

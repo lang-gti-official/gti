@@ -2052,6 +2052,43 @@ GTI_UNIT_TEST(staged_closure_journal_limits) {
   return failures == 0 ? 0 : 1;
 }
 
+GTI_UNIT_TEST(procedural_body_workers) {
+  std::string library = "export module parallel_macro;\nimport std.syntax;\n";
+  std::string calls;
+  for (int i = 0; i < 24; ++i) {
+    const auto helper = "step" + std::to_string(i);
+    library += "constexpr uint64_t " + helper + "(uint64_t n) { return n; }\n";
+    calls += "n = " + helper + "(n);\n";
+  }
+  library += "export #macro(proc) std::syntax::expr "
+             "identity(std::syntax::tokens input) {\n"
+             "mut uint64_t n = std::syntax::size(input);\n" +
+             calls +
+             "return std::syntax::parse(std::syntax::slice(input, uint64_t(1), "
+             "n - uint64_t(1)));\n}";
+  gti_test::TemporaryDirectory project;
+  for (unsigned jobs : {1u, 4u}) {
+    lang::FrontendWorkMetrics metrics;
+    lang::FrontendOptions options;
+    options.mirLoweringJobs = jobs;
+    options.mirVerificationCache =
+        std::make_shared<lang::MirVerificationCache>();
+    options.workMetrics = &metrics;
+    const auto result = lang::Frontend(options).analyze(
+        project.root() / "main.gti",
+        "import \"library.gti\";\nint main() { return identity!({0}); }",
+        {standardLibraryPrelude()},
+        {{(project.root() / "library.gti").string(), library}},
+        {standardLibraryRoot()});
+    for (const auto &diagnostic : result.diagnostics)
+      std::cerr << diagnostic.code << " " << diagnostic.message << '\n';
+    expect(result.canGenerateCode() && metrics.proceduralExecutions == 1 &&
+               metrics.stagedMirVerificationWorkers == jobs,
+           "a macro uses its request's body workers and executes once");
+  }
+  return failures == 0 ? 0 : 1;
+}
+
 GTI_UNIT_TEST(procedural_expansion_portable_reuse) {
   // Equal written arguments are evaluated once per analysis wherever they
   // appear. Different arguments, and every invocation when reuse is disabled,
