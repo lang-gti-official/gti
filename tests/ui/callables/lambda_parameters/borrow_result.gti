@@ -1,0 +1,9 @@
+// A reference from a second specialization still protects its argument.
+int main() {
+  auto f = [](mut &x, tag) -> int& { return x; };
+  mut int i = 2;
+  int first = f(i, 1);
+  int& result = f(i, true);
+  i += 1;  //~ ERROR GTI-S2017
+  return result;
+}

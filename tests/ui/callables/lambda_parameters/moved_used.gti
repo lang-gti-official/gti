@@ -1,0 +1,22 @@
+// Signature discovery leaves the receiver consumed.
+import std.utility;
+struct Event { int n; Event(int v) : n(v) {} };
+struct Window { mut int clicks; Window(int v) : clicks(v) {} };
+concept Click<F> = requires(F& callback, Event event, mut Window& window) {
+  { callback(event, window) } -> void;
+};
+struct Button {
+  Button() = default;
+  int read() { return 7; }
+  Button on_click<F>(mut Window& w, F callback) && requires Click<F> {
+    Event e{42};
+    callback(e, w);
+    return std::move(this);
+  }
+};
+int main() {
+  mut Window w{0};
+  Button b{};
+  Button c = std::move(b).on_click(w, [](event, mut &window) { window.clicks += event.n; });
+  return b.read();  //~ ERROR GTI-S2018
+}

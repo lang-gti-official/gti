@@ -196,6 +196,13 @@ void Places::store(llvm::Value *value, llvm::Value *address,
     value = ir.CreateZExt(value, ir.getInt8Ty());
   ir.CreateStore(value, address);
 }
+llvm::Value *Places::rootStorage(const MirPlace &place) const {
+  const auto found = roots.find(key(place));
+  return found == roots.end() ? nullptr : found->second.address;
+}
+llvm::Value *Places::loanStorage(MirLoanId id) const {
+  return id < loans.size() ? loans[id] : nullptr;
+}
 llvm::Value *Places::temporary(const SemanticType &type) {
   return slot(session.layouts().get(type).storage);
 }

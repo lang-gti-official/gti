@@ -24,7 +24,7 @@ MIR_RECEIPT_FIELDS(HirCallableSignature, source, returnType, parameterTypes,
                    requiredCapability, selectedCapability, functionTarget,
                    lambdaTarget, nativeCalleeType)
 MIR_RECEIPT_FIELDS(HirClassField, declaration, binding, initializer, info,
-                   requiresActiveCleanup)
+                   requiresActiveCleanup, staticText)
 MIR_RECEIPT_FIELDS(
     HirClassInstance, id, sourceUnit, declaration, source, typeArguments,
     valueArguments, instantiationSite, type, traits, compilerCapability,
@@ -68,7 +68,7 @@ MIR_RECEIPT_FIELDS(HirEnum, declaration, type, sourceUnit, source,
                    requiresActiveCleanup, payload)
 #define HIR_ENUMERATOR_MEMBERS(idOf) \
   source, value, variantIndex, payloadTypes, idOf(Symbol, payloadSymbols), \
-      payloadRequiresActiveCleanup
+      payloadRequiresActiveCleanup, payloadStaticText
 MIR_LABELED_RECORD(HirEnumerator, HIR_ENUMERATOR_MEMBERS)
 #undef HIR_ENUMERATOR_MEMBERS
 MIR_RECEIPT_FIELDS(HirFullExpression, id, statement, constructorInitializer,
@@ -76,16 +76,17 @@ MIR_RECEIPT_FIELDS(HirFullExpression, id, statement, constructorInitializer,
 MIR_RECEIPT_FIELDS(
     HirFunctionInstance, id, sourceUnit, declaration, source, owner,
     typeArguments, valueArguments, returnType, parameterTypes,
-    ownerlessTextParameters, ownerlessTextFields, publishedTextFields,
-    dependentTextReturn, ownerlessTextContractProof, parameterBindings,
+    publishedTextFields,
+    declaredStores, dependentTextReturn, ownerlessTextContractProof, parameterBindings,
     entryKind, entryArgumentAppendTarget, returnBorrowOrigin,
     explicitReturnBorrowOrigin, returnBorrowParameter, returnBorrowAccess,
     returnBorrowParameters, returnBorrowFields, completeReturnBorrow,
     returnBorrowPlace, restoresReferenceResult, restoredBorrowFields,
-    ownedPointeeProjection, body, bodyOmitted, instantiationSite, staticMember,
-    internalLinkage, constexprFunction, proceduralFunction, requiresUnsafe,
-    neverReturns, tracksCaller, codegenAttributes, cThreadOperation,
-    threadConfinedCallback, processMemoryOperation, linkage, externalSymbol,
+    ownedPointeeProjection, async, asyncResultType, asyncCompletionTarget, body,
+    bodyOmitted, instantiationSite, staticMember, internalLinkage,
+    constexprFunction, proceduralFunction, requiresUnsafe, neverReturns,
+    tracksCaller, codegenAttributes, cThreadOperation, threadConfinedCallback,
+    unborrowedParameters, processMemoryOperation, linkage, externalSymbol,
     cArrayCountParameter, virtualMethod, pureVirtual, overrideMethod,
     virtualRoots, callableParameters)
 MIR_RECEIPT_FIELDS(HirHostedProgramEntryPlan, semanticEntry,
@@ -94,11 +95,13 @@ MIR_RECEIPT_FIELDS(HirHostedProgramEntryPlan, semanticEntry,
                    vectorConstructor, stringConstructor, kind, sourceUnit,
                    mainAnchor, validateCount, convertCount)
 MIR_RECEIPT_FIELDS(HirImmediateVoidCompletion, source, completionProof)
-MIR_RECEIPT_FIELDS(HirLambda, id, declaration, source, type, returnType,
+MIR_RECEIPT_FIELDS(HirLambda, id, environment, declaration, source, type, returnType,
                    parameterTypes, parameterBindings, captures, capability,
                    captureRequiresActiveCleanup, traits,
                    lifecycleBoundBorrowCarrier, returnBorrowOrigin,
-                   returnBorrowParameter, returnBorrowAccess, body)
+                   returnBorrowParameter, returnBorrowAccess, async,
+                   asyncResultType, asyncCompletionTarget,
+                   returnBorrowParameters, body)
 MIR_RECEIPT_FIELDS(HirNativeCallbackAdapter, id, target, type, cThreadCallback)
 MIR_RECEIPT_FIELDS(HirProgramInitializationPlan, unitOrder, steps)
 #define HIR_PROGRAM_INITIALIZATION_STEP_MEMBERS(idOf) \
@@ -145,7 +148,7 @@ MIR_RECEIPT_FIELDS(HirThreadTaskAdapter, id, taskType, spawnValue,
       restoresReferenceResult, restoredBorrowFields, borrowPlace, \
       borrowDependencies, captureBorrowDependencies, storedReferenceAccess, \
       retainedReceiverProjection, retainedReceiverOwner, dispatch, \
-      dispatchOwner, receiver, callPlan, propagation, sequencedInputs, \
+      dispatchOwner, receiver, callPlan, propagation, await, sequencedInputs, \
       idOf(Symbol, packFoldSymbol), packFoldParameter, packFoldFunction, \
       packFoldArgument, packFoldElements, packElement, packExpansionElements, \
       functionTarget, functionPointerFunctionTarget, \
@@ -217,9 +220,11 @@ MIR_RECEIPT_FIELDS(SwitchLabel, keyword, value, colon)
 MIR_RECEIPT_FIELDS(HirPackExpansionElement, type, traits, kind)
 MIR_RECEIPT_FIELDS(HirPackFoldElement, elementType, functionTarget,
                    parameterTypes, call)
+MIR_RECEIPT_FIELDS(HirAwaitPlan, operand, movedPlace, waker, suspend,
+                   resumeWaker, resume, location)
 MIR_RECEIPT_FIELDS(HirPropagationPlan, operand, movedPlace, test, output,
-                   residual, residualReturn, consumesOperand)
-MIR_RECEIPT_FIELDS(HirCallPlan, receiver, arguments)
+                   residual, residualReturn, consumesOperand, exitWaits)
+MIR_RECEIPT_FIELDS(HirCallPlan, receiver, arguments, designatedOrder)
 MIR_RECEIPT_FIELDS(ParameterDefault, equal, expression)
 MIR_RECEIPT_FIELDS(TypeRef, name, arguments, qualifiedOwner, pointers,
                    arrayExtents, reference, lifetimeArguments,

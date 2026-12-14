@@ -1,0 +1,1 @@
+The language server reuses eligible generic initializer analyses during lowering, including after an edit. Verbose project builds and editor traces report repeated instance requests and cache decisions.

@@ -14,7 +14,7 @@ public:
   mut std::vector<std::string_view> lines{};
   Recorder() = default;
   void add(std::string_view text) mut override {
-    this.lines.push_back(text); //~ ERROR GTI-S2045
+    this.lines.push_back(text); //~ ERROR GTI-S2017
   }
 };
 
@@ -23,7 +23,7 @@ public:
   mut std::vector<std::string_view> lines{};
   Part() = default;
   void add(std::string_view text) mut override {
-    this.lines.push_back(text.substr(uint64_t(1), uint64_t(2))); //~ ERROR GTI-S2045
+    this.lines.push_back(text.substr(uint64_t(1), uint64_t(2))); //~ ERROR GTI-S2017
   }
 };
 
@@ -33,7 +33,7 @@ public:
   Helper() = default;
   void keep(std::string_view text) mut { this.lines.push_back(text); }
   void add(std::string_view text) mut override {
-    this.keep(text); //~ ERROR GTI-S2045
+    this.keep(text); //~ ERROR GTI-S2017
   }
 };
 
@@ -48,7 +48,7 @@ public:
   mut std::vector<std::string_view> lines{};
   Derived() = default;
   void add(std::string_view text) mut override {
-    this.lines.push_back(text); //~ ERROR GTI-S2045
+    this.lines.push_back(text); //~ ERROR GTI-S2017
   }
 };
 
@@ -63,13 +63,13 @@ public:
   mut std::vector<std::string_view> lines{};
   Keeper() = default;
   void all(std::span<std::string_view> texts) mut override {
-    for (auto& text : texts) this.lines.push_back(text); //~ ERROR GTI-S2045
+    for (auto& text : texts) this.lines.push_back(text); //~ ERROR GTI-S2017
   }
   void take(std::vector<std::string_view> texts) mut override {
-    this.lines = std::move(texts); //~ ERROR GTI-S2045
+    this.lines = std::move(texts); //~ ERROR GTI-S2017
   }
   void trade(mut std::vector<std::string_view>& texts) mut override {
-    std::swap(this.lines, texts); //~ ERROR GTI-S2045
+    std::swap(this.lines, texts); //~ ERROR GTI-S2017
   }
 };
 
@@ -88,7 +88,7 @@ public:
   mut std::vector<Link> links{};
   Links() = default;
   void add(Link link) mut override {
-    this.links.push_back(link); //~ ERROR GTI-S2045
+    this.links.push_back(link); //~ ERROR GTI-S2017
   }
 };
 

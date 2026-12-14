@@ -1,0 +1,22 @@
+// Swapping what two ref_cell write guards point to leaves each guard's hold
+// with that guard (#903).
+//@ run-pass
+//@ exit-code: 0
+import std.ref_cell;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+using Names = std::ref_cell<std::vector<std::string_view>>;
+
+int main() {
+  Names left{std::vector<std::string_view>()};
+  Names right{std::vector<std::string_view>()};
+  left.borrow_mut()->push_back("text");
+  {
+    mut auto a = left.borrow_mut();
+    mut auto b = right.borrow_mut();
+    std::swap(*a, *b);
+  }
+  return int(right.borrow()->size()) - 1;
+}

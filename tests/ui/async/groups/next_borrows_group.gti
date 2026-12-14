@@ -1,0 +1,30 @@
+// `next()` borrows the group mutably until its awaitable is awaited: the
+// group cannot be moved, awaited or drained twice meanwhile, so an awaitable
+// can never outlive the group it reads from.
+import std.async;
+import std.optional;
+
+async int32_t one() { return 1; }
+
+async int32_t moved_while_pending() {
+  mut std::async::task_group<int32_t> group{};
+  group.spawn(one());
+  auto pending = group.next();
+  std::async::task_group<int32_t> other = std::move(group);  //~ ERROR GTI-S2017
+  std::optional<int32_t> item = await pending;
+  await std::move(other);
+  return 0;
+}
+
+async int32_t two_waiters() {
+  mut std::async::task_group<int32_t> group{};
+  group.spawn(one());
+  auto first = group.next();
+  auto second = group.next();  //~ ERROR GTI-S2017
+  std::optional<int32_t> a = await first;
+  std::optional<int32_t> b = await second;
+  await std::move(group);
+  return 0;
+}
+
+int main() { return 0; }

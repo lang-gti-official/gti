@@ -1,0 +1,44 @@
+// A compiled package's written lifetimes keep protecting arguments that its
+// functions store after the producer is removed: each unsafe caller is
+// rejected and the safe ones run.
+$ cd producer
+$ gti build keeper
+$ sh -c "cp build/gti/dev/*/keeper.gtilib ../consumer/keeper.gtilib"
+$ cd ..
+$ rm -r producer
+$ cd consumer
+$ gti run client --verbose
+stderr: checked package instances before body lowering
+$ cp src/main.gti safe.gti
+$ cp ../variants/declared.gti src/main.gti
+$ gti check client
+? 65
+stderr: GTI-S2017
+$ cp ../variants/keep.gti src/main.gti
+$ gti check client
+? 65
+stderr: GTI-S2017
+$ cp ../variants/owner.gti src/main.gti
+$ gti check client
+? 65
+stderr: GTI-S2017
+$ cp ../variants/plain.gti src/main.gti
+$ gti check client
+? 65
+stderr: GTI-S2017
+$ cp ../variants/scope.gti src/main.gti
+$ gti check client
+? 65
+stderr: GTI-S2017
+$ cp ../variants/sink.gti src/main.gti
+$ gti check client
+? 65
+stderr: GTI-S2017
+$ cp ../variants/sink_tmp.gti src/main.gti
+$ gti check client
+? 65
+stderr: GTI-S2017
+$ cp ../variants/temp.gti src/main.gti
+$ gti check client
+? 65
+stderr: GTI-S2045

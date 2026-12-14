@@ -1,0 +1,42 @@
+// A '?' exit from an async function cancels, then waits for, the tasks its
+// bindings own: two await_cancel calls (newest binding first) follow the
+// '?' expression's early full-expression end, then each generated await is
+// its own full expression whose suspension is an ordinary frame state (1
+// and 2, before the written awaits' 3 and 4), all before the exit's scope
+// cleanup and completion.
+//@ slow
+//@ run-pass
+//@ snapshot: mir
+//@ mir-function: exit_waits
+// CHECK: early-exit-full-expression-end=1
+// CHECK-NEXT: call-input {{.*}}call-input-kind=read-borrow {{.*}}operands=[operand(5;place=4;
+// CHECK: call-input {{.*}}call-input-kind=read-borrow {{.*}}operands=[operand(5;place=2;
+// CHECK: async-store-state {{.*}}literal=u64:1;
+// CHECK: move {{.*}}operands=[operand(4;place=4;
+// CHECK: async-store-state {{.*}}literal=u64:2;
+// CHECK: move {{.*}}operands=[operand(4;place=2;
+// CHECK: async-complete
+// CHECK: async-store-state {{.*}}literal=u64:3;
+// CHECK: async-store-state {{.*}}literal=u64:4;
+import std.async;
+async int32_t one() {
+  await std::async::yield_now();
+  return 1;
+}
+expected<int32_t, int32_t> check(int32_t value) {
+  if (value > 0) return value;
+  return unexpected(value);
+}
+async expected<int32_t, int32_t> exit_waits(int32_t input) {
+  auto first = one();
+  auto second = one();
+  int32_t value = ?check(input);
+  int32_t b = await second;
+  int32_t a = await first;
+  return value + a + b;
+}
+int main() {
+  expected<int32_t, int32_t> passed = std::async::run(exit_waits(1));
+  expected<int32_t, int32_t> failed = std::async::run(exit_waits(0));
+  return passed.value() == 3 && !failed.has_value() ? 0 : 1;
+}

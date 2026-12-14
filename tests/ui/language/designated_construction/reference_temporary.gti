@@ -1,0 +1,6 @@
+// An expression without a stable place cannot supply a retained reference.
+struct Reader { int& value; };
+int main() {
+  Reader r{.value = 42};  //~ ERROR GTI-S2017
+  return 0;
+}

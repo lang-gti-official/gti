@@ -1,0 +1,21 @@
+// A holder that a callee filled through a closure over its parameter borrows
+// the caller's owner, so reading it after the owner's scope is rejected.
+import std.string;
+struct Holder {
+  mut std::string_view value;
+  Holder(std::string_view v) : value(v) {}
+  void put(std::string_view input) mut { this.value = input; }
+};
+void keep(mut Holder& holder, std::string_view value) {
+  auto f = [value]() -> std::string_view { return value; };
+  holder.put(f());
+}
+int main() {
+  mut Holder holder{"literal"};
+  {
+    std::string owner{"a heap text that is long enough to allocate"};
+    keep(holder, owner.view());
+  }
+  std::println(holder.value);  //~ ERROR GTI-S2017
+  return 0;
+}

@@ -1,0 +1,16 @@
+// [[not_across_await]] goes once on a class or struct, like the other class
+// attributes.
+[[not_across_await, not_across_await]] class Twice {};  //~ ERROR GTI-S2059 declared more than once
+[[not_across_await]] interface Shape {  //~ ERROR GTI-S2059 applies to classes and structs, not to interfaces
+  int32_t sides();
+};
+[[not_across_await, c_abi]] struct Record {  //~ ERROR GTI-S2064 cannot be combined with [[c_abi]]
+  int32_t value;
+};
+[[not_across_await]] union Either {  //~ ERROR GTI-S2066 Unions accept only
+  int32_t left;
+  float right;
+};
+[[not_across_await]] int32_t number() { return 1; }  //~ ERROR GTI-S2099 Unknown GTI function attribute
+
+int main() { return 0; }

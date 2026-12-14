@@ -1,4 +1,6 @@
-// A ref_cell cannot keep borrowed text or references, however they reach it.
+// A ref_cell keeps what is stored through its guard. A function storing its
+// inputs there is checked where it is called (in_cell_callers.gti); moving a
+// container of a local owner's text into a cell keeps that owner borrowed.
 import std.ref_cell;
 import std.string;
 import std.string_view;
@@ -12,23 +14,23 @@ Cell shared{Names()};
 
 void put(Cell& cell, std::string_view text) {
   mut auto names = cell.borrow_mut();
-  names->push_back(text); //~ ERROR GTI-S2045
+  names->push_back(text);
 }
 
 void put_shared(std::string_view text) {
   mut auto names = shared.borrow_mut();
-  names->push_back(text); //~ ERROR GTI-S2045
+  names->push_back(text);
 }
 
 void add(mut Names& names, std::string_view text) { names.push_back(text); }
 
 void put_through_helper(Cell& cell, std::string_view text) {
   mut auto names = cell.borrow_mut();
-  add(*names, text); //~ ERROR GTI-S2045
+  add(*names, text);
 }
 
 void put_temporary(Cell& cell, std::string_view text) {
-  cell.borrow_mut()->push_back(text); //~ ERROR GTI-S2045
+  cell.borrow_mut()->push_back(text);
 }
 
 class Link {
@@ -39,14 +41,14 @@ public:
 
 void link(std::ref_cell<std::vector<Link>>& cell, Link link) {
   mut auto links = cell.borrow_mut();
-  links->push_back(link); //~ ERROR GTI-S2045
+  links->push_back(link);
 }
 
 int main() {
   mut std::string owner{"text"};
   mut Names names{};
   names.push_back(owner.view());
-  Cell moved{std::move(names)}; //~ ERROR GTI-S2045
+  Cell moved{std::move(names)};
   owner.clear();
-  return int(moved.borrow()->size());
+  return int(moved.borrow()->size());  //~ ERROR GTI-S2017
 }

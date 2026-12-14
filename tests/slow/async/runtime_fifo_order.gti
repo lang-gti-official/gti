@@ -1,0 +1,34 @@
+// yield_now schedules the caller behind every task already scheduled, so
+// three workers interleave in the order they were started.
+//@ slow
+//@ run-pass
+//@ stdout: 10
+//@ stdout: 20
+//@ stdout: 30
+//@ stdout: 11
+//@ stdout: 21
+//@ stdout: 31
+//@ stdout: 12
+//@ stdout: 22
+//@ stdout: 32
+import std.async;
+
+async int32_t worker(int32_t id) {
+  for (mut int32_t round = 0; round < 3; round += 1) {
+    std::println(id * 10 + round);
+    await std::async::yield_now();
+  }
+  return id;
+}
+
+async int32_t all() {
+  std::task<int32_t> a = worker(1);
+  std::task<int32_t> b = worker(2);
+  std::task<int32_t> c = worker(3);
+  mut int32_t total = await a;
+  total += await b;
+  total += await c;
+  return total;
+}
+
+int main() { return std::async::run(all()) == 6 ? 0 : 1; }

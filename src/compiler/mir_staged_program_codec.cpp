@@ -15,7 +15,7 @@ namespace {
 // no host addresses, ABI padding, current invocation syntax or cache-owned
 // authority. Limit input-driven allocation as well as encoded size.
 constexpr size_t limit = 64 * 1024 * 1024;
-constexpr std::string_view format = "GTI-STAGED-MIR-2\n";
+constexpr std::string_view format = "GTI-STAGED-MIR-3\n";
 struct BadArchive {};
 enum class Shape {
   Record,
@@ -37,7 +37,7 @@ template <class T> struct ArchiveType {
   };
 CONTAINER(std::vector, Vector)
 CONTAINER(std::optional, Optional)
-CONTAINER(MirOptionalPayload, Payload)
+CONTAINER(OptionalPayload, Payload)
 CONTAINER(std::unique_ptr, Unique)
 CONTAINER(std::shared_ptr, Shared)
 CONTAINER(std::variant, Variant)
@@ -384,21 +384,26 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
   auto &[foreignStorage, nativeObjectLayout, semanticSnapshot, valid,
          sourceDebugProfile, target, executionProfile, programKind,
          failureMetadata, embeddingPlan, programInitialization,
-         hostedStartupPlan, hostedStartupBody, moduleBody, threadLocalStorage,
-         payloadEnums, integralEnums, classes, noAmbientStorageImports,
+         textStaticSymbols, pendingImmutableData, hostedStartupPlan,
+         hostedStartupBody, moduleBody, threadLocalStorage, payloadEnums,
+         integralEnums, classes, noAmbientStorageImports,
          checkedPackageDefinitions, packageRetentions, packageConstructors,
          packageDestructors, functions, nativeCallbacks, threadTasks,
          constructors, destructors, lambdas] = program;
+  // Provisional HIR facts are never part of a staged program.
+  if (!pendingImmutableData.empty())
+    throw BadArchive{};
   // A staged payload must never confer checked package provenance.
   if (!checkedPackageDefinitions.empty() || !packageRetentions.empty() ||
       !packageConstructors.empty() || !packageDestructors.empty())
     throw BadArchive{};
   archive.fields(foreignStorage, nativeObjectLayout, valid, sourceDebugProfile,
                  executionProfile, programKind, embeddingPlan,
-                 programInitialization, hostedStartupPlan, hostedStartupBody,
-                 moduleBody, threadLocalStorage, payloadEnums, integralEnums,
-                 classes, noAmbientStorageImports, functions, nativeCallbacks,
-                 threadTasks, constructors, destructors, lambdas);
+                 programInitialization, textStaticSymbols, hostedStartupPlan,
+                 hostedStartupBody, moduleBody, threadLocalStorage,
+                 payloadEnums, integralEnums, classes, noAmbientStorageImports,
+                 functions, nativeCallbacks, threadTasks, constructors,
+                 destructors, lambdas);
 }
 
 std::string StagedProgramCodec::encode(const MirProgram &program,

@@ -1,3 +1,4 @@
+#include "hir_mir_reuse.h"
 #include "mir_body_verification_key.h"
 #include "mir_verification_session.h"
 
@@ -87,7 +88,8 @@ struct MirVerificationCache::Storage {
   std::size_t functionHits = 0, loanHits = 0;
 };
 MirVerificationCache::MirVerificationCache()
-    : storage(std::make_unique<Storage>()) {}
+    : lowerings(std::make_unique<LoweringStore>()),
+      storage(std::make_unique<Storage>()) {}
 MirVerificationCache::~MirVerificationCache() = default;
 void MirVerificationCache::setStagedMacroStore(
     std::shared_ptr<StagedMacroStore> store) {

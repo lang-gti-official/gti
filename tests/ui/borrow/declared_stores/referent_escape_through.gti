@@ -1,0 +1,34 @@
+// A borrow reached through a reference held in storage, or made in a lambda,
+// cannot be kept in another root's caller storage either.
+class Pt {
+public:
+  mut int x;
+  mut int y;
+  Pt(int x, int y) : x(x), y(y) {}
+};
+class PV {
+public:
+  Pt& p;
+  PV(Pt& p) : p(p) {}
+};
+
+class Holder {
+  PV lease;
+public:
+  Holder(Pt& p) : lease(PV(p)) {}
+  void lend(mut PV& h) { h = PV(this.lease.p); } //~ ERROR GTI-S2045
+};
+class Ctx {
+  Pt& r;
+public:
+  Ctx(Pt& r) : r(r) {}
+  void lend(mut PV& h) { h = PV(this.r); } //~ ERROR GTI-S2045
+};
+
+void rebuild(mut PV& h, PV src) { h = PV(src.p); } //~ ERROR GTI-S2045
+void through_lambda(mut PV& h, Pt& s) {
+  auto f = [](mut PV& o, Pt& q) -> void { o = PV(q); }; //~ ERROR GTI-S2045
+  f(h, s);
+}
+
+int main() { return 0; }

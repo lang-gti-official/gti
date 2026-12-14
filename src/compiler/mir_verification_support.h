@@ -56,6 +56,11 @@ canRewriteVerifiedMirDeadInstruction(const MirProgram &program,
     const std::vector<MirTransformRecord> &records, bool sourceVerified,
     bool optimizedVerified);
 
+// Draft RFC 0015: every lowered async function's frame table against its
+// resume body, including an independent re-derivation of frame residency.
+[[nodiscard]] MirVerificationResult
+verifyMirAsyncFrames(const MirProgram &program);
+
 struct CanonicalPlace {
   MirPlaceRootKind root = MirPlaceRootKind::Value;
   HirBindingId binding = 0;

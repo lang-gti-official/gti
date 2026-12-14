@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/concurrency.h"
+#include "gti/optional_payload.h"
 #include "gti/process_memory_runtime.h"
 #include "gti/program_request.h"
 #include "gti/semantic_core.h"
@@ -328,6 +329,10 @@ enum class IntrinsicKind {
   SyntaxText,
   SyntaxKind,
   SyntaxAdjacent,
+  SyntaxRawText,
+  SyntaxInterpolations,
+  SyntaxLex,
+  SyntaxRawSpan,
   SyntaxSlice,
   SyntaxGroup,
   SyntaxSpan,
@@ -436,6 +441,8 @@ enum class IntrinsicKind {
   MetaFieldIsPublic,
   MetaFieldHasDefault,
   MetaTypeName,
+  // Exact type identity for checked erasure, empty if unavailable.
+  MetaTypeIdentity,
   MetaTypeKind,
   MetaFieldAttributeCount,
   MetaFieldHasAttribute,
@@ -539,6 +546,49 @@ enum class IntrinsicKind {
   // Narrows a counted text view in place to [offset, offset + count). The
   // unsafe caller proves that extent; the view keeps its owner dependency.
   TextViewNarrow,
+  // Draft RFC 0015 frame operations, bound in the prelude by declaration
+  // identity. Each is a fixed-offset access of the frame header; scheduling
+  // policy (the run queue, wakes) is ordinary std.async source.
+  AsyncTaskReady,
+  AsyncTaskFrame,
+  AsyncTaskTake,
+  // Async slice 3 task groups: a released task's frame keeps running owned
+  // by a group registry slot; adopt re-wraps it to take its result. The
+  // group token (AsyncTaskGroup) is made from, read as and released to its
+  // slot.
+  AsyncTaskRelease,
+  AsyncTaskAdopt,
+  AsyncGroupMake,
+  AsyncGroupSlot,
+  AsyncGroupRelease,
+  AsyncWakerNone,
+  AsyncWakerIsNone,
+  AsyncWakerDone,
+  AsyncWakerNext,
+  AsyncWakerSetNext,
+  AsyncWakerWaiter,
+  AsyncWakerSetWaiter,
+  AsyncWakerWait,
+  AsyncWakerSetWait,
+  AsyncWakerSibling,
+  AsyncWakerSetSibling,
+  AsyncWakerFlags,
+  AsyncWakerSetFlags,
+  AsyncWakerPark,
+  AsyncWakerSetPark,
+  AsyncWakerWaitToken,
+  AsyncWakerSetWaitToken,
+  AsyncWakerGroup,
+  AsyncWakerSetGroup,
+  AsyncWakerResume,
+  // Failure reports (RFC 0015 question 16). Begin lets this thread's failure
+  // report ask std.async, through its completion hook, which awaits are
+  // pending; WakerReport names one frame to that report.
+  AsyncReportBegin,
+  AsyncWakerReport,
+  // Whether this thread is running failure cleanup. A failure chain never
+  // rejoins normal execution, so std.async refuses to resume frames there.
+  AsyncFailureCleanupActive,
   Count,
 };
 
@@ -660,6 +710,13 @@ enum class CompilerCapabilityTypeKind {
   SharedOwner,
   UninitializedStorage,
   NativeCScalar,
+  // Draft RFC 0015: std::task<T> (one frame pointer, move-only, thread
+  // confined) and gti_internal::async_waker (copyable frame-header handle).
+  AsyncTask,
+  AsyncWaker,
+  // Async slice 3: gti_internal::async_group, a task group's must-finish
+  // token (one registry slot index, move-only, thread confined, no loans).
+  AsyncTaskGroup,
 };
 
 enum class ProgramEntryKind {
@@ -861,11 +918,8 @@ struct RawBorrowContract {
                          const RawBorrowContract &) = default;
 };
 
-// A text field of a formal or of the receiver whose text a function lets
-// outlive the call, so every argument must hold ownerless text there
-// (L-OWN-02). A text formal's own requirement is ownerlessTextParameters.
-// With `payload`, the requirement is on that text payload of the field's
-// payload enum.
+// A text field of a formal or of the receiver (L-OWN-02). With `payload`, the
+// text payload of the field's payload enum.
 struct OwnerlessTextField {
   bool receiver = false;
   std::size_t parameter = 0;
@@ -885,6 +939,26 @@ struct PublishedTextField {
 
   friend auto operator<=>(const PublishedTextField &,
                           const PublishedTextField &) = default;
+};
+
+// What a signature's written lifetimes say about storing one input in another
+// (RFC 0004). Input 0 is the receiver; others are one more than a parameter's
+// index. A destination written without lifetimes has no rows and is
+// unconstrained. One written with them has a row for each other input.
+struct DeclaredStore {
+  std::size_t destination = 0;
+  std::size_t source = 0;
+  // The source's lifetime is the destination's or outlives it.
+  bool permitted = false;
+  // A written lifetime grants the permission, so every caller treats the
+  // source as stored. A shared type parameter alone only permits the store.
+  bool assumed = false;
+  // The source is a read-only reference in the destination's lifetime, so the
+  // body may store a borrow of what it refers to, as `owner.view()` does.
+  bool referent = false;
+
+  friend auto operator<=>(const DeclaredStore &,
+                          const DeclaredStore &) = default;
 };
 
 // Resolved source optimization requests. They affect code-generation policy,
@@ -935,21 +1009,29 @@ struct FunctionInfo {
   bool macroExpansion = false;
   bool threadConfinedCallback = false;
   bool testFunction = false;
+  // Draft RFC 0015: `async T f(...)`. returnType is the call type std::task<T>;
+  // the body returns asyncResultType() = T.
+  bool isAsync = false;
+  [[nodiscard]] SemanticType asyncResultType() const {
+    return isAsync && returnType.kind == SemanticType::Class &&
+                   returnType.arguments.size() == 1
+               ? returnType.arguments.front()
+               : SemanticType(SemanticType::Unknown);
+  }
+  // Draft RFC 0015: the scheduler's completion hook, bound by its identity
+  // in the standard `std.async` unit. A completing async frame calls it
+  // with itself.
+  bool asyncCompletion = false;
   CThreadRuntimeOperation cThreadOperation = CThreadRuntimeOperation::None;
   ProcessMemoryRuntimeOperation processMemoryOperation =
       ProcessMemoryRuntimeOperation::None;
   // Derived from resolved calls, after all source bodies have been analyzed.
   bool requiresCThreadRuntime = false;
   std::vector<RawBorrowContract> rawBorrowContracts;
-  // Conditional source preconditions: an index requires ownerless input only
-  // when its concrete by-value formal is StringView or CString. These are
-  // inferred from storage and exact forwarding, never from a literal caller.
-  std::vector<std::size_t> ownerlessTextParameters;
-  // Sorted and unique; inferred like ownerlessTextParameters.
-  std::vector<OwnerlessTextField> ownerlessTextFields;
   // Sorted and unique: formals a returned construction or call relays
   // instead of requiring them ownerless.
   std::vector<PublishedTextField> publishedTextFields;
+  std::vector<DeclaredStore> declaredStores;
   // The receiver's direct text field that every returned reference to text
   // designates (L-OWN-02): reading the result reads that field.
   std::optional<OwnerlessTextField> returnedTextReference;
@@ -976,6 +1058,13 @@ struct FunctionInfo {
   // return-borrow argument. Never inferred from a signature or public name.
   bool restoresReferenceResult = false;
   std::vector<RestoredBorrowField> restoredBorrowFields;
+  // The inputs that the task a synchronous function returns may borrow, by
+  // declared parameter: a body fact. Without it every borrowing input may.
+  struct TaskInputs {
+    bool receiver = false;
+    std::vector<std::size_t> parameters;
+  };
+  std::optional<TaskInputs> taskInputs;
   std::optional<OwnedPointeeProjection> ownedPointeeProjection;
   std::vector<FunctionId> virtualRoots;
   std::vector<CallableParameterContract> callableParameters;
@@ -1025,6 +1114,12 @@ struct LambdaCaptureInfo {
 
 struct LambdaInfo {
   LambdaId id = 0;
+  // Each additional parameter tuple owns distinct AST keys for its checked
+  // body. Only the lexical declaration evaluates the capture list.
+  std::shared_ptr<const ExpressionStmt> specialization;
+  std::vector<bool> inferredParameters;
+  std::optional<SemanticType> environmentType;
+  const FunctionDecl *lexicalFunction = nullptr;
   const Lambda *declaration = nullptr;
   // The lambda's type in the body that analyzed it. A model records one
   // LambdaInfo per written lambda, but a lambda written in generic code has
@@ -1043,6 +1138,11 @@ struct LambdaInfo {
   BorrowOriginKind returnBorrowOrigin = BorrowOriginKind::None;
   std::size_t returnBorrowParameter = 0;
   AccessMode returnBorrowAccess = AccessMode::ReadOnly;
+  // RFC 0015 question 12: `returnType` is the call's std::task<T>, which
+  // borrows the closure at the access `capability` needs (origin Receiver)
+  // and each listed parameter at its own access; the body returns T.
+  bool async = false;
+  std::vector<std::size_t> returnBorrowParameters;
   // Exact concrete instance proven by ordinary body analysis to perform no
   // raw memory/address-arithmetic access. Unknown remains conservative.
   SemanticType rawAccessFreeType = SemanticType::Unknown;
@@ -1058,9 +1158,18 @@ struct LambdaCaptureLink {
   LambdaCaptureMode mode = LambdaCaptureMode::Copy;
 };
 
+// A class field or payload-enum payload whose written type is
+// `std::string_view<static>`: a static text field. Every write into it is
+// proved ownerless, so it never holds a local owner's text and a value whose
+// text is all in such fields holds no borrowed text (L-OWN-02).
+[[nodiscard]] bool staticTextDeclaration(const TypeRef &written,
+                                         const SemanticType &resolved);
+
 struct ClassFieldTypeInfo {
   const VariableDecl *declaration = nullptr;
   SemanticType type = SemanticType::Unknown;
+  // Written `std::string_view<static>` (staticTextDeclaration).
+  bool staticText = false;
 };
 
 struct StoredReferenceInfo {
@@ -1124,7 +1233,32 @@ struct ClassVirtualDispatch {
                          const ClassVirtualDispatch &) = default;
 };
 
-enum class CompileTimeSyntaxKind { None, Tokens, Expression, Span, Binding };
+enum class CompileTimeSyntaxKind {
+  None,
+  Tokens,
+  Expression,
+  Span,
+  Binding,
+  DecodedString,
+  Source
+};
+
+// Classify already resolved capabilities. Selection alone does not permit
+// a capability to be declared or used in the current execution profile.
+[[nodiscard]] constexpr std::optional<ProceduralInputKind>
+classifyProceduralInput(CompileTimeSyntaxKind parameter,
+                        CompileTimeSyntaxKind result) {
+  if (result != CompileTimeSyntaxKind::Expression)
+    return std::nullopt;
+  switch (parameter) {
+  case CompileTimeSyntaxKind::Tokens:
+    return ProceduralInputKind::Tokens;
+  case CompileTimeSyntaxKind::Source:
+    return ProceduralInputKind::Source;
+  default:
+    return std::nullopt;
+  }
+}
 
 struct ClassTypeInfo {
   ClassId id = 0;
@@ -1171,6 +1305,9 @@ struct ClassTypeInfo {
   std::optional<CapabilityCondition> transferCondition;
   std::optional<CapabilityCondition> shareCondition;
   bool unsafeOwned = false;
+  // `[[not_across_await]]`: no value of this class, or of a type that owns
+  // one, may be live where an async function suspends.
+  bool notAcrossAwait = false;
   bool unsafeDisjoint = false;
   bool compilerPrivate = false;
   // `[[reflect_private]]`: reflected access reaches private instance fields
@@ -1181,6 +1318,8 @@ struct ClassTypeInfo {
   CompilerCapabilityTypeKind compilerCapability =
       CompilerCapabilityTypeKind::None;
   CompileTimeSyntaxKind syntaxKind = CompileTimeSyntaxKind::None;
+  // A record containing a syntax capability is confined to the same request.
+  bool containsSyntax = false;
 };
 
 struct EnumConstant {
@@ -1215,6 +1354,8 @@ struct EnumeratorInfo {
   // Stable source declaration identities, distinct across alternatives.
   // Borrow paths use these identities rather than inventing class fields.
   std::vector<SymbolId> payloadSymbols;
+  // By payload: written `std::string_view<static>` (staticTextDeclaration).
+  std::vector<bool> payloadStaticText;
 };
 
 struct EnumTypeInfo {
@@ -1396,6 +1537,9 @@ struct ResolvedConstructionInfo {
   // Designated struct construction supplies every field in declaration order,
   // including declaration defaults. These are caller-side MIR inputs.
   std::vector<const Expr *> designatedArguments;
+  // Parameter indices in evaluation order. Empty is the identity schedule.
+  [[nodiscard]] std::vector<std::size_t>
+  designatedEvaluationOrder(const DirectInitializer &initializer) const;
   BorrowOriginKind borrowOrigin = BorrowOriginKind::None;
   std::size_t borrowArgument = 0;
   AccessMode borrowAccess = AccessMode::ReadOnly;
@@ -1534,6 +1678,10 @@ struct ResolvedCallInfo {
 validResolvedCallArguments(const Call &call, const ResolvedCallInfo *resolved) {
   if (resolved == nullptr || resolved->argumentReceiver == nullptr)
     return true;
+  // An async lambda's loan view passes the closure first.
+  if (resolved->argumentReceiver == &call.callee())
+    return resolved->function == 0 &&
+           resolved->intrinsic == IntrinsicKind::None;
   const auto *member = exprAs<Get>(call.callee().get());
   return member != nullptr && resolved->argumentReceiver == &member->object() &&
          resolved->function != 0 && resolved->declaration != nullptr &&
@@ -1571,21 +1719,30 @@ public:
   ResolvedCallArguments(std::span<const ExprPtr> arguments)
       : written_(arguments) {}
   ResolvedCallArguments(const ExprList &arguments) : written_(arguments) {}
+  explicit ResolvedCallArguments(std::vector<const ExprPtr *> ordered)
+      : ordered_(std::move(ordered)) {}
   ResolvedCallArguments(const Call &call, const ResolvedCallInfo *resolved)
       : call_(&call), resolved_(resolved) {}
   [[nodiscard]] std::size_t size() const {
-    return call_ ? resolvedCallArgumentCount(*call_, resolved_)
-                 : written_.size();
+    return call_              ? resolvedCallArgumentCount(*call_, resolved_)
+           : ordered_.empty() ? written_.size()
+                              : ordered_.size();
   }
   [[nodiscard]] const ExprPtr &operator[](std::size_t index) const {
-    return call_ ? *resolvedCallArgument(*call_, resolved_, index)
-                 : written_[index];
+    return call_              ? *resolvedCallArgument(*call_, resolved_, index)
+           : ordered_.empty() ? written_[index]
+                              : *ordered_[index];
+  }
+
+  [[nodiscard]] const ExprPtr *argument(std::size_t index) const {
+    return index < size() ? &(*this)[index] : nullptr;
   }
 
 private:
   const Call *call_ = nullptr;
   const ResolvedCallInfo *resolved_ = nullptr;
   std::span<const ExprPtr> written_;
+  std::vector<const ExprPtr *> ordered_;
 };
 
 // A lexical unsafe raw dereference returned under an explicit declaration
@@ -1616,6 +1773,39 @@ struct ResolvedTryablePropagationInfo {
   ResolvedCallInfo residual;
   std::optional<ResolvedConstructionInfo> returnConstruction;
   std::optional<ResolvedCallInfo> returnConversion;
+  // An async function's residual exit first cancels and waits for every task
+  // a local binding or by-value parameter in scope definitely owns (RFC 0015
+  // Q4): every `cancel` in this order, then every await. The order is reverse
+  // declaration order. Each entry names the binding by its symbol and the
+  // selected std::awaitable block's await_cancel, await_suspend and
+  // await_resume.
+  struct ExitWait {
+    SymbolId binding = 0;
+    SemanticType taskType = SemanticType::Unknown;
+    ResolvedCallInfo cancel;
+    ResolvedCallInfo suspend;
+    ResolvedCallInfo resume;
+  };
+  std::vector<ExitWait> exitWaits;
+  // The `?` itself, where an exit wait suspends.
+  CallerLocationOrigin location;
+};
+
+// Prefix `await` through the prelude's `std::awaitable` protocol (draft RFC
+// 0015). The operand is evaluated once and owned by the await: a temporary is
+// consumed in place, and a named local is moved (`movesLocal`), unlike `?`,
+// which copies a named operand. `suspend` borrows the operand with the current
+// frame's waker and reports whether the frame must suspend; `resume` consumes
+// the operand and produces the result. Both are ordinary calls of the
+// selected conformance block's functions.
+struct ResolvedAwaitInfo {
+  SemanticType operandType = SemanticType::Unknown;
+  SemanticType resultType = SemanticType::Unknown;
+  bool movesLocal = false;
+  ResolvedCallInfo suspend;
+  ResolvedCallInfo resume;
+  // The `await` itself, or the outermost macro call that wrote it.
+  CallerLocationOrigin location;
 };
 
 // A concept with a body, as an associated type projection of it prints:
@@ -1684,6 +1874,11 @@ struct ResolvedLambdaCallInfo {
   BorrowOriginKind borrowOrigin = BorrowOriginKind::None;
   std::size_t borrowArgument = 0;
   AccessMode borrowAccess = AccessMode::ReadOnly;
+  // An async lambda's call: origin Receiver with these parameter suppliers.
+  std::vector<std::size_t> borrowArguments;
+  // The same call as the loan analysis reads it: a call of a function whose
+  // first argument is the closure, by reference at the call's access.
+  std::shared_ptr<const ResolvedCallInfo> taskCall;
   bool capturedTextResult = false;
 };
 
@@ -1959,8 +2154,8 @@ struct SemanticOccurrence {
   const ConceptDecl *conceptDeclaration = nullptr;
   const ConstructorDecl *constructor = nullptr;
   const DestructorDecl *destructor = nullptr;
-  std::optional<ResolvedCallInfo> selectedCall;
-  std::optional<ResolvedConstructionInfo> selectedConstruction;
+  OptionalPayload<ResolvedCallInfo> selectedCall;
+  OptionalPayload<ResolvedConstructionInfo> selectedConstruction;
   std::optional<SemanticCallGeometry> callGeometry;
   bool staticMember = false;
   bool threadLocal = false;
@@ -2061,8 +2256,11 @@ private:
   std::vector<SymbolRecord> symbolRecords;
   std::unordered_map<DeclarationKey, SymbolId, DeclarationKeyHash>
       symbolsByDeclaration;
-  std::unordered_map<SourceUnitId, std::vector<SemanticOccurrence>>
-      occurrencesByUnit;
+  // Snapshot readers share each unit until a writer needs to change it.
+  using Occurrences = std::vector<SemanticOccurrence>;
+  using UnitOccurrences = std::shared_ptr<Occurrences>;
+  static Occurrences &editable(UnitOccurrences &records);
+  std::unordered_map<SourceUnitId, UnitOccurrences> occurrencesByUnit;
   // Instance-delta base; see beginInstanceDelta.
   const SemanticDatabase *base = nullptr;
   SymbolId baseSymbolCount = 0;
@@ -2275,20 +2473,14 @@ private:
   std::uint64_t snapshot_;
 };
 
-// Inferred text-input requirements are callable preconditions. HIR carries
-// the exact concrete semantic signature and set; it cannot erase a premise.
+// The text relays a function publishes are part of its callable contract.
+// HIR carries the exact concrete semantic signature and set.
 class SemanticOwnerlessTextContractProof {
 public:
   [[nodiscard]] const FunctionDecl *source() const { return source_; }
   [[nodiscard]] FunctionId function() const { return function_; }
   [[nodiscard]] const std::vector<SemanticType> &parameters() const {
     return parameters_;
-  }
-  [[nodiscard]] const std::vector<std::size_t> &required() const {
-    return required_;
-  }
-  [[nodiscard]] const std::vector<OwnerlessTextField> &requiredFields() const {
-    return requiredFields_;
   }
   [[nodiscard]] const std::vector<PublishedTextField> &published() const {
     return published_;
@@ -2301,14 +2493,10 @@ private:
                                      std::uint64_t snapshot)
       : source_(function.bodyDeclaration()), function_(function.id),
         parameters_(function.parameterTypes),
-        required_(function.ownerlessTextParameters),
-        requiredFields_(function.ownerlessTextFields),
         published_(function.publishedTextFields), snapshot_(snapshot) {}
   const FunctionDecl *source_;
   FunctionId function_;
   std::vector<SemanticType> parameters_;
-  std::vector<std::size_t> required_;
-  std::vector<OwnerlessTextField> requiredFields_;
   std::vector<PublishedTextField> published_;
   std::uint64_t snapshot_;
 };
@@ -2634,6 +2822,9 @@ public:
   [[nodiscard]] std::size_t placeSelection(const Expr &expression) const;
 
   [[nodiscard]] std::size_t ownershipEventCount() const;
+  [[nodiscard]] std::span<const Expr *const> ownershipEventExpressions() const {
+    return ownershipEventOrder;
+  }
 
   [[nodiscard]] CompilerCapabilityTypeKind
   compilerCapabilityType(const TypeRef &type) const;
@@ -2739,6 +2930,10 @@ public:
   // Source-level declaration identity without inventing an eager call edge.
   [[nodiscard]] const FunctionDecl *
   findMacroDeclaration(const Call &call) const;
+  // Query only a uniquely selected procedural declaration in this snapshot.
+  // No fallback based on the written callee, parameter spelling or payload.
+  [[nodiscard]] std::optional<ProceduralInputKind>
+  proceduralInputKind(const FunctionDecl &declaration) const;
   [[nodiscard]] std::vector<MacroExpansionSite> macroExpansionSites() const;
   [[nodiscard]] const Token *findMacroDefault(const Expr &expression) const;
   // A substituted integer literal keeps the selected macro parameter's type
@@ -2782,6 +2977,14 @@ public:
   };
   [[nodiscard]] RegisteredSignatures
   registeredSignatures(SourceUnitId unit) const;
+
+  // The trusted async completion hook, when the program declares one.
+  [[nodiscard]] const FunctionInfo *asyncCompletionFunction() const {
+    for (const auto &[declaration, info] : functions)
+      if (info.asyncCompletion)
+        return &info;
+    return base == nullptr ? nullptr : base->asyncCompletionFunction();
+  }
 
   [[nodiscard]] std::vector<const FunctionInfo *> testFunctions() const {
     std::vector<const FunctionInfo *> result =
@@ -2875,6 +3078,15 @@ public:
   findClassType(const ClassDecl &declaration) const;
 
   [[nodiscard]] const ClassTypeInfo *findClassType(ClassId id) const;
+  [[nodiscard]] bool containsProceduralSyntax(const SemanticType &type) const;
+
+  // Whether any class is declared `[[not_across_await]]`.
+  [[nodiscard]] bool hasNotAcrossAwaitClass() const {
+    for (const auto &[declaration, type] : classTypes)
+      if (type.notAcrossAwait)
+        return true;
+    return base != nullptr && base->hasNotAcrossAwaitClass();
+  }
 
   // Selects a registered full class specialization after recursively
   // resolving concrete nested class arguments. Symbolic generic types retain
@@ -2921,6 +3133,7 @@ public:
   findProtocolConcept(ConceptId id) const;
   [[nodiscard]] const ResolvedTryablePropagationInfo *
   findTryablePropagation(const Unary &propagation) const;
+  [[nodiscard]] const ResolvedAwaitInfo *findAwait(const Unary &await) const;
 
   [[nodiscard]] const NativeFunctionConversionInfo *
   findNativeFunctionConversion(const Expr &expression) const;
@@ -3248,6 +3461,7 @@ private:
   void recordLambdaTypeDiscovery(LambdaInfo info);
 
   void recordClassType(const ClassDecl &declaration, ClassTypeInfo info);
+  void classifySyntaxRecords();
 
   void
   recordExactClassSpecialization(ClassId primary, ClassId specialization,
@@ -3282,6 +3496,7 @@ private:
   void recordProtocolConcept(ConceptId id, ProtocolConceptSpelling spelling);
   void recordTryablePropagation(const Unary &propagation,
                                 ResolvedTryablePropagationInfo info);
+  void recordAwait(const Unary &await, ResolvedAwaitInfo info);
 
   void recordNativeFunctionConversion(const Expr &expression,
                                       NativeFunctionConversionInfo info);
@@ -3396,7 +3611,48 @@ private:
   [[nodiscard]] const FunctionDecl &
   canonicalFunctionDeclaration(const FunctionDecl &declaration) const;
 
-  std::unordered_map<const Expr *, ExpressionInfo> expressions;
+  // A preamble owns the syntax of its checked expressions. Share its
+  // immutable facts across resumptions and keep later writes local, including
+  // replacements of a prefix fact. Instance-delta lookup remains separate.
+  template <typename T> class ExpressionFacts {
+    using Table = std::unordered_map<const Expr *, T>;
+    std::shared_ptr<const Table> prefix;
+    Table local;
+    std::size_t replacements = 0;
+
+  public:
+    void freeze() {
+      if (!prefix && !local.empty()) {
+        auto frozen = std::make_shared<Table>();
+        frozen->swap(local);
+        prefix = std::move(frozen);
+      }
+    }
+    void clear() {
+      prefix.reset();
+      local.clear();
+      replacements = 0;
+    }
+    const T *lookup(const Expr *key) const {
+      if (const auto it = local.find(key); it != local.end())
+        return &it->second;
+      if (prefix) {
+        if (const auto it = prefix->find(key); it != prefix->end())
+          return &it->second;
+      }
+      return nullptr;
+    }
+    std::size_t size() const {
+      return local.size() + (prefix ? prefix->size() : 0) - replacements;
+    }
+    void record(const Expr *key, T value) {
+      if (local.insert_or_assign(key, std::move(value)).second && prefix &&
+          prefix->contains(key))
+        ++replacements;
+    }
+  };
+
+  ExpressionFacts<ExpressionInfo> expressions;
   std::unordered_map<const Stmt *, std::vector<SemanticFullExpression>>
       statementFullExpressions;
   std::unordered_map<const ConstructorInitializer *,
@@ -3404,7 +3660,7 @@ private:
       constructorFullExpressions;
   std::vector<SemanticFullExpression> fullExpressionOrder;
   SemanticAnalysisSeal semanticAnalysisSeal;
-  std::unordered_map<const Expr *, ConstantValue> constants;
+  ExpressionFacts<ConstantValue> constants;
   std::unordered_map<const Expr *, ImmediateInvocationInfo>
       immediateInvocations;
   struct ImmediateVoidCompletion {
@@ -3422,8 +3678,8 @@ private:
   ProgramKind programKind_ = ProgramKind::Executable;
   std::optional<SemanticEmbeddingPlan> embeddingPlan_;
   std::unordered_set<const Expr *> programConstantSubstitutions;
-  std::unordered_map<const Expr *, PlaceKey> places;
-  std::unordered_map<const Expr *, OwnershipEvent> ownershipEvents;
+  ExpressionFacts<PlaceKey> places;
+  ExpressionFacts<OwnershipEvent> ownershipEvents;
   std::unordered_map<const Expr *, ImplicitReturnMoveInfo> implicitReturnMoves;
   std::unordered_map<SymbolId, LambdaCaptureMode> lambdaCaptureModes;
   std::vector<const Expr *> ownershipEventOrder;
@@ -3528,6 +3784,7 @@ private:
   std::unordered_map<ConceptId, ProtocolConceptSpelling> protocolConcepts;
   std::unordered_map<const Unary *, ResolvedTryablePropagationInfo>
       tryablePropagations;
+  std::unordered_map<const Unary *, ResolvedAwaitInfo> awaits;
   std::unordered_map<const ArrayInitializer *, ResolvedConstructionInfo>
       arrayElementConstructions;
   std::unordered_map<const Expr *, ResolvedConstructionInfo>

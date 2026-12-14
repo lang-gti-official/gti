@@ -1,0 +1,19 @@
+// An override's task may not borrow less or more than the function it
+// overrides says.
+import std.async;
+
+async int32_t look(int32_t& n) {
+  await std::async::yield_now();
+  return n;
+}
+
+interface Narrow {
+  std::task<int32_t, a> run<lifetime a>(int32_t& x, int32_t&<a> y);
+};
+class Wide : public Narrow {
+public:
+  Wide() = default;
+  std::task<int32_t> run(int32_t& x, int32_t& y) override { return look(x); }  //~ ERROR GTI-S2042
+};
+
+int main() { return 0; }

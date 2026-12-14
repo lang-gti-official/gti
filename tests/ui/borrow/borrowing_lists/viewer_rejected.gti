@@ -1,0 +1,41 @@
+// Neither a viewed list nor what it borrows can change.
+//@ check-fail
+import std.vector;
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+class Viewer {
+  std::vector<Reading>& kept;
+
+public:
+  Viewer(std::vector<Reading>& kept) : kept(kept) {}
+  int first() {
+    auto found = this.kept.begin();
+    return (*found).read();
+  }
+};
+
+int list() {
+  int value = 1;
+  mut std::vector<Reading> kept{};
+  kept.push_back(Reading(value));
+  Viewer viewer = Viewer(kept);
+  kept.clear();  //~ ERROR GTI-S2017
+  return viewer.first();
+}
+int element() {
+  mut int value = 1;
+  mut std::vector<Reading> kept{};
+  kept.push_back(Reading(value));
+  Viewer viewer = Viewer(kept);
+  value = 2;  //~ ERROR GTI-S2017
+  return viewer.first();
+}
+
+int main() { return list() + element(); }

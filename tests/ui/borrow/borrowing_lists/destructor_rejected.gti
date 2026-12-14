@@ -1,0 +1,30 @@
+// A destructor's stores end with the object that held the borrow.
+//@ check-fail
+import std.vector;
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+class Saver {
+  mut std::vector<Reading>& kept;
+  Reading reading;
+
+public:
+  Saver(mut std::vector<Reading>& kept, Reading reading)
+      : kept(kept), reading(reading) {}
+  ~Saver() { this.kept.push_back(this.reading); }
+};
+
+int main() {  //~ ERROR GTI-S2017
+  int value = 1;
+  mut std::vector<Reading> kept{};
+  {
+    Saver saver = Saver(kept, Reading(value));
+  }
+  return kept[0].read();
+}

@@ -1,0 +1,32 @@
+// A closure's text result stays valid after the closure ends while the text's owner lives, as in Rust (#961).
+//@ run-pass
+import std.string;
+import std.string_view;
+import std.vector;
+
+class Shelf {
+public:
+  mut std::vector<std::string_view> names{};
+  Shelf() = default;
+};
+
+std::string_view relay(std::string_view text) { return text; }
+
+int main() {
+  std::string owner{"a text long enough to live on the heap"};
+  mut std::string_view kept = "";
+  mut std::size_t nested = 0;
+  {
+    mut Shelf shelf{};
+    shelf.names.push_back(owner.view());
+    auto first = [shelf = std::move(shelf)]() -> std::string_view {
+      return shelf.names[std::size_t(0)];
+    };
+    kept = first();
+    std::string_view view = owner.view();
+    auto inner = [view]() -> std::string_view { return view; };
+    auto outer = [inner]() -> std::string_view { return inner(); };
+    nested = relay(outer()).size();
+  }
+  return kept.size() == nested && kept.size() == owner.size() ? 0 : 1;
+}

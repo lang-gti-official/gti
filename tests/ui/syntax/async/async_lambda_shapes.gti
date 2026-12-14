@@ -1,0 +1,9 @@
+// 'async' before a capture list makes a lambda async, wherever a lambda may
+// be written.
+//@ parse-pass
+int32_t shapes(int32_t value) {
+  auto captureless = async []() -> void {};
+  auto captures = async [value, &shapes, other = value](int32_t by) -> int32_t { return value + by; };
+  take(async [value]() -> int32_t { return value; }, 1);
+  return await async [value]() -> int32_t { return value; }() + 1;
+}

@@ -1,0 +1,111 @@
+// Cancellation, timeouts and task groups (draft RFC 0015, slice 3).
+// Cancellation is a request: the task's current sleep ends early with
+// `wait_error::cancelled`, and the task decides what to return. `race` keeps
+// the first result and cancels the other task; `timeout` gives a task a
+// deadline and still returns its own result; a task group runs any number
+// of tasks of one type and hands back results as they finish. Everything runs
+// on the virtual clock, so the output is the same on every run and the
+// program takes no wall time.
+import std.async;
+import std.chrono;
+import std.optional;
+
+enum class fetch_error { cancelled };
+
+for concept std::from<fetch_error, std::async::wait_error> {
+  fetch_error from(std::async::wait_error error) {
+    return fetch_error::cancelled;
+  }
+};
+
+using reply = expected<int32_t, fetch_error>;
+
+thread_local mut int64_t origin = 0;
+
+int64_t elapsed_ms() {
+  return (std::async::now().time_since_origin().count() - origin) / 1000000;
+}
+
+// A simulated request that answers `value` after `latency_ms`.
+async reply fetch(int32_t value, int64_t latency_ms) {
+  ?await std::async::sleep(std::chrono::milliseconds(latency_ms));
+  return value;
+}
+
+void report(int32_t value) {
+  std::print("  ");
+  std::print(value);
+  std::print(" at ");
+  std::print(elapsed_ms());
+  std::println(" ms");
+}
+
+async int32_t demo() {
+  await std::async::yield_now();
+  origin = std::async::now().time_since_origin().count();
+
+  // Two mirrors: take whichever answers first; the slower request is
+  // cancelled and awaited before `race` returns.
+  std::println("race:");
+  switch (await std::async::race(fetch(1, 40), fetch(2, 15))) {
+  case std::async::either<reply, reply>::first(answer):
+    report(answer.value());
+    break;
+  case std::async::either<reply, reply>::second(answer):
+    report(answer.value());
+    break;
+  }
+
+  // A slow request with a deadline: it expires, and its own result says why.
+  std::println("timeout:");
+  switch (await std::async::timeout(fetch(3, 100),
+                                    std::chrono::milliseconds(25))) {
+  case std::async::timed<reply>::finished(answer):
+    report(answer.value());
+    break;
+  case std::async::timed<reply>::expired(answer):
+    std::print("  expired at ");
+    std::print(elapsed_ms());
+    std::println(answer.error() == fetch_error::cancelled ? " ms, cancelled"
+                                                          : " ms");
+    break;
+  }
+
+  // A group of requests: results arrive in completion order. After the
+  // first two, the rest are cancelled; the group is still awaited.
+  std::println("group:");
+  mut std::async::task_group<reply> group{};
+  group.spawn(fetch(4, 30));
+  group.spawn(fetch(5, 10));
+  group.spawn(fetch(6, 20));
+  group.spawn(fetch(7, 500));
+  mut int32_t taken = 0;
+  while (taken < 2) {
+    std::optional<reply> next = await group.next();
+    report(next.value().value());
+    taken += 1;
+  }
+  mut std::async::task_group<reply> rest =
+      std::async::cancel(std::move(group));
+  mut int32_t cancelled = 0;
+  while (true) {
+    std::optional<reply> next = await rest.next();
+    if (!next.has_value()) {
+      break;
+    }
+    if (!next.value().has_value()) {
+      cancelled += 1;
+    }
+  }
+  await std::move(rest);
+  std::print("  ");
+  std::print(cancelled);
+  std::print(" cancelled at ");
+  std::print(elapsed_ms());
+  std::println(" ms");
+  return 0;
+}
+
+int main() {
+  return std::async::run_with_virtual_clock(demo());
+}

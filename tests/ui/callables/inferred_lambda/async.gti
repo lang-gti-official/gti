@@ -1,0 +1,9 @@
+// An async lambda infers its body result before wrapping it in a task.
+import std.async;
+async int main() {
+  auto add = async [](int n) {
+    await std::async::yield_now();
+    return n + 1;
+  };
+  return await add(41) - 42;
+}

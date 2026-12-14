@@ -19,5 +19,5 @@ public:
 };
 void keep(Token& token) { kept = token.ref(); }
 uint64_t width(Token& token) { return token.ref().size(); }
-int run() { mut std::string input{"input"}; Token t = Token(input.view(), 1); keep(t); return 0; }  //~ ERROR GTI-S2045
+int run() { std::string input{"input"}; Token t = Token(input.view(), 1); keep(t); return 0; }  //~ ERROR GTI-S2045
 int main() { return run(); }

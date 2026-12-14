@@ -144,6 +144,7 @@ private:
   std::vector<std::pair<HirFunctionInstanceId, llvm::Function *>>
       sourceDefinitions_;
   std::vector<std::pair<MirBodyAddress, llvm::Function *>> bodies_;
+  void reportSourceCompiledPackageBodies();
   std::map<std::string, llvm::GlobalVariable *> textLiterals_;
   void publishBaseDefinitions();
   void linkReplacement();

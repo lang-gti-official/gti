@@ -1,0 +1,16 @@
+// The inline lambda still receives the structural requirement through an expansion.
+//@ macro-depth: 1
+//@ macro-expansions: 1
+// --- main.gti
+import "wrap.gti";
+concept Handler<F> = requires(F& f, int event) { { f(event) } -> int; };
+int dispatch<F>(F f) requires Handler<F> { return f(42); }
+int main() {
+  return pass!({dispatch([](event) { return event - 42; })});
+}
+// --- wrap.gti
+export module wrap;
+import std.syntax;
+export #macro(proc) std::syntax::expr pass(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64));
+}

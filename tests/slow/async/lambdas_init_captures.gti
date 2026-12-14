@@ -1,0 +1,55 @@
+// Capture initializers of async lambdas, and an await inside an initializer, which the enclosing body runs.
+//@ slow
+//@ run-pass
+import std.async;
+import std.format;
+import std.memory;
+import std.string;
+
+class Noisy {
+  int32_t id;
+
+public:
+  Noisy(int32_t id) : id(id) {}
+  Noisy(Noisy& other) = delete;
+  Noisy(Noisy&& other) = default;
+  ~Noisy() { std::println("drop {}", this.id); }
+  int32_t get() { return this.id; }
+};
+
+async int32_t next(int32_t value) {
+  await std::async::yield_now();
+  return value + 1;
+}
+
+async expected<int32_t, int32_t> small(int32_t value) {
+  await std::async::yield_now();
+  if (value > 2) {
+    return unexpected(value);
+  }
+  return value;
+}
+
+async expected<int32_t, int32_t> across(int32_t value) {
+  auto call = [first = Noisy(7), second = await next(value), third = ?await small(value)]() -> int32_t {
+    return first.get() + second * 10 + third * 100;
+  };
+  return call();
+}
+
+async int32_t owned(int32_t value) {
+  auto call = async [text = std::string("abc"), boxed = std::make_unique<int32_t>(value)](int32_t more) -> int32_t {
+    await std::async::yield_now();
+    return int32_t(text.size()) + *boxed + more;
+  };
+  auto first = call(1);
+  auto second = call(2);
+  return await first + await second;
+}
+
+int main() {
+  std::println("across {}", std::async::run(across(1)).value());
+  std::println("left {}", std::async::run(across(5)).error());
+  std::println("owned {}", std::async::run(owned(10)));
+  return 0;
+}

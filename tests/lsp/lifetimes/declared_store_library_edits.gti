@@ -1,0 +1,77 @@
+// Editing a library function's lifetimes rechecks an open caller.
+// --- app/main.gti
+import dep.keeper;
+import std.string;
+import std.vector;
+int main() {
+  mut std::string owner{"a text that is long enough for the heap"};
+  mut std::vector<std::string_view> list{};
+  list.push_back("k");
+  keeper::keep(list, owner);
+  owner.clear();
+  return int(list[0u64].size());
+}
+// --- app/gti.toml
+manifest-version = 1
+[package]
+name = "app"
+version = "1.0.0"
+source-root = "."
+[dependencies]
+dep = { path = "../lib" }
+[targets.app]
+kind = "executable"
+root = "main.gti"
+// --- lib/gti.toml
+manifest-version = 1
+[package]
+name = "keeper"
+version = "1.0.0"
+source-root = "."
+[modules]
+keeper = "keeper.gti"
+// --- lib/keeper.gti
+export module keeper;
+import std.string;
+import std.vector;
+export namespace keeper {
+  void keep<lifetime a, lifetime b>(mut std::vector<std::string_view<a>>& list, std::string&<b> owner) {}
+}
+// --- step 2 lib/keeper.gti
+export module keeper;
+import std.string;
+import std.vector;
+export namespace keeper {
+  void keep<lifetime a>(mut std::vector<std::string_view<a>>& list, std::string&<a> owner) {}
+}
+// --- step 3
+import dep.keeper;
+import std.string;
+import std.vector;
+int main() {
+  mut std::string owner{"a text that is long enough for the heap"};
+  mut std::vector<std::string_view> list{};
+  list.push_back("k");
+  keeper::keep(list, owner);
+  owner.clear(); //~ ERROR GTI-S2017
+  return int(list[0u64].size());
+}
+// --- step 4 lib/keeper.gti
+export module keeper;
+import std.string;
+import std.vector;
+export namespace keeper {
+  void keep<lifetime a, lifetime b>(mut std::vector<std::string_view<a>>& list, std::string&<b> owner) {}
+}
+// --- step 5
+import dep.keeper;
+import std.string;
+import std.vector;
+int main() {
+  mut std::string owner{"a text that is long enough for the heap"};
+  mut std::vector<std::string_view> list{};
+  list.push_back("k");
+  keeper::keep(list, owner);
+  owner.clear();
+  return int(list[0u64].size());
+}

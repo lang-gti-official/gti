@@ -1,0 +1,4 @@
+// A call statement supplies context without an enclosing expected result.
+struct Point { int x; };
+void read(Point value) {}
+int main() { read({.x = 1}); return 0; }

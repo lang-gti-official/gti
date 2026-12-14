@@ -1,0 +1,12 @@
+// A raw byte buffer could itself supply the text.
+import std.string;
+extern "C" { c_string relay(c_string input, uint8_t* bytes); }
+
+int main() {
+  std::string owner{"some text"};
+  mut uint8_t byte = 0;
+  unsafe {
+    auto result = relay(owner.c_string(), &byte);
+    return result == nullptr ? 1 : 0;  //~ ERROR GTI-S2017
+  }
+}

@@ -69,6 +69,8 @@ public:
 
 private:
   friend class mir_detail::VerificationSession;
+  friend class LoweringReuse;
+  std::unique_ptr<class LoweringStore> lowerings;
   struct Storage;
   std::unique_ptr<Storage> storage;
 };

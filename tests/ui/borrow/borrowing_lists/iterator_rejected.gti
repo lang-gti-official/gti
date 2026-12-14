@@ -1,0 +1,19 @@
+// A list cannot change while an iterator over it is in use.
+//@ check-fail
+import std.vector;
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+int exclusive(mut std::vector<Reading>& readings) {
+  auto first = readings.begin();
+  readings.clear();  //~ ERROR GTI-S2017
+  return (*first).read();
+}
+
+int main() { return 0; }

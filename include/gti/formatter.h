@@ -4,8 +4,10 @@
 
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace lang {
@@ -83,6 +85,9 @@ public:
   explicit Formatter(FormatOptions options = {});
 
   std::string format(std::string_view source) const;
+  std::string
+  format(std::string_view source,
+         std::span<const std::pair<std::size_t, std::size_t>> prose) const;
   // As format(), also reporting why a source is left unformatted. The
   // rejections' spans name `sourceName`.
   FormatResult formatSource(std::string_view source,

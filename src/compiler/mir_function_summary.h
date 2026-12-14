@@ -34,6 +34,9 @@ struct MirFunctionSummary {
   // Disengaged means the solver has not run. Even a known incomplete
   // projection may contain obligations that a caller must inherit.
   std::optional<CallRetention> retention;
+  // Caller storage a call may store a borrow into, once a finished component
+  // has settled it: disengaged until then, an engaged nullopt when unknown.
+  std::optional<std::optional<std::vector<MirCarrierRoot>>> storeTargets;
   OwnedContentInputs ownedContents;
   MirStorageSummary storage;
 

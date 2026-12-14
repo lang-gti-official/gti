@@ -1,0 +1,11 @@
+manifest-version = 1
+[package]
+name = "split-signature"
+version = "1.0.0"
+[modules]
+api = "api.gti"
+[module-implementations]
+api = ["call.gti", "provider.gti"]
+[targets.app]
+kind = "executable"
+root = "main.gti"

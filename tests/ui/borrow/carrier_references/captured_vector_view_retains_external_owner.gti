@@ -1,0 +1,16 @@
+// Returning text through a captured vector element keeps the text's owner borrowed.
+import std.string;
+import std.vector;
+
+int main() {
+  mut std::string text = std::string("gti");
+  mut std::vector<std::string_view> views{};
+  views.push_back(text.view());
+  auto first = [&views]() -> std::string_view {
+    auto it = views.begin();
+    return *it;
+  };
+  std::string_view value = first();
+  text.push_back('!');  //~ ERROR GTI-S2017
+  return value.size() == 3 ? 0 : 1;
+}

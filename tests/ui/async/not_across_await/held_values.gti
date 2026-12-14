@@ -1,0 +1,101 @@
+// A value of a [[not_across_await]] type may not be live where an async
+// function suspends: a binding still in scope, a by-value parameter, a
+// temporary of the same full expression, a value moved on one branch only,
+// and a value held around a loop that awaits. The type's destructor does not
+// matter: `Marker` has none.
+import std.async;
+
+[[not_across_await]] class Guard {
+  mut int32_t value;
+public:
+  Guard(int32_t value) : value(value) {}
+  Guard(Guard& other) = delete;
+  Guard(Guard&& other) = default;
+  ~Guard() { this.value = 0; }
+  int32_t peek() { return this.value; }
+  int32_t add(int32_t more) { return this.value + more; }
+};
+[[not_across_await]] struct Marker {
+  int32_t value = 0;
+public:
+  Marker() = default;
+};
+struct Two {
+  mut Guard first;
+  mut Guard second;
+};
+
+async int32_t tick() {
+  await std::async::yield_now();
+  return 1;
+}
+void consume(Guard guard) {}
+int32_t use(Guard guard, int32_t value) { return value; }
+int32_t look(Guard& guard, int32_t value) { return value; }
+int32_t mark(Marker marker, int32_t value) { return value; }
+
+async int32_t binding() {
+  Guard guard{1};
+  return await tick();  //~ ERROR GTI-S2141 This 'await' may suspend while 'guard' is still live
+}
+async int32_t inert_binding() {
+  Marker marker{};
+  return await tick();  //~ ERROR GTI-S2141 'marker'
+}
+async int32_t parameter(Guard guard) {
+  return await tick();  //~ ERROR GTI-S2141 'guard'
+}
+async int32_t argument() {
+  return use(Guard(1), await tick());  //~ ERROR GTI-S2141 a temporary value
+}
+async int32_t inert_argument() {
+  return mark(Marker(), await tick());  //~ ERROR GTI-S2141 a temporary value
+}
+async int32_t borrowed_argument() {
+  return look(Guard(1), await tick());  //~ ERROR GTI-S2141 a temporary value
+}
+async int32_t receiver() {
+  return Guard(1).add(await tick());  //~ ERROR GTI-S2141 a temporary value
+}
+async int32_t one_branch(bool done) {
+  Guard guard{1};
+  if (done) {
+    consume(std::move(guard));
+  }
+  return await tick();  //~ ERROR GTI-S2141 'guard'
+}
+async int32_t loop() {
+  Guard guard{1};
+  mut int32_t total = 0;
+  for (mut int32_t i = 0; i < 3; i++) {
+    total += await tick();  //~ ERROR GTI-S2141 'guard'
+  }
+  return total;
+}
+async int32_t skipped() {
+  for (mut int32_t i = 0; i < 2; i++) {
+    Guard guard{i};
+    if (i == 0) {
+      continue;
+    }
+    await std::async::yield_now();  //~ ERROR GTI-S2141 'guard'
+  }
+  return 1;
+}
+async int32_t replaced() {
+  mut Guard guard{1};
+  consume(std::move(guard));
+  guard = Guard(2);
+  return await tick();  //~ ERROR GTI-S2141 'guard'
+}
+async int32_t one_field_left() {
+  mut Two two{.first = Guard(1), .second = Guard(2)};
+  consume(std::move(two.first));
+  [[discard]] await tick();  //~ ERROR GTI-S2141 'two'
+  consume(std::move(two.second));
+  [[discard]] await tick();
+  two.first = Guard(3);
+  return await tick();  //~ ERROR GTI-S2141 'two'
+}
+
+int main() { return 0; }

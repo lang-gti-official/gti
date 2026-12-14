@@ -1,0 +1,16 @@
+// An element destructor may observe a view of a live owner.
+import std.string;
+import std.vector;
+struct Label {
+  mut std::string_view text;
+  Label() : text("literal") {}
+  ~Label() { std::println(this.text); }
+};
+
+int main() {
+  std::string owner{"dynamic"};
+  mut std::vector<Label> v{};
+  v.push_back(Label());
+  v[0].text = owner.view();
+  return 0;
+}

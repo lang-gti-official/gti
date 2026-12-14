@@ -5,6 +5,7 @@
 #include "gti/semantic_model.h"
 #include "mir_carrier_flow.h"
 #include "mir_storage_effects.h"
+#include "mir_text_contracts.h"
 #include "mir_verification_queries.h"
 
 #include <algorithm>
@@ -194,7 +195,7 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
           return access.destructiveTransfer;
         }))
       continue;
-    const auto retention = packageRetention(*function, effects);
+    auto retention = packageRetention(*function, effects);
     // A caller inspects the body of a function that copies what an argument
     // holds or reads values that an owner holds.
     if (!retention || mir_detail::copiedReferenceParameter(*function) ||

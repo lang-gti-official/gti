@@ -118,7 +118,6 @@ struct EmbeddedFile {
 struct CheckedPackageTypes;
 struct CheckedPackageFunction {
   bool requiresCThreadRuntime = false;
-  std::vector<std::size_t> ownerlessTextParameters;
   // Only defer a borrowed result when the signature recreates its proven
   // suppliers.
   std::string borrowContract;
@@ -174,6 +173,9 @@ struct SourceUnit {
   // analysis. Retain its exact roles so tooling does not need to reconstruct
   // directive grammar from neighbouring lexical tokens.
   std::vector<ConfigurationToken> configurationTokens;
+  // Half-open byte ranges of prose, excluding all GTI interpolation groups.
+  // Survives transfer of the unit tokens to the parser.
+  std::vector<std::pair<std::size_t, std::size_t>> proceduralText;
   // Source-level interfaces only; no backend or binary-module identity.
   std::optional<Token> moduleDeclaration;
   std::optional<SourceSpan> moduleDeclarationSpan;
@@ -251,6 +253,11 @@ public:
   [[nodiscard]] bool isCompilerTrusted(SourceUnitId id) const;
   [[nodiscard]] bool isVisible(SourceUnitId requester,
                                SourceUnitId declaration) const;
+  // Only direct imports in the written prefix participate. Re-exported
+  // interfaces have already been loaded in full by that point.
+  [[nodiscard]] bool isVisibleBefore(SourceUnitId requester,
+                                     SourceUnitId declaration,
+                                     std::size_t offset) const;
   [[nodiscard]] bool isDeclarationVisible(SourceUnitId requester,
                                           SourceUnitId declaration,
                                           std::size_t nameOffset) const;

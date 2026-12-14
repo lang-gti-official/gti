@@ -14,7 +14,7 @@ int main() {
     Note note{};
     mut std::vector<std::string_view> one{};
     one.push_back(note.text());
-    all.push_back(std::move(one)); //~ ERROR GTI-S2045
+    all.push_back(std::move(one)); //~ ERROR GTI-S2017
   }
   return int32_t(all[0][0].size());
 }

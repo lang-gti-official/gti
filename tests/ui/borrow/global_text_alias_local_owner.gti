@@ -1,0 +1,12 @@
+// Global text never receives a view of a local owner through a reference to
+// the global.
+import std.string;
+
+mut std::string_view kept = "";
+
+int main() {
+  std::string owner{"a heap text that is long enough to allocate"};
+  mut std::string_view& alias = kept;
+  alias = owner.view();  //~ ERROR GTI-S2045
+  return 0;
+}

@@ -100,6 +100,11 @@ public:
   // reduce every package include to "unit not found".
   [[nodiscard]] const std::vector<PackageSourceRoot> &
   packageSourceRoots() const;
+  // The source-root graph for analyzing a package's GTI build program, which
+  // imports its `[build-dependencies]` instead of the program's packages.
+  // Null when `source` is not a build program.
+  [[nodiscard]] const std::vector<PackageSourceRoot> *
+  buildProgramSourceRoots(const std::filesystem::path &source) const;
 
   // The selected package's declared profiles, in manifest order.
   [[nodiscard]] const std::vector<ProjectFactsProfile> &profiles() const;
@@ -157,6 +162,8 @@ private:
   std::vector<ProjectFactsPackage> resolvedPackages;
   std::string selectedIdentity;
   std::vector<PackageSourceRoot> resolvedSourceRoots;
+  std::vector<std::pair<std::filesystem::path, std::vector<PackageSourceRoot>>>
+      resolvedBuildPrograms;
   std::vector<ProjectFactsProfile> resolvedProfiles;
   std::string resolvedDefaultProfile;
   std::vector<ProjectFactsTarget> resolvedTargets;

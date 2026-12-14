@@ -7,13 +7,22 @@
 
 namespace lang {
 
-[[nodiscard]] inline bool isModuleNameComponent(std::string_view name) {
+// A component of an owner-local module name may also be a path-segment
+// keyword, as the lexer classifies it in a `module` header, because importers
+// always reach that name through a prefix (`std.async`, `dep.async`). An
+// import alias or the first component of an import path may not.
+[[nodiscard]] inline bool isModuleNameComponent(std::string_view name,
+                                                bool pathSegment = false) {
   const auto letter = [](char value) {
     return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') ||
            value == '_';
   };
   if (name.empty() || !letter(name.front()) || name.starts_with("__gti_") ||
-      keywords.contains(name) || isCppReservedIdentifier(name))
+      isCppReservedIdentifier(name))
+    return false;
+  if (const auto keyword = keywords.find(name);
+      keyword != keywords.end() &&
+      !(pathSegment && isPathSegmentKeyword(keyword->second)))
     return false;
   for (char value : name)
     if (!letter(value) && !(value >= '0' && value <= '9'))
@@ -26,7 +35,7 @@ namespace lang {
     return false;
   while (true) {
     const auto separator = name.find('.');
-    if (!isModuleNameComponent(name.substr(0, separator)))
+    if (!isModuleNameComponent(name.substr(0, separator), true))
       return false;
     if (separator == std::string_view::npos)
       return true;

@@ -42,7 +42,7 @@ $ python3 edit.py text
 $ cp uses/text.gti src/main.gti
 $ gti build
 ? 65
-stderr: GTI-S2045
+stderr: GTI-S2017
 $ python3 edit.py kept
 $ cp uses/kept.gti src/main.gti
 $ gti build

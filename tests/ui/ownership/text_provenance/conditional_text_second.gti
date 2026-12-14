@@ -1,0 +1,9 @@
+// The second arm still matters after the read-only argument has been staged.
+import std.string;
+int read(std::string_view& text, int n) { return int(text.size()) + n; }
+int change(mut std::string& text) { text.clear(); return 0; }
+int test(bool first) {
+  std::string a{"one"};
+  mut std::string b{"four"};
+  return read(first ? a.view() : b.view(), change(b));  //~ ERROR GTI-S2017
+}

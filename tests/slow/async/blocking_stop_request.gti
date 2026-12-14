@@ -1,0 +1,41 @@
+// A cancellation request does not abandon a blocking job: it reaches the job
+// as a stop request, and the cancelled task still waits for the job and gets
+// its result. Here the job polls `blocking_stop_requested` and returns how
+// many rounds it ran when the timeout asks it to stop.
+//@ slow
+//@ reason: compiles std.thread and std.cthread with the blocking job
+//@ run-pass
+//@ execution-profile: concurrent
+//@ exit-code: 0
+import std.async;
+import std.async.blocking;
+import std.chrono;
+import std.cthread;
+import std.thread;
+
+int32_t run_until_stopped() {
+  mut int32_t rounds = 0;
+  while (!std::async::blocking_stop_requested()) {
+    std::timespec pause{0, 1000000};
+    [[discard]] std::thrd_sleep(pause);
+    rounds += 1;
+  }
+  return rounds;
+}
+
+async int32_t main_task() {
+  auto job = std::async::blocking([]() -> int32_t { return run_until_stopped(); });
+  switch (await std::async::timeout(std::move(job), std::chrono::milliseconds(30))) {
+  case std::async::timed<expected<int32_t, std::thread_errc>>::finished(value):
+    return 1;
+  case std::async::timed<expected<int32_t, std::thread_errc>>::expired(value):
+    if (!value) {
+      return 2;
+    }
+    return value.value() > 0 ? 0 : 3;
+  }
+}
+
+int main() {
+  return std::async::run(main_task());
+}

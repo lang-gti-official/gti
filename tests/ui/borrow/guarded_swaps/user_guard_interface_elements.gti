@@ -1,0 +1,32 @@
+// The same swap through a guard of the program's own, whose destructor makes
+// its hold last until it is dropped.
+//@ run-pass
+//@ exit-code: 0
+import std.memory;
+import std.utility;
+import std.vector;
+interface target { void run(); };
+struct state {
+  mut std::vector<std::unique_ptr<target>> values{};
+  state() = default;
+};
+class Guard {
+  mut state& held;
+public:
+  Guard(mut state& held) : held(held) {}
+  ~Guard() {}
+  mut state& get() mut { return this.held; }
+};
+void drain(mut state& shared) {
+  mut std::vector<std::unique_ptr<target>> left{};
+  {
+    mut Guard guard{shared};
+    mut auto& inner = guard.get();
+    std::swap(left, inner.values);
+  }
+}
+int main() {
+  mut state s{};
+  drain(s);
+  return 0;
+}

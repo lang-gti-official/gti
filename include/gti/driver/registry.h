@@ -129,6 +129,12 @@ registryPackageCache(const RegistryPackageKey &key, std::string_view version,
     RegistryCachePolicy policy, const LockedRegistryPackage *locked = nullptr);
 [[nodiscard]] std::filesystem::path
 registryPackageSource(const LockedRegistryPackage &package);
+// A source file inside a cached registry package, shown as
+// `name@version/<path in the package>`. Nullopt for any other path, including
+// one that only resembles the cache layout. Display only: diagnostics keep the
+// absolute path everywhere a tool or editor resolves it.
+[[nodiscard]] std::optional<std::string>
+registrySourceDisplayPath(std::string_view path);
 
 struct PackageArchiveEntry {
   std::string path;
@@ -155,6 +161,15 @@ using ReviewBuildScripts =
     const std::filesystem::path &start, std::string_view package,
     std::string_view requirement = {}, std::string_view registry = "official",
     const ReviewBuildScripts &reviewBuildScripts = {});
+class ProjectWorkspace;
+// Reconciles the selected package's transitive build-script approvals with a
+// freshly locked workspace. An approval whose scripts are unchanged is carried
+// forward to the newly locked direct dependency; changed or new scripts are
+// offered for review when a reviewer is available and reported otherwise.
+// Only the approval rows in gti.toml are edited.
+[[nodiscard]] RegistryCommandResult
+reconcileBuildScriptApprovals(const ProjectWorkspace &workspace,
+                              const ReviewBuildScripts &reviewBuildScripts);
 [[nodiscard]] RegistryCommandResult
 publishRegistryPackage(const std::filesystem::path &start,
                        std::string_view registry = "official",

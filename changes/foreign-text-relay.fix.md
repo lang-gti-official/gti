@@ -1,0 +1,1 @@
+Keep the string owner live when a C function returns a `c_string` from one `c_string` argument with an optional `c_int*` status parameter. A prior view scan no longer prevents checking and copying the result.

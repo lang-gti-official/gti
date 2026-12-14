@@ -1,0 +1,9 @@
+// Value inference preserves owner-dependent text escape checks.
+import std.string;
+int main() {
+  auto leak = []() {
+    std::string local{"owned"};
+    return local.view();  //~ ERROR GTI-S2045
+  };
+  return 0;
+}

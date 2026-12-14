@@ -1,0 +1,137 @@
+// Text that a callable's task was given keeps its owner until the task is
+// consumed, whichever way the callable is reached.
+import std.async;
+import std.functional;
+import std.string;
+import std.vector;
+
+using handler = std::function<std::task<int32_t>(std::string_view)>;
+using joiner = std::function<std::task<int32_t>(std::string_view, int32_t, std::string_view)>;
+
+async int32_t length(std::string_view text) {
+  await std::async::yield_now();
+  return int32_t(text.size());
+}
+async int32_t both(std::string_view left, int32_t between, std::string_view right) {
+  await std::async::yield_now();
+  return int32_t(left.size()) + between + int32_t(right.size());
+}
+std::task<int32_t> through(handler& call, std::string_view text) { return call(text); }
+
+class forwarder<F, Args...> {
+  F call;
+public:
+  forwarder(F call) : call(std::move(call)) {}
+  std::task<int32_t> run(Args... args) { return this.call(args...); }
+};
+forwarder<F, std::string_view, int32_t, std::string_view> forward<F>(F call) {
+  return forwarder<F, std::string_view, int32_t, std::string_view>(std::move(call));
+}
+
+interface measure {
+  std::task<int32_t> size(std::string_view text);
+};
+class handlers {
+public:
+  handler first;
+  handlers(handler first) : first(std::move(first)) {}
+};
+class counter {
+  int32_t base;
+public:
+  counter(int32_t base) : base(base) {}
+  async int32_t add(int32_t& amount) {
+    await std::async::yield_now();
+    return this.base + amount;
+  }
+};
+
+async int32_t wrapped() {
+  mut std::string owner{"a text that is long enough to allocate"};
+  handler call{length};
+  auto pending = call(owner.view());
+  owner = std::string("b");  //~ ERROR GTI-S2017
+  return await pending;
+}
+async int32_t named_view() {
+  mut std::string owner{"a text that is long enough to allocate"};
+  std::string_view text = owner.view();
+  handler call{async [](std::string_view given) -> int32_t { return int32_t(given.size()); }};
+  auto pending = call(text);
+  owner.push_back('x');  //~ ERROR GTI-S2017
+  return await pending;
+}
+async int32_t first_of_two() {
+  mut std::string left{"a text that is long enough to allocate"};
+  std::string right{"a text that is long enough to allocate"};
+  joiner call{both};
+  auto pending = call(left.view(), 1, right.view());
+  left = std::string("b");  //~ ERROR GTI-S2017
+  return await pending;
+}
+async int32_t second_of_two() {
+  std::string left{"a text that is long enough to allocate"};
+  mut std::string right{"a text that is long enough to allocate"};
+  joiner call{both};
+  auto pending = call(left.view(), 1, right.view());
+  right = std::string("b");  //~ ERROR GTI-S2017
+  return await pending;
+}
+async int32_t beside_a_literal() {
+  mut std::string owner{"a text that is long enough to allocate"};
+  joiner call{both};
+  auto pending = call("ab", 1, owner.view());
+  owner = std::string("b");  //~ ERROR GTI-S2017
+  return await pending;
+}
+async int32_t packed() {
+  mut std::string owner{"a text that is long enough to allocate"};
+  auto call = forward(both);
+  auto pending = call.run("ab", 1, owner.view());
+  owner = std::string("b");  //~ ERROR GTI-S2017
+  return await pending;
+}
+async int32_t in_a_field(handlers& all) {
+  mut std::string owner{"a text that is long enough to allocate"};
+  auto pending = all.first(owner.view());
+  owner = std::string("b");  //~ ERROR GTI-S2017
+  return await pending;
+}
+async int32_t in_a_container(std::vector<handler>& all) {
+  mut std::string owner{"a text that is long enough to allocate"};
+  auto pending = all[uint64_t(0)](owner.view());
+  owner = std::string("b");  //~ ERROR GTI-S2017
+  return await pending;
+}
+async int32_t relayed(handler& call) {
+  mut std::string owner{"a text that is long enough to allocate"};
+  auto pending = through(call, owner.view());
+  owner = std::string("b");  //~ ERROR GTI-S2017
+  return await pending;
+}
+async int32_t dispatched(measure& unit) {
+  mut std::string owner{"a text that is long enough to allocate"};
+  auto pending = unit.size(owner.view());
+  owner = std::string("b");  //~ ERROR GTI-S2017
+  return await pending;
+}
+async int32_t generic<F>(F call) {
+  mut std::string owner{"a text that is long enough to allocate"};
+  std::task<int32_t> pending = call(owner.view());
+  owner = std::string("b");  //~ ERROR GTI-S2017
+  return await pending;
+}
+async int32_t element(mut std::vector<counter>& all) {
+  int32_t amount = 2;
+  auto pending = all[uint64_t(0)].add(amount);
+  all.push_back(counter(3));  //~ ERROR GTI-S2017
+  return await pending;
+}
+async int32_t element_argument(mut std::vector<counter>& all) {
+  mut int32_t amount = 2;
+  auto pending = all[uint64_t(0)].add(amount);
+  amount = 3;  //~ ERROR GTI-S2017
+  return await pending;
+}
+
+async int main() { return await generic(length); }

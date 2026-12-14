@@ -1,0 +1,54 @@
+// A carrier returned through a reference parameter's stored reference cannot outlive its owners.
+class Box {
+public:
+  mut int32_t n;
+  Box(int32_t n) : n(n) {}
+};
+class X {
+public:
+  Box& b;
+  X(Box& b) : b(b) {}
+  int32_t get() { return this.b.n; }
+  void bump() mut {}
+};
+class Y {
+public:
+  X& x;
+  Y(X& x) : x(x) {}
+};
+class W {
+public:
+  Y& y;
+  W(Y& y) : y(y) {}
+};
+
+X& direct(Y& y) { return y.x; }
+X& nested(W& w) { return w.y.x; }
+X& aliased(Y& y) {
+  X& r = y.x;
+  return r;
+}
+
+X& local_carrier(Box& o) {
+  X x = X(o);
+  Y y = Y(x);
+  return direct(y); //~ ERROR GTI-S2017
+}
+X& local_nested_carrier(Box& o) {
+  X x = X(o);
+  Y y = Y(x);
+  W w = W(y);
+  return nested(w); //~ ERROR GTI-S2017
+}
+X& local_alias_carrier(Box& o) {
+  X x = X(o);
+  Y y = Y(x);
+  return aliased(y); //~ ERROR GTI-S2017
+}
+X& local_referent(Y& y) {
+  X local = X(y.x.b);
+  X& r = local;
+  return r; //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

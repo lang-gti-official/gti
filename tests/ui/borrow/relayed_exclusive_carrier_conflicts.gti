@@ -1,0 +1,36 @@
+// An object holding a `mut` reference, relayed through a by-value call, still
+// borrows what it refers to exclusively while it is in use.
+//@ check-fail
+import std.utility;
+
+struct Counter {
+  mut int value = 0;
+  Counter() = default;
+};
+
+class Writer {
+  mut Counter& counter;
+
+public:
+  Writer(mut Counter& counter) : counter(counter) {}
+  void add(int amount) mut { this.counter.value += amount; }
+};
+
+Output relay<Output>(Output output) { return std::move(output); }
+
+int read_while_relayed() {
+  mut Counter counter{};
+  mut auto writer = relay(Writer(counter));
+  int seen = counter.value;  //~ ERROR GTI-S2017
+  writer.add(1);
+  return seen;
+}
+
+void write_while_relayed() {
+  mut Counter counter{};
+  mut auto writer = relay(Writer(counter));
+  counter.value = 4;  //~ ERROR GTI-S2017
+  writer.add(1);
+}
+
+int main() { return 0; }

@@ -1,0 +1,54 @@
+// A failure in a job ends its worker. Every task that awaits a job there is
+// told, as is every later use of the pool; jobs on other workers finish; and
+// destroying the pool raises the failure again.
+//@ slow
+//@ reason: compiles the pool with several kinds of job
+//@ run-fail
+//@ exit-code: 70
+//@ execution-profile: concurrent
+//@ stdout: cleaned up
+//@ stdout: failed
+//@ stdout: failed
+//@ stdout: 7
+//@ stdout: refused
+//@ stdout: refused
+//@ stderr: main.gti:30: runtime error[GTI-R0002]: division_by_zero in integer_division
+//@ stderr:   while running async function 'main'
+import std.async;
+import std.async.pool;
+import std.chrono;
+
+class guard {
+public:
+  guard() {}
+  ~guard() { std::println("cleaned up"); }
+};
+
+async int32_t divide(int32_t by) {
+  guard held{};
+  await std::async::yield_now();
+  return 10 / by;
+}
+
+async int main() {
+  auto started = std::async::pool::start(uint32_t(2));
+  auto workers = std::move(started).value();
+  auto beside = workers.run(async []() -> int32_t {
+    [[discard]] await std::async::sleep(std::chrono::seconds(600));
+    return 1;
+  });
+  auto elsewhere = workers.run(async []() -> int32_t {
+    [[discard]] await std::async::sleep(std::chrono::milliseconds(50));
+    return 7;
+  });
+  auto failing = await workers.run(async [](int32_t by) -> int32_t { return await divide(by); }, 0);
+  std::println(failing ? "finished" : "failed");
+  auto neighbour = await beside;
+  std::println(neighbour ? "finished" : "failed");
+  auto other = await elsewhere;
+  std::println(other ? other.value() : -1);
+  std::println(workers.spawn(async []() -> void {}) ? "spawned" : "refused");
+  auto late = await workers.run(async []() -> int32_t { return 1; });
+  std::println(late ? "finished" : "refused");
+  return 0;
+}

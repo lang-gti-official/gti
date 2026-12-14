@@ -1,0 +1,45 @@
+// A virtual member's task borrows the object and the arguments its signature
+// borrows, even where every override leaves them alone.
+import std.async;
+import std.string;
+
+async int32_t twice(int32_t n) {
+  await std::async::yield_now();
+  return n * 2;
+}
+
+class Step {
+public:
+  Step() = default;
+  mut int32_t n = 1;
+  virtual std::task<int32_t> run(std::string& text) { return twice(this.n); }
+  virtual std::task<int32_t> run_mut() mut { return twice(this.n); }
+};
+
+async int32_t receiver() {
+  mut Step step{};
+  std::string text{"abc"};
+  auto task = step.run(text);
+  step.n = 2;  //~ ERROR GTI-S2017
+  return await task;
+}
+async int32_t argument(Step& step) {
+  mut std::string text{"abc"};
+  auto task = step.run(text);
+  text = std::string("x");  //~ ERROR GTI-S2017
+  return await task;
+}
+async int32_t exclusive(mut Step& step) {
+  auto task = step.run_mut();
+  int32_t n = step.n;  //~ ERROR GTI-S2017
+  return n + await task;
+}
+async int32_t moved() {
+  Step step{};
+  std::string text{"abc"};
+  auto task = step.run(text);
+  auto other = std::move(step);  //~ ERROR GTI-S2017
+  return await task;
+}
+
+int main() { return 0; }

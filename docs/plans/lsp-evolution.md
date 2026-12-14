@@ -15,7 +15,76 @@ document highlights, document symbols, fail-closed function-local rename,
 diagnostics, and diagnostic quick fixes. The next work should extend that
 shared model instead of building feature-specific semantic systems.
 
+## Cold edits before first verification (2026-12-12)
+
+[Shared frontend work](https://github.com/lang-gti-official/rfcs/pull/18)
+now reuses the opening analysis slot for a progressive client’s first
+single-line edit and checks
+exact local spelling repairs at declaration registration. No additional
+graph is retained. The [LSP architecture](../architecture/lsp.md) describes
+when a completed diagnostic may be withdrawn.
+
+On macOS arm64, compare Release parent `7b3ba024e` with this change on Glazier
+`4d2061b`. Each sample starts a fresh server with Neovim's
+`openFileDiagnostics` option and the normal debounce. Send a full-text edit
+0, 50, 100 or 200 ms after opening, without waiting for diagnostics. Replace
+`progress` with `progresz` in `mix` or `py` with `pyy` in `PlaneDepth.at`.
+Wait for version 2's GTI-S2001 and semantic tokens, then correct the name.
+Time each edit to its first matching diagnostic publication and separately
+to its semantic tokens. Alternate build order within 12 paired runs per file.
+No first version completed analysis. All 48 version 3 traces verified MIR.
+
+| Median per file | Show (ms) | Clear (ms) | Tokens after repair (ms) | Peak RSS (MiB) | Settled RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| transition.gti parent | 167.7 | 513.4 | 514.5 | 822.5 | 822.5 |
+| transition.gti candidate | 117.5 | 83.1 | 508.3 | 818.4 | 818.4 |
+| depth_order.gti parent | 132.5 | 263.4 | 264.1 | 419.4 | 419.4 |
+| depth_order.gti candidate | 89.3 | 62.8 | 312.7 | 399.2 | 399.2 |
+
+Peak RSS comes from `wait4` and settled RSS from `ps` 800 ms after the last
+token response. The largest peaks were 844.2 MiB before and 841.2 MiB after.
+Post-repair tokens took 49 ms longer at the median on `depth_order.gti`.
+At 50 and 100 ms, the candidate began the repair before the preamble
+was ready, while the parent could reuse it. The earlier diagnostic
+publication does not imply earlier completion of whole-program checks.
+
+These are process-cold edits with ordinary filesystem caching. Whole-program
+checks still run. The faster clearing times apply to confirmed local spelling
+repairs and make no claim about arbitrary type errors or cold opens.
+
 ## Near-Term Priorities
+
+### Reusing verified bodies across open roots — implemented
+
+The [shared frontend proposal](https://github.com/lang-gti-official/rfcs/pull/18)
+targets time to publish and clear diagnostics. The LSP now selects the body
+checker from the edited root's retained snapshot. The regression
+`tests/lsp/diagnostics/retained_body.jsonl` waits for both documents to finish
+analysis before editing the first, waits for the complete error result, then
+requires a distinct repair to clear during body checking and pass full MIR.
+
+For an editor measurement, open Glazier `4d2061b` modules
+`src/transition.gti` and `src/depth_order.gti`. Alternate edits in `mix`
+and `PlaneDepth.at`, introducing an unresolved name and repairing the
+return expression. Measure each change to the first matching versioned
+diagnostics and wait for semantic tokens before the next edit. Report the
+full request time separately. Cold opens, evicted snapshots and roots that
+have never verified still depend on whole-document analysis.
+
+On macOS arm64, Release builds of `7b3ba024e` (A) and this change (B)
+ran in ABBAAB order with default settings. Each process handled eight error
+and repair pairs, alternating modules. Each build had 24 samples per event.
+Times in milliseconds include the client round trip.
+
+| Event | A median | B median | A p95 | B p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Show GTI-S2001 | 241.1 | 4.9 | 601.7 | 6.9 |
+| Clear the error | 350.2 | 5.7 | 377.7 | 9.3 |
+| Tokens after the error | 242.2 | 81.3 | 602.8 | 447.6 |
+| Tokens after repair | 350.9 | 203.1 | 378.7 | 215.1 |
+
+Token times start at the same edit and include waiting for diagnostics.
+The foreground result can arrive while full checking continues.
 
 ### Declaration and statement snippets — implemented
 
@@ -120,6 +189,13 @@ tables:
 References and rename must fail closed when identity or coverage is incomplete.
 
 ### 3. Make repeated frontend analysis measurable and reusable - implemented
+
+[RFC 0017 stage 4](https://github.com/lang-gti-official/rfcs/pull/18) covers
+closed integer returns. The application body reuse regressions compare
+fresh body counts, diagnostics and occurrences across a sibling error,
+undo and another repair. The protocol fixture checks publication and a
+shifted definition. Measuring end-to-end latency on larger projects and
+proving dependencies for call-bearing bodies remain open.
 
 The end-to-end `scripts/lsp_benchmark.py` workload now measures cold diagnostics,
 root-only edit diagnostics, dirty dependency/dependant analysis, semantic

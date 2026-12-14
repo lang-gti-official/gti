@@ -1,0 +1,38 @@
+// A function cannot keep a borrow of what a reference parameter or this refers to
+// in caller storage unless its lifetimes say so, whatever the referent's type.
+import std.string;
+
+class Pt {
+public:
+  mut int x;
+  mut int y;
+  Pt(int x, int y) : x(x), y(y) {}
+};
+class PV {
+public:
+  Pt& p;
+  PV(Pt& p) : p(p) {}
+};
+class View {
+public:
+  std::string& p;
+  View(std::string& p) : p(p) {}
+};
+class IV {
+public:
+  int& p;
+  IV(int& p) : p(p) {}
+};
+
+void put(mut PV& h, Pt& s) { h = PV(s); } //~ ERROR GTI-S2045
+void put_text(mut View& h, std::string& s) { h = View(s); } //~ ERROR GTI-S2045
+void put_number(mut IV& h, int& s) { h = IV(s); } //~ ERROR GTI-S2045
+
+class Holder {
+  Pt local;
+public:
+  Holder() : local(Pt(1, 2)) {}
+  void lend(mut PV& h) { h = PV(this.local); } //~ ERROR GTI-S2045
+};
+
+int main() { return 0; }

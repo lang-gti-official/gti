@@ -1,0 +1,31 @@
+// A stored inferred callback captures once in the caller and runs after expansion.
+//@ run-pass
+// --- main.gti
+import "wrap.gti";
+import std.functional;
+import std.utility;
+struct Event { int n; Event(int value) : n(value) {} };
+concept Handler<F> = requires(F& f, Event event) { { f(event) } -> int; };
+std::move_only_function<int(Event)> listen<F>(F f) requires Handler<F> {
+  std::move_only_function<int(Event)> callback{std::move(f)};
+  return std::move(callback);
+}
+int tick(mut int& calls) {
+  calls += 1;
+  return 2;
+}
+int main() {
+  mut int calls = 0;
+  int offset = 5;
+  auto stored = pass!({listen([step = tick(calls), offset](event) {
+    return event.n * step + offset;
+  })});
+  if (calls != 1 || stored(Event(3)) != 11) return 1;
+  return stored(Event(4)) - 13;
+}
+// --- wrap.gti
+export module wrap;
+import std.syntax;
+export #macro(proc) std::syntax::expr pass(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64));
+}

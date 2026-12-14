@@ -1,0 +1,12 @@
+// A mutable binding is transferred to the new carrier and later released.
+//@ run-pass
+struct Write { int pad = 7; mut int& target; };
+int main() {
+  mut int value = 35;
+  {
+    Write first{.target = value};
+    mut auto second = std::move(first);
+    second.target += second.pad;
+  }
+  return value - 42;
+}

@@ -1,2 +1,6 @@
-// Rejected: invalid construction must stop compilation.
-struct Point { int x; }; void read(Point value) {} int main() { read({.x = 1}); return 0; }  //~ ERROR GTI-S2091
+// A scalar parameter cannot supply a struct destination.
+void read(int value) {}
+int main() {
+  read({.x = 1});  //~ ERROR GTI-S2091
+  return 0;
+}

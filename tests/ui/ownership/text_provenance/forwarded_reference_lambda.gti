@@ -1,0 +1,32 @@
+// A lambda forwarding a store through a reference must preserve the view's owner.
+import std.string;
+
+struct Holder {
+  mut std::string_view text = "";
+  Holder() = default;
+};
+
+class Context {
+  mut Holder& holder;
+
+public:
+  Context(mut Holder& holder) : holder(holder) {}
+  void store(std::string_view text) mut { this.holder.text = text; }
+};
+
+void forward(mut Context& context, std::string_view text) {
+  context.store(text);
+}
+
+int main() {
+  mut Holder holder{};
+  {
+    std::string owner{"short"};
+    mut Context context{holder};
+    auto pass = [](mut Context& c, std::string_view v) -> void {
+      forward(c, v);
+    };
+    pass(context, owner.view());
+  }
+  return int(holder.text.size());  //~ ERROR GTI-S2017
+}

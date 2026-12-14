@@ -1,0 +1,22 @@
+// A channel's ends go to another thread only when its values may.
+//@ check-fail
+//@ execution-profile: concurrent
+import std.async.channel;
+import std.thread;
+
+[[no_transfer]] class thread_bound {
+  int32_t id = 0;
+public:
+  thread_bound() = default;
+  thread_bound(thread_bound& other) = delete;
+  thread_bound(thread_bound&& other) = default;
+};
+
+int main() {
+  mut auto ends = std::async::make_channel<thread_bound>();
+  auto tx = std::move(ends.tx);
+  auto started = std::thread::start([tx = std::move(tx)]() -> void {  //~ ERROR GTI-S2084
+    [[discard]] tx.is_open();
+  });
+  return started ? 0 : 1;
+}

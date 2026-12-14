@@ -11,18 +11,18 @@ uint64_t unique() {
   mut std::string owner{"text"};
   mut Names names{};
   names.push_back(owner.view());
-  auto moved = std::make_unique<Names>(std::move(names)); //~ ERROR GTI-S2045
+  auto moved = std::make_unique<Names>(std::move(names));
   owner.clear();
-  return moved->size();
+  return moved->size();  //~ ERROR GTI-S2017
 }
 
 uint64_t shared() {
   mut std::string owner{"text"};
   mut Names names{};
   names.push_back(owner.view());
-  auto moved = std::make_shared<Names>(std::move(names)); //~ ERROR GTI-S2045
+  auto moved = std::make_shared<Names>(std::move(names));
   owner.clear();
-  return moved->size();
+  return moved->size();  //~ ERROR GTI-S2017
 }
 
 int main() { return int(unique() + shared()); }

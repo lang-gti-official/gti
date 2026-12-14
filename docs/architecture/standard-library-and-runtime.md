@@ -668,6 +668,26 @@ unique-owner recipe, executed only on final release; passive pointees still
 have allocation cleanup. Release is a synchronization and unknown-memory
 barrier, including through aggregate and callable effect summaries.
 
+For source-defined shared downcasts, the captureless dispatch function
+created by `make_shared<T>` also answers a type query. A null address selects
+comparison with the exact construction type. A non-null address still selects
+payload or block disposal. Thus the handle and control block keep their
+existing sizes. Only a nonempty match permits restoration of the complete
+object address. The live source protects that address through the same
+checked strong-count increment as `clone()`. Unsafe adoption must preserve
+this exact-type contract in addition to the cleanup and concurrency contracts.
+
+The private memory capability `object_type_identity<T>` folds to static
+counted text in semantics before executable HIR. A length-delimited recipe
+identifies the declaration by source owner and unit, declaration site and
+qualified name, then encodes the complete concrete arguments. It includes
+array extents, access modes and native scalar distinctions. The empty
+result for an unsupported type is never evidence of equality. Display
+names and hashes cannot establish the required identity. No executable
+reflection primitive, registration table or runtime string allocation
+is required. The checked call, reference counts and cleanup use ordinary
+verified MIR and LLVM function-pointer execution.
+
 The native control block uses an atomic count shared by typed move-only inert
 shells. A verified upcast changes only the consuming shell's view pointer; it
 retains the same block, does not change the count, and relies on the existing
@@ -955,9 +975,11 @@ Align>` capability from `std.polymorphic`, plus an ordinary
 model into the slot only when the compiler-bound structural constraint
 `inline_polymorphic_payload` holds: a concrete class publicly derived from the
 polymorphic interface, failure-free relocation, no active cleanup (no source
-destructor and no owning field), no checked borrowed state, and no concurrency
-capability beyond the interface's. Those facts make every slot operation
-failure-free and cleanup-inert, so the slot needs no failure-aware cleanup
+destructor and no owning field), no checked borrowed state or retained text,
+and no concurrency capability beyond the interface's. Nested array and pointer
+fields are checked before a model can be erased. A reference in the interface's
+invocation signature is not stored by the slot. Those facts make every slot
+operation failure-free and cleanup-inert, so the slot needs no failure-aware cleanup
 recipe; it is movable and move-assignable while optional's slot is not. The
 library chooses inline placement with an `if constexpr` over that concept and
 a runtime `std::layout_of` comparison, which the native compiler folds.
@@ -975,8 +997,9 @@ MIR verification re-proves each of the five operations: the exact capability
 class and staged storage place, the interface result and owner-tied loan for
 reads, no failure edge, and for construction one completed payload of a
 concrete, cleanup-inert, relocatable class whose recorded base chain reaches
-the interface. Violated private preconditions (an engaged construction or a
-payload larger than the native slot) trap rather than produce defined failure,
+the interface. Its concrete fields and bases must hold no checked borrow before
+the slot is treated as borrow-free. Violated private preconditions (an engaged
+construction or a payload larger than the native slot) trap rather than produce defined failure,
 because application code cannot name the capability.
 
 The C++ representation stores the payload bytes, a pointer to one constant
@@ -1725,6 +1748,26 @@ infallible growth use that terminal path without an exhaustion cleanup edge.
 Mixed outcomes retain their other cleanup edges. Combined source-family,
 corpus and performance acceptance passed for S-ALLOC-08/09 in 0.397.0; see
 [verification](verification.md#source-prefix-ownership-and-allocation-abort-acceptance-03970).
+
+A failure that ends a running async task also reports the awaits pending on it
+(RFC 0015 question 16). `std::async::run` calls
+`gti_rt_async_report_begin_v1` with the program's constant
+`gti_async_report_v1`, which the runtime keeps per thread: a table of every
+async function (resume function, name, and the source location of the await of
+each state) and a function that names the frames. At the first terminal entry
+on that thread, before thread-local cleanup, the runtime calls that function
+once. It calls `std.async`'s completion hook with a header whose `group` is all
+ones and whose other fields are zero, which no frame has; the hook then walks
+from the frame `run` resumed to the frame waiting for it, and so on, and passes
+each one's resume function and state to `gti_rt_async_report_frame_v1`. Only
+`std.async` reads the scheduler's fields, so only it decides what counts as a
+pending await. The runtime stores the first 33 frames in thread-local storage,
+counts the rest, and prints them after the report line; it never allocates. The
+walk only reads frames, which no failure frees, is bounded, and cannot run
+twice. A managed worker that hands its failure to its joiner drops its own
+description, so one thread's awaits are never printed for another's failure.
+A run that does not fail pays one call in `run` and one thread-local store per
+resumption.
 
 `gti_rt_contract_terminate_v1` ends a broken native or private runtime contract
 that is not a GTI failure: a foreign exception reaching a GTI callback

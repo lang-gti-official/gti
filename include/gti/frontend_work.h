@@ -1,5 +1,7 @@
 #pragma once
 
+#include "gti/work_census.h"
+
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -56,6 +58,8 @@ struct FrontendWorkMetrics {
   std::size_t semanticPreambleAdoptMicroseconds = 0;
   std::size_t semanticPreambleBodies = 0;
   std::size_t semanticPreambleReachedBodies = 0;
+  std::size_t applicationBodyHits = 0;
+  std::size_t applicationInstanceBodyHits = 0;
   std::size_t hirPasses = 0;
   std::size_t hirMicroseconds = 0;
   // Function instances HIR lowered, including any beyond the reachable prefix.
@@ -65,6 +69,8 @@ struct FrontendWorkMetrics {
   // entry failed validation (misses; `rejected` counts the latter), not
   // eligible for reuse (an argument names a non-trusted type, or the
   // declaration is not compiler-trusted), and entries this analysis stored.
+  bool traceInstanceRequests = false;
+  WorkCensus instanceWork;
   std::size_t semanticInstanceReuseHits = 0;
   std::size_t semanticInstanceReuseMisses = 0;
   std::size_t semanticInstanceReuseRejected = 0;
@@ -96,6 +102,8 @@ struct FrontendWorkMetrics {
   // adopted preamble's shared effect results.
   std::size_t semanticEffectQueryReuses = 0;
   std::size_t semanticEffectQueryRecords = 0;
+  // Subset of hirFunctionInstances restored from a previous revision.
+  std::size_t hirBodyReuses = 0;
   // Instance bodies HIR omitted as library-only; see
   // FrontendOptions::lowerLibraryOnlyInstanceBodies.
   std::size_t hirOmittedInstanceBodies = 0;
@@ -173,9 +181,12 @@ struct FrontendWorkMetrics {
     semanticPreambleAdoptMicroseconds = 0;
     semanticPreambleBodies = 0;
     semanticPreambleReachedBodies = 0;
+    applicationBodyHits = 0;
+    applicationInstanceBodyHits = 0;
     hirPasses = 0;
     hirMicroseconds = 0;
     hirFunctionInstances = 0;
+    instanceWork = {};
     semanticInstanceReuseHits = 0;
     semanticInstanceReuseMisses = 0;
     semanticInstanceReuseRejected = 0;
@@ -192,6 +203,7 @@ struct FrontendWorkMetrics {
     semanticBorrowSummaryBaseReuses = 0;
     semanticEffectQueryReuses = 0;
     semanticEffectQueryRecords = 0;
+    hirBodyReuses = 0;
     hirOmittedInstanceBodies = 0;
     mirMicroseconds = 0;
     mirLoweringWorkers = mirVerificationWorkers = 0;

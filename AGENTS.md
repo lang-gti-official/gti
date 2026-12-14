@@ -433,7 +433,8 @@ The conversion campaign is closed. The old-style entries that remain run in
 full validation and stay deliberately: tooling, CI and release scripts,
 installed-toolchain smokes (`cli_workflow`, `project_cli_workflow`,
 `lsp_protocol`), genuine C++ unit tests, terminal, fake-server, binary-probe
-and evidence-manifest tests, mutation machinery, and convertible entries that
+and evidence-manifest tests, mutation tests that introduce controlled faults
+to verify that the test suite detects them, and convertible entries that
 need runner features not built. The
 [plan's end state](docs/plans/test-suite-redesign.md#end-state-2026-11-18)
 lists them.
@@ -543,6 +544,26 @@ changes `VERSION`, so concurrent pull requests never collide on a version.
   authorize unchecked safe APIs or nominal compiler exceptions.
 - Follow [ADR 012](docs/decisions/012-outcome-first-systems-readiness.md#runtime-performance-requirement-2026-10-09).
 
+## Precompiled Libraries And Build Speed
+
+- Build speed and library reuse are requirements like runtime performance.
+  A package ships its checked bodies, per-function facts and machine code so
+  its users neither check nor compile them again, and an edit re-analyses
+  only what it changed.
+- Every language feature must work, and stay precompiled, when its code is in
+  a package that another package calls. A new syntax node, body-derived fact
+  or lowered LLVM construct is not done until the compiled body codec, the
+  package code exporter and the checked package records handle it; when one
+  does not, the build silently falls back to source.
+  [implement-language-feature](.codex/skills/implement-language-feature/SKILL.md#keep-features-precompilable)
+  names the three places.
+- `build-release/gti-test --package` proves it: each single-file run case
+  builds as a precompiled library and a client calling it. Pull-request CI runs
+  new and modified cases this way; the daily slow tier runs them all and fails
+  when a change makes clients compile more library code from source. A case
+  that cannot pass yet carries `//@ package-fails: <reason>`; never weaken it
+  silently.
+
 ## General Semantics Before Client Exceptions
 
 - Separate the motivating library type or workload from the language rule that
@@ -565,6 +586,35 @@ changes `VERSION`, so concurrent pull requests never collide on a version.
   cannot express an invariant safely. Bind those capabilities by trusted
   declaration identity; never make a public standard-library spelling the
   source of language meaning.
+
+## Memory Safety Proofs
+
+Safe GTI must not compile into code that reads freed or changed memory. The
+borrow checker accepts a borrow only when it can prove it safe.
+
+- When a proof fails, reject. Do not add a case that treats an unknown owner,
+  unknown contents, an unresolved call or an unmodeled store as safe. The MIR
+  carrier flow records unknown facts as unknown (`std::nullopt`), never as
+  empty, and a consumer must not skip a check because a fact is unknown. Some
+  checks still accept unknown facts today. Treat each such case as a
+  correctness bug.
+- A trusted exception says some code needs no proof: a compiler-trusted
+  operation, a type treated as unable to hold a borrow, a skipped instruction,
+  or a summary that claims completeness. A new one, or a wider existing one,
+  needs a written justification next to it and a regression test that checks
+  the limits of the exception.
+- Before merging a change that accepts previously rejected programs or changes
+  what the checker treats as proven, add compiler regression tests for the
+  intended acceptance and for nearby cases where an owner can be freed, moved
+  or changed while a borrow is still live. Check that the compiler rejects
+  each invalid case. Cover relevant paths through helpers, interfaces, lambdas,
+  globals, moves and packages. Prefer generated variations when they provide
+  broader coverage than a few hand-picked cases. Ask an independent reviewer
+  to derive cases from the change and the language rules before reading the
+  author's reasoning. Have them look for missing checks, invalid assumptions
+  and gaps in the test coverage.
+- A memory-safety bug found along the way is filed as an issue with the
+  `bug` label and a reproducer, even when it is unrelated to the task.
 
 ## Constexpr Evolution
 

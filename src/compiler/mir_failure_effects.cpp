@@ -175,17 +175,18 @@ static std::vector<bool> deriveMirFunctionDefinedFailureEffects(
            !instruction.receiver && owner != nullptr &&
            instruction.dispatchOwner == owner->type;
   };
-  const auto scalarOwnership = [](const std::optional<OwnershipEvent> &event) {
-    return !event ||
-           ((event->kind == OwnershipEventKind::Read ||
-             event->kind == OwnershipEventKind::Reinitialize) &&
-            event->before == OwnershipStateSet::Available &&
-            event->after == OwnershipStateSet::Available && event->reachable);
-  };
+  const auto scalarOwnership =
+      [](const OptionalPayload<OwnershipEvent> &event) {
+        return !event || ((event->kind == OwnershipEventKind::Read ||
+                           event->kind == OwnershipEventKind::Reinitialize) &&
+                          event->before == OwnershipStateSet::Available &&
+                          event->after == OwnershipStateSet::Available &&
+                          event->reachable);
+      };
   // Moving a trivially dropped, borrow-free value only leaves its source
   // unavailable. Verification owns that dataflow; the event does no cleanup.
   const auto passiveMoveOwnership =
-      [](const std::optional<OwnershipEvent> &event) {
+      [](const OptionalPayload<OwnershipEvent> &event) {
         return !event ||
                (event->kind == OwnershipEventKind::Move &&
                 event->before == OwnershipStateSet::Available &&
@@ -282,6 +283,7 @@ static std::vector<bool> deriveMirFunctionDefinedFailureEffects(
             !instruction.rawMemoryAccess && instruction.callSite == 0 &&
             instruction.constructorInitializer == 0 &&
             !instruction.callInputRole && instruction.callInputIndex == 0 &&
+            !instruction.designatedOrdinal &&
             instruction.callInputKind == HirCallInputKind::Value &&
             !instruction.preparedParameterDrop &&
             !instruction.successResultDrop &&
@@ -632,7 +634,10 @@ static std::vector<bool> deriveMirFunctionDefinedFailureEffects(
         !function.virtualRoots.empty() ||
         function.entryKind != ProgramEntryKind::None ||
         body.kind != MirBodyKind::Function || body.blocks.empty() ||
-        body.entry == 0)
+        body.entry == 0 ||
+        // An async body's failures end in its frame. Nothing is proved for
+        // it, so its fact is the same before and after frame lowering.
+        body.async)
       return false;
     const auto provedCall = [&](const MirInstruction &instruction) {
       if (instruction.kind != MirInstructionKind::Call ||
@@ -702,6 +707,10 @@ static std::vector<bool> deriveMirFunctionDefinedFailureEffects(
       case MirTerminatorKind::Exit:
       case MirTerminatorKind::ContainFailure:
       case MirTerminatorKind::TerminateCleanupFailure:
+      // An async body proves nothing (see above).
+      case MirTerminatorKind::Suspend:
+      case MirTerminatorKind::ResumeDispatch:
+      case MirTerminatorKind::SuspendReturn:
         return false;
       }
     }
@@ -1334,6 +1343,10 @@ static std::vector<bool> deriveMirFunctionDefinedFailureEffects(
                   instruction.definedFailure.empty();
           break;
         }
+        case MirInstructionKind::AsyncCurrentWaker:
+        case MirInstructionKind::AsyncLoadState:
+        case MirInstructionKind::AsyncStoreState:
+        case MirInstructionKind::AsyncComplete:
         case MirInstructionKind::DrainThreadLocals:
         case MirInstructionKind::BeginThreadLocals:
         case MirInstructionKind::CleanupProgramStorage:
@@ -1413,6 +1426,9 @@ static std::vector<bool> deriveMirFunctionDefinedFailureEffects(
       case MirTerminatorKind::Exit:
       case MirTerminatorKind::ContainFailure:
       case MirTerminatorKind::TerminateCleanupFailure:
+      case MirTerminatorKind::Suspend:
+      case MirTerminatorKind::ResumeDispatch:
+      case MirTerminatorKind::SuspendReturn:
         valid = false;
         break;
       }
@@ -2210,6 +2226,10 @@ bool MirOwnedFailureClosure::proveBody(const MirBody &body, MirBodyKind kind,
           return false;
         break;
       }
+      case MirInstructionKind::AsyncCurrentWaker:
+      case MirInstructionKind::AsyncLoadState:
+      case MirInstructionKind::AsyncStoreState:
+      case MirInstructionKind::AsyncComplete:
       case MirInstructionKind::DrainThreadLocals:
       case MirInstructionKind::BeginThreadLocals:
       case MirInstructionKind::CleanupProgramStorage:
@@ -2267,6 +2287,9 @@ bool MirOwnedFailureClosure::proveBody(const MirBody &body, MirBodyKind kind,
     case MirTerminatorKind::Exit:
     case MirTerminatorKind::ContainFailure:
     case MirTerminatorKind::TerminateCleanupFailure:
+    case MirTerminatorKind::Suspend:
+    case MirTerminatorKind::ResumeDispatch:
+    case MirTerminatorKind::SuspendReturn:
       return false;
     }
   }
@@ -2407,11 +2430,12 @@ bool MirOwnedFailureClosure::proveSingleFieldTransferConstructor(
   for (const MirInstruction &instruction : block.instructions) {
     if (!commonInstruction(instruction) || instruction.callSite != 0 ||
         instruction.callInputRole || instruction.callInputIndex != 0 ||
-        instruction.preparedParameterDrop || instruction.successResultDrop ||
-        instruction.successResultDestination || instruction.receiver ||
-        !instruction.parameterTypes.empty() || instruction.functionTarget ||
-        instruction.constructorTarget || instruction.bodyTarget ||
-        instruction.operation != MirOperation::None || instruction.literal ||
+        instruction.designatedOrdinal || instruction.preparedParameterDrop ||
+        instruction.successResultDrop || instruction.successResultDestination ||
+        instruction.receiver || !instruction.parameterTypes.empty() ||
+        instruction.functionTarget || instruction.constructorTarget ||
+        instruction.bodyTarget || instruction.operation != MirOperation::None ||
+        instruction.literal ||
         instruction.definedFailure.propagation !=
             FailurePropagationKind::None) {
       return false;

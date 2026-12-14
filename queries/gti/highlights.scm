@@ -306,6 +306,11 @@
 ] @keyword.repeat
 
 "return" @keyword.return
+; Async functions, async lambdas and await.
+[
+  "async"
+  "await"
+] @keyword.coroutine
 ; In a conformance block, `for` introduces a declaration, not a loop.
 (conformance_declaration "for" @keyword.type)
 (unsafe_statement "unsafe" @keyword)

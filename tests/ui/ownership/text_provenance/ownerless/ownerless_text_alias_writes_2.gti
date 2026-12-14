@@ -1,4 +1,4 @@
-// Ownerless text alias writes: dynamic text cannot enter a field through mutable aliases.
+// Ownerless text alias writes: a local owner's text may enter a local value's field through a mutable alias while the owner outlives every use (L-OWN-02 phase 4).
 import std.string;
 import std.utility;
 struct Label {
@@ -8,4 +8,4 @@ struct Label {
   std::string_view take() && { return this.text; }
 };
 void write(mut std::string_view& output, std::string_view input) { output = input; }
-int main() { mut Label label{}; std::string owner{"dynamic"}; mut std::string_view& alias = label.slot(); alias = owner.view(); return 0; }  //~ ERROR GTI-S2045
+int main() { mut Label label{}; std::string owner{"dynamic"}; mut std::string_view& alias = label.slot(); alias = owner.view(); return 0; }

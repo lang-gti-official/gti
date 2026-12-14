@@ -17,7 +17,7 @@ namespace {
   throw std::invalid_argument("compiled template: " + std::string(message));
 }
 constexpr std::size_t byteLimit = compiledTemplateSyntaxLimit;
-constexpr std::string_view installedTemplateMagic = "gti.template-unit.4\n";
+constexpr std::string_view installedTemplateMagic = "gti.template-unit.6\n";
 constexpr unsigned itemLimit = 65536;
 struct Output {
   std::string bytes;
@@ -368,15 +368,44 @@ std::optional<SourceSpan> readOrigin(Input &in) {
 // Only contiguous parser captures can be represented by a single lexical
 // interval. Preserve trivia as well as tokens: it is observable to a macro.
 SyntaxCapture lexicalCapture(std::string_view text, std::size_t start,
-                             int firstLine, std::string_view path) {
+                             int firstLine, std::string_view path,
+                             std::optional<std::size_t> sourceOpening) {
   Lexer lexer;
-  auto tokens = lexer.scan(std::string(text), std::string(path));
+  std::string code(text);
+  std::optional<ProceduralGroupScan> source;
+  if (sourceOpening) {
+    source =
+        lexer.scanProceduralGroup(code, std::string(path), *sourceOpening,
+                                  ProceduralInputKind::Source, CompileLimits{});
+    if (source->problem != ProceduralGroupScan::Problem::None)
+      invalid("invalid source macro syntax");
+    // Validate the wrapper and its trivia independently of the chosen group.
+    for (auto i = *sourceOpening + 1; i + 1 < source->offset; ++i)
+      if (code[i] != '\n' && code[i] != '\r')
+        code[i] = ' ';
+  }
+  auto tokens = lexer.scan(std::move(code), std::string(path));
+  if (source) {
+    const std::size_t first = *sourceOpening ? 1 : 0;
+    if (tokens.size() != 3 + 2 * first ||
+        (first && tokens.front().kind != TokenKind::LEFT_PAREN) ||
+        tokens[first].kind != TokenKind::LEFT_BRACE ||
+        tokens[first].position != *sourceOpening ||
+        tokens[first + 1].kind != TokenKind::RIGHT_BRACE ||
+        tokens[first + 1].position + 1 != source->offset)
+      invalid("invalid source macro wrapper");
+    auto &group = source->capture.tokens;
+    auto where =
+        tokens.erase(tokens.begin() + first, tokens.begin() + first + 2);
+    tokens.insert(where, group.begin(), group.end());
+  }
   if (lexer.hadError() || tokens.size() < 3 || tokens.size() > itemLimit)
     invalid("invalid captured macro syntax");
   tokens.pop_back();
   auto balanced = balancedSyntax(tokens, 0);
   if (!balanced.complete || balanced.end + 1 != tokens.size() ||
-      tokens.front().kind != TokenKind::LEFT_PAREN ||
+      (tokens.front().kind != TokenKind::LEFT_PAREN &&
+       tokens.front().kind != TokenKind::LEFT_BRACE) ||
       tokens.front().position != 0 ||
       tokens.back().position + tokens.back().lexeme.size() != text.size())
     invalid("invalid macro argument delimiters");
@@ -405,8 +434,12 @@ void writeMacroCapture(Output &out, const Call &call) {
   if (capture.tokens.empty())
     invalid("empty macro capture");
   const auto &start = capture.tokens.front();
+  const std::size_t first = start.kind == TokenKind::LEFT_PAREN ? 1 : 0;
+  std::optional<std::size_t> opening;
+  if (capture.tokens.size() > first && capture.tokens[first].proceduralSource)
+    opening = capture.tokens[first].position - capture.start;
   auto expected = lexicalCapture(capture.text, capture.start, start.line,
-                                 start.source.text());
+                                 start.source.text(), opening);
   if (expected.origins != capture.origins ||
       expected.textRanges != capture.textRanges ||
       expected.tokens.size() != capture.tokens.size())
@@ -415,10 +448,17 @@ void writeMacroCapture(Output &out, const Call &call) {
     const auto &token = capture.tokens[i];
     if (token.kind != expected.tokens[i].kind ||
         token.lexeme != expected.tokens[i].lexeme || token.generated ||
+        token.proceduralSource != expected.tokens[i].proceduralSource ||
         token.expansion || token.configurationFlagReference || token.completion)
       invalid("unsupported transformed macro capture");
   }
   out.number(capture.start);
+  // Zero is never a valid source line. It introduces an explicit source
+  // group offset while retaining the existing token-only encoding.
+  if (opening) {
+    out.number(0);
+    out.number(*opening);
+  }
   out.number(start.line);
   out.text(capture.text);
 }
@@ -426,15 +466,24 @@ void readMacroCapture(Input &in, Call &call) {
   auto bang = get<std::optional<Token>>(in);
   if (!bang)
     return;
-  const auto start = in.number(), line = in.number();
+  const auto start = in.number();
+  auto line = in.number();
+  std::optional<std::size_t> opening;
+  if (!line) {
+    opening = in.number();
+    line = in.number();
+  }
   auto text = in.text();
   if (bang->kind != TokenKind::BANG || !line || line > INT_MAX ||
       start > in.extent || text.size() > in.extent - start ||
       !call.leftParen() || call.leftParen()->position != start)
     invalid("invalid macro argument location");
-  auto capture = lexicalCapture(text, start, static_cast<int>(line), in.path);
-  if (capture.tokens.back().position != call.paren().position)
-    invalid("invalid macro closing parenthesis");
+  auto capture =
+      lexicalCapture(text, start, static_cast<int>(line), in.path, opening);
+  if (capture.tokens.front().kind != call.leftParen()->kind ||
+      capture.tokens.back().kind != call.paren().kind ||
+      capture.tokens.back().position != call.paren().position)
+    invalid("invalid macro argument delimiters");
   if (in.macroSource)
     in.macroSource->restore(start, text);
   call.setCapturedArguments(
@@ -507,9 +556,11 @@ void writeExpr(Output &out, const Expr &e) {
   }
   case ExprKind::LiteralExpr:
     return put(out, static_cast<const LiteralExpr &>(e).token());
-  default:
-    invalid("unsupported expression in compiled body");
+    // No default: a new expression kind must be encoded here (and in
+    // compiled_template_nodes.def or readExpr), or a package that uses it
+    // silently falls back to source. -Wswitch makes the omission an error.
   }
+  invalid("unsupported expression in compiled body");
 }
 ExprPtr readExpr(Input &in) {
   Input::Level level(in);
@@ -690,6 +741,46 @@ CompileCondition readCondition(Input &in) {
   }
 }
 void writeStmt(Output &out, const Stmt &s) {
+  // No default: a new statement kind is either encoded below or named here
+  // as one a compiled body never holds. -Wswitch makes the omission an error,
+  // instead of a package that silently falls back to source.
+  switch (s.stmtKind()) {
+  case StmtKind::BlockStmt:
+  case StmtKind::ConditionalStmt:
+  case StmtKind::ConstexprForStmt:
+  case StmtKind::DoWhileStmt:
+  case StmtKind::EmptyStmt:
+  case StmtKind::ExpressionStmt:
+  case StmtKind::ForStmt:
+  case StmtKind::IfStmt:
+  case StmtKind::LoopControlStmt:
+  case StmtKind::RangeForStmt:
+  case StmtKind::ReturnStmt:
+  case StmtKind::StaticAssertDecl:
+  case StmtKind::SwitchStmt:
+  case StmtKind::UsingDecl:
+  case StmtKind::VariableDecl:
+  case StmtKind::WhileStmt:
+    break;
+  case StmtKind::StructuredBindingDecl:
+    invalid("unsupported structured binding in compiled body");
+  case StmtKind::CompileErrorDirective:
+    invalid("unsupported #error directive in compiled body");
+  case StmtKind::AccessSpecifierDecl:
+  case StmtKind::ClassDecl:
+  case StmtKind::ConceptDecl:
+  case StmtKind::ConformanceDecl:
+  case StmtKind::ConstructorDecl:
+  case StmtKind::DestructorDecl:
+  case StmtKind::EnumDecl:
+  case StmtKind::ExternCDecl:
+  case StmtKind::FunctionDecl:
+  case StmtKind::MutableFieldGroupDecl:
+  case StmtKind::NamespaceAliasDecl:
+  case StmtKind::NamespaceDecl:
+  case StmtKind::TypeAliasDecl:
+    invalid("unsupported declaration inside compiled body");
+  }
   out.number(static_cast<unsigned>(s.stmtKind()));
   writeOrigin(out, s.extent() ? &*s.extent() : nullptr);
   if (auto *b = stmtAs<BlockStmt>(&s)) {
@@ -803,11 +894,7 @@ void writeStmt(Output &out, const Stmt &s) {
            assertion->rightParen(), assertion->semicolon());
     return;
   }
-  if (stmtAs<StructuredBindingDecl>(&s))
-    invalid("unsupported structured binding in compiled body");
-  if (stmtAs<CompileErrorDirective>(&s))
-    invalid("unsupported #error directive in compiled body");
-  invalid("unsupported declaration inside compiled body");
+  invalid("unsupported statement inside compiled body");
 }
 StmtPtr readStmt(Input &in) {
   Input::Level level(in);
@@ -1015,7 +1102,9 @@ struct InterfaceLambdas {
     case ExprKind::MemberRequirement:
       scan(static_cast<const MemberRequirement &>(*expression).expression());
       break;
-    default:
+    case ExprKind::ConceptTest:
+    case ExprKind::LiteralExpr:
+    case ExprKind::Variable:
       break;
     }
   }
@@ -1059,6 +1148,9 @@ void walkDeclarations(std::span<const StmtPtr> declarations, Visit &visit,
       for (const auto &arm : cfg->branches())
         walkDeclarations(arm.statements, visit, lambdas);
     } else if (auto *fn = stmtAs<FunctionDecl>(decl.get())) {
+      // The parser generates an async entry's synchronous one again.
+      if (fn->asyncProgramEntry())
+        continue;
       block(fn->body());
       if (lambdas)
         lambdas->scan(fn->parameters());
@@ -1074,16 +1166,47 @@ void walkDeclarations(std::span<const StmtPtr> declarations, Visit &visit,
     else if (auto *var = stmtAs<VariableDecl>(decl.get())) {
       if (lambdas)
         lambdas->scan(var->initializer());
-    } else if (!stmtAs<TypeAliasDecl>(decl.get()) &&
-               !stmtAs<AccessSpecifierDecl>(decl.get()) &&
-               !stmtAs<EnumDecl>(decl.get()) &&
-               !stmtAs<ConceptDecl>(decl.get()) &&
-               !stmtAs<NamespaceAliasDecl>(decl.get()) &&
-               !stmtAs<UsingDecl>(decl.get()) &&
-               !stmtAs<StaticAssertDecl>(decl.get()) &&
-               !stmtAs<CompileErrorDirective>(decl.get()) &&
-               !stmtAs<EmptyStmt>(decl.get()))
-      invalid("unsupported declaration in module interface");
+    } else {
+      // No default: a new declaration kind must say whether it holds a body
+      // (walked above) or has none to compile. -Wswitch enforces the choice.
+      switch (decl->stmtKind()) {
+      case StmtKind::AccessSpecifierDecl:
+      case StmtKind::CompileErrorDirective:
+      case StmtKind::ConceptDecl:
+      case StmtKind::EmptyStmt:
+      case StmtKind::EnumDecl:
+      case StmtKind::NamespaceAliasDecl:
+      case StmtKind::StaticAssertDecl:
+      case StmtKind::TypeAliasDecl:
+      case StmtKind::UsingDecl:
+        break;
+      case StmtKind::ClassDecl:
+      case StmtKind::ConditionalStmt:
+      case StmtKind::ConformanceDecl:
+      case StmtKind::ConstructorDecl:
+      case StmtKind::DestructorDecl:
+      case StmtKind::ExternCDecl:
+      case StmtKind::FunctionDecl:
+      case StmtKind::MutableFieldGroupDecl:
+      case StmtKind::NamespaceDecl:
+      case StmtKind::VariableDecl:
+        // Walked above.
+        break;
+      case StmtKind::BlockStmt:
+      case StmtKind::ConstexprForStmt:
+      case StmtKind::DoWhileStmt:
+      case StmtKind::ExpressionStmt:
+      case StmtKind::ForStmt:
+      case StmtKind::IfStmt:
+      case StmtKind::LoopControlStmt:
+      case StmtKind::RangeForStmt:
+      case StmtKind::ReturnStmt:
+      case StmtKind::StructuredBindingDecl:
+      case StmtKind::SwitchStmt:
+      case StmtKind::WhileStmt:
+        invalid("unsupported declaration in module interface");
+      }
+    }
   }
 }
 template <class Visit>

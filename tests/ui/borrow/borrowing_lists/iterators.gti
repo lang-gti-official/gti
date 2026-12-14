@@ -1,0 +1,59 @@
+// Iterators over a parameter's borrowing objects.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+int shared(std::vector<Reading>& readings) {
+  auto first = readings.begin();
+  return (*first).read();
+}
+int exclusive(mut std::vector<Reading>& readings) {
+  auto first = readings.begin();
+  return first->read();
+}
+int direct(mut std::vector<Reading>& readings) {
+  Reading copied = *readings.begin();
+  return copied.read();
+}
+int owned(std::vector<Reading> readings) {
+  std::vector<Reading> moved = std::move(readings);
+  auto first = moved.begin();
+  return (*first).read();
+}
+class Shelf {
+  mut std::vector<Reading> items{};
+
+public:
+  Shelf() = default;
+  void add(Reading reading) mut { this.items.push_back(reading); }
+  int first() {
+    auto found = this.items.begin();
+    return (*found).read();
+  }
+};
+
+int main() {
+  int value = 1;
+  mut std::vector<Reading> readings{};
+  readings.push_back(Reading(value));
+  if (shared(readings) != 1 || exclusive(readings) != 1 ||
+      direct(readings) != 1)
+    return 1;
+  mut std::vector<Reading>& alias = readings;
+  auto found = alias.begin();
+  if ((*found).read() != 1)
+    return 2;
+  mut Shelf shelf{};
+  shelf.add(Reading(value));
+  if (shelf.first() != 1)
+    return 3;
+  return owned(std::move(readings)) == 1 ? 0 : 4;
+}

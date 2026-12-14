@@ -1,0 +1,16 @@
+// Type erasure cannot smuggle a reference capture out through an adapter.
+import std.utility;
+import std.functional;
+using Wrapper = std::move_only_function<void(int)>;
+concept Empty<F> = requires(F& callback) { { callback() } -> void; };
+Wrapper wrap<F>(F f) {
+  if constexpr (Empty<F>) {
+    return Wrapper([f = std::move(f)](int x) { f(); });
+  } else { panic("bad"); }
+}
+int main() {
+  mut int n = 0;
+  auto call = wrap([&n]() { int i = n; });  //~ ERROR GTI-S2046
+  n += 1;
+  call(1); return 0;
+}

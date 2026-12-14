@@ -4,6 +4,10 @@ interface Sink {
   int value();
 };
 
+struct Alternate : public Sink {
+  int value() override { return 0; }
+};
+
 class ConcreteSink : public Sink {
   int identity;
 public:
@@ -22,6 +26,11 @@ int main() {
     if (base->value() != 7 || base.use_count() != 2 ||
         concrete_alias.use_count() != 2) {
       return 1;
+    }
+    {
+      if (base.downcast<Alternate>() != nullptr) { return 5; }
+      auto restored = base.downcast<ConcreteSink>();
+      if (restored == nullptr || restored->value() != 7 || base.use_count() != 3) { return 4; }
     }
     concrete_alias.reset();
     if (base.use_count() != 1) { return 2; }

@@ -1,4 +1,6 @@
-// Opaque owner unknown retention: explicit owner publication remains visible even without nominal storage fields.
+// Opaque owner unknown retention: an unsafe owner publishing borrowed text
+// through a raw address answers for it, as Rust's unsafe code does.
+//@ check-pass
 import std.string;
 import std.memory;
 extern "C" { void opaque_effect(void* context); }
@@ -13,6 +15,6 @@ int main() {
   std::string text{"borrowed"};
   mut std::uninitialized<std::string_view> slot{};
   mut Owner owner{};
-  unsafe { owner.write(slot.data(), text.view()); }  //~ ERROR GTI-S2045
+  unsafe { owner.write(slot.data(), text.view()); }
   return 0;
 }

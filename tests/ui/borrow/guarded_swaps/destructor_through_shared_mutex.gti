@@ -1,0 +1,57 @@
+// A destructor swaps values out through a mutex it reaches through its own
+// shared pointer, as an async channel's receiver does.
+//@ run-pass
+//@ execution-profile: concurrent
+//@ exit-code: 0
+import std.memory;
+import std.mutex;
+import std.optional;
+import std.utility;
+import std.vector;
+import std.string;
+
+struct box_state<std::relocatable T> {
+  mut std::vector<std::optional<T>> values{};
+  mut bool open = true;
+  box_state() = default;
+  box_state(box_state<T>& other) = delete;
+  box_state(box_state<T>&& other) = default;
+};
+
+class holder<std::relocatable T> {
+  std::shared_ptr<std::mutex<box_state<T>>> state;
+
+public:
+  holder(std::shared_ptr<std::mutex<box_state<T>>> state) : state(std::move(state)) {}
+  holder(holder<T>& other) = delete;
+  holder(holder<T>&& other) = default;
+
+  ~holder() {
+    mut std::vector<std::optional<T>> left{};
+    {
+      mut auto guard = this.state->lock();
+      mut auto& shared = guard.get();
+      shared.open = false;
+      std::swap(left, shared.values);
+    }
+  }
+};
+
+interface target {
+  void operator()() &&;
+};
+
+class start {
+  mut std::unique_ptr<target> t;
+
+public:
+  start(std::unique_ptr<target> t) : t(std::move(t)) {}
+  start(start& other) = delete;
+  start(start&& other) = default;
+};
+
+int main() {
+  auto c = std::make_shared<std::mutex<box_state<start>>>(box_state<start>());
+  holder<start> k{std::move(c)};
+  return 0;
+}

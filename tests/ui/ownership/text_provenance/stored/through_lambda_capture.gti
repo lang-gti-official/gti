@@ -12,7 +12,7 @@ int main() {
   mut std::vector<std::string_view> out{};
   mut auto add = [mut &out]() -> void {
     Note note{};
-    out.push_back(note.text()); //~ ERROR GTI-S2045
+    out.push_back(note.text()); //~ ERROR GTI-S2017
   };
   add();
   return 0;

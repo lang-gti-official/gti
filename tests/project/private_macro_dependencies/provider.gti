@@ -1,0 +1,12 @@
+module api;
+import std.syntax;
+constexpr int answer() { return 3; }
+constexpr std::syntax::expr number(std::syntax::source input) {
+  return std::syntax::parse(std::syntax::literal("3", std::syntax::raw_span(input, 0u64, 1u64)));
+}
+int second = mark(other!({ 4 /* } */ }));
+int second_value() { return second; }
+#macro(proc) std::syntax::expr view(std::syntax::source input) {
+  if (answer() == 3) { return number(input); }
+  return std::syntax::fail(std::syntax::raw_span(input, 0u64, 1u64), "unexpected value");
+}

@@ -1,0 +1,31 @@
+// A constructor reads the fields it initialized from borrowed parameters, and a later failing initializer drops them.
+//@ run-pass
+struct Marker {
+  mut int& slot;
+  Marker(mut int& target) : slot(target) {}
+  ~Marker() { slot = slot + 1; }
+  int read() { return slot; }
+};
+
+mut int divisor = 1;
+int checked(int value) { return value / divisor; }
+
+struct Owner {
+  Marker first;
+  Marker second;
+  mut int total;
+  Owner(mut int& one, mut int& two, int extra)
+    : first(Marker(one)), second(Marker(two)), total(checked(extra)) {
+    total = total + first.read() + second.read();
+  }
+};
+
+int main() {
+  mut int one = 2;
+  mut int two = 3;
+  {
+    Owner owner{one, two, 4};
+    if (owner.total != 9) { return 1; }
+  }
+  return one == 3 && two == 4 ? 0 : 2;
+}

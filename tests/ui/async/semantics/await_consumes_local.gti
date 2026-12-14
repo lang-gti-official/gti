@@ -1,0 +1,18 @@
+// 'await' on a named local moves it: a second await of the same task is a
+// use after move.
+import std.async;
+
+struct Reply {
+  int32_t code;
+};
+async Reply answer() {
+  Reply reply{.code = 42};
+  return reply;
+}
+async int32_t twice() {
+  std::task<Reply> pending = answer();
+  Reply first = await pending;
+  Reply second = await pending;  //~ ERROR GTI-S2018 already been moved
+  return first.code + second.code;
+}
+int main() { return 0; }

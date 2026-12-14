@@ -1,0 +1,36 @@
+// What a consumed async lambda still may not do.
+import std.async;
+import std.memory;
+import std.string;
+
+async int32_t used_again() {
+  auto f = async []() -> int32_t { return 1; };
+  auto first = std::move(f)();
+  auto second = f();  //~ ERROR GTI-S2018
+  return await first + await second;
+}
+
+// A body that moves a capture out runs once, so its call consumes the lambda.
+async int32_t called_by_name(std::unique_ptr<int32_t> p) {
+  auto f = async [p = std::move(p)]() -> std::unique_ptr<int32_t> { return std::move(p); };
+  std::unique_ptr<int32_t> result = await f();  //~ ERROR GTI-S2046
+  return 0;
+}
+
+// The task owns the lambda, not what the lambda borrows.
+async void joins_group(std::string& text) {
+  mut std::async::task_group<int32_t> group{};
+  group.spawn(async [&text]() -> int32_t { return int32_t(text.size()); }());  //~ ERROR GTI-S2140
+  await std::move(group);
+}
+
+// Nor an argument the lambda borrows.
+async int32_t borrows_argument(std::string& text) {
+  auto task = async [](std::string& value) -> int32_t {  //~ ERROR GTI-S2045
+    await std::async::yield_now();
+    return int32_t(value.size());
+  }(text);
+  return await task;
+}
+
+int main() { return 0; }

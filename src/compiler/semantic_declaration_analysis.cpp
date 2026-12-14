@@ -1501,6 +1501,7 @@ auto SemanticVisitor::Impl::resolveConcept(ConceptId id, const Token *use)
             pattern.kind = fact->kind;
             pattern.memberName = fact->memberName;
             pattern.mutableReceiver = fact->mutableReceiver;
+            pattern.consumingOperands = fact->consumingOperands;
             pattern.requiresUnsafe = fact->requiresUnsafe;
             pattern.borrowSource = fact->borrowSource;
             pattern.freeCallQuery = fact->freeCallQuery;
@@ -1627,6 +1628,7 @@ auto SemanticVisitor::Impl::resolveConcept(ConceptId id, const Token *use)
         mapped.kind = pattern.kind;
         mapped.memberName = pattern.memberName;
         mapped.mutableReceiver = pattern.mutableReceiver;
+        mapped.consumingOperands = pattern.consumingOperands;
         mapped.requiresUnsafe = pattern.requiresUnsafe;
         mapped.borrowSource = pattern.borrowSource;
         mapped.freeCallQuery = pattern.freeCallQuery;
@@ -1789,10 +1791,11 @@ auto SemanticVisitor::Impl::resolveTypeAliasDependencies(
   }
 }
 
-auto SemanticVisitor::Impl::validateTypeAliasTarget(
-    const TypeRef &type, bool allowNativeFunctionType) -> void {
-  // Naming a capability never constructs or stores it. Apply this during
-  // registration as well as lexical and instantiated alias validation.
+auto SemanticVisitor::Impl::validateTypeWithSyntax(const TypeRef &type,
+                                                   bool allowNativeFunctionType)
+    -> void {
+  // Type-only contexts and request-local storage can name capabilities.
+  // Pointer, reference and array restrictions still apply.
   struct Restore {
     bool &flag;
     bool previous;
@@ -1882,7 +1885,7 @@ auto SemanticVisitor::Impl::resolveTypeAlias(TypeAliasId id, const Token *use)
     targetFormValid = false;
   }
   if (targetFormValid) {
-    validateTypeAliasTarget(target, target.isNativeFunction());
+    validateTypeWithSyntax(target, target.isNativeFunction());
   }
   const SemanticType resolved = typeOf(target, alias.lookupScope);
   if (!target.reference && !validateTypeAliasReference(target, resolved))
@@ -2307,6 +2310,8 @@ auto SemanticVisitor::Impl::resolveEnumPayloads() -> void {
       payloadTypes.reserve(enumerator.payload.size());
       std::vector<SymbolId> payloadSymbols;
       payloadSymbols.reserve(enumerator.payload.size());
+      std::vector<bool> payloadStaticText;
+      payloadStaticText.reserve(enumerator.payload.size());
       std::unordered_set<std::string> payloadNames;
       for (const Parameter &parameter : enumerator.payload) {
         validateType(parameter.type);
@@ -2350,6 +2355,10 @@ auto SemanticVisitor::Impl::resolveEnumPayloads() -> void {
             qualifiedName(info.namespaceScope, info.name.lexeme) +
                 "::" + enumerator.name.lexeme + "::" + parameter.name.lexeme,
             type, parameter.mutability == Mutability::Mutable));
+        payloadStaticText.push_back(
+            staticTextDeclaration(parameter.type, type));
+        if (payloadStaticText.back())
+          staticTextSymbols.insert(payloadSymbols.back());
       }
       if (found != info.enumerators.end()) {
         found->second.payloadTypes = payloadTypes;
@@ -2361,7 +2370,8 @@ auto SemanticVisitor::Impl::resolveEnumPayloads() -> void {
            .explicitValue = enumerator.initializer != nullptr,
            .variantIndex = variantIndex,
            .payloadTypes = std::move(payloadTypes),
-           .payloadSymbols = std::move(payloadSymbols)});
+           .payloadSymbols = std::move(payloadSymbols),
+           .payloadStaticText = std::move(payloadStaticText)});
     }
     semanticModel.recordEnumType(
         *info.declaration,
@@ -2606,8 +2616,9 @@ auto SemanticVisitor::Impl::registerClassAttributes(
                     "struct may instead opt into [[c_abi]], while an "
                     "incomplete native handle uses [[c_opaque]]. A struct "
                     "declared [[attribute]] annotates other declarations, "
-                    "and [[reflect_private]] opens private fields to "
-                    "reflected access.");
+                    "[[reflect_private]] opens private fields to reflected "
+                    "access, and [[not_across_await]] keeps values from "
+                    "being held across an 'await'.");
     diagnostics.emplace_back(std::move(diagnostic));
   };
   const auto setPolicy = [&](const Token &attribute, bool transfer,
@@ -2754,6 +2765,21 @@ auto SemanticVisitor::Impl::registerClassAttributes(
             "Declare the native handle as '[[c_opaque]] struct Name;'.");
         diagnostics.emplace_back(std::move(diagnostic));
       }
+    } else if (attribute.lexeme == "not_across_await") {
+      if (result.notAcrossAwaitSource) {
+        Diagnostic diagnostic =
+            makeDiagnostic("GTI-S2059", DiagnosticPhase::Semantics, attribute,
+                           "[[not_across_await]] is declared more than once.");
+        diagnostic.related.push_back({tokenSpan(*result.notAcrossAwaitSource),
+                                      "The first attribute is here."});
+        diagnostics.emplace_back(std::move(diagnostic));
+      } else if (interface) {
+        reportInvalid(attribute,
+                      "[[not_across_await]] applies to classes and structs, "
+                      "not to interfaces.");
+      } else {
+        result.notAcrossAwaitSource = attribute;
+      }
     } else if (attribute.lexeme == "attribute" ||
                attribute.lexeme == "reflect_private") {
       const bool attributeTag = attribute.lexeme == "attribute";
@@ -2874,6 +2900,19 @@ auto SemanticVisitor::Impl::registerClassAttributes(
     diagnostic.hints.emplace_back(
         "Use [[c_opaque]] for an incomplete pointer-only handle or "
         "[[c_abi]] for a complete passive record.");
+    diagnostics.emplace_back(std::move(diagnostic));
+  }
+  // Native records are passive data with no lifetime to end early.
+  if (result.notAcrossAwaitSource &&
+      (result.cAbiSource || result.cOpaqueSource)) {
+    Diagnostic diagnostic = makeDiagnostic(
+        result.cAbiSource ? "GTI-S2064" : "GTI-S2065",
+        DiagnosticPhase::Semantics, *result.notAcrossAwaitSource,
+        "[[not_across_await]] cannot be combined with [[c_abi]] or "
+        "[[c_opaque]].");
+    diagnostic.hints.emplace_back(
+        "Put the attribute on an ordinary GTI wrapper that owns the native "
+        "value.");
     diagnostics.emplace_back(std::move(diagnostic));
   }
   if (result.cAbiSource && (result.transferSource || result.shareSource)) {
@@ -3229,6 +3268,11 @@ auto SemanticVisitor::Impl::registerClasses(const StmtList &statements,
       const bool trustedPreludeCapabilityScope =
           isPreludeUnit(currentSourceUnit) &&
           scope == std::vector<std::string>{"gti_internal"};
+      // Draft RFC 0015 binds the public task type itself: it has no
+      // source-visible representation to wrap.
+      const bool trustedPreludeStdScope =
+          isPreludeUnit(currentSourceUnit) &&
+          scope == std::vector<std::string>{"std"};
       const bool trustedThreadCapabilityScope =
           isThreadLibraryUnit(currentSourceUnit) &&
           scope == std::vector<std::string>{"gti_internal"};
@@ -3294,6 +3338,16 @@ auto SemanticVisitor::Impl::registerClasses(const StmtList &statements,
                  classDecl->genericParameters().empty() &&
                  parseNativeCScalarKind(classDecl->name().lexeme)) {
         compilerCapability = CompilerCapabilityTypeKind::NativeCScalar;
+      } else if (trustedPreludeCapabilityScope && generics.empty() &&
+                 classDecl->name().lexeme == "async_waker") {
+        compilerCapability = CompilerCapabilityTypeKind::AsyncWaker;
+      } else if (trustedPreludeCapabilityScope && generics.empty() &&
+                 classDecl->name().lexeme == "async_group") {
+        compilerCapability = CompilerCapabilityTypeKind::AsyncTaskGroup;
+      } else if (trustedPreludeStdScope && generics.size() == 1 &&
+                 !generics.front().valueType && !generics.front().pack &&
+                 classDecl->name().lexeme == "task") {
+        compilerCapability = CompilerCapabilityTypeKind::AsyncTask;
       } else if (trustedThreadCapabilityScope &&
                  classDecl->genericParameters().empty() &&
                  classDecl->name().lexeme == "thread_handle") {
@@ -3362,6 +3416,7 @@ auto SemanticVisitor::Impl::registerClasses(const StmtList &statements,
           .transferCondition = capabilityPolicies.transferCondition,
           .shareCondition = capabilityPolicies.shareCondition,
           .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value(),
+          .notAcrossAwait = capabilityPolicies.notAcrossAwaitSource.has_value(),
           .unsafeDisjoint = capabilityPolicies.unsafeDisjointSource.has_value(),
           .compilerPrivate =
               compilerPrivateDeclaration(currentSourceUnit, scope),
@@ -3564,6 +3619,8 @@ auto SemanticVisitor::Impl::compilerTypeKind(std::string_view binding)
     return CompilerTypeKind::SyntaxSpan;
   if (binding == "syntax_binding")
     return CompilerTypeKind::SyntaxBinding;
+  if (binding == "syntax_source")
+    return CompilerTypeKind::SyntaxSource;
   if (binding == "syntax_decoded_string")
     return CompilerTypeKind::SyntaxDecodedString;
   if (binding == "meta_list") {
@@ -5029,6 +5086,7 @@ auto SemanticVisitor::Impl::registerClassSpecializations(
         .transferPolicySource = capabilityPolicies.transferSource,
         .sharePolicySource = capabilityPolicies.shareSource,
         .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value(),
+        .notAcrossAwait = capabilityPolicies.notAcrossAwaitSource.has_value(),
         .unsafeDisjoint = capabilityPolicies.unsafeDisjointSource.has_value()});
     classInfo(*primaryId).hasExactSpecializations = true;
     exactClassSpecializations.push_back(
@@ -5256,7 +5314,8 @@ auto SemanticVisitor::Impl::registerFunctionGenericParameters(
           .parameterPack = !function->parameters().empty() &&
                            function->parameters().back().pack.has_value(),
           .entryPoint = !classMember && scope.empty() &&
-                        function->name().lexeme == "main" &&
+                        (function->name().lexeme == "main" ||
+                         function->asyncProgramEntry()) &&
                         (sourceGraph == nullptr ||
                          currentSourceUnit == sourceGraph->entryUnit()),
           .staticMember = classMember && function->isStatic(),
@@ -5278,6 +5337,18 @@ auto SemanticVisitor::Impl::registerFunctionGenericParameters(
                                         return a.name.lexeme == "test" &&
                                                !a.argument;
                                       }),
+          // Trusted identity: the one completion hook the standard
+          // scheduler unit declares, never a name user code can supply.
+          .asyncCompletion = !classMember &&
+                             function->genericParameters().empty() &&
+                             isAsyncLibraryUnit(currentSourceUnit) &&
+                             qualifiedName(scope, function->name().lexeme) ==
+                                 "gti_internal::async_completed",
+          .asyncRun = !classMember &&
+                      function->genericParameters().size() == 1 &&
+                      isAsyncLibraryUnit(currentSourceUnit) &&
+                      qualifiedName(scope, function->name().lexeme) ==
+                          "std::async::run",
           .linkage = function->linkage(),
           .externalSymbol =
               function->hasCLinkage()
@@ -5629,9 +5700,11 @@ auto SemanticVisitor::Impl::bindOutOfClassDefinitions(
            &declaration.name());
       continue;
     }
-    if (!sameSignatureType(selected->returnType,
-                           selected->record().genericParameters, result,
-                           writtenGenerics) ||
+    // An async declaration's call type is the task over its written result.
+    if (!sameSignatureType(
+            selected->returnType, selected->record().genericParameters,
+            definition->isAsync() ? asyncTaskType(result) : result,
+            writtenGenerics) ||
         declaration.isConstexpr() != definition->isConstexpr() ||
         declaration.isConsteval() != definition->isConsteval() ||
         declaration.unsafeKeyword().has_value() !=
@@ -6256,7 +6329,10 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
                    (base.returnBorrowOrigin != BorrowOriginKind::Argument ||
                     supplier != base.returnBorrowParameter);
           });
-      if (candidate.returnType.kind == SemanticType::Reference &&
+      if ((candidate.returnType.kind == SemanticType::Reference ||
+           (isAsyncTaskType(candidate.returnType) &&
+            (hasExplicitBorrowContract(*candidate.declaration) ||
+             hasExplicitBorrowContract(*base.declaration)))) &&
           (candidate.returnBorrowOrigin != base.returnBorrowOrigin ||
            candidate.returnBorrowAccess != base.returnBorrowAccess ||
            (candidate.returnBorrowOrigin == BorrowOriginKind::Argument &&
@@ -7950,7 +8026,8 @@ auto SemanticVisitor::Impl::validateStoredReferenceContracts() -> void {
       continue;
     }
     if (dependencies.size() > 1) {
-      if (owner.constructors.empty()) {
+      if (owner.constructors.empty() &&
+          !canGenerateDesignatedConstructor(owner)) {
         report(owner.name,
                "A composed borrowed value requires a declared constructor "
                "that explicitly binds every borrowed field.",
@@ -8035,11 +8112,44 @@ auto SemanticVisitor::Impl::validateStoredReferenceContracts() -> void {
                    "GTI-S2045");
           }
         }
+      } else if (owner.declaration && owner.bases.empty() &&
+                 owner.fields.size() == 1 && owner.fields.front().declaration) {
+        // A single view with a named class region can retain its unique
+        // shared supplier. MIR checks actual stores against that binding.
+        const auto &field = *owner.fields.front().declaration;
+        const auto member = owner.members.find(field.name().lexeme);
+        const auto &regions = field.type().lifetimeArguments;
+        if (member == owner.members.end() ||
+            member->second.symbol.type.kind != SemanticType::StringView ||
+            regions.size() != 1 || regions.front().name.segments.size() != 1)
+          continue;
+        const auto &region = regions.front().name.last().lexeme;
+        for (auto &constructor : owner.constructors) {
+          if (!constructor.declaration)
+            continue;
+          const auto suppliers = constructorLifetimeSuppliers(
+              *owner.declaration, *constructor.declaration);
+          if (suppliers.size() != 1 ||
+              suppliers.front() >= constructor.parameterTypes.size())
+            continue;
+          const auto index = suppliers.front();
+          const auto &type = constructor.parameterTypes[index];
+          const auto &syntax =
+              constructor.declaration->parameters()[index].type;
+          if (type.kind == SemanticType::Reference &&
+              type.referenceAccess == AccessMode::ReadOnly &&
+              syntax.referenceLifetime &&
+              syntax.referenceLifetime->name.lexeme == region) {
+            constructor.borrowParameter = index;
+            constructor.borrowAccess = AccessMode::ReadOnly;
+          }
+        }
       }
       continue;
     }
     const StoredReferenceInfo &stored = *owner.storedReference;
-    if (owner.constructors.empty()) {
+    if (owner.constructors.empty() &&
+        !canGenerateDesignatedConstructor(owner)) {
       report(stored.field->name(),
              "A stored reference field requires a declared constructor "
              "that binds it from a reference parameter.",
@@ -8988,6 +9098,31 @@ auto SemanticVisitor::Impl::dynamicTextReturnBorrowSummary(
     -> std::optional<FunctionReturnBorrowSummary> {
   if (function.declaration == nullptr)
     return std::nullopt;
+  // A native C string may alias its only C-string input. Bound the result
+  // by that input even if the actual pointer is native scratch storage.
+  // The unsafe caller still owes native validity. Do not guess a supplier
+  // for other pointer shapes, multiple strings or an explicit contract.
+  if (function.linkage == LanguageLinkage::C &&
+      function.returnType.kind == SemanticType::CString &&
+      function.intrinsic == IntrinsicKind::None &&
+      !function.explicitReturnBorrowOrigin &&
+      function.bodyDeclaration()->body() == nullptr) {
+    const auto &params = function.parameterTypes;
+    std::optional<std::size_t> supplier;
+    const auto status =
+        SemanticType::nativeCScalarType(NativeCScalarKind::Int, target);
+    for (std::size_t i = 0; i < params.size(); ++i) {
+      if (params[i].kind == SemanticType::CString && !supplier)
+        supplier = i;
+      else if (params.size() != 2 || !status ||
+               params[i] != SemanticType::rawPointerTo(*status))
+        return std::nullopt;
+    }
+    if (supplier)
+      return FunctionReturnBorrowSummary{.origin = BorrowOriginKind::Argument,
+                                         .parameter = *supplier,
+                                         .access = AccessMode::ReadOnly};
+  }
   // Virtual dispatch selects an override's body, but a call reads its root's
   // summary: an override's text result keeps its root's contract in the
   // override's own instance of the root's class, whose signature is the
@@ -9824,6 +9959,8 @@ auto SemanticVisitor::Impl::resolveFunctionBorrowSummaries() -> void {
       ++workMetrics->semanticBorrowSummaryFunctions;
     }
     FunctionInfo updated = *existing;
+    if (relaysTask(updated))
+      updated.explicitReturnBorrowOrigin = true;
     if (updated.explicitReturnBorrowOrigin) {
       // A declaration contract is authoritative even when invalid (None).
       // Body-based inference must neither overwrite it nor rescue a typo.
@@ -9916,6 +10053,23 @@ auto SemanticVisitor::Impl::resolveFunctionBorrowSummaries() -> void {
               (updated.returnType.kind == SemanticType::Reference &&
                updated.ownerClass))
             updated.returnBorrowFields = complete->dependencies;
+          // A read-only result may weaken one argument's exclusive borrows.
+          const auto &suppliers = complete->dependencies;
+          if (updated.returnBorrowOrigin == BorrowOriginKind::None &&
+              updated.returnType.kind == SemanticType::Class &&
+              !suppliers.empty() &&
+              std::all_of(suppliers.begin(), suppliers.end(),
+                          [&](const BorrowedFieldOrigin &mapping) {
+                            return mapping.origin ==
+                                       BorrowOriginKind::Argument &&
+                                   mapping.parameter ==
+                                       suppliers.front().parameter &&
+                                   mapping.access == AccessMode::ReadOnly;
+                          })) {
+            updated.returnBorrowOrigin = BorrowOriginKind::Argument;
+            updated.returnBorrowParameter = suppliers.front().parameter;
+            updated.returnBorrowAccess = AccessMode::ReadOnly;
+          }
           updated.completeReturnBorrow = std::move(*complete);
         }
     updated.ownedPointeeProjection = ownedPointeeReturnProjection(updated);
@@ -9924,34 +10078,42 @@ auto SemanticVisitor::Impl::resolveFunctionBorrowSummaries() -> void {
   }
 }
 
+// Stored-reference validation runs before lifecycle registration. Both
+// stages must agree on whether a generated field binding will exist.
+bool SemanticVisitor::Impl::canGenerateDesignatedConstructor(
+    const ClassInfo &owner) const {
+  if (owner.kind != ClassKind::Struct || owner.compilerPrivate ||
+      owner.cAbiRecord || owner.cOpaqueHandle || !owner.bases.empty() ||
+      !std::all_of(owner.constructors.begin(), owner.constructors.end(),
+                   requestsStructuralDefaultConstruction) ||
+      owner.copyConstructor || owner.moveConstructor || owner.fields.empty())
+    return false;
+  for (const FieldInfo &entry : owner.fields) {
+    const auto member = owner.members.find(entry.declaration->name().lexeme);
+    if (member == owner.members.end() ||
+        member->second.access != AccessModifier::Public ||
+        entry.deferredArrayElement)
+      return false;
+    const SemanticType &type = member->second.symbol.type;
+    if (type.kind == SemanticType::Reference) {
+      if (!owner.constructors.empty() || entry.declaration->initializer() ||
+          owner.attributeType || type.arguments.size() != 1 ||
+          type.arguments.front() == SemanticType::Unknown)
+        return false;
+    } else if (type.kind == SemanticType::Array ||
+               containsBorrowedState(type)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 auto SemanticVisitor::Impl::registerDesignatedConstructors() -> void {
   if (registrationFloor.classes == 0)
     designatedMoves.clear();
   for (ClassInfo &owner : registering(classes, registrationFloor.classes)) {
-    if (owner.kind != ClassKind::Struct || owner.compilerPrivate ||
-        owner.cAbiRecord || owner.cOpaqueHandle || !owner.bases.empty() ||
-        !std::all_of(owner.constructors.begin(), owner.constructors.end(),
-                     requestsStructuralDefaultConstruction) ||
-        owner.copyConstructor || owner.moveConstructor ||
-        owner.fields.empty()) {
+    if (!canGenerateDesignatedConstructor(owner))
       continue;
-    }
-    bool eligible = true;
-    for (const FieldInfo &entry : owner.fields) {
-      const auto member = owner.members.find(entry.declaration->name().lexeme);
-      if (member == owner.members.end() ||
-          member->second.access != AccessModifier::Public ||
-          member->second.symbol.type.kind == SemanticType::Reference ||
-          entry.deferredArrayElement ||
-          member->second.symbol.type.kind == SemanticType::Array ||
-          containsBorrowedState(member->second.symbol.type)) {
-        eligible = false;
-        break;
-      }
-    }
-    if (!eligible) {
-      continue;
-    }
     // One generated constructor per parameter order: declaration order for
     // designated construction, reverse order for std::meta::construct. Field
     // initializers stay in declaration order; only the parameter list moves.
@@ -9968,7 +10130,11 @@ auto SemanticVisitor::Impl::registerDesignatedConstructors() -> void {
             (reversed ? "__gti_reversed_" : "__gti_designated_") +
             parameter.lexeme;
         parameter.generated = true;
-        parameters.emplace_back(field.type(), parameter);
+        parameters.emplace_back(field.type(), parameter,
+                                member->second.symbol.type.kind ==
+                                        SemanticType::Reference
+                                    ? field.mutability()
+                                    : Mutability::Immutable);
         types.push_back(member->second.symbol.type);
       };
       if (reversed) {
@@ -10001,6 +10167,14 @@ auto SemanticVisitor::Impl::registerDesignatedConstructors() -> void {
             (reversed ? "__gti_reversed_" : "__gti_designated_") +
             parameter.lexeme;
         parameter.generated = true;
+        if (owner.members.at(field.name().lexeme).symbol.type.kind ==
+            SemanticType::Reference) {
+          ExprList binding;
+          binding.push_back(std::make_unique<Variable>(parameter));
+          initializers.push_back({.target = TypeRef(field.name()),
+                                  .arguments = std::move(binding)});
+          continue;
+        }
         Token stdName = parameter;
         stdName.lexeme = "std";
         Token moveName = parameter;
@@ -10033,6 +10207,15 @@ auto SemanticVisitor::Impl::registerDesignatedConstructors() -> void {
                            .parameterTypes = std::move(types),
                            .requiredParameterCount =
                                owner.fields.size() + (reversed ? 1 : 0)};
+      if (owner.storedReference) {
+        for (std::size_t i = 0; i < info.parameterTypes.size(); ++i)
+          if (info.parameterTypes[i].kind == SemanticType::Reference)
+            info.borrowParameters.push_back(i);
+        info.borrowParameter = info.borrowParameters.front();
+        info.borrowAccess = owner.storedReference->access;
+        if (info.borrowParameters.size() == 1)
+          info.borrowParameters.clear();
+      }
       constructorGenericParameters.emplace(declaration.get(),
                                            std::vector<GenericParameterInfo>{});
       ClassLifecycleInfo lifecycle =
@@ -10043,7 +10226,9 @@ auto SemanticVisitor::Impl::registerDesignatedConstructors() -> void {
       return info;
     };
     owner.designatedConstructor = generate(false);
-    owner.reversedDesignatedConstructor = generate(true);
+    // Reflection produces values, never places to retain as references.
+    if (!owner.storedReference)
+      owner.reversedDesignatedConstructor = generate(true);
   }
 }
 
@@ -10847,6 +11032,8 @@ auto SemanticVisitor::Impl::projectCallableDeclaration(
       .macroExpansion = declaration.macroExpansion,
       .threadConfinedCallback = declaration.threadConfinedCallback,
       .testFunction = declaration.testFunction,
+      .isAsync = declaration.syntax != nullptr && declaration.syntax->isAsync(),
+      .asyncCompletion = declaration.asyncCompletion,
       .cThreadOperation = declaration.cThreadOperation,
       .processMemoryOperation = declaration.processMemoryOperation,
       .requiresCThreadRuntime =
@@ -11044,6 +11231,9 @@ auto SemanticVisitor::Impl::publishCallableDeclaration(
         declaration->parameterTypes);
   }
   FunctionInfo projected = projectCallableDeclaration(*declaration);
+  if (declaration->syntax != nullptr)
+    projected.declaredStores =
+        declaredStores(*declaration->syntax, declaration->ownerClass);
   // Blocking atomic operations share the existing transitive thread-runtime
   // requirement. Scalar atomic storage and arithmetic need no profile opt-in.
   if (unit && unit->checkedFunctions && !function.name().generated &&
@@ -11051,12 +11241,6 @@ auto SemanticVisitor::Impl::publishCallableDeclaration(
     auto row = unit->checkedFunctions->find(function.name().position);
     if (row != unit->checkedFunctions->end()) {
       projected.requiresCThreadRuntime |= row->second.requiresCThreadRuntime;
-      for (auto index : row->second.ownerlessTextParameters) {
-        auto &required = projected.ownerlessTextParameters;
-        auto it = std::lower_bound(required.begin(), required.end(), index);
-        if (it == required.end() || *it != index)
-          required.insert(it, index);
-      }
     }
   }
   requestSession.hasCThreadRequirements |= projected.requiresCThreadRuntime;
@@ -11224,12 +11408,19 @@ auto SemanticVisitor::Impl::recordClassTypes() -> void {
       // Field projections cross concrete-analysis snapshots. Establish their
       // declaration identity before any body/query worker can allocate a
       // snapshot-local symbol for a not-yet-visited class declaration.
+      SymbolId symbol = 0;
       if (member != owner.members.end())
-        toolingSymbolFor(member->second.symbol);
-      fields.push_back({.declaration = field.declaration,
-                        .type = member == owner.members.end()
+        symbol = toolingSymbolFor(member->second.symbol);
+      const SemanticType type = member == owner.members.end()
                                     ? SemanticType::Unknown
-                                    : member->second.symbol.type});
+                                    : member->second.symbol.type;
+      const bool staticText =
+          staticTextDeclaration(field.declaration->type(), type);
+      if (staticText && symbol != 0)
+        staticTextSymbols.insert(symbol);
+      fields.push_back({.declaration = field.declaration,
+                        .type = type,
+                        .staticText = staticText});
     }
     staticFields.reserve(owner.staticFields.size());
     for (const FieldInfo &field : owner.staticFields) {
@@ -11302,6 +11493,7 @@ auto SemanticVisitor::Impl::recordClassTypes() -> void {
             .transferCondition = owner.transferCondition,
             .shareCondition = owner.shareCondition,
             .unsafeOwned = owner.unsafeOwned,
+            .notAcrossAwait = owner.notAcrossAwait,
             .unsafeDisjoint = owner.unsafeDisjoint,
             .compilerPrivate = owner.compilerPrivate,
             .reflectPrivate = owner.reflectPrivate,

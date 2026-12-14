@@ -1,0 +1,9 @@
+// The second of two shared fields must still be protected after a default.
+struct Reader { int& left; int gap = 0; int& right; };
+int main() {
+  int a = 1;
+  mut int b = 2;
+  Reader reader{.left = a, .right = b};
+  b = 3;  //~ ERROR GTI-S2017
+  return reader.right;
+}

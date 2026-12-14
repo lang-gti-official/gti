@@ -1,0 +1,8 @@
+// A write cannot invalidate a capture before a later specialization.
+int main() {
+  mut int i = 1;
+  auto f = [&i](x) { return i; };
+  auto initial = f(true);
+  i += 1;  //~ ERROR GTI-S2017
+  return f(1);
+}

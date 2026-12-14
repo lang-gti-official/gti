@@ -1,0 +1,13 @@
+// A view returned through a later specialization cannot outlive its owner.
+import std.string;
+import std.string_view;
+int main() {
+  auto identity = [](x) { return x; };  //~ ERROR GTI-S2045
+  auto flag = identity(true);
+  mut std::string_view kept = "";
+  {
+    std::string owner{"a text long enough to live on the heap"};
+    kept = identity(owner.view());
+  }
+  return int(kept.size());
+}

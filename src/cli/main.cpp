@@ -2274,12 +2274,22 @@ void reportSourceExcerpt(const lang::SourceSpan &span,
   std::cerr << terminalStyle.code(std::cerr, Style::Reset) << '\n';
 }
 
+// A file in a downloaded package is named by the package, not by the cache's
+// content-addressed directories.
+std::string displaySource(const std::string &source) {
+  if (source.empty())
+    return "<source>";
+  if (auto shown = lang::driver::registrySourceDisplayPath(source))
+    return std::move(*shown);
+  return source;
+}
+
 void reportLocation(const lang::SourceSpan &span, std::string_view level,
                     std::string_view message,
                     const lang::SourceManager &sources) {
   const lang::SourceLocation location = sources.locate(span);
-  std::cerr << (span.source.empty() ? "<source>" : span.source) << ':'
-            << location.line << ':' << location.column << ": "
+  std::cerr << displaySource(span.source) << ':' << location.line << ':'
+            << location.column << ": "
             << terminalStyle.code(std::cerr, Style::Note) << level
             << terminalStyle.code(std::cerr, Style::Reset) << ": " << message
             << '\n';
@@ -2295,9 +2305,8 @@ void reportDiagnostic(const lang::Diagnostic &diagnostic,
                           ? Style::Warning
                           : Style::Note;
   const lang::SourceLocation location = sources.locate(diagnostic.primary);
-  std::cerr << (diagnostic.primary.source.empty() ? "<source>"
-                                                  : diagnostic.primary.source)
-            << ':' << location.line << ':' << location.column << ": "
+  std::cerr << displaySource(diagnostic.primary.source) << ':' << location.line
+            << ':' << location.column << ": "
             << terminalStyle.code(std::cerr, style)
             << severityName(diagnostic.severity);
   if (!diagnostic.code.empty()) {
@@ -2720,6 +2729,14 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     if (result.cache.toolchainFunctions)
       std::cerr << "; bound " << result.cache.toolchainFunctions
                 << " precompiled standard-library functions";
+    if (const auto &bodies = result.cache.sourceCompiledPackageBodies;
+        !bodies.empty()) {
+      std::cerr << "; compiled " << bodies.size()
+                << " non-generic package bodies from source (";
+      for (std::size_t index = 0; index < bodies.size(); ++index)
+        std::cerr << (index ? ", " : "") << bodies[index];
+      std::cerr << ')';
+    }
     if (!result.cache.unusedToolchainPackage.empty())
       std::cerr << "; did not use the precompiled standard library: "
                 << result.cache.unusedToolchainPackage;
@@ -4082,6 +4099,9 @@ int runProjectAttempt(
 // One line of per-body work for the whole command; see gti/work_census.h.
 // A cache hit reports zeros, which is the evidence that nothing was rebuilt.
 struct WorkCensusReport {
+  explicit WorkCensusReport(bool verbose) : enabled(verbose) {
+    lang::traceInstanceWork = enabled;
+  }
   bool enabled;
   ~WorkCensusReport() {
     if (!enabled)
@@ -4097,12 +4117,32 @@ struct WorkCensusReport {
               << work[WorkKind::MirProgramRound] << " program passes; checked "
               << work[WorkKind::MirBodyVerification] << " MIR bodies; emitted "
               << work[WorkKind::LlvmBody] << " LLVM functions\n";
+    std::cerr << "gti: instances:"
+              << " effectRequests=" << work[WorkKind::InstanceEffectRequests]
+              << " providerRequests="
+              << work[WorkKind::InstanceProviderRequests]
+              << " uniqueRequests=" << work[WorkKind::InstanceUniqueRequests]
+              << " repeatedRequests="
+              << work[WorkKind::InstanceRepeatedRequests]
+              << " untrackedRequests="
+              << work[WorkKind::InstanceUntrackedRequests]
+              << " unavailable=" << work[WorkKind::InstanceUnavailable]
+              << " ineligible=" << work[WorkKind::InstanceIneligible]
+              << " cold=" << work[WorkKind::InstanceCold]
+              << " rejected=" << work[WorkKind::InstanceRejected]
+              << " localHits=" << work[WorkKind::InstanceLocalHits]
+              << " sessionHits=" << work[WorkKind::InstanceSessionHits]
+              << " demandFallbacks=" << work[WorkKind::InstanceDemandFallbacks]
+              << "\n";
   }
 };
 
 int runProject(const ProjectOptions &options, const char *driver) {
   const WorkCensusReport workReport{options.verbose};
   lang::BackgroundRelease::start();
+  struct StopBackgroundRelease {
+    ~StopBackgroundRelease() { lang::BackgroundRelease::stop(); }
+  } stopBackgroundRelease;
   lang::BuildInputs::record();
   std::vector<std::filesystem::path> sourceOnlyLibraries;
   while (true) {
@@ -4492,6 +4532,23 @@ int runFetch(const FetchOptions &options) {
   const std::string dependencyDescription =
       lock.registryPackages.empty() ? " git dependenc" : " dependenc";
 
+  // The lock now names the scripts a build would run. Carry approvals for
+  // unchanged scripts forward and offer changed ones for review, so a bumped
+  // dependency is ready to build after one fetch. --locked edits nothing.
+  const auto reconcileApprovals = [&] {
+    if (options.locked)
+      return exitCode(ExitStatus::Success);
+    const auto approvals = lang::driver::reconcileBuildScriptApprovals(
+        workspace, lang::cli::interactiveBuildScriptReview());
+    if (!approvals.succeeded()) {
+      reportDiagnostics(approvals.diagnostics, approvals.sources);
+      return exitCode(ExitStatus::Compilation);
+    }
+    if (!approvals.summary.empty())
+      std::cout << approvals.summary << '\n';
+    return exitCode(ExitStatus::Success);
+  };
+
   const std::string rendered = lang::driver::renderDependencyLock(lock);
   if (lockExists) {
     std::ifstream existing(lockPath, std::ios::binary);
@@ -4501,7 +4558,7 @@ int runFetch(const FetchOptions &options) {
       std::cout << "gti.lock is up to date (" << packageCount
                 << dependencyDescription << (packageCount == 1 ? "y" : "ies")
                 << ")\n";
-      return exitCode(ExitStatus::Success);
+      return reconcileApprovals();
     }
   }
   if (options.locked) {
@@ -4517,7 +4574,7 @@ int runFetch(const FetchOptions &options) {
   std::cout << "Wrote " << lockPath.string() << " (" << packageCount
             << dependencyDescription << (packageCount == 1 ? "y" : "ies")
             << ")\n";
-  return exitCode(ExitStatus::Success);
+  return reconcileApprovals();
 }
 
 std::optional<std::filesystem::path>

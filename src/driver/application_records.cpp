@@ -3,6 +3,7 @@
 #include "compiled_module_archive.h"
 #include "sha256.h"
 
+#include "gti/application_comparison.h"
 #include "gti/ast.h"
 #include "gti/driver/artifact.h"
 #include "gti/instance_identities.h"
@@ -290,9 +291,8 @@ void ApplicationRecords::save(const FrontendResult &built,
     for (const auto &body : found) {
       out.number(body.name);
       out.number(body.checked.requiresCThreadRuntime);
-      out.number(body.checked.ownerlessTextParameters.size());
-      for (const auto parameter : body.checked.ownerlessTextParameters)
-        out.number(parameter);
+      // Retired ownerless text parameters (L-OWN-02 phase 4): none.
+      out.number(0);
       out.text(body.checked.borrowContract);
       out.number(body.checked.nativeEntry);
     }
@@ -457,9 +457,9 @@ bool ApplicationRecords::read() {
       body.name = in.number();
       auto &checked = body.checked;
       checked.requiresCThreadRuntime = in.number() != 0;
-      checked.ownerlessTextParameters.resize(in.number());
-      for (auto &parameter : checked.ownerlessTextParameters)
-        parameter = in.number();
+      // Retired ownerless text parameters, read and discarded.
+      for (auto retired = in.number(); retired != 0; --retired)
+        (void)in.number();
       checked.borrowContract = in.text();
       checked.nativeEntry = in.number() != 0;
     }
@@ -896,9 +896,7 @@ ApplicationRecords::replacement(const FrontendResult &built) {
     // Nothing calls the entry.
     bool same = recorded && was != functions_.end() &&
                 is != now.functions.end() &&
-                (entry ? is->second.mayRaiseDefinedFailure ==
-                             was->second.mayRaiseDefinedFailure
-                       : is->second.facts == was->second.facts);
+                sameApplicationFacts(was->second, is->second, entry);
     if (entry && !same)
       return miss("the program's entry changed"), std::nullopt;
     const auto *info = built.semantics.findFunction(*row.source);

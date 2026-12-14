@@ -1,0 +1,19 @@
+// A helper can forward a view to a retaining interface without repeating its lifetime.
+//@ run-pass
+//@ exit-code: 0
+import std.string;
+import std.vector;
+interface Sink<lifetime a> { void put(std::string_view<a> text) mut; };
+class Log<lifetime a> : public Sink<a> {
+public:
+  mut std::vector<std::string_view<a>> lines;
+  Log() : lines(std::vector<std::string_view<a>>()) {}
+  void put(std::string_view<a> text) mut override { this.lines.push_back(text); }
+};
+void fill(mut Sink& sink, std::string_view text) { sink.put(text); }
+int main() {
+  std::string owner{"hello"};
+  mut Log log{};
+  fill(log, owner.view());
+  return int(log.lines[0u64].size()) - 5;
+}

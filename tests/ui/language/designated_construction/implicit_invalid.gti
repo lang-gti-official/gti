@@ -1,0 +1,14 @@
+// A bad spelling fails in the implicit constructor selected for the field.
+import std.panic;
+import std.string_view;
+consteval int parse(std::string_view text) {
+  if (text == "outline") return 1;
+  std::panic("Unknown option");
+}
+struct Choice {
+  int value;
+  implicit consteval Choice(std::string_view text) : value(parse(text)) {}
+};
+struct Props { Choice variant; };
+int render(Props p) { return p.variant.value; }
+int main() { return render({.variant = "outlien"}); } //~ ERROR GTI-S2057

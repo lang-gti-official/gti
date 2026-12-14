@@ -14,7 +14,7 @@ void retain_opaque(mut Holder& target, std::string_view input) {
 int main() {
   std::function_ptr<void(mut Holder&, std::string_view)> store{
     [](mut Holder& target, std::string_view input) -> void {
-      retain_opaque(target, input);  //~ ERROR GTI-S2045
+      retain_opaque(target, input);  //~ ERROR GTI-S2017
     }
   };
   mut Holder holder{};

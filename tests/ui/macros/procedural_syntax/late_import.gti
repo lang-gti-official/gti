@@ -1,0 +1,14 @@
+// A later re-export cannot supply an earlier procedural invocation.
+// --- main.gti
+int read() { return choose!({42}); }  //~ ERROR GTI-S2124
+import "bridge.gti";
+int main() { return read(); }
+// --- bridge.gti
+export module bridge;
+export import "library.gti";
+// --- library.gti
+export module library;
+import std.syntax;
+export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+}

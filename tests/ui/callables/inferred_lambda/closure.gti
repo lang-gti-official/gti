@@ -1,0 +1,7 @@
+// Omitting the result does not permit a fresh closure to escape.
+int main() {
+  auto factory = []() {
+    return []() { return 42; };  //~ ERROR GTI-S2027
+  };
+  return 0;
+}

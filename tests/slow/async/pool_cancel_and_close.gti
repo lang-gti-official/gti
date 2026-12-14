@@ -1,0 +1,110 @@
+// Cancelling the task that waits for a job asks the job to cancel and still
+// waits for its result. `cancel` asks every job. `close` waits for every job
+// without blocking its thread, and destroying a pool waits too.
+//@ slow
+//@ reason: compiles the pool with several kinds of job
+//@ run-pass
+//@ execution-profile: concurrent
+//@ exit-code: 0
+//@ stdout: waited
+//@ stdout: cancelled
+//@ stdout: while closing
+//@ stdout: finished
+//@ stdout: closed
+//@ stdout: last
+//@ stdout: destroyed
+import std.async;
+import std.async.pool;
+import std.chrono;
+import std.optional;
+
+async int32_t sleep_long() {
+  auto slept = await std::async::sleep(std::chrono::seconds(600));
+  return slept ? 1 : 2;
+}
+
+std::async::pool start_pool() {
+  auto started = std::async::pool::start(uint32_t(2));
+  return std::move(started).value();
+}
+
+async int32_t forwarded() {
+  auto workers = start_pool();
+  auto job = workers.run(async []() -> int32_t { return await sleep_long(); });
+  switch (await std::async::timeout(std::move(job), std::chrono::milliseconds(5))) {
+  case std::async::timed<expected<int32_t, std::async::pool_errc>>::finished(value):
+    return 1;
+  case std::async::timed<expected<int32_t, std::async::pool_errc>>::expired(value):
+    if (!value || value.value() != 2) {
+      return 2;
+    }
+    std::println("waited");
+    return 0;
+  }
+}
+
+async int32_t cancel_all() {
+  auto workers = start_pool();
+  auto first = workers.run(async []() -> int32_t { return await sleep_long(); });
+  auto second = workers.run(async []() -> int32_t { return await sleep_long(); });
+  workers.cancel();
+  // A job that starts later is asked as well.
+  auto third = workers.run(async []() -> int32_t { return await sleep_long(); });
+  auto a = await first;
+  auto b = await second;
+  auto c = await third;
+  if (!a || !b || !c || a.value() != 2 || b.value() != 2 || c.value() != 2) {
+    return 11;
+  }
+  std::println("cancelled");
+  return 0;
+}
+
+async void ticker() {
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(1));
+  std::println("while closing");
+}
+
+async int32_t close_pool() {
+  auto workers = start_pool();
+  [[discard]] workers.spawn(async []() -> void {
+    [[discard]] await std::async::sleep(std::chrono::milliseconds(100));
+    std::println("finished");
+  });
+  auto ticking = ticker();
+  await std::async::pool::close(std::move(workers));
+  std::println("closed");
+  await ticking;
+  return 0;
+}
+
+async int32_t close_cancelled() {
+  auto workers = start_pool();
+  for (mut int32_t i = 0; i < 4; i++) {
+    [[discard]] workers.spawn(async []() -> void { [[discard]] await sleep_long(); });
+  }
+  await std::async::cancel(std::async::pool::close(std::move(workers)));
+  return 0;
+}
+
+async int main() {
+  int32_t first = await forwarded();
+  if (first != 0) {
+    return first;
+  }
+  int32_t second = await cancel_all();
+  if (second != 0) {
+    return second;
+  }
+  [[discard]] await close_pool();
+  [[discard]] await close_cancelled();
+  {
+    auto workers = start_pool();
+    [[discard]] workers.spawn(async []() -> void {
+      [[discard]] await std::async::sleep(std::chrono::milliseconds(20));
+      std::println("last");
+    });
+  }
+  std::println("destroyed");
+  return 0;
+}

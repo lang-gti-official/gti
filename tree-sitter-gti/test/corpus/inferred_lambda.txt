@@ -1,0 +1,53 @@
+==================
+Lambda bodies with inferred results
+==================
+
+int main() {
+  auto copy = [](int& x) { return x; };
+  auto notify = [copy]() {};
+  return 0;
+}
+
+---
+
+(source_file
+  (function_declaration
+    (type
+      (primitive_type))
+    (identifier)
+    (parameter_clause)
+    (block
+      (variable_declaration
+        (type)
+        (identifier)
+        (initializer_expression
+          (primary_expression
+            (lambda_expression
+              (lambda_capture_list)
+              (parameter_clause
+                (parameter
+                  (type
+                    (primitive_type)
+                    (reference_declarator))
+                  (identifier)))
+              (block
+                (return_statement
+                  (initializer_expression
+                    (primary_expression
+                      (identifier)))))))))
+      (variable_declaration
+        (type)
+        (identifier)
+        (initializer_expression
+          (primary_expression
+            (lambda_expression
+              (lambda_capture_list
+                (lambda_capture
+                  (identifier)))
+              (parameter_clause)
+              (block)))))
+      (return_statement
+        (initializer_expression
+          (primary_expression
+            (literal
+              (integer_literal))))))))

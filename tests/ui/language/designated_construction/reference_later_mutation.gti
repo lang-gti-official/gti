@@ -1,0 +1,8 @@
+// A later initializer must not mutate the owner of an earlier reference.
+struct Reader { int& value; int tag; };
+int update(mut int& n) { n = 42; return 0; }
+int main() {
+  mut int value = 5;
+  Reader r{.value = value, .tag = update(value)};  //~ ERROR GTI-S2017
+  return r.value;
+}

@@ -1,0 +1,102 @@
+// A type-erased callable and its reference arguments stay borrowed until a
+// task it started is consumed.
+import std.async;
+import std.functional;
+import std.string;
+import std.vector;
+
+using handler = std::function<std::task<int32_t>(int32_t)>;
+
+async int32_t twice(int32_t n) {
+  await std::async::yield_now();
+  return n * 2;
+}
+async int32_t length(std::string& text) {
+  await std::async::yield_now();
+  return int32_t(text.size());
+}
+async void extend(mut std::string& text) {
+  await std::async::yield_now();
+  text.push_back('x');
+}
+async int32_t join(std::task<int32_t> task) { return await task; }
+
+async int32_t moved(int32_t by) {
+  handler f{async [by](int32_t n) -> int32_t { return n * by; }};
+  auto task = f(3);
+  auto g = std::move(f);  //~ ERROR GTI-S2017
+  return await task;
+}
+async int32_t reset() {
+  mut handler f{twice};
+  auto task = f(3);
+  f.reset();  //~ ERROR GTI-S2017
+  return await task;
+}
+async int32_t replaced() {
+  mut handler f{twice};
+  auto task = f(3);
+  f.replace(twice);  //~ ERROR GTI-S2017
+  return await task;
+}
+async int32_t assigned() {
+  mut handler f{twice};
+  auto task = f(3);
+  f = handler(twice);  //~ ERROR GTI-S2017
+  return await task;
+}
+async int32_t relayed() {
+  mut handler f{twice};
+  auto task = join(f(3));
+  f.reset();  //~ ERROR GTI-S2017
+  return await task;
+}
+async int32_t element_cleared() {
+  mut std::vector<handler> handlers{};
+  handlers.push_back(handler(twice));
+  auto task = handlers[0](1);
+  handlers.clear();  //~ ERROR GTI-S2017
+  return await task;
+}
+async int32_t element_moved() {
+  mut std::vector<handler> handlers{};
+  handlers.push_back(handler(twice));
+  auto task = handlers[0](1);
+  handlers.push_back(handler(twice));  //~ ERROR GTI-S2017
+  return await task;
+}
+async int32_t move_only() {
+  mut std::move_only_function<std::task<int32_t>(int32_t)> f{twice};
+  auto task = f(3);
+  f.reset();  //~ ERROR GTI-S2017
+  return await task;
+}
+async int32_t transferred() {
+  mut std::transfer_function<std::task<int32_t>(int32_t)> f{twice};
+  auto task = f(3);
+  f.reset();  //~ ERROR GTI-S2017
+  return await task;
+}
+async int32_t exclusive() {
+  mut std::move_only_function<std::task<int32_t>(int32_t) mut> f{twice};
+  auto first = f(3);
+  auto second = f(4);  //~ ERROR GTI-S2017
+  return await first + await second;
+}
+async int32_t argument() {
+  std::function<std::task<int32_t>(std::string&)> f{length};
+  mut std::string text{"abc"};
+  auto task = f(text);
+  text = std::string("x");  //~ ERROR GTI-S2017
+  return await task;
+}
+async int32_t mutable_argument() {
+  std::function<std::task<void>(mut std::string&)> f{extend};
+  mut std::string text{"abc"};
+  auto task = f(text);
+  int32_t size = int32_t(text.size());  //~ ERROR GTI-S2017
+  await std::move(task);
+  return size;
+}
+
+int main() { return 0; }

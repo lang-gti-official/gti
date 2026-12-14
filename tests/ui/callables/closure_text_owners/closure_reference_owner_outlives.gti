@@ -1,0 +1,23 @@
+// Calling a closure through a reference binding relays text whose owner outlives the closure.
+import std.string;
+import std.string_view;
+import std.vector;
+class Shelf {
+public:
+  mut std::vector<std::string_view> names{};
+  Shelf() = default;
+};
+
+int main() {
+  std::string owner{"a text long enough to live on the heap"};
+  mut std::string_view kept = "";
+  {
+    mut Shelf shelf{};
+    shelf.names.push_back(owner.view());
+    auto c = [shelf = std::move(shelf)]() -> std::string_view { return shelf.names[std::size_t(0)]; };
+    auto& r = c;
+    kept = r();
+  }
+  std::println(kept);
+  return 0;
+}

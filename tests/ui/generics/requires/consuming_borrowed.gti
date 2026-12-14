@@ -1,0 +1,8 @@
+// A consuming requirement grants no permission to move a borrowed receiver.
+import std.utility;
+int inspect<P>(P& p) requires requires(P parent) {
+  { std::move(parent).finish() } -> int;
+} {
+  return std::move(p).finish();  //~ ERROR GTI-S2018
+}
+int main() { return 0; }

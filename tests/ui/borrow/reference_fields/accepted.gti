@@ -1,0 +1,115 @@
+// Text read through a reference field borrows what the field refers to.
+//@ run-pass
+import std.string;
+import std.string_view;
+import std.vector;
+
+class Label {
+  mut std::string words;
+
+public:
+  Label(std::string_view words) : words(std::string(words)) {}
+  std::string_view text() { return this.words.view(); }
+  std::string& all() { return this.words; }
+  void grow() mut { this.words.push_back('!'); }
+};
+
+class Tag {
+public:
+  Label& label;
+
+  Tag(Label& label) : label(label) {}
+  std::string_view text() { return this.label.text(); }
+};
+
+class Pair {
+public:
+  Label& first;
+  Label& second;
+
+  Pair(Label& first, Label& second) : first(first), second(second) {}
+  std::string_view text() { return this.first.text(); }
+};
+
+class Editor {
+public:
+  mut Label& label;
+
+  Editor(mut Label& label) : label(label) {}
+  void grow() mut { this.label.grow(); }
+  std::string_view text() { return this.label.text(); }
+};
+
+class Outer {
+public:
+  Tag& tag;
+
+  Outer(Tag& tag) : tag(tag) {}
+};
+
+std::string_view text_of(Label& label) { return label.text(); }
+std::string&<a> pick<lifetime a>(Label&<a> left, Label&<a> right, bool first) {
+  if (first)
+    return left.all();
+  return right.all();
+}
+
+bool stored(bool add) {
+  Label label = Label("label");
+  Label other = Label("other");
+  mut std::vector<std::string_view> list{};
+  {
+    Tag tag = Tag(label);
+    Outer outer = Outer(tag);
+    Pair pair = Pair(other, label);
+    Label& alias = pair.second;
+    if (add) {
+      list.push_back(tag.label.text());
+      list.push_back(tag.label.all().view());
+      list.push_back(outer.tag.label.text());
+      list.push_back(text_of(pair.second));
+      list.push_back(alias.text());
+    }
+  }
+  for (std::string_view text : list)
+    if (text != "label")
+      return false;
+  return list.size() == 5;
+}
+
+bool changed_after(bool add) {
+  mut Label label = Label("label");
+  mut std::string_view last = "";
+  mut Editor editor = Editor(label);
+  for (mut int step = 0; step < 3; ++step) {
+    std::string_view text = editor.label.text();
+    if (text.size() != 5 + std::size_t(step))
+      return false;
+    editor.label.grow();
+  }
+  if (add)
+    last = text_of(editor.label);
+  if (last != "label!!!")
+    return false;
+  label.grow();
+  return label.text() == "label!!!!";
+}
+
+bool picked(bool first) {
+  Label left = Label("left");
+  Label right = Label("right");
+  Tag tag = Tag(right);
+  mut std::vector<std::string_view> list{};
+  if (first)
+    list.push_back(pick(left, tag.label, first).view());
+  list.push_back(pick(left, tag.label, !first).view());
+  return list[0] == "left" && list[1] == "right";
+}
+
+int main() {
+  if (!stored(true))
+    return 1;
+  if (!changed_after(true))
+    return 2;
+  return picked(true) ? 0 : 3;
+}

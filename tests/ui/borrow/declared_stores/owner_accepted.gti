@@ -1,0 +1,76 @@
+// A function may keep a borrow of a reference parameter in a matching lifetime.
+//@ run-pass
+//@ exit-code: 0
+import std.string;
+import std.vector;
+
+class View<lifetime x> {
+public:
+  int&<x> value;
+  View(int&<x> v) : value(v) {}
+};
+class Note {
+  std::string body;
+public:
+  Note() : body("note") {}
+  std::string_view text() { return this.body.view(); }
+};
+struct Box {
+  std::string name;
+  Box() : name("boxed") {}
+};
+
+void keep<lifetime a>(mut std::vector<std::string_view<a>>& list, std::string&<a> owner) { list.push_back(owner.view()); }
+void longer<lifetime a, lifetime b>(mut std::vector<std::string_view<a>>& list, std::string&<b> owner) requires outlives<b, a> {
+  list.push_back(owner.view());
+}
+void forward<lifetime a>(mut std::vector<std::string_view<a>>& list, std::string&<a> owner) { keep(list, owner); }
+void accessor<lifetime a>(mut std::vector<std::string_view<a>>& list, Note&<a> note) { list.push_back(note.text()); }
+void field<lifetime a>(mut std::vector<std::string_view<a>>& list, Box&<a> box) { keep(list, box.name); }
+void number<lifetime a>(mut std::vector<View<a>>& list, int&<a> value) { list.push_back(View(value)); }
+// Part of a view belongs to the view's owner.
+void part<lifetime a>(mut std::vector<std::string_view<a>>& list, std::string_view<a> text) { list.push_back(text.substr(1u64, 2u64)); }
+// A read-only reference parameter stays unchanged while a local list keeps it.
+uint64_t local(std::string& owner) {
+  mut std::vector<std::string_view> list{};
+  keep(list, owner);
+  return list[0u64].size();
+}
+
+interface Sink<lifetime a> { void put(std::string&<a> owner) mut; };
+class Log<lifetime a> : public Sink<a> {
+public:
+  mut std::vector<std::string_view<a>> lines;
+  Log() : lines(std::vector<std::string_view<a>>()) {}
+  void put(std::string&<a> owner) mut override { this.lines.push_back(owner.view()); }
+};
+void fill<lifetime a>(mut Sink<a>& sink, std::string&<a> owner) { sink.put(owner); }
+
+int main() {
+  mut std::string owner{"hello"};
+  {
+    mut std::vector<std::string_view> list{};
+    keep(list, owner);
+    longer(list, owner);
+    forward(list, owner);
+    part(list, owner.view());
+    if (list.size() != 4u64 || list[2u64].size() != 5u64 || list[3u64].size() != 2u64) { return 1; }
+    Note note{};
+    Box box{};
+    accessor(list, note);
+    field(list, box);
+    if (list[4u64].size() != 4u64 || list[5u64].size() != 5u64) { return 2; }
+  }
+  if (local(owner) != 5u64) { return 3; }
+  {
+    mut Log log{};
+    fill(log, owner);
+    if (log.lines[0u64].size() != 5u64) { return 4; }
+  }
+  // Nothing keeps the owner borrowed any longer.
+  owner.clear();
+  int value = 7;
+  mut std::vector<View> views{};
+  number(views, value);
+  return views[0u64].value - 7;
+}

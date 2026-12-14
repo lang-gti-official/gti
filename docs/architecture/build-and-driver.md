@@ -929,6 +929,16 @@ line of per-body work for the whole command:
 gti: work: analysed 518 function bodies (284 generic instance analyses); lowered 151 functions to HIR; lowered 1142 MIR bodies in 13 program passes; checked 904 MIR bodies; emitted 173 LLVM functions
 ```
 
+A second line, `gti: instances:`, counts effect-sweep and provider requests.
+A request identifies a function, constructor, destructor or field initializer
+and its concrete arguments. A repeated request uses the same key in the same
+analysis, including across phases. Each analysis tracks up to 16,384 distinct
+keys when reporting is enabled. Further unseen keys count as untracked.
+Unique counts sum across analyses. Provider lookup counters distinguish
+unavailable reuse, ineligible keys, cold lookups, failed validation and local
+or session hits. These are events, so late demands can retry a lookup.
+`demandFallbacks` counts restarts in complete analysis.
+
 The counts come from `gti/work_census.h`. They are process-wide and cover
 every frontend the command ran, so staged constant and macro programs and
 isolated body checks are included. A count rises when the work runs, whether
@@ -945,6 +955,15 @@ the edit can affect and not the size of the program.
 `tests/project/rebuild_work_counts` holds a one-body edit to recorded bounds
 that may only be lowered. The counts on an example are an illustration; the
 bounds in that test are the record.
+
+A consumer of compiled packages compiles their generic instances itself, as
+rustc does. Its cache line also reports `compiled N non-generic package bodies
+from source (file:line, ...)`: the functions, constructors and destructors of
+dependency packages that it defined from source because the package did not
+precompile them (the LLVM session counts them from the bodies it emits).
+`gti-test --package` records that count per test and compares it between runs
+([tests/ui/README.md](../../tests/ui/README.md#package-form)), so a change
+that keeps more library code out of packages fails the daily slow tier.
 
 ### LLVM code generation units
 
@@ -1443,6 +1462,11 @@ transitive GTI, backend or runtime inputs, so an LLVM host program's output is
 reused only when its state also records the content digest of the exact host
 executable that produced it; any other host program reruns. Command build
 programs retain their existing declared-input contract.
+
+Project compilation releases completed semantic analysis contexts on a
+background thread. The project driver drains that queue before returning from
+the command, while those contexts' process-wide dependencies still exist.
+Clients that do not start background release destroy contexts in place.
 
 ### Raw pointer audit policy
 
@@ -2116,6 +2140,12 @@ configuration flag set alongside target and source-graph inputs. A manifest
 describes package/target policy; it does not replace `SourceGraph` or flatten
 GTI visibility.
 
+In-process coordinators passing the same `FrontendReuse::parses` through
+`CompilationRequest::withFrontendReuse` also share the compiler's
+[checked integer return cache](semantic-analysis.md#application-return-reuse).
+Separate CLI processes start cold. No build record, package format or object
+selection rule changes.
+
 ### Workspaces And Local Source Dependencies
 
 Manifest schema version 1 accepts a bounded local package graph:
@@ -2392,16 +2422,27 @@ resolved closure, including its own script if it has one. GTI records the
 dependency alias, the requesting package's exact source and the scripts'
 exact sources. These include the registry package names, versions, archive
 checksums and metadata checksums verified against `gti.lock`. The approval
-is valid only while the entire request matches. It never applies to new
-scripts or changed pins introduced by a lock update.
+covers the dependency while its script sources match exactly. It never
+applies to new scripts or changed pins introduced by a lock update. The
+requesting package's source records what was reviewed but does not limit the
+approval: a new release of the direct dependency that runs the same scripts
+needs no new review. The approval governs only what runs on the build host,
+and any script a release adds or changes appears in the request itself.
+
+`gti fetch` reconciles approvals after it writes or confirms the lock. It
+records the newly locked direct dependency in an approval whose scripts are
+unchanged, so a dependency bump is ready to build after one fetch. When
+scripts are new or changed, a terminal fetch shows the same review as
+`gti add`; a noninteractive fetch leaves the approval unchanged and says
+which dependency needs review. `gti fetch --locked` edits nothing.
 
 Commit the updated `gti.toml` and `gti.lock` together to carry the approval
 to other checkouts of the project. Declining the prompt or adding from a
 noninteractive session still records the dependency and lock. A build
 with unapproved dependency scripts reports `GTI-B2002` before running any
-package script. Rerun `gti add <package>` in a terminal to review its current
-locked request. If an earlier approval differs, GTI lists the previous
-and current pins before asking again.
+package script. Run `gti fetch` or `gti add <package>` in a terminal to review
+its current locked request. If an earlier approval differs, GTI lists the
+previous and current pins before asking again.
 
 Exactly one of `source` and `command` is required. A source path must name a
 contained `.gti` file and is automatically part of the content cache inputs.
@@ -2470,6 +2511,47 @@ int main(int argc, std::vector<std::string> argv) {
   return outputs.publish(context);
 }
 ```
+
+### Build dependencies
+
+A GTI build program may import packages listed in the package's
+`[build-dependencies]` table, which takes the same registry, path and pinned
+Git forms as `[dependencies]`. A library can then ship the code a build step
+needs, and each consumer's program stays a few lines:
+
+```toml
+[package.build-script]
+source = "build.gti"
+inputs = ["app"]
+
+[build-dependencies]
+routes = "^0.1.0"
+```
+
+```gti
+import routes;
+
+int main() { return routes::generate("app", "generated") ? 0 : 1; }
+```
+
+Build dependencies are resolved, acquired and recorded in `gti.lock` with the
+rest of the graph; registry versions are unified with ordinary dependencies
+of the same package. The build program sees only its build dependencies and
+their ordinary dependency closure: its own package's `[dependencies]` are not
+imported into it, and packages reached only through `[build-dependencies]`
+never join a program, library or native group of the package being built —
+importing one there reports an unknown alias (`GTI-I0012`). The program and
+its imports compile from source for the build host; changing a build
+dependency rebuilds and reruns the program. Editor analysis of the build
+program's source file uses the same source graph. A build dependency cycle is
+a dependency cycle (`GTI-B1603`).
+
+The first version supports plain GTI packages. `GTI-B2006` rejects a build
+dependency whose closure contains a build program, `[bindgen]` imports or
+package native code, since nothing builds those for the host, and
+`[build-dependencies]` on a package whose build script is a `command`.
+`gti publish` rejects `[build-dependencies]` (`GTI-B1710`) until registry
+metadata can record them, so for now they belong to consuming projects.
 
 The output tree is managed below
 `build/gti/build-scripts/<package>/<version>/<target>/<profile>/<project-target>`.
@@ -3852,7 +3934,7 @@ checks an independent packaging receipt covering its
 complete bytes before the source loader can resolve its imports. The full
 artifact digest also participates in the consumer's build identity.
 
-The inner `gti.template-unit.3` recipe also snapshots `embed_bytes` inputs.
+The inner `gti.template-unit.5` recipe also snapshots `embed_bytes` inputs.
 Each record retains its authored keyword offset and literal spelling; repeated
 uses share one archived payload. Records must be ordered and bounded; aliases
 refer only to earlier validated storage. The source loader supplies producer bytes

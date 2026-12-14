@@ -83,6 +83,12 @@ Procedural interpolation queries use the retained caller spans in the checked
 expansion: hover, definition, rename and incomplete member completion share the
 ordinary language-query path. Markup failures retain library-authored primary
 and related locations with the same codes/messages as CLI diagnostics.
+For a source macro the loaded unit records prose byte ranges. Semantic token
+and comment scans skip these bytes, while the position mapper reads the
+original UTF-8. Completion excludes prose and keeps embedded GTI visible.
+Formatting uses the matching document generation and preserves the original
+group bytes. Without a matching snapshot, a divergent group boundary leaves
+the buffer unchanged.
 A procedural macro's decoded string subspan arrives as a compiler source-byte
 range. The diagnostic adapter converts it with the same UTF-16 position index
 used for any written source range. A
@@ -193,6 +199,16 @@ query admits a missing name only when its spelling occurs nowhere else in the
 active input tokens. Compiled inputs without that evidence, source macros and
 potentially discarded compile-time paths use the ordinary checks.
 
+A completed local spelling error can also clear before the first verified
+snapshot exists. With progressive diagnostics enabled, the edit must apply
+the single compiler fix exactly to its original bytes. The isolated worker
+checks the current concrete function after declaration registration. It
+must have no diagnostics or unmet body demands. The corrected token must
+resolve as a reference to the suggested ordinary local or parameter at the
+same declaration span. Only the matching finding can be withdrawn at
+`nameLookup`. An open generic, a different binding or a failed check leaves
+the completed error for the ordinary pass. Full MIR verification continues.
+
 When an edit replaces that identifier and the compiler observes a binding at
 the same occurrence, the server can withdraw its own provisional error. Each
 retained finding must still have current primary, related and fix-it source
@@ -204,6 +220,14 @@ withdraws that specific overload error when the compiler confirms the call.
 Other findings remain until their owning checks run. A corrected name
 can therefore disappear from the editor before MIR checks the document and its
 callers. Exact restoration of a verified buffer still restores its warnings.
+
+When a previous full check stopped at the primary type check, the editor
+records that origin on its errors. A clean `typeChecking` result can retract
+the set if the root has a verified baseline with current inputs and every
+previous diagnostic belongs to that check and the edited file. This also covers semantic errors from parser recovery. Looking at the
+diagnostic phase alone would be insufficient because instantiation and MIR
+can issue semantic diagnostics too. A warning or a later finding prevents
+this replacement.
 
 The worker performs the ordinary configured analysis and its verification
 fallbacks. It hands an owned diagnostic list to a publisher outside crash
@@ -243,10 +267,45 @@ For a warm edit inside one function, the server can publish body-local type
 errors as soon as the compiler checks that function. The parser records the
 function's braces. The query requires identical source outside those braces,
 reparses the body, and uses the original declaration and its lookup environment
-in an isolated semantic model. One foreground worker retains the most recent
-verified root with no errors, including its published warnings. Dependency and
-project changes invalidate it. Newer edits cancel earlier queries, and publication
-checks the document generation.
+in an isolated semantic model. Each retained, verified root with no errors
+keeps its body query context and published warnings alongside its frontend.
+On an edit, the server transfers that root's context to the single foreground
+worker before releasing the old snapshot. Opening or finishing analysis of
+another file no longer displaces the edited root's recovery state. Editing a
+different verified root transfers ownership to that root. Dependency and
+project changes invalidate the baseline. Newer edits cancel earlier queries,
+and publication checks the document generation.
+
+A completed type environment can also serve local type queries if MIR
+rejected only imported code. Every error, related location and repair must
+be in a known source outside the edited file. In this case the query cannot
+issue a borrow proof or label an undo as verified. The full check still owns
+the dependency errors. An undo restores their original locations, while a
+different edit cannot resurrect a finding dropped by a later full check.
+The server releases this extra type environment once the new root passes
+primary checking so it need not coexist with the next program's HIR and MIR.
+
+For a concrete body, the compiler can report overload candidates and field
+spelling suggestions using declarations in unchanged dependencies or before
+the edited body. The field replacement must match the original declaration
+and edit just the failed name. A related declaration after the body could
+have moved, so the complete frontend supplies that diagnostic. Consteval
+notes at the exact expression just diagnosed are current. A text operand
+error in a function returning a string view can appear early, but clearing
+it through a body query requires fresh borrow verification.
+
+After a root rejection, returning to the identical text with unchanged
+dependencies can restore the failed diagnostic set (`diagnosticRestoration`).
+This makes no claim of successful verification. A completed primary check
+with an isolated body error can also support a change in a different
+function. The worker checks the edited body and rechecks the other body
+at its new location. It requires an exact match of the other error after
+adjusting its primary location. If a note or suggested fix could have moved
+with the edit, the worker declines.
+If there was also a failure in the edited function, the old check must
+reproduce that failure before replacing it. More complex failures defer
+to whole-program analysis. The server can release the failed checker once
+the foreground query finishes and the next analysis takes over.
 
 In a generic function or method, the query enters the same type-parameter
 and requirement scopes used to check the original definition. It can report
@@ -278,9 +337,10 @@ answer to project verification.
 
 The complete frontend still checks callers, lifetimes, cleanup and MIR for
 every settled edit. Its diagnostics replace the partial result and its snapshot
-serves navigation and other requests. Edits to declarations and compile-time
-bodies, and concrete functions with inferred reference results, still use
-syntax publication followed by complete analysis.
+serves navigation and other requests. A failed lookup of a simple parameter type can appear at
+`nameLookup` after registration of the current signatures. It cannot clear
+a previous finding. Other declaration edits, compile-time bodies and
+functions with inferred reference results generally require full analysis.
 
 Full verification shares compiler-owned dominance and cleanup-path proofs across
 revisions. Within one revision the compiler lowers callees first and
@@ -393,10 +453,10 @@ HIR/MIR, source graph, source text, and diagnostics together. The LSP retains a
 pointers and snapshot-scoped symbol IDs valid while a request reads them.
 Compatible snapshots may share immutable parsed statement trees through the
 frontend cache, and every snapshot constructs a fresh semantic model and
-database. Symbol IDs, semantic records, and pointers into one semantic model
-are never cache values, with one bounded exception: concrete instance deltas
-of compiler-trusted declarations with library-only arguments, which a later
-snapshot reuses only after validating every identity they carry (see
+database. The application cache carries closed return facts without
+syntax pointers or symbol IDs. The separate instance cache can carry
+concrete deltas of compiler-trusted declarations with library-only arguments.
+A later snapshot validates every identity they carry before reuse (see
 "Reusable frontend work").
 
 `LanguageQueries` is declared in `include/gti/language_queries.h`; reusable
@@ -870,8 +930,9 @@ compiler work.
   the two most recently used documents. It keeps diagnostics, their source
   identities, and cached semantic tokens for the other open documents. A
   query needing an evicted graph schedules analysis against the current
-  overlays. In-flight work, shared compiler caches, and the incremental
-  body-checking baseline have independent lifetimes.
+  overlays. Eviction also drops that snapshot's body query context. The
+  active edit can keep one prior verified baseline through an error and
+  repair. In-flight work and shared compiler caches have independent lifetimes.
 - Each published analysis records, for every dependency it loaded, the
   digest of the exact text it read (`lang::sourceTextDigest`, the identity the
   frontend cache already uses for loaded text). Opening a document is not a
@@ -926,6 +987,32 @@ Written source digests, ranges, diagnostics and generations remain unchanged.
 
 ### Reusable frontend work
 
+Semantic snapshots share occurrence tables by source unit. Recording or
+finalizing occurrences first detaches a shared table, so readers keep the
+original positions and call selections. Large optional details such as the
+selected call, constructor, HIR call plan and MIR receiver occupy separate
+storage only when present. They still copy by value. Once instance discovery
+finishes, the analyzer releases its constant evaluation worker before MIR
+verification. A later evaluation can rebuild the worker from the current
+model. These storage changes preserve the same diagnostic and verification
+passes.
+
+On a parsed open whose source bytes exceed the analysis budget and whose
+imports include an application module, the server builds a missing preamble
+inline. This avoids checking the same imports concurrently in the preamble
+worker and the first edit. Prefix construction can delay the first type
+diagnostics on open. Edits keep the ordinary deferred policy. The large open
+also starts the eight-check window for complete library lowering. A
+diagnostic still triggers the ordinary scoped retry after HIR. Completed
+function bodies release spare HIR value capacity, and a cleanup retry
+releases the rejected MIR before constructing the next program.
+
+The shared frontend can [reuse a checked integer return](semantic-analysis.md#application-return-reuse)
+while checking an unrelated broken body. Trace fields `applicationBodyHits`
+and `applicationInstanceBodyHits` count ordinary and concrete return trees
+restored in that analysis. Diagnostics, references and definitions are
+published from the current snapshot under the usual generation checks.
+
 The process-local frontend cache is a thread-safe LRU. The compiler's generic
 bound is 256 rows and 64 MiB of conservatively estimated input/tree storage;
 the editor's `FrontendSnapshotState` uses 1,024 rows and 512 MiB
@@ -935,7 +1022,12 @@ With the generic bound such a file evicted its own rows on every edit, reloaded,
 re-lexed and re-parsed the whole library, and could reuse no instance
 analysis. Lexical rows retain
 exact source text, tokens, and lexer diagnostics. Parsed rows retain immutable
-statement trees and parser diagnostics. A key includes canonical source path,
+statement trees and parser diagnostics. Under byte pressure, a clean
+parse shared with a snapshot or preamble can release its trees and keep
+weak references in the same bounded cache. The row still counts against
+the entry and byte limits. Reuse requires every declaration and any
+lifetime names to be alive under the original key. An expired reference,
+invalidation or eviction causes a normal parse. A key includes canonical source path,
 that source's generation, stable exact-content digest, exact post-directive
 token-stream digest, a transitive dependency-input digest, normalized target
 data layout and configuration flags, and the completion offset where
@@ -976,6 +1068,19 @@ reparsing it, selects another generation, which supersedes the old one. The
 cache is bounded by 8,192 entries, 192 MiB of estimated delta storage and four
 generations. Completion supplies the same cache context but stops before HIR,
 so it does not perform HIR instance discovery or store new instance deltas.
+A separate analysis-local cache carries eligible application instances from
+initialization and cleanup checking into HIR. See [instance reuse within one
+analysis](semantic-analysis.md#instance-reuse-within-one-analysis).
+Traces include `instanceEffectRequests`, `instanceProviderRequests`,
+`instanceUniqueRequests`, `instanceRepeatedRequests`, `instanceUntrackedRequests`,
+`instanceFunctionAnalyses`, `instanceLocalHits` and `instanceSessionHits`.
+The [work census](build-and-driver.md#work-census) defines their scope.
+The existing `cancelled` records and library confirmation flag identify
+interrupted and repeated work. The benchmark also runs an isolated progressive
+session with a generic initializer, an undefined name and a novel repair.
+It measures first correct publication and completion separately for each edit,
+and checks that the repair reuses the initializer during HIR discovery.
+
 The benchmark exposes exact loaded,
 lexed, parsed, semantically analysed, and cache-hit unit lists plus phase times
 through the opt-in `GTI_LSP_FRONTEND_TRACE` stream. Each record also carries a
@@ -983,7 +1088,10 @@ monotonic `finishedMicroseconds` time since server start, so concurrent work
 can be ordered, and analysis records carry `retainedFrontends`, the number of
 published snapshots still holding a whole-program result. The same report records the configured cache limits and
 observed estimated occupancy. Analysis records also carry
-`hirFunctionInstances`, `mirMicroseconds` (failure metadata, MIR lowering
+`hirFunctionInstances` (including restored functions), `hirBodyReuses`
+(restored scalar bodies across lowering attempts), `mirRoundBodyLowerings`
+and `mirRoundBodyReuses` (fresh and restored bodies in the MIR schedule),
+`mirMicroseconds` (failure metadata, MIR lowering
 and verification, zero when analysis stopped earlier), the instance-reuse counts (`instanceReuseHits`,
 `instanceReuseMisses`, `instanceReuseRejected`, `instanceReuseIneligible`,
 `instanceReuseStores`), `instanceReuseMicroseconds`, and the instance cache's
@@ -997,8 +1105,21 @@ semantic request (hover, definition, references, and similar) runs before
 dependants queued ahead of it, so the document under the cursor is not
 answered last after a shared-dependency edit.
 
-An edit-triggered analysis (the edited document's own, and each dependant's)
-does not start at once. It waits for the document's median recent analysis
+For progressive clients, a single-line first edit replacing a queued open
+takes its immediate slot. Multiline replacements keep the ordinary delay
+to allow an incoming formatting request to run first. If the open
+is already running, that first edit can run as soon as cancellation frees the
+slot. A request cancelled during project resolution skips source loading and
+parsing. The scheduler still enforces the same memory budget, one active
+analysis per document and any explicitly pinned update delay.
+
+After a completed analysis, the first single-line edit from a progressive
+client can start immediately if no foreground body query is available.
+If the query declines, it wakes the matching pending analysis. Further edits
+before completion coalesce normally. A successful foreground query leaves
+the background delay intact.
+
+Ordinarily an edit-triggered analysis waits for the document's median recent analysis
 time, bounded to 50-150 ms, and every further edit restarts the wait, so a
 typing burst is analysed once from its final text. When the edit exactly
 applies a compiler fix to the bytes on which it was issued, the edited
@@ -1134,7 +1255,7 @@ body can be incomplete without any semantic error. MIR checks only programs
 that parsed: borrow and lifetime diagnostics return once the parse error is
 fixed, and the parse error is never joined by an internal MIR error.
 
-The LSP also clears `lowerLibraryOnlyInstanceBodies`. A library-only
+The LSP normally clears `lowerLibraryOnlyInstanceBodies`. A library-only
 instance (a compiler-trusted declaration whose arguments name only
 compiler-trusted types) is analysed and its own diagnostics are reported; its
 callers depend only on its signature contract, so the editor does not need
@@ -1215,11 +1336,19 @@ that every imported module can be checked independently of the open file.
 The frontend still checks every body in the open file, including callers of
 an edited function. Changing an imported body selects a new preamble for
 dependent files. See "Trusted Prefix Preamble" in
-[semantic-analysis.md](semantic-analysis.md). No snapshot waits for a build: analysis and
+[semantic-analysis.md](semantic-analysis.md). Except on the large module opens
+described above, analysis and
 completion set `FrontendOptions::deferPreambleBuild`, so a snapshot whose
 import graph has no cached preamble is analysed without one (bounded
 analysis, which reports the same diagnostics) and hands the build to a
-dedicated preamble worker. A cold prefix analysed completely costs several
+dedicated preamble worker. On open, registration can hand off the deferred
+build while the foreground worker checks bodies if the prefix includes
+application imports and the loaded graph fits within the scheduling budget.
+Trusted-only prefixes keep the normal handoff to preserve first-edit
+library instance reuse. Larger graphs wait until the foreground check
+finishes to avoid overlapping their peak memory.
+The trace field `preambleAtRegistration` records this early handoff.
+A cold prefix analysed completely costs several
 times a bounded analysis of the file: for `import std` about 9 s against
 about 3 s, so the first diagnostics after opening a file or adding an import
 no longer wait for it. The worker runs one build at a time, newest first; it
@@ -1733,10 +1862,9 @@ GTI does not need C++ preambles/PCH, compile-command borrowing, macro
 spelling/expansion locations, background index shards, remote indexes,
 clangd-style full semantic translation-unit AST caches, or one worker per
 translation unit. The analysis pool is a fixed, small set of interchangeable
-workers, not a per-document scheduler. Its bounded exact-content parsed-unit reuse is narrower and
-contains no semantic records; the bounded instance reuse keeps only validated
-library-only instance deltas, never a translation unit's semantic model. Preserve the boundaries that allow measured
-evolution without importing those systems preemptively.
+workers. Parsed units, checked integer returns and library instance deltas
+each have their own admission rules. None of these caches retains a
+translation unit's semantic model.
 
 ### Foreign storage queries
 

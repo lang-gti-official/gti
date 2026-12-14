@@ -1,0 +1,13 @@
+// Cleanup may observe a view while the owner is still alive.
+import std.string;
+struct Label {
+  mut std::string_view text;
+  Label() : text("literal") {}
+  ~Label() { std::println(this.text); }
+};
+int main() {
+  std::string owner{"dynamic"};
+  mut Label label{};
+  label.text = owner.view();
+  return 0;
+}

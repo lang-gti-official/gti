@@ -1,0 +1,6 @@
+// The attribute takes no argument and does not apply to an enum; a class that
+// owns the enum, or a class in its payload, is marked instead.
+[[not_across_await(T)]] class Guard<T> {};  //~ ERROR GTI-P0001
+[[not_across_await]] enum class Choice { none };  //~ ERROR GTI-P0001 apply only to class
+
+int main() { return 0; }

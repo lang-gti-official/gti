@@ -96,6 +96,25 @@ An enum's actual payloads still discover the layouts they require. This keeps
 the concrete catalog closed even for a constraint-only generic call whose
 signature and body never create a value of its type argument.
 
+### Reusing a scalar return across revisions
+
+When two complete frontend requests share a `MirVerificationCache`, the
+second can restore the body of a discovered free function with one scalar
+return. Discovery, semantic lookup, parameter lowering and the decision to
+omit a body still run. The supported expression tree contains only matching
+`int` or `float` parameters, literals, grouping and built-in arithmetic.
+These leaves have no outgoing demands. Calls, conversions, generic instances,
+generated operands, cleanup, captures and loans take the normal path.
+
+The frontend compares configuration and source ownership, declaration and
+instance identity, expression shape, binding and value facts, ownership,
+places and local failure outcomes. Parameter reads must resolve to the same
+formal position. If adopting a preamble renumbers symbols, the frontend
+translates the corresponding parameter roots in both representations. Dense binding, statement and value ranges
+must still match. A hit binds the current syntax and place domain, restores
+the source index and advances the same ID ranges. No syntax owner is retained.
+An edit that moves a dense range can therefore cause a conservative miss.
+
 ### Reachable executable prefix
 
 Concrete analysis must cover every declaration, because instance reanalysis
@@ -187,7 +206,7 @@ lowered, so the callee, constructor and class instances only that body would
 request are not discovered, and a non-generic library-only function needs no
 primary body (no late demand). The instance is marked `bodyOmitted` and keeps
 only its parameter bindings and signature facts (return borrow summaries,
-ownerless-text facts, a constructor's complete borrow summary); a constructor
+published text relays, a constructor's complete borrow summary); a constructor
 keeps no initializers. MIR lowers it as a signature-only declaration (see
 [mir.md](mir.md)). `HirLoweringResult::omittedInstanceBodies`
 counts the omissions and `FrontendWorkMetrics::hirOmittedInstanceBodies`
@@ -364,6 +383,22 @@ borrowed and copied. HIR verification checks:
 - that every step belongs to the propagation's full expression;
 - the residual construction or conversion's selected identity, argument and type.
 
+In an async instance the plan also carries `exitWaits`, one wait for each
+task the exit cancels and awaits (RFC 0015, slice 3). Semantic analysis
+selects the waited bindings: locals and by-value parameters of the function
+whose task type has no open parameters and whose move state is definitely
+available at the `?`, latest declared first, each with the task's
+`await_cancel`, `await_suspend` and `await_resume` calls. It records an
+explicit move of each binding so MIR keeps its drop flag. `exitWaits` lists
+every cancel call (a read borrow of the binding, result discarded) and then
+every await (an ordinary `HirAwaitPlan` that moves the binding). The waits
+are source-less, are not operands of the propagation, and each is the sole
+root of its own full expression in the propagation's statement, so each ends
+its own loans and temporaries. HIR verification checks their count, order,
+selected calls, binding places and full expressions. A later wait source,
+such as a task group, adds entries in the same order rather than a second
+mechanism.
+
 Semantic analysis selects the direct path before consulting `std::from`, checks
 the selected conformance's constraints, and records its ordinary call and complete
 return dependency contract. HIR retains that call in `residualReturn`; MIR's
@@ -439,10 +474,10 @@ full-field construction declaration that is not a source-callable overload.
 Its transfers use the same ownership analysis as explicit moves, by retained
 compiler-generated expression identity rather than a public spelling match.
 HIR receives declaration-ordered, exactly typed inputs; omitted generic field
-defaults are concretely reanalyzed in their declaring class context. MIR uses
-the existing prepared-argument and `Construct` schedule, including rollback
-if evaluation of a later input fails. The C++ backend consumes those MIR slots
-and does not interpret designator names or AST field lists.
+defaults are concretely reanalyzed in their declaring class context.
+`HirCallPlan::designatedOrder` is a verified permutation of parameter indices
+in evaluation order, empty for identity. MIR uses this order when staging
+inputs and rolling back, retaining declaration order for `Construct` operands.
 
 Contextual collection lists retain a `ResolvedCollectionInfo`: the exact
 collection/element types and the selected `collection_init` and
@@ -1278,6 +1313,34 @@ un-sited. HIR still owns only compiler vocabulary and snapshot-local
 origin/propagation identity. It does not acquire artifact IDs, failure records,
 cleanup edges, or backend representation policy.
 
+### Async instances and await
+
+RFC 0015, slice 1. An async function instance keeps its call type as
+`returnType` (`std::task<T>`), sets `async`, and records the body's result
+type `T` as `asyncResultType`; its return statements produce `T`. When the
+program declares the scheduler's completion hook (the identity-bound
+`gti_internal::async_completed` of `std.async`), instance discovery enqueues
+it beside every async instance and records it as `asyncCompletionTarget`.
+
+Semantic analysis selects the `std::awaitable` conformance block (the
+concept is `std.async`'s) of the operand's concrete type and records the
+plan; HIR lowers it into ordinary values. An `Await` value's `HirAwaitPlan` names, in evaluation order:
+
+- `operand`: the awaited value. A temporary is owned in place; a named local
+  or by-value parameter is moved, and `movedPlace` is that place;
+- `waker`: an `AsyncCurrentWaker` value, the current frame's waker, which only
+  an await plan in an async instance references;
+- `suspend`: the call `await_suspend(operand&, waker)`, a read borrow of the
+  moved place or of the materialized temporary;
+- `resumeWaker`: a second `AsyncCurrentWaker` value, evaluated on the join
+  path, so no waker value crosses the suspension;
+- `resume`: the call `await_resume(operand, resumeWaker)`, which consumes the
+  moved local or a move out of the temporary and is the await's result.
+
+Both calls target the selected block's instances like any other call. HIR
+creates no suspension: MIR lowers the plan to a `Suspend` terminator when
+`suspend` reports true ([MIR async frames](mir.md#async-frames)).
+
 ## Optional Source Regions
 
 The opt-in `LexicalV1` source-debug profile preserves accepted semantic
@@ -1314,6 +1377,13 @@ as declaration metadata for MIR. It carries no per-value lifetime application,
 origin or region fact. Two instantiations that differ only in lifetime
 arguments are one instance. `GTI_COMPILER_VALIDATION` asserts erasure when HIR
 publishes an instance.
+
+The HIR model's verifier cross-checks a text-signature function's published
+text relays (`publishedTextFields`) against the semantic relay proof for the
+same source, declaration, expanded parameter types and program snapshot
+(`HIR text relay contract differs from its exact semantic signature and
+proof`). Since L-OWN-02 phase 4 it compares only those relays: ownerless
+parameter and field contracts no longer exist.
 
 ## Boundary
 

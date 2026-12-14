@@ -1,4 +1,4 @@
-// Stored view owner diagnostics: #379 a view of a named local owner names that owner.
+// Stored view owner diagnostics: a view of a named local owner may be stored in a local value that the owner outlives (L-OWN-02 phase 4).
 import std.filesystem;
 struct Metadata {
   Metadata() {}
@@ -8,6 +8,6 @@ struct Metadata {
 int main() {
   std::filesystem::path entry = std::filesystem::path("dir/file.txt");
   mut Metadata data{};
-  data.name = entry.view();  //~ ERROR GTI-S2045
+  data.name = entry.view();
   return 0;
 }

@@ -1,0 +1,20 @@
+// An implicit field constructor's static retention diagnostic points at its source input.
+import std.string;
+
+mut std::string_view kept = "";
+
+struct Sink {
+  int size;
+  implicit Sink(std::string_view value) : size(int(value.size())) { kept = value; }
+};
+
+struct Plan {
+  Sink sink;
+  Plan(std::string& path) : sink(path.view()) {}  //~ ERROR GTI-S2045
+};
+
+int main() {
+  std::string path{"text"};
+  Plan plan{path};
+  return 0;
+}

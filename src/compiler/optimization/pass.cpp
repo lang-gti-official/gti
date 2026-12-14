@@ -20,6 +20,9 @@ successors(const MirTerminator &terminator) {
   switch (terminator.kind) {
   case MirTerminatorKind::Goto:
   case MirTerminatorKind::ContinueFailure:
+  case MirTerminatorKind::Suspend:
+  case MirTerminatorKind::ResumeDispatch:
+  case MirTerminatorKind::SuspendReturn:
     result.push_back(terminator.target);
     break;
   case MirTerminatorKind::Branch:

@@ -1,0 +1,6 @@
+// A required reference must have an explicit designator.
+struct Reader { int& value; bool flag = true; };
+int main() {
+  Reader reader{.flag = false};  //~ ERROR GTI-S2091
+  return 0;
+}

@@ -1,0 +1,9 @@
+// A qualified bare invocation accepts empty groups and ordinary postfix operations.
+//@ run-pass
+import std.string;
+
+bool check() {
+  return std::concat! {}.size() == 0 && std::concat! {"a", "b"}[1] == 'b';
+}
+
+int main() { return check() ? 0 : 1; }

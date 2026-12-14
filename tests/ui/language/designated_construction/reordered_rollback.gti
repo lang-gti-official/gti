@@ -1,0 +1,17 @@
+// A failing first-declared field drops prepared owners in reverse evaluation order.
+//@ run-fail
+//@ exit-code: 70
+//@ stdout: 2
+//@ stdout: 3
+//@ stderr-contains: division_by_zero
+struct Token {
+  int id;
+  Token(int n) : id(n) {}
+  ~Token() { std::println(this.id); }
+};
+struct Slots { int number; Token left; Token right; };
+int fail(int divisor) { return 1 / divisor; }
+int main() {
+  Slots pair{.right = Token(3), .left = Token(2), .number = fail(0)};
+  return pair.number;
+}

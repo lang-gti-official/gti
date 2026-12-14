@@ -1,0 +1,558 @@
+export module async.pool;
+
+// <std/async/pool> -- tasks on several threads. A pool starts worker threads,
+// each with a scheduler of its own, and hands each job to the worker with the
+// fewest. A job is an async callable: it starts on its worker and stays there,
+// so what it was given and what it returns cross threads, and its tasks never
+// do.
+//
+// Each worker receives its jobs, type-erased, on a channel, and runs them in a
+// task group. A job whose result is awaited carries two signals: `done`, which
+// its worker posts when the result is there, and `stop`, which the awaiting
+// task posts when it is asked to cancel.
+//
+// Requires the concurrent execution profile, like std::thread.
+
+#if target.os == "windows"
+#error "std/async/pool is not yet available on Windows."
+#endif
+
+import std.async;
+import std.async.channel;
+import std.atomic;
+import std.memory;
+import std.meta;
+import std.mutex;
+import std.optional;
+import std.thread;
+import std.utility;
+import std.vector;
+import "../detail/tcp_readiness.gti";
+
+namespace gti_internal {
+namespace runtime {
+extern "C" {
+uint32_t gti_rt_thread_processors_v1();
+}
+}
+}
+
+export namespace std::async {
+  /// Why a pool did not run a job to its end: a failure ended one of its
+  /// workers. The failure is raised again when the pool is destroyed.
+  enum class pool_errc { failed };
+}
+
+namespace gti_internal {
+  // What the pool and its workers share.
+  export struct async_pool_state {
+    std::atomic<bool> failed{false};
+    // The worker at which the pool starts to look for one.
+    std::atomic<uint64_t> turn{uint64_t(0)};
+    async_pool_state() = default;
+  };
+
+  // A job on its way to a worker, which calls it there.
+  export [[transfer]] interface async_pool_target {
+    void operator()() &&;
+  };
+
+  export class async_pool_start {
+    mut std::unique_ptr<gti_internal::async_pool_target> target;
+
+  public:
+    async_pool_start(std::unique_ptr<gti_internal::async_pool_target> target)
+        : target(std::move(target)) {}
+    async_pool_start(async_pool_start& other) = delete;
+    async_pool_start(async_pool_start&& other) = default;
+    void operator()() && { std::move(*this.target)(); }
+    static async_pool_start of<J>(J job) {
+      return async_pool_start(std::upcast_unique<gti_internal::async_pool_target, J>(
+          std::make_unique<J>(std::move(job))));
+    }
+  };
+
+  // The worker that this thread is: its unfinished jobs, as its pool counts
+  // them, and the `done` signals of those whose results are awaited (0 marks
+  // a free place).
+  thread_local mut std::shared_ptr<std::atomic<int64_t>> async_pool_load{};
+  thread_local mut std::vector<uint64_t> async_pool_awaited{};
+  thread_local mut std::vector<std::size_t> async_pool_places{};
+
+  export std::size_t async_pool_enroll(uint64_t done) {
+    if (async_pool_places.empty()) {
+      async_pool_awaited.push_back(done);
+      return async_pool_awaited.size() - 1;
+    }
+    std::size_t place = async_pool_places[async_pool_places.size() - 1];
+    async_pool_places.pop_back();
+    async_pool_awaited[place] = done;
+    return place;
+  }
+
+  export void async_pool_withdraw(std::size_t place) {
+    async_pool_awaited[place] = 0;
+    async_pool_places.push_back(place);
+  }
+
+  export void async_pool_job_finished() {
+    [[discard]] async_pool_load->fetch_sub_wrapping(int64_t(1), std::memory_order_relaxed());
+    gti_internal::async_pool_reap();
+  }
+
+  // Goes with a job whose result is awaited, and ends its signals when the
+  // job has finished or will never start.
+  export [[unsafe_transfer, no_share]] class async_pool_ticket {
+    uint64_t done;
+    uint64_t stop;
+
+  public:
+    async_pool_ticket(uint64_t done, uint64_t stop) : done(done), stop(stop) {}
+    async_pool_ticket(async_pool_ticket& other) = delete;
+    async_pool_ticket(async_pool_ticket&& other) = default;
+    uint64_t done_signal() { return this.done; }
+    uint64_t stop_signal() { return this.stop; }
+    ~async_pool_ticket() {
+      gti_internal::runtime::gti_rt_tcp_reactor_signal_drop_v1(this.stop);
+      gti_internal::runtime::gti_rt_tcp_reactor_signal_post_v1(this.done);
+    }
+  };
+
+  // Part of a worker's thread: a failure in a job destroys this, but neither
+  // the thread's stack nor the other jobs. However the worker ends, this
+  // reports it and wakes the tasks that await jobs here.
+  export [[unsafe_transfer, no_share]] class async_pool_watch {
+    std::shared_ptr<gti_internal::async_pool_state> state;
+    uint64_t ended;
+    mut bool finished = false;
+
+  public:
+    async_pool_watch(std::shared_ptr<gti_internal::async_pool_state> state, uint64_t ended)
+        : state(std::move(state)), ended(ended) {}
+    async_pool_watch(async_pool_watch& other) = delete;
+    async_pool_watch(async_pool_watch&& other) = default;
+    void finish() mut { this.finished = true; }
+    ~async_pool_watch() {
+      if (!this.finished) {
+        this.state->failed.store(true);
+        for (mut std::size_t i = 0; i < async_pool_awaited.size(); i++) {
+          gti_internal::runtime::gti_rt_tcp_reactor_signal_post_v1(async_pool_awaited[i]);
+        }
+      }
+      gti_internal::runtime::gti_rt_tcp_reactor_signal_post_v1(this.ended);
+    }
+  };
+
+  // The jobs' side of a pool's signals, dropped with it.
+  export class async_pool_signals {
+    mut std::vector<uint64_t> list{};
+
+  public:
+    async_pool_signals() = default;
+    async_pool_signals(async_pool_signals& other) = delete;
+    async_pool_signals(async_pool_signals&& other) = default;
+    uint64_t create() mut {
+      uint64_t signal = gti_internal::runtime::gti_rt_tcp_reactor_signal_create_v1();
+      this.list.push_back(signal);
+      return signal;
+    }
+    uint64_t get(std::size_t index) { return this.list[index]; }
+    void post() {
+      for (mut std::size_t i = 0; i < this.list.size(); i++) {
+        gti_internal::runtime::gti_rt_tcp_reactor_signal_post_v1(this.list[i]);
+      }
+    }
+    ~async_pool_signals() {
+      for (mut std::size_t i = 0; i < this.list.size(); i++) {
+        gti_internal::runtime::gti_rt_tcp_reactor_signal_drop_v1(this.list[i]);
+      }
+    }
+  };
+
+  async expected<void, std::async::wait_error> async_pool_signalled(uint64_t signal) {
+    return await gti_internal::async_signal_wait(signal, uint64_t(0));
+  }
+
+  // Waits for `task`, which is asked to cancel if `signal` is posted first.
+  async T async_pool_until_signal<T>(std::task<T> task, uint64_t signal) {
+    if (!gti_internal::async_waker_done(gti_internal::async_task_frame(task))) {
+      std::task<expected<void, std::async::wait_error>> posted = async_pool_signalled(signal);
+      bool finished = await gti_internal::async_select(
+          gti_internal::async_task_frame(task),
+          gti_internal::async_task_frame(posted));
+      if (finished) {
+        [[discard]] await std::async::cancel(std::move(posted));
+      } else {
+        expected<void, std::async::wait_error> stop = await std::move(posted);
+        // Else this task was asked itself, and so was `task`.
+        if (stop) {
+          return await std::async::cancel(std::move(task));
+        }
+      }
+    }
+    return await std::move(task);
+  }
+
+  async void async_pool_cancel_on(uint64_t signal) {
+    auto posted = await gti_internal::async_signal_wait(signal, uint64_t(0));
+    if (posted) {
+      gti_internal::async_pool_cancel();
+    }
+  }
+
+  // A worker's main task: starts each job it receives, and ends when the
+  // pool has closed the channel and every job has finished.
+  export async void async_pool_serve(
+      mut std::async::receiver<gti_internal::async_pool_start>& inbox, uint64_t cancel) {
+    mut std::async::task_group<void> jobs{};
+    gti_internal::async_pool_enter<void>(jobs);
+    auto cancelling = async_pool_cancel_on(cancel);
+    while (true) {
+      auto got = await inbox.receive();
+      if (!got) {
+        break;
+      }
+      gti_internal::async_pool_start start = std::move(got).value();
+      std::move(start)();
+    }
+    await std::move(jobs);
+    await std::async::cancel(std::move(cancelling));
+  }
+
+  export void async_pool_begin(std::shared_ptr<std::atomic<int64_t>> load) {
+    async_pool_load = std::move(load);
+  }
+
+  // Waits for the worker to end.
+  export async void async_pool_ended(uint64_t ended, uint64_t cancel) {
+    gti_internal::async_job_started();
+    [[discard]] await gti_internal::async_signal_wait(ended, cancel);
+    gti_internal::async_job_finished();
+  }
+
+  // A job whose result nothing awaits, on its worker. This frame holds the
+  // callable while its task runs.
+  export async void async_pool_spawned<F>(F job) {
+    await std::move(job)();
+    gti_internal::async_pool_job_finished();
+  }
+  export async void async_pool_spawned<F, A>(F job, A argument) {
+    await std::move(job)(std::move(argument));
+    gti_internal::async_pool_job_finished();
+  }
+
+  // Where a job's worker leaves its result. The last of its two holders, the
+  // job and the task that awaits it, destroys it.
+  export class async_pool_result<R> {
+    std::shared_ptr<std::mutex<std::optional<expected<R, std::async::pool_errc>>>> slot;
+
+  public:
+    async_pool_result()
+        : slot(std::make_shared<std::mutex<std::optional<expected<R, std::async::pool_errc>>>>(
+              std::optional<expected<R, std::async::pool_errc>>())) {}
+    async_pool_result(
+        std::shared_ptr<std::mutex<std::optional<expected<R, std::async::pool_errc>>>> slot)
+        : slot(std::move(slot)) {}
+    async_pool_result(async_pool_result<R>& other) = delete;
+    async_pool_result(async_pool_result<R>&& other) = default;
+    async_pool_result<R> clone() { return async_pool_result<R>(this.slot.clone()); }
+
+    void put(expected<R, std::async::pool_errc> value) {
+      mut auto guard = this.slot->lock();
+      guard.get() = std::optional<expected<R, std::async::pool_errc>>(std::move(value));
+    }
+
+    expected<R, std::async::pool_errc> take()
+      requires std::relocatable<std::optional<expected<R, std::async::pool_errc>>> {
+      mut std::optional<expected<R, std::async::pool_errc>> taken{};
+      {
+        mut auto guard = this.slot->lock();
+        std::swap(taken, guard.get());
+      }
+      if (!taken.has_value()) {
+        return unexpected(std::async::pool_errc::failed);
+      }
+      return std::move(taken).value();
+    }
+  };
+
+  // Waits for a job on a worker to leave its result.
+  export async expected<R, std::async::pool_errc> async_pool_waited<R>(
+      gti_internal::async_pool_result<R> result, uint64_t done, uint64_t stop)
+    requires std::relocatable<std::optional<expected<R, std::async::pool_errc>>> {
+    gti_internal::async_job_started();
+    [[discard]] await gti_internal::async_signal_wait(done, stop);
+    gti_internal::async_job_finished();
+    return result.take();
+  }
+
+  // A job whose result is awaited, on its worker. This frame holds the
+  // callable while its task runs.
+  async R async_pool_call<F, R>(F job) { return await std::move(job)(); }
+  async R async_pool_call<F, A, R>(F job, A argument) { return await std::move(job)(std::move(argument)); }
+  async void async_pool_answer<R>(std::task<R> job, gti_internal::async_pool_result<R> result,
+                                  uint64_t stop) {
+    if constexpr (std::meta::type<R>().is_void()) {
+      await async_pool_until_signal(std::move(job), stop);
+      result.put(expected<R, std::async::pool_errc>());
+    } else {
+      R value = await async_pool_until_signal(std::move(job), stop);
+      result.put(expected<R, std::async::pool_errc>(std::move(value)));
+    }
+  }
+  export async void async_pool_answered<F, R>(F job, gti_internal::async_pool_result<R> result,
+                                              gti_internal::async_pool_ticket ticket) {
+    std::size_t place = gti_internal::async_pool_enroll(ticket.done_signal());
+    await async_pool_answer(async_pool_call<F, R>(std::move(job)), std::move(result),
+                            ticket.stop_signal());
+    gti_internal::async_pool_withdraw(place);
+    gti_internal::async_pool_job_finished();
+  }
+  export async void async_pool_answered<F, A, R>(F job, A argument,
+                                                 gti_internal::async_pool_result<R> result,
+                                                 gti_internal::async_pool_ticket ticket) {
+    std::size_t place = gti_internal::async_pool_enroll(ticket.done_signal());
+    await async_pool_answer(async_pool_call<F, A, R>(std::move(job), std::move(argument)),
+                            std::move(result), ticket.stop_signal());
+    gti_internal::async_pool_withdraw(place);
+    gti_internal::async_pool_job_finished();
+  }
+
+  export class async_pool_spawn<std::transferable F>
+      : public gti_internal::async_pool_target {
+    mut F job;
+
+  public:
+    async_pool_spawn(F job) : job(std::move(job)) {}
+    async_pool_spawn(async_pool_spawn<F>& other) = delete;
+    async_pool_spawn(async_pool_spawn<F>&& other) = default;
+    void operator()() && override {
+      gti_internal::async_pool_add<void>(
+          gti_internal::async_pool_spawned(std::move(this.job)));
+    }
+  };
+
+  export class async_pool_spawn_with<std::transferable F, std::transferable A>
+      : public gti_internal::async_pool_target {
+    mut F job;
+    mut A argument;
+
+  public:
+    async_pool_spawn_with(F job, A argument) : job(std::move(job)), argument(std::move(argument)) {}
+    async_pool_spawn_with(async_pool_spawn_with<F, A>& other) = delete;
+    async_pool_spawn_with(async_pool_spawn_with<F, A>&& other) = default;
+    void operator()() && override {
+      gti_internal::async_pool_add<void>(gti_internal::async_pool_spawned(
+          std::move(this.job), std::move(this.argument)));
+    }
+  };
+
+  // pool::run requires every part of these to be transferable.
+  export [[unsafe_transfer]] class async_pool_run<F, R>
+      : public gti_internal::async_pool_target {
+    mut F job;
+    mut gti_internal::async_pool_result<R> result;
+    mut gti_internal::async_pool_ticket ticket;
+
+  public:
+    async_pool_run(F job, gti_internal::async_pool_result<R> result, gti_internal::async_pool_ticket ticket)
+        : job(std::move(job)), result(std::move(result)), ticket(std::move(ticket)) {}
+    async_pool_run(async_pool_run<F, R>& other) = delete;
+    async_pool_run(async_pool_run<F, R>&& other) = default;
+    void operator()() && override {
+      gti_internal::async_pool_add<void>(gti_internal::async_pool_answered(
+          std::move(this.job), std::move(this.result), std::move(this.ticket)));
+    }
+  };
+
+  export [[unsafe_transfer]] class async_pool_run_with<F, A, R>
+      : public gti_internal::async_pool_target {
+    mut F job;
+    mut A argument;
+    mut gti_internal::async_pool_result<R> result;
+    mut gti_internal::async_pool_ticket ticket;
+
+  public:
+    async_pool_run_with(F job, A argument, gti_internal::async_pool_result<R> result, gti_internal::async_pool_ticket ticket)
+        : job(std::move(job)), argument(std::move(argument)), result(std::move(result)), ticket(std::move(ticket)) {}
+    async_pool_run_with(async_pool_run_with<F, A, R>& other) = delete;
+    async_pool_run_with(async_pool_run_with<F, A, R>&& other) = default;
+    void operator()() && override {
+      gti_internal::async_pool_add<void>(gti_internal::async_pool_answered(
+          std::move(this.job), std::move(this.argument), std::move(this.result), std::move(this.ticket)));
+    }
+  };
+}
+
+export namespace std::async::detail {
+  // What a worker's thread runs.
+  class pool_worker {
+    mut std::async::receiver<gti_internal::async_pool_start> inbox;
+    std::shared_ptr<std::atomic<int64_t>> load;
+    uint64_t cancel;
+    // Last, so that it reports a failure before the inbox drops its jobs.
+    mut gti_internal::async_pool_watch watch;
+
+  public:
+    pool_worker(std::async::receiver<gti_internal::async_pool_start> inbox,
+                std::shared_ptr<std::atomic<int64_t>> load, uint64_t cancel,
+                gti_internal::async_pool_watch watch)
+        : inbox(std::move(inbox)), load(std::move(load)), cancel(cancel),
+          watch(std::move(watch)) {}
+    pool_worker(pool_worker& other) = delete;
+    pool_worker(pool_worker&& other) = default;
+
+    void operator()() mut {
+      gti_internal::async_pool_begin(this.load.clone());
+      std::async::run(gti_internal::async_pool_serve(this.inbox, this.cancel));
+      this.watch.finish();
+    }
+  };
+}
+
+export namespace std::async {
+  /// Worker threads that run async jobs. `spawn` starts a job on the worker
+  /// with the fewest unfinished ones, and `run` also returns its result. A
+  /// pool is used by the thread that started it. Destroying it blocks that
+  /// thread until every job has finished; `close` waits without blocking.
+  class pool {
+    // In order of construction: the workers must be joined, after their
+    // channels are closed, before what they use is destroyed.
+    std::shared_ptr<gti_internal::async_pool_state> state;
+    mut gti_internal::async_pool_signals ended{};
+    mut gti_internal::async_pool_signals cancels{};
+    mut std::vector<std::unique_ptr<std::thread>> threads{};
+    mut std::vector<std::shared_ptr<std::atomic<int64_t>>> loads{};
+    mut std::vector<std::async::sender<gti_internal::async_pool_start>> inboxes{};
+
+    pool() : state(std::make_shared<gti_internal::async_pool_state>()) {}
+
+    expected<void, std::thread_errc> add_worker() mut {
+      mut auto ends = std::async::make_channel<gti_internal::async_pool_start>();
+      auto load = std::make_shared<std::atomic<int64_t>>(int64_t(0));
+      gti_internal::async_pool_watch watch{this.state.clone(), this.ended.create()};
+      std::async::detail::pool_worker worker{std::move(ends.rx), load.clone(),
+                                             this.cancels.create(), std::move(watch)};
+      auto started = std::thread::start(std::move(worker));
+      if (!started) {
+        return unexpected(started.error());
+      }
+      this.threads.push_back(std::make_unique<std::thread>(std::move(started).value()));
+      this.loads.push_back(std::move(load));
+      this.inboxes.push_back(std::move(ends.tx));
+      return;
+    }
+
+    // Hands `start` to the worker with the fewest jobs, taking turns.
+    bool send(gti_internal::async_pool_start start) {
+      if (this.state->failed.load()) {
+        return false;
+      }
+      std::size_t count = this.loads.size();
+      std::size_t first =
+          std::size_t(this.state->turn.fetch_add_wrapping(uint64_t(1), std::memory_order_relaxed()) % uint64_t(count));
+      mut std::size_t chosen = first;
+      mut int64_t fewest = this.loads[first]->load(std::memory_order_relaxed());
+      for (mut std::size_t i = 1; i < count && fewest > 0; i++) {
+        std::size_t index = (first + i) % count;
+        int64_t jobs = this.loads[index]->load(std::memory_order_relaxed());
+        if (jobs < fewest) {
+          fewest = jobs;
+          chosen = index;
+        }
+      }
+      [[discard]] this.loads[chosen]->fetch_add_wrapping(int64_t(1), std::memory_order_relaxed());
+      return this.inboxes[chosen].send(std::move(start)).has_value();
+    }
+
+  public:
+    pool(pool& other) = delete;
+    pool(pool&& other) = default;
+
+    /// Starts a pool of `threads` workers, at least one.
+    static expected<pool, std::thread_errc> start(uint32_t threads) {
+      mut pool started{};
+      for (mut uint32_t i = 0; i < threads || i == 0; i++) {
+        auto added = started.add_worker();
+        if (!added) {
+          return unexpected(added.error());
+        }
+      }
+      return std::move(started);
+    }
+
+    /// Starts a pool with a worker for each processor.
+    static expected<pool, std::thread_errc> start() {
+      return start(gti_internal::runtime::gti_rt_thread_processors_v1());
+    }
+
+    /// How many workers the pool has.
+    uint32_t size() { return uint32_t(this.loads.size()); }
+
+    /// Starts `job`, an async callable without a result, on a worker. Returns
+    /// at once. The callable must be movable to another thread.
+    expected<void, pool_errc> spawn<std::transferable F>(F job) {
+      if (!this.send(gti_internal::async_pool_start::of(
+              gti_internal::async_pool_spawn<F>(std::move(job))))) {
+        return unexpected(pool_errc::failed);
+      }
+      return;
+    }
+
+    /// `spawn` of a job that is given `argument`, which must be movable to
+    /// another thread.
+    expected<void, pool_errc> spawn<std::transferable F, std::transferable A>(F job, A argument) {
+      if (!this.send(gti_internal::async_pool_start::of(
+              gti_internal::async_pool_spawn_with<F, A>(std::move(job), std::move(argument))))) {
+        return unexpected(pool_errc::failed);
+      }
+      return;
+    }
+
+    /// Starts `job`, an async callable, on a worker, and returns a task that
+    /// waits for its result. The task owns what it waits for, so it can join a
+    /// task group.
+    std::task<expected<std::awaitable<std::meta::callable_return_type<F>>::result_type, pool_errc>> run<std::transferable F>(F job)
+      requires std::awaitable<std::meta::callable_return_type<F>> &&
+               std::transferable<gti_internal::async_pool_result<std::awaitable<std::meta::callable_return_type<F>>::result_type>> &&
+               std::relocatable<std::optional<expected<std::awaitable<std::meta::callable_return_type<F>>::result_type, pool_errc>>> {
+      gti_internal::async_pool_result<std::awaitable<std::meta::callable_return_type<F>>::result_type> result{};
+      uint64_t done = gti_internal::runtime::gti_rt_tcp_reactor_signal_create_v1();
+      uint64_t stop = gti_internal::runtime::gti_rt_tcp_reactor_signal_create_v1();
+      [[discard]] this.send(gti_internal::async_pool_start::of(gti_internal::async_pool_run<
+          F, std::awaitable<std::meta::callable_return_type<F>>::result_type>(
+          std::move(job), result.clone(), gti_internal::async_pool_ticket(done, stop))));
+      return gti_internal::async_pool_waited(std::move(result), done, stop);
+    }
+
+    /// `run` of a job that is given `argument`.
+    std::task<expected<std::awaitable<std::meta::callable_return_type<F>>::result_type, pool_errc>> run<std::transferable F, std::transferable A>(F job, A argument)
+      requires std::awaitable<std::meta::callable_return_type<F>> &&
+               std::transferable<gti_internal::async_pool_result<std::awaitable<std::meta::callable_return_type<F>>::result_type>> &&
+               std::relocatable<std::optional<expected<std::awaitable<std::meta::callable_return_type<F>>::result_type, pool_errc>>> {
+      gti_internal::async_pool_result<std::awaitable<std::meta::callable_return_type<F>>::result_type> result{};
+      uint64_t done = gti_internal::runtime::gti_rt_tcp_reactor_signal_create_v1();
+      uint64_t stop = gti_internal::runtime::gti_rt_tcp_reactor_signal_create_v1();
+      [[discard]] this.send(gti_internal::async_pool_start::of(gti_internal::async_pool_run_with<
+          F, A, std::awaitable<std::meta::callable_return_type<F>>::result_type>(
+          std::move(job), std::move(argument), result.clone(),
+          gti_internal::async_pool_ticket(done, stop))));
+      return gti_internal::async_pool_waited(std::move(result), done, stop);
+    }
+
+    /// Asks every unfinished job to cancel, and every later one as it starts.
+    void cancel() { this.cancels.post(); }
+
+    /// Waits until every job has finished, then ends the workers. A request
+    /// to cancel the waiting task passes on to the jobs.
+    static async void close(pool workers) {
+      mut pool closing = std::move(workers);
+      closing.inboxes.clear();
+      mut std::async::task_group<void> ends{};
+      for (mut std::size_t i = 0; i < closing.threads.size(); i++) {
+        ends.spawn(gti_internal::async_pool_ended(closing.ended.get(i), closing.cancels.get(i)));
+      }
+      await std::move(ends);
+    }
+  };
+}

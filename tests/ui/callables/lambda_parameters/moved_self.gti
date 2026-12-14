@@ -1,0 +1,22 @@
+// A consuming method can attach a callback while forwarding its receiver.
+import std.utility;
+struct Event { int n; Event(int v) : n(v) {} };
+struct Window { mut int clicks; Window(int v) : clicks(v) {} };
+concept Click<F> = requires(F& callback, Event event, mut Window& window) {
+  { callback(event, window) } -> void;
+};
+struct Button {
+  Button() = default;
+  Button on_click<F>(mut Window& w, F callback) && requires Click<F> {
+    Event e{42};
+    callback(e, w);
+    return std::move(this);
+  }
+  Button forward(mut Window& w) && { return std::move(this).on_click(w, [](event, mut &window) { window.clicks += event.n; }); }
+};
+int main() {
+  mut Window w{0};
+  Button b{};
+  Button c = std::move(b).forward(w);
+  return w.clicks - 42;
+}

@@ -58,4 +58,16 @@ void dropped() {
   cell.value = 4; //~ ERROR GTI-S2017
 }
 
+Maybe choose(Cell& cell, bool empty) {
+  if (empty) return Maybe::none;
+  return lock(cell);
+}
+
+int conditional(bool empty) {
+  mut Cell cell{};
+  auto maybe = choose(cell, empty);
+  cell.value = 4; //~ ERROR GTI-S2017
+  return read(maybe);
+}
+
 int main() { return constructed() + returned() + matched(); }

@@ -1,0 +1,14 @@
+// A status address does not discharge a retained text dependency.
+import std.string;
+extern "C" { c_string probe(c_string input, c_int* status); }
+
+int main() {
+  mut std::string owner{"some text"};
+  mut c_int status = 0;
+  unsafe {
+    auto result = probe(owner.c_string(), &status);
+    if (status != 0) return 1;
+    owner.clear();  //~ ERROR GTI-S2017
+    return result == nullptr ? 1 : 0;
+  }
+}

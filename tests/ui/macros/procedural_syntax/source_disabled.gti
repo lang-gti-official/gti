@@ -1,0 +1,20 @@
+// A guarded re-export supplies syntax in a disabled branch but no executable body.
+//@ define: HEADLESS
+// --- main.gti
+import "bridge.gti";
+#ifndef HEADLESS
+int label() { return view! { Don't miss Café ☕ {unknown} }; }
+#endif
+int main() { return 0; }
+// --- bridge.gti
+export module bridge;
+export import "library.gti";
+// --- library.gti
+export module library;
+import std.syntax;
+#ifndef HEADLESS
+using Input = std::syntax::source;
+export #macro(proc) std::syntax::expr view(Input input) {
+  return missing_helper(input);
+}
+#endif

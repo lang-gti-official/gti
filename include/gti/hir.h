@@ -4,6 +4,7 @@
 #include "gti/concurrency.h"
 #include "gti/diagnostic.h"
 #include "gti/hir_instance_index.h"
+#include "gti/optional_payload.h"
 #include "gti/semantic_model.h"
 #include "gti/target.h"
 #include <map>
@@ -109,6 +110,11 @@ enum class HirValueKind {
   MemberSet,
   Unary,
   Variable,
+  // Prefix `await` (draft RFC 0015); its steps are in `HirValue::await`.
+  Await,
+  // The current async frame's waker, the await_suspend argument. Only an
+  // await plan in an async instance references one.
+  AsyncCurrentWaker,
 };
 
 enum class HirStatementKind {
@@ -176,6 +182,9 @@ struct HirCallArgument {
 struct HirCallPlan {
   std::optional<HirCallReceiver> receiver;
   std::vector<HirCallArgument> arguments;
+  // Only a reordered designated constructor has a non-identity schedule.
+  // The arguments themselves remain indexed by the constructor signature.
+  std::vector<std::size_t> designatedOrder;
 };
 
 struct HirPackFoldElement {
@@ -198,6 +207,13 @@ struct HirPackExpansionElement {
 // through a move of that place (`movedPlace`), and a named place by copy.
 // `residualReturn` constructs the enclosing return value from the residual;
 // zero means the residual is that value itself.
+//
+// `exitWaits` runs on the residual path of an async function after the `?`
+// expression's temporaries end and before its scopes are left (RFC 0015 Q4):
+// first one await_cancel call per task binding semantics selected, then one
+// source-less await of each binding's move, both in that reverse declaration
+// order. Each is the root of its own full expression, so an await's result
+// is destroyed at once. They are not operands of the propagation.
 struct HirPropagationPlan {
   HirValueId operand = 0;
   HirValueId movedPlace = 0;
@@ -206,6 +222,25 @@ struct HirPropagationPlan {
   HirValueId residual = 0;
   HirValueId residualReturn = 0;
   bool consumesOperand = false;
+  std::vector<HirValueId> exitWaits;
+};
+
+// Prefix `await` through `std::awaitable` (draft RFC 0015). The operand is
+// owned by the await: a temporary in place, or a named local through its move
+// (`movedPlace`). `suspend` borrows it with the frame's `waker` and reports
+// whether the frame must suspend; `resume` consumes it with the frame's
+// `resumeWaker`, a second read of the frame's identity on the join path, and
+// is the await's result. Both are ordinary calls of the selected block.
+struct HirAwaitPlan {
+  HirValueId operand = 0;
+  HirValueId movedPlace = 0;
+  HirValueId waker = 0;
+  HirValueId suspend = 0;
+  HirValueId resumeWaker = 0;
+  HirValueId resume = 0;
+  // Where a failure report says the frame waits: the `await`, or the `?`
+  // whose exit generated this wait.
+  CallerLocationOrigin location;
 };
 
 struct HirValue {
@@ -228,9 +263,10 @@ struct HirValue {
   std::optional<ConstantValue> constant;
   bool programConstantSubstitution = false;
   IntrinsicKind intrinsic = IntrinsicKind::None;
-  std::optional<SemanticIntrinsicCallContractProof> intrinsicCallContractProof;
+  OptionalPayload<SemanticIntrinsicCallContractProof>
+      intrinsicCallContractProof;
   // A runtime representation query names a type, never an object or loan.
-  std::optional<SemanticType> objectLayoutType;
+  OptionalPayload<SemanticType> objectLayoutType;
   // Checked source control-flow contracts, retained independently of the
   // backend's private status-returning failure convention.
   bool neverReturns = false;
@@ -238,8 +274,8 @@ struct HirValue {
       noNormalBorrowResultProof;
   bool tracksCaller = false;
   std::optional<CallerLocationOrigin> callerLocation;
-  std::optional<SemanticCallerLocationProof> callerLocationProof;
-  std::optional<SourceLocationLiteral> sourceLocation;
+  OptionalPayload<SemanticCallerLocationProof> callerLocationProof;
+  OptionalPayload<SourceLocationLiteral> sourceLocation;
   SynchronizationOperation synchronization;
   DefinedFailureOperation definedFailure;
   BorrowOriginKind borrowOrigin = BorrowOriginKind::None;
@@ -270,8 +306,9 @@ struct HirValue {
   CallDispatch dispatch = CallDispatch::Static;
   SemanticType dispatchOwner = SemanticType::Unknown;
   std::optional<HirValueId> receiver;
-  std::optional<HirCallPlan> callPlan;
-  std::optional<HirPropagationPlan> propagation;
+  OptionalPayload<HirCallPlan> callPlan;
+  OptionalPayload<HirPropagationPlan> propagation;
+  OptionalPayload<HirAwaitPlan> await;
   // Evaluations that must complete in order before this value begins, such
   // as a comma's left operand. Their results are discarded; they share the
   // enclosing full-expression lifetime, not a nested scope.
@@ -286,7 +323,7 @@ struct HirValue {
   std::optional<HirFunctionInstanceId> functionTarget;
   std::optional<HirFunctionInstanceId> functionPointerFunctionTarget;
   std::optional<HirLambdaId> functionPointerLambdaTarget;
-  std::optional<SemanticType> nativeCalleeType;
+  OptionalPayload<SemanticType> nativeCalleeType;
   std::optional<HirNativeCallbackAdapterId> nativeCallbackAdapter;
   std::optional<HirThreadTaskAdapterId> threadTaskAdapter;
   std::vector<HirThreadTaskAdapterId> scopedThreadTasks;
@@ -305,7 +342,7 @@ struct HirValue {
   std::optional<std::size_t> payloadIndex;
   std::optional<PayloadExtractionKind> payloadExtractionKind;
   std::optional<PlaceKey> place;
-  std::optional<OwnershipEvent> ownership;
+  OptionalPayload<OwnershipEvent> ownership;
   HirFullExpressionId fullExpression = 0;
   std::optional<HirDropObligationId> dropObligation;
 };
@@ -562,6 +599,8 @@ hirInitializerReachabilityBatch(
 
 struct HirLambda {
   HirLambdaId id = 0;
+  // Secondary signatures use the lexical closure's one capture environment.
+  std::optional<HirLambdaId> environment;
   LambdaId declaration = 0;
   const Lambda *source = nullptr;
   SemanticType type = SemanticType::Unknown;
@@ -578,6 +617,13 @@ struct HirLambda {
   BorrowOriginKind returnBorrowOrigin = BorrowOriginKind::None;
   std::size_t returnBorrowParameter = 0;
   AccessMode returnBorrowAccess = AccessMode::ReadOnly;
+  // An async lambda (RFC 0015 question 12). `returnType` is the call's
+  // std::task<T>, whose loans are the closure (origin Receiver) and
+  // `returnBorrowParameters`; the body returns asyncResultType = T.
+  bool async = false;
+  SemanticType asyncResultType = SemanticType::Unknown;
+  std::optional<HirFunctionInstanceId> asyncCompletionTarget;
+  std::vector<std::size_t> returnBorrowParameters;
   HirBody body;
 };
 
@@ -588,6 +634,8 @@ struct HirEnumerator {
   std::vector<SemanticType> payloadTypes;
   std::vector<SymbolId> payloadSymbols;
   std::vector<bool> payloadRequiresActiveCleanup;
+  // By payload: written `std::string_view<static>` (L-OWN-02).
+  std::vector<bool> payloadStaticText;
 };
 
 struct HirEnum {
@@ -609,6 +657,8 @@ struct HirClassField {
   std::optional<HirValueId> initializer;
   BindingInfo info;
   bool requiresActiveCleanup = false;
+  // Written `std::string_view<static>`: holds only ownerless text (L-OWN-02).
+  bool staticText = false;
 };
 
 struct HirBaseInstance {
@@ -727,9 +777,8 @@ struct HirFunctionInstance {
   std::vector<CompileTimeValue> valueArguments;
   SemanticType returnType = SemanticType::Unknown;
   std::vector<SemanticType> parameterTypes;
-  std::vector<std::size_t> ownerlessTextParameters;
-  std::vector<OwnerlessTextField> ownerlessTextFields;
   std::vector<PublishedTextField> publishedTextFields;
+  std::vector<DeclaredStore> declaredStores;
   // FunctionInfo::dependentTextReturn.
   bool dependentTextReturn = false;
   std::optional<SemanticOwnerlessTextContractProof> ownerlessTextContractProof;
@@ -748,6 +797,13 @@ struct HirFunctionInstance {
   bool restoresReferenceResult = false;
   std::vector<RestoredBorrowField> restoredBorrowFields;
   std::optional<OwnedPointeeProjection> ownedPointeeProjection;
+  // Draft RFC 0015: returnType is the call type std::task<T>; the body's
+  // return statements produce asyncResultType = T.
+  bool async = false;
+  SemanticType asyncResultType = SemanticType::Unknown;
+  // The scheduler's completion hook (FunctionInfo::asyncCompletion), when the
+  // program declares one: every completing frame calls it with itself.
+  std::optional<HirFunctionInstanceId> asyncCompletionTarget;
   HirBody body;
   // HIR omitted this library-only instance's body (see
   // `HirLoweringScope::omitLibraryOnlyBodies`): `body` holds only the
@@ -765,6 +821,9 @@ struct HirFunctionInstance {
   FunctionCodegenAttributes codegenAttributes;
   CThreadRuntimeOperation cThreadOperation = CThreadRuntimeOperation::None;
   bool threadConfinedCallback = false;
+  // Async slice 3: parameters named by [[unborrowed(...)]], ascending; each
+  // call's argument there carries no loan (MIR re-checks semantics).
+  std::vector<std::size_t> unborrowedParameters;
   ProcessMemoryRuntimeOperation processMemoryOperation =
       ProcessMemoryRuntimeOperation::None;
   LanguageLinkage linkage = LanguageLinkage::Gti;
@@ -1207,6 +1266,7 @@ struct HirLoweringScope {
   // other code, with the library location kept as related information.
   std::vector<std::string> trustedSources;
   HirExpressionCache *expressionCache = nullptr;
+  class LoweringReuse *reuse = nullptr;
   const class SourceGraph *packageGraph = nullptr;
   // Lower every constructor that a package could export, as every function
   // is. Other lowering waits for a construction.

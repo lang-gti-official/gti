@@ -1,0 +1,18 @@
+// Capture initialization runs once and later argument types share the updated field.
+//@ run-pass
+int tick(mut int& calls) {
+  calls += 1;
+  return 1;
+}
+int main() {
+  mut int n = 0;
+  mut auto next = [mut seen = tick(n)](x) {
+    seen += 1;
+    return seen;
+  };
+  int a = next(true);
+  int b = next(42);
+  int c = next(1);
+  if (n != 1 || a != 2 || b != 3) return 1;
+  return c - 4;
+}

@@ -133,6 +133,14 @@ generatedUniqueConstruction(const MirInstruction &instruction);
 [[nodiscard]] bool
 generatedDefaultConstruction(const MirInstruction &instruction);
 
+// Whether this call takes a finished task's result from its frame.
+[[nodiscard]] inline bool taskTake(const MirInstruction &instruction) {
+  return instruction.kind == MirInstructionKind::Call &&
+         instruction.intrinsic == IntrinsicKind::AsyncTaskTake &&
+         !instruction.functionTarget && !instruction.constructorTarget &&
+         !instruction.lambdaTarget && !instruction.bodyTarget;
+}
+
 // A passive union's one-input first-field initialization is independent of
 // generated default construction. Prove its exact concrete owner, overlapping
 // field layout, first field type and neutral construction metadata. This does
@@ -288,6 +296,14 @@ textAddressResultLoan(const MirBody &body, const MirInstruction &instruction,
 [[nodiscard]] bool referenceParameterContainsPlace(const MirBody &body,
                                                    const MirLoan &parameter,
                                                    MirPlaceId place);
+
+// A place rooted at a reference formal whose first indirection past the
+// formal's referent crosses one of `group`'s designated stored references,
+// followed only by fields and further indirections. The formal's entry Stored
+// group owns that referent and every reference it stores; the formal's own
+// Parameter loan does not contain it.
+[[nodiscard]] bool storedGroupReachesProjections(
+    const MirLoan &group, const std::vector<MirPlaceProjection> &projections);
 
 // Publish an exact runtime alias of an entry-reference dependency. A unique,
 // dominating initializer chain must establish its typed address, and the return

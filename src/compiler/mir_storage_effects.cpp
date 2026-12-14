@@ -464,6 +464,22 @@ MirVerificationResult analyzePersistentStorageEffects(
                        });
           });
     const auto inert = inertDrops(*node.body);
+    // An async body suspends after its await_suspend report: other code runs
+    // before it resumes, as if that call invoked an unknown GTI target.
+    std::set<MirInstructionId> suspensionReports;
+    for (const auto &block : node.body->blocks) {
+      const MirBlock *target =
+          block.terminator.kind == MirTerminatorKind::Branch
+              ? node.body->findBlock(block.terminator.target)
+              : nullptr;
+      if (target != nullptr &&
+          target->terminator.kind == MirTerminatorKind::Suspend &&
+          block.terminator.value &&
+          block.terminator.value->kind == MirOperandKind::Value)
+        if (const MirValue *report =
+                node.body->findValue(block.terminator.value->value))
+          suspensionReports.insert(report->definition);
+    }
     for (const auto &block : node.body->blocks) {
       if (!block.reachable)
         continue;
@@ -480,7 +496,8 @@ MirVerificationResult analyzePersistentStorageEffects(
                     ? instruction.threadLocalStorage
                     : 0,
             .unknown = unknownSourceInvocation(program, *node.body, instruction,
-                                               targets)};
+                                               targets) ||
+                       suspensionReports.contains(instruction.id)};
         const bool certified = certifiedDirectCall(program, instruction);
         if (certified &&
             program.checkedPackageDefinition(*instruction.functionTarget) &&

@@ -1,6 +1,6 @@
 // gti-test defaults for the single-file examples (tests/gti_test.cmake runs
 // them as check-pass tests; examples carry no `//@` directives).
-// --- 066-managed-threads.gti 076-scalar-atomics.gti 175-thread-local-storage.gti
+// --- 066-managed-threads.gti 076-scalar-atomics.gti 175-thread-local-storage.gti 204-async-http-and-processes.gti
 // These examples are built with --execution-profile concurrent.
 //@ execution-profile: concurrent
 // --- 065-mutable-ranges.gti

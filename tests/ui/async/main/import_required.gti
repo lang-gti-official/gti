@@ -1,0 +1,2 @@
+// 'async main' needs std.async, whose scheduler runs it.
+async int main() { return 0; }  //~ ERROR GTI-S2134 does not import

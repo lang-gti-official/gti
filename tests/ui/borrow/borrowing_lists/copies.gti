@@ -1,0 +1,42 @@
+// Elements copied from a parameter keep the caller's borrows.
+//@ run-pass
+import std.vector;
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+int indexed(std::vector<Reading>& readings) {
+  mut std::vector<Reading> copied{};
+  copied.push_back(readings[0]);
+  return copied[0].read();
+}
+int looped(std::vector<Reading>& readings) {
+  mut std::vector<Reading> copied{};
+  for (Reading& reading : readings)
+    copied.push_back(reading);
+  return copied[0].read();
+}
+int looped_by_value(std::vector<Reading>& readings) {
+  mut std::vector<Reading> copied{};
+  for (Reading reading : readings)
+    copied.push_back(reading);
+  return copied[0].read();
+}
+int cloned(std::vector<Reading>& readings) {
+  auto copied = readings.clone();
+  return copied[0].read();
+}
+
+int main() {
+  int value = 1;
+  mut std::vector<Reading> readings{};
+  readings.push_back(Reading(value));
+  if (indexed(readings) != 1 || looped(readings) != 1)
+    return 1;
+  return looped_by_value(readings) == 1 && cloned(readings) == 1 ? 0 : 2;
+}

@@ -12,10 +12,10 @@ class List {
 public:
   mut std::vector<std::string_view> items{};
   List() {}
-  void note(Note& note) mut { this.items.push_back(note.text()); } //~ ERROR GTI-S2045
+  void note(Note& note) mut { this.items.push_back(note.text()); } //~ ERROR GTI-S2017
   void local() mut {
     Note note{};
-    this.items.push_back(note.text()); //~ ERROR GTI-S2045
+    this.items.push_back(note.text()); //~ ERROR GTI-S2017
   }
   void add(std::string_view item) mut { this.items.push_back(item); }
 };

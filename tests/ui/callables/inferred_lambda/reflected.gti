@@ -1,0 +1,14 @@
+// Both a reference parameter and a reference-returning call infer a value result.
+import std.meta;
+
+int check<F>(F f, int& n) {
+  static_assert(std::meta::is_same<std::meta::callable_return_type<F>, int>());
+  return f(n);
+}
+
+int main() {
+  auto copy = [](int& value) { return value; };
+  auto relay = [](int& n) { return [](int& x) -> int& { return x; }(n); };
+  int n = 21;
+  return check(copy, n) + check(relay, n) - 42;
+}

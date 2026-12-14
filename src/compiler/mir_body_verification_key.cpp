@@ -244,7 +244,7 @@ public:
     if (value)
       write(*value);
   }
-  template <typename T> void write(const MirOptionalPayload<T> &value) {
+  template <typename T> void write(const OptionalPayload<T> &value) {
     write(value.has_value());
     if (value)
       write(*value);
@@ -445,8 +445,7 @@ private:
     fields(p.source(), p.contract());
   }
   void write(const SemanticOwnerlessTextContractProof &p) {
-    fields(p.source(), p.function(), p.parameters(), p.required(),
-           p.requiredFields(), p.published());
+    fields(p.source(), p.function(), p.parameters(), p.published());
     proofSnapshot(p.snapshot());
   }
   void write(const SemanticNoNormalBorrowResultProof &p) {

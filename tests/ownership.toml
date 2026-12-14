@@ -1076,6 +1076,8 @@ consumers = [
 area = "stdlib-memory-resources"
 paths = [
   "stdlib/std/memory.gti",
+  "tests/fixtures/shared_ownership_upcast.gti",
+  "tests/fixtures/weak_ownership_failure.gti",
   "stdlib/std/ref_cell.gti",
   "stdlib/std/resource.gti",
   "stdlib/std/resource_vector.gti",
@@ -1232,6 +1234,16 @@ consumers = [
   "native_packages",
   "module_discovery_lsp",
 ]
+
+[[area]]
+area = "background-release"
+risk = "system"
+paths = [
+  "include/gti/background_release.h",
+  "src/compiler/background_release.cpp",
+]
+owners = ["gti_unit_tests", "compiler_library_boundary"]
+consumers = ["cli_workflow", "project_cli_workflow"]
 
 [[area]]
 area = "driver-registry"
@@ -1557,6 +1569,12 @@ area = "unit-test-cases"
 paths = ["tests/unit/*.cpp"]
 owners = ["gti_unit_tests"]
 consumers = []
+
+[[area]]
+area = "llvm-case-context"
+paths = ["tests/llvm_case_context_test.py"]
+owners = ["llvm_case_context_controls"]
+consumers = ["llvm_coverage_evidence"]
 
 [[area]]
 area = "test-infrastructure"

@@ -1,0 +1,14 @@
+// Staging at the invocation does not expose later variables to generated identifiers.
+// --- main.gti
+import "hidden.gti";
+int main() { return lookup! {ignore}; }  //~ ERROR GTI-S2001
+
+// --- hidden.gti
+export module hidden;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr lookup(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  return std::syntax::parse(std::syntax::identifier("later", at));
+}
+int later = 42;

@@ -52,7 +52,12 @@ def verify(stage):
         roots = {p.relative_to(stdlib) for p in (stdlib / "std").rglob("*.gti")}
         # Assertions depend on consumer flags; package metadata is materialized
         # by the source loader for the consumer, never frozen into a stdlib bundle.
-        contextual = {Path("std/assert.gti"), Path("std/package.gti")}
+        # The async pool and blocking jobs start threads, which only a consumer
+        # built with the concurrent execution profile may do; HTTP and process
+        # I/O run on blocking jobs.
+        contextual = {Path("std/assert.gti"), Path("std/package.gti"),
+                      Path("std/async/blocking.gti"), Path("std/async/pool.gti"),
+                      Path("std/async/http.gti"), Path("std/async/process.gti")}
         if set(entries) != roots - contextual or not contextual <= roots:
             raise RuntimeError("the installed catalog must cover every non-contextual std module")
         bundles = root / "precompiled-stdlib"

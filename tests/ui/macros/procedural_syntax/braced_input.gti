@@ -1,0 +1,24 @@
+// Both forms pass the same braced text and preserve nested caller bindings.
+//@ run-pass
+// --- main.gti
+import "library.gti";
+
+int main() {
+  int value = 21;
+  auto first = quote! { <tag /* keep */ label="a"> {value} </tag> };
+  auto second = quote!({ <tag /* keep */ label="a"> {value} </tag> });
+  if (first != "{ <tag /* keep */ label=\"a\"> {value} </tag> }" ||
+      first != second) return 1;
+  return identity! { identity!({value}) } + identity!({identity!{value}}) - 42;
+}
+// --- library.gti
+export module library;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr quote(std::syntax::tokens input) {
+  auto origin = std::syntax::location(input, 0u64, 1u64);
+  return std::syntax::parse(std::syntax::string_literal(std::syntax::text(input), origin));
+}
+export #macro(proc) std::syntax::expr identity(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64));
+}

@@ -1,4 +1,4 @@
-// A constructor whose body stores a text parameter needs text that nothing owns.
+// A constructor retaining a view prevents replacement of its owner before the last use.
 import std.string;
 import std.vector;
 class Note {
@@ -16,7 +16,7 @@ public:
 int main() {
   mut Note note{};
   List fixed{"literal"};
-  List list{note.text()}; //~ ERROR GTI-S2045
-  note.body = std::string("changed");
+  List list{note.text()};
+  note.body = std::string("changed");  //~ ERROR GTI-S2017
   return int32_t(fixed.items.size() + list.items.size());
 }

@@ -1,0 +1,68 @@
+// One round schedules at most 64 of the tasks whose deadlines have passed,
+// so other tasks run between the batches. The ticker wakes first in the first
+// batch and then yields once a round.
+//@ slow
+//@ run-pass
+//@ stdout: tick 0: 63
+//@ stdout: tick 1: 64
+//@ stdout: tick 2: 64
+//@ stdout: tick 3: 9
+//@ stdout: in order
+import std.async;
+import std.chrono;
+import std.vector;
+
+thread_local mut bool in_order = true;
+thread_local mut int32_t woken = 0;
+thread_local mut int32_t tick = 0;
+thread_local mut std::vector<int32_t> per_tick{};
+
+async expected<void, std::async::wait_error> ticker(std::chrono::steady_time_point deadline) {
+  ?await std::async::sleep_until(deadline);
+  while (woken < 200) {
+    await std::async::yield_now();
+    tick += 1;
+    per_tick.push_back(0);
+  }
+  return;
+}
+
+async expected<void, std::async::wait_error> sleeper(
+    int32_t id, std::chrono::steady_time_point deadline) {
+  ?await std::async::sleep_until(deadline);
+  if (woken != id) {
+    in_order = false;
+  }
+  woken += 1;
+  per_tick[uint64_t(tick)] += 1;
+  return;
+}
+
+async expected<void, std::async::wait_error> all() {
+  auto deadline = std::chrono::steady_time_point(std::chrono::nanoseconds(
+      std::async::now().time_since_origin().count() + 1000000000));
+  per_tick.push_back(0);
+  auto ticking = ticker(deadline);
+  mut std::async::task_group<expected<void, std::async::wait_error>> sleepers{};
+  for (mut int32_t id = 0; id < 200; id++) {
+    sleepers.spawn(sleeper(id, deadline));
+  }
+  await sleepers;
+  return await ticking;
+}
+
+int main() {
+  if (!std::async::run_with_virtual_clock(all())) {
+    return 1;
+  }
+  for (mut uint64_t index = 0; index < per_tick.size(); index++) {
+    if (per_tick[index] != 0) {
+      std::print("tick ");
+      std::print(index);
+      std::print(": ");
+      std::println(per_tick[index]);
+    }
+  }
+  std::println(in_order ? "in order" : "out of order");
+  return 0;
+}

@@ -1,0 +1,30 @@
+// Request-local records can carry tokens and spans through constructors and helpers.
+// --- main.gti
+import "library.gti";
+int main() {
+  int local = 4;
+  return read!({local - 4});
+}
+// --- library.gti
+export module library;
+import std.syntax;
+struct Leaf {
+  std::syntax::tokens body;
+  constexpr Leaf(std::syntax::tokens value) : body(value) {}
+};
+struct Tree {
+  Leaf root;
+  std::syntax::span origin;
+  constexpr Tree(Leaf item, std::syntax::span at) : root(item), origin(at) {}
+};
+constexpr std::syntax::expr emit(Tree& tree) {
+  if (std::syntax::size(tree.root.body) == 0) {
+    return std::syntax::fail(tree.origin, "empty input");
+  }
+  return std::syntax::parse(tree.root.body);
+}
+export #macro(proc) std::syntax::expr read(std::syntax::tokens input) {
+  auto body = std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64);
+  Tree tree{Leaf(body), std::syntax::location(input, 0u64, 1u64)};
+  return emit(tree);
+}

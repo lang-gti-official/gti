@@ -1,0 +1,9 @@
+// A declared reference result still borrows its inferred parameter.
+//@ run-pass
+int main() {
+  auto borrow = [](mut &x) -> mut int& { return x; };
+  mut int n = 1;
+  mut int& alias = borrow(n);
+  alias += 41;
+  return n - 42;
+}

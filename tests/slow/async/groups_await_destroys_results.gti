@@ -1,0 +1,83 @@
+// `await group` waits for every member, then destroys every result not yet
+// taken, in completion order, and resumes the owner once the last member
+// has finished. A member that finished before it was spawned goes straight
+// to the finished list.
+//@ slow
+//@ run-pass
+//@ stdout: 0 ms: took 0
+//@ stdout: drop 0
+//@ stdout: 5 ms: took 4
+//@ stdout: drop 4
+//@ stdout: awaiting 2 members
+//@ stdout: drop 2
+//@ stdout: drop 1
+//@ stdout: 40 ms: joined
+//@ stdout: drop guard
+import std.async;
+import std.chrono;
+import std.optional;
+
+thread_local mut int64_t origin = 0;
+
+int64_t elapsed_ms() {
+  return (std::async::now().time_since_origin().count() - origin) / 1000000;
+}
+
+class Result {
+  int32_t id;
+public:
+  Result(int32_t id) : id(id) {}
+  Result(Result&& other) = default;
+  ~Result() {
+    std::print("drop ");
+    std::println(this.id);
+  }
+  int32_t value() { return this.id; }
+};
+
+class Guard {
+public:
+  Guard() {}
+  ~Guard() { std::println("drop guard"); }
+};
+
+async Result finish_after(int32_t id, int64_t ms) {
+  [[discard]] await std::async::sleep(std::chrono::milliseconds(ms));
+  Result result{id};
+  return result;
+}
+
+// Finishes in its ramp, before `spawn` sees it.
+async Result immediate(int32_t id) {
+  Result result{id};
+  return result;
+}
+
+async int32_t drive() {
+  await std::async::yield_now();
+  origin = std::async::now().time_since_origin().count();
+  Guard guard{};
+  mut std::async::task_group<Result> group{};
+  group.spawn(immediate(0));
+  group.spawn(finish_after(1, 40));
+  group.spawn(finish_after(2, 20));
+  group.spawn(finish_after(4, 5));
+  // The member that finished at spawn comes first, without suspending.
+  for (mut int32_t step = 0; step < 2; step += 1) {
+    std::optional<Result> item = await group.next();
+    std::print(elapsed_ms());
+    std::print(" ms: took ");
+    std::println(item.value().value());
+  }
+  std::print("awaiting ");
+  std::print(group.size());
+  std::println(" members");
+  await std::move(group);
+  std::print(elapsed_ms());
+  std::println(" ms: joined");
+  return 0;
+}
+
+int main() {
+  return std::async::run_with_virtual_clock(drive());
+}

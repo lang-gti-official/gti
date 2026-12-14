@@ -97,6 +97,10 @@ void SemanticVisitor::setCancellation(const std::atomic<bool> *cancellation) {
   impl->cancellation = cancellation;
 }
 
+void SemanticVisitor::setApplicationBodies(ApplicationBodyRequest *request) {
+  impl->applicationBodies = request;
+}
+
 void SemanticVisitor::setConstantEvaluationReuse(bool reuse) {
   impl->reuseConstantEvaluations = reuse;
 }
@@ -169,15 +173,17 @@ std::optional<std::vector<Diagnostic>> SemanticVisitor::diagnoseEditedBody(
 std::optional<std::vector<Diagnostic>>
 SemanticVisitor::diagnoseRegisteredLookup(
     const Program &program, const SourceManager &sources, const Token &token,
-    const FunctionDecl *function, const std::atomic<bool> *cancellation) const {
+    const FunctionDecl *function, const std::atomic<bool> *cancellation,
+    const SourceSpan *requiredLocal) const {
   return impl->diagnoseRegisteredLookup(program, sources, token, function,
-                                        cancellation);
+                                        cancellation, requiredLocal);
 }
 
 std::optional<std::vector<Diagnostic>>
 SemanticVisitor::Impl::diagnoseRegisteredLookup(
     const Program &program, const SourceManager &sources, const Token &token,
-    const FunctionDecl *function, const std::atomic<bool> *cancellation) const {
+    const FunctionDecl *function, const std::atomic<bool> *cancellation,
+    const SourceSpan *requiredLocal) const {
   if (function) {
     if (function->isConstexpr() || function->isMacro() ||
         function->isProceduralMacro())
@@ -185,7 +191,10 @@ SemanticVisitor::Impl::diagnoseRegisteredLookup(
     EditedFunctionBody input{program, model(),   *sourceGraph,
                              sources, *function, *function->body(),
                              {}};
-    return diagnoseEditedBody(input, cancellation, &token);
+    return diagnoseEditedBody(input, cancellation, &token, requiredLocal);
+  }
+  if (requiredLocal) {
+    return std::nullopt;
   }
   for (const auto &check : conformanceTypeChecks) {
     const auto &extent = check.declaration->extent();
@@ -245,9 +254,9 @@ SemanticVisitor::Impl::lookupDiagnosticAt(const Token &token,
 }
 
 std::optional<std::vector<Diagnostic>>
-SemanticVisitor::Impl::diagnoseEditedBody(const EditedFunctionBody &input,
-                                          const std::atomic<bool> *cancellation,
-                                          const Token *lookup) const {
+SemanticVisitor::Impl::diagnoseEditedBody(
+    const EditedFunctionBody &input, const std::atomic<bool> *cancellation,
+    const Token *lookup, const SourceSpan *requiredLocal) const {
   const auto *function = input.model.findFunction(input.declaration);
   if (!function || function->declaration != &input.declaration ||
       function->bodyDeclaration() != &input.declaration)
@@ -260,11 +269,14 @@ SemanticVisitor::Impl::diagnoseEditedBody(const EditedFunctionBody &input,
   // same source token in different instances.
   if (generic && lookup && lookup->kind == TokenKind::RIGHT_PAREN)
     return std::nullopt;
-  if (!generic &&
-      (!function->requirements.empty() ||
-       function->returnType.kind == SemanticType::Reference ||
-       function->returnBorrowOrigin != BorrowOriginKind::None ||
-       !function->returnBorrowFields.empty() || function->dependentTextReturn))
+  const bool borrowedResult =
+      function->returnBorrowOrigin != BorrowOriginKind::None ||
+      !function->returnBorrowFields.empty() || function->dependentTextReturn;
+  const bool viewResult = !generic && borrowedResult &&
+                          function->returnType.kind == SemanticType::StringView;
+  if (!generic && (!function->requirements.empty() ||
+                   function->returnType.kind == SemanticType::Reference ||
+                   (borrowedResult && (!viewResult || lookup))))
     return std::nullopt;
   auto worker = unevaluatedExpressionWorker(&input.model);
   worker->sourceGraph = &input.graph;
@@ -279,6 +291,27 @@ SemanticVisitor::Impl::diagnoseEditedBody(const EditedFunctionBody &input,
                                   function->sourceUnit, owner);
   Impl::DeclarationOrderScope order(*worker, input.declaration);
   try {
+    if (lookup && input.body.extent() &&
+        lookup->position < input.body.extent()->start) {
+      // A parameter type is independent of the statements and their
+      // deferred demands. Validate the actual edited type in its owning
+      // declaration context. A successful lookup here cannot clear an error.
+      if (generic || requiredLocal || lookup->kind != TokenKind::IDENTIFIER)
+        return std::nullopt;
+      for (const Parameter &parameter : input.declaration.parameters()) {
+        const auto &type = parameter.type;
+        if (type.name.segments.empty() || !type.arguments.empty() ||
+            type.qualifiedOwner ||
+            tokenSpan(type.name.last()) != tokenSpan(*lookup))
+          continue;
+        worker->validateType(type);
+        auto answer = worker->lookupDiagnosticAt(*lookup, function->sourceUnit);
+        if (answer && !answer->empty())
+          return answer;
+        break;
+      }
+      return std::nullopt;
+    }
     if (generic) {
       worker->beginTypeParameterScope(
           definitionOwnerParametersFor(input.declaration));
@@ -293,8 +326,26 @@ SemanticVisitor::Impl::diagnoseEditedBody(const EditedFunctionBody &input,
   } catch (const Impl::ErrorLimitReached &) {
     return std::nullopt;
   }
-  if (lookup)
-    return worker->lookupDiagnosticAt(*lookup, function->sourceUnit);
+  if (lookup) {
+    auto answer = worker->lookupDiagnosticAt(*lookup, function->sourceUnit);
+    if (!requiredLocal)
+      return answer;
+    // A completed diagnostic requires more than a successful lookup.
+    // Open generics and bodies with outstanding errors cannot discharge it.
+    if (!answer || !answer->empty() || generic ||
+        !worker->diagnostics.empty() || lookup->kind != TokenKind::IDENTIFIER)
+      return std::nullopt;
+    const auto &db = worker->model().database();
+    const auto *binding =
+        db.findSymbolAt(function->sourceUnit, lookup->position);
+    if (!binding || binding->generated || binding->expansion ||
+        binding->nameSpan != *requiredLocal ||
+        binding->name != lookup->lexeme ||
+        (binding->kind != SymbolKind::LocalVariable &&
+         binding->kind != SymbolKind::Parameter))
+      return std::nullopt;
+    return answer;
+  }
   const auto &checked = *input.body.extent();
   // This worker reparsed the body and reused an unchanged header. Accept a
   // lexical spelling repair only if the recorded binding still spells the
@@ -302,6 +353,34 @@ SemanticVisitor::Impl::diagnoseEditedBody(const EditedFunctionBody &input,
   const auto localEvidence = [&](const Diagnostic &d) {
     if (d.related.empty() && d.fixes.empty())
       return true;
+    if (!generic && !d.localNameRepair) {
+      // Candidate and field declarations can come from the retained catalog.
+      // A later declaration in this file may have shifted, even when the
+      // spelling is unchanged. Never index its old location in edited text.
+      const auto stable = [&](const SourceSpan &span) {
+        const auto *text = input.sources.find(span.source);
+        return text && span.start <= span.end && span.end <= text->size() &&
+               (span.source != checked.source || span.end <= checked.start ||
+                // Consteval can attach the evaluation trace to the
+                // very expression this worker just diagnosed.
+                (d.code == "GTI-S2057" && span == d.primary &&
+                 span.start >= checked.start && span.end <= checked.end));
+      };
+      if (!std::ranges::all_of(d.related, stable, &RelatedDiagnostic::span))
+        return false;
+      if (d.fixes.empty())
+        return true;
+      // A field spelling suggestion edits exactly the failed name. Check
+      // its target spelling against the unchanged declaration as well.
+      if (d.related.size() != 1 || d.fixes.size() != 1 ||
+          d.fixes.front().span != d.primary ||
+          d.primary.start < checked.start || d.primary.end > checked.end)
+        return false;
+      const auto &span = d.related.front().span;
+      return std::string_view(*input.sources.find(span.source))
+                 .substr(span.start, span.end - span.start) ==
+             d.fixes.front().replacement;
+    }
     if (!d.localNameRepair || d.related.size() != 1 || d.fixes.size() != 1 ||
         d.fixes.front().span != d.primary)
       return false;
@@ -331,6 +410,24 @@ SemanticVisitor::Impl::diagnoseEditedBody(const EditedFunctionBody &input,
     if (missing.empty())
       return std::nullopt;
     return missing;
+  }
+  // A text operation can have an operand error independent of the
+  // function's inferred result lifetime. Do not reuse that lifetime to
+  // certify a repair or report a contract error. Require fresh body MIR
+  // before returning an empty answer.
+  if (viewResult) {
+    if (worker->diagnostics.empty()) {
+      if (!input.verify)
+        return std::nullopt;
+      auto verified = input.verify(worker->model(), *worker, function->id);
+      if (!verified || !verified->empty())
+        return std::nullopt;
+      return verified;
+    }
+    if (!std::ranges::all_of(worker->diagnostics, [](const auto &d) {
+          return d.code == "GTI-S2035";
+        }))
+      return std::nullopt;
   }
   // Some body checks point at the function name (for example a path
   // that falls through). The declaration header has identical source.
@@ -398,14 +495,16 @@ SemanticVisitor::scopedThreadTaskShapeFor(const SemanticType &type) {
 
 void SemanticVisitor::useInstanceAnalysisCache(
     std::shared_ptr<InstanceAnalysisCache> cache, std::string context,
-    bool buildLocal) {
+    bool buildLocal, bool withLocal) {
+  impl->localInstances =
+      withLocal ? std::make_shared<InstanceAnalysisCache>() : nullptr;
   impl->instanceCache = std::move(cache);
   impl->instanceCacheContext = std::move(context);
   impl->buildLocalInstanceReuse = buildLocal;
 }
 
 void SemanticVisitor::publishInstanceAnalyses() {
-  impl->publishInstanceAnalyses();
+  impl->finishInstanceDiscovery();
 }
 
 SemanticInstanceAnalysis SemanticVisitor::analyzeFunctionInstance(

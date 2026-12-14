@@ -1,0 +1,25 @@
+// A type-erased callable's task cannot outlive the callable or go unfinished.
+import std.async;
+import std.functional;
+
+using handler = std::function<std::task<int32_t>(int32_t)>;
+
+async int32_t twice(int32_t n) {
+  await std::async::yield_now();
+  return n * 2;
+}
+
+std::task<int32_t> local() {
+  handler f{twice};
+  return f(3);  //~ ERROR GTI-S2017
+}
+std::task<int32_t> by_value(handler f) {
+  return f(3);  //~ ERROR GTI-S2017
+}
+
+async int32_t temporary() {
+  auto task = handler(twice)(3);  //~ ERROR GTI-S2045
+  return await task;
+}
+
+int main() { return 0; }

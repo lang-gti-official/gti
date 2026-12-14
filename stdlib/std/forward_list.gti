@@ -93,8 +93,8 @@ namespace std {
       forward_list_mut_iterator(mut std::unique_ptr<forward_list_node<T>>& root,
                                 bool at_end = false)
           : root(root) {
-        if (!at_end && root != nullptr) {
-          this.current = &*root;
+        if (!at_end && this.root != nullptr) {
+          this.current = &*this.root;
         }
       }
 

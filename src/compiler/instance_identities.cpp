@@ -593,8 +593,8 @@ public:
         f->entryKind != ProgramEntryKind::None || f->threadConfinedCallback ||
         f->cThreadOperation != CThreadRuntimeOperation::None ||
         f->processMemoryOperation != ProcessMemoryRuntimeOperation::None ||
-        !f->callableParameters.empty() || !f->ownerlessTextFields.empty() ||
-        !f->publishedTextFields.empty() || f->dependentTextReturn ||
+        !f->callableParameters.empty() || !f->publishedTextFields.empty() ||
+        f->dependentTextReturn ||
         f->returnBorrowOrigin == BorrowOriginKind::Global ||
         f->returnBorrowPlace || f->restoresReferenceResult ||
         !f->restoredBorrowFields.empty() || f->ownedPointeeProjection)
@@ -615,9 +615,6 @@ public:
       r.number(f->requiresUnsafe);
       r.number(f->tracksCaller);
       r.number(f->neverReturns);
-      r.number(f->ownerlessTextParameters.size());
-      for (auto i : f->ownerlessTextParameters)
-        r.number(i);
       // Resolve field and alternative paths by their declarations, never by
       // the producer's snapshot-local symbol IDs. Ordered paths, alternative
       // suppliers and access modes are all part of the promise.
@@ -667,8 +664,8 @@ std::string packageBorrowContract(const FunctionInfo &f) {
   if (f.returnBorrowOrigin == BorrowOriginKind::Global || f.returnBorrowPlace ||
       f.restoresReferenceResult || !f.restoredBorrowFields.empty() ||
       f.ownedPointeeProjection || f.returnedTextReference ||
-      f.dependentTextReturn || !f.ownerlessTextFields.empty() ||
-      !f.publishedTextFields.empty() || !f.rawBorrowContracts.empty())
+      f.dependentTextReturn || !f.publishedTextFields.empty() ||
+      !f.rawBorrowContracts.empty())
     return {};
   try {
     Recipe r;

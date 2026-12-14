@@ -1,0 +1,8 @@
+// The value parameter and result vary independently on each call.
+//@ run-pass
+int main() {
+  auto identity = [](value) { return value; };
+  if (!identity(true)) return 1;
+  if (identity(2.5) != 2.5) return 2;
+  return identity(42) - 42;
+}

@@ -1,0 +1,36 @@
+// A carrier returned through a reference parameter's stored reference needs a lasting, matching formal.
+class Box {
+public:
+  mut int32_t n;
+  Box(int32_t n) : n(n) {}
+};
+class X {
+public:
+  Box& b;
+  X(Box& b) : b(b) {}
+  int32_t get() { return this.b.n; }
+  void bump() mut {}
+};
+class Y {
+public:
+  X& x;
+  Y(X& x) : x(x) {}
+};
+class W {
+public:
+  Y& y;
+  W(Y& y) : y(y) {}
+};
+
+X& direct(Y& y) { return y.x; }
+mut X& exclusive_from_shared(Y& y) { //~ ERROR GTI-S2017
+  return y.x; //~ ERROR GTI-S2017
+}
+
+int32_t temporary_formal() {
+  Box o = Box(1);
+  X x = X(o);
+  return direct(Y(x)).get(); //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

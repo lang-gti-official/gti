@@ -1,0 +1,41 @@
+// A private class with identical spelling, layout and declaration offset in another module is a different target.
+//@ run-pass
+// --- main.gti
+import "left.gti"; import "right.gti";
+int main() {
+  auto handle = left();
+  if (left_name() != right_name()) return 2;
+  if (wrong(handle)) return 1;
+  return 0;
+}
+// --- slot.gti
+export module slot;
+export interface Slot { int kind(); };
+// --- left.gti
+export module leftx;
+import "slot.gti";
+import std.memory;
+import std.meta;
+struct Hidden : public Slot {
+  int value;
+  Hidden(int n) : value(n) {}
+  int kind() override { return this.value; }
+};
+export std::shared_ptr<Slot> left() {
+  return std::upcast_shared<Slot, Hidden>(std::make_shared<Hidden>(42));
+}
+export std::string_view left_name() {return std::meta::name_of<Hidden>();}
+// --- right.gti
+export module right;
+import "slot.gti";
+import std.memory;
+import std.meta;
+struct Hidden : public Slot {
+  int value;
+  Hidden(int n) : value(n) {}
+  int kind() override { return this.value; }
+};
+export std::string_view right_name() {return std::meta::name_of<Hidden>();}
+export bool wrong(std::shared_ptr<Slot>& value) {
+  return value.downcast<Hidden>() != nullptr;
+}

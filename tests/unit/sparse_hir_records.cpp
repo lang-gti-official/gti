@@ -1,5 +1,6 @@
 // Ordinary HIR values and statements carry only handles for sparse records.
 #include "gti/hir.h"
+#include "gti/mir.h"
 #include "unit_test.h"
 
 GTI_UNIT_TEST(sparse_hir_records) {
@@ -7,6 +8,13 @@ GTI_UNIT_TEST(sparse_hir_records) {
   static_assert(sizeof(HirValue::noNormalBorrowResultProof) <=
                 2 * sizeof(void *));
   static_assert(sizeof(HirStatement::rangeIteration) <= 2 * sizeof(void *));
+  static_assert(sizeof(HirValue::callPlan) <= 2 * sizeof(void *));
+  static_assert(sizeof(MirInstruction::receiver) <= 2 * sizeof(void *));
+  HirValue value;
+  value.callPlan = HirCallPlan{};
+  auto other = value;
+  if (!other.callPlan || &*other.callPlan == &*value.callPlan)
+    return 1;
   HirStatement statement;
   if (HirValue{}.noNormalBorrowResultProof || statement.rangeIteration)
     return 1;

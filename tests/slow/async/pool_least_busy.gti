@@ -1,0 +1,39 @@
+// A job goes to the worker with the fewest unfinished jobs, waiting ones
+// included.
+//@ slow
+//@ reason: compiles the pool with several kinds of job
+//@ run-pass
+//@ execution-profile: concurrent
+//@ exit-code: 0
+import std.async;
+import std.async.channel;
+import std.async.pool;
+
+thread_local mut int32_t jobs_here = 0;
+
+async int32_t count_job() {
+  jobs_here += 1;
+  return jobs_here;
+}
+
+async int main() {
+  auto started = std::async::pool::start(uint32_t(2));
+  auto workers = std::move(started).value();
+  mut auto ends = std::async::make_channel<int32_t>();
+  auto waiting = workers.run(async [](std::async::receiver<int32_t> inbox) -> int32_t {
+    mut auto rx = std::move(inbox);
+    jobs_here += 100;
+    auto got = await rx.receive();
+    return got ? got.value() : -1;
+  }, std::move(ends.rx));
+  mut int32_t wrong = 0;
+  for (mut int32_t i = 1; i <= 4; i++) {
+    auto counted = await workers.run(async []() -> int32_t { return await count_job(); });
+    if (!counted || counted.value() != i) {
+      wrong += 1;
+    }
+  }
+  [[discard]] ends.tx.send(7);
+  auto got = await waiting;
+  return got && got.value() == 7 && wrong == 0 ? 0 : 1;
+}

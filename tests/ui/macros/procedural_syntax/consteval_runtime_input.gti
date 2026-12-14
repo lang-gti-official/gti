@@ -1,0 +1,28 @@
+// Generated calls still reject runtime arguments to immediate conversions.
+// --- main.gti
+import "wrapper.gti";
+
+consteval int next(int value) { return value + 1; }
+struct Choice {
+  int value;
+  implicit consteval Choice(int input) : value(next(input)) {}
+};
+int get(Choice choice) { return choice.value; }
+
+int use(int input) {
+  return invoke! {get input};  //~ ERROR GTI-S2057 must be a compile-time constant
+}
+int main() { return use(41); }
+
+// --- wrapper.gti
+export module wrapper;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr invoke(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  auto callee = std::syntax::slice(input, 1u64, 2u64);
+  auto argument = std::syntax::slice(input, 2u64, 3u64);
+  auto start = std::syntax::join(callee, std::syntax::punctuation("(", at));
+  auto end = std::syntax::join(argument, std::syntax::punctuation(")", at));
+  return std::syntax::parse(std::syntax::join(start, end));
+}

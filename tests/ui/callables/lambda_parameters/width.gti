@@ -1,0 +1,9 @@
+// A previous wide specialization cannot contextualize the next literal.
+//@ run-pass
+int main() {
+  auto identity = [](x) { return x; };
+  int64_t wide = 1;
+  auto first = identity(wide);
+  int32_t second = identity(3);
+  return second - 3;
+}

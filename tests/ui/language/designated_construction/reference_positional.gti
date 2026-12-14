@@ -1,0 +1,7 @@
+// The generated binding is unavailable for positional construction.
+struct Reader { int& value; };
+int main() {
+  int n = 4;
+  Reader reader{n};  //~ ERROR GTI-S2012
+  return 0;
+}

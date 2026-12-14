@@ -1,0 +1,9 @@
+// Text written through a mutable alias into a local value's field keeps its owner: reading the field after the owner ends is rejected.
+import std.string;
+struct Label {
+  mut std::string_view text;
+  Label() : text("literal") {}
+  mut std::string_view& slot() mut { return this.text; }
+};
+void write(mut std::string_view& output, std::string_view input) { output = input; }
+int main() { mut Label label{}; { std::string owner{"dynamic"}; write(label.slot(), owner.view()); } std::println(label.text); return 0; }  //~ ERROR GTI-S2017

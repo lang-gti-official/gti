@@ -367,3 +367,19 @@ root = "stdlib/std/unordered_set.gti"
 [targets.utility]
 kind = "gti-library"
 root = "stdlib/std/utility.gti"
+
+[targets.detail_tcp_readiness]
+kind = "gti-library"
+root = "stdlib/std/detail/tcp_readiness.gti"
+
+[targets.async]
+kind = "gti-library"
+root = "stdlib/std/async.gti"
+
+[targets.async_channel]
+kind = "gti-library"
+root = "stdlib/std/async/channel.gti"
+
+[targets.async_tcp]
+kind = "gti-library"
+root = "stdlib/std/async/tcp.gti"

@@ -1,0 +1,68 @@
+// The virtual clock advances only when no task is runnable: a worker that
+// keeps yielding sees one reading throughout, a sleeper whose deadline has
+// not been reached waits for it, and when only timers are pending the clock
+// jumps to the earliest deadline instead of reporting that nothing is
+// runnable or blocking the thread.
+//@ slow
+//@ run-pass
+//@ stdout: steps 50 at 0
+//@ stdout: woke at 5000000
+//@ stdout: inner done at 3000000
+//@ stdout: outer done at 5000000
+import std.async;
+import std.chrono;
+
+int64_t now_nanoseconds() {
+  return std::async::now().time_since_origin().count();
+}
+
+async expected<int64_t, std::async::wait_error> sleeper(int64_t origin) {
+  ?await std::async::sleep(std::chrono::milliseconds(5));
+  int64_t woke = now_nanoseconds() - origin;
+  std::print("woke at ");
+  std::println(woke);
+  return woke;
+}
+
+async int32_t worker(int64_t origin) {
+  mut int32_t moved = 0;
+  for (mut int32_t step = 0; step < 50; step += 1) {
+    if (now_nanoseconds() != origin) {
+      moved += 1;
+    }
+    await std::async::yield_now();
+  }
+  std::print("steps 50 at ");
+  std::println(now_nanoseconds() - origin);
+  return moved;
+}
+
+async expected<int64_t, std::async::wait_error> inner(int64_t origin) {
+  ?await std::async::sleep(std::chrono::milliseconds(3));
+  std::print("inner done at ");
+  std::println(now_nanoseconds() - origin);
+  return 3;
+}
+
+async expected<int64_t, std::async::wait_error> outer() {
+  await std::async::yield_now();
+  int64_t origin = now_nanoseconds();
+  auto sleeping = sleeper(origin);
+  auto working = worker(origin);
+  int32_t moved = await working;
+  int64_t woke = ?await sleeping;
+  if (moved != 0 || woke != 5000000i64) {
+    return 0;
+  }
+  int64_t second = now_nanoseconds();
+  int64_t slept = ?await inner(second);
+  ?await std::async::sleep(std::chrono::milliseconds(2));
+  std::print("outer done at ");
+  std::println(now_nanoseconds() - second);
+  return slept + 2;
+}
+
+int main() {
+  auto total = std::async::run_with_virtual_clock(outer());
+  return total.has_value() && total.value() == 5 ? 0 : 1;
+}

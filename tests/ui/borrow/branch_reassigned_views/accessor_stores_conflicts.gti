@@ -1,0 +1,100 @@
+// A borrow stored through a member, an accessor or a list element keeps its
+// owner borrowed. An accessor may return any part of its receiver, so writing
+// any part of the receiver conflicts.
+import std.string;
+import std.utility;
+import std.vector;
+
+class Box {
+public:
+  mut std::string text;
+  Box() : text("hello") {}
+  std::string_view view() { return this.text.view(); }
+  void reset() mut { this.text.clear(); }
+};
+
+class Pair {
+public:
+  mut Box first_;
+  mut Box second_;
+  Pair() : first_(Box()), second_(Box()) {}
+  Box& other() { return this.second_; }
+  void reset() mut { this.first_.reset(); }
+
+  int32_t member(bool taken) mut {
+    mut std::vector<std::string_view> views{};
+    if (taken)
+      views.push_back(this.first_.view());
+    this.first_.reset();  //~ ERROR GTI-S2017
+    return int32_t(views.size());
+  }
+  int32_t method(bool taken) mut {
+    mut std::string_view view = "";
+    if (taken)
+      view = this.first_.view();
+    this.reset();  //~ ERROR GTI-S2017
+    return int32_t(view.size());
+  }
+};
+
+class Cell {
+public:
+  mut int32_t value;
+  Cell(int32_t value) : value(value) {}
+  int32_t& get() { return this.value; }
+};
+class Ref {
+public:
+  int32_t& value;
+  Ref(int32_t& value) : value(value) {}
+};
+
+int32_t indexed() {
+  mut Box box = Box();
+  mut std::vector<std::string_view> views{};
+  mut int32_t index = 0;
+  while (index < 3) {
+    views.push_back(box.view());
+    ++index;
+  }
+  box.reset();  //~ ERROR GTI-S2017
+  return int32_t(views[0].size());
+}
+int32_t accessor(bool taken) {
+  mut Pair pair = Pair();
+  mut std::string_view view = "";
+  if (taken)
+    view = pair.other().text.view();
+  pair.second_.reset();  //~ ERROR GTI-S2017
+  return int32_t(view.size());
+}
+int32_t element(bool taken) {
+  mut std::vector<Box> boxes{};
+  boxes.push_back(Box());
+  mut std::vector<std::string_view> views{};
+  if (taken)
+    views.push_back(boxes[0].view());
+  boxes.push_back(Box());  //~ ERROR GTI-S2017
+  return int32_t(views.size());
+}
+int32_t swapped(mut Pair& pair, bool taken) {
+  mut std::vector<std::string_view> views{};
+  if (taken)
+    views.push_back(pair.first_.view());
+  mut Pair other = Pair();
+  std::swap(pair, other);  //~ ERROR GTI-S2017
+  return int32_t(views.size());
+}
+int32_t holder(bool taken) {
+  mut Cell cell = Cell(7);
+  Cell other = Cell(1);
+  mut Ref kept{other.value};
+  if (taken) {
+    mut Cell& reference = cell;
+    kept = Ref(reference.get());
+  }
+  cell.value = 9;  //~ ERROR GTI-S2017
+  return kept.value;
+}
+
+int main() { return 0; }

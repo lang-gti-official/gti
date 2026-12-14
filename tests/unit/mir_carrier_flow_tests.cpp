@@ -3,6 +3,7 @@
 // storage). Moved unchanged from the former mir_borrow_audit_tests.cpp;
 // its source-observable cases are tests/ui/mir/borrow_audit cases.
 #include "../../src/compiler/mir_carrier_flow.h"
+#include "../../src/compiler/mir_declared_stores.h"
 #include "../../src/compiler/mir_loan_liveness.h"
 #include "../../src/compiler/mir_verification_queries.h"
 #include "gti/mir_editor.h"
@@ -2124,6 +2125,28 @@ int main() {
 } // namespace
 
 #include "unit_test.h"
+
+GTI_UNIT_TEST(mir_declared_store_completeness) {
+  using namespace lang;
+  using carrier_flow_tests::expect;
+  MirCarrierFlow flow;
+  const MirCarrierRoot formal{MirPlaceRootKind::Binding, 1};
+  flow.retainingInputs[3][formal] = std::vector<MirLoanId>{1};
+  const MirCarrierRoot receiver{MirPlaceRootKind::This, 0};
+  const MirCarrierRoot parameter{MirPlaceRootKind::Binding, 2};
+  flow.storeTargets[3] = {receiver};
+  flow.incompleteEffectInstructions = {3};
+  flow.mappedVirtualStores[3][{formal, receiver}] = true;
+  flow.mappedVirtualStores[3][{formal, parameter}] = false;
+  expect(mir_detail::hasResolvedVirtualStore(flow, 3, formal, receiver),
+         "a declared store can be mapped even when other effects are unknown");
+  expect(!mir_detail::hasResolvedVirtualStore(flow, 3, formal, parameter),
+         "a mapped receiver cannot authorize a different destination");
+  flow.mappedVirtualStores.clear();
+  expect(!mir_detail::hasResolvedVirtualStore(flow, 3, formal, receiver),
+         "a virtual store needs explicit mapping evidence");
+  return 0;
+}
 
 GTI_UNIT_TEST(mir_carrier_flow) {
   carrier_flow_tests::run();

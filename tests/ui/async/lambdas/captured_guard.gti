@@ -1,0 +1,42 @@
+// A value that must not live across 'await' may be captured, but the closure
+// that then owns it cannot live across one, whether the closure awaits inside
+// its own body or only at its owner's await.
+import std.async;
+
+[[not_across_await]] class Guard {
+  int32_t id;
+
+public:
+  Guard(int32_t id) : id(id) {}
+  Guard(Guard& other) = delete;
+  Guard(Guard&& other) = default;
+  int32_t get() { return this.id; }
+};
+
+async int32_t named() {
+  Guard guard{1};
+  auto f = async [guard = std::move(guard)]() -> int32_t {
+    await std::async::yield_now();
+    return guard.get();
+  };
+  return await f();  //~ ERROR GTI-S2141
+}
+
+async int32_t temporary() {
+  Guard guard{1};
+  return await async [guard = std::move(guard)]() -> int32_t {  //~ ERROR GTI-S2141
+    await std::async::yield_now();
+    return guard.get();
+  }();
+}
+
+async int32_t in_body() {
+  auto f = async []() -> int32_t {
+    Guard guard{1};
+    await std::async::yield_now();  //~ ERROR GTI-S2141
+    return guard.get();
+  };
+  return await f();
+}
+
+int main() { return 0; }

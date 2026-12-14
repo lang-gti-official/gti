@@ -1,0 +1,120 @@
+// [[not_across_await]] propagates to every type that owns such a value:
+// through a field, a base, an enum payload, an array element, a lambda
+// capture, and a type argument. An async member is accepted, because it
+// only borrows its object; the object's owner is rejected where it awaits.
+import std.async;
+import std.memory;
+import std.optional;
+import std.vector;
+
+[[not_across_await]] class Guard {
+  mut int32_t value;
+public:
+  Guard(int32_t value) : value(value) {}
+  Guard(Guard& other) = delete;
+  Guard(Guard&& other) = default;
+  ~Guard() { this.value = 0; }
+  int32_t peek() { return this.value; }
+};
+[[not_across_await]] struct Marker {
+  int32_t value = 0;
+public:
+  Marker() = default;
+};
+struct Holder {
+  Guard guard;
+};
+struct Node {
+  Holder holder;
+  std::unique_ptr<Node> next;
+};
+class Base {
+  Guard guard{1};
+public:
+  Base() = default;
+};
+class Derived : public Base {
+public:
+  Derived() : Base() {}
+};
+enum class Choice { none, some(Guard guard) };
+enum class Mark { none, some(Marker marker) };
+class Service {
+  Guard guard{1};
+public:
+  Service() = default;
+  async int32_t ask() {
+    await std::async::yield_now();
+    return this.guard.peek();
+  }
+};
+
+async int32_t tick() {
+  await std::async::yield_now();
+  return 1;
+}
+Holder hold() { return {.guard = Guard(1)}; }
+Choice choose() { return Choice::some(Guard(1)); }
+
+async int32_t field() {
+  Holder holder{.guard = Guard(1)};
+  return await tick();  //~ ERROR GTI-S2141 'holder'
+}
+async int32_t recursive() {
+  Node node{.holder = hold(), .next = std::unique_ptr<Node>()};
+  return await tick();  //~ ERROR GTI-S2141 'node'
+}
+async int32_t base() {
+  Derived derived{};
+  return await tick();  //~ ERROR GTI-S2141 'derived'
+}
+async int32_t payload() {
+  Choice choice = choose();
+  return await tick();  //~ ERROR GTI-S2141 'choice'
+}
+async int32_t inert_payload() {
+  Mark choice = Mark::some(Marker());
+  int32_t value = await tick();  //~ ERROR GTI-S2141 'choice'
+  switch (choice) {
+  case Mark::none:
+    return value;
+  case Mark::some(marker):
+    return marker.value;
+  }
+}
+async int32_t bound_payload() {
+  switch (choose()) {
+  case Choice::none:
+    return await tick();
+  case Choice::some(guard):
+    return await tick();  //~ ERROR GTI-S2141 'guard'
+  }
+}
+async int32_t array() {
+  Guard guards[2] = {Guard(1), Guard(2)};
+  return await tick();  //~ ERROR GTI-S2141 'guards'
+}
+async int32_t vector() {
+  std::vector<Guard> guards{};
+  return await tick();  //~ ERROR GTI-S2141 'guards'
+}
+async int32_t optional() {
+  std::optional<Guard> guard{};
+  return await tick();  //~ ERROR GTI-S2141 'guard'
+}
+async int32_t owner() {
+  std::unique_ptr<Guard> guard = std::make_unique<Guard>(1);
+  return await tick();  //~ ERROR GTI-S2141 'guard'
+}
+async int32_t capture() {
+  Guard guard{1};
+  auto peek = [guard = std::move(guard)]() -> int32_t { return guard.peek(); };
+  int32_t value = await tick();  //~ ERROR GTI-S2141 'peek'
+  return value + peek();
+}
+async int32_t member() {
+  Service service{};
+  return await service.ask();  //~ ERROR GTI-S2141 'service'
+}
+
+int main() { return 0; }

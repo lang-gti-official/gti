@@ -1,0 +1,52 @@
+export module async.process;
+
+// std::async::process: the awaitable twins of std::process's waiting
+// operations. Each runs the blocking operation through std::async::blocking,
+// so the scheduler keeps running other tasks while the child runs. A
+// cancellation request kills the child (its process group for `output`),
+// reaps it and ends the operation with `errc::cancelled`.
+//
+// Requires the concurrent execution profile, like std::async::blocking.
+
+#if target.os == "windows"
+#error "std/async/process is not yet available on Windows."
+#endif
+
+import std.async;
+import std.async.blocking;
+import std.process;
+
+export namespace std::async::process {
+  /// Runs `command` with the caller's environment, working directory and
+  /// standard streams, and waits for it to end. See `std::process::command::run`.
+  async expected<std::process::exit_status, std::process::errc> run(std::process::command command) {
+    auto finished = await std::async::blocking(
+        [command = std::move(command)]() -> expected<std::process::exit_status, std::process::errc> {
+          return command.run();
+        });
+    if (!finished) {
+      return unexpected(std::process::errc::spawn_failed);
+    }
+    return std::move(finished).value();
+  }
+
+  /// Runs `command` with captured output, bounded by `options`, and waits for
+  /// it to end. See `std::process::command::output`.
+  async expected<std::process::output, std::process::errc> output(std::process::command command,
+                                                                  std::process::output_options options) {
+    auto finished = await std::async::blocking(
+        [command = std::move(command), options = std::move(options)]()
+            -> expected<std::process::output, std::process::errc> {
+          return command.output(options);
+        });
+    if (!finished) {
+      return unexpected(std::process::errc::spawn_failed);
+    }
+    return std::move(finished).value();
+  }
+
+  /// `output` with default options.
+  async expected<std::process::output, std::process::errc> output(std::process::command command) {
+    return await std::async::process::output(std::move(command), std::process::output_options());
+  }
+}

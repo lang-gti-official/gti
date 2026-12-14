@@ -1,0 +1,7 @@
+// A declared shared lifetime permits a view while its owner lives.
+import std.string;
+struct Computed<lifetime a> {
+  std::string_view<a> text;
+  Computed(std::string&<a> owner) : text(owner.view()) {}
+};
+int main() { std::string owner{"text"}; Computed<_> computed{owner}; return int(computed.text.size()) - 4; }

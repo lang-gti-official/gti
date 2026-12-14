@@ -1,0 +1,14 @@
+// Prepare explicit expressions once in written order and bind in field order.
+//@ run-pass
+struct Pair { int first; int gap = 7; int last; };
+mut int calls = 0;
+int mark(int value) {
+  calls = calls * 10 + value;
+  return calls;
+}
+int read(Pair p, int tail) {
+  return p.first == 21 && p.gap == 7 && p.last == 2 && tail == 213 ? 0 : 1;
+}
+int main() {
+  return read({.last = mark(2), .first = mark(1)}, mark(3));
+}

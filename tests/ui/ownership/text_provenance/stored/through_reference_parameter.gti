@@ -8,15 +8,15 @@ public:
   std::string_view text() { return this.body.view(); }
   std::string_view edited() mut { this.body = std::string("another text that is on the heap"); return this.body.view(); }
 };
-void parameter(mut std::vector<std::string_view>& out, Note& note) { out.push_back(note.text()); } //~ ERROR GTI-S2045
-void changed(mut std::vector<std::string_view>& out, mut Note& note) { out.push_back(note.edited()); } //~ ERROR GTI-S2045
+void parameter(mut std::vector<std::string_view>& out, Note& note) { out.push_back(note.text()); } //~ ERROR GTI-S2017
+void changed(mut std::vector<std::string_view>& out, mut Note& note) { out.push_back(note.edited()); } //~ ERROR GTI-S2017
 void local(mut std::vector<std::string_view>& out) {
   Note note{};
-  out.push_back(note.text()); //~ ERROR GTI-S2045
+  out.push_back(note.text()); //~ ERROR GTI-S2017
 }
 void swapped(mut std::vector<std::string_view>& out, Note& note) {
   std::string_view kept = note.text();
-  out.push_back(kept.substr(1)); //~ ERROR GTI-S2045
+  out.push_back(kept.substr(1)); //~ ERROR GTI-S2017
 }
 int main() {
   mut Note note{};

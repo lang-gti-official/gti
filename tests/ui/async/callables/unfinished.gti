@@ -1,0 +1,22 @@
+// A task that a type-erased callable or a generic callable started must be
+// consumed.
+import std.async;
+import std.functional;
+
+async int32_t twice(int32_t n) {
+  await std::async::yield_now();
+  return n * 2;
+}
+
+async int32_t erased() {
+  std::function<std::task<int32_t>(int32_t)> f{twice};
+  auto task = f(3);  //~ ERROR GTI-S2137
+  return 0;
+}
+
+int32_t generic<F>(F f) {
+  std::task<int32_t> task = f(3);  //~ ERROR GTI-S2137
+  return 1;
+}
+
+int main() { return generic(twice); }

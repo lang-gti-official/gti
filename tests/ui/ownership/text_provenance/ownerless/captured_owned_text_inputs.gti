@@ -1,7 +1,6 @@
-// Captured text that is not provably ownerless: a capture of a view of an
-// owner, of a formal, or of a mutable local view keeps an owner the compiler
-// cannot name inside the lambda, so it cannot reach a call that may retain
-// text input (L-OWN-02).
+// Captured text that a lambda stores into a recorder its caller passes: the
+// caller is checked, as for a function's store (captured_text_store_misuse.gti).
+//@ check-pass
 import std.string;
 
 class Recorder {
@@ -14,7 +13,7 @@ public:
 
 void fromFormal(mut Recorder& recorder, std::string_view name) {
   auto keep = [name](mut Recorder& target) -> void {
-    target.store(name);  //~ ERROR GTI-S2045
+    target.store(name);
   };
   keep(recorder);
 }
@@ -24,7 +23,7 @@ int main() {
   std::string owner = std::string("dynamic");
   std::string_view name = owner.view();
   auto keep = [name](mut Recorder& target) -> void {
-    target.store(name);  //~ ERROR GTI-S2045
+    target.store(name);
   };
   keep(recorder);
 
@@ -32,7 +31,7 @@ int main() {
   mixed = owner.view();
   auto relay = [mixed](mut Recorder& target) -> void {
     auto inner = [mixed](mut Recorder& nested) -> void {
-      nested.store(mixed);  //~ ERROR GTI-S2045
+      nested.store(mixed);
     };
     inner(target);
   };

@@ -1,0 +1,2 @@
+// A registry package in [build-dependencies] is resolved, locked and rebuilt like any dependency, and cannot be published yet.
+$ python3 registry_fixture.py $GTI

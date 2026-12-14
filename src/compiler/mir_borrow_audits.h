@@ -2,6 +2,7 @@
 
 #include "gti/mir.h"
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -38,6 +39,25 @@ struct MirBorrowAuditFinding {
   std::optional<MirBodyAddress> accessBody;
   MirBlockId accessBlock = 0;
   MirInstructionId accessInstruction = 0;
+  // Task consumption: the HIR value that created the task, and the value of
+  // the return the destroying path takes (a `?` propagation, say).
+  HirValueId taskOrigin = 0;
+  HirBindingId taskBinding = 0;
+  HirValueId exitValue = 0;
+  HirStatementId exitStatement = 0;
+  // A consuming (`&&`) member returns while its receiver may still own a
+  // task: the receiver's class and the field that owns it (0 when only a
+  // base or a type argument owns it).
+  std::optional<HirClassInstanceId> taskReceiverClass;
+  HirBindingId taskReceiverField = 0;
+  // A non-consuming member called on a moved receiver destroys that
+  // receiver, and the task it owns, when the call ends.
+  bool taskReceiverCall = false;
+  // A value held across a suspension: the [[not_across_await]] class that it
+  // is or owns, and whether it is a task (which would own its result).
+  // `hirValue` is the await; `taskOrigin` and `taskBinding` name the value.
+  ClassId heldClass = 0;
+  bool heldTask = false;
   std::string detail;
 };
 
@@ -63,5 +83,36 @@ auditMirRawAccesses(const MirProgram &program);
 // mir_storage_effects.cpp.
 [[nodiscard]] std::vector<MirBorrowAuditFinding>
 auditMirPersistentStorageBorrows(const MirProgram &program);
+
+// Task consumption (draft RFC 0015): a normal-path Drop that may destroy a
+// still-owned `std::task<T>` or task group. A task must be awaited or moved
+// to another owner before its scope ends; failure cleanup is exempt. A
+// consuming (`&&`) member owns its receiver like a by-value parameter, so a
+// normal return while a receiver field may still own a task is a finding, as
+// is a non-consuming member call that destroys a moved receiver owning one.
+// Program verification rejects the first finding; the audit form reports
+// every one. Defined in mir_task_audit.cpp.
+[[nodiscard]] std::vector<MirBorrowAuditFinding>
+auditMirTaskConsumption(const MirProgram &program);
+
+[[nodiscard]] std::optional<MirBorrowAuditFinding>
+firstMirLiveTaskDrop(const MirProgram &program, const MirBody &body,
+                     MirBodyAddress address);
+
+// Values held across a suspension (draft RFC 0015, question 17): at each
+// `Suspend` of frontend MIR, every value that may still be owned there and
+// whose type is or owns a class for which `marked` holds (one declared
+// [[not_across_await]]). Defined in mir_task_audit.cpp.
+[[nodiscard]] std::vector<MirBorrowAuditFinding>
+auditMirAwaitHolds(const MirProgram &program,
+                   const std::function<bool(ClassId)> &marked);
+
+// Async slice 3: the first call in `body` whose [[unborrowed(...)]] argument
+// may carry a live loan (a call-result loan it was produced with, or a live
+// loan a binding it moves or copies out carries). Semantics rejects such a
+// call with GTI-S2140; this is MIR's re-check. Defined in mir_task_audit.cpp.
+[[nodiscard]] std::optional<MirBorrowAuditFinding>
+firstMirBorrowedUnborrowedArgument(const MirProgram &program,
+                                   const MirBody &body, MirBodyAddress address);
 
 } // namespace lang

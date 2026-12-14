@@ -95,6 +95,7 @@ struct RunSpec {
   std::optional<std::filesystem::path> stdoutFile;
   std::vector<std::string> stderrContains;
   bool stderrEmpty = false;
+  std::vector<std::string> stderrLines;
   std::optional<int> exitCode;
   std::vector<std::string> args;
   std::optional<std::string> stdinText;
@@ -157,6 +158,7 @@ struct TestFile {
   std::optional<std::filesystem::path> stdoutFile;
   std::vector<std::string> stderrContains;
   bool stderrEmpty = false;
+  std::vector<std::string> stderrLines;
   std::vector<std::string> diagnosticNotes;
   std::optional<int> exitCode;
   std::optional<int> exitSignal;
@@ -226,6 +228,9 @@ struct TestFile {
   // opened as documents.
   std::vector<std::string> diskOnly;
   std::string reason;
+  // `//@ package-fails: <reason>`: the program fails under --package, for a
+  // known reason (an issue, or why it cannot be split).
+  std::string packageFails;
   std::vector<std::string> only;
   // Self-test fault injection (`//@ runner-fault:`); honoured only when
   // GTI_TEST_SELF_TEST=1, and rejected by tidy.

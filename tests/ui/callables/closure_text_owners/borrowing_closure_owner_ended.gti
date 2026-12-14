@@ -1,0 +1,25 @@
+// A closure that also borrows a local keeps the text owners of what it moved in: using its result after they end is rejected.
+import std.string;
+import std.string_view;
+import std.vector;
+class Shelf {
+public:
+  mut std::vector<std::string_view> names{};
+  Shelf() = default;
+};
+
+int main() {
+  mut std::string_view kept = "";
+  int n = 0;
+  {
+    std::string owner{"a text long enough to live on the heap"};
+    mut Shelf shelf{};
+    shelf.names.push_back(owner.view());
+    auto first = [shelf = std::move(shelf), &n]() -> std::string_view {
+      return shelf.names[std::size_t(n)];
+    };
+    kept = first();
+  }
+  std::println(kept); //~ ERROR GTI-S2017
+  return 0;
+}
