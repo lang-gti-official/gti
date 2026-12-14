@@ -1,0 +1,18 @@
+// Direct packages provide data-only layout. External adapters require explicit machine trust.
+$ cd app
+$ gti format
+stdout: main.gti
+$ cmp main.gti ../expected.txt
+$ gti format --check
+!stdout: main.gti
+$ chmod +x ../formatter ../bad-format
+$ python3 -c "open('../trust.toml','w').write(chr(10).join(['[formatters]', 'script-format = ' + repr('$DIR/formatter'), 'bad-format = ' + repr('$DIR/bad-format')]))"
+env GTI_TRUSTED_FORMATTERS=$DIR/trust.toml
+$ gti format
+stdout: main.gti
+$ cat main.gti
+stdout: auto c = script! { local a = 5 };
+stdout: auto i = bad! { value };
+stdout: auto j = corrupt! { SELECT {a + b} };
+$ gti format --check
+!stdout: main.gti

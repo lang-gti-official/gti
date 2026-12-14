@@ -2381,6 +2381,14 @@ private:
       completion(id, params);
     } else if (method == "textDocument/codeAction") {
       codeActions(id, params);
+    } else if (method == "gti/embeddedLanguages") {
+      JsonObject languages;
+      if (const auto file = filePathFromUri(
+              stringMember(member(params, "textDocument"), "uri")))
+        for (const auto &[name, language] :
+             lang::driver::projectEmbeddedLanguages(*file))
+          languages[name] = language;
+      sendJson(response(id, JsonValue(std::move(languages))));
     } else if (method == "textDocument/formatting") {
       documentFormatting(id, params);
     } else if (id != nullptr && !method.empty()) {
@@ -2446,7 +2454,8 @@ private:
         {"documentHighlightProvider", true},
         {"documentSymbolProvider", true},
         {"experimental",
-         JsonObject{{"macroExpansionProvider",
+         JsonObject{{"embeddedLanguagesProvider", true},
+                    {"macroExpansionProvider",
                      JsonObject{{"method", "gti/inspectMacroExpansion"},
                                 {"readOnly", true}}}}},
         {"signatureHelpProvider",
@@ -3820,7 +3829,7 @@ private:
     if (const std::optional<std::filesystem::path> filePath =
             filePathFromUri(clientUri)) {
       lang::FormatConfigResult config =
-          lang::loadFormatConfig(*filePath, std::move(options));
+          lang::driver::loadProjectFormatConfig(*filePath, std::move(options));
       options = std::move(config.options);
       for (const lang::FormatConfigIssue &issue : config.issues) {
         std::cerr << (config.configPath ? config.configPath->string()
@@ -3847,9 +3856,8 @@ private:
             : nullptr;
     const lang::Formatter formatter(options);
     const std::string formatted =
-        unit && !unit->proceduralText.empty()
-            ? formatter.format(source, unit->proceduralText)
-            : formatter.format(source);
+        unit ? formatter.format(source, unit->proceduralText)
+             : formatter.format(source);
     if (formatted == source) {
       sendJson(response(id, JsonValue(std::move(edits))));
       return;

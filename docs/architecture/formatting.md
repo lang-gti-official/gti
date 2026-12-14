@@ -102,6 +102,7 @@ unchanged without examining them.
 | `SpacesBeforeTrailingComments` | integer `0` through `16` | `1` | Spaces before a trailing `//` comment |
 | `SpaceBeforeAssignmentOperators` | `true`, `false` | `true` | Control the space before `=`, `+=`, and `-=` while retaining the space after |
 | `ReferenceAlignment` | `Left`, `Right`, `Middle` | `Left` | Format GTI borrow markers as `T& name`, `T &name`, or `T & name` |
+| `MarkupMacros` | `Auto`, `None`, comma-separated macro names | `Auto` | Select [embedded markup](#embedded-markup) |
 | `DisableFormat` | `true`, `false` | `false` | Return the source unchanged |
 
 `UseTab: ForIndentation` and `UseTab: Always` currently have the same effect.
@@ -360,11 +361,102 @@ Semicolons in nested `for` headers remain inline. Closing call parentheses and
 subscript brackets stay beside the body's closing brace, including empty and
 nested lambda bodies; intervening comments keep their normal placement.
 
-Procedural macro syntax captures retain their exact interior text, including
-whitespace and comments, because that text belongs to the macro's grammar.
-The formatter keeps the written invocation form, using `name! { ... };` or
-`name!({ ... });`. Lexical boundary checks treat the brace-delimited capture as
-opaque even when the small lookbehind window omits the preceding `!`.
+## Embedded markup
+
+Procedural macro captures are opaque by default. The formatter keeps the
+written invocation form, using `name! { ... };` or `name!({ ... });`.
+
+The CLI and LSP use [package declarations](#package-provided-languages)
+for `MarkupMacros: Auto` with a fallback for older Glazier releases.
+In Glazier and projects with a direct official Glazier dependency, they select
+`view!`, `eager_view!`, `glazier::view!` and `glazier::eager_view!`. A local
+path dependency named `glazier` also qualifies if its package manifest confirms
+that name. Discovery requires no download, build, macro expansion or
+execution of project code.
+
+Use `MarkupMacros: None` to keep markup captures opaque. To replace automatic
+discovery, list the exact names of macros that use the same markup grammar.
+
+```yaml
+MarkupMacros: panel, ui::panel
+```
+
+Matching is lexical and does not resolve imports or aliases. An earlier
+same-file macro declaration suppresses an unqualified match. With a current
+compiler snapshot the LSP also requires a matching source-input prose range.
+Only groups starting with a tag are eligible. Incomplete or unsupported
+markup stays opaque.
+
+Layout indents nested elements by `IndentWidth` and splits attributes onto
+separate lines for multiline values or opening tags over 100 bytes including
+indentation. Whitespace-only runs between children can change. Quoted values
+and runs containing prose retain their bytes, including spaces around
+interpolations. This can keep text beside the closing delimiter of a long
+opening tag. Ordinary braced GTI expressions and handlers use GTI formatting
+and must retain their token spellings. The formatter preserves complex
+interpolations containing comments, nested macro calls or inline markup
+branches. Tag and attribute semantics remain with the library.
+
+## Package-provided languages
+
+A package can ship an optional `gti-tooling.toml` next to `gti.toml`. Include
+it in the published package. Existing toolchains ignore this file. For
+example, a library with a simple query syntax can provide the following.
+
+```toml
+[embedded.query]
+macros = ["sql", "db::sql"]
+language = "sql"
+formatter = "lines"
+break-before = ["FROM", "WHERE"]
+```
+
+The table name is a local label. Each spelling names one source macro,
+without the bang. The editor uses the [installed Tree-sitter
+language](lsp.md) named by `language`. Parser names use lower-case ASCII
+identifiers and exclude `gti`. Omit `formatter` for highlighting alone.
+For GSX select `language = "gti_markup"` with `formatter = "markup"`.
+An explicit `MarkupMacros` list takes precedence for those spellings.
+
+The driver reads the containing package and direct dependencies only.
+Path packages require a readable manifest. Git and registry packages need
+a resolvable locked graph with verified local sources. Invalid or missing
+data is ignored. Files must be regular, non-symlink TOML up to 64 KiB.
+There can be up to 128 spellings and 128 break words per entry. Distinct
+bindings for one spelling at the same priority disable that spelling.
+A containing package overrides its dependencies. This is lexical selection
+and grants no permission to import modules, build, fetch, or run scripts.
+
+The declarative `lines` layout puts the body on indented lines and breaks
+before exact, case-sensitive whitespace-separated words. It preserves
+existing line breaks between words and quoted string contents, and skips
+groups with braces, escapes, dollar signs or common comment markers. Use
+it only where this whitespace policy is appropriate. It does not implement
+a SQL grammar.
+
+For a custom layout, choose an adapter identifier such as
+`formatter = "query-format"`. A dependency can never supply a command.
+To enable the adapter on a machine, set `GTI_TRUSTED_FORMATTERS` in the
+CLI and LSP environment to the absolute path of a developer-controlled
+TOML file containing a mapping such as the following.
+
+```toml
+[formatters]
+query-format = "/opt/my-tools/bin/query-format"
+```
+
+Only grant this to trusted programs safe for arbitrary input. Any project
+can request an enabled adapter when formatting, including format-on-save.
+It runs with developer privileges in its executable's directory, without
+shell expansion or arguments. The adapter receives the bytes between the
+braces on stdin, including surrounding whitespace. It gets decimal
+`GTI_FORMAT_INDENT_WIDTH`, `GTI_FORMAT_BASE_COLUMNS` and
+`GTI_FORMAT_INSERT_SPACES` (1 or 0). Write the replacement body alone to
+stdout, keep stderr empty (streams are combined) and exit zero. Missing
+adapters, failure, a one-second timeout or output beyond the compiler's
+syntax byte limit leave the group opaque. GTI verifies the outer boundary,
+interpolation bytes and the sequence of non-whitespace bytes. Preserving
+significant whitespace and idempotence are the adapter's responsibility.
 
 ## Dot method chains
 

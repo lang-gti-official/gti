@@ -3,7 +3,26 @@
 #include <algorithm>
 #include <utility>
 
+#include "embedded_tools.h"
+
 namespace lang::driver {
+
+std::map<std::string, std::string>
+projectEmbeddedLanguages(const std::filesystem::path &source) {
+  std::map<std::string, std::string> result;
+  for (const auto &[name, provider] : embedded::discover(source))
+    result.emplace(name, provider.language);
+  return result;
+}
+
+FormatConfigResult loadProjectFormatConfig(const std::filesystem::path &source,
+                                           FormatOptions options) {
+  auto result = loadFormatConfig(source, std::move(options));
+  if (!result.options.disableFormat)
+    embedded::configure(result.options, embedded::discover(source),
+                        result.discoverMarkupMacros);
+  return result;
+}
 
 std::vector<IncludeSearchRoot>
 projectIncludeSearchRoots(const ProjectFacts &facts) {

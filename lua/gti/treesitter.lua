@@ -5,7 +5,116 @@ local configured_parser
 local managed_registered = false
 local reported_parsers = {}
 
+-- Read explicit overrides once when attaching. Automatic highlighting is
+-- deliberately lexical, so it also works on new files before a project loads.
+local function markup_names(buffer)
+  local file = vim.api.nvim_buf_get_name(buffer)
+  if file == "" or vim.bo[buffer].buftype ~= "" then return end
+  local config = vim.fs.find(".gti-format", { path = vim.fs.dirname(file), upward = true })[1]
+  if not config then return end
+  local stat = vim.uv.fs_stat(config)
+  if not stat or stat.type ~= "file" or stat.size > 65536 then return end
+  local ok, lines = pcall(vim.fn.readfile, config)
+  if not ok then return end
+  for _, line in ipairs(lines) do
+    local value = line:gsub("#.*", ""):match("^%s*MarkupMacros%s*:%s*(.-)%s*$")
+    if value == "Auto" then return end
+    if value == "None" then return {} end
+    if value then
+      local names = {}
+      for _, item in ipairs(vim.split(value, ",", { plain = true })) do
+        local name = vim.trim(item)
+        if not name:match("^[%a_][%w_]*$") and not name:match("^[%a_][%w_]*::[%a_][%w_]*$") then return {} end
+        names[name] = true
+      end
+      return names
+    end
+  end
+end
+
+-- Match exact names, never project-provided patterns or executable code.
+vim.treesitter.query.add_predicate("gti-markup?", function(match, _, source, predicate)
+  local names = type(source) == "number" and vim.b[source].gti_markup_names
+  local node = match[predicate[2]][1]
+  local name = vim.treesitter.get_node_text(node, source)
+  if names and names[name] then return true end
+  local langs = type(source) == "number" and vim.b[source].gti_embedded_languages
+  if langs and langs[name] ~= nil then return not names and langs[name] == "gti_markup" end
+  if names then return false end
+  for i = 3, #predicate do
+    if predicate[i] == name then return true end
+  end
+  return false
+end, { all = true, force = true })
+
+-- An installed parser owns the contents only. Exclude GTI braces and
+-- avoid offsets crossing the end of a still-incomplete group.
+local function embedded_language(match, source, id)
+  if type(source) ~= "number" then return end
+  local langs = vim.b[source].gti_embedded_languages
+  if not langs then return end
+  local name = vim.treesitter.get_node_text(match[id][1], source)
+  local explicit = vim.b[source].gti_markup_names
+  if explicit and explicit[name] then return end
+  local lang = langs[name]
+  if lang and lang ~= "gti_markup" and lang ~= "" then return lang end
+end
+
+vim.treesitter.query.add_predicate("gti-embedded?", function(match, _, source, predicate)
+  if not embedded_language(match, source, predicate[2]) then return false end
+  local group = match[predicate[3]][1]
+  local last = group:child(group:child_count() - 1)
+  local _, _, start, _, _, finish = group:range(true)
+  return last and last:type() == "}" and not last:missing() and finish - start > 2
+end, { all = true, force = true })
+
+vim.treesitter.query.add_directive("gti-language!", function(match, _, source, directive, metadata)
+  metadata["injection.language"] = embedded_language(match, source, directive[2])
+end, { all = true, force = true })
+
+-- Request only names from the existing server. The project never supplies
+-- a grammar path, query file, directive or executable for Neovim to load.
+function M.discover(client, buffer)
+  if not configured then return end
+  if vim.b[buffer].gti_treesitter_selected == false then return end
+  local uri = vim.uri_from_bufnr(buffer)
+  local params = { textDocument = { uri = uri } }
+  client:request("gti/embeddedLanguages", params, function(err, result)
+    if err or type(result) ~= "table" or not vim.api.nvim_buf_is_loaded(buffer)
+        or not vim.lsp.buf_is_attached(buffer, client.id) or vim.uri_from_bufnr(buffer) ~= uri then return end
+    local langs = {}
+    for name, lang in pairs(result) do
+      if type(name) == "string" and type(lang) == "string" and lang ~= "gti"
+          and (lang == "" or lang:match("^[a-z_][a-z0-9_]*$")) then
+        langs[name] = lang
+      end
+    end
+    if next(langs) == nil and not vim.b[buffer].gti_embedded_languages then return end
+    vim.b[buffer].gti_embedded_languages = langs
+    local parser = vim.treesitter.get_parser(buffer, "gti", { error = false })
+    if parser then
+      parser:invalidate(true)
+      parser:parse(true, function() vim.cmd.redraw() end)
+    end
+  end, buffer)
+end
+
+-- Without explicit links Neovim falls back to @tag for the entire tag.
+-- Fill the gaps for this language only, retaining theme and user overrides.
+local function markup_highlights()
+  for capture, fallback in pairs({
+    ["@tag.attribute"] = "Special",
+    ["@tag.delimiter"] = "Delimiter",
+  }) do
+    if not next(vim.api.nvim_get_hl(0, { name = capture, create = false })) then
+      vim.api.nvim_set_hl(0, capture .. ".gti_markup", { default = true, link = fallback })
+    end
+  end
+end
+
 local function start_buffer(buffer)
+  vim.b[buffer].gti_markup_names = markup_names(buffer)
+  vim.b[buffer].gti_embedded_languages = nil
   local ok = pcall(vim.treesitter.start, buffer, "gti")
   if not ok then
     return
@@ -114,6 +223,21 @@ function M.setup(toolchain, opts)
       )
     end)
     return false
+  end
+
+  -- A second language name selects the markup queries for injected ranges.
+  -- Both use the same parser so expressions and lambdas keep GTI's grammar.
+  -- Older toolchains still have working GTI queries and skip the injection.
+  local has_query, injections = pcall(vim.treesitter.query.get, "gti", "injections")
+  if has_query and injections and injections.captures
+      and vim.list_contains(injections.captures, "injection.content")
+      and pcall(vim.treesitter.query.parse, "gti", "(markup_template) @template") then
+    vim.treesitter.language.add("gti_markup", { path = parser, symbol_name = "gti" })
+    markup_highlights()
+    vim.api.nvim_create_autocmd("ColorScheme", {
+      group = vim.api.nvim_create_augroup("gti_markup_highlights", { clear = true }),
+      callback = markup_highlights,
+    })
   end
 
   configured = true

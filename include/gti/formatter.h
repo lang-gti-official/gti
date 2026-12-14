@@ -3,6 +3,8 @@
 #include "gti/diagnostic.h"
 
 #include <cstddef>
+#include <functional>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -66,6 +68,12 @@ struct FormatOptions {
       BreakConstructorInitializersStyle::BeforeColon;
   std::size_t constructorInitializerIndentWidth = 4;
   BreakMethodChainsStyle breakMethodChains = BreakMethodChainsStyle::Preserve;
+  // Source selection and providers belong to the embedding tool. The
+  // formatter retains ownership of GTI delimiters and source boundaries.
+  std::vector<std::string> markupMacros = {};
+  using EmbeddedFormat = std::function<std::optional<std::string>(
+      std::string_view, const FormatOptions &, std::size_t)>;
+  std::map<std::string, EmbeddedFormat> embeddedMacros = {};
 };
 
 struct FormatResult {

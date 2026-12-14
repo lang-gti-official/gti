@@ -4,6 +4,7 @@
 #include "gti/driver/compilation.h"
 
 #include "gti/driver/process.h"
+#include "gti/driver/project_facts.h"
 #include "gti/format_config.h"
 #include "gti/formatter.h"
 
@@ -2873,7 +2874,7 @@ private:
     }
     // With no editor, indentation starts from the GTI defaults that a
     // `.gti-format` IndentWidth or UseTab entry overrides.
-    FormatConfigResult config = loadFormatConfig(file, FormatOptions{});
+    FormatConfigResult config = loadProjectFormatConfig(file, FormatOptions{});
     if (config.configPath &&
         reportedConfigs.insert(config.configPath->lexically_normal()).second) {
       for (const FormatConfigIssue &issue : config.issues) {
