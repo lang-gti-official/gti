@@ -3820,7 +3820,7 @@ private:
     if (const std::optional<std::filesystem::path> filePath =
             filePathFromUri(clientUri)) {
       lang::FormatConfigResult config =
-          lang::loadFormatConfig(*filePath, std::move(options));
+          lang::driver::loadProjectFormatConfig(*filePath, std::move(options));
       options = std::move(config.options);
       for (const lang::FormatConfigIssue &issue : config.issues) {
         std::cerr << (config.configPath ? config.configPath->string()
@@ -3847,9 +3847,8 @@ private:
             : nullptr;
     const lang::Formatter formatter(options);
     const std::string formatted =
-        unit && !unit->proceduralText.empty()
-            ? formatter.format(source, unit->proceduralText)
-            : formatter.format(source);
+        unit ? formatter.format(source, unit->proceduralText)
+             : formatter.format(source);
     if (formatted == source) {
       sendJson(response(id, JsonValue(std::move(edits))));
       return;

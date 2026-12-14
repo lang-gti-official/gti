@@ -66,6 +66,8 @@ struct FormatOptions {
       BreakConstructorInitializersStyle::BeforeColon;
   std::size_t constructorInitializerIndentWidth = 4;
   BreakMethodChainsStyle breakMethodChains = BreakMethodChainsStyle::Preserve;
+  // Tooling-selected source macros. Third-party code is never invoked.
+  std::vector<std::string> markupMacros = {};
 };
 
 struct FormatResult {
