@@ -2325,9 +2325,23 @@ auto notify = []() {};
 Reading a reference in `copy` produces an `int` value. A reference result
 requires [an explicit borrow contract](ownership-and-lifetimes.md#lambda-reference-results).
 An inferred result obeys the same copy, move, text lifetime and stored-borrow
-checks as a written value result. Inference does not create an escaping
-closure type. Write a result type when an expression needs a destination,
-including for `?` propagation. Writing `-> auto` is invalid.
+checks as a written value result. Write a result type when an expression
+needs a destination, including for `?` propagation. Writing `-> auto` is invalid.
+
+A lambda may directly return another lambda by value.
+
+```gti
+auto make = [](int id) { return [id]() { return id; }; };
+auto read = make(42);
+```
+
+The inner lambda must have a movable, owned environment. A borrowing
+capture, a captured view or an unreviewed raw pointer prevents escape,
+including through a captured object. Ordinary capture and move rules still
+apply. The result keeps its concrete closure type. Distinct lambda
+expressions have distinct types even if their call signatures match.
+This rule does not infer an escaping type for a forwarded callable or
+an aggregate containing a closure.
 
 ### Return paths and value transport
 

@@ -1541,7 +1541,13 @@ The enclosing return context is restored after a nested body. The resulting
 annotated lambda. A dependent compile-time branch can defer this signature
 until instantiation. Local and capture symbols then carry the existing
 instance-dependent marker while the symbolic scope retains the callable
-shape. HIR, MIR and LLVM use the existing callable paths.
+shape. A directly returned lambda expression supplies its own concrete
+type when the environment is movable and passes structural borrow-capacity
+and owned callable checks. Only stored captures participate in those checks.
+The callable signature may itself take a reference. Other closure-bearing
+results still require a checked transport contract. HIR, MIR and LLVM use
+the existing callable paths, with ordinary value return and cleanup, no
+implicit type erasure or new allocation.
 
 `meta_callable_return_type` projects the exact logical result already recorded
 on a function item, native function pointer, function signature or lambda.

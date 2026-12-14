@@ -6635,11 +6635,21 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
       return;
     }
     // Reading a reference place already gives its referent's value type.
-    // Never synthesize a reference contract or let a closure escape here.
+    // A fresh closure can supply its own result type. Only its environment
+    // escapes, not the parameters and result in its callable signature.
+    // Keep forwarding and aggregate transport on their checked boundaries.
+    const Expr *result = stmt.value().get();
+    while (const auto *group = exprAs<Grouping>(result))
+      result = group->expression().get();
+    const bool ownedClosure =
+        valueType.kind == SemanticType::Lambda && valueType.hasLambdaShape() &&
+        exprAs<Lambda>(result) && typeTraits(valueType).movable &&
+        !mayCarryBorrow(valueType) &&
+        !containsDisallowedCallableCaptureState(valueType);
     if (valueType.kind == SemanticType::Reference ||
         valueType == SemanticType::Function ||
         valueType.kind == SemanticType::TypePack ||
-        containsLambdaType(valueType)) {
+        (containsLambdaType(valueType) && !ownedClosure)) {
       report(stmt.keyword(),
              "Cannot infer a lambda value result of type '" +
                  typeSpelling(valueType) + "'.",
