@@ -639,8 +639,9 @@ namespace gti_internal {
 
   // Frees `slot`, whose watch has ended, and returns its waker.
   gti_internal::async_waker async_io_release(uint64_t slot) {
-    gti_internal::async_waker waker = async_io_slots[slot].waker;
-    async_io_slots[slot].waker = gti_internal::async_waker_none();
+    mut gti_internal::async_io_slot& entry = async_io_slots[slot];
+    gti_internal::async_waker waker = entry.waker;
+    entry.waker = gti_internal::async_waker_none();
     async_io_free.push_back(slot);
     async_io_parked -= 1;
     return waker;

@@ -200,5 +200,11 @@ set_source_files_properties(
   "${PROJECT_SOURCE_DIR}/tests/unit/runtime_embedding_tests.cpp"
   PROPERTIES COMPILE_OPTIONS "-UNDEBUG")
 add_test(NAME gti_unit_tests COMMAND gti_unit_tests)
-set_tests_properties(gti_unit_tests PROPERTIES TIMEOUT 300
+# The instrumented library job needs a larger aggregate limit. Individual
+# case limits still cover a stuck or excessively slow test.
+set(GTI_UNIT_TEST_TIMEOUT "300" CACHE STRING "Unscaled time limit for the unit test aggregate")
+if(NOT GTI_UNIT_TEST_TIMEOUT MATCHES "^[1-9][0-9]*$")
+  message(FATAL_ERROR "GTI_UNIT_TEST_TIMEOUT must be a positive integer")
+endif()
+set_tests_properties(gti_unit_tests PROPERTIES TIMEOUT "${GTI_UNIT_TEST_TIMEOUT}"
   ENVIRONMENT "GTI_TEST_TIME_SCALE=${gti_test_time_scale}")

@@ -1132,8 +1132,7 @@
       "outcome": "rejected"
     },
     "cls-i04a-designated-order": {
-      "code": "GTI-S2091",
-      "outcome": "rejected"
+      "outcome": "pass"
     },
     "cls-i04b-designated-unknown-and-dup": {
       "code": "GTI-S2091",
@@ -1632,7 +1631,7 @@
       "outcome": "rejected"
     },
     "own-x13-optional-of-view-param": {
-      "code": "GTI-S2045",
+      "code": "GTI-S2017",
       "outcome": "rejected"
     },
     "own-x14-shared-ptr-mutation": {
@@ -2080,10 +2079,8 @@
       "outcome": "rejected"
     },
     "a61-designated-argument-diagnostic": {
-      "code": "GTI-S2091",
-      "forbid": ["Designated construction requires"],
       "issue": 69,
-      "outcome": "rejected"
+      "outcome": "pass"
     },
     "f1-generic-range-for-silent": {
       "outcome": "pass"

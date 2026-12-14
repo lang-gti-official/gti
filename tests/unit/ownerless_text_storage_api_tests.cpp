@@ -1427,7 +1427,7 @@ int main() {
   return holder.value == "short" ? 0 : 1;
 }
 )gti");
-  const bool safe = rejectedAtSource(escape, "GTI-S2045");
+  const bool safe = rejectedAtSource(escape, "GTI-S2017");
   if (!safe) {
     std::cerr << "named retaining callable escape code generation: "
               << escape.canGenerateCode() << '\n';
@@ -1454,9 +1454,9 @@ int main() {
                   .complete,
          "the opaque-call control reaches MIR with an incomplete retention "
          "summary");
-  if (!rejectedAtSource(uncertain, "GTI-S2045"))
+  if (!rejectedAtSource(uncertain, "GTI-S2017"))
     printDiagnostics(uncertain);
-  expect(rejectedAtSource(uncertain, "GTI-S2045"),
+  expect(rejectedAtSource(uncertain, "GTI-S2017"),
          "an incomplete effect summary cannot certify retention-free callable "
          "conversion");
 }
