@@ -6527,6 +6527,13 @@ gain a general suspended-parent exception. This supports read-only nested
 container references and unrelated source-defined accessors without changing
 overload selection, escape rules, IR serialization or runtime loan tracking.
 
+For a field or element projected from a fresh accessor result through a
+shared local alias, lowering retains the checked call-result chain before
+considering a shared join with the alias. In `auto& x = path[i].item`, the
+accessor publishes the row address, the projection selects `item`, and the
+ancestor loan still protects `path`. Joining the ancestor alone would leave
+the field address without its typed base.
+
 A reference binding that retains a borrowed call result keeps that call
 result's own loan and adds itself as a carrier, whether the loan is a root or
 already hangs from a parent. Lowering does
