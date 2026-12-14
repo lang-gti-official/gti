@@ -398,6 +398,14 @@ private:
             target->parameterBindings.size() != target->parameterTypes.size())
           continue;
         const auto &effects = retainedBy(*target);
+        // Mapping every source to its destination can fail even when
+        // ordinary carrier flow proves that no borrow leaves the callee
+        // through a store. Keep partial obligations and unknown targets.
+        // This says nothing about what the return value may hold.
+        if (!effects.complete && effects.effects.empty())
+          if (const auto targets = carrierAnalysis.functionTargets(target->id);
+              targets && targets->empty())
+            continue;
         const auto stored = flow.storeTargets.find(instruction.id);
         // A resolved store into this body's own locals keeps nothing.
         if (effects.complete &&

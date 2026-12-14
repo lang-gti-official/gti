@@ -1,0 +1,21 @@
+// A nested owning callback does not erase the surrounding record's view.
+import std.functional;
+import std.memory;
+import std.string;
+import std.utility;
+
+struct Plan {
+  std::move_only_function<int(int&)> callback{};
+  std::string_view label = "";
+  Plan() = default;
+};
+
+interface Factory { std::unique_ptr<Plan> make(); };
+
+std::unique_ptr<Plan> consume(Factory& factory, std::string& path) { //~ ERROR GTI-S2017
+  auto plan = factory.make();
+  auto name = std::string(path.view());
+  return std::move(plan);
+}
+
+int main() { return 0; }
