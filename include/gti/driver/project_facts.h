@@ -3,6 +3,7 @@
 #include "gti/driver/compilation.h"
 #include "gti/driver/manifest.h"
 #include "gti/driver/workspace.h"
+#include "gti/format_config.h"
 #include "gti/include_suggestions.h"
 #include "gti/source_graph.h"
 
@@ -31,6 +32,12 @@ namespace lang::driver {
 // stored checkout is still checksum-verified before its source is described.
 // An unmaterialized or unlocked dependency is reported as a diagnostic rather
 // than acquired.
+
+// Formatter conventions use the nearest valid manifest. This remains
+// available before fetching, without resolving the workspace or running code.
+[[nodiscard]] FormatConfigResult
+loadProjectFormatConfig(const std::filesystem::path &source,
+                        FormatOptions options);
 
 // One direct manifest edge, as resolved against the workspace graph.
 struct ProjectFactsDependency {

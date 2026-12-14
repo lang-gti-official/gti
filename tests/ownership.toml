@@ -120,6 +120,7 @@ consumers = [
 area = "formatter"
 paths = [
   "src/compiler/formatter.cpp",
+  "src/compiler/markup_format.h",
   "src/compiler/format_config.cpp",
   "include/gti/formatter.h",
   "include/gti/format_config.h",
