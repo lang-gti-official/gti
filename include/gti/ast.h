@@ -588,6 +588,7 @@ struct CompileCondition {
     Not,
     And,
     Or,
+    Build,
   };
 
   Kind kind = Kind::TargetComparison;
@@ -618,6 +619,15 @@ struct CompileCondition {
     condition.oper = std::move(oper);
     condition.valueToken = std::move(valueToken);
     condition.expectedValue = std::move(expectedValue);
+    return condition;
+  }
+
+  static CompileCondition build(Token name, Token op = {}, Token value = {}) {
+    CompileCondition condition;
+    condition.kind = Kind::Build;
+    condition.token = std::move(name);
+    condition.oper = std::move(op);
+    condition.valueToken = std::move(value);
     return condition;
   }
 
@@ -656,6 +666,16 @@ struct CompileCondition {
     switch (kind) {
     case Kind::TargetComparison: {
       const bool equal = property && target.value(*property) == expectedValue;
+      return oper.kind == TokenKind::BANG_EQUAL ? !equal : equal;
+    }
+    case Kind::Build: {
+      if (auto flag = target.build.boolean(token.lexeme))
+        return *flag;
+      const bool equal =
+          token.lexeme == "profile"
+              ? target.build.profile ==
+                    std::get<std::string>(valueToken.literal)
+              : std::to_string(target.build.optimization) == valueToken.lexeme;
       return oper.kind == TokenKind::BANG_EQUAL ? !equal : equal;
     }
     case Kind::Defined:

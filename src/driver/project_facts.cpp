@@ -191,6 +191,10 @@ std::optional<AnalysisConfiguration> ProjectFacts::analysisConfiguration(
   if (profile == nullptr || (targetName && projectTarget == nullptr)) {
     return std::nullopt;
   }
+  target.build = {profile->name, static_cast<unsigned>(profile->optimization),
+                  profile->debugInfo,
+                  projectTarget &&
+                      projectTarget->kind == ProjectTargetKind::Test};
   return AnalysisConfiguration(
       std::move(target), profile->executionProfile, runtimeProfile,
       composeProjectConfigurationFlags(
@@ -267,6 +271,7 @@ ProjectFacts projectFactsFromWorkspace(const ProjectWorkspace &workspace) {
                                 profile.rawPointerAuditLibraryFindings,
                             .warningPolicy = profile.warningPolicy,
                             .dependencyWarnings = profile.dependencyWarnings,
+                            .debugInfo = profile.debugInfo,
                             .defines = profile.defines});
   }
 

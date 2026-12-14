@@ -3883,10 +3883,36 @@ private:
     Token target = consumeCondition(
         TokenKind::IDENTIFIER,
         "Expect a compile-time condition after the directive.");
+    if (target.lexeme == "build") {
+      consumeCondition(TokenKind::DOT, "Expect '.' after 'build'.");
+      Token name = consumeConditionIdentifier("Expect a build property.");
+      if (BuildFacts{}.boolean(name.lexeme).has_value())
+        return CompileCondition::build(std::move(name));
+      if (name.lexeme != "profile" && name.lexeme != "optimization")
+        throw conditionError(name,
+                             "Unknown build property '" + name.lexeme +
+                                 "'. Expected debug, release, debug_info, "
+                                 "test, profile, or optimization.");
+      Token op = consumeComparisonOperator();
+      const bool numeric = name.lexeme == "optimization";
+      Token value =
+          numeric
+              ? consumeCondition(TokenKind::INT_LITERAL,
+                                 "Expect an optimization level from 0 to 3.")
+              : consumeCondition(TokenKind::STRING_LITERAL,
+                                 "Expect a build profile string.");
+      if (numeric && (value.lexeme.size() != 1 || value.lexeme.front() < '0' ||
+                      value.lexeme.front() > '3'))
+        throw conditionError(value,
+                             "Expect an optimization level from 0 to 3.");
+      return CompileCondition::build(std::move(name), std::move(op),
+                                     std::move(value));
+    }
     if (target.lexeme != "target") {
       throw conditionError(
-          target, "Compile-time conditions must use 'defined(NAME)', a target "
-                  "comparison, or a parenthesized condition.");
+          target,
+          "Compile-time conditions must use 'defined(NAME)', a target "
+          "comparison, a build condition, or a parenthesized condition.");
     }
     consumeCondition(TokenKind::DOT, "Expect '.' after 'target'.");
     Token property =

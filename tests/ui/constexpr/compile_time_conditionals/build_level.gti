@@ -1,0 +1,5 @@
+// Reject optimization levels outside the supported range.
+//@ parse-fail
+#if build.optimization == 4  //~ ERROR GTI-P0003
+int value = 1;
+#endif

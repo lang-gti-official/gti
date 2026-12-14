@@ -1449,8 +1449,21 @@ void addNativeEnvironmentIdentity(IdentityBuilder &identity) {
 
 std::vector<std::string>
 nativeSourceArguments(const std::vector<std::string> &arguments,
-                      const NativeInputs &inputs, bool debugInfo) {
+                      const NativeInputs &inputs, bool debugInfo,
+                      const BuildFacts &build) {
   auto result = arguments;
+  result.push_back("-DGTI_BUILD_PROFILE=\"" + build.profile + "\"");
+  result.push_back("-DGTI_BUILD_OPTIMIZATION=" +
+                   std::to_string(build.optimization));
+  // A package's raw compiler arguments must not enable inactive build facts.
+  const auto flag = [&](const char *name, bool active) {
+    result.push_back(active ? std::string("-D") + name + "=1"
+                            : std::string("-U") + name);
+  };
+  flag("GTI_BUILD_DEBUG", build.profile == "dev");
+  flag("GTI_BUILD_RELEASE", build.profile == "release");
+  flag("GTI_BUILD_DEBUG_INFO", build.debugInfo);
+  flag("GTI_BUILD_TEST", build.test);
   if (debugInfo)
     result.emplace_back("-g");
   if (inputs.instrumentation)
@@ -1629,6 +1642,7 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
   }
 
   const TargetInfo &target = request.compilation().target();
+  identity.add("build.facts", target.build.key());
   identity.add("target.os", target.os);
   identity.add("target.vendor", target.vendor);
   identity.add("target.arch", target.arch);
@@ -1910,7 +1924,8 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
           probe.preprocessedCleanup.emplace(preprocessed, true);
           probe.depfileCleanup.emplace(depfile, true);
           const auto effectiveArguments = nativeSourceArguments(
-              arguments, native, request.compilation().debugInfo());
+              arguments, native, request.compilation().debugInfo(),
+              request.compilation().target().build);
           const std::vector<std::string> probeCommand =
               cSource ? nativeToolchain.preprocessCommand(
                             NativeCCompileRequest(
@@ -5420,7 +5435,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                 *request.cCompiler(), source, stagedArtifactPath(object),
                 standard, request.compilation().optimization(), includes,
                 nativeSourceArguments(arguments, request.nativeInputs(),
-                                      request.compilation().debugInfo()),
+                                      request.compilation().debugInfo(),
+                                      request.compilation().target().build),
                 request.nativeInputs().targetPolicy),
             object, ExecutableBuildStatus::NativeCCompilerFailure);
       };
@@ -5435,7 +5451,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                 request.compilation().cppStandard(),
                 request.compilation().optimization(), includes,
                 nativeSourceArguments(arguments, request.nativeInputs(),
-                                      request.compilation().debugInfo()),
+                                      request.compilation().debugInfo(),
+                                      request.compilation().target().build),
                 request.nativeInputs().targetPolicy),
             object, ExecutableBuildStatus::NativeCppCompilerFailure);
       };

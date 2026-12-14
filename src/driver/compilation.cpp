@@ -393,6 +393,10 @@ CompilationRequest::CompilationRequest(
       packageWarningPolicy(std::move(packageWarnings)),
       sourceDebugInfo(debugInfo), rawPointerAuditMode(rawPointerAudit),
       reportLibraryAuditFindings(rawPointerAuditLibraryFindings) {
+  if (targetInfo.build.profile == "direct") {
+    targetInfo.build.optimization = static_cast<unsigned>(optimization);
+    targetInfo.build.debugInfo = debugInfo;
+  }
   normalizeConfigurationFlags(configuredFlags);
   normalizeConfigurationFlags(declaredFlags);
 }

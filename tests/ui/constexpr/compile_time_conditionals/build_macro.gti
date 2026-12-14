@@ -1,0 +1,24 @@
+// A macro and its client see the same effective build in direct and compiled package mode.
+//@ run-pass
+#macro int selected() {
+#if build.profile == "direct"
+  return 1;
+#elif build.debug
+  return 2;
+#elif build.release
+  return 3;
+#else
+  return 4;
+#endif
+}
+int main() {
+#if build.profile == "direct"
+  return selected!() - 1;
+#elif build.profile == "dev"
+  return selected!() - 2;
+#elif build.profile == "release"
+  return selected!() - 3;
+#else
+  return 1;
+#endif
+}

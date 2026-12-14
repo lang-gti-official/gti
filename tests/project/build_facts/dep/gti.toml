@@ -1,0 +1,9 @@
+manifest-version = 1
+[package]
+name = "probe"
+version = "0.1.0"
+[modules]
+probe = "src/probe.gti"
+[package.native]
+cpp-sources = ["probe.cpp"]
+forward-defines = ["LOCAL", "EXPLICIT"]

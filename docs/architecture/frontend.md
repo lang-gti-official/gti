@@ -137,7 +137,10 @@ and are removed before parsing, without substituting tokens. Imported modules
 start from compiler-supplied flags and restore the importer's flag state on
 return. Definitions in an inactive branch do not leak. The loader records the
 source-ordered value on each `defined(NAME)` token while retaining every branch
-for the parser; semantic selection owns target comparisons and composition.
+for the parser; semantic selection owns target and build comparisons and
+composition. The loader evaluates build conditions against the same immutable
+build facts as the parser's condition tree. Selection contributes to unit syntax
+digests and the build facts are part of the frontend cache context.
 
 Quoted imports select relative GTI interfaces within the owning package.
 Named package imports resolve only through the driver's immutable package graph

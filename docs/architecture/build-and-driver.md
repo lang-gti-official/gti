@@ -1741,6 +1741,32 @@ managed generations. Hosts remain responsible for ending use before cleanup
 or unload. Fallible exports and the full installed/editor embedding campaign
 are not implied by this infallible project workflow.
 
+The selected consumer profile supplies [build conditions](../language/programs-and-targets.md#62-target-and-configuration-selection)
+to all participating modules. The same settings reach native C, C++ and
+Objective-C++ compilation and dependency discovery. `GTI_BUILD_PROFILE` is a
+quoted string and `GTI_BUILD_OPTIMIZATION` an integer. `GTI_BUILD_DEBUG`,
+`GTI_BUILD_RELEASE`, `GTI_BUILD_DEBUG_INFO` and `GTI_BUILD_TEST` are defined as
+1 only when true. These are compiler definitions for native sources. Build
+scripts retain their existing environment and argument protocol.
+
+Native tables and matching platform fragments accept an explicit allowlist.
+
+```toml
+[[package.native.platforms]]
+os = "macos"
+cpp-sources = ["native/tools.mm"]
+forward-defines = ["TRACE_UI"]
+```
+
+Each active name in the owning package's combined allowlist adds `-DNAME=1`
+to its C and C++ source commands. The driver checks the resolved program flags
+before source-local directives. Inactive names add no argument. Names must be
+ordinary configuration identifiers outside the reserved `GTI_BUILD_` namespace.
+An application's own package, profile and target native tables compose. Each
+dependency uses its own package native table and matching fragments. Lists do
+not propagate between packages or contribute linker arguments. Cache and
+compiled project library identities include the build selection.
+
 The top-level `[build]`, selected `[profiles.<name>]` and selected
 `[targets.<name>]` tables accept `defines = ["DEBUG", "FEATURE"]`. Names must
 be ordinary GTI identifiers; all scopes use one parser that sorts and

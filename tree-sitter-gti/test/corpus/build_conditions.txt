@@ -1,0 +1,31 @@
+==================
+Profile and build facts
+==================
+#if build.debug && build.profile != "profiling"
+#elif build.optimization == 3 || build.test || build.debug_info || build.release
+#endif
+---
+
+(source_file
+  (conditional_declaration
+    (if_directive
+      (compile_condition
+        (compile_condition
+          (build_condition))
+        (compile_condition
+          (build_condition
+            (string_literal)))))
+    (elif_directive
+      (compile_condition
+        (compile_condition
+          (compile_condition
+            (compile_condition
+              (build_condition
+                (integer_literal)))
+            (compile_condition
+              (build_condition)))
+          (compile_condition
+            (build_condition)))
+        (compile_condition
+          (build_condition))))
+    (endif_directive)))

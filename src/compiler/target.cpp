@@ -8,6 +8,23 @@
 
 namespace lang {
 
+std::optional<bool> BuildFacts::boolean(std::string_view name) const {
+  if (name == "debug")
+    return profile == "dev";
+  if (name == "release")
+    return profile == "release";
+  if (name == "debug_info")
+    return debugInfo;
+  if (name == "test")
+    return test;
+  return std::nullopt;
+}
+
+std::string BuildFacts::key() const {
+  return profile + ":" + std::to_string(optimization) +
+         (debugInfo ? ":g" : ":-") + (test ? ":test" : ":normal");
+}
+
 std::string_view executionProfileName(ExecutionProfile profile) {
   switch (profile) {
   case ExecutionProfile::SingleThreaded:

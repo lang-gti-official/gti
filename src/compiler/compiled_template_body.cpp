@@ -685,6 +685,11 @@ void writeCondition(Output &out, const CompileCondition &condition) {
   case Kind::TargetComparison:
     fields(out, condition.token, condition.oper, condition.valueToken);
     return;
+  case Kind::Build:
+    put(out, condition.token);
+    if (!BuildFacts{}.boolean(condition.token.lexeme).has_value())
+      fields(out, condition.oper, condition.valueToken);
+    return;
   case Kind::Defined:
     // The loader resolves a flag at its textual position, before body restore.
     invalid("unsupported configuration flag inside compiled body");
@@ -706,6 +711,25 @@ CompileCondition readCondition(Input &in) {
   const auto kind = in.number();
   auto token = get<Token>(in);
   switch (kind) {
+  case static_cast<unsigned>(Kind::Build): {
+    if (token.kind != TokenKind::IDENTIFIER)
+      invalid("invalid build property");
+    if (BuildFacts{}.boolean(token.lexeme).has_value())
+      return CompileCondition::build(std::move(token));
+    auto op = get<Token>(in);
+    auto value = get<Token>(in);
+    if ((op.kind != TokenKind::EQUAL_EQUAL &&
+         op.kind != TokenKind::BANG_EQUAL) ||
+        !((token.lexeme == "profile" &&
+           value.kind == TokenKind::STRING_LITERAL &&
+           std::holds_alternative<std::string>(value.literal)) ||
+          (token.lexeme == "optimization" &&
+           value.kind == TokenKind::INT_LITERAL && value.lexeme.size() == 1 &&
+           value.lexeme[0] >= '0' && value.lexeme[0] <= '3')))
+      invalid("invalid build comparison");
+    return CompileCondition::build(std::move(token), std::move(op),
+                                   std::move(value));
+  }
   case static_cast<unsigned>(Kind::TargetComparison): {
     auto prop = parseTargetProperty(token.lexeme);
     auto oper = get<Token>(in);
