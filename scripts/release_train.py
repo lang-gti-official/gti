@@ -1179,6 +1179,10 @@ def sanitizer_source(repository: str, event: str, ref: str, requested: str,
             previous = sanitized(repository, sha)
         except ValueError:
             pass
+        except RuntimeError as error:
+            # Prior evidence only avoids a redundant run here. An unavailable
+            # GitHub response must not stop us from testing the selected SHA.
+            print(f"::warning::Could not confirm an earlier {tier} pass: {error}")
         else:
             print(f"::notice::{sha} already passed the {tier} tier in run {previous}")
             return dict(values, sanitize="false")

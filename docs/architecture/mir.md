@@ -4691,6 +4691,12 @@ entries plus distinct cleanup transitions instead of failure sites times live
 owners. The `stdlib_surface_json` fixture's `main`, for example, went from
 61,225 blocks and 29,941 failure drops to 3,362 blocks and 145 drops.
 
+In ordinary function and lambda bodies, a pending carrier destructor that
+may observe a stored borrow uses the same failure cleanup schedule as a
+lifecycle-bound loan. This includes generic storage that destroys its element
+out of line. The schedule keeps the borrow through the observing drop while
+respecting the local referent's scope.
+
 **Representation.**
 - A shared suffix is a *continuation* failure record
   (`MirFailureRecordKind::Continuation`). It has no producer and one parameter

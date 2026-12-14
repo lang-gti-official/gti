@@ -498,8 +498,11 @@ arbitrary PR pass or merge exception still does not.
    system-LLVM fast checks, including the Linux system-LLVM installed
    consumers. The sanitizer gates (`sanitizers.yml`) and the slow tier
    (`slow.yml`) run daily on the published nightly commit instead; the
-   release train requires both, nightly does not. The coverage gate proves each platform's inventory
-   ran exactly once. Packaging is a required part of the `Full validation
+   release train requires both, nightly does not. If GitHub cannot supply
+   earlier tier evidence during scheduled selection, the workflow tests the
+   selected commit. Promotion still requires verified verdicts. The coverage
+   gate proves each platform's inventory ran exactly once. Packaging is a
+   required part of the `Full validation
    verdict`; the merge gate (`CI gate`) proves only build and fast checks.
 2. **Select validated artifacts.** Nightly runs only from main's own definition
    in `lang-gti-official/gti`. It takes the newest commit on main's

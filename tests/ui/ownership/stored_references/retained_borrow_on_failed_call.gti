@@ -1,0 +1,39 @@
+// A failing call can publish a retained borrow before the caller drops its carrier.
+//@ run-fail
+//@ exit-code: 70
+//@ stderr-contains: runtime error[GTI-R0017]: panic: "failure after publication"
+import std.memory;
+import std.panic;
+
+class Anchor {
+  int& value;
+public:
+  Anchor(int& value) : value(value) {}
+  Anchor(Anchor& other) = delete;
+  Anchor(Anchor&& other) = delete;
+  ~Anchor() {
+    if (this.value != 42) { std::panic("invalid retained owner"); }
+  }
+};
+
+class Slot<std::layout_queryable T> {
+  mut std::uninitialized<T> storage{};
+  mut bool live = false;
+public:
+  Slot() {}
+  void publish(int& owner, bool fail) mut {
+    unsafe { std::construct_owned_at<T, Slot<T>, int&>(this.storage.data(), this, owner); }
+    this.live = true;
+    if (fail) { std::panic("failure after publication"); }
+  }
+  ~Slot() {
+    if (this.live) { unsafe { std::destroy_at(this.storage.data()); } }
+  }
+};
+
+int main() {
+  int owner = 42;
+  mut Slot<Anchor> carrier{};
+  carrier.publish(owner, true);
+  return 0;
+}

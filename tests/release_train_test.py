@@ -421,6 +421,13 @@ def sanitizer_source_contract(repo, nightly):
     assert quiet(source, "schedule", "refs/heads/main", "", sanitized_for({nightly}))["sanitize"] == "false", \
         "a scheduled run skips a nightly that already passed"
     assert quiet(source, "workflow_dispatch", "refs/heads/main", "", sanitized_for({nightly}))["sanitize"] == "true"
+
+    def unavailable_evidence(_repository, _commit):
+        raise RuntimeError("GitHub API GET /actions/runs/1/jobs failed with HTTP 502")
+
+    for tier in ("sanitizers", "slow"):
+        assert quiet(source, "schedule", "refs/heads/main", "", unavailable_evidence, tier=tier) == \
+            {"sanitize": "true", "sha": nightly, "nightly": "true"}
     first = repo.git("rev-parse", f"{nightly}^")
     assert quiet(source, "workflow_dispatch", "refs/heads/main", first, never) == \
         {"sanitize": "true", "sha": first, "nightly": "false"}

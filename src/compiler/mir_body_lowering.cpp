@@ -4534,17 +4534,20 @@ private:
           {.kind = MirInstructionKind::EndBorrow, .loan = loan});
       failureEndedLoans.push_back(loan);
     }
-    const bool hasLifecycleLoans =
+    // A retained loan can be observed by a generic carrier's destructor even
+    // when the carrier has no lifecycle-bound reference field of its own.
+    const bool hasObservingLoans =
         std::any_of(scopes.begin(), scopes.end(), [&](const Scope &scope) {
           return std::any_of(scope.loans.begin(), scope.loans.end(),
                              [&](MirLoanId id) {
                                const MirLoan *loan = output.findLoan(id);
-                               return loan != nullptr && loan->lifecycleBound;
+                               return (loan && loan->lifecycleBound) ||
+                                      pendingObserver(scope, id, consumedDrops);
                              });
         });
     std::vector<MirLoanId> deferredConstructorLoans;
     if (output.kind == MirBodyKind::Constructor ||
-        output.kind == MirBodyKind::FieldInitializers || !hasLifecycleLoans) {
+        output.kind == MirBodyKind::FieldInitializers || !hasObservingLoans) {
       emitOrderedFailureDrain(consumedDrops, failureEndedLoans,
                               deferredConstructorLoans);
     } else {
