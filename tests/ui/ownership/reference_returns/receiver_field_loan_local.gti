@@ -1,0 +1,22 @@
+// A reference to an owned member borrows the member even when a sibling stores a reference.
+//@ run-pass
+import std.vector;
+
+struct Row {
+  mut int value = 0;
+  Row() = default;
+};
+struct Frame {
+  mut int& root;
+  mut int& sibling;
+  mut std::vector<Row> other{};
+  Frame(mut int& root, mut int& sibling) : root(root), sibling(sibling) {}
+};
+int check() {
+  mut int root = 7;
+  mut int sibling = 2;
+  mut Frame frame{root, sibling};
+  frame.other.emplace_back().value = 42;
+  return frame.other[0u64].value - 42;
+}
+int main() { return check(); }

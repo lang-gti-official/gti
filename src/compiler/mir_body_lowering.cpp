@@ -9636,6 +9636,36 @@ private:
         });
   }
 
+  // A stored group describes external referents, not every field of the
+  // object carrying them. Only exclude it on an exact field divergence
+  // from every path; a prefix or an opaque projection cannot prove that.
+  [[nodiscard]] static bool unrelatedStoredField(const MirPlace &place,
+                                                 const MirLoan &group) {
+    if (group.kind != MirLoanKind::Stored || place.projections.empty() ||
+        std::any_of(place.projections.begin(), place.projections.end(),
+                    [](const auto &part) {
+                      return part.kind != MirProjectionKind::Field ||
+                             !part.field;
+                    }))
+      return false;
+    const auto disjoint = [&](const auto &path) {
+      for (std::size_t i = 0; i < path.size() && i < place.projections.size();
+           ++i) {
+        const auto &part = place.projections[i];
+        if (!path[i])
+          return false;
+        if (part.field != path[i])
+          return true;
+      }
+      return false;
+    };
+    return disjoint(group.designatedFields) &&
+           std::all_of(
+               group.additionalDependencies.begin(),
+               group.additionalDependencies.end(),
+               [&](const auto &dep) { return disjoint(dep.designatedFields); });
+  }
+
   [[nodiscard]] MirLoanId storedDependencyForPlace(MirPlaceId id) const {
     const MirPlace *place = output.findPlace(id);
     if (place == nullptr)
@@ -9682,6 +9712,9 @@ private:
             mir_detail::bindingReceivedStoredLoan(output, place->binding,
                                                   loan.id)));
       if (!exactAbstract && !carried)
+        continue;
+      if (exactAbstract && place->root == MirPlaceRootKind::This &&
+          unrelatedStoredField(*place, loan))
         continue;
       const MirLoanId dependency =
           loan.kind == MirLoanKind::Stored ? loan.id : loan.storedDependency;
@@ -12214,10 +12247,15 @@ private:
     };
     MirLoanId originLoan = 0;
     if (value.borrowOrigin == BorrowOriginKind::Receiver) {
-      if (sourceReceiver)
-        originLoan = operandLoan(*sourceReceiver);
-      else if (call.receiver)
-        originLoan = operandLoan(*call.receiver);
+      const auto &receiver = sourceReceiver ? sourceReceiver : call.receiver;
+      if (receiver) {
+        originLoan = operandLoan(*receiver);
+        const auto *group = output.findLoan(originLoan);
+        const auto *place = output.findPlace(receiver->place);
+        if (group && place && place->root == MirPlaceRootKind::Binding &&
+            unrelatedStoredField(*place, *group))
+          originLoan = 0;
+      }
       // A consuming receiver moved out of a binding relays that binding's
       // retained loan, as a moved argument does.
       if (originLoan == 0)
