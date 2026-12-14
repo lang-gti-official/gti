@@ -1,0 +1,43 @@
+// An enum copies an inherited record by value, preserving base and derived fields.
+//@ run-pass
+enum class Phase { Capture, Target };
+
+struct Event {
+    mut int target = 0;
+    mut Phase phase = Phase::Capture;
+
+    Event() = default;
+    Event(int id) : target(id) {}
+};
+
+struct Key : public Event {
+    int code;
+    Key(int id, int code) : Event(id), code(code) {}
+};
+
+enum class Input { Idle, Press(Key key) };
+
+Input relay(Input value) {
+    mut Input result = Input::Idle;
+    result = value;
+    return result;
+}
+
+int read(Input input) {
+    if (case Input::Press(key) = input) {
+        return key.phase == Phase::Target ? key.target + key.code : -1;
+    }
+    return 0;
+}
+
+int main() {
+    mut Key key{40, 2};
+    key.phase = Phase::Target;
+    auto first = Input::Press(key);
+    key.target = 10;
+    mut Input second = relay(first);
+    if (read(second) != 42) return 1;
+    second = Input::Idle;
+    if (read(second) != 0 || read(first) != 42) return 2;
+    return read(relay(Input::Press(key))) == 12 ? 0 : 3;
+}

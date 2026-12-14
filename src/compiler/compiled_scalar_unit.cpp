@@ -70,6 +70,8 @@ projectPackageEntries(const SourceGraph &graph, const SemanticModel &model,
       continue;
     // An access to a part counts as one to the whole.
     const auto &summary = closed[f.id - 1];
+    if (summary.requiresClassInventory)
+      continue;
     std::map<std::string, bool> effects;
     if (summary.unknown)
       effects.emplace(packageAnyStorage, true);
@@ -120,7 +122,8 @@ projectPackageEntries(const SourceGraph &graph, const SemanticModel &model,
                           std::size_t id, HirClassInstanceId owner,
                           const MirBody &body) {
     const auto *type = mir.findClassInstance(owner);
-    return id && id <= rows.size() && !rows[id - 1].unknown && type &&
+    return id && id <= rows.size() && !rows[id - 1].unknown &&
+           !rows[id - 1].requiresClassInventory && type &&
            !type->traits.containsBorrowedState && !type->unionLayout &&
            std::ranges::all_of(rows[id - 1].accesses,
                                [&](const auto &access) {

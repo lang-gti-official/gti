@@ -1,0 +1,19 @@
+// A polymorphic payload still needs dispatch-aware transfer.
+struct Base {
+    Base() = default;
+    virtual int value() { return 0; }
+};
+
+struct Derived : public Base {
+    Derived() = default;
+    int value() override { return 1; }
+};
+
+enum class Input { Idle, Press(Derived key) };
+
+int main() {
+    auto source = Input::Press(Derived());
+    mut Input target = Input::Idle;
+    target = source;
+    return 0;
+}

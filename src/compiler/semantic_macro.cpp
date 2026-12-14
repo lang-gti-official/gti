@@ -3,6 +3,7 @@
 #include "gti/staged_dependency_cache.h"
 #include "semantic_analyzer_impl.h"
 #include "staged_dependency_results.h"
+#include "staged_mir_program.h"
 
 #include <type_traits>
 #include <utility>
@@ -318,39 +319,47 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
                          .invocation = expressionToken(call)});
   try {
     std::vector<std::uint32_t> freshContexts;
-    SyntaxArena arena(
-        definitionContext, callerContext,
-        [&] {
-          const auto fresh = ++nextExpansion;
-          macroLookup.emplace(fresh, macroLookup.at(definitionContext));
-          macroLookup.at(fresh).localBindingIdentity = fresh;
-          freshContexts.push_back(fresh);
-          return fresh;
-        },
-        {.nodes = compileLimits.syntaxNodes,
-         .bytes = compileLimits.syntaxBytes,
-         .tokens = compileLimits.syntaxTokens,
-         .depth = compileLimits.syntaxDepth},
-        [&] {
-          throwIfCancelled();
-          return false;
-        },
-        {{tokenSpan(call.paren()),
-          "While expanding this procedural invocation."},
-         {tokenSpan(definition.name()), "The procedural definition is here."}},
-        proceduralSyntaxBudget,
-        [&](std::size_t work) {
-          if (work >
-              compileLimits.constexprSteps -
-                  std::min(proceduralWork->steps, compileLimits.constexprSteps))
-            throw SyntaxLimitError(
-                &CompileLimits::constexprSteps,
-                "Procedural constexpr-steps limit exceeded.");
-          proceduralWork->steps += work;
-        });
-    const auto captured = arena.capture(*call.capturedArguments());
-    const auto input =
-        groupStart == 0 ? captured : arena.group(captured, groupStart);
+    const auto makeArena = [&] {
+      return SyntaxArena(
+          definitionContext, callerContext,
+          [&] {
+            const auto fresh = ++nextExpansion;
+            macroLookup.emplace(fresh, macroLookup.at(definitionContext));
+            macroLookup.at(fresh).localBindingIdentity = fresh;
+            freshContexts.push_back(fresh);
+            return fresh;
+          },
+          {.nodes = compileLimits.syntaxNodes,
+           .bytes = compileLimits.syntaxBytes,
+           .tokens = compileLimits.syntaxTokens,
+           .depth = compileLimits.syntaxDepth},
+          [&] {
+            throwIfCancelled();
+            return false;
+          },
+          {{tokenSpan(call.paren()),
+            "While expanding this procedural invocation."},
+           {tokenSpan(definition.name()),
+            "The procedural definition is here."}},
+          proceduralSyntaxBudget,
+          [&](std::size_t work) {
+            if (work > compileLimits.constexprSteps -
+                           std::min(proceduralWork->steps,
+                                    compileLimits.constexprSteps))
+              throw SyntaxLimitError(
+                  &CompileLimits::constexprSteps,
+                  "Procedural constexpr-steps limit exceeded.");
+            proceduralWork->steps += work;
+          });
+    };
+    const auto captureInput = [&](SyntaxArena &arena) {
+      const auto captured = arena.capture(*call.capturedArguments());
+      return groupStart == 0 ? captured : arena.group(captured, groupStart);
+    };
+    auto arena = makeArena();
+    const auto beforeCapture = *proceduralSyntaxBudget;
+    const auto beforeCaptureSteps = proceduralWork->steps;
+    const auto input = captureInput(arena);
     MirProceduralRequest request{
         .arena = arena, .input = input, .cancelled = [&] {
           throwIfCancelled();
@@ -472,9 +481,12 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     // inputs to an independently compiled definition may cross builds. The
     // current invocation still supplies lookup, scopes, budgets and hygiene.
     const auto &effects = requestSession.programConcreteEffects;
-    const auto cache = proceduralVerificationCache
-                           ? proceduralVerificationCache->stagedDependencies
-                           : nullptr;
+    const auto cache =
+        adoptedPreamble && applicationBodies && applicationBodies->macros
+            ? applicationBodies->macros
+        : proceduralVerificationCache
+            ? proceduralVerificationCache->stagedDependencies
+            : nullptr;
     const bool independent =
         reuseConstantEvaluations && portable && cache &&
         cache->fixed(function->sourceUnit) && macroExpansionDepth == 1 &&
@@ -517,6 +529,15 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     }
     std::optional<ProceduralCachedExpansion> pendingCache;
     std::optional<SealedSyntaxExpression> sealed;
+    std::string programKey;
+    if (independent && !requestSession.layoutAssertionWork) {
+      programKey = "program-v2:" + std::to_string(function->sourceUnit) + ":" +
+                   std::to_string(definition.name().position) + ":" +
+                   std::to_string(function->id) + ":" + grammar + ":" +
+                   compileLimitsIdentity(compileLimits);
+      if (reused && !cache->find(programKey).empty())
+        cache->retain(programKey, cache->find(programKey));
+    }
     if (reused) {
       if (workMetrics)
         ++workMetrics->proceduralExpansionReuses;
@@ -616,8 +637,6 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
           relocateSpan(fix.span);
       }
     } else {
-      if (deferred && !complete())
-        return true;
       const auto stepsBefore = proceduralWork->steps;
       const auto storageBefore = *proceduralSyntaxBudget;
       const auto warningsBefore = diagnostics.size();
@@ -628,24 +647,79 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       context.procedural = &request;
       if (workMetrics)
         ++workMetrics->proceduralExecutions;
-      const auto result = executeStagedConstexpr(&definition, {}, {}, {},
-                                                 call.paren(), context);
-      if (!result || !context.proceduralResult) {
-        if (context.proceduralDiagnostic)
-          diagnostics.push_back(std::move(*context.proceduralDiagnostic));
-        else
-          reject(result ? result->detail
-                        : "The procedural closure could not be staged as "
-                          "verified MIR.");
-        if (result && !diagnostics.empty()) {
-          if (!result->limitHint.empty())
-            diagnostics.back().hints.push_back(result->limitHint);
-          if (!result->location.lexeme.empty())
-            diagnostics.back().related.push_back(
-                {tokenSpan(result->location), "Evaluation stopped here."});
+      if (!programKey.empty() && !cache->find(programKey).empty()) {
+        // A failed attempt can consume syntax handles and create hygiene
+        // contexts. Keep its arena separate from the ordinary staging path.
+        const auto expansionBefore = nextExpansion;
+        const auto contextsBefore = freshContexts.size();
+        auto speculative = makeArena();
+        *proceduralSyntaxBudget = beforeCapture;
+        proceduralWork->steps = beforeCaptureSteps;
+        MirProceduralRequest attempt{.arena = speculative,
+                                     .input = captureInput(speculative),
+                                     .types = request.types,
+                                     .cancelled = request.cancelled};
+        MirConstantLimits limits{
+            .steps = compileLimits.constexprSteps -
+                     std::min(stepsBefore, compileLimits.constexprSteps),
+            .callDepth = compileLimits.constexprDepth};
+        // The new tokens can take a path which needs different layouts.
+        // Query the current frontend just like ordinary staged evaluation,
+        // committing the target requirement only after successful execution.
+        bool nativeLayout = false;
+        limits.objectLayout =
+            [this, &nativeLayout](
+                const SemanticType &type) -> std::optional<ObjectLayout> {
+          const auto layout = evaluateLayout(type);
+          if (!layout)
+            return std::nullopt;
+          nativeLayout |= layout.nativeRepresentation;
+          return ObjectLayout{.size = layout.sizeBytes,
+                              .alignment = layout.abiAlignmentBytes};
+        };
+        auto replay = StagedMirProgram::replayMacro(
+            *proceduralVerificationCache, semanticModel, function->id,
+            programKey, attempt, limits, context.proceduralNativeLayout);
+        if (replay) {
+          context.proceduralNativeLayout |= nativeLayout;
+          if (context.proceduralNativeLayout)
+            semanticModel.requireNativeObjectLayout();
+          ++cache->programs;
+          proceduralWork->steps += replay->execution.steps;
+          context.proceduralResult = std::move(replay->expression);
+          cache->retain(programKey, cache->find(programKey));
+        } else {
+          while (freshContexts.size() > contextsBefore) {
+            macroLookup.erase(freshContexts.back());
+            freshContexts.pop_back();
+          }
+          nextExpansion = expansionBefore;
+          *proceduralSyntaxBudget = storageBefore;
+          proceduralWork->steps = stepsBefore;
         }
-        currentType = SemanticType::Unknown;
-        return true;
+      }
+      if (!context.proceduralResult) {
+        if (deferred && !complete())
+          return true;
+        const auto result = executeStagedConstexpr(&definition, {}, {}, {},
+                                                   call.paren(), context);
+        if (!result || !context.proceduralResult) {
+          if (context.proceduralDiagnostic)
+            diagnostics.push_back(std::move(*context.proceduralDiagnostic));
+          else
+            reject(result ? result->detail
+                          : "The procedural closure could not be staged as "
+                            "verified MIR.");
+          if (result && !diagnostics.empty()) {
+            if (!result->limitHint.empty())
+              diagnostics.back().hints.push_back(result->limitHint);
+            if (!result->location.lexeme.empty())
+              diagnostics.back().related.push_back(
+                  {tokenSpan(result->location), "Evaluation stopped here."});
+          }
+          currentType = SemanticType::Unknown;
+          return true;
+        }
       }
       sealed = std::move(context.proceduralResult);
       const auto storage =
@@ -694,6 +768,13 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       synthesizedExpressions.push_back(expression);
       currentType = SemanticType::Unknown;
       return true;
+    }
+    if (pendingCache && !programKey.empty() &&
+        !request.programReference.empty() && pendingCache->warnings.empty()) {
+      writeBodyDependentCache([cache, key = std::move(programKey),
+                               value = std::move(request.programReference)] {
+        cache->retain(key, value);
+      });
     }
     if (pendingCache) {
       // Never import an expansion identity that this invocation cannot rebind.

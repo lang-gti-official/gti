@@ -26,6 +26,11 @@ struct PersistentInstanceIdentities {
 [[nodiscard]] PersistentInstanceIdentities
 persistentInstanceIdentities(const SemanticModel &, const HirProgram &);
 
+// For an edit's class inventory only. Unlike a symbol identity, this also
+// distinguishes the stored environments of closures at the same position.
+[[nodiscard]] std::vector<std::string>
+applicationClassShapes(const SemanticModel &, const HirProgram &);
+
 // Lookup before body demand and again at the lowering boundary. Only concrete
 // identities whose call contract can be reconstructed without a body qualify.
 class PackageInstanceKeys {

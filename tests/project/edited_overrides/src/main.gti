@@ -1,0 +1,4 @@
+import slots;
+struct Missing { Missing() = default; };
+int value() { return 3; }
+int main() { return value(); }

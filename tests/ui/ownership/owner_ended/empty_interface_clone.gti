@@ -1,0 +1,28 @@
+// Cloning an empty handle through a vector needs no dummy implementation.
+//@ run-pass
+import std.memory;
+import std.vector;
+
+interface Slot { int kind(); };
+struct Stored<T> : public Slot {
+  Stored() = default;
+  int kind() override { return 1; }
+};
+
+struct Pass {
+  mut std::vector<std::shared_ptr<Slot>> items{};
+  Pass() = default;
+  bool check() mut {
+    this.items.emplace_back();
+    auto copy = this.items.back().clone();
+    this.items.clear();
+    return copy == nullptr;
+  }
+};
+
+bool render() {
+  mut Pass pass{};
+  return pass.check();
+}
+
+int main() { return render() ? 0 : 1; }

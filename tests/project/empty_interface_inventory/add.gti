@@ -1,0 +1,12 @@
+import slots;
+import std.string;
+import std.vector;
+struct Names : public slots::Slot {
+  mut std::vector<std::string_view> views{};
+  Names() = default;
+  int kind() override { return 1; }
+};
+int main() {
+  Names names{};
+  auto f = slots::callback(); return slots::version() == 3 && f() ? 0 : 1;
+}

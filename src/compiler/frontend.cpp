@@ -1454,7 +1454,14 @@ std::string frontendCacheContext(const FrontendOptions &options) {
 // entry is the only unit outside that prefix. Implementation units can
 // complete declarations across files, even without an import edge.
 static bool canReuseImportedModules(const SourceGraph &graph) {
-  if (!graph.sourceOwners() || !graph.moduleImplementations().empty())
+  if (!graph.sourceOwners())
+    return false;
+  // Pairs wholly inside the prefix are checked together. Never split
+  // declarations from an implementation provided by the edited entry.
+  if (std::ranges::any_of(graph.moduleImplementations(), [&](const auto &pair) {
+        return pair.interfaceUnit == graph.entryUnit() ||
+               pair.implementationUnit == graph.entryUnit();
+      }))
     return false;
   const auto order = graph.compilationOrder();
   if (order.empty() || order.back() != graph.entryUnit())
@@ -1462,8 +1469,8 @@ static bool canReuseImportedModules(const SourceGraph &graph) {
   for (const SourceUnit &unit : graph.sourceUnits()) {
     if (unit.entry || graph.isCompilerTrusted(unit.id))
       continue;
-    if (!unit.moduleDeclaration || !unit.moduleId ||
-        graph.isVisible(unit.id, graph.entryUnit()))
+    if ((!unit.moduleDeclaration && !unit.implementationDeclaration) ||
+        !unit.moduleId || graph.isVisible(unit.id, graph.entryUnit()))
       return false;
   }
   return true;
@@ -2122,6 +2129,7 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
   // the caller's SemanticPreambleCache; see SemanticPreamble.
   std::shared_ptr<const SemanticPreamble> preamble;
   std::size_t preambleDeclarations = 0;
+  bool reuseImports = false;
   const bool requireDefinitions = options.requireFunctionDefinitions ||
                                   options.requireEntryPoint ||
                                   options.program.kind == ProgramKind::Library;
@@ -2133,10 +2141,9 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
                   (requireDefinitions ? ":definitions" : ":fragments");
     std::size_t trustedPrefixSize = 0;
     bool trustedPrefix = true;
-    const bool reuseImports =
-        options.lowerEntryUnitOnly &&
-        options.trustedBodies == TrustedBodyAnalysis::Reachable &&
-        canReuseImportedModules(result.sourceGraph);
+    reuseImports = options.lowerEntryUnitOnly &&
+                   options.trustedBodies == TrustedBodyAnalysis::Reachable &&
+                   canReuseImportedModules(result.sourceGraph);
     const StmtList &declarations = result.program.declarations();
     for (const SourceUnitId unitId : result.sourceGraph.compilationOrder()) {
       const SourceUnit *unit = result.sourceGraph.findUnit(unitId);
@@ -2159,11 +2166,18 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
       if (trustedPrefix)
         trustedPrefixSize = preambleDeclarations;
     }
+    if (key.units.size() + 1 != result.sourceGraph.compilationOrder().size())
+      reuseImports = false;
     for (const SourceUnitId unitId : result.sourceGraph.compilationOrder())
       if (const SourceUnit *unit = result.sourceGraph.findUnit(unitId))
         key.graphUnits.emplace_back(unitId, unit->path.string());
     for (const SourceDependency &edge : result.sourceGraph.dependencyEdges())
       key.graphEdges.emplace_back(edge.source, edge.target);
+    if (reuseImports)
+      for (const auto &pair : result.sourceGraph.moduleImplementations())
+        key.context +=
+            "\nimplementation:" + std::to_string(pair.interfaceUnit) + ":" +
+            std::to_string(pair.implementationUnit);
     if (!key.units.empty()) {
       preamble = options.preambleCache->lookup(key);
       if (preamble && !semanticPreambleSupportsSourceDebug(
@@ -2243,6 +2257,17 @@ FrontendResult Frontend::checkParsed(const std::filesystem::path &entryPath,
           frontendCacheContext +
               (options.toolingOccurrences ? "\neditor" : "\nbuild") +
               (requireDefinitions ? "\ndefinitions" : "\nsignatures"));
+      // Only a complete, closed prefix fixes every input to an imported
+      // procedural definition. A shorter fallback or a fresh check has no
+      // such proof. The caller's active scopes are checked on every hit.
+      if (reuseImports && preamble && options.reuseConstantEvaluations &&
+          semanticPreambleDeclarationCount(*preamble) == preambleDeclarations &&
+          !options.program.testSuite && result.diagnostics.empty() &&
+          !options.bodyStore &&
+          !(options.mirVerificationCache &&
+            options.mirVerificationCache->stagedDependencies))
+        application->prepareMacros(result.sourceGraph,
+                                   semanticPreambleIdentity(*preamble));
       semantic.setApplicationBodies(&*application);
     }
     semantic.requireFunctionBodies(requiredBodies);

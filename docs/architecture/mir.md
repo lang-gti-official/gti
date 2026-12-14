@@ -28,6 +28,12 @@ arguments require provenance from a checked GTI definition. This fact is
 distinct from the proof of no ambient storage access and is excluded from
 staged archives. The ordinary producer, loan and result checks still apply.
 
+An override can need a helper's proof of no external stores even when
+the mapping of stored inputs is incomplete. For a function taking text
+views or C strings by value with a partial relation and no mapped stores,
+the package keeps the body available to verify that proof at the call site.
+An empty partial relation alone establishes neither safety nor return origins.
+
 MIR records absence of ambient storage access only for an entry whose
 producer proved it for the complete call graph. A checked entry that touches
 package scalar globals carries its transitive read and write set instead.
@@ -957,7 +963,17 @@ traverse the complete chain, and access authority is capped at each edge;
 retaining an outer shell cannot lose protection for an intermediate shell or
 the ultimate owner. Reference formals and receivers seed an abstract
 `Stored` entry naming their concrete reference-field paths, separate from the
-physical reference loan. Program verification independently binds function,
+physical reference loan. When a method borrows an owned field of a local
+carrier, the carrier's stored group cannot parent the physical result if
+every designated path diverges from the selected field. The same test keeps
+an unrelated receiver entry from becoming the stored dependency of a
+reference into a sibling field of `this`. Both checks require exact named
+field projections and compare the primary and all additional paths. An
+unknown path, a shared prefix without a divergence, or an intervening
+dereference retains the ordinary dependency rules. The selected field
+remains protected for the lifetime of the result.
+
+Program verification independently binds function,
 lambda and constructor-reference-formal entries to the exact formal (or the
 function/lambda receiver) and checks field access against
 the concrete class layout. Concrete parameter packs retain a separate entry for
@@ -1596,6 +1612,24 @@ MIR verifies each concrete payload's fields and bases hold no borrow, so
 invocation-only reference parameters do not count as stored state. An opaque
 native handle pointer is address-only; it contributes no checked borrow to a
 containing value. A separate view or reference field still contributes one.
+
+For a read after a local loan ends, or an initialization or assignment to
+represented storage, an abstract view may have no implementations in the
+program. A complete base graph proves the selection empty. The view's own
+fields, bases and type arguments still require proof. Known expired reads
+still reject. In particular, cloning an empty shared handle from a vector
+requires no dummy implementation, and swapping two such vectors does not
+store a borrow of the object that owns them.
+
+The loan receipt records when a read or store depends on that class inventory.
+A package or incremental client can introduce an implementation that holds
+borrowed state even if all existing implementations are borrow-free.
+Such reads, stores and their transitive callers stay available for
+source verification. The reverse direction matters too. Bodies that mention
+an implementation with checked dependencies or its abstract view cannot
+hide that implementation from the client. The dependency follows callback
+and function pointer formation as well as calls, without counting the
+deferred target's storage effects as an immediate invocation.
 
 For an owned initialization, a proof that the exact completed source type
 cannot hold a borrow makes the stored dependency set empty, including in
@@ -2494,12 +2528,20 @@ and `ownerlessTextFields`, are retired, as are `verifyViewedText` and
   through virtual calls, whose overrides keep only what the named method
   declares. Assumed writes take text inputs' loans, and a callee whose
   outside writes are unknown leaves the call's effects incomplete.
+  When checking an override's static helper, an incomplete source mapping
+  with no known retaining writes can still have a complete, empty set of
+  caller-visible store targets. That independent proof discharges only the
+  dispatch store check. Unknown targets and known writes remain obligations,
+  and the proof supplies no information about the returned owners.
 - A read of a value that can hold a borrow, whose owners the carrier flow
   does not know, at a point where one of the body's local loans has
   ended (`MirCarrierFlow`'s `ended` set), is rejected. A result whose type cannot
   hold a borrow (`holdsNoBorrow`: by-value closure captures, owned
   polymorphic classes judged by their own members, and a polymorphic object
-  held by value, which is exactly its class) has an empty fact. Syntax text
+  held by value, which is exactly its class) has an empty fact. The same
+  rule applies at each nested unique-owner edge. An owned polymorphic
+  callable's invocation parameters add no stored dependencies. Its fields,
+  bases and the enclosing object's other fields are still inspected. Syntax text
   of a procedural request and a caller's source file and function names hold
   no owner.
 - An erased function pointer's target may not keep one input's borrows in

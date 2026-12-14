@@ -42,17 +42,23 @@ bool isFreshObjectProducer(const MirProgram &program,
     return !producer.loan && !producer.receiver && !producer.functionTarget &&
            !producer.constructorTarget && !producer.lambdaTarget &&
            !producer.bodyTarget && !producer.threadTaskAdapter;
-  // A consuming member call names its source function like any other call;
-  // only a callable without a function target has another result contract.
   if (producer.kind != MirInstructionKind::Call || producer.loan ||
       producer.intrinsic != IntrinsicKind::None || producer.constructorTarget ||
-      producer.lambdaTarget || producer.bodyTarget ||
-      producer.nativeCalleeType ||
-      (producer.callableInvocation && !producer.functionTarget) ||
-      producer.threadTaskAdapter || producer.nativeCallbackAdapter ||
-      !producer.functionTarget ||
-      (producer.dispatch != CallDispatch::Static &&
-       producer.dispatch != CallDispatch::Virtual))
+      producer.bodyTarget || producer.nativeCalleeType ||
+      producer.threadTaskAdapter || producer.nativeCallbackAdapter)
+    return false;
+  // A synchronous lambda has the same result-destination channel as a GTI
+  // function. Its exact body publishes the result even when an erased
+  // adapter calls it. An async call produces a task, not the body's result.
+  if (producer.lambdaTarget) {
+    const auto *lambda = program.findLambda(*producer.lambdaTarget);
+    return lambda && !lambda->async && !producer.functionTarget &&
+           producer.dispatch == CallDispatch::Static && producer.receiver &&
+           producer.callableInvocation == lambda->capability &&
+           lambda->returnType == producer.info.type;
+  }
+  if (!producer.functionTarget || (producer.dispatch != CallDispatch::Static &&
+                                   producer.dispatch != CallDispatch::Virtual))
     return false;
   const auto *target = program.findFunctionInstance(*producer.functionTarget);
   // The callee's own body publishes into the result destination, wherever it
@@ -96,7 +102,7 @@ bool isFreshHierarchyAggregate(const MirProgram &program,
   } else {
     return false;
   }
-  return classifyHierarchyStorage(program, producer.info.type).contains();
+  return classifyHierarchyStorage(program, producer.info.type).needsTransfer();
 }
 
 std::optional<MirPlaceId>
@@ -498,12 +504,17 @@ bool uniqueOwnerPointee(const MirProgram &program,
 
 namespace {
 
+bool bitwiseGeneratedRecord(const MirProgram &, const MirClassInstance &);
+
 [[nodiscard]] HierarchyStorageOutcome
 computeHierarchyStorage(const MirProgram &program, const SemanticType &type) {
   // These keys and results live only for this immutable program query. A
   // completed sibling is not a cycle; only the current inline path is active.
   std::set<const void *> visiting;
   std::map<const void *, bool> completed;
+  // The recursive answer records demand for specialized transfer. Keep
+  // structural presence even when all inline bases have ordinary copies.
+  bool sawPassive = false;
   const char *reason = nullptr;
   const auto reject = [&](const char *message) -> std::optional<bool> {
     reason = message;
@@ -809,15 +820,23 @@ computeHierarchyStorage(const MirProgram &program, const SemanticType &type) {
             return std::nullopt;
           result = *answer || result;
         }
+      // Only after checking every inline identity and ruling out storage
+      // cycles, distinguish passive inheritance from dispatch-bearing bases.
+      if (result && !owner->bases.empty() &&
+          bitwiseGeneratedRecord(program, *owner)) {
+        sawPassive = true;
+        return false;
+      }
       return result;
     });
   };
   const auto result = visit(visit, type);
   if (!result)
     return {HierarchyStorageOutcome::Kind::Unknown, reason};
-  return {*result ? HierarchyStorageOutcome::Kind::Contains
-                  : HierarchyStorageOutcome::Kind::Excludes,
-          {}};
+  using Kind = HierarchyStorageOutcome::Kind;
+  if (*result)
+    return {Kind::Contains, {}};
+  return {sawPassive ? Kind::Passive : Kind::Excludes, {}};
 }
 
 } // namespace
@@ -896,12 +915,22 @@ HierarchyStorageOutcome classifyHierarchyStorage(const MirProgram &program,
   return result;
 }
 
-bool containsHierarchyStorage(const MirProgram &program,
-                              const SemanticType &type) {
+static HierarchyStorageOutcome
+checkedHierarchyStorage(const MirProgram &program, const SemanticType &type) {
   const auto outcome = classifyHierarchyStorage(program, type);
   if (!outcome.known())
     throw BackendUnsupportedError(std::string(outcome.reason));
-  return outcome.contains();
+  return outcome;
+}
+
+bool containsHierarchyStorage(const MirProgram &program,
+                              const SemanticType &type) {
+  return checkedHierarchyStorage(program, type).contains();
+}
+
+bool needsHierarchyTransfer(const MirProgram &program,
+                            const SemanticType &type) {
+  return checkedHierarchyStorage(program, type).needsTransfer();
 }
 
 bool isPayloadFieldMove(const MirInstruction &stage) {
@@ -980,14 +1009,14 @@ const MirBody &ownedTransferBody(const MirProgram &program,
 
 bool bitwiseGeneratedCopy(const MirProgram &program, const SemanticType &type);
 
-// A concrete record whose generated copy and move are exactly its fields'
-// bytes. Every other class, notably one with a base, dispatch state, cleanup
-// or borrowed state, keeps its own class-level generated-member contract.
+// A base subobject is plain storage only when its own generated members
+// meet the same requirements as the complete object. Layouts adds no
+// dispatch pointer or active byte for any record in this graph.
 bool bitwiseGeneratedRecord(const MirProgram &program,
                             const MirClassInstance &owner) {
   return (owner.kind == ClassKind::Class || owner.kind == ClassKind::Struct) &&
          owner.compilerCapability == CompilerCapabilityTypeKind::None &&
-         owner.bases.empty() && owner.structuralBases.empty() &&
+         owner.structuralBases == owner.bases &&
          owner.virtualDispatch.empty() && !owner.polymorphic &&
          !owner.abstract && !owner.cAbiRecord && !owner.cAbiLayout &&
          !owner.cOpaqueHandle && !owner.unionLayout && !owner.destructor &&
@@ -998,6 +1027,14 @@ bool bitwiseGeneratedRecord(const MirProgram &program,
          owner.copyConstructor == SpecialMemberStatus::Generated &&
          owner.moveConstructor == SpecialMemberStatus::Generated &&
          owner.destructorStatus == SpecialMemberStatus::Generated &&
+         std::all_of(owner.bases.begin(), owner.bases.end(),
+                     [&](const auto &base) {
+                       const auto *parent =
+                           program.findClassInstance(base.instance);
+                       return !base.interface && parent &&
+                              parent->type == base.type &&
+                              bitwiseGeneratedRecord(program, *parent);
+                     }) &&
          std::all_of(owner.declaredFields.begin(), owner.declaredFields.end(),
                      [&](const auto &field) {
                        return bitwiseGeneratedCopy(program, field.type);
@@ -1151,7 +1188,7 @@ public:
       relocationShape(owner);
     else
       shape(program, owner, result.kind, true, path);
-    if (!containsHierarchyStorage(program, owner.type))
+    if (!needsHierarchyTransfer(program, owner.type))
       unsupported("LLVM hierarchy transfer requires hierarchy storage");
     if (producer.kind == MirInstructionKind::Construct) {
       if (producer.parameterTypes !=
@@ -1626,7 +1663,7 @@ private:
         producer.constructorKind != ConstructorKind::Ordinary ||
         (!extraction && producer.kind != MirInstructionKind::Move))
       unsupported("LLVM payload relocation excludes additional effects");
-    if (!containsHierarchyStorage(program, type) ||
+    if (!needsHierarchyTransfer(program, type) ||
         mirTypeMoveRelocationKind(program, type) ==
             RelocationKind::Unavailable ||
         (type.kind == SemanticType::Enum && !program.findPayloadEnum(type)))
@@ -2508,6 +2545,11 @@ private:
 
 void preflightGeneratedHierarchyCopy(const MirProgram &program,
                                      const SemanticType &type) {
+  // A replacement can also name a payload enum. Its alternatives have
+  // class identities, but the enum itself has no class instance.
+  if (type.kind != SemanticType::Class)
+    throw BackendUnsupportedError(
+        "LLVM generated hierarchy copy requires a class source");
   std::set<HirClassInstanceId> path;
   const auto &owner = FreshTransferQuery::instanceOf(program, type);
   if (owner.kind == ClassKind::Interface || owner.abstract)
@@ -2530,7 +2572,7 @@ Placement::Placement(const MirProgram &program, const MirBody &body) {
   for (const auto &block : body.blocks)
     for (const auto &stage : block.instructions) {
       if (!isFreshHierarchyTransferProducer(stage) ||
-          !containsHierarchyStorage(program, stage.info.type))
+          !needsHierarchyTransfer(program, stage.info.type))
         continue;
       std::optional<FreshHierarchyTransfer> transfer;
       try {
@@ -2593,7 +2635,7 @@ void Placement::collect(const MirProgram *program, const MirBody &body) {
              (stage.kind == MirInstructionKind::Construct &&
               stage.constructorKind != ConstructorKind::Ordinary) ||
              isPayloadFieldMove(stage)) &&
-            containsHierarchyStorage(*program, stage.info.type);
+            needsHierarchyTransfer(*program, stage.info.type);
         if (!hierarchyTransport)
           producers.emplace(*stage.result, &stage);
       }

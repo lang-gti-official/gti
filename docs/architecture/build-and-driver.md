@@ -1078,6 +1078,19 @@ Only results from a successful diagnostic-free check are published. A miss,
 damaged entry or disabled cache leaves normal evaluation in place. Verbose
 output counts reused expansions separately from restored programs.
 
+When the invocation tokens change, that same table can link a top-level
+macro in a fixed dependency to its authenticated, verified interpreter
+program. The record binds the definition, input grammar, limits, local
+symbols and staging cost. Both records must authenticate.
+The interpreter checks declaration ownership and reissues intrinsic
+contracts against the current model. Its private copy has no current
+failure metadata and cannot be emitted. The compiler runs it with fresh
+input and hygiene, charges the recorded staging cost, and checks the
+generated expression normally. Layout queries use the current frontend,
+including queries reached only by the new input. A diagnostic or failed
+execution discards the attempt and stages normally with the original
+budget and arena. Seal-validation mode always uses the ordinary path.
+
 The same table can answer a call to an imported constant function or
 constructor before lowering the evaluation program. The frontend first
 selects the current overload and checks its availability. It keys each result
@@ -1199,16 +1212,22 @@ outside function bodies must have the same tokens. The build then compiles:
 - every function that mentions the name of one that was added, removed or
   redeclared, or of an edited function that callers see into, because it is
   generic or `constexpr`;
-- after checking those, every function that mentions the name of one whose
-  facts are no longer as recorded, and so on for at most four rounds.
+- before checking, the callers of any edited definition for which the last
+  build has native code but no comparable facts, following the chain until
+  it reaches recorded facts or needs a complete build;
+- after checking those, the callers of functions whose facts are no longer
+  as recorded, and so on for at most four rounds.
 
 An unaffected function is bound in HIR like a package function: its recorded
 facts are installed and its body is neither checked nor lowered. An edited
 function that the recorded program did not reach has no facts, so whatever
-mentions it counts as affected. Finding callers by name finds too many rather
-than too few. A function that contains no edit, but whose position moved, is
-not recompiled; the failure table is rewritten so that its errors report
-current lines.
+mentions it counts as affected. A direct call in a non-generic free function
+can have a recorded HIR target. When declarations and the calling file are
+unchanged, that target distinguishes same-named free functions. Module headers
+are never calls. Other references, including dispatch and macro expansions,
+still conservatively count by name. When an unchanged function moves, the
+build updates its failure table to report current lines without recompiling
+its body.
 
 Some code depends on an edit without mentioning it by name. An instance that
 has a lambda or a named function among its type arguments contains a call to
@@ -1220,6 +1239,27 @@ body changes. A program that runs tasks on threads has its own rules for a
 failed cleanup, so the record says whether it does, and an edit follows it. As a
 final check, an unaffected or virtual function that now fails where it could not
 before, or the reverse, makes the build compile everything.
+
+**Dynamic targets.** A verified entry whose checks depend on the set of
+implementations can be retained conditionally. A complete build records
+every dynamic view, including empty ones, and its concrete implementations
+through ordinary and structural bases. The identity includes the capture
+layout of closures. An edited fragment cannot introduce a new implementation
+or omit a possible borrow carrier for a view it uses. A hidden borrow-free
+implementation can still have an active destructor, so a partial program
+treats dynamic cleanup as unknown. An edited fragment that invokes function
+pointers, forms a named pointer or adds an adapter falls back. A previously
+known dependency lambda adapter must be proved free of persistent storage
+effects again. These conditions supplement the ordinary storage and
+retention checks for native dependencies. They do not change what a library
+can export to other applications.
+
+While checking a recorded edit, the compiler can defer inline overrides in
+a verified package whose declarations have matching checked contracts.
+This avoids walking an unused renderer from its virtual methods. HIR still
+requests every virtual member when it instantiates the class, even when
+the only call uses an interface. Virtual bodies remain ineligible for
+native substitution.
 
 **Linking.** The new object defines the affected functions strongly, so they
 override the recorded ones. It refers to the recorded program's storage by

@@ -1,0 +1,17 @@
+export module slots;
+import std.meta;
+export namespace slots {
+interface Slot { int kind(); };
+int layer(int value) { return value + 3; }
+int frame(int value) { return layer(value) + 7; }
+int render(int value) { return frame(value); }
+struct Panel : public Slot {
+  Panel() = default;
+  int kind() override { return render(1); }
+};
+struct Scale<T> : public Slot {
+  Scale() = default;
+  int kind() override { static_assert(!std::meta::is_struct<T>(), "no records"); return 2; }
+};
+int draw(Slot& slot) { return slot.kind(); }
+}

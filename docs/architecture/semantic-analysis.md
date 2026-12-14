@@ -2452,8 +2452,11 @@ symbol. Reaching the function replays its original diagnostic before lowering.
   compiler-trusted and not the entry unit; their declarations are a prefix of
   the program's declaration list. For bounded editor analysis the prefix can
   include imported module interfaces when the entry comes last, source
-  ownership is known, no implementation units participate, and every
-  untrusted import declares a named module without visibility of the entry.
+  ownership is known, and every untrusted import belongs to a named
+  module without visibility of the entry. An interface and its separate
+  implementations can be checked together inside the prefix. The key
+  records these pairs. If the entry is either half, the frontend checks
+  the module with the entry instead.
   These modules retain ordinary body checking and can demand trusted bodies.
   If checking this prefix fails, construction retries the leading trusted
   declarations and adoption checks the remaining declarations normally.

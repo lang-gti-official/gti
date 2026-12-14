@@ -1,0 +1,21 @@
+// Neither implementation is needed by the first edit. The renderer and
+// its helpers stay deferred even though dispatch can reach them indirectly.
+$ gti run
+? 3
+$ sh -c "sed 's/return 3;/return 4;/' src/main.gti > edit && mv edit src/main.gti"
+$ gti run --verbose
+? 4
+stderr: compiled only 1 edited function;
+stderr: analysed 3 function bodies
+// Demand a concrete override through its interface.
+$ sh -c "sed 's/return 4;/slots::Panel p{}; return slots::draw(p);/' src/main.gti > edit && mv edit src/main.gti"
+$ gti run
+? 11
+// Concrete analysis of an override can still reject the edit.
+$ sh -c "sed 's/slots::Panel/slots::Scale<Missing>/' src/main.gti > edit && mv edit src/main.gti"
+$ gti build
+? 65
+stderr: GTI-S2079
+$ gti build --no-cache
+? 65
+stderr: GTI-S2079

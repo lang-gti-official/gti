@@ -137,11 +137,32 @@ std::map<std::string, SymbolId> applicationStorage(const SemanticModel &model,
   return result;
 }
 
+bool ApplicationInventory::covers(const ApplicationInventory &edited) const {
+  // Omitted code must never encounter a new implementation. Conversely,
+  // an edited body cannot assume a view is borrow-free because an
+  // implementation which could carry a borrow disappeared behind a call.
+  for (const auto &[view, current] : edited.implementations) {
+    const auto before = implementations.find(view);
+    if (before == implementations.end())
+      return false;
+    for (const auto &[type, empty] : current) {
+      const auto found = before->second.find(type);
+      if (found == before->second.end() || found->second != empty)
+        return false;
+    }
+    for (const auto &[type, empty] : before->second)
+      if (!empty && !current.contains(type))
+        return false;
+  }
+  return std::ranges::includes(pointerTargets, edited.pointerTargets);
+}
+
 ApplicationBodies applicationBodies(const SemanticModel &model,
                                     const SourceGraph &graph,
                                     const HirProgram &hir,
                                     const MirProgram &mir,
-                                    const ApplicationBodyIds *only) {
+                                    const ApplicationBodyIds *only,
+                                    const PersistentInstanceIdentities *ids) {
   PackageInstanceKeys keys(model, hir);
   auto summaries = packageStorageSummaries(mir);
   // Nothing changes what a file held when it was embedded.
@@ -157,6 +178,33 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
       });
   MirCarrierAnalysis carriers(mir);
   ApplicationBodies result;
+  // Only a verified application with an inventory-dependent entry can
+  // supply these conditional contracts. Never export them to a package.
+  if (ids &&
+      (only || std::ranges::any_of(hir.functionInstances(), [&](const auto &f) {
+         return f.entryKind != ProgramEntryKind::None &&
+                f.id <= summaries.functions.size() &&
+                summaries.functions[f.id - 1].requiresClassInventory;
+       }))) {
+    result.inventory =
+        applicationInventory(model, graph, hir, mir, *ids, only != nullptr);
+    // A generic adapter can keep its identity while a nested call changes.
+    // Omitted indirect calls must never gain new persistent storage effects.
+    if (only && result.inventory && !result.inventory->pointerTargets.empty()) {
+      for (const auto &lambda : hir.lambdaInstances()) {
+        if (!result.inventory->pointerTargets.contains(
+                ids->lambdas.at(lambda.id - 1)))
+          continue;
+        if (lambda.id > summaries.lambdas.size() ||
+            summaries.lambdas[lambda.id - 1].unknown ||
+            !summaries.lambdas[lambda.id - 1].accesses.empty()) {
+          result.inventory.reset();
+          break;
+        }
+      }
+    }
+  }
+  const auto *entry = graph.findUnit(graph.entryUnit());
   std::map<SymbolId, std::string> names;
   for (const auto &[name, id] : applicationStorage(model, graph))
     names.emplace(id, name);
@@ -165,6 +213,9 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
       [&](const std::vector<MirStorageSummary> &rows,
           std::size_t id) -> std::pair<const MirStorageSummary *, bool> {
     const auto *row = id <= rows.size() ? &rows[id - 1] : nullptr;
+    if (row && row->requiresClassInventory &&
+        (!result.inventory || &rows != &summaries.functions))
+      return {row, false};
     return {row, !row || std::ranges::all_of(row->accesses, [&](auto &access) {
               return names.contains(access.symbol);
             })};
@@ -177,6 +228,8 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
       continue;
     const auto [storage, known] = summary(summaries.functions, f.id);
     auto contract = applicationContract(keys, hir, f);
+    if (storage && storage->requiresClassInventory && !result.inventory)
+      continue;
     // Nothing calls the entry.
     if (f.entryKind != ProgramEntryKind::None) {
       auto &row = result.functions[f.id];
@@ -190,7 +243,15 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
     row.mayRaiseDefinedFailure = function->mayRaiseDefinedFailure;
     const auto effects = carriers.retainingStores(f.id);
     row.facts = facts(mir, *function, effects, storageFacts(storage, names));
+    // Keep conditional application functions visible when reached. An
+    // immutable dependency may be bound only with the ordinary complete
+    // storage and retention proofs as well as the inventory check.
+    const auto *unit = graph.findUnit(f.sourceUnit);
     if (contract.empty() || !storage || storage->unknown ||
+        (storage->requiresClassInventory &&
+         (!unit || !entry ||
+          (unit->role == SourceUnitRole::Application &&
+           unit->packageIdentity == entry->packageIdentity))) ||
         std::ranges::any_of(storage->accesses, [](const auto &access) {
           return access.destructiveTransfer;
         }))

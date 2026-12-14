@@ -5,6 +5,7 @@
 #include "gti/mir_procedural.h"
 #include "gti/mir_verification_cache.h"
 #include "gti/mir_verifier.h"
+#include "gti/staged_dependency_cache.h"
 #include "gti/support.h"
 #include "mir_body_verification_key.h"
 #include "mir_staged_program_codec.h"
@@ -4491,7 +4492,7 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
     const SourceGraph &graph, const SemanticModel &model,
     MirVerificationCache &cache, mir_detail::VerificationSession &reuse,
     bool canRetryPending, bool procedural,
-    std::vector<MirLoweringError> &errors) {
+    std::vector<MirLoweringError> &errors, std::string *reference) {
   const auto *store = cache.stagedMacroStore();
   if (!store)
     return lower(hir, metadata, &reuse, errors);
@@ -4505,6 +4506,13 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
   }();
   constexpr std::string_view pendingHint =
       "retry-incomplete-procedural-closure-v1";
+  if (reference && procedural && !key.empty()) {
+    mir_detail::MacroInvocation invocation{
+        .key = key,
+        .locals = locals,
+        .placeSnapshot = hir.module().placeDomain.snapshot};
+    *reference = mir_detail::StagedProgramCodec::reference(invocation);
+  }
   if (!key.empty()) {
     if (const auto entry = store->read(key)) {
       if (*entry == pendingHint) {
@@ -4544,6 +4552,54 @@ std::unique_ptr<const StagedMirProgram> StagedMirProgram::prepareCached(
     if (!bytes.empty())
       store->write(key, bytes);
   }
+  return result;
+}
+
+std::optional<MirProceduralEvaluation> StagedMirProgram::replayMacro(
+    MirVerificationCache &cache, const SemanticModel &model,
+    FunctionId function, std::string_view key, MirProceduralRequest &request,
+    MirConstantLimits limits, bool &nativeLayout) {
+  using Codec = mir_detail::StagedProgramCodec;
+  const auto *store = cache.stagedMacroStore();
+  if (!store || !cache.stagedDependencies || loweredProgramSealValidation())
+    return {};
+  const auto reference = cache.stagedDependencies->find(std::string(key));
+  if (reference.empty())
+    return {};
+  const auto invocation = Codec::invocation(reference);
+  if (!invocation || invocation->steps > limits.steps)
+    return {};
+  const auto bytes = store->read(invocation->key);
+  if (!bytes)
+    return {};
+  auto restored = Codec::restore(*bytes, model, invocation->locals,
+                                 invocation->placeSnapshot);
+  if (!restored || !restored->valid())
+    return {};
+  const auto *root = restored->findFunctionInstance(invocation->root);
+  if (!root || root->declaration != function || !root->proceduralFunction)
+    return {};
+  // A macro may only execute declarations in the immutable import
+  // graph. Never grant an edited application helper an old body.
+  const auto &fixed = *cache.stagedDependencies;
+  for (const auto &f : restored->functionInstances()) {
+    const auto *info = model.findFunction(f.declaration);
+    if (!info || !fixed.fixed(info->sourceUnit))
+      return {};
+  }
+  for (const auto &c : restored->classInstances()) {
+    const auto *info = model.findClassType(c.declaration);
+    if (!info || info->sourceUnit != c.sourceUnit || !fixed.fixed(c.sourceUnit))
+      return {};
+  }
+  limits.steps -= invocation->steps;
+  StagedMirProgram program(std::move(*restored));
+  auto result = program.evaluateProcedural(invocation->root, request, limits);
+  if (!result.expression || !result.execution || result.diagnostic)
+    return {};
+  result.execution.steps += invocation->steps;
+  nativeLayout = invocation->nativeLayout;
+  cache.recordStagedMacroReplay();
   return result;
 }
 

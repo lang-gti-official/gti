@@ -1,8 +1,11 @@
 #include "mir_carrier_flow.h"
 
+#include "gti/application_functions.h"
+#include "gti/instance_identities.h"
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 #include "gti/optimization/dataflow.h"
+#include "gti/source_graph.h"
 #include "mir_flow_array.h"
 #include "mir_flow_map.h"
 #include "mir_function_summary.h"
@@ -287,11 +290,20 @@ Fact ownLoans(const Fact &fact) {
 // is closed: every object an owner can hold has a concrete class instance in
 // it, and that instance is or derives from the owner's pointee view. A class
 // with an unresolved base makes the selection unknown for every view.
+bool omittedEntry(const MirProgram &program) {
+  return std::ranges::any_of(program.functionInstances(), [&](const auto &f) {
+    return f.entryKind != ProgramEntryKind::None &&
+           program.checkedPackageDefinition(f.id);
+  });
+}
+
 struct DynamicCleanupSelections {
+  bool partial;
   bool complete = true;
   std::map<HirClassInstanceId, std::vector<HirClassInstanceId>> concrete;
 
-  explicit DynamicCleanupSelections(const MirProgram &program) {
+  explicit DynamicCleanupSelections(const MirProgram &program)
+      : partial(omittedEntry(program)) {
     for (const auto &owner : program.classInstances()) {
       if (owner.abstract)
         continue;
@@ -319,7 +331,10 @@ struct DynamicCleanupSelections {
   using Recipes = std::vector<std::optional<MirDropType>>;
   [[nodiscard]] const Recipes *recipes(const MirProgram &program,
                                        HirClassInstanceId view) const {
-    if (!complete || !program.findClassInstance(view))
+    // A verified entry may hide a borrow-free implementation whose
+    // destructor still has effects. Never infer a private or exhaustive
+    // cleanup from just the visible implementations in that case.
+    if (partial || !complete || !program.findClassInstance(view))
       return nullptr;
     const auto [cached, fresh] = recipeCache.try_emplace(view);
     if (fresh)
@@ -467,6 +482,8 @@ struct AnalysisContext {
   std::map<HirClassInstanceId, Cached<bool>> privateDynamicCleanups;
   std::set<HirClassInstanceId> activeDynamicCleanups;
   std::optional<DynamicCleanupSelections> dynamicSelections;
+  std::optional<std::set<ClassId>> borrowedImplementations;
+  bool abstractViews = false;
   const DynamicCleanupSelections &selections() {
     if (!dynamicSelections)
       dynamicSelections.emplace(*program);
@@ -613,13 +630,8 @@ soleReferencePath(const MirProgram &program, const SemanticType &type,
     if (current.kind != SemanticType::Class ||
         std::find(visiting.begin(), visiting.end(), current) != visiting.end())
       return false;
-    const MirClassInstance *record = nullptr;
-    for (const auto &candidate : program.classInstances())
-      if (candidate.type == current) {
-        if (record)
-          return false;
-        record = &candidate;
-      }
+    const auto *record =
+        findMirClassByType(program, current, MirClassTypeMatch::Unique);
     if (!record || !record->bases.empty() || !record->structuralBases.empty() ||
         record->unionLayout || record->cOpaqueHandle ||
         record->compilerCapability != CompilerCapabilityTypeKind::None)
@@ -897,7 +909,8 @@ bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
 // Whether no object of this type can hold a checked borrow: everything it is
 // made of is represented, and none of it is a reference, text or a capture.
 bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
-                   bool ownedPolymorphic = false, bool exactRoot = false);
+                   bool ownedPolymorphic = false, bool exactRoot = false,
+                   bool *usesClassInventory = nullptr);
 // A primitive scalar or a payload-free enum: copying one copies an integer,
 // which carries no borrow of what it was read through. The type-only
 // mirTypeMayHoldDependencies cannot tell a payload-free enum from one whose
@@ -1471,11 +1484,15 @@ namespace {
 // its own members there; behind a reference or pointer, a derived object may
 // add members.
 bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
-                   bool ownedPolymorphic, bool exactRoot) {
+                   bool ownedPolymorphic, bool exactRoot,
+                   bool *usesClassInventory) {
   const auto &program = *context.program;
   std::vector<const SemanticType *> pending{&root};
   std::set<const SemanticType *> visited;
   std::set<const SemanticType *> inexact;
+  std::set<const SemanticType *> ownedViews;
+  if (ownedPolymorphic)
+    ownedViews.insert(&root);
   if (!exactRoot)
     inexact.insert(&root);
   while (!pending.empty()) {
@@ -1517,6 +1534,11 @@ bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
           return false;
         continue;
       }
+      // A nested unique owner has the same allocation guarantee. Mark
+      // just its pointee, not every generic class in the containing object.
+      // Stay in this traversal so recursive ownership graphs terminate.
+      if (type->kind == SemanticType::UniqueOwner)
+        ownedViews.insert(&type->arguments.front());
       // Untyped memory is its owner's: a class names what it keeps there
       // among its generic arguments.
       if (type->arguments.front().kind != SemanticType::Void) {
@@ -1555,11 +1577,10 @@ bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
       continue;
     }
     case SemanticType::Class: {
-      const auto record = std::find_if(
-          program.classInstances().begin(), program.classInstances().end(),
-          [&](const auto &candidate) { return candidate.type == *type; });
-      if (record == program.classInstances().end() || record->cOpaqueHandle ||
-          record->unionLayout || record->lifecycleBoundBorrowCarrier ||
+      const auto *record =
+          findMirClassByType(program, *type, MirClassTypeMatch::First);
+      if (!record || record->cOpaqueHandle || record->unionLayout ||
+          record->lifecycleBoundBorrowCarrier ||
           record->mutexGuardBorrowCarrier)
         return false;
       // The trusted slot's construct verifier admits only completed payloads
@@ -1574,10 +1595,21 @@ bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
           inexact.contains(type)) {
         const auto &choices = context.selections();
         const auto found = choices.concrete.find(record->id);
-        if (!choices.complete || found == choices.concrete.end())
+        if (!choices.complete)
           return false;
-        for (const auto id : found->second)
-          pending.push_back(&program.findClassInstance(id)->type);
+        // A client can add a borrowing implementation even when this
+        // program has some borrow-free implementations already.
+        if (usesClassInventory && record->abstract)
+          *usesClassInventory = true;
+        if (found == choices.concrete.end()) {
+          // Only a query recording that dependency can use the empty
+          // selection. Still inspect the view's fields, bases and arguments.
+          if (!usesClassInventory || !record->abstract)
+            return false;
+        } else {
+          for (const auto id : found->second)
+            pending.push_back(&program.findClassInstance(id)->type);
+        }
       }
       switch (record->compilerCapability) {
       // Scheduler wakers are trivial runtime handles. Task frame
@@ -1606,8 +1638,8 @@ bool holdsNoBorrow(AnalysisContext &context, const SemanticType &root,
         if (!field.staticText)
           pending.push_back(&field.type);
       for (const auto &argument : type->arguments)
-        if (!(ownedPolymorphic && type == &root &&
-              (record->polymorphic || record->abstract)) &&
+        if (!((record->polymorphic || record->abstract) &&
+              ownedViews.contains(type)) &&
             (argument.kind != SemanticType::Class ||
              std::none_of(
                  record->declaredFields.begin(), record->declaredFields.end(),
@@ -1688,23 +1720,24 @@ bool hasScalarLayout(AnalysisContext &context, const SemanticType &type) {
     return constantIntegerDomain(type).has_value() ||
            semanticFloatFormat(type).has_value() ||
            type.kind == SemanticType::Bool || type.kind == SemanticType::Char;
-  for (const auto &record : program.classInstances()) {
-    if (record.type != type)
-      continue;
-    return inspect(record.type, [&] {
-      return record.compilerCapability == CompilerCapabilityTypeKind::None &&
-             !record.cOpaqueHandle && !record.unionLayout &&
-             !record.polymorphic && !record.lifecycleBoundBorrowCarrier &&
-             !record.requiresActiveCleanup &&
-             !record.traits.containsBorrowedState && record.bases.empty() &&
-             record.structuralBases.empty() && !record.declaredFields.empty() &&
-             std::all_of(record.declaredFields.begin(),
-                         record.declaredFields.end(), [&](const auto &field) {
-                           return hasScalarLayout(context, field.type);
-                         });
-    });
-  }
-  return false;
+  const auto *record =
+      findMirClassByType(program, type, MirClassTypeMatch::First);
+  return record && inspect(record->type, [&] {
+           return record->compilerCapability ==
+                      CompilerCapabilityTypeKind::None &&
+                  !record->cOpaqueHandle && !record->unionLayout &&
+                  !record->polymorphic &&
+                  !record->lifecycleBoundBorrowCarrier &&
+                  !record->requiresActiveCleanup &&
+                  !record->traits.containsBorrowedState &&
+                  record->bases.empty() && record->structuralBases.empty() &&
+                  !record->declaredFields.empty() &&
+                  std::all_of(record->declaredFields.begin(),
+                              record->declaredFields.end(),
+                              [&](const auto &field) {
+                                return hasScalarLayout(context, field.type);
+                              });
+         });
 }
 
 bool asyncTaskType(const MirProgram &program, const SemanticType &type) {
@@ -4100,7 +4133,11 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                {.kind = MirOperandKind::Loan,
                                 .loan = *instruction.loan}));
       record(result.reads, instruction.id, read);
-      if (!read && !symbolicSummary) {
+      if (!read && !symbolicSummary &&
+          std::any_of(body.loans.begin(), body.loans.end(),
+                      [&](const MirLoan &loan) {
+                        return !loan.entry && state.ended.contains(loan.id);
+                      })) {
         // Data reached through a raw dereference is the unsafe code's
         // obligation, as in Rust: the borrow check does not track it.
         const auto rawReached = [&](const auto &self, const MirOperand &operand,
@@ -4191,10 +4228,15 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           if (rawReached(rawReached, operand, 8) ||
               (context.program && task(withoutReference(operand.type))))
             return false;
-          return context.program &&
-                 !holdsNoBorrow(context, withoutReference(operand.type), false,
-                                operand.type.kind != SemanticType::Reference) &&
-                 !operandFact(body, state, operand);
+          if (!context.program || operandFact(body, state, operand))
+            return false;
+          bool usesClassInventory = false;
+          if (!holdsNoBorrow(context, withoutReference(operand.type), false,
+                             operand.type.kind != SemanticType::Reference,
+                             &usesClassInventory))
+            return true;
+          result.requiresClassInventory |= usesClassInventory;
+          return false;
         };
         const bool readsUnknown =
             std::any_of(instruction.operands.begin(),
@@ -4208,10 +4250,6 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
                                         .type = place->type});
              }());
         if (readsUnknown &&
-            std::any_of(body.loans.begin(), body.loans.end(),
-                        [&](const MirLoan &loan) {
-                          return !loan.entry && state.ended.contains(loan.id);
-                        }) &&
             (result.unknownReadsAfterEnd.empty() ||
              result.unknownReadsAfterEnd.back() != instruction.id)) {
           result.unknownReadsAfterEnd.push_back(instruction.id);
@@ -5491,10 +5529,13 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           // those loans (see `read`), and a reference, text or capture slot
           // keeps its contents.
           const auto *written = body.findPlace(*instruction.destination);
+          bool usesClassInventory = false;
           const bool borrowFree = program && written && !written->capture &&
                                   !written->foreignStorage &&
                                   written->type.kind != SemanticType::Unknown &&
-                                  holdsNoBorrow(context, written->type);
+                                  holdsNoBorrow(context, written->type, false,
+                                                false, &usesClassInventory);
+          result.requiresClassInventory |= borrowFree && usesClassInventory;
           const Fact stored = borrowFree ? empty() : producedInputs;
           const Fact storedExpired = borrowFree ? empty() : expiredInputs;
           record(result.storeInputs, instruction.id, stored);
@@ -5886,6 +5927,15 @@ retentionRecord(const Callable &function,
 std::optional<std::string>
 packageRetention(const MirFunctionInstance &function,
                  const MirRetainingStoreEffects &effects) {
+  // A partial relation cannot encode the separate proof that no store
+  // reaches external storage. Overrides passing text by value may need
+  // that proof, so keep the body available for the client's analysis.
+  if (!effects.complete && effects.effects.empty() &&
+      std::ranges::any_of(function.parameterTypes, [](const auto &type) {
+        return type.kind == SemanticType::StringView ||
+               type.kind == SemanticType::CString;
+      }))
+    return std::nullopt;
   return retentionRecord(function, effects);
 }
 
@@ -6921,6 +6971,123 @@ MirCarrierFlow MirCarrierAnalysis::flow(const MirBody &body,
   if (memoized)
     impl.flows.emplace(std::pair{&body, includeBlockEntries}, result);
   return result;
+}
+
+std::optional<ApplicationInventory>
+applicationInventory(const SemanticModel &model, const SourceGraph &graph,
+                     const HirProgram &hir, const MirProgram &program,
+                     const PersistentInstanceIdentities &ids, bool partial) {
+  if (partial != omittedEntry(program))
+    return std::nullopt;
+  AnalysisContext context{.program = &program};
+  const auto &choices = context.selections();
+  if (!choices.complete)
+    return std::nullopt;
+  const auto shapes = applicationClassShapes(model, hir);
+  ApplicationInventory result;
+  // The set of address-taken bodies is a whole-program input too. Never
+  // reason about an indirect call with hidden targets. Admit only already
+  // known, dependency-defined lambda adapters in the edited fragment.
+  const auto *entry = graph.findUnit(graph.entryUnit());
+  if (!entry)
+    return std::nullopt;
+  for (const auto address : enumerateMirBodyAddresses(program)) {
+    const auto *body = findMirBody(program, address);
+    if (!body)
+      continue;
+    for (const auto &block : body->blocks)
+      for (const auto &inst : block.instructions) {
+        if (inst.tombstone)
+          continue;
+        if (partial && (inst.functionPointerFunctionTarget ||
+                        inst.intrinsic == IntrinsicKind::FunctionPointerInvoke))
+          return std::nullopt;
+        if (!inst.functionPointerLambdaTarget)
+          continue;
+        const auto id = *inst.functionPointerLambdaTarget;
+        if (!id || id > ids.lambdas.size() || ids.lambdas[id - 1].empty())
+          return std::nullopt;
+        const auto *source = hir.lambdaInstances()[id - 1].source;
+        if (partial &&
+            (!source || source->bracket().generated ||
+             source->bracket().expansion ||
+             std::ranges::none_of(graph.sourceUnits(), [&](const auto &unit) {
+               return (unit.role != SourceUnitRole::Application ||
+                       unit.packageIdentity != entry->packageIdentity) &&
+                      unit.path.string() == source->bracket().source.text();
+             })))
+          return std::nullopt;
+        result.pointerTargets.insert(ids.lambdas[id - 1]);
+      }
+  }
+  for (const auto &view : program.classInstances()) {
+    if (!view.abstract && !view.polymorphic)
+      continue;
+    if (!view.id || view.id > shapes.size() || shapes[view.id - 1].empty())
+      return std::nullopt;
+    auto &entries = result.implementations[shapes[view.id - 1]];
+    if (const auto found = choices.concrete.find(view.id);
+        found != choices.concrete.end())
+      for (auto id : found->second) {
+        if (!id || id > shapes.size() || shapes[id - 1].empty())
+          return std::nullopt;
+        const auto *type = program.findClassInstance(id);
+        if (!type)
+          return std::nullopt;
+        entries.emplace(shapes[id - 1],
+                        holdsNoBorrow(context, type->type, false, true));
+      }
+  }
+  return result;
+}
+
+bool MirCarrierAnalysis::requiresClassInventory(const MirBody &body) {
+  auto &context = implementation->context;
+  const auto &choices = context.selections();
+  if (!choices.complete)
+    return true;
+  // Neither side of an erasure can disappear behind a precompiled call.
+  // A consumer can introduce the first implementation, or the producer
+  // could hide an implementation that carries checked dependencies.
+  if (!context.borrowedImplementations) {
+    auto &classes = context.borrowedImplementations.emplace();
+    for (const auto &type : program().classInstances()) {
+      if (!type.abstract)
+        continue;
+      context.abstractViews = true;
+      const auto found = choices.concrete.find(type.id);
+      if (found == choices.concrete.end())
+        continue;
+      for (const auto id : found->second) {
+        const auto &concrete = program().findClassInstance(id)->type;
+        if (!holdsNoBorrow(context, concrete, false, true)) {
+          classes.insert(type.type.classId);
+          classes.insert(concrete.classId);
+        }
+      }
+    }
+  }
+  // Match the declaration across specializations, including indirect
+  // storage and type arguments at conversions to an interface.
+  const auto mentions = [&](const auto &self,
+                            const SemanticType &type) -> bool {
+    if (type.kind == SemanticType::Class &&
+        context.borrowedImplementations->contains(type.classId))
+      return true;
+    return std::ranges::any_of(type.arguments, [&](const auto &argument) {
+      return self(self, argument);
+    });
+  };
+  if (!context.borrowedImplementations->empty() &&
+      (mentions(mentions, body.returnType) ||
+       std::ranges::any_of(
+           body.places,
+           [&](const auto &place) { return mentions(mentions, place.type); }) ||
+       std::ranges::any_of(body.values, [&](const auto &value) {
+         return mentions(mentions, value.info.type);
+       })))
+    return true;
+  return context.abstractViews && flow(body).requiresClassInventory;
 }
 
 MirRetainingStoreEffects

@@ -5,6 +5,7 @@
 #include "gti/mir_constant_evaluator.h"
 #include "gti/mir_verification_cache.h"
 #include "gti/staged_dependency_cache.h"
+#include "mir_staged_program_codec.h"
 #include "mir_verification_session.h"
 #include "staged_dependency_results.h"
 #include "staged_mir_program.h"
@@ -1804,7 +1805,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
               ? StagedMirProgram::prepareCached(
                     hir.program, metadata.metadata, *sourceGraph, stagingModel,
                     *stagedConstants->proceduralVerificationCache, reuse,
-                    canRetryPending, projectMacro, mirErrors)
+                    canRetryPending, projectMacro, mirErrors,
+                    projectMacro ? &context.procedural->programReference
+                                 : nullptr)
               : StagedMirProgram::lower(hir.program, metadata.metadata, &reuse,
                                         mirErrors);
       if (measured) {
@@ -1894,6 +1897,11 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   // Layout queries and raw-region typing use the frontend's checked target
   // layout, the same facts a sizeof/alignof query observes.
   bool nativeObjectLayout = closure->nativeObjectLayout;
+  auto invocation =
+      context.procedural && !context.procedural->programReference.empty()
+          ? mir_detail::StagedProgramCodec::invocation(
+                context.procedural->programReference)
+          : std::nullopt;
   limits.objectLayout =
       [this, &nativeObjectLayout](
           const SemanticType &type) -> std::optional<ObjectLayout> {
@@ -1912,6 +1920,17 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     if (context.procedural) {
       auto execution = closure->staged->evaluateProcedural(
           root.owner, *context.procedural, limits);
+      context.procedural->programReference.clear();
+      if (invocation && execution.expression && execution.execution &&
+          !execution.diagnostic && closure->warnings.empty() &&
+          !enclosingDepth && !context.callDepth && !expressionRoot &&
+          storageDependencies.empty() && !requestSession.layoutAssertionWork) {
+        invocation->steps = closure->steps;
+        invocation->nativeLayout = closure->nativeObjectLayout;
+        invocation->root = root.owner;
+        context.procedural->programReference =
+            mir_detail::StagedProgramCodec::reference(*invocation);
+      }
       context.proceduralNativeLayout = nativeObjectLayout;
       context.proceduralResult = std::move(execution.expression);
       context.proceduralDiagnostic = std::move(execution.diagnostic);

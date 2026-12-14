@@ -1,0 +1,41 @@
+// A callback nested inside a unique owner takes a reference only at invocation.
+//@ run-pass
+import std.functional;
+import std.memory;
+import std.string;
+import std.utility;
+
+interface Description { int run(int& n); };
+class Plan : public Description {
+  std::move_only_function<int(int&)> callback;
+public:
+  Plan() : callback(std::move_only_function<int(int&)>([](int& n) -> int { return n + 1; })) {}
+  int run(int& n) override { return this.callback(n); }
+};
+struct View {
+  std::string name;
+  std::unique_ptr<Description> plan;
+  View(std::string name, std::unique_ptr<Description> plan)
+      : name(std::move(name)), plan(std::move(plan)) {}
+};
+
+interface Factory { std::unique_ptr<Plan> make(); };
+class Make : public Factory {
+public:
+  Make() = default;
+  std::unique_ptr<Plan> make() override { return std::make_unique<Plan>(); }
+};
+
+View describe(Factory& factory, std::string& path) {
+  auto plan = factory.make();
+  return View(std::string(path.view()), std::upcast_unique<Description, Plan>(std::move(plan)));
+}
+
+int main() {
+  Make make{};
+  mut std::string owner{"title"};
+  auto view = describe(make, owner);
+  owner.clear();
+  int n = 41;
+  return view.name.view() == "title" && view.plan->run(n) == 42 ? 0 : 1;
+}

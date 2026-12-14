@@ -6,11 +6,13 @@
 // from the former compiler_constexpr_tests.cpp; its GTI-source cases became
 // tests/ui/constexpr files.)
 #include "../../src/compiler/staged_closure_journal.h"
+#include "../../src/lsp/staged_macro_store.h"
 #include "../llvm_backend_test_support.h"
 #include "../lowered_program_test_support.h"
 #include "../temporary_directory.h"
 #include "gti/binary_float.h"
 #include "gti/frontend.h"
+#include "gti/frontend_cache.h"
 #include "gti/lexer.h"
 #include "gti/lowered_program_builder.h"
 #include "gti/mir_constant_evaluator.h"
@@ -2093,6 +2095,81 @@ int main() { return first(0) + second(0) + third(-1); }
   expect(std::get<0>(independent) && std::get<1>(independent) >= 3 &&
              std::get<2>(independent) == 0,
          "disabling reuse executes every invocation");
+  return failures == 0 ? 0 : 1;
+}
+
+GTI_UNIT_TEST(editor_macro_store_bounds) {
+  lang::lsp::EditorMacroStore store(6);
+  store.write("a", "11");
+  store.write("b", "22");
+  expect(store.read("a") == "11", "program stored");
+  store.write("c", "33");
+  store.write("d", "oversized");
+  store.writeRetryHint("a", "x");
+  expect(!store.read("b") && !store.read("d") && store.read("a") == "11",
+         "bounded store evicts the least recently read program");
+  store.write("a", "444");
+  expect(!store.read("c") && store.read("a") == "444",
+         "replacing a program accounts for the changed size");
+  return failures == 0 ? 0 : 1;
+}
+
+GTI_UNIT_TEST(imported_macro_edit_reuse) {
+  const std::string library = R"(
+export module portable_reuse;
+import std.syntax;
+export #macro(proc) std::syntax::expr identity(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(
+      input, uint64_t(1), std::syntax::size(input) - uint64_t(1)));
+}
+)";
+  lang::FrontendOptions options;
+  options.cache = std::make_shared<lang::FrontendCache>();
+  options.preambleCache = std::make_shared<lang::SemanticPreambleCache>();
+  options.mirVerificationCache = std::make_shared<lang::MirVerificationCache>();
+  options.mirVerificationCache->setStagedMacroStore(
+      std::make_shared<lang::lsp::EditorMacroStore>());
+  options.lowerEntryUnitOnly = true;
+  options.trustedBodies = lang::TrustedBodyAnalysis::Reachable;
+  gti_test::TemporaryDirectory project;
+  lang::SourceOwnerDescriptor owner{
+      .identity = "test",
+      .name = "test",
+      .packageRoot = project.root(),
+      .sourceRoot = project.root(),
+      .modules = {{"portable_reuse", project.root() / "library.gti"}}};
+  const auto run = [&](std::string body, const std::string &definition,
+                       bool valid, bool hit) {
+    lang::FrontendWorkMetrics metrics;
+    options.workMetrics = &metrics;
+    auto source = "import \"library.gti\"; int main() {" + body + "}";
+    const auto result = lang::Frontend(options).analyze(
+        project.root() / "main.gti", source, {standardLibraryPrelude()},
+        {{(project.root() / "library.gti").string(), definition}},
+        {standardLibraryRoot()}, {owner});
+    expect(result.canGenerateCode() == valid, "current invocation checked");
+    expect(hit ? metrics.proceduralExpansionReuses &&
+                     !metrics.proceduralExecutions
+               : metrics.proceduralExecutions &&
+                     !metrics.proceduralExpansionReuses,
+           "only unchanged imported expansions survive an edit");
+    if (!valid)
+      expect(std::ranges::any_of(result.diagnostics,
+                                 [](const auto &d) {
+                                   return d.code == "GTI-S2001" &&
+                                          d.primary.line == 2;
+                                 }),
+             "replayed syntax resolves in current scope at its new location");
+  };
+  run("int a = 1; return identity!({a});", library, true, false);
+  run("int a = 22; return identity!({a});", library, true, true);
+  run("\nreturn identity!({a});", library, false, true);
+  run("return identity!({3});", library, true, false);
+  const auto hits = options.mirVerificationCache->restoredStagedMacroPrograms();
+  expect(hits > 0, "changed macro input executes a restored program");
+  run("return identity!({3});", library + "\n", true, false);
+  expect(options.mirVerificationCache->restoredStagedMacroPrograms() == hits,
+         "a changed macro source requires a fresh program");
   return failures == 0 ? 0 : 1;
 }
 
