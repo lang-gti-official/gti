@@ -203,7 +203,11 @@ constexpr std::syntax::expr expand<G>(G generator, std::syntax::tokens input)
 ```
 
 Generated identifiers resolve in
-the definition context; spliced caller tokens preserve caller lookup. `fresh`
+the definition context. Spliced caller tokens preserve caller lookup.
+For a named call, the callee determines lookup even when the parentheses
+come from a different context. For example, a macro can append `()` to a
+caller-supplied `ui::Card` without importing `ui` itself. Supplying just the
+parentheses cannot expose caller imports to a generated name. `fresh`
 and `reference` create a binding independent of similarly spelled caller names.
 Syntax capabilities cannot be constructed or stored at runtime. Directives and
 imports inside any explicit macro input are rejected before source loading can act on
