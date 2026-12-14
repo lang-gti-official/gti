@@ -1,0 +1,25 @@
+// A chain of plain receiver borrows retains the outer owner's lifetime.
+//@ run-pass
+import std.functional;
+
+struct Panel {
+  mut int value = 42;
+  mut int& edit() mut { return this.value; }
+  Panel() = default;
+  int& read() { return this.value; }
+};
+struct Window {
+  mut Panel panel{};
+  mut Panel& active() mut { return this.panel; }
+  std::move_only_function<void()> callback{};
+  Window() = default;
+  Panel& root() { return this.panel; }
+};
+
+int main() {
+  mut Window window{};
+  if (window.root().read() != 42) return 1;
+  mut auto& edit = window.active().edit();
+  edit = 17;
+  return window.root().read() - 17;
+}

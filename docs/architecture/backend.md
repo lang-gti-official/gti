@@ -5307,6 +5307,10 @@ root's shared ABI and MIR failure edge. Its signature is otherwise general:
 arguments, results and their loans keep their own proofs, a reference result
 is planned as a place of its referent, and a call-result loan whose
 non-hierarchy referent a proved member call selected is proved by that call.
+A following member can borrow that plain result in turn. Its staged receiver
+must select the unprojected parent loan with matching source, type and access.
+The parent protects the outer owner. The second call uses the first call's
+returned address without adjusting it again.
 By-value hierarchy arguments remain transfers. Abstract interface metadata is
 not an executable pure active state.
 `NativeFreshHierarchyPublication` admits an ordinary hierarchy construction or
@@ -5530,6 +5534,13 @@ storage, through a return into its caller's destination, and into its slot of
 another closure, whose body calls it in place as an owned capture. Each
 publication must take the moved value's drop obligation: the prepared
 parameter's, the return's transfer-out, or the outer aggregate's.
+
+A concrete element of a by-value parameter pack can also be an owned closure.
+When forwarding it directly, MIR moves the element's entry cleanup to the
+prepared parameter without an intermediate value drop. The transfer requires
+the whole pack element, its exact move event, a single argument destination
+and matching cleanup recipes. Generated relocation rebuilds the captured
+objects in that destination. Only the new owner runs cleanup on either exit.
 
 Copies of hierarchy storage use the generated copy and never transport bytes.
 A by-copy capture `[leaf]` of a complete object reads a checked source. If the
