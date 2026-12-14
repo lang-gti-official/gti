@@ -1719,12 +1719,13 @@ private:
     const auto wholeClosure = [&](const MirPlace &place) {
       return place.root == MirPlaceRootKind::Binding && place.binding &&
              !place.capture && !place.foreignStorage &&
-             place.projections.empty() &&
+             (place.projections.empty() || packElement(place)) &&
              place.type.kind == SemanticType::Lambda;
     };
     const auto *place = body.findPlace(result.source.place);
     if (!place || place->id != result.source.place)
       malformed("LLVM payload relocation lost its source place");
+    bool forwarded = false;
     if (extraction) {
       // One field of a one-field alternative leaves its enum binding, whose
       // obligation, if any, ends here.
@@ -1797,7 +1798,12 @@ private:
           producer.ownership->after != OwnershipStateSet::Moved ||
           !producer.ownership->reachable)
         unsupported("LLVM payload move requires its exact ownership event");
-      if (!producer.lifecycle.empty()) {
+      if (wholeClosure(*place) && packElement(*place) &&
+          producer.lifecycle.empty()) {
+        // A pack expansion transfers cleanup directly from the binding
+        // into the prepared parameter. Check the sole publication below.
+        forwarded = true;
+      } else if (!producer.lifecycle.empty()) {
         const auto &event = producer.lifecycle.front();
         if (producer.lifecycle.size() != 1 || !event.target ||
             event.conditional || event.failureCleanup ||
@@ -1940,6 +1946,8 @@ private:
       result.publishes = FreshHierarchyPublication::Element;
       result.element = elementIndex;
     }
+    if (forwarded && !argument)
+      unsupported("LLVM pack closure requires a prepared argument");
     if (argument) {
       const auto *slot = body.findPlace(*publication->destination);
       const auto *prepared =
@@ -1951,13 +1959,26 @@ private:
           prepared->kind != MirDropObligationKind::PreparedParameter ||
           prepared->place != slot->id)
         unsupported("LLVM transfer argument is not its exact prepared slot");
+      if (forwarded) {
+        if (events.size() != 1 || !events.front().source)
+          malformed("LLVM forwarded closure lost its entry cleanup");
+        const auto &from = obligation(events.front().source, true);
+        if (!from.initiallyActive ||
+            from.kind != MirDropObligationKind::Binding ||
+            from.place != place->id || from.binding != place->binding ||
+            !recipe(from) || prepared->initiallyActive ||
+            prepared->dropType != from.dropType)
+          malformed("LLVM forwarded closure changed its cleanup identity");
+        result.sourceDrop = from.id;
+      }
+      const auto source = forwarded ? result.sourceDrop : result.valueDrop;
+      const auto kind = forwarded          ? MirLifecycleEventKind::Move
+                        : result.valueDrop ? MirLifecycleEventKind::Reparent
+                                           : MirLifecycleEventKind::Initialize;
       if (events.size() != 1 || events.front().conditional ||
           events.front().failureCleanup ||
           events.front().target != prepared->id ||
-          events.front().source != result.valueDrop ||
-          events.front().kind != (result.valueDrop
-                                      ? MirLifecycleEventKind::Reparent
-                                      : MirLifecycleEventKind::Initialize) ||
+          events.front().source != source || events.front().kind != kind ||
           publication->receiver || publication->loan ||
           publication->constructorTarget || publication->functionTarget ||
           publication->intrinsic != IntrinsicKind::None ||
